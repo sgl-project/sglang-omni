@@ -6,7 +6,7 @@ html { overflow-y: scroll; }
 ::-webkit-scrollbar { width: var(--padding-right); background: transparent; }
 ::-webkit-scrollbar-track { background: transparent; margin: 2px 0; }
 ::-webkit-scrollbar-thumb { min-height: 24px; border-radius: 6px; border: solid transparent; border-width: 0 3px 0 max(0px, calc(var(--padding-right) - 9px)); background: color-mix(in srgb, currentColor 22%, transparent) padding-box; }
-body { font: 1rem/1.5 -apple-system, BlinkMacSystemFont, sans-serif; overflow-wrap: anywhere; }
+body { font: 1rem/1.5 var(--font, -apple-system, BlinkMacSystemFont, sans-serif); overflow-wrap: anywhere; }
 main { display: flow-root; box-sizing: border-box; }
 main > :first-child { margin-top: 0; }
 main > :last-child { margin-bottom: 0; }

@@ -218,3 +218,21 @@ func inkTheme(th *ui.Theme) *ui.Theme {
 	ink.Focus = k.Accent.Alpha(0.5)
 	return &ink
 }
+
+// readingWeight lowers medium (500) body text to regular (400) when a
+// reading font is set: serif faces such as Charter and Songti SC have no
+// medium weight, and Core Text promotes 500 to bold.
+func readingWeight(font string, weight int) int {
+	if font != "" && weight == 500 {
+		return 400
+	}
+	return weight
+}
+
+// readingFont applies font to el when non-empty.
+func readingFont(el ui.Element, font string) ui.Element {
+	if font != "" {
+		el.Font(font)
+	}
+	return el
+}

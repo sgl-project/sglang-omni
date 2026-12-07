@@ -143,6 +143,12 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	scale110 := newSettingsFixtureScenario("settings-appearance-scale-110", "appearance")
 	scale110.settings.preferences.Appearance.Scale = 1.1
 	scenarios = append(scenarios, scale110)
+	fontSerif := newSettingsFixtureScenario("settings-appearance-font-serif", "appearance")
+	fontSerif.settings.preferences.Appearance.Font = settings.FontSerif
+	scenarios = append(scenarios, fontSerif)
+	fontCustom := newSettingsFixtureScenario("settings-appearance-font-custom", "appearance")
+	fontCustom.settings.preferences.Appearance.Font = "LXGW WenKai, Georgia"
+	scenarios = append(scenarios, fontCustom)
 
 	overlay := newSettingsFixtureScenario("settings-appearance-overlay-top-live-lines", "appearance")
 	overlay.settings.preferences.Overlay.Position = "top"

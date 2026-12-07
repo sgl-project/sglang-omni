@@ -63,7 +63,7 @@ func meetingDetailSection(c *ui.Context, state meetingDetailViewState, actions m
 			case len(state.Segments) == 0:
 				ui.Text(c, i18n.T("No transcript yet.")).TextColor(tok(t).Text3).Padding(px(t, sp2))
 			default:
-				meetingSegment(c, state.Segments[row.Index-1], state.Playback.Highlight, state.ID, actions)
+				meetingSegment(c, state.Segments[row.Index-1], state.Playback.Highlight, state.ID, state.ReadingFont, actions)
 			}
 		})
 	})
@@ -102,10 +102,10 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 					title, body, todos = summary.Typed[0], summary.Typed[1], summary.Typed[2:]
 				}
 				if title != "" {
-					ui.Text(c, title).FontWeight(600).Selectable()
+					readingFont(ui.Text(c, title).FontWeight(600).Selectable(), state.ReadingFont)
 				}
 				if body != "" {
-					ui.Text(c, body).TextColor(colors.Text2).Selectable()
+					readingFont(ui.Text(c, body).TextColor(colors.Text2).Selectable(), state.ReadingFont)
 				}
 				for index, todo := range todos {
 					if todo == "" {
@@ -113,15 +113,15 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 					}
 					ui.Row(c.Key(fmt.Sprintf("mt-todo-%d", index))).Gap(px(t, sp2)).Children(func() {
 						ui.Text(c, "•").TextColor(colors.Text3)
-						ui.Text(c, todo).Grow(1).MinWidth(0).Selectable()
+						readingFont(ui.Text(c, todo).Grow(1).MinWidth(0).Selectable(), state.ReadingFont)
 					})
 				}
 			case state.Summary.Pending && len(state.Summary.Typed) == 2:
 				if state.Summary.Typed[0] != "" {
-					ui.Text(c, state.Summary.Typed[0]).FontWeight(600)
+					readingFont(ui.Text(c, state.Summary.Typed[0]).FontWeight(600), state.ReadingFont)
 				}
 				if state.Summary.Typed[1] != "" {
-					ui.Text(c, state.Summary.Typed[1]).TextColor(colors.Text3)
+					readingFont(ui.Text(c, state.Summary.Typed[1]).TextColor(colors.Text3), state.ReadingFont)
 				}
 				if state.Summary.PendingDone {
 					ui.Text(c, i18n.T("Writing the summary…")).TextColor(colors.Text3)
@@ -142,9 +142,9 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 		section("mt-ask", i18n.T("Ask about this meeting"), nil, func() {
 			for index, message := range state.Chat {
 				if message.User {
-					ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).FontWeight(600)
+					readingFont(ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).FontWeight(600), state.ReadingFont)
 				} else {
-					ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).TextColor(colors.Text2).Selectable()
+					readingFont(ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).TextColor(colors.Text2).Selectable(), state.ReadingFont)
 				}
 			}
 			if state.Answering {

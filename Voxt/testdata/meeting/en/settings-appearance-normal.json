@@ -118,6 +118,17 @@
         1.1,
         1.25
       ],
+      "font": 0,
+      "font_options": [
+        "Sans",
+        "Serif",
+        "Mono"
+      ],
+      "font_values": [
+        "",
+        "serif",
+        "mono"
+      ],
       "sidebar": 0,
       "sidebar_options": [
         "Automatic",

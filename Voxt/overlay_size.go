@@ -28,12 +28,12 @@ func (key ovSized) span() ui.Span {
 
 type ovMeasured struct{ w, h float32 }
 
-func liveTextKey(text string) ovSized {
-	return ovSized{text, layout.LiveSize, layout.LiveWeight, 0, ""}
+func liveTextKey(text, font string) ovSized {
+	return ovSized{text, layout.LiveSize, readingWeight(font, layout.LiveWeight), 0, font}
 }
 
-func liveLinesKey(text string) ovSized {
-	return ovSized{text, layout.LiveSize, layout.LiveWeight, layout.LinesTextW, ""}
+func liveLinesKey(text, font string) ovSized {
+	return ovSized{text, layout.LiveSize, readingWeight(font, layout.LiveWeight), layout.LinesTextW, font}
 }
 
 func sceneText(name string) ovSized { return ovSized{name, layout.SceneSize, 0, 0, ""} }
@@ -88,13 +88,14 @@ func recordingPillRow(pill *sessionPillViewState, working, showTime bool, scene 
 func noticeText(text string) ovSized { return ovSized{text, layout.NoticeSize, 0, 0, ""} }
 
 type sessionOverlayLayoutStyle struct {
-	Position  string  `json:"position"`
-	Opacity   float64 `json:"opacity"`
-	Radius    float64 `json:"radius"`
-	Margin    float64 `json:"margin"`
-	ShowTime  bool    `json:"show_time"`
-	LiveLines bool    `json:"live_lines"`
-	Dark      bool    `json:"dark,omitempty"` // note (luojiaxuan): settings.Overlay.Dark
+	Position    string  `json:"position"`
+	Opacity     float64 `json:"opacity"`
+	Radius      float64 `json:"radius"`
+	Margin      float64 `json:"margin"`
+	ShowTime    bool    `json:"show_time"`
+	LiveLines   bool    `json:"live_lines"`
+	Dark        bool    `json:"dark,omitempty"` // note (luojiaxuan): settings.Overlay.Dark
+	ReadingFont string  `json:"reading_font,omitempty"`
 }
 
 type sessionOverlayLayoutMemory struct {
@@ -126,7 +127,8 @@ const streamHeadroom = 26
 func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverlayLayoutInput) sessionOverlayLayout {
 	model := sessionOverlayLayout{
 		Radius: float32(input.Overlay.Radius), Alpha: float32(min(max(input.Overlay.Opacity, 0.5), 1)),
-		ShowTime: input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark,
+		ReadingFont: input.Overlay.ReadingFont,
+		ShowTime:    input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark,
 		Reveal: input.Reveal, Measured: input.Measured, Exact: true,
 		LiveID: input.Memory.LiveID, LiveWidth: input.Memory.LiveWidth, StreamHeight: input.Memory.StreamHeight,
 	}
@@ -150,8 +152,8 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			width = min(max(card.Frame.W, layout.AnswerW), layout.CardFillW(input.WorkArea, input.Overlay.Margin))
 		}
 		bodyMax := sessionOverlayCardBodyMax(card, input.WorkArea.Height, input.Overlay.Margin)
-		body, streamHeight, exact := sessionOverlayCardBodyHeight(state.SessionID, card, measureHeight, input.PreviewHeights, bodyMax, input.Memory.StreamHeight, width, input.Overlay.Dark)
-		if drawn, ok := input.Measured[cardContentKey(card, width, input.Overlay.Dark)]; ok && !sessionCardGrowing(card) {
+		body, streamHeight, exact := sessionOverlayCardBodyHeight(state.SessionID, card, measureHeight, input.PreviewHeights, bodyMax, input.Memory.StreamHeight, width, input.Overlay.Dark, input.Overlay.ReadingFont)
+		if drawn, ok := input.Measured[cardContentKey(card, width, input.Overlay.Dark, input.Overlay.ReadingFont)]; ok && !sessionCardGrowing(card) {
 			body = min(max(body, int(math.Ceil(float64(drawn.h)))), bodyMax)
 		}
 		chrome := layout.CardChrome + sessionCardSessionsHeight(card) + sessionCardAttachmentHeight(card)
@@ -186,7 +188,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 				model.Height, model.Exact = layout.LinesHeight(0), true
 				break
 			}
-			textHeight, exact := measureHeight(liveLinesKey(text))
+			textHeight, exact := measureHeight(liveLinesKey(text, input.Overlay.ReadingFont))
 			model.Height, model.Exact = layout.LinesHeight(textHeight), exact
 			break
 		}
@@ -196,7 +198,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			break
 		}
 		model.Height = layout.LiveH
-		textWidth, exact := measureWidth(liveTextKey(text))
+		textWidth, exact := measureWidth(liveTextKey(text, input.Overlay.ReadingFont))
 		model.Width = layout.LiveWidth(row, textWidth)
 		if model.LiveID == state.SessionID {
 			model.Width = max(model.Width, model.LiveWidth)
@@ -221,8 +223,8 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 	return model
 }
 
-func sessionOverlayBlockHeight(card *sessionCardViewState, block sessionCardBlock, measureHeight func(ovSized) (float32, bool), previewHeight, width int, dark bool) (float32, bool) {
-	text, title, quote := sessionCardBlockText(block, width, dark)
+func sessionOverlayBlockHeight(card *sessionCardViewState, block sessionCardBlock, measureHeight func(ovSized) (float32, bool), previewHeight, width int, dark bool, font string) (float32, bool) {
+	text, title, quote := sessionCardBlockText(block, width, dark, font)
 	height, exact := measureHeight(text)
 	if previewHeight > 0 {
 		height, exact = float32(previewHeight), true
@@ -256,9 +258,9 @@ func sessionCardGrowing(card *sessionCardViewState) bool {
 // cardContentKey names the card's blocks as cardBody draws them, at a
 // width on a face, for the card to grow to their drawn height: the sum of
 // the blocks' measured heights can fall short of it (wall 176).
-func cardContentKey(card *sessionCardViewState, width int, dark bool) ovSized {
+func cardContentKey(card *sessionCardViewState, width int, dark bool, font string) ovSized {
 	var b strings.Builder
-	fmt.Fprintf(&b, "card %s %t", card.ID, dark)
+	fmt.Fprintf(&b, "card %s %t %q", card.ID, dark, font)
 	for index := 0; index < sessionCardBlockCount(card); index++ {
 		block := sessionCardBlockAt(card, index)
 		fmt.Fprintf(&b, "\x00%s %t %t %d %q %q %q", block.Kind, block.Open, block.User, len(block.Images), block.Title, block.Quote, block.Text)
@@ -285,7 +287,7 @@ func sessionOverlayCardBodyMax(card *sessionCardViewState, workAreaHeight int, m
 	return limit
 }
 
-func sessionOverlayCardBodyHeight(sessionID string, card *sessionCardViewState, measureHeight func(ovSized) (float32, bool), previewHeights map[string]int, bodyMax int, previousStreamHeight float32, width int, dark bool) (int, float32, bool) {
+func sessionOverlayCardBodyHeight(sessionID string, card *sessionCardViewState, measureHeight func(ovSized) (float32, bool), previewHeights map[string]int, bodyMax int, previousStreamHeight float32, width int, dark bool, font string) (int, float32, bool) {
 	var height float32
 	exact := true
 	streamHeight := previousStreamHeight
@@ -296,7 +298,7 @@ func sessionOverlayCardBodyHeight(sessionID string, card *sessionCardViewState, 
 			blockIndex = -1
 		}
 		previewHeight := previewHeights[sessionCardPreviewKey(sessionID, card, blockIndex)]
-		blockHeight, ok := sessionOverlayBlockHeight(card, block, measureHeight, previewHeight, width, dark)
+		blockHeight, ok := sessionOverlayBlockHeight(card, block, measureHeight, previewHeight, width, dark, font)
 		height += sessionCardBlockGap(block, index) + blockHeight
 		exact = exact && ok
 	}
@@ -336,13 +338,13 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 			texts = append(texts, capsuleText(pill.ThinkingLabel))
 		}
 		if pill.LiveText != "" && layoutState.LiveLines && !pill.LiveHint {
-			texts = append(texts, liveLinesKey(pill.LiveText))
+			texts = append(texts, liveLinesKey(pill.LiveText, layoutState.ReadingFont))
 		} else if pill.LiveText != "" {
-			texts = append(texts, liveTextKey(pill.LiveText))
+			texts = append(texts, liveTextKey(pill.LiveText, layoutState.ReadingFont))
 		}
 	case ovAnswer:
 		for index := 0; index < sessionCardBlockCount(state.Card); index++ {
-			text, title, quote := sessionCardBlockText(sessionCardBlockAt(state.Card, index), layoutState.Width, layoutState.DarkFace)
+			text, title, quote := sessionCardBlockText(sessionCardBlockAt(state.Card, index), layoutState.Width, layoutState.DarkFace, layoutState.ReadingFont)
 			texts = append(texts, text)
 			if title.text != "" {
 				texts = append(texts, title)

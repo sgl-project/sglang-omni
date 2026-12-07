@@ -47,7 +47,7 @@ func notesPage(c *ui.Context, state *notesViewState, actions notesActions, local
 			default:
 				ui.List(c.Key("notes-list"), &local.listUI, len(state.Rows)).Grow(1).MinHeight(0).Gap(px(t, 2)).Padding(0, 0, px(t, sp4)).
 					ItemKey(func(index int) any { return state.Rows[index].ID }).Rows(func(row ui.ListRow) {
-					noteRow(c, state.Rows[row.Index], actions, local)
+					noteRow(c, state.Rows[row.Index], state.ReadingFont, actions, local)
 				})
 			}
 		})
@@ -56,7 +56,7 @@ func notesPage(c *ui.Context, state *notesViewState, actions notesActions, local
 
 // noteRow is a note in the list: its text (selectable), its time and
 // source app, and Copy, Edit and Delete.
-func noteRow(c *ui.Context, note notesRowViewState, actions notesActions, local *notesLocalUI) {
+func noteRow(c *ui.Context, note notesRowViewState, font string, actions notesActions, local *notesLocalUI) {
 	t := c.Theme()
 	colors := tok(t)
 	editing := local.editID == note.ID
@@ -68,7 +68,7 @@ func noteRow(c *ui.Context, note notesRowViewState, actions notesActions, local 
 	row.Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 2)).Children(func() {
 			if editing {
-				ui.TextArea(c.Key("edit-text"), &local.draft).Label(note.EditText).Lines(2, 8).AutoFocus().Disabled(local.saving)
+				readingFont(ui.TextArea(c.Key("edit-text"), &local.draft).Label(note.EditText).Lines(2, 8).AutoFocus().Disabled(local.saving), font)
 				ui.Row(c).Gap(px(t, sp2)).Children(func() {
 					ui.Spacer(c)
 					if ghostButton(c.Key("cancel"), i18n.T("Cancel")).Disabled(local.saving).Clicked() {
@@ -79,7 +79,7 @@ func noteRow(c *ui.Context, note notesRowViewState, actions notesActions, local 
 					}
 				})
 			} else {
-				ui.Text(c, note.Text).Selectable()
+				readingFont(ui.Text(c, note.Text).Selectable(), font)
 			}
 			meta := note.TimeText
 			if note.AppName != "" {

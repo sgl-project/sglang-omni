@@ -78,8 +78,9 @@ type historyDetailViewState struct {
 	RecordingKeptText string                      `json:"recording_kept_text"`
 	TextBlocks        []historyTextBlockViewState `json:"text_blocks"`
 	// Transcript: the entry is a transcription, its texts on the transcript face.
-	Transcript bool                          `json:"transcript,omitempty"`
-	Sections   []historyFactSectionViewState `json:"sections"`
+	Transcript  bool                          `json:"transcript,omitempty"`
+	ReadingFont string                        `json:"reading_font,omitempty"`
+	Sections    []historyFactSectionViewState `json:"sections"`
 }
 
 type historyEmptyViewState struct {
@@ -108,10 +109,11 @@ type historyViewState struct {
 }
 
 type historyDetailStateInput struct {
-	Entry    store.Entry
-	Retry    entryRetry
-	ASRModel string
-	LLMModel string
+	Entry       store.Entry
+	Retry       entryRetry
+	ASRModel    string
+	LLMModel    string
+	ReadingFont string
 }
 
 type historyViewStateInput struct {
@@ -303,7 +305,8 @@ func buildHistoryDetailViewState(translator *i18n.Translator, input historyDetai
 	entry := input.Entry
 	state := &historyDetailViewState{
 		ID: entry.ID, ErrorDetail: entry.Error, CanReveal: entry.Audio != "", Transcript: entry.Kind == store.KindTranscribe,
-		Retry: buildHistoryRetryViewState(translator, entry, input.Retry),
+		ReadingFont: input.ReadingFont,
+		Retry:       buildHistoryRetryViewState(translator, entry, input.Retry),
 	}
 	if entry.Error != "" {
 		state.ErrorText = translator.T("Failed: %s", uitext.FirstLine(entry.Error))

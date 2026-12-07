@@ -14,6 +14,7 @@ import (
 type settingsAppearanceLocalUI struct {
 	theme        int
 	scale        int
+	font         int
 	sidebar      int
 	reduceMotion bool
 	opening      bool
@@ -41,6 +42,7 @@ func appearanceSettings(c *ui.Context, state settingsAppearanceViewState, action
 			actions.setInterfaceScale(state.ScaleValues[local.scale])
 		}
 	})
+	fontRow(c, state, actions, local)
 	sidebarRow(c, state, actions, local)
 	settingRow(c, "motion", i18n.T("Reduce motion"), i18n.T("Also follows the system setting."), func() {
 		if ui.Switch(c.Key("motion-switch"), &local.reduceMotion).Label(i18n.T("Reduce motion")).Changed() {
@@ -84,6 +86,26 @@ func appearanceSettings(c *ui.Context, state settingsAppearanceViewState, action
 			})
 		})
 	}
+}
+
+// fontRow chooses the reading font preset; when a custom font stack is set in
+// the settings document, it adds a temporary Custom segment and shows the
+// active stack underneath until the user picks a preset.
+func fontRow(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
+	title := i18n.T("Font")
+	tip := i18n.T("Used for live text, answer cards, history details, notes and meeting captions.")
+	control := func() {
+		if ui.Segmented(c.Key("font-seg"), &local.font, state.FontOptions...).Label(title).Changed() {
+			if local.font >= 0 && local.font < len(state.FontValues) {
+				actions.setFont(state.FontValues[local.font])
+			}
+		}
+	}
+	if state.CustomFont != "" {
+		settingRowNoteTip(c, "font", title, tip, state.CustomFont, control)
+		return
+	}
+	settingRow(c, "font", title, tip, control)
 }
 
 // sidebarRow chooses the sidebar's layout: automatic, names and icons,

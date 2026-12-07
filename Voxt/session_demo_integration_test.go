@@ -37,7 +37,7 @@ func TestSessionDemoSwitchesFixtures(t *testing.T) {
 	host.sessionCardUI.langOpen = true
 	host.sessionCardUI.quotesOpen = map[int]bool{99: true}
 	host.sessionMemory = sessionOverlayLayoutMemory{LiveID: "stale", LiveWidth: 999, StreamHeight: 99}
-	host.sessionMeasurements[liveTextKey("stale")] = ovMeasured{w: 99, h: 99}
+	host.sessionMeasurements[liveTextKey("stale", "")] = ovMeasured{w: 99, h: 99}
 	host.sessionLayout.Width = 999
 	initial := host.selected
 	host.selectMeetingFixture(1)

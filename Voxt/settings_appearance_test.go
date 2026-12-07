@@ -13,7 +13,9 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 func TestAppearancePalette(t *testing.T) {
@@ -486,4 +488,109 @@ func TestSnapshotsPalettePreviews(t *testing.T) {
 		a.colorEditorOpen = false
 		save("collapsed")
 	})
+}
+
+func TestAppearanceFont(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/appearance")
+	frames(tt)
+
+	if !hasExact(tt, "Font") || !hasExact(tt, "Sans") || !hasExact(tt, "Serif") || !hasExact(tt, "Mono") {
+		t.Fatalf("Font segmented options missing: %q", tt.Texts())
+	}
+
+	// Seed overlay & pill measurement caches plus open reading pages to verify invalidation & propagation.
+	a.ov.textW = map[ovSized]ovMeasured{liveTextKey("stale", ""): {w: 100, h: 20}}
+	a.ov.live.id, a.ov.live.w = "s1", 240
+	a.ov.stream.h = 88
+	a.pill.textW = map[ovSized]ovMeasured{liveTextKey("stale", ""): {w: 100, h: 20}}
+	a.pill.live.id, a.pill.live.w = "s1", 240
+	a.mv.detail = &meetingDetail{id: "m1", meeting: store.Meeting{ID: "m1", Title: "Sync"}}
+	a.rebuildMeetingDetail()
+
+	click(t, tt, "Serif")
+	frames(tt)
+	if got := a.settings.Get().Appearance.Font; got != settings.FontSerif {
+		t.Fatalf("saved font = %q, want %q", got, settings.FontSerif)
+	}
+	wantSerif := settings.ResolveFont(settings.FontSerif)
+	if a.ov.textW != nil || a.ov.live.w != 0 || a.ov.stream.h != 0 || a.pill.textW != nil || a.pill.live.w != 0 {
+		t.Fatalf("font change did not clear overlay caches: ov=%v/%d/%g pill=%v/%d", a.ov.textW, a.ov.live.w, a.ov.stream.h, a.pill.textW, a.pill.live.w)
+	}
+	if got := a.currentSessionOverlayLayout().ReadingFont; got != wantSerif {
+		t.Fatalf("overlay ReadingFont = %q, want %q", got, wantSerif)
+	}
+	if got := a.currentPillOverlayLayout().ReadingFont; got != wantSerif {
+		t.Fatalf("pill ReadingFont = %q, want %q", got, wantSerif)
+	}
+	if got := a.boxViewState().ReadingFont; got != wantSerif {
+		t.Fatalf("rewrite box ReadingFont = %q, want %q", got, wantSerif)
+	}
+	if got := a.overlaySettingsModel().Font; got != wantSerif {
+		t.Fatalf("overlay preview Font = %q, want %q", got, wantSerif)
+	}
+	if a.mv.detailView == nil || a.mv.detailView.ReadingFont != wantSerif {
+		t.Fatalf("meeting detail ReadingFont = %+v, want %q", a.mv.detailView, wantSerif)
+	}
+	if got := a.notesPageModel(settingsFixtureNow).ReadingFont; got != wantSerif {
+		t.Fatalf("notes ReadingFont = %q, want %q", got, wantSerif)
+	}
+	tryState, _ := a.tryCardState(a.featureTryOptions(hotkey.Transcribe))
+	if tryState.ReadingFont != wantSerif {
+		t.Fatalf("try card ReadingFont = %q, want %q", tryState.ReadingFont, wantSerif)
+	}
+	// Overlay theme chrome stays default sans (content-only scope).
+	if got := overlayTheme(a.prefs.Appearance.Palette, a.prefs.Overlay.Dark).Font; got != "" {
+		t.Fatalf("overlay theme font = %q, want empty (content-only)", got)
+	}
+	a.hist.list = []store.Entry{{ID: "h1", Kind: store.KindTranscribe, Result: "Hello world"}}
+	a.histUI.sel = "h1"
+	if hist := a.historyPageModel(settingsFixtureNow); hist.Detail == nil || hist.Detail.ReadingFont != wantSerif {
+		t.Fatalf("history detail ReadingFont = %+v, want %q", hist.Detail, wantSerif)
+	}
+	if got := readingWeight(wantSerif, 500); got != 400 {
+		t.Fatalf("readingWeight(serif, 500) = %d, want 400", got)
+	}
+	if got := readingWeight("", 500); got != 500 {
+		t.Fatalf("readingWeight(default, 500) = %d, want 500", got)
+	}
+
+	click(t, tt, "Mono")
+	frames(tt)
+	if got := a.settings.Get().Appearance.Font; got != settings.FontMono {
+		t.Fatalf("saved Mono font = %q, want %q", got, settings.FontMono)
+	}
+	if got := a.currentSessionOverlayLayout().ReadingFont; got != "monospace" {
+		t.Fatalf("overlay Mono ReadingFont = %q, want monospace", got)
+	}
+
+	// Custom font stack from settings shows a temporary Custom segment and stack caption.
+	const customStack = "LXGW WenKai, Georgia"
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.Font = customStack })
+	frames(tt)
+	if !hasExact(tt, "Custom") || !hasExact(tt, customStack) {
+		t.Fatalf("custom font UI did not show Custom segment and stack: %q", tt.Texts())
+	}
+	if got := a.currentSessionOverlayLayout().ReadingFont; got != customStack {
+		t.Fatalf("overlay custom ReadingFont = %q, want %q", got, customStack)
+	}
+
+	// Picking a preset replaces the custom stack and removes the temporary Custom segment.
+	click(t, tt, "Sans")
+	frames(tt)
+	if got := a.settings.Get().Appearance.Font; got != settings.FontDefault {
+		t.Fatalf("saved Sans font = %q, want empty", got)
+	}
+	if hasExact(tt, customStack) {
+		t.Fatalf("custom font stack stayed visible after switching to Sans: %q", tt.Texts())
+	}
+
+	// Reset look restores default font.
+	click(t, tt, "Serif")
+	frames(tt)
+	a.resetLook()
+	frames(tt)
+	if got := a.settings.Get().Appearance.Font; got != settings.FontDefault {
+		t.Fatalf("font after resetLook = %q, want empty", got)
+	}
 }

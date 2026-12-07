@@ -19,6 +19,25 @@ func (a *app) setInterfaceScale(scale float64) {
 	a.updateSettings(func(current *settings.Settings) { current.Appearance.Scale = scale })
 }
 
+func (a *app) setFont(font string) {
+	a.updateSettings(func(current *settings.Settings) { current.Appearance.Font = font })
+}
+
+// fontChanged clears cached overlay text measurements and redraws floating
+// windows and open meeting details in the new reading font.
+func (a *app) fontChanged() {
+	a.ov.textW = nil
+	a.ov.live.id, a.ov.live.w = "", 0
+	a.ov.stream.h = 0
+	a.pill.textW = nil
+	a.pill.live.id, a.pill.live.w = "", 0
+	if a.mv.detail != nil {
+		a.rebuildMeetingDetail()
+	}
+	a.overlayStyleChanged()
+	a.invalidatePaletteOverlays()
+}
+
 func (a *app) setSidebarChoice(choice string) {
 	a.updateSettings(func(current *settings.Settings) {
 		switch choice {
