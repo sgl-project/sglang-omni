@@ -41,6 +41,7 @@ from sglang_omni.models.fishaudio_drama3.model_inputs import (
 )
 from sglang_omni.models.fishaudio_drama3.request_builders import Drama3RequestData
 from sglang_omni.models.fishaudio_drama3.sglang_model import Drama3ForCausalLM
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import SchedulerRequest
 from sglang_omni.vendor.sglang.core import (
@@ -85,7 +86,9 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
                 f"Drama 3 needs the hybrid linear-attention backend; got "
                 f"{type(attention_backend).__name__}"
             )
-        elif not isinstance(attention_backend.full_attn_backend, TritonAttnBackend):
+        elif not current_platform.is_npu() and not isinstance(
+            attention_backend.full_attn_backend, TritonAttnBackend
+        ):
             raise RuntimeError(
                 f"Drama 3 needs triton for full attention; got "
                 f"{type(attention_backend.full_attn_backend).__name__}"

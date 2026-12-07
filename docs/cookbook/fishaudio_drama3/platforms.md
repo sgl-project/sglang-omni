@@ -6,7 +6,7 @@ orphan: true
 
 [Back to the Fish Audio Drama 3 quick start](../fishaudio_drama3.md).
 
-The CUDA server on the [Fish Audio Drama 3](../fishaudio_drama3.md) page is the primary path. This page covers the native Apple Silicon runtime.
+The CUDA server on the [Fish Audio Drama 3](../fishaudio_drama3.md) page is the primary path. This page covers the native Apple Silicon runtime and the Ascend NPU server.
 
 ## Apple Silicon: native MLX
 
@@ -65,3 +65,18 @@ The limit is not a process or GPU memory cap. Resident model weights, output ten
 `fishaudio_drama3_experts_test` is an explicit CMake target; pass a disposable fixture directory as its only argument. It generates small safetensors files and checks actual MLX loading, excluded payload reads, cache limits, pinning, eviction, failed reads, and resident/cached quantized execution. These fixtures do not establish complete checkpoint/audio parity or real-model throughput; run the checkpoint parity suite separately before relying on the option in production.
 
 `fishaudio_drama3_codec_test` is an optional local CMake target taking a checkpoint directory, saved codes JSON, output prefix, block frame count, `budget` or `resident`, and `success` or `failure`. It exercises the production codec decoder with actual weights, checks the cache target during decoding and restoration afterward, and can raise a callback exception after actual MLX evaluation. Codec-only checks do not establish full-model streaming, long-runtime, or request-cancellation behavior.
+
+## Ascend NPU
+
+Drama 3 serves on a single Ascend910_9362 (A3, 64 GiB HBM) chip with the `fishaudio/drama-3-int4` checkpoint. The FP8 checkpoint is not supported on the Ascend path; use `fishaudio/drama-3-int4`.
+
+Use CANN 9.1, SGLang 0.5.23 with the Ascend backend, `torch_npu` 2.10, and the int4 checkpoint pinned in `examples/configs/drama3_tts_npu.yaml`:
+
+```bash
+sgl-omni serve \
+  --model-path fishaudio/drama-3-int4 \
+  --config examples/configs/drama3_tts_npu.yaml \
+  --port 8000
+```
+
+The config selects the `ascend` attention backend, 128-token KV pages, eager prefill, full decode NPUGraphs up to batch 8, BF16 GDN state, and an FP32 vocoder with a 0.19 memory fraction. Reference encoding and the non-streaming vocoder window also run as NPUGraphs. Prefill stays eager and first-frame graphs are not ported. The PyTorch sampler runs on NPU (the Triton sampler is not enabled) and masks residual-head logits outside the codec's 1,024 legal codes. The vocoder runs in FP32; FP16 on NPU is not validated.
