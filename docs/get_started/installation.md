@@ -28,15 +28,15 @@ The image includes UCX, SGLang, and CUDA.
 **Pull the image.**
 
 ```bash
-docker pull hongccc/sglang-omni:dev
+docker pull zhaochenyang20/sglang-omni:dev
 ```
 
 ````{note}
 The `:dev` tag moves with `main`. For reproducible runs, use the pulled image's
-repository digest in place of `hongccc/sglang-omni:dev` in both the pull and run commands:
+repository digest in place of `zhaochenyang20/sglang-omni:dev` in both the pull and run commands:
 
 ```bash
-docker image inspect --format '{{index .RepoDigests 0}}' hongccc/sglang-omni:dev
+docker image inspect --format '{{index .RepoDigests 0}}' zhaochenyang20/sglang-omni:dev
 ```
 ````
 
@@ -49,7 +49,7 @@ docker run -it \
     --ipc host \
     --network host \
     --privileged \
-    hongccc/sglang-omni:dev \
+    zhaochenyang20/sglang-omni:dev \
     /bin/zsh
 ```
 

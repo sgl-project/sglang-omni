@@ -289,7 +289,7 @@ that have cost time:
 
 ## The CI image
 
-GPU CI runs inside `hongccc/sglang-omni`, pinned by digest in every
+GPU CI runs inside `zhaochenyang20/sglang-omni`, pinned by digest in every
 workflow. The base image installs its Python with uv, so `/usr/bin/python3`
 is a wrapper for the `/opt/sglang` interpreter; the CI virtualenv is created
 from `/opt/sglang/bin/python3` with system site-packages and
