@@ -147,8 +147,14 @@ func iconButton(c *ui.Context, ic icons.Icon, tip string) ui.Element {
 // iconButtonSized is iconButton in a box of size DIPs, its icon glyph
 // DIPs: a smaller one sits in a row.
 func iconButtonSized(c *ui.Context, ic icons.Icon, tip string, size, glyph float32) ui.Element {
+	return iconButtonBase(c, ic, tip, size, glyph).Tooltip(tip)
+}
+
+// iconButtonBase builds iconButtonSized without attaching a default tooltip,
+// for callers that place the tooltip themselves (such as the icon rail).
+func iconButtonBase(c *ui.Context, ic icons.Icon, label string, size, glyph float32) ui.Element {
 	t := c.Theme()
-	b := ghostBase(c).Size(px(t, size), px(t, size)).Center().Label(tip).Tooltip(tip)
+	b := ghostBase(c).Size(px(t, size), px(t, size)).Center().Label(label)
 	b.Children(func() {
 		col := tok(t).Text2
 		if b.Hovered() {

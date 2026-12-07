@@ -2,8 +2,11 @@ package main
 
 import (
 	"fmt"
+	"image"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -112,4 +115,90 @@ func TestStartHidden(t *testing.T) {
 	if startHidden(true, settings.General{MenuBar: false, CloseToTray: true}) || startHidden(true, settings.General{MenuBar: true}) {
 		t.Error("a window that would not come back")
 	}
+}
+
+// TestRailTooltipsShowBesideIcons covers #5060: hovering the top icon of the
+// collapsed sidebar must not draw its tooltip over the title bar's window
+// buttons, and rail icon hints must appear beside the icon column.
+func TestRailTooltipsShowBesideIcons(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	tt.SetTitleBar(ui.TitleBar{Left: 78, Height: titleBarHeight})
+	a.updateSettings(func(s *settings.Settings) {
+		s.Appearance.Rail, s.Appearance.RailChosen = true, true
+	})
+	frames(tt)
+
+	topBtn, ok := tt.Find("Show sidebar")
+	if !ok {
+		t.Fatal("Show sidebar button is missing")
+	}
+	tt.Move(topBtn.X+topBtn.W/2, topBtn.Y+topBtn.H/2)
+	frames(tt)
+	before := cloneRGBA(tt.Image())
+
+	tt.Advance(time.Second)
+	frames(tt)
+	after := tt.Image()
+
+	diff, changed := diffBounds(before, after, 20)
+	if !changed {
+		t.Fatal("Show sidebar tooltip did not appear")
+	}
+	if diff.Min.Y < int(titleBarHeight) {
+		t.Errorf("Show sidebar tooltip overlaps the title bar: diff=%v, titleBarHeight=%v", diff, titleBarHeight)
+	}
+	if diff.Min.X < int(topBtn.X+topBtn.W) {
+		t.Errorf("Show sidebar tooltip is not to the right of the icon: diff=%v, button=%+v", diff, topBtn)
+	}
+
+	// Other rail icons also show their hints beside the rail rather than over the icon above.
+	searchBtn, ok := tt.Find("Command palette")
+	if !ok {
+		t.Fatal("Command palette button is missing")
+	}
+	tt.Move(searchBtn.X+searchBtn.W/2, searchBtn.Y+searchBtn.H/2)
+	tt.Advance(time.Second)
+	frames(tt)
+	tip, ok := tt.Find("Command palette (⌘K)")
+	if !ok {
+		t.Fatal("Command palette tooltip did not appear")
+	}
+	if tip.X < searchBtn.X+searchBtn.W {
+		t.Errorf("Command palette tooltip is not to the right of the icon: tip=%+v, button=%+v", tip, searchBtn)
+	}
+}
+
+func diffBounds(a, b *image.RGBA, threshold int) (image.Rectangle, bool) {
+	bounds := a.Bounds()
+	minX, minY := bounds.Max.X, bounds.Max.Y
+	maxX, maxY := bounds.Min.X, bounds.Min.Y
+	changed := false
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			ca, cb := a.RGBAAt(x, y), b.RGBAAt(x, y)
+			if absDiff(ca.R, cb.R) > threshold || absDiff(ca.G, cb.G) > threshold || absDiff(ca.B, cb.B) > threshold || absDiff(ca.A, cb.A) > threshold {
+				changed = true
+				if x < minX {
+					minX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if x+1 > maxX {
+					maxX = x + 1
+				}
+				if y+1 > maxY {
+					maxY = y + 1
+				}
+			}
+		}
+	}
+	return image.Rect(minX, minY, maxX, maxY), changed
+}
+
+func absDiff(a, b uint8) int {
+	if a > b {
+		return int(a - b)
+	}
+	return int(b - a)
 }
