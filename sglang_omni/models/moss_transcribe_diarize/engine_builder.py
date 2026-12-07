@@ -41,6 +41,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 
 if TYPE_CHECKING:
+
     from sglang_omni.models.moss_transcribe_diarize.sglang_model import (
         MossTranscribeDiarizeForConditionalGeneration,
     )
@@ -194,6 +195,7 @@ class MossTranscribeDiarizeEngineBuilder(
         # default prefill to Triton until the affected stack is fixed.
         if (
             current_platform.is_rocm()
+            and not self.uses_cpu()
             and is_gfx95_supported()
             and get_hip_version()[:2] == (7, 2)
         ):
@@ -260,9 +262,8 @@ class MossTranscribeDiarizeEngineBuilder(
 
         if current_platform.is_rocm() and not self.uses_cpu():
             decode_attention_backend = overrides.get(
-                "decode_attention_backend",
-                overrides.get("attention_backend"),
-            )
+                "decode_attention_backend"
+            ) or overrides.get("attention_backend")
             if decode_attention_backend in (None, "auto", "aiter"):
                 # Dynamo tracing into AITER's paged_attention_ragged fails on
                 # torch.Stream / ctypes pointer casts during decode HIP graph

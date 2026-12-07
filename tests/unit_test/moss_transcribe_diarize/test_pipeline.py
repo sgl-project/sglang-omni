@@ -52,6 +52,7 @@ from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 def isolate_platform_attention_defaults_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: False)
     monkeypatch.setattr(
         platforms.current_platform, "get_attention_defaults", lambda gpu_id: {}
     )
@@ -99,7 +100,6 @@ def test_moss_transcribe_diarize_prefill_backend_policy(
     monkeypatch: pytest.MonkeyPatch, is_cuda: bool, expected_backend: str
 ) -> None:
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: is_cuda)
-    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: False)
     builder = make_moss_engine_builder()
 
     assert type(builder).supports_breakable_prefill_cuda_graph is True
@@ -161,13 +161,10 @@ def test_moss_transcribe_diarize_applies_platform_attention_defaults_on_consumer
     assert queried_gpu_ids == [1, 1]
 
 
-def test_moss_transcribe_diarize_compile_cap_survives_batch_overrides(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_moss_transcribe_diarize_compile_cap_survives_batch_overrides() -> None:
     """torch_compile_max_bs must bind to the named builder parameter. If it
     ever lands in **stage_defaults instead, the merge silently replaces the
     stage cap with max_running_requests."""
-    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: False)
     builder = make_moss_engine_builder()
 
     overrides = build_generation_batch_overrides(
@@ -780,7 +777,6 @@ def test_torch_compile_is_turned_off_only_under_the_draft(
     """On SGLang 0.5.23 compile made the draft about four times slower at concurrency 1, while it still speeds up decode without a draft."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
     monkeypatch.setattr(engine_builder.current_platform, "is_npu", lambda: False)
-    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: False)
     write_speculators_config(tmp_path)
     overrides: dict[str, object] = {"enable_torch_compile": True}
     if with_draft:
@@ -803,7 +799,6 @@ def test_torch_compile_is_off_on_npu(monkeypatch: pytest.MonkeyPatch) -> None:
     """Compile cannot trace the fused NPU QKV path, so it aborts decode graphs."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: False)
     monkeypatch.setattr(engine_builder.current_platform, "is_npu", lambda: True)
-    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: False)
     overrides: dict[str, object] = {"enable_torch_compile": True}
 
     make_moss_engine_builder().adjust_overrides(overrides)
@@ -1082,7 +1077,8 @@ def test_processor_compat_ignores_missing_additional_chat_templates(
 
     def missing_templates(*args: object, **_kwargs: object) -> list[str]:
         raise repo_not_found(
-            "https://huggingface.co/api/models/repo/tree/main/additional_chat_templates"
+            "https://huggingface.co/api/models/repo/tree/main/"
+            "additional_chat_templates"
         )
 
     monkeypatch.setattr(processing_utils, "list_repo_templates", missing_templates)
@@ -1315,27 +1311,38 @@ def test_early_request_builds_default_on_only_with_a_draft(
 
 
 @pytest.mark.parametrize(
-    ("is_rocm", "gfx95_supported", "hip_version", "expected_backend"),
+    ("is_rocm", "device", "gfx95_supported", "hip_version", "expected_backend"),
     [
-        (True, True, (7, 2, 0), "triton"),
-        (False, True, (7, 2, 0), None),
-        (True, False, (7, 2, 0), None),
-        (True, True, (7, 1, 0), None),
-        (True, True, (7, 3, 0), None),
+        (True, "cuda:0", True, (7, 2, 0), "triton"),
+        (True, "cpu", True, (7, 2, 0), None),
+        (False, "cuda:0", True, (7, 2, 0), None),
+        (True, "cuda:0", False, (7, 2, 0), None),
+        (True, "cuda:0", True, (7, 1, 0), None),
+        (True, "cuda:0", True, (7, 3, 0), None),
     ],
 )
 def test_moss_td_defaults_prefill_to_triton_only_on_rocm_72_gfx95(
     monkeypatch: pytest.MonkeyPatch,
     is_rocm: bool,
+    device: str,
     gfx95_supported: bool,
     hip_version: tuple[int, int, int],
     expected_backend: str | None,
 ) -> None:
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: False)
     monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: is_rocm)
-    monkeypatch.setattr(engine_builder, "is_gfx95_supported", lambda: gfx95_supported)
+    monkeypatch.setattr(
+        engine_builder,
+        "is_gfx95_supported",
+        (
+            (lambda: pytest.fail("CPU stage must not probe gfx95 support"))
+            if device == "cpu"
+            else (lambda: gfx95_supported)
+        ),
+    )
     monkeypatch.setattr(engine_builder, "get_hip_version", lambda: hip_version)
     builder = make_moss_engine_builder()
+    builder.device = device
 
     defaults = builder.generation_defaults(dtype="bfloat16")
 
@@ -1370,6 +1377,11 @@ def test_moss_td_explicit_prefill_backend_overrides_rocm_default(
         ({"attention_backend": "aiter"}, "cuda:0", False),
         ({"prefill_attention_backend": "triton"}, "cuda:0", False),
         ({"attention_backend": "triton"}, "cuda:0", True),
+        (
+            {"attention_backend": "triton", "decode_attention_backend": None},
+            "cuda:0",
+            True,
+        ),
         ({"decode_attention_backend": "triton"}, "cuda:0", True),
         ({}, "cpu", True),
     ],
