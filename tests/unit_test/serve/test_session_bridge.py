@@ -27,6 +27,8 @@ from sglang_omni.proto.streams import (
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_SCREEN,
+    REPLY_TRACE,
+    REPLY_WORD_TIMING,
     SESSION_CONTROL,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -53,12 +55,14 @@ from sglang_omni.serve.realtime.output import (
     ResponseProgress,
     ResponseScreen,
     ResponseStarted,
+    ResponseTrace,
     SpeechStarted,
     SpeechStopped,
     TextDelta,
     TextFinished,
     TurnFailure,
 )
+from sglang_omni.serve.realtime.projection import project_output
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.session_bridge import SessionBridge, capabilities_of
 from sglang_omni.serve.realtime.session_deployment import build_realtime_deployment
@@ -292,27 +296,106 @@ async def test_reply_progress_maps_to_the_open_response_of_its_turn():
     await h.open()
     h.client.control(TURN_STARTED, turn=3)
     h.client.emit(TEXT, TEXT_DELTA, {"text": "One, two."}, turn=3)
-    h.client.control(REPLY_PROGRESS, turn=3, text_end=4, audio_ms=500.0, aligned=True)
+    h.client.control(REPLY_PROGRESS, turn=3, text_end=4, audio_ms=500.0)
+    h.client.control(
+        REPLY_WORD_TIMING,
+        turn=3,
+        text_start=5,
+        text_end=8,
+        audio_start_ms=600.0,
+        audio_ms=800.0,
+        span_text_end=12,
+        aligned=True,
+    )
     h.client.control(REPLY_PROGRESS, turn=2, text_end=9, audio_ms=900.0)
+    h.client.control(REPLY_SCREEN, turn=3, text="Written details.")
+    h.client.control(REPLY_SCREEN, turn=2, text="Another turn.")
     h.client.control(TURN_DONE, turn=3)
     h.client.control(REPLY_PROGRESS, turn=3, text_end=9, audio_ms=1000.0)
     await settle()
     assert [event for event in h.published if isinstance(event, ResponseProgress)] == [
-        ResponseProgress("resp_0", "item_0", 4, 500.0, aligned=True)
+        ResponseProgress("resp_0", "item_0", 4, 500.0),
+        ResponseProgress("resp_0", "item_0", 8, 800.0, True, 5, 600.0, 12),
+    ]
+    assert [event for event in h.published if isinstance(event, ResponseScreen)] == [
+        ResponseScreen("resp_0", "item_0", "Written details.")
     ]
     await h.bridge.close()
 
 
 @pytest.mark.asyncio
-async def test_reply_screen_maps_to_the_open_response_of_its_turn():
+async def test_reply_trace_projects_only_timing_for_the_open_response() -> None:
     h = Harness()
     await h.open()
     h.client.control(TURN_STARTED, turn=3)
-    h.client.control(REPLY_SCREEN, turn=3, text="Written details.")
-    h.client.control(REPLY_SCREEN, turn=2, text="Another turn.")
+    h.client.control(REPLY_TRACE, turn=2, stage="llm.done", server_ms=1.0)
+    h.client.control(
+        REPLY_TRACE,
+        turn=3,
+        stage="tts.pcm_progress",
+        server_ms=1.25,
+        span_text_end=7,
+        audio_ms=720.0,
+        pcm="sensitive audio",
+    )
+    h.client.control(
+        REPLY_TRACE,
+        turn=3,
+        stage="tts.done",
+        server_ms=1.5,
+        span_text_end=7,
+        leading_quiet_ms=0.0,
+        trailing_quiet_ms=3.0,
+        pcm="sensitive audio",
+    )
+    h.client.control(
+        REPLY_TRACE,
+        turn=3,
+        stage="tts.emit",
+        server_ms=2.0,
+        span_text_end=7,
+        audio_ms=0.0,
+        audible_start_ms=5.5,
+        audible_end_ms=250.0,
+        inserted_pause_ms=0.0,
+        text="sensitive text",
+    )
+    h.client.control(TURN_INTERRUPTED, turn=3)
+    h.client.control(REPLY_TRACE, turn=3, stage="tts.done", server_ms=3.0)
     await settle()
-    assert [event for event in h.published if isinstance(event, ResponseScreen)] == [
-        ResponseScreen("resp_0", "item_0", "Written details.")
+    assert [
+        project_output(event)
+        for event in h.published
+        if isinstance(event, ResponseTrace)
+    ] == [
+        {
+            "type": "sglang.response.trace",
+            "response_id": "resp_0",
+            "stage": "tts.pcm_progress",
+            "server_ms": 1.25,
+            "span_text_end": 7,
+            "audio_ms": 720.0,
+        },
+        {
+            "type": "sglang.response.trace",
+            "response_id": "resp_0",
+            "stage": "tts.done",
+            "server_ms": 1.5,
+            "span_text_end": 7,
+            "leading_quiet_ms": 0.0,
+            "trailing_quiet_ms": 3.0,
+        },
+        {
+            "type": "sglang.response.trace",
+            "response_id": "resp_0",
+            "stage": "tts.emit",
+            "server_ms": 2.0,
+            "span_text_end": 7,
+            "audio_ms": 0.0,
+            "audible_start_ms": 5.5,
+            "audible_end_ms": 250.0,
+            "inserted_pause_ms": 0.0,
+        },
     ]
     await h.bridge.close()
 

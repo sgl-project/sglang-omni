@@ -261,7 +261,7 @@ class SpokenTextReader:
 class DialogConfig(ComponentConfig):
     """Conversation history; one messages chunk per answered utterance.
 
-    speech_tool names the tool the generator speaks through; without it the synthesizer reads the generator's text. max_inferences_per_utterance bounds how many times the model is prompted for one utterance, so calls that keep being refused or failing cannot go on forever.
+    speech_tool names the tool the generator speaks through; without it the synthesizer reads the generator's text. max_inferences_per_utterance bounds how many times the model is prompted for one utterance, so calls that keep being refused or failing cannot go on forever. prefill_history sends the committed conversation to a prefix-caching chat service when the utterance ends, while the recognizer transcribes it.
     """
 
     kind: Literal["dialog"] = "dialog"
@@ -270,6 +270,7 @@ class DialogConfig(ComponentConfig):
     max_history_chars: int = Field(default=MAX_HISTORY_CHARS, gt=0)
     max_text_chars: int = Field(default=16000, gt=0)
     speech_tool: str | None = None
+    prefill_history: bool = False
     max_inferences_per_utterance: int = Field(default=4, gt=0)
 
 
@@ -516,6 +517,18 @@ class Dialog(StreamComponent):
                 pass
         elif control_type(chunk) in (SPEECH_STOPPED, COMMIT):
             self.is_user_speaking = False
+            if self.config.prefill_history and self.reply is None and not self.waiting:
+                self.emit(
+                    messages_chunk(
+                        prompt_messages(self.messages),
+                        turn=None,
+                        tool_choice=(
+                            SPEECH_TOOL_CHOICE if self.config.speech_tool else None
+                        ),
+                    )
+                )
+            else:
+                pass
         elif (
             control_type(chunk) == REPLY_DELIVERED
             and self.truncatable is not None
@@ -673,11 +686,14 @@ class Dialog(StreamComponent):
             pass
         speech = self.speech
         delta = text[len(speech.text) :]
-        if delta or speech_text_complete:
+        if delta:
             speech.text = text
             self.record_streamed_calls(
                 [ToolCall(id=call.id, name=call.name, arguments={"text": text})]
             )
+        else:
+            pass
+        if delta or speech_text_complete:
             self.emit(
                 tool_call_chunk(
                     [ToolCall(id=call.id, name=call.name, arguments={"text": delta})],
