@@ -358,7 +358,6 @@ class OmniSchedulerArguments(TypedDict, Generic[RequestDataT], total=False):
     stream_done_handler: Callable[[RequestDataT | SGLangARRequestData], None] | None
     abort_callback: Callable[[str], None] | None
     request_finished_callback: Callable[[str], None] | None
-    enable_overlap: bool
     enable_async_decode: bool
     enable_plain_fallback: bool
     async_decode_min_batch_size: int
@@ -444,7 +443,6 @@ class OmniScheduler(Generic[RequestDataT]):
         ) = None,
         abort_callback: Callable[[str], None] | None = None,
         request_finished_callback: Callable[[str], None] | None = None,
-        enable_overlap: bool = False,
         enable_async_decode: bool = False,
         enable_plain_fallback: bool = False,
         async_decode_min_batch_size: int = 1,
@@ -568,10 +566,9 @@ class OmniScheduler(Generic[RequestDataT]):
             pass
         if tp_worker.speculative_worker is not None:
             enable_async_decode = resolve_speculative_async_decode(enable_async_decode)
-            enable_overlap = resolve_speculative_async_decode(enable_overlap)
         else:
             pass
-        self.enable_overlap = enable_overlap or (
+        self.enable_overlap = (
             tp_worker.speculative_worker is not None and enable_async_decode
         )
         self.enable_async_decode = enable_async_decode
@@ -594,13 +591,6 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         self.request_build_admission_wait_s = request_build_admission_wait_s
-        if self.enable_overlap and tp_worker.speculative_worker is None:
-            raise ValueError(
-                "enable_overlap requires a speculative worker; use "
-                "enable_async_decode for ordinary decoding"
-            )
-        else:
-            pass
 
         # Range and type are enforced at configuration validation
         # (FactoryArgs); only the TP interaction is this scheduler's call.
@@ -802,7 +792,6 @@ class OmniScheduler(Generic[RequestDataT]):
                 or not current_platform.is_cuda()
                 or server_args.tp_size != 1
                 or self.pp_size != 1
-                or self.enable_overlap
                 or self.enable_async_decode
                 or server_args.enable_mixed_chunk
                 or get_prefill_cuda_graph_backend(server_args)
@@ -986,7 +975,6 @@ class OmniScheduler(Generic[RequestDataT]):
         bridge = SGLangExecutionBridge(
             device=torch.device(self.device),
             worker=self.tp_worker,
-            spec_algorithm=SpeculativeAlgorithm.NONE,
             future_map=self.plain_future_map,
         )
         model_runner.async_enabled = (
@@ -3455,23 +3443,14 @@ class OmniScheduler(Generic[RequestDataT]):
         return result
 
     def publish_verify_requests(self, batch: ScheduleBatch) -> None:
-        """Hand this step's verify its requests in row order, when the runner hooks, penalizes or masks verify rows."""
-        if (
-            self.model_runner.speculative_verify_takes_logits_hooks
+        """Hand this step's verify its requests in row order, when the runner hooks, penalizes or masks verify rows; an earlier step's list would otherwise penalize or mask this step's rows."""
+        self.tp_worker.speculative_target_worker.verify_requests = (
+            self.build_sched_output(batch).requests
+            if self.model_runner.speculative_verify_takes_logits_hooks
             or self.model_runner.speculative_penalized_rows(batch.reqs)
             or self.model_runner.speculative_masks_min_p_of(batch.reqs)
-        ):
-            self.tp_worker.speculative_target_worker.verify_requests = (
-                self.build_sched_output(batch).requests
-            )
-        elif (
-            self.model_runner.speculative_repetition_penalty_owner == "verify_logits"
-            or self.model_runner.speculative_verify_masks_min_p
-        ):
-            # An earlier step's list would penalize or mask this step's rows.
-            self.tp_worker.speculative_target_worker.verify_requests = []
-        else:
-            pass
+            else []
+        )
 
     def build_sched_output(self, batch):
         """Wrap a ScheduleBatch into the SchedulerOutput the model runner
@@ -5272,8 +5251,6 @@ class OmniScheduler(Generic[RequestDataT]):
         return (
             mode is not None
             and mode.is_extend()
-            and not mode.is_target_verify()
-            and not mode.is_draft_extend_v2()
             and self.chunked_req is None
             and batch.chunked_req is None
             and not batch.decoding_reqs

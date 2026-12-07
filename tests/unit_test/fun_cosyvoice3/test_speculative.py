@@ -923,7 +923,8 @@ def test_materialized_draft_names_the_stage_vocabulary_layout(tmp_path: Path) ->
         )
     )
 
-    draft_dir = materialize_draft_checkpoint(str(source), None)
+    draft_checkpoint = materialize_draft_checkpoint(str(source), None)
+    draft_dir = draft_checkpoint.name
 
     config = json.loads((Path(draft_dir) / "config.json").read_text())
     assert config["architectures"] == [DRAFT_ARCHITECTURE]
@@ -977,7 +978,7 @@ def materialized_draft(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(
         dspark_draft,
         "materialize_draft_checkpoint",
-        lambda draft_model_path, revision: draft_dir,
+        lambda draft_model_path, revision: SimpleNamespace(name=draft_dir),
     )
     return draft_dir
 

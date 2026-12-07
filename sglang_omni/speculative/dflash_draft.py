@@ -15,7 +15,6 @@ from collections.abc import Iterable
 from tempfile import TemporaryDirectory
 
 import torch
-from huggingface_hub import snapshot_download
 from sglang.srt.environ import envs
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.models.dflash import DFlashDraftModel
@@ -23,6 +22,11 @@ from sglang.srt.runtime_context import get_exec
 from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
 from torch import nn
 from transformers import Qwen3Config
+
+from sglang_omni.speculative.draft_checkpoint import (
+    resolve_draft_directory,
+    write_draft_checkpoint,
+)
 
 DRAFT_ARCHITECTURE = "ReducedVocabularyDFlashDraftModel"
 SELECTOR_DRAFT_ARCHITECTURE = "DFlash2DraftModel"
@@ -41,11 +45,7 @@ def materialize_draft_checkpoint(
     links the original weights. Non-causal windows require the caller's opt-in.
     The caller releases it once the engine has loaded.
     """
-    source_dir = (
-        draft_model_path
-        if os.path.isdir(draft_model_path)
-        else snapshot_download(draft_model_path, revision=revision)
-    )
+    source_dir = resolve_draft_directory(draft_model_path, revision)
     with open(os.path.join(source_dir, "config.json")) as config_file:
         source_config = json.load(config_file)
     model_type = source_config.get("speculators_model_type")
@@ -95,18 +95,16 @@ def materialize_draft_checkpoint(
             draft_config["dflash_config"][key] = source_config[key]
     else:
         pass
-    draft_checkpoint = TemporaryDirectory(prefix="dflash-draft-")
-    with open(os.path.join(draft_checkpoint.name, "config.json"), "w") as config_file:
-        json.dump(draft_config, config_file, indent=2)
-    for file_name in os.listdir(source_dir):
-        if ".safetensors" in file_name:
-            os.symlink(
-                os.path.realpath(os.path.join(source_dir, file_name)),
-                os.path.join(draft_checkpoint.name, file_name),
-            )
-        else:
-            pass
-    return draft_checkpoint
+    return write_draft_checkpoint(
+        source_dir,
+        draft_config,
+        [
+            file_name
+            for file_name in os.listdir(source_dir)
+            if ".safetensors" in file_name
+        ],
+        prefix="dflash-draft-",
+    )
 
 
 def draft_worker_class(draft_checkpoint_dir: str) -> type[DFlashWorkerV2]:
