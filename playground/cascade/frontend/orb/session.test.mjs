@@ -222,6 +222,18 @@ test("a text-only reply remains visible before any audio or timing", () => {
   assert.deepEqual(session.captionParts("resp_0"), { heard: "Text only.", pending: "" });
 });
 
+test("a reply played to its end is heard to its last word, though its last point sits a rounding error past the played ms", () => {
+  for (const text of ["北京今天晴，最高气温十五度。", "我最近在读 Dune，你读过吗？"]) {
+    const length = [...text].length;
+    // The server sums audio_ms chunk by chunk, so the last point can sit a rounding error past the player's count.
+    const { session } = openSession(text, [{ textEnd: 6, audioMs: 900 }, { textEnd: length, audioMs: 2000.0000000000002 }]);
+    session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+    session.played("resp_0", 2000, false);
+    assert.deepEqual(session.captionParts("resp_0"), { heard: text, pending: "" });
+    assert.equal(session.heardEnd("resp_0"), length);
+  }
+});
+
 // The caption parts with each run of spaces left by a screen block read as one space.
 function captionWords(session, responseId) {
   const { heard, pending } = session.captionParts(responseId);

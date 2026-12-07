@@ -40,12 +40,17 @@ type Manager struct {
 	jobGen     int
 	segIdx     int
 	segWrites  sync.WaitGroup // segments on their way to the store
-	translator *LiveTranslator
+	// compressing are the kept recordings being compressed (compressLater).
+	compressing sync.WaitGroup
+	translator  *LiveTranslator
 	// translateMain is SetTranslate's main ("" for a target the user picked).
 	translateMain string
 	subs          []func(Snapshot)
 	releaseModels func()
 	problems      problemState
+	// summarizing holds the meetings whose transcript is being corrected
+	// and summarized after they ended (Summarizing).
+	summarizing map[string]bool
 }
 
 // NewManager returns a meeting manager from cfg.

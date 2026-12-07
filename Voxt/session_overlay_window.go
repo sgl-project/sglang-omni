@@ -6,7 +6,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // overlayState owns the session overlay's native and current-frame state.
@@ -37,6 +37,7 @@ type overlayState struct {
 		cardDragged    struct{ x, y int }
 		cardDraggedSet bool
 		cardHover      bool // the pointer is over the answer card: its letter keys bind
+		pointerWatch   bool // cardHovered looks again where a still pointer is (watchCardPointer)
 		resize         cardResize
 		style          mygo.VibrancyStyle
 		passThrough    bool
@@ -104,11 +105,11 @@ func (a *app) later(delay time.Duration, fn func()) {
 func (a *app) overlayModeNow() overlayMode {
 	snapshot := a.sess
 	live := snapshot.State.Live() && !snapshot.Try
-	// A Transcribe leaves the card on screen (wall 116): the card keeps
+	// A run without a card leaves the card on screen (wall 116, 177): the card keeps
 	// the overlay window, the session's pill gets its own (pillModeNow).
 	// A session without a card keeps the empty card, for its session row.
 	haveCard := a.answer.open || a.bgVisible() || a.emptyCard && !a.box.open
-	card := haveCard && (!live || a.cardSessionLive() || a.bgVisible() || snapshot.Kind == store.KindTranscribe)
+	card := haveCard && (!live || a.cardSessionLive() || a.bgVisible() || a.leavesCard(snapshot.Kind, snapshot.Try))
 	switch {
 	case a.notice != nil && a.notice.over:
 		return ovNotice
@@ -133,12 +134,12 @@ func (a *app) overlayModeNow() overlayMode {
 }
 
 // pillModeNow is what the session pill's own window shows (wall 116):
-// a Transcribe session's pill or a notice while the card holds the
+// a card-less session's pill or a notice while the card holds the
 // overlay window. The card's own session (its recording, its streaming
 // answer, whatever its kind) already shows in the card, never here.
 func (a *app) pillModeNow(main overlayMode) overlayMode {
 	snapshot := a.sess
-	if live := snapshot.State.Live() && !snapshot.Try; live && main != ovRecording && main != ovWorking && snapshot.Kind == store.KindTranscribe {
+	if live := snapshot.State.Live() && !snapshot.Try; live && main != ovRecording && main != ovWorking && a.leavesCard(snapshot.Kind, false) {
 		switch {
 		case snapshot.State == session.Delivering:
 			return ovHidden
@@ -346,7 +347,9 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Radius = faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h)
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay)
 	model.Palette = a.prefs.Appearance.Palette
+	model.DarkFace = a.prefs.Overlay.Dark
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
+	model.AlignLeft = a.prefs.Overlay.Align == settings.AlignLeft
 	model.Top = a.prefs.Overlay.Position == "top"
 	model.Reveal, model.Measured = a.ov.reveal, a.ov.textW
 	return model
@@ -439,7 +442,7 @@ func (a *app) syncOverlayMaterial() {
 	if a.ov.win == nil {
 		return
 	}
-	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h))
+	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h), a.prefs.Overlay.Dark)
 	if style != a.ov.style {
 		a.ov.style = style
 		a.ov.win.SetVibrancyStyle(style)
@@ -496,6 +499,11 @@ func (a *app) overlayRestyle() {
 		a.boxSync()
 	}
 	if !a.ov.shown {
+		// note (luojiaxuan): The pill window can show without the card's: while the Rewrite box
+		// holds the card (overlaySync's).
+		if a.pill.shown {
+			a.pillOverlaySync(a.ov.mode)
+		}
 		return
 	}
 	a.overlayDragged()
@@ -516,6 +524,21 @@ func (a *app) overlayRestyle() {
 	}
 	a.syncOverlayMaterial()
 	a.ov.win.Invalidate()
+}
+
+// note (luojiaxuan): overlayStyleChanged applies new overlay settings to every open overlay
+// window: the card, the Rewrite box and the pill (overlayRestyle), and the
+// meeting overlay and the meeting-detected card, whose blur takes the face's
+// radius and Colours when they sync. The meeting windows stay out of
+// overlayRestyle, which runs on every measured size.
+func (a *app) overlayStyleChanged() {
+	a.overlayRestyle()
+	if a.meetOvShown {
+		a.syncMeetingOverlay()
+	}
+	if a.ask.shown {
+		a.syncMeetingAsk()
+	}
 }
 
 // invalidatePaletteOverlays redraws the overlay windows in a new palette.

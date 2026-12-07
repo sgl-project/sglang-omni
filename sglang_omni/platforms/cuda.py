@@ -57,6 +57,205 @@ def is_fp8_cutlass_moe_supported() -> bool:
     )
 
 
+MODELOPT_FP4_QUANTIZATIONS = frozenset({"modelopt", "modelopt_fp4", "modelopt_mixed"})
+TRTLLM_MOE_BACKENDS = frozenset({"flashinfer_trtllm", "flashinfer_trtllm_routed"})
+TRTLLM_NVFP4_HIDDEN_ALIGNMENT = 512
+NON_GATED_MOE_ACTIVATIONS = frozenset({"relu2"})
+
+
+def is_sm100_device() -> bool:
+    """True on SM100-class Blackwell GPUs, excluding SM120."""
+    from sglang.srt.utils import is_sm100_supported
+
+    return bool(is_sm100_supported())
+
+
+def trtllm_nvfp4_non_gated_alignment(*, is_serialized: bool = True) -> int:
+    """Return SGLang's active TRT-LLM NVFP4 hidden alignment for non-gated MoE."""
+    from sglang.srt.environ import envs
+    from sglang.srt.layers.moe.moe_runner.flashinfer_trtllm import (
+        trtllm_nvfp4_hidden_alignment,
+    )
+
+    use_per_token = bool(
+        is_serialized and envs.SGLANG_FLASHINFER_NVFP4_PER_TOKEN_ACTIVATION.get()
+    )
+    return int(
+        trtllm_nvfp4_hidden_alignment(
+            use_per_token_activation=use_per_token,
+            is_gated=False,
+        )
+    )
+
+
+def is_flashinfer_cutedsl_nvfp4_w4a16_enabled() -> bool:
+    """True when the operator opted into CuTe-DSL W4A16 NVFP4 kernels."""
+    from sglang.srt.environ import envs
+
+    return bool(envs.SGLANG_FLASHINFER_CUTEDSL_NVFP4_W4A16.get())
+
+
+def resolve_modelopt_quant_dict(
+    model_config: ModelConfig,
+    quant_dict: Mapping[str, object] | None,
+) -> Mapping[str, object] | None:
+    """Resolve ModelOpt quant metadata from hf_config or hf_quant_config.json."""
+    if isinstance(quant_dict, Mapping):
+        return quant_dict
+    else:
+        pass
+    model_path = getattr(model_config, "model_path", None)
+    if isinstance(model_path, str):
+        quant_file = os.path.join(model_path, "hf_quant_config.json")
+        if os.path.isfile(quant_file):
+            import json
+
+            with open(quant_file, encoding="utf-8") as handle:
+                loaded = json.load(handle)
+            if isinstance(loaded, Mapping):
+                return loaded
+            else:
+                pass
+        else:
+            pass
+    else:
+        pass
+    return None
+
+
+def modelopt_quant_section_and_algo(
+    quant_dict: Mapping[str, object] | None,
+) -> tuple[Mapping[str, object] | None, str]:
+    """Extract the inner ModelOpt quant section and upper-cased quant_algo."""
+    quant_section: Mapping[str, object] | None = None
+    if isinstance(quant_dict, Mapping):
+        nested = quant_dict.get("quantization")
+        quant_section = nested if isinstance(nested, Mapping) else quant_dict
+    else:
+        pass
+    quant_algo = (
+        str(quant_section.get("quant_algo") or "").upper()
+        if quant_section is not None
+        else ""
+    )
+    return quant_section, quant_algo
+
+
+def is_modelopt_nvfp4_serialized(
+    effective_quantization: str | None,
+    quant_dict: Mapping[str, object] | None,
+) -> bool:
+    """True when ModelOpt NVFP4 weights come from serialized checkpoint scales."""
+    if effective_quantization not in MODELOPT_FP4_QUANTIZATIONS:
+        return False
+    else:
+        pass
+    quant_section, quant_algo = modelopt_quant_section_and_algo(quant_dict)
+    if quant_algo == "MIXED_PRECISION" or "NVFP4" in quant_algo:
+        return True
+    else:
+        pass
+    return effective_quantization == "modelopt_mixed" and quant_section is None
+
+
+def model_config_is_bfloat16(model_config: ModelConfig) -> bool:
+    """True when the resolved model activation dtype is torch.bfloat16."""
+    import torch
+
+    return getattr(model_config, "dtype", None) is torch.bfloat16
+
+
+def has_modelopt_w4a4_nvfp4_layers(
+    effective_quantization: str | None,
+    quant_dict: Mapping[str, object] | None,
+    *,
+    experts_only: bool = False,
+) -> bool:
+    """True when the checkpoint runs ModelOpt W4A4 NVFP4 on the target layers."""
+    if effective_quantization not in MODELOPT_FP4_QUANTIZATIONS:
+        return False
+    else:
+        pass
+
+    quant_section, quant_algo = modelopt_quant_section_and_algo(quant_dict)
+    if effective_quantization == "modelopt":
+        if quant_algo in ("NVFP4", "NVFP4_AWQ"):
+            return True
+        elif quant_algo != "MIXED_PRECISION":
+            return False
+        else:
+            pass
+    elif effective_quantization == "modelopt_fp4":
+        if quant_algo == "W4A16_NVFP4":
+            return False
+        elif quant_algo in ("NVFP4", "NVFP4_AWQ"):
+            return True
+        elif quant_algo != "MIXED_PRECISION":
+            return experts_only
+        else:
+            pass
+    else:
+        pass
+
+    quantized_layers = (
+        quant_section.get("quantized_layers") if quant_section is not None else None
+    )
+    if not isinstance(quantized_layers, Mapping) or not quantized_layers:
+        return True
+    else:
+        pass
+
+    for layer_name, layer_info in quantized_layers.items():
+        if not isinstance(layer_info, Mapping):
+            continue
+        else:
+            pass
+        is_expert_layer = layer_name.endswith(".experts") or ".experts." in layer_name
+        if is_expert_layer != experts_only:
+            continue
+        else:
+            pass
+        layer_algo = str(layer_info.get("quant_algo") or "").upper()
+        if layer_algo in ("NVFP4", "NVFP4_AWQ"):
+            return True
+        else:
+            pass
+    return False
+
+
+def model_config_non_gated_moe_hidden_size(model_config: ModelConfig) -> int | None:
+    """Return hidden_size when the text config uses a non-gated MoE activation."""
+    text_config = getattr(model_config, "hf_text_config", None) or getattr(
+        model_config, "hf_config", None
+    )
+    if text_config is None:
+        return None
+    else:
+        pass
+    activation = getattr(text_config, "mlp_hidden_act", None)
+    if activation is None:
+        activation = getattr(text_config, "hidden_act", None)
+    else:
+        pass
+    if normalize_quantization(activation) not in NON_GATED_MOE_ACTIVATIONS:
+        return None
+    else:
+        pass
+    hidden_size = getattr(text_config, "hidden_size", None)
+    if isinstance(hidden_size, bool) or not isinstance(hidden_size, int):
+        hidden_size = getattr(model_config, "hidden_size", None)
+    else:
+        pass
+    if (
+        isinstance(hidden_size, bool)
+        or not isinstance(hidden_size, int)
+        or hidden_size <= 0
+    ):
+        return None
+    else:
+        return hidden_size
+
+
 class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
     def _get_device_graph_backend(self) -> DeviceGraphBackend:
         from sglang_omni.platforms.device_graph import CudaDeviceGraphBackend
@@ -264,12 +463,108 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
         else:
             pass
 
+        fp4_gemm_backend = normalize_quantization(
+            getattr(cfg, "fp4_gemm_runner_backend", None)
+        )
+        if effective_quantization in MODELOPT_FP4_QUANTIZATIONS and is_sm100_device():
+            modelopt_quant_dict = resolve_modelopt_quant_dict(model_config, quant_dict)
+            is_serialized_nvfp4 = is_modelopt_nvfp4_serialized(
+                effective_quantization, modelopt_quant_dict
+            )
+            moe_a2a_backend = getattr(cfg, "moe_a2a_backend", "none")
+            non_gated_hidden_size = (
+                model_config_non_gated_moe_hidden_size(model_config)
+                if has_moe
+                and moe_a2a_backend != "megamoe"
+                and has_modelopt_w4a4_nvfp4_layers(
+                    effective_quantization, modelopt_quant_dict, experts_only=True
+                )
+                else None
+            )
+            if (
+                non_gated_hidden_size is not None
+                and non_gated_hidden_size % TRTLLM_NVFP4_HIDDEN_ALIGNMENT != 0
+                and trtllm_nvfp4_non_gated_alignment(is_serialized=is_serialized_nvfp4)
+                % TRTLLM_NVFP4_HIDDEN_ALIGNMENT
+                != 0
+            ):
+                raw_moe_backend = getattr(server_args, "moe_runner_backend", "auto")
+                if raw_moe_backend in (None, "auto") and moe_runner_backend in (
+                    None,
+                    "auto",
+                    *TRTLLM_MOE_BACKENDS,
+                ):
+                    # Upstream TRT-LLM NVFP4 MoE leaves non-gated hidden sizes
+                    # unpadded whenever static activation scaling applies,
+                    # corrupting SM100 outputs. Retires once alignment is 512.
+                    moe_runner_backend = "flashinfer_cutlass"
+                    moe_overrides: dict[str, object] = {
+                        "moe_runner_backend": moe_runner_backend,
+                    }
+                    if (
+                        getattr(server_args, "speculative_moe_runner_backend", None)
+                        is None
+                        and getattr(cfg, "speculative_moe_runner_backend", None)
+                        in TRTLLM_MOE_BACKENDS
+                    ):
+                        moe_overrides["speculative_moe_runner_backend"] = (
+                            moe_runner_backend
+                        )
+                    else:
+                        pass
+                    override_server_args(
+                        server_args,
+                        "sglang-omni-sm100-fp4-backend-policy",
+                        **moe_overrides,
+                    )
+                elif moe_runner_backend in TRTLLM_MOE_BACKENDS:
+                    per_token_hint = (
+                        "set SGLANG_FLASHINFER_NVFP4_PER_TOKEN_ACTIVATION=1"
+                        if is_serialized_nvfp4
+                        else "use quantization='nvfp4_online'"
+                    )
+                    raise ValueError(
+                        f"SM100 {moe_runner_backend!r} NVFP4 MoE silently corrupts "
+                        f"non-gated MoE layers with hidden_size={non_gated_hidden_size} "
+                        f"(requires a multiple of {TRTLLM_NVFP4_HIDDEN_ALIGNMENT}) "
+                        "without per-token activation scaling. Use "
+                        "moe_runner_backend='flashinfer_cutlass', 'flashinfer_cutedsl', "
+                        f"or 'marlin', or {per_token_hint}."
+                    )
+                else:
+                    pass
+            else:
+                pass
+
+            if (
+                fp4_gemm_backend in (None, "auto")
+                and model_config_is_bfloat16(model_config)
+                and has_modelopt_w4a4_nvfp4_layers(
+                    effective_quantization, modelopt_quant_dict, experts_only=False
+                )
+                and not is_flashinfer_cutedsl_nvfp4_w4a16_enabled()
+            ):
+                # Variable multimodal prefill shapes miss CuTe-DSL startup
+                # autotune buckets and trigger live JIT compiles inside
+                # daemonic stage workers on SM100 BF16 W4A4 dense layers.
+                fp4_gemm_backend = "flashinfer_trtllm"
+                override_server_args(
+                    server_args,
+                    "sglang-omni-sm100-fp4-backend-policy",
+                    fp4_gemm_runner_backend=fp4_gemm_backend,
+                )
+            else:
+                pass
+        else:
+            pass
+
         server_quantization = cfg.quantization
         logger.info(
             f"Configured SGLang backend policy: arch={model_arch_override} "
             f"effective_quantization={effective_quantization} "
             f"server_quantization={server_quantization} "
             f"moe_runner_backend={moe_runner_backend} "
-            f"fp8_gemm_backend={fp8_gemm_backend}"
+            f"fp8_gemm_backend={fp8_gemm_backend} "
+            f"fp4_gemm_backend={fp4_gemm_backend}"
         )
         return effective_quantization

@@ -18,6 +18,10 @@ on:
         type: boolean
         required: false
         default: false
+      exact_sha:
+        description: Verified commit SHA to check out from the parent omni-ci preflight.
+        type: string
+        required: true
       omni_ci_home:
         description: PR-scoped CI home from the parent omni-ci workflow.
         type: string
@@ -66,6 +70,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -81,7 +96,6 @@ jobs:
         env:
           FDB_CI_STRATEGY: full-duplex
           HF_ENDPOINT: https://huggingface.co
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           OMNI_CI_MAX_ATTEMPTS: "1"
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
@@ -120,6 +134,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -135,7 +160,6 @@ jobs:
         env:
           FDB_CI_STRATEGY: turn-based
           HF_ENDPOINT: https://huggingface.co
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           OMNI_CI_MAX_ATTEMPTS: "1"
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
@@ -174,6 +198,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -189,7 +224,6 @@ jobs:
         env:
           FDB_CI_STRATEGY: cascaded
           HF_ENDPOINT: https://huggingface.co
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           OMNI_CI_MAX_ATTEMPTS: "1"
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 

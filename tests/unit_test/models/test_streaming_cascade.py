@@ -116,6 +116,7 @@ PROFILE_NAMES = (
     "qwen3-asr-qwen3-tts-vivian",
     "qwen3-asr-qwen3-tts-vivian-dflash",
     "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+    "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
     "qwen3-asr-qwen3.8-27b-vivian-screen",
     "qwen3-asr-qwen3.8-27b-vivian-styles",
     "qwen3-asr-qwen3.8-27b-vivian-tts-tool",
@@ -2425,6 +2426,39 @@ async def test_running_transcript_cuts_an_utterance_at_commit_plus_tail():
     ]
 
 
+def test_the_one_gpu_inkling_profile_is_the_two_gpu_profile_with_every_model_on_gpu_0():
+    one_gpu = yaml.safe_load(
+        (
+            PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu/launch.yaml"
+        ).read_text()
+    )
+    two_gpu = yaml.safe_load(
+        (PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml").read_text()
+    )
+    assert one_gpu.pop("model_path") == str(
+        PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu"
+    )
+    two_gpu.pop("model_path")
+    one_gpu_services = {
+        service.pop("name"): service for service in one_gpu.pop("services")
+    }
+    two_gpu_services = {
+        service.pop("name"): service for service in two_gpu.pop("services")
+    }
+    # note (jeffro): The speech models start before the chat model, so their fractions of the free memory buy the budgets they have on the two-GPU profile's second GPU, as in the one-GPU MuseTalk profile.
+    assert list(one_gpu_services) == ["asr", "tts", "chat"]
+    for name, one_gpu_service in one_gpu_services.items():
+        assert one_gpu_service.pop("env") == {"CUDA_VISIBLE_DEVICES": "0"}
+        two_gpu_services[name].pop("env")
+    one_gpu_chat = one_gpu_services["chat"]["command"]
+    two_gpu_chat = two_gpu_services["chat"]["command"]
+    # note (jeffro): The one-GPU memory fit was measured with chat at 0.70.
+    assert one_gpu_chat.pop(one_gpu_chat.index("--mem-fraction-static") + 1) == "0.70"
+    two_gpu_chat.pop(two_gpu_chat.index("--mem-fraction-static") + 1)
+    assert one_gpu_services == two_gpu_services
+    assert one_gpu == two_gpu
+
+
 @pytest.mark.parametrize("profile", PROFILE_NAMES)
 def test_profiles_expand_components_into_independent_session_nodes(profile):
     config = profile_config(profile)
@@ -3086,6 +3120,7 @@ async def test_the_dialog_keeps_the_heard_sentences_and_the_heard_prefix_of_the_
         "qwen3-asr-qwen3-tts-vivian",
         "qwen3-asr-qwen3-tts-vivian-dflash",
         "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
         "qwen3-asr-qwen3.8-27b-vivian-screen",
         "qwen3-asr-qwen3.8-27b-vivian-styles",
         "qwen3-asr-qwen3.8-27b-vivian-tts-tool",

@@ -692,6 +692,33 @@ graphs stay on by default. All three are applied automatically.
 
 **Expected result:** Play `out.wav` to hear the input in the reference voice.
 
+### Zonos3 (text-to-speech, single XPU)
+
+Zonos3 needs no model-specific dependencies. `params.json` auto-selects the
+architecture, so `--model-path` is all that is needed.
+
+**Launch**
+
+```bash
+sgl-omni serve --model-path Zyphra/ZONOS3-Mini --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"input":"Hello from Intel XPU."}' \
+  -o out.wav
+```
+
+Reference audio is optional and needs no transcript; add `references` as in
+[Zonos2](#zonos2-moe-tts-single-xpu) to clone a voice. The codec's trunk graphs
+are captured before serving, which adds about 20 s to startup on one Arc Pro B60
+and is applied automatically.
+
+**Expected result:** Play `out.wav` to hear the generated 44.1 kHz mono audio.
+
 ### PersonaPlex (speech-to-speech, single XPU)
 
 Follow the [PersonaPlex prerequisites](../cookbook/personaplex.md#prerequisites)
@@ -778,6 +805,42 @@ curl -s -X POST http://localhost:8000/v1/audio/speech \
 ```
 
 **Expected result:** Play `out.wav` to hear the synthesized Arabic speech.
+
+### FireRedTTS3 (continuous-latent TTS with voice cloning, single XPU)
+
+FireRedTTS3 needs no extra packages on XPU. The Base checkpoint's talker holds 4.72 GB of bf16 weights, so the `mem_fraction_static: 0.20` in [`examples/configs/firered_tts3_base.yaml`](../../examples/configs/firered_tts3_base.yaml) leaves nothing for the KV cache on a 24 GB card and the stage refuses to start with "Loaded weights leave no GPU memory for the KV cache". `--talker.engine.mem_fraction_static 0.45` gives a 51843-token KV cache and still leaves 11.96 GB for the RedAE decoder, CAM++ and the flow graphs, measured on Arc Pro B60.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path FireRedTeam/FireRedTTS3-Base-HF \
+  --model-name FireRedTTS3-Base \
+  --config examples/configs/firered_tts3_base.yaml \
+  --talker.engine.mem_fraction_static 0.45 \
+  --allowed-local-media-path docs/_static/audio \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"FireRedTTS3-Base",
+       "input":"欢迎使用点点语音合成系统，这是一段零样本音色克隆测试。",
+       "language":"Chinese",
+       "references":[{"audio_path":"docs/_static/audio/ref_voice.wav",
+                      "text":"It was the night before my birthday. Hooray! It’s almost here! It may not be a holiday, but it’s the best day of the year."}],
+       "seed":42}' \
+  -o out.wav
+```
+
+The Euler flow loop is captured through the XPU graph backend, which is what makes the model usable here: without it the DiT runs eager and one fixed request measures RTF 1.49-1.77, against 0.36-0.38 with the graphs. Startup captures the five batch buckets in 33-43 s on a warm torch-inductor cache and 96 s on a cold one. The two compiled-flow caches behind `FIRERED_TTS3_PRECOMPUTE_TIME` and `FIREREDTTS3_CONV_LAYOUT` are CUDA-specific and stay off here, so their environment variables have no effect on XPU.
+
+Unlike the CUDA path, a fixed `seed` is not bit-exact on XPU. The fp32 GEMMs whose K or N is 3072 — the DiT's feed-forward shapes — are not bit-reproducible run to run on this stack (up to 3.8e-5), and the stop head amplifies that into a different patch count, so two identical requests produce different audio of slightly different length. Only the Base checkpoint has been served here; the Instruct and Speaker variants are untested on XPU.
+
+**Expected result:** Play `out.wav` to hear the input text in the reference voice.
 
 ### Qwen3-Omni (30B-A3B MoE, multi-XPU tensor parallel)
 
@@ -1018,10 +1081,41 @@ Health check for any of the above: `curl http://localhost:8000/v1/models`.
 > **Expected on XPU:** `Failed to import mooncake` / `Failed to import nixl` warnings are harmless
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
-> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2,
-> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
-> Zonos2 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
+> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
+> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU**
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
+> Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > Ming-Omni chat single-card and speech two-card, with the thinker offloaded to host memory;
 > Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker across 8 cards with tensor parallelism).
+
+### Speculative decoding (DFlash and DSpark drafts)
+
+On Intel XPU, `sgl-omni serve` adds a model's published draft by default only where the draft was faster than plain decoding on Arc Pro B60 at low concurrency and never more than 4% slower up to the stage's default concurrency cap (64 for Qwen3-ASR-1.7B, 32 for Fun-CosyVoice3): Qwen3-ASR-1.7B (DFlash) and Fun-CosyVoice3 (DSpark). The default applies when the model is served by its Hugging Face id, such as `Qwen/Qwen3-ASR-1.7B`, or a Hugging Face cache snapshot of it. A checkpoint in a local directory, as in the Qwen3-ASR launch above, serves plain decoding unless the draft is named, as in the opt-in example below. To serve either model without its draft, add `--asr.engine.disable_speculative_decoding true` or `--tts_engine.engine.disable_speculative_decoding true`. On a 24 GB card the Qwen3-ASR-1.7B draft takes 21% of the KV pool (79,997 tokens against 101,272) plus a 1.5 GB draft pool; Fun-CosyVoice3 sizes its pool by its 32-request cap, so its draft costs no KV capacity.
+
+| Model | Draft | On XPU | Draft over plain decoding, Arc Pro B60 |
+|---|---|---|---|
+| Qwen3-ASR-1.7B | DFlash | default | 1.45-1.53x requests/s at 1 concurrent, 1.14-1.33x at 8, 1.01-1.08x at 32, 0.97x at 64; WER unchanged |
+| Fun-CosyVoice3 | DSpark | default | 13-21% lower latency at 1 concurrent, 0.98-1.13x requests/s at 8, 1.09-1.12x at 16, 1.03-1.04x at 32; WER unchanged |
+| Qwen3-ASR-0.6B | DFlash | opt-in | 0.89-1.02x requests/s at 1 concurrent, 0.97-1.00x at 8, 0.65-0.75x at 32 and 64 |
+| Fun-ASR-Nano | DFlash | opt-in | 1.34-1.36x requests/s at 1 concurrent, 0.99-1.05x at 8, 0.65-0.80x at 32 and 64 |
+| MOSS-Transcribe-Diarize | DFlash | opt-in | 1.49-1.51x requests/s at 1 concurrent, 0.74-0.75x at 8, 0.43-0.51x at 32 and 64 |
+| MOSS-Transcribe-Diarize, `-dflash2` draft | DFlash | opt-in | 1.39-1.50x requests/s at 1 concurrent, 0.76-0.77x at 8, 0.53-0.55x at 32; WER unchanged |
+| MiniCPM-o 4.5 thinker | DSpark | opt-in | 1.60-1.67x tokens/s at 1 concurrent, 1.08x at 4, 0.45-0.47x at 16 |
+
+The small-target drafts lose under load because the B60 becomes compute-bound: every request verifies a whole block, and the rejected tokens cost more than plain decoding's one token. Opt in when a stage serves few concurrent requests, for example:
+
+```bash
+sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
+  --asr.engine.speculative_algorithm DFLASH \
+  --asr.engine.speculative_draft_model_path wilsonzheng0327/Fun-ASR-Nano-dflash \
+  --host 0.0.0.0 --port 8000
+```
+
+Under a draft on XPU:
+
+- Every draft stage decodes synchronously. The server logs a line only when it overrides a stage that asked for async decode. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B 12% slower at 32 concurrent requests on B60.
+- DFlash drafts without a candidate selector, and EAGLE-family, STANDALONE and NGRAM drafts, verify greedily on XPU. A request that samples (`temperature` above 0 with `top_k` other than 1) and asks for more than one token, so its tokens go through a draft verify, returns HTTP 400 naming `temperature` and Intel XPU rather than decoding greedily. A one-token request samples its token in the target prefill and is served. Serve without the draft to sample longer outputs. DSpark drafts, and DFlash drafts with a candidate selector such as MOSS-Transcribe-Diarize's `-dflash2`, sample as on CUDA.
+- For Qwen3-ASR, Fun-ASR-Nano and MOSS-Transcribe-Diarize, `repetition_penalty` is applied in the DFlash verify, as on CUDA. The MiniCPM-o thinker's DSpark draft refuses it on XPU with HTTP 400.
+
+The table lists every draft run on XPU. Two drafts are refused there: Whisper's STANDALONE draft and ARK-ASR-3B's DFlash draft, which still requires CUDA. Ming-3.0-ASR-Tiny's DSpark draft does not fit a 24 GB card beside the model. The other registered drafts have not been run on XPU: the Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft, Ming-3.0-audio-flash's DFlash draft, the older `yuekai/cosyvoice3_llm_dspark` Fun-CosyVoice3 draft and the NEXTN drafts.

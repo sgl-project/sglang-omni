@@ -18,6 +18,7 @@ from sglang.srt.arg_groups.cuda_graph_hook import (
 
 import sglang_omni.models.qwen3_asr.engine_builder as qwen3_asr_builder
 import sglang_omni.models.qwen3_asr.stages as qwen3_asr_stages
+import sglang_omni.platforms as platforms
 import sglang_omni.scheduling.bootstrap as bootstrap
 import sglang_omni.scheduling.omni_scheduler as omni_scheduler
 import sglang_omni.scheduling.sglang_backend as sglang_backend
@@ -31,6 +32,7 @@ from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.generation_batch_policy import (
@@ -39,11 +41,16 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
     validate_generation_batch_policy,
 )
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 
 
 @pytest.fixture(autouse=True)
 def select_cpu_platform_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: False)
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_rocm", lambda: False)
+    monkeypatch.setattr(
+        platforms.current_platform, "get_attention_defaults", lambda gpu_id: {}
+    )
 
 
 def sglang_prefill_ladder(max_bs: int) -> list[int]:
@@ -359,10 +366,11 @@ def test_qwen3_asr_defaults_prefill_to_triton_only_on_rocm_72_gfx95(
         "get_hip_version",
         lambda: hip_version,
     )
+    fake_gcn_arch_name(monkeypatch, "gfx950" if gfx95_supported else "gfx942")
+    builder = make_engine_builder(mm_attention_backend="fa3")
+    builder.gpu_id = 0
 
-    defaults = make_engine_builder(mm_attention_backend="fa3").generation_defaults(
-        dtype="bfloat16"
-    )
+    defaults = builder.generation_defaults(dtype="bfloat16")
 
     if expected_backend is None:
         assert "prefill_attention_backend" not in defaults
@@ -376,7 +384,9 @@ def test_qwen3_asr_explicit_prefill_backend_overrides_rocm_default(
     monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_rocm", lambda: True)
     monkeypatch.setattr(qwen3_asr_builder, "is_gfx95_supported", lambda: True)
     monkeypatch.setattr(qwen3_asr_builder, "get_hip_version", lambda: (7, 2, 0))
+    fake_gcn_arch_name(monkeypatch, "gfx950")
     builder = make_engine_builder(mm_attention_backend="fa3")
+    builder.gpu_id = 0
 
     overrides = build_generation_batch_overrides(
         **builder.generation_defaults(dtype="bfloat16"),
@@ -384,6 +394,42 @@ def test_qwen3_asr_explicit_prefill_backend_overrides_rocm_default(
     )
 
     assert overrides["prefill_attention_backend"] == "aiter"
+
+
+def test_qwen3_asr_applies_platform_attention_defaults_on_consumer_rdna(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Qwen3-ASR delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
+    monkeypatch.setattr(qwen3_asr_builder, "is_gfx95_supported", lambda: False)
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1201")
+    builder = make_engine_builder(mm_attention_backend="triton_attn")
+    builder.gpu_id = 1
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={
+            "attention_backend": "aiter",
+            "enable_lean_attention": True,
+        },
+    )
+
+    assert overrides["attention_backend"] == "triton"
+    assert overrides["enable_lean_attention"] is False
+    assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["enable_lean_attention"] is True
+    assert queried_gpu_ids == [1, 1]
+
+    builder.device = "cpu"
+    cpu_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    assert cpu_overrides.get("attention_backend") is None
+    assert cpu_overrides.get("enable_lean_attention") is None
+    assert queried_gpu_ids == [1, 1]
 
 
 def test_qwen3_asr_torch_mps_uses_eager_native_profile() -> None:
@@ -586,7 +632,7 @@ def patch_engine_dependencies(
     monkeypatch.setattr(
         qwen3_asr_builder,
         "Qwen3ASRModelRunner",
-        lambda *args, **kwargs: object(),
+        lambda *args, **kwargs: SimpleNamespace(),
     )
     monkeypatch.setattr(
         omni_scheduler,
@@ -737,10 +783,11 @@ def test_qwen3_asr_stage_import_without_dflash() -> None:
 @pytest.mark.parametrize(
     ("platform", "tp_size", "algorithm", "message"),
     [
-        ("cpu", 1, "DFLASH", "one CUDA GPU or Ascend NPU"),
-        ("mps", 1, "DFLASH", "one CUDA GPU or Ascend NPU"),
-        ("cuda", 2, "DFLASH", "one CUDA GPU or Ascend NPU"),
-        ("npu", 2, "DFLASH", "one CUDA GPU or Ascend NPU"),
+        ("cpu", 1, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("mps", 1, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("cuda", 2, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("npu", 2, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("xpu", 2, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
         ("npu", 1, "EAGLE3", "supports DFLASH only"),
     ],
 )
@@ -756,6 +803,9 @@ def test_qwen3_asr_dflash_rejects_unsupported_runtime_before_loading_draft(
     )
     monkeypatch.setattr(
         qwen3_asr_builder.current_platform, "is_npu", lambda: platform == "npu"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
     )
     builder = make_engine_builder()
     with pytest.raises(ValueError, match=message):
@@ -784,7 +834,7 @@ def write_dflash_checkpoint(directory: Path, *, non_causal: bool) -> None:
     (directory / "model.safetensors").touch()
 
 
-@pytest.mark.parametrize("platform", ["cuda", "npu"])
+@pytest.mark.parametrize("platform", ["cuda", "npu", "xpu"])
 @pytest.mark.parametrize("non_causal", [False, True])
 def test_qwen3_asr_dflash_build_overlaps_by_default_and_cleans_resources(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, non_causal: bool, platform: str
@@ -799,6 +849,9 @@ def test_qwen3_asr_dflash_build_overlaps_by_default_and_cleans_resources(
     )
     monkeypatch.setattr(
         qwen3_asr_builder.current_platform, "is_npu", lambda: platform == "npu"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
     )
     monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cpu", lambda: False)
     monkeypatch.setenv("PER_STREAM_QUEUE", "1")
@@ -1111,6 +1164,28 @@ def test_qwen3_asr_cuda_runner_opts_into_speculative_overlap(
 
     assert isinstance(runner, qwen3_asr_builder.Qwen3ASRModelRunner)
     assert runner.supports_speculative_async_decode is True
+
+
+@pytest.mark.parametrize("platform", ["cpu", "cuda", "xpu"])
+def test_verify_applies_repetition_penalty_where_the_draft_runs(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """The verify penalty is validated on CUDA and XPU, so the draft refuses repetition_penalty only on the other platforms."""
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.Qwen3ASRModelRunner, "__init__", lambda self, *args: None
+    )
+
+    runner = make_engine_builder().make_model_runner(object(), object())
+
+    assert runner.speculative_repetition_penalty_owner == (
+        "verify_logits" if platform in ("cuda", "xpu") else None
+    )
 
 
 @pytest.mark.parametrize("resolved_chunked_prefill_size", [2048, 8192])

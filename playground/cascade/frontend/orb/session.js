@@ -34,16 +34,14 @@ export function base64ToBytes(encoded) {
   return bytes;
 }
 
-// The server sums chunk durations; the player divides its sample count once. 0.01 ms is less than a 24 kHz sample.
-function hasPlayedPoint(audioMs, playedMs) {
-  return audioMs <= playedMs + 0.01;
-}
+// note (Haoling Pu): the server sums audio_ms chunk by chunk and the player divides its sample count once, so a reply's last point can sit a rounding error, about 1e-11 ms, past the played ms; 0.01 ms is under one 24 kHz sample.
+const PLAYED_ROUNDING_MS = 0.01;
 
 // How much of a reply's text the listener has heard: the largest text_end whose audio ends by playedMs.
 export function heardTextEnd(progress, playedMs) {
   let textEnd = 0;
   for (const point of progress) {
-    if (hasPlayedPoint(point.audioMs, playedMs)) textEnd = Math.max(textEnd, point.textEnd);
+    if (point.audioMs <= playedMs) textEnd = Math.max(textEnd, point.textEnd);
   }
   return textEnd;
 }
@@ -181,7 +179,7 @@ export class DuplexSession {
   // Characters of a reply's text the listener has heard; fixed once the reply stops playing.
   heardEnd(responseId) {
     const reply = this.reply(responseId);
-    return reply ? Math.min(heardTextEnd(reply.progress, reply.playedMs), reply.text.length) : 0;
+    return reply ? Math.min(heardTextEnd(reply.progress, reply.playedMs + PLAYED_ROUNDING_MS), reply.text.length) : 0;
   }
 
   // The voice caption follows the player. A completed reply can reveal its
@@ -190,10 +188,10 @@ export class DuplexSession {
     if (reply.stopped || (reply.status !== null && reply.status !== "completed")) return;
     const audioOutput = this.outputModalities.includes("audio");
     const fullyPlayed = reply.status === "completed" && reply.queuedMs > 0
-      && reply.playedMs + 0.01 >= reply.queuedMs;
+      && reply.playedMs + PLAYED_ROUNDING_MS >= reply.queuedMs;
     const end = !audioOutput || fullyPlayed
       ? reply.text.length
-      : playingTextEnd(reply.text, reply.progress, reply.playedMs + 0.01, true);
+      : playingTextEnd(reply.text, reply.progress, reply.playedMs + PLAYED_ROUNDING_MS, true);
     // Late progress cannot take away text that playback already completed.
     reply.captionEnd = Math.max(reply.captionEnd, end);
   }
@@ -231,8 +229,7 @@ export class DuplexSession {
       if (cut && reply.keptEnd !== null) {
         reachedEnd = reply.keptEnd;
       } else {
-        // 0.01 ms is below one 24 kHz sample and covers rounding in legacy endpoints.
-        reachedEnd = heardTextEnd(reply.progress, reply.playedMs + 0.01);
+        reachedEnd = heardTextEnd(reply.progress, reply.playedMs + PLAYED_ROUNDING_MS);
       }
       const reached = codeUnitOffset(reply.text, reachedEnd);
       // note (Haoling Pu): the server reports a progress point at each line of a block, so a block is matched in the whole text, not in the played prefix, where a block cut short would match as one ending there.

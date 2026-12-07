@@ -12,6 +12,7 @@ type remoteWaitActions interface {
 	chooseLLMWait(value string)
 	setLLMSwitch(on bool)
 	moveLLM(id string, by int)
+	selectFeatureFallback(id string)
 }
 
 type remoteDialogActions interface {

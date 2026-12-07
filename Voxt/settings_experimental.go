@@ -58,4 +58,5 @@ func experimentalSettings(c *ui.Context, state settingsExperimentalViewState, ac
 			problemLines(c, slot.Problems)
 		}
 	}
+	tuningSettings(c, state.Tuning, actions) // settings_tuning_view.go
 }
