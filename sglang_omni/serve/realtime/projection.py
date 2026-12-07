@@ -26,6 +26,7 @@ from sglang_omni.serve.realtime.output import (
     OutputEvent,
     PlaybackControl,
     PluginChunk,
+    ResponseEndedBy,
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
@@ -111,6 +112,7 @@ class EventMetadata(TypedDict, total=False):
     unit_id: str
     chunk_seq: int
     media_time: MediaTime
+    ended_by: ResponseEndedBy
 
 
 class ServerEvent(TypedDict, total=False):
@@ -182,7 +184,7 @@ def project_output(
             content.append(dict(type="output_audio", transcript=event.text))
         else:
             pass
-        return dict(
+        server_event: ServerEvent = dict(
             type="response.done",
             response=dict(
                 id=event.response_id,
@@ -201,6 +203,11 @@ def project_output(
                 usage=event.usage,
             ),
         )
+        if event.ended_by is not None:
+            server_event["sglang"] = dict(ended_by=event.ended_by)
+        else:
+            pass
+        return server_event
     elif isinstance(event, (TextDelta, TextFinished, AudioDelta, AudioFinished)):
         is_audio = isinstance(event, (AudioDelta, AudioFinished))
         is_done = isinstance(event, (TextFinished, AudioFinished))
