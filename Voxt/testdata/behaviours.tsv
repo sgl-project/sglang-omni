@@ -38,6 +38,7 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalize
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSystemTrackLiveWithoutMTD	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecePunctuationOnlyDropped	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalPassLogsItsSteps	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestQuietTrackKeepsTheWindowsMoving	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveSystemTrackSkipsMTD	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesForMeetings	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesLeaveTheRestToTheFinalPass	none

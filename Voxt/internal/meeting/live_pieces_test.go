@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -277,5 +278,23 @@ func TestPiecePunctuationOnlyDropped(t *testing.T) {
 	}
 	if got := sanitizeSegmentText("好。", asr.FileRequest{}, true); got != "好。" {
 		t.Errorf("a word with its full stop: %q", got)
+	}
+}
+
+// TestQuietTrackKeepsTheWindowsMoving: while the other side says nothing,
+// its stream still cuts pieces, empty ones, so its track moves on and the
+// microphone's lines settle for the summary instead of waiting for the end.
+func TestQuietTrackKeepsTheWindowsMoving(t *testing.T) {
+	l := &livePieces{meeting: "m", all: true, tracks: map[Source]*pieceTrack{SourceMic: {}, SourceSystem: {}}}
+	o := &correctionOverlap{meeting: "m", fixed: map[string]string{}}
+	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
+	for i := 0; i < 12; i++ { // two minutes of both tracks: the mic talks, the system track is silent
+		text := fmt.Sprintf("mic line %d", i)
+		l.add(Segment{Source: SourceMic, Start: sec(10 * i), End: sec(10 * (i + 1)), Text: text})
+		o.fixed[text] = text
+		l.add(Segment{Source: SourceSystem, Start: sec(10 * i), End: sec(10 * (i + 1))})
+	}
+	if got := len(l.settled(o)); got < 11 {
+		t.Errorf("%d mic lines settled while the other side was quiet, want all but the last", got)
 	}
 }
