@@ -642,6 +642,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos2-moe-tts-single-xpu">Zonos2 (MoE TTS, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-text-to-speech-single-xpu">Zonos3 (text-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#personaplex-speech-to-speech-single-xpu">PersonaPlex (speech-to-speech, single XPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#miburi-speech-to-speech-with-body-motion-single-xpu">MIBURI (speech-to-speech with body motion, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#nemotron-voicechat-speech-to-speech-two-xpus">Nemotron VoiceChat (speech-to-speech, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu">Audar-TTS-V1 Turbo (Arabic TTS with voice cloning, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fireredtts3-continuous-latent-tts-with-voice-cloning-single-xpu">FireRedTTS3 (continuous-latent TTS with voice cloning, single XPU)</a></li>
@@ -1277,6 +1278,25 @@ validated on one 24 GB Intel Arc Pro B60 with
 </div>
 <p><strong>Expected result:</strong> Play <code class="docutils literal notranslate"><span class="pre">reply.wav</span></code> to hear the model’s spoken reply.</p>
 </section>
+<section id="miburi-speech-to-speech-with-body-motion-single-xpu">
+<h3>MIBURI (speech-to-speech with body motion, single XPU)<a class="headerlink" href="#miburi-speech-to-speech-with-body-motion-single-xpu" title="Link to this heading">#</a></h3>
+<p>Follow the <a class="reference internal" href="../cookbook/miburi.html#prerequisites"><span class="std std-ref">MIBURI prerequisites</span></a> to accept the checkpoint licenses and download <code class="docutils literal notranslate"><span class="pre">m-hamza-mughal/miburi-release-checkpoints</span></code> and the <code class="docutils literal notranslate"><span class="pre">kyutai/moshiko-pytorch-bf16</span></code> speech backbone. MIBURI needs no XPU-specific configuration beyond the speech stage’s memory budget, and its gesture frame captures an XPU graph on the stock defaults. Speech and gesture share one card, as on CUDA.</p>
+<p>The speech backbone’s weights took 14.57 GiB of a 23.91 GiB Arc Pro B60, so the budget the stage shares with a PersonaPlex session, <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> 0.3, leaves nothing for the KV cache and the stage refuses to start with “Loaded weights leave no GPU memory for the KV cache … Raise –mem-fraction-static above 0.610”. Raise it on the command line, as the PersonaPlex launch above does; 0.70 is the value this card was validated with, not an XPU-wide default, and a card of another size needs its own.</p>
+<p><strong>Launch</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>m-hamza-mughal/miburi-release-checkpoints<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--lm.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.70
+</pre></div>
+</div>
+<p>The option is a stage path, so it is spelled with dots and underscores. The dash form <code class="docutils literal notranslate"><span class="pre">--lm.engine.mem-fraction-static</span></code> becomes a free-form <code class="docutils literal notranslate"><span class="pre">mem-fraction-static</span></code> engine key, rides into the stage’s <code class="docutils literal notranslate"><span class="pre">server_args_overrides</span></code>, and SGLang’s <code class="docutils literal notranslate"><span class="pre">ServerArgs</span></code> refuses it with <code class="docutils literal notranslate"><span class="pre">TypeError:</span> <span class="pre">Unexpected</span> <span class="pre">keyword</span> <span class="pre">argument</span> <span class="pre">'mem-fraction-static'</span></code> before any weights load.</p>
+<p><strong>Request</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://127.0.0.1:8000/v1/realtime/capabilities
+</pre></div>
+</div>
+<p><strong>Expected result:</strong> The response contains <code class="docutils literal notranslate"><span class="pre">&quot;plugin_output_ports&quot;:[{&quot;modality&quot;:&quot;motion&quot;,&quot;format&quot;:&quot;smplx_motion&quot;,&quot;params&quot;:{&quot;fps&quot;:25}}]</span></code>, and the realtime playground in the <a class="reference internal" href="../cookbook/miburi.html#talk-to-miburi"><span class="std std-ref">cookbook</span></a> draws the body. At 0.70 the card held the 14.57 GiB of weights and a 4437-token KV cache (K and V 1.08 GB each), and the gesture stage added 0.86 GiB of weights, 0.91 GiB reserved once its frame graph is captured; the server was ready 37 to 45 s after launch over three starts.</p>
+<p>Streaming a 10 s recording through <code class="docutils literal notranslate"><span class="pre">benchmarks/eval/miburi_gesture_session.py</span></code> returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. The conversation does not yet keep up with its own clock on this card: the speech LM decodes eagerly, because PersonaPlex captures its decode graph on CUDA only, and the longest gap between consecutive reply frames was 382 to 408 ms over those starts against the 80 ms the frame clock allows, so the client’s units were refused and resent until the session caught up. Treat MIBURI on XPU as usable for offline motion generation rather than live conversation until that decode graph lands.</p>
+</section>
 <section id="nemotron-voicechat-speech-to-speech-two-xpus">
 <h3>Nemotron VoiceChat (speech-to-speech, two XPUs)<a class="headerlink" href="#nemotron-voicechat-speech-to-speech-two-xpus" title="Link to this heading">#</a></h3>
 <p>Follow the <a class="reference internal" href="../cookbook/nemotron_voicechat.html#prerequisites"><span class="std std-ref">Nemotron VoiceChat prerequisites</span></a>
@@ -1714,6 +1734,7 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos2-moe-tts-single-xpu">Zonos2 (MoE TTS, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-text-to-speech-single-xpu">Zonos3 (text-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#personaplex-speech-to-speech-single-xpu">PersonaPlex (speech-to-speech, single XPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#miburi-speech-to-speech-with-body-motion-single-xpu">MIBURI (speech-to-speech with body motion, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#nemotron-voicechat-speech-to-speech-two-xpus">Nemotron VoiceChat (speech-to-speech, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu">Audar-TTS-V1 Turbo (Arabic TTS with voice cloning, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fireredtts3-continuous-latent-tts-with-voice-cloning-single-xpu">FireRedTTS3 (continuous-latent TTS with voice cloning, single XPU)</a></li>

@@ -661,6 +661,7 @@ hf<span class="w"> </span>download<span class="w"> </span>kyutai/moshiko-pytorch
 <span class="w">  </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
+<p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#miburi-speech-to-speech-with-body-motion-single-xpu"><span class="std std-ref">MIBURI XPU recipe</span></a>: the speech backbone fills most of a 24 GB card, so that launch raises the speech stage’s memory budget on the command line.</p>
 <p>On one H100 the server was ready in 70–81 s. Check readiness in another terminal:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://127.0.0.1:8000/v1/realtime/capabilities
 </pre></div>
