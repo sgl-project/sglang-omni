@@ -77,9 +77,17 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	if show := m.cfg.SummaryDraft; show != nil {
 		draft = func(text string) { show(meetingID, partialSummary(text)) }
 	}
-	sum, err := generateSummary(ctx, chat, tpl, mainLang, record, wholeMeeting, 1, draft)
-	if c := llm.Code(err); c == llm.CodeContextLength || c == llm.CodeBadRequest {
-		window := settings.Or(m.cfg.tuning().SummaryWindowWords, summaryWindowWords)
+	// A local server may cut a long prompt to its context without an error
+	// (Ollama's default does), and the summary would miss the start: it
+	// gets windows from the outset.
+	window := settings.Or(m.cfg.tuning().SummaryWindowWords, summaryWindowWords)
+	local := m.cfg.LLMIsLocal != nil && m.cfg.LLMIsLocal(m.cfg.Settings().LLM)
+	first := wholeMeeting
+	if local {
+		first = window
+	}
+	sum, err := generateSummary(ctx, chat, tpl, mainLang, record, first, m.cfg.together(), draft)
+	if c := llm.Code(err); !local && (c == llm.CodeContextLength || c == llm.CodeBadRequest) {
 		sum, err = generateSummary(ctx, chat, tpl, mainLang, record, window, m.cfg.together(), draft)
 	}
 	if err != nil {

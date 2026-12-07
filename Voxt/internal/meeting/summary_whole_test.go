@@ -94,6 +94,33 @@ func TestSummaryFallsBackToWindows(t *testing.T) {
 	}
 }
 
+// TestSummaryLocalModelGoesByWindows: a model served on this Mac may cut a
+// long prompt short without an error, so it gets the meeting window by
+// window from the first request on.
+func TestSummaryLocalModelGoesByWindows(t *testing.T) {
+	m, _, chat := summaryFixture(t, 9)
+	m.cfg.LLMIsLocal = func(string) bool { return true }
+	if err := m.GenerateMeetingSummary(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if q := chat.prompts[0]; strings.Contains(q, "line0 ") && strings.Contains(q, "line8 ") {
+		t.Errorf("a local model was sent the whole meeting at once:\n%s", q)
+	}
+}
+
+// TestSummaryTakesTheLastWord: proofreading keeps a speaker's
+// self-corrections, and a summary read "ten, no, twenty" as people who
+// disagree; the prompt tells the model to take what was said last.
+func TestSummaryTakesTheLastWord(t *testing.T) {
+	m, _, chat := summaryFixture(t, 2)
+	if err := m.GenerateMeetingSummary(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(chat.prompts[0], "a self-correction is not a disagreement") {
+		t.Errorf("the summary prompt does not say how to read a self-correction:\n%s", chat.prompts[0])
+	}
+}
+
 // TestSummaryReadsTheMeetingInOrder: the summary reads both tracks' lines
 // in the order they were said, not one track after the other as the
 // store keeps them.
@@ -127,8 +154,8 @@ func TestSummaryJoinReadsPartsAsText(t *testing.T) {
 	if !strings.HasPrefix(join, summaryJoin) || !strings.Contains(join, "Part 1: T\nsummary") || !strings.Contains(join, "Part 2: T\nsummary") {
 		t.Errorf("the join round did not read numbered parts:\n%s", join)
 	}
-	// The template itself names transcript_summary; the parts start at Part 1.
-	if _, parts, _ := strings.Cut(join, "Part 1:"); strings.Contains(parts, "transcript_summary") {
+	// The template names transcript_summary too: look for the parts' own JSON.
+	if strings.Contains(join, `"title":"T"`) {
 		t.Errorf("the join round read the parts as JSON:\n%s", join)
 	}
 }

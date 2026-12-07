@@ -39,7 +39,7 @@ When generating the summary, please adhere to the following specifications:
    - Risks, blockers, and unresolved issues
    - Follow-up items that still need attention
 4. If there are explicit or strongly implied to-do tasks in the transcript, include them in the "todo_list" field of the JSON.
-5. Strictly base on the content of the transcript; do not fabricate any unmentioned facts. If information is insufficient, use conservative expressions.
+5. Strictly base on the content of the transcript; do not fabricate any unmentioned facts. If information is insufficient, use conservative expressions. When a speaker corrects themselves ("ten, no, twenty"), take what they said last: a self-correction is not a disagreement.
 6. The title should be brief and accurately summarize the transcript theme.
 7. Translation rules:
    - Non-user-main-language content in the transcript must be translated into the user's main language.
@@ -458,38 +458,5 @@ func groupSummaryUnits(units []string, limit int) [][]string {
 // partialSummary is the title and text of a summary the model is still
 // writing: the JSON's "title" and "content" strings so far, even unclosed.
 func partialSummary(text string) Summary {
-	return Summary{Title: partialField(text, "title"), Body: partialField(text, "content")}
-}
-
-func partialField(text, key string) string {
-	i := strings.Index(text, `"`+key+`"`)
-	if i < 0 {
-		return ""
-	}
-	rest := strings.TrimLeft(text[i+len(key)+2:], " \t\r\n")
-	if !strings.HasPrefix(rest, ":") {
-		return ""
-	}
-	rest = strings.TrimLeft(rest[1:], " \t\r\n")
-	if !strings.HasPrefix(rest, `"`) {
-		return ""
-	}
-	rest = rest[1:]
-	end := len(rest)
-	for j := 0; j < len(rest); j++ {
-		if rest[j] == '\\' {
-			j++
-			continue
-		}
-		if rest[j] == '"' {
-			end = j
-			break
-		}
-	}
-	raw := strings.TrimSuffix(rest[:end], `\`) // an escape cut in two
-	var out string
-	if json.Unmarshal([]byte(`"`+raw+`"`), &out) != nil {
-		return strings.ReplaceAll(raw, `\n`, "\n") // an escape like \u00 cut short: show it as it came
-	}
-	return out
+	return Summary{Title: compose.PartialField(text, "title"), Body: compose.PartialField(text, "content")}
 }
