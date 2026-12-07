@@ -432,4 +432,25 @@ func TestOpenAIRelaxReasoningEffort(t *testing.T) {
 	if rs[1].Body["reasoning_effort"] != nil {
 		t.Fatalf("retry kept reasoning_effort: %+v", rs[1].Body)
 	}
+	if resp.Effort != "" {
+		t.Errorf("Effort %q, want none: the retry sent none", resp.Effort)
+	}
+}
+
+// TestOpenAIEffortSent: the response names the reasoning_effort that went
+// out, the preset's "none" where it caps the request's "low".
+func TestOpenAIEffortSent(t *testing.T) {
+	f := newFakeServer(t, jsonReply(200, oaText("ok")))
+	p, err := ProviderConfig{ID: Custom, BaseURL: f.srv.URL + "/v1", Model: "m", Generation: Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "none"}}}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, Thinking: &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.requests()[0].Body["reasoning_effort"]; got != "none" || resp.Effort != "none" {
+		t.Errorf("sent %v, Effort %q", got, resp.Effort)
+	}
 }

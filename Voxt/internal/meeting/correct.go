@@ -5,6 +5,7 @@ package meeting
 // the speech context dictation sends, before the summary reads the text.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -216,9 +217,10 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 		got = parseCorrection(resp.Text, batch)
 	}
 	if c.log != nil {
-		// Lines answered shows an answer the JSON parse lost; cached shows the turns' prefix reused.
+		// Lines answered shows an answer the JSON parse lost; cached shows the turns' prefix reused;
+		// thinking is what went out, which the user's settings may have lowered.
 		c.log(fmt.Sprintf("correction batch of %d lines (%d earlier turns, thinking %s): %d lines answered, %d output tokens, %v in all (%d prompt, %d cached), failed %t",
-			len(batch), len(turns)/2, thinking.Effort, len(got), resp.Usage.CompletionTokens, took, resp.Usage.PromptTokens, resp.Usage.CachedTokens, err != nil))
+			len(batch), len(turns)/2, cmp.Or(resp.Effort, "default"), len(got), resp.Usage.CompletionTokens, took, resp.Usage.PromptTokens, resp.Usage.CachedTokens, err != nil))
 	}
 	if err != nil {
 		return nil, err

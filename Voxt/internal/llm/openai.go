@@ -264,6 +264,7 @@ relax:
 		out.Model = model
 	}
 	out.Provider = o.preset.ID
+	out.Effort, _ = sent["reasoning_effort"].(string)
 	out.Latency = time.Since(start)
 	out.ImagesDropped = imagesDropped
 	if out.FinishReason == FinishFilter && out.Text == "" {

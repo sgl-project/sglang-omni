@@ -19,7 +19,8 @@ import (
 
 // TestCorrectionTuning: the dictation's part size sets the lines of a
 // correction request and the meeting row its thinking; each request logs
-// its timing without text.
+// its timing without text, and the thinking that went out (the user's
+// settings lowered "high" to "none" here).
 func TestCorrectionTuning(t *testing.T) {
 	m, _, chat := correctFixture(t,
 		store.MeetingSegment{Idx: 0, Source: store.SegmentMic, Text: "Box one"},
@@ -30,6 +31,7 @@ func TestCorrectionTuning(t *testing.T) {
 		return settings.MeetingTuning{CorrectThinking: "high"}
 	}
 	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 2} } // a request a line
+	chat.effort = "none"
 	var logs []string
 	var logMu sync.Mutex // the batches go out together, each logs as it lands
 	m.cfg.Log = func(msg string) {
@@ -52,7 +54,7 @@ func TestCorrectionTuning(t *testing.T) {
 			t.Errorf("request %d has %d messages, want 2", i, len(req.Messages))
 		}
 	}
-	if len(logs) != 3 || !strings.Contains(logs[0], "correction batch of 1 lines") || !strings.Contains(logs[0], "1 lines answered") || !strings.Contains(logs[0], " cached)") || strings.Contains(strings.Join(logs, ""), "Box") {
+	if len(logs) != 3 || !strings.Contains(logs[0], "correction batch of 1 lines") || !strings.Contains(logs[0], "1 lines answered") || !strings.Contains(logs[0], " cached)") || !strings.Contains(logs[0], "thinking none") || strings.Contains(strings.Join(logs, ""), "Box") {
 		t.Errorf("logs %q", logs)
 	}
 }

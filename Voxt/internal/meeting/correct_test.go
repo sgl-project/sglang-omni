@@ -23,8 +23,9 @@ import (
 // leaving out the line "skip me", and answers a summary request with a
 // summary of what it was given.
 type fixingChat struct {
-	mu   sync.Mutex
-	reqs []llm.Request
+	mu     sync.Mutex
+	reqs   []llm.Request
+	effort string // the reasoning_effort the service was sent
 }
 
 func (f *fixingChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
@@ -45,7 +46,7 @@ func (f *fixingChat) Chat(_ context.Context, req llm.Request) (llm.Response, err
 		}
 	}
 	b, _ := json.Marshal(out)
-	return llm.Response{Text: "```json\n" + string(b) + "\n```"}, nil
+	return llm.Response{Text: "```json\n" + string(b) + "\n```", Effort: f.effort}, nil
 }
 
 func correctFixture(t *testing.T, segs ...store.MeetingSegment) (*Manager, store.Meetings, *fixingChat) {
