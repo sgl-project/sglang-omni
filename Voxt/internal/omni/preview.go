@@ -37,7 +37,8 @@ func (p *previewVAD) filter(ctx context.Context, audio []byte, audioStart, done 
 		return tail, true
 	}
 	if p.fed < audioStart && !p.broken {
-		// The compacted PCM can no longer fill the gap in the stream.
+		// A cut can discard PCM the VAD never saw. Reopening costs a Silero
+		// connection, only when compaction overtakes the preview.
 		p.close()
 		p.tried = false
 		p.start, p.fed = audioStart, audioStart

@@ -425,7 +425,7 @@ func (s *live) Finish() error {
 		s.cancelBatchPreview()
 	}
 	if s.req.LiveResult && s.preview {
-		duration := asr.Duration(s.audio, sampleRate)
+		duration := time.Duration((s.audioStart+len(s.audio))/2) * time.Second / sampleRate
 		s.mu.Unlock()
 		go s.finishLive(duration)
 		return nil
