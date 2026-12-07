@@ -165,6 +165,27 @@ class CommandAdapter(GatedAdapter):
         pass
 
 
+class GatedNaturalTailAdapter(GatedAdapter):
+    def __init__(self) -> None:
+        super().__init__([])
+        self.tail_started = asyncio.Event()
+        self.release_tail = asyncio.Event()
+        self.cancel_called = asyncio.Event()
+        self.tail_calls = 0
+        self.tail_input_unit: Unit | None = None
+
+    async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
+        assert last_unit.eos
+        assert max_tail_units == 3
+        self.tail_calls += 1
+        self.tail_input_unit = last_unit
+        self.tail_started.set()
+        await self.release_tail.wait()
+
+    async def cancel(self) -> None:
+        self.cancel_called.set()
+
+
 class RejectedOpenAdapter(GatedAdmissionAdapter):
     def __init__(self, open_error: Exception | None = None) -> None:
         super().__init__([])
@@ -273,6 +294,7 @@ async def open_runtime(
     adapter: GatedAdapter,
     limits: RuntimeLimits | None = None,
     capabilities: Capabilities | None = None,
+    config: SessionConfiguration | None = None,
 ) -> AsyncIterator[SessionRuntime]:
     runtime = SessionRuntime(
         MODEL_NAME,
@@ -281,7 +303,7 @@ async def open_runtime(
         limits or RuntimeLimits(),
     )
     async with running_runtime(runtime):
-        await runtime.update({}, "client_update")
+        await runtime.update(config or {}, "client_update")
         yield runtime
 
 
@@ -324,6 +346,153 @@ async def test_eos_marks_only_the_last_unit_when_end_arrives_mid_backlog() -> No
         assert [unit.eos for unit in adapter.units] == [False, False, True]
         assert isinstance(drained, Drained)
         assert (drained.accepted_end_ms, drained.consumed_ms) == (60.0, 60.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tail_samples", [0, 4_800])
+async def test_native_frames_dispatch_before_receipt_and_pad_only_at_eos(
+    tail_samples: int,
+) -> None:
+    sample_rate_hz = 24_000
+    frame_samples = 3_200
+    native_unit_samples = 9_600
+    capabilities = Capabilities(
+        input_sample_rate_hz=sample_rate_hz,
+        native_unit_ms=400,
+        native_input_frame_samples=frame_samples,
+        tail_policy="pad",
+    )
+    adapter = GatedAdapter([])
+    async with open_runtime(adapter, capabilities=capabilities) as runtime:
+        await runtime.append(b"\1\0" * frame_samples, 0, None, "first_frame")
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        assert adapter.units[0].pcm == b"\1\0" * frame_samples
+
+        await runtime.append(b"\2\0" * (2 * frame_samples), 1, None, "next_frames")
+        adapter.release.set()
+        receipt = (await receive_until(runtime, UnitCompleted))[-1]
+        assert receipt.event == UnitCompleted("unit_0")
+        assert (
+            receipt.unit is not None
+            and receipt.unit.real_samples == native_unit_samples
+        )
+        assert [unit.unit_id for unit in adapter.units] == ["unit_0"] * 3
+        assert [unit.pipeline_sequence for unit in adapter.units] == [0, 1, 2]
+        assert all(not unit.eos for unit in adapter.units)
+
+        if tail_samples:
+            await runtime.append(b"\3\0" * tail_samples, 2, None, "tail_audio")
+        else:
+            pass
+        await runtime.end("client_end")
+        envelopes = await receive_until(runtime, Drained)
+        receipts = [
+            envelope
+            for envelope in envelopes
+            if isinstance(envelope.event, UnitCompleted)
+        ]
+        if tail_samples:
+            assert len(receipts) == 1 and receipts[0].unit is not None
+            assert receipts[0].event == UnitCompleted("unit_1")
+            assert receipts[0].unit.real_samples == tail_samples
+            assert [unit.pcm for unit in adapter.units[3:]] == [
+                b"\3\0" * frame_samples,
+                b"\3\0" * 1_600 + bytes(3_200),
+                bytes(6_400),
+            ]
+        else:
+            assert receipts == []
+            assert [unit.pcm for unit in adapter.units[3:]] == [b""]
+        assert [unit.eos for unit in adapter.units[3:]] == (
+            [False, False, True] if tail_samples else [True]
+        )
+        drained = envelopes[-1].event
+        assert isinstance(drained, Drained)
+        assert (
+            drained.accepted_end_ms
+            == drained.consumed_ms
+            == (600.0 if tail_samples else 400.0)
+        )
+        assert drained.padding_ms == (200.0 if tail_samples else 0.0)
+
+
+@pytest.mark.asyncio
+async def test_natural_tail_receives_image_at_audio_unit_boundary() -> None:
+    """An image in the empty terminal unit must reach natural finish after full audio."""
+    image = b"\xff\xd8frame"
+    adapter = GatedNaturalTailAdapter()
+    adapter.release_tail.set()
+    async with open_runtime(
+        adapter,
+        capabilities=Capabilities(
+            input_modalities=("audio", "image"), supports_natural_finish=True
+        ),
+        config={"sglang": {"finish_mode": "natural", "max_tail_units": 3}},
+    ) as runtime:
+        await runtime.append(b"\1" * UNIT_BYTES, 0, None, "client_append")
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        await runtime.append_image(image, NATIVE_UNIT_MS, "client_image")
+        await runtime.end("client_end")
+        adapter.release.set()
+        await asyncio.wait_for(adapter.tail_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+
+        assert len(adapter.units) == 1
+        assert adapter.tail_input_unit is not None
+        assert adapter.tail_input_unit.real_samples == 0
+        assert adapter.tail_input_unit.images == (image,)
+
+
+@pytest.mark.asyncio
+async def test_cancel_is_processed_while_natural_tail_is_in_flight() -> None:
+    """An input-end tail must not delay response.cancel until all silence is processed."""
+    adapter = GatedNaturalTailAdapter()
+    adapter.release.set()
+    async with open_runtime(
+        adapter,
+        capabilities=Capabilities(supports_natural_finish=True),
+        config={"sglang": {"finish_mode": "natural", "max_tail_units": 3}},
+    ) as runtime:
+        await runtime.append(b"\1" * UNIT_BYTES, 0, None, "client_append")
+        await runtime.end("client_end")
+        try:
+            await asyncio.wait_for(
+                adapter.tail_started.wait(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            assert runtime.is_unit_in_flight
+            await asyncio.wait_for(runtime.cancel(), TEST_WAIT_TIMEOUT_SECONDS)
+            assert adapter.cancel_called.is_set()
+            assert not adapter.release_tail.is_set()
+        finally:
+            adapter.release_tail.set()
+        assert runtime.pump_task is not None
+        await asyncio.wait_for(runtime.pump_task, TEST_WAIT_TIMEOUT_SECONDS)
+        assert adapter.tail_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_duplicate_input_end_is_rejected_while_natural_tail_runs() -> None:
+    """A repeated end during tail processing must not start another terminal path."""
+    adapter = GatedNaturalTailAdapter()
+    adapter.release.set()
+    async with open_runtime(
+        adapter,
+        capabilities=Capabilities(supports_natural_finish=True),
+        config={"sglang": {"finish_mode": "natural", "max_tail_units": 3}},
+    ) as runtime:
+        await runtime.append(b"\1" * UNIT_BYTES, 0, None, "client_append")
+        await runtime.end("client_end")
+        try:
+            await asyncio.wait_for(
+                adapter.tail_started.wait(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            with pytest.raises(ProtocolError) as error:
+                await runtime.end("duplicate_end")
+            assert error.value.code == "invalid_state"
+            assert adapter.tail_calls == 1
+        finally:
+            adapter.release_tail.set()
+        assert runtime.pump_task is not None
+        await asyncio.wait_for(runtime.pump_task, TEST_WAIT_TIMEOUT_SECONDS)
 
 
 @pytest.mark.asyncio

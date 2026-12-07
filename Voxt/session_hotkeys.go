@@ -176,8 +176,8 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			}
 			return
 		}
-		if phase == hotkey.Composing && d.Feature != hotkey.Transcribe {
-			return // only Transcribe starts beside a streaming answer (wall 116)
+		if phase == hotkey.Composing && d.Feature != hotkey.Transcribe && (d.Feature != hotkey.Translate || !a.leavesCard(store.KindTranslate, false)) {
+			return // only a run without a card starts beside a streaming answer (wall 116, wall 177)
 		}
 		hold := ""
 		if d.Hold {
@@ -186,15 +186,17 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		// In the Rewrite card holding an answer, the dictation shortcuts
 		// speak the next instruction too, as the Rewrite shortcut does:
 		// they used to dictate into its input, which then waited for Enter.
-		if (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpAnswer(hold) {
+		if (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpWith(hold, "", target) {
 			return
 		}
 		// In another app than the card's, the Rewrite shortcut begins a new
 		// conversation (the card waits under it, setAside); the card's
-		// Continue still follows up from any app (#4013). With sessions on,
-		// every press is a new session (wall 144): the card's microphone
-		// and Continue follow up.
-		if d.Feature == hotkey.Rewrite && !a.prefs.Features.SessionsOn && a.inCardApp(target) && a.followUpAnswer(hold) {
+		// Continue still follows up from any app (#4013). With sessions on
+		// alike: a press in the card's app goes on in its session (wall
+		// 157), one in another app is a new session that reads that app's
+		// selection (wall 163), and with no card on screen it is a new
+		// session (wall 144).
+		if d.Feature == hotkey.Rewrite && a.inCardApp(target) && a.followUpWith(hold, "", target) {
 			return
 		}
 		kind := store.KindTranscribe
@@ -233,6 +235,19 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			undo := a.freshSession() // session_slots.go
 			if !a.openBox(target, req) && undo != nil {
 				undo() // the card stays where it was
+			}
+			return
+		}
+		if !a.leavesCard(kind, false) {
+			// A Translate that answers on its card is a new session too,
+			// as Rewrite is (wall 144): it never takes the place of the
+			// session's own card, nor its title (VX-177).
+			undo := a.freshSession()
+			if id, n := a.startSessionID(req); id == "" && undo != nil {
+				undo() // switching back clears the overlay's notice
+				if n != nil {
+					a.showNotice(*n)
+				}
 			}
 			return
 		}

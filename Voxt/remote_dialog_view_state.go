@@ -129,6 +129,8 @@ type remoteGenerationFormViewState struct {
 	Advanced    bool   `json:"advanced,omitempty"`
 	API         string `json:"api,omitempty"`
 	PromptCache bool   `json:"prompt_cache,omitempty"`
+	WarmUp      bool   `json:"warm_up,omitempty"`
+	OutputCap   string `json:"output_cap,omitempty"`
 }
 
 type remoteDialogStateInput struct {
@@ -295,7 +297,7 @@ func remoteGenerationFormStateOf(form genForm) remoteGenerationFormViewState {
 		Presence: form.presence, Frequency: form.frequency, Repetition: form.repetition, Logprobs: form.logprobs,
 		TopLogprobs: form.topLogprobs, Format: form.format, Schema: form.schema, Stop: form.stop, Verbosity: form.verbosity,
 		KeepAlive: form.keepAlive, Usage: form.usage, ExtraBody: form.extraBody, Advanced: form.advanced, API: form.api,
-		PromptCache: form.promptCache,
+		PromptCache: form.promptCache, WarmUp: form.warmUp, OutputCap: form.outputCap,
 	}
 }
 
@@ -306,7 +308,7 @@ func remoteGenerationLocalState(state remoteGenerationFormViewState) genForm {
 		presence: state.Presence, frequency: state.Frequency, repetition: state.Repetition, logprobs: state.Logprobs,
 		topLogprobs: state.TopLogprobs, format: state.Format, schema: state.Schema, stop: state.Stop, verbosity: state.Verbosity,
 		keepAlive: state.KeepAlive, usage: state.Usage, extraBody: state.ExtraBody, advanced: state.Advanced, api: state.API,
-		promptCache: state.PromptCache,
+		promptCache: state.PromptCache, warmUp: state.WarmUp, outputCap: state.OutputCap,
 	}
 }
 

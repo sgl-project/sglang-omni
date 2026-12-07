@@ -83,6 +83,7 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
+from sglang_omni.speculative.min_p_dflash import MinPDFlashWorker
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.qwen_fakes import (
     FakeQwenTokenizer,
@@ -3388,28 +3389,67 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
 
 
 @pytest.mark.parametrize(
-    ("algorithm", "is_cuda", "penalty_owner"),
+    (
+        "algorithm",
+        "eagle_topk",
+        "is_cuda",
+        "sampling_head",
+        "penalty_owner",
+        "applies_min_p",
+        "masks_min_p",
+    ),
     [
-        ("DFLASH", True, "verify_logits"),
-        ("EAGLE3", True, None),
-        ("DFLASH", False, None),
-        (None, True, None),
+        ("DFLASH", 1, True, None, "verify_logits", True, False),
+        ("DFLASH", 1, True, "selector", "verify_logits", False, False),
+        ("DFLASH", 1, True, "lilicorr", "verify_logits", False, False),
+        ("EAGLE3", 1, True, None, "verify_logits", False, True),
+        ("EAGLE3", 4, True, None, None, False, True),
+        ("EAGLE3", 1, False, None, None, False, False),
+        ("DFLASH", 1, False, None, None, False, False),
+        (None, None, True, None, None, False, False),
+    ],
+    ids=[
+        "dflash",
+        "dflash-selector",
+        "dflash-lilicorr",
+        "eagle3-chain",
+        "eagle3-tree",
+        "eagle3-off-cuda",
+        "dflash-off-cuda",
+        "no-draft",
     ],
 )
-def test_a_dflash_thinker_applies_repetition_penalty_in_verify_on_cuda(
+def test_a_linear_block_thinker_applies_repetition_penalty_and_dflash_min_p_in_verify_on_cuda(
     monkeypatch: pytest.MonkeyPatch,
     algorithm: str | None,
+    eagle_topk: int | None,
     is_cuda: bool,
+    sampling_head: str | None,
     penalty_owner: str | None,
+    applies_min_p: bool,
+    masks_min_p: bool,
 ) -> None:
-    """DFlash verifies one linear block per request; an EAGLE3 tree does not."""
+    """DFlash and a topk-1 EAGLE3 chain verify one linear block per request; a wider EAGLE3 tree does not.
+
+    Only the Omni DFlash worker filters a sampled verify by min_p, and it leaves a
+    selector or LiLiCorr draft's sampled candidates to SGLang's verify. EAGLE3 masks
+    min_p on CUDA.
+    """
     server_args = SimpleNamespace(
-        disable_cuda_graph=True, speculative_algorithm=algorithm
+        disable_cuda_graph=True,
+        speculative_algorithm=algorithm,
+        speculative_eagle_topk=eagle_topk,
     )
     model_config = SimpleNamespace(
         model_path="model", vocab_size=8, hf_config=SimpleNamespace(thinker_config=None)
     )
-    worker = SimpleNamespace(speculative_worker=None)
+    worker = SimpleNamespace(
+        speculative_worker=SimpleNamespace(
+            selector=object() if sampling_head == "selector" else None,
+            lilicorr=object() if sampling_head == "lilicorr" else None,
+        )
+    )
+    create_infrastructure = Mock(return_value=(worker, None, None, None, model_config))
     monkeypatch.setattr(
         "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
     )
@@ -3419,13 +3459,16 @@ def test_a_dflash_thinker_applies_repetition_penalty_in_verify_on_cuda(
     )
     monkeypatch.setattr(
         "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
-        Mock(return_value=(worker, None, None, None, model_config)),
+        create_infrastructure,
     )
     monkeypatch.setattr("sglang.srt.utils.hf_transformers_utils.get_tokenizer", Mock())
     monkeypatch.setattr(
         "sglang_omni.models.qwen3_omni.thinker_model_runner.Qwen3OmniThinkerModelRunner",
         lambda *args, **kwargs: SimpleNamespace(
-            speculative_repetition_penalty_owner=None, prompt_hidden_store=None
+            speculative_repetition_penalty_owner=None,
+            speculative_verify_applies_min_p=False,
+            speculative_verify_masks_min_p=False,
+            prompt_hidden_store=None,
         ),
     )
     monkeypatch.setattr(
@@ -3449,3 +3492,9 @@ def test_a_dflash_thinker_applies_repetition_penalty_in_verify_on_cuda(
         server_args, enable_async_decode=False
     )
     assert scheduler.model_runner.speculative_repetition_penalty_owner == penalty_owner
+    assert scheduler.model_runner.speculative_verify_applies_min_p is applies_min_p
+    assert scheduler.model_runner.speculative_verify_masks_min_p is masks_min_p
+    assert (
+        create_infrastructure.call_args.kwargs["speculative_worker_class"]
+        is MinPDFlashWorker
+    ) is (algorithm == "DFLASH" and is_cuda)

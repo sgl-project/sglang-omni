@@ -177,6 +177,7 @@ func newFakeSupervisor(bus *core.Bus) *fakeSupervisor {
 	f.handlers[proto.MethodCaptureDevices] = func(json.RawMessage) (any, error) {
 		return proto.DevicesResult{Devices: helpertest.Devices()}, nil
 	}
+	f.handlers[proto.MethodMicWatch] = func(json.RawMessage) (any, error) { return proto.MicUsers{Apps: []proto.App{}}, nil }
 	f.out = &helpertest.OutputHelper{Sys: helpertest.NewOutputSystem(), PID: 4242}
 	output := func(method string, fn func(raw json.RawMessage) (any, error)) { f.handlers[method] = fn }
 	output(proto.MethodOutputWatch, func(raw json.RawMessage) (any, error) {
@@ -460,7 +461,7 @@ func recordingPillFaceW(snapshot session.Snapshot, showTime bool) int {
 }
 
 func (a *app) cardBodyHeight(card *sessionCardViewState) (int, bool) {
-	body, streamHeight, exact := sessionOverlayCardBodyHeight(a.ov.projection.view.SessionID, card, a.ovTextHeight, a.sessionOverlayPreviewHeights(&a.ov.projection.view), a.cardBodyMax(card), a.ov.stream.h, layout.CardSizes[card.SizeStep].Width(a.ov.area, a.prefs.Overlay.Margin))
+	body, streamHeight, exact := sessionOverlayCardBodyHeight(a.ov.projection.view.SessionID, card, a.ovTextHeight, a.sessionOverlayPreviewHeights(&a.ov.projection.view), a.cardBodyMax(card), a.ov.stream.h, layout.CardSizes[card.SizeStep].Width(a.ov.area, a.prefs.Overlay.Margin), a.prefs.Overlay.Dark)
 	a.ov.stream.h = streamHeight
 	return body, exact
 }
@@ -534,10 +535,10 @@ func (a *app) overlayBenchmarkView(context *ui.Context) {
 func (a *app) langMenuView(context *ui.Context) {
 	a.refreshSessionOverlay(time.Now())
 	if a.ov.projection.view.Menu == nil {
-		sessionLanguageMenuView(context, sessionMenuViewState{SelectedIndex: -1}, a.prefs.Appearance.Palette, a, &a.ov.ui)
+		sessionLanguageMenuView(context, sessionMenuViewState{SelectedIndex: -1}, a.prefs.Appearance.Palette, a.prefs.Overlay.Dark, a, &a.ov.ui)
 		return
 	}
-	sessionLanguageMenuView(context, *a.ov.projection.view.Menu, a.prefs.Appearance.Palette, a, &a.ov.ui)
+	sessionLanguageMenuView(context, *a.ov.projection.view.Menu, a.prefs.Appearance.Palette, a.prefs.Overlay.Dark, a, &a.ov.ui)
 }
 
 // hudTester tests a view of a floating window (floating.go), whose text

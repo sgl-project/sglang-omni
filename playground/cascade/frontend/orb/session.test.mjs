@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DuplexSession, heardTextEnd, playingTextEnd } from "./session.js";
+import { DuplexSession, heardTextEnd, playingTextEnd, registerPluginRenderer } from "./session.js";
 
 const PROGRESS = [
   { textEnd: 2, audioMs: 400 },
@@ -64,6 +64,23 @@ function openSession(text = "One, two, three.", progress = PROGRESS, { skipsScre
   }
   return { session, sent };
 }
+
+test("a registered renderer draws sglang.output_chunk of its format and other formats are dropped", () => {
+  const { session } = openSession();
+  const drawn = [];
+  registerPluginRenderer("image_asset", (event, owner) => drawn.push([event.payload.url, owner === session]));
+  session.handle({ type: "sglang.output_chunk", response_id: "resp_0", modality: "image", format: "image_asset", t_start_ms: 0, duration_ms: 0, payload: { url: "a.png" } });
+  session.handle({ type: "sglang.output_chunk", response_id: "resp_0", modality: "motion", format: "smplx_motion", t_start_ms: 0, duration_ms: 80, payload_b64: "cG9zZQ==" });
+  assert.deepEqual(drawn, [["a.png", true]]);
+  assert.equal(session.state, "ready");
+});
+
+test("the trace keeps the size of a plugin chunk's payload in place of the payload", () => {
+  const { session } = openSession();
+  const chunk = { type: "sglang.output_chunk", response_id: "resp_0", modality: "video", format: "jpeg_frame", t_start_ms: 80, duration_ms: 40 };
+  session.handle({ ...chunk, payload_b64: "cGljdHVyZQ==" });
+  assert.deepEqual(session.trace.at(-1).event, { ...chunk, payload_b64_length: 12 });
+});
 
 test("an interruption freezes the heard text where the truncate cuts the reply", () => {
   const { session, sent } = openSession();
@@ -175,6 +192,18 @@ test("a completed reply keeps the heard part and the rest", () => {
   assert.deepEqual(session.captionParts("resp_0"), { heard: "One", pending: ", two, three." });
   session.played("resp_0", 2000, false);
   assert.deepEqual(session.captionParts("resp_0"), { heard: "One, two,", pending: " three." });
+});
+
+test("a reply played to its end is heard to its last word, though its last point sits a rounding error past the played ms", () => {
+  for (const text of ["北京今天晴，最高气温十五度。", "我最近在读 Dune，你读过吗？"]) {
+    const length = [...text].length;
+    // The server sums audio_ms chunk by chunk, so the last point can sit a rounding error past the player's count.
+    const { session } = openSession(text, [{ textEnd: 6, audioMs: 900 }, { textEnd: length, audioMs: 2000.0000000000002 }]);
+    session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+    session.played("resp_0", 2000, false);
+    assert.deepEqual(session.captionParts("resp_0"), { heard: text, pending: "" });
+    assert.equal(session.heardEnd("resp_0"), length);
+  }
 });
 
 // The caption parts with each run of spaces left by a screen block read as one space.
