@@ -215,7 +215,7 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 		file, req := finalRequest(ta, rate)
 		chunks := PlanChunks(speech, total, chunkP)
 		if ta.Pieces.Max > 0 || from > 0 {
-			chunks = planPieces(speech, total, from, ta.Pieces, chunkP)
+			chunks = planPieces(pcm, speech, from, ta.Pieces, chunkP)
 		}
 		if diarize && src == SourceSystem && cfg.Diarizer != nil {
 			d, err := cfg.Diarizer(ctx)
