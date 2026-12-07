@@ -6,6 +6,9 @@ from typing import Literal
 from sglang_omni.proto.session import ChunkPayload, OutputChunk
 
 ResponseStatus = Literal["completed", "cancelled", "failed", "incomplete"]
+ResponseEndedBy = Literal[
+    "model_turn_end", "input_end", "tail_cap", "talker_budget", "client_cancel"
+]
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,7 @@ class ResponseFinished(ResponseEvent):
     status: ResponseStatus
     reason: str
     usage: dict[str, int | float | None] | None = None
+    ended_by: ResponseEndedBy | None = None
 
 
 @dataclass(frozen=True)
