@@ -266,9 +266,8 @@ func TestMeetingCorrectionOverlapCoversBothTracks(t *testing.T) {
 			t.Fatalf("line %d not corrected: %q", s.Idx, s.Text)
 		}
 	}
-	// Two speculative mic batches hid under the system track; the one
-	// batch made only of finished lines was not asked again: 2 + 2, not
-	// the sequential 3 plus 2.
+	// Two speculative mic batches hid under the system track, and their
+	// lines are not asked again: only the system lines' two batches follow.
 	if got := len(chat.batches); got != 4 {
 		t.Fatalf("%d requests, want 4 (2 overlapped mic + 2 after)", got)
 	}

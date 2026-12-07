@@ -50,15 +50,14 @@ func (p *peakChat) Chat(_ context.Context, req llm.Request) (llm.Response, error
 }
 
 // TestCorrectionBatchesTogether: a remote model gets as many correction
-// batches at once as a dictation's parts; a model on this Mac, or batches
-// that carry the ones before them, one at a time.
+// batches at once as a dictation's parts; a model on this Mac one at a
+// time.
 func TestCorrectionBatchesTogether(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		local bool
-		turns bool
 		want  int
-	}{{"remote", false, false, 3}, {"on this Mac", true, false, 1}, {"with earlier turns", false, true, 1}} {
+	}{{"remote", false, 3}, {"on this Mac", true, 1}} {
 		t.Run(c.name, func(t *testing.T) {
 			var segs []store.MeetingSegment
 			for i := range 6 {
@@ -69,7 +68,7 @@ func TestCorrectionBatchesTogether(t *testing.T) {
 			m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
 			m.cfg.LLMIsLocal = func(string) bool { return c.local }
 			m.cfg.Tuning = func() settings.MeetingTuning {
-				return settings.MeetingTuning{CorrectBatchLines: 1, CorrectTurns: c.turns, Together: 3}
+				return settings.MeetingTuning{CorrectBatchLines: 1, Together: 3}
 			}
 			if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
 				t.Fatal(err)

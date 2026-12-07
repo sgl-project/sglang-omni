@@ -733,19 +733,19 @@
               "stage": "Affects writing the answer (decode)"
             },
             {
-              "key": "meeting.turns",
-              "title": "Include the previous two corrections",
-              "help": "Each request also carries the two requests before it and their answers.",
+              "key": "meeting.separate",
+              "title": "Correct each piece on its own",
+              "help": "How the pieces corrected while the meeting records go to the language model, as a dictation's pieces do.",
               "kind": "switch",
               "default": "Default: off",
               "effects": [
                 {
                   "label": "Turned on",
-                  "text": "Names stay the same from request to request; each request reads more."
+                  "text": "Each request carries its own lines only: fewer tokens, but a name may be spelled differently in different parts."
                 },
                 {
                   "label": "Turned off",
-                  "text": "Each request stands alone: less to read, but a name may be spelled differently in different parts."
+                  "text": "The pieces go as turns of one conversation, so the model reads every earlier piece and keeps names the same."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
@@ -839,25 +839,25 @@
                 {
                   "from": 0,
                   "size": 0.25,
-                  "height": 0.3333333333333333
+                  "height": 0.25
                 },
                 {
                   "from": 0.25,
                   "size": 0.25,
-                  "height": 0.3333333333333333
+                  "height": 0.5
                 },
                 {
                   "from": 0.5,
                   "size": 0.25,
-                  "height": 0.3333333333333333
+                  "height": 0.75
                 },
                 {
                   "from": 0.75,
                   "size": 0.25,
-                  "height": 0.3333333333333333
+                  "height": 1
                 }
               ],
-              "note": "A one-hour meeting of 1000 lines: 4 correction requests."
+              "note": "A one-hour meeting of 1000 lines: 4 correction requests, each reading every one before it too."
             },
             {
               "label": "Summary",

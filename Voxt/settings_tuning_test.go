@@ -73,7 +73,7 @@ func TestTuningPictures(t *testing.T) {
 	var tu settings.Tuning
 	tu.ASR.PiecesAfterSec = 600
 	tu.Clean.PartWords, tu.Clean.PartsTogether = 100, 4
-	tu.Meeting.CorrectBatchLines, tu.Meeting.CorrectTurns, tu.Meeting.SummaryWindowRunes = 100, true, 100000
+	tu.Meeting.CorrectBatchLines, tu.Meeting.SummaryWindowRunes = 100, 100000
 	g = groups(tu)
 	if b := g[0].Picture[0]; len(b.Blocks) != 1 || !b.Blocks[0].Dark || b.Mark != 0 {
 		t.Errorf("a recording under the threshold is not one piece after you stop: %+v", b)
@@ -86,7 +86,8 @@ func TestTuningPictures(t *testing.T) {
 	for _, b := range correct.Blocks {
 		heights = append(heights, b.Height)
 	}
-	if len(heights) != 10 || heights[0] >= heights[1] || heights[2] != 1 || heights[9] != 1 {
+	// As turns, each request reads every one before it.
+	if len(heights) != 10 || heights[0] >= heights[1] || heights[8] >= heights[9] || heights[9] != 1 {
 		t.Errorf("correction requests' reading %v", heights)
 	}
 	if s := g[2].Picture[1]; s.Note != "The summary is written in one request." {
@@ -119,7 +120,7 @@ var tuningEffectTests = map[string][]string{
 	"meeting.lines":     {"TestCorrectionTuning", "TestCorrectionUntuned"},
 	"meeting.chars":     {"TestCorrectionBatchRunesTuned", "TestCorrectionUntuned"},
 	"meeting.thinking":  {"TestCorrectionTuning", "TestCorrectionUntuned"},
-	"meeting.turns":     {"TestCorrectionTuning", "TestCorrectionUntuned"},
+	"meeting.separate":  {"TestCorrectionTurnsLikeDictation"},
 	"meeting.window":    {"TestSummaryWindowTuned"},
 	"meeting.local":     {"TestOverlapOnLocalLLM", "TestCorrectionUntuned"},
 	"meeting.together":  {"TestCorrectionBatchesTogether", "TestSummaryWindowsTogether"},

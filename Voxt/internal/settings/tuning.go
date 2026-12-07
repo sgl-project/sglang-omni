@@ -47,7 +47,7 @@ type MeetingTuning struct {
 	CorrectBatchLines  int    `json:"correctBatchLines,omitempty"`  // 250
 	CorrectBatchRunes  int    `json:"correctBatchRunes,omitempty"`  // 20,000
 	CorrectThinking    string `json:"correctThinking,omitempty"`    // "" = "low"
-	CorrectTurns       bool   `json:"correctTurns,omitempty"`       // earlier batches as turns
+	CorrectSeparate    bool   `json:"correctSeparate,omitempty"`    // each batch alone, not as turns
 	SummaryWindowRunes int    `json:"summaryWindowRunes,omitempty"` // 12,000
 	OverlapOnLocalLLM  bool   `json:"overlapOnLocalLLM,omitempty"`  // correct during the final pass with a model on this Mac
 	Together           int    `json:"together,omitempty"`           // requests at once to a remote model: 4

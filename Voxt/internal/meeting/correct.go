@@ -45,6 +45,10 @@ const DefaultCorrectionStyle = `1. Fix what recognition got wrong, from the cont
 
 const correctionResponse = `Answer with only a JSON array, one item for each line, with its i: [{"i": number, "text": "the corrected line"}].`
 
+// correctionTurns tells the model that the transcript comes as several
+// messages, as compose.TurnsNote does for a dictation's pieces.
+const correctionTurns = `The transcript comes as several user messages, in the order it was said, and your answers to the earlier ones are already in the conversation. Answer only for the lines of the last message.`
+
 const correctPrompt = correctionRequest + "\n\n" + DefaultCorrectionStyle + "\n\n" + correctionResponse
 
 // correctionThinking bounds the reasoning a reasoning model does before
@@ -54,10 +58,6 @@ const correctPrompt = correctionRequest + "\n\n" + DefaultCorrectionStyle + "\n\
 // the field gets the request retried without it (OpenAI.chat's relax).
 // It is a cap: a preset whose settings turn thinking off (DeepSeek's)
 // keeps it off rather than reasoning at low effort.
-// correctTurnsKept is how many earlier batches a correction with turns
-// carries (settings.MeetingTuning.CorrectTurns).
-const correctTurnsKept = 2
-
 var correctionThinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: "low", Cap: true}
 
 // CorrectTranscript has the language model correct a stored meeting's
@@ -65,8 +65,9 @@ var correctionThinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: "low", Cap
 // answer leaves out or empties stays as it was recognised, and so does a
 // whole batch whose request fails; the other batches still land, in one
 // atomic save (the same per-part fallback as dictation, behavior.md
-// 5.31a). When the final pass overlapped the first track's correction,
-// the batches it finished are reused, not asked again.
+// 5.31a). The lines corrected while the meeting recorded or during the
+// final pass are reused, not asked again; the rest join the conversation
+// of the pieces corrected while it recorded, as a dictation's rest does.
 func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	mt, segs, err := m.cfg.Store.Meeting(ctx, id)
 	if err != nil {
@@ -94,18 +95,19 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	fixed := map[int]string{}
 	var firstErr error
 	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
-	var ask [][]store.MeetingSegment
-	for _, batch := range c.batches(segs) {
-		if !speculativelyCorrected(batch, speculative) {
-			ask = append(ask, batch)
-			continue
-		}
-		for _, s := range batch {
-			if t := speculative[s.Text]; t != s.Text {
-				fixed[s.Idx] = t
-			}
+	if overlap != nil && overlap.meeting == id && !c.tuning.CorrectSeparate {
+		c.turns = overlap.liveTurns // the rest joins the conversation of the pieces corrected while it recorded
+	}
+	var rest []store.MeetingSegment
+	for _, s := range segs {
+		t, ok := speculative[s.Text]
+		if !ok {
+			rest = append(rest, s)
+		} else if t != s.Text {
+			fixed[s.Idx] = t
 		}
 	}
+	ask := c.batches(rest)
 	errs := make([]error, len(ask))
 	var mu sync.Mutex
 	llm.Together(len(ask), c.at(), func(i int) {
@@ -132,20 +134,6 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 		return err
 	}
 	return firstErr
-}
-
-// speculativelyCorrected says whether the overlap corrected every line
-// of the batch during the final pass.
-func speculativelyCorrected(batch []store.MeetingSegment, speculative map[string]string) bool {
-	if speculative == nil {
-		return false
-	}
-	for _, s := range batch {
-		if _, ok := speculative[s.Text]; !ok {
-			return false
-		}
-	}
-	return len(batch) > 0
 }
 
 // correctionBatches splits the lines with text into requests.
@@ -182,24 +170,27 @@ type correctLine struct {
 	Text string `json:"text"`
 }
 
-// corrector asks one pass's batches (settings.MeetingTuning): with
-// CorrectTurns, each batch after the ones before it, as earlier turns of
-// one conversation; else each on its own, together at a time.
+// corrector asks batches as a dictation's clean-up asks its parts
+// (behavior.md 5.31c): the pieces recognised while the meeting records
+// one after another, each as the next turn of one conversation (keep);
+// the rest after it, together at a time, each joining that conversation
+// (turns). settings.MeetingTuning.CorrectSeparate asks each on its own.
 type corrector struct {
 	chat     SummaryChat
 	tc       TranscriptContext
 	style    string
 	tuning   settings.MeetingTuning
 	together int
-	turns    []llm.Message // the batches asked so far and their answers
+	turns    func() []llm.Message          // the conversation a batch joins; nil: none
+	keep     func(ask, answer llm.Message) // a live batch's turn, for the batches after it
 	log      func(msg string)
 	now      func() time.Time // the meeting's clock, for the log's timing
 }
 
-// at is how many batches are asked at once: one with CorrectTurns, whose
-// batches each carry the answers before it.
+// at is how many batches are asked at once: one when each is the next
+// turn, else together.
 func (c *corrector) at() int {
-	if c.tuning.CorrectTurns {
+	if c.keep != nil {
 		return 1
 	}
 	return max(c.together, 1)
@@ -230,22 +221,28 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 		thinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: effort, Cap: true}
 	}
 	ask := llm.Message{Role: llm.User, Content: string(user)}
-	msgs := append([]llm.Message{{Role: llm.System, Content: correctSystem(tc, text.String(), style)}}, c.turns...)
+	var turns []llm.Message
+	if c.turns != nil {
+		turns = c.turns()
+	}
+	system := correctSystem(tc, text.String(), style)
+	if len(turns) > 0 {
+		system += "\n\n" + correctionTurns
+	}
+	msgs := append([]llm.Message{{Role: llm.System, Content: system}}, turns...)
 	start := c.now()
 	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: append(msgs, ask)})
 	if c.log != nil {
 		c.log(fmt.Sprintf("correction batch of %d lines (%d earlier turns, thinking %s): %d output tokens, %v in all, failed %t",
-			len(batch), len(c.turns)/2, thinking.Effort, resp.Usage.CompletionTokens, c.now().Sub(start).Round(time.Millisecond), err != nil))
+			len(batch), len(turns)/2, thinking.Effort, resp.Usage.CompletionTokens, c.now().Sub(start).Round(time.Millisecond), err != nil))
 	}
 	if err != nil {
 		return nil, err
 	}
 	got := parseCorrection(resp.Text, batch)
-	// An empty answer is no turn (the Messages API refuses one), and only the
-	// last correctTurnsKept batches go along, so the input stays bounded.
-	if c.tuning.CorrectTurns && strings.TrimSpace(resp.Text) != "" && len(got) > 0 {
-		c.turns = append(c.turns, ask, llm.Message{Role: llm.Assistant, Content: resp.Text})
-		c.turns = c.turns[max(0, len(c.turns)-2*correctTurnsKept):]
+	// An empty answer is no turn: the Messages API refuses one.
+	if c.keep != nil && strings.TrimSpace(resp.Text) != "" && len(got) > 0 {
+		c.keep(ask, llm.Message{Role: llm.Assistant, Content: resp.Text})
 	}
 	return got, nil
 }

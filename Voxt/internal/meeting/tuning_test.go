@@ -13,8 +13,7 @@ import (
 )
 
 // TestCorrectionTuning: the meeting rows set the lines of a correction
-// request, its thinking, and whether it carries the requests before it;
-// each request logs its timing without text.
+// request and its thinking; each request logs its timing without text.
 func TestCorrectionTuning(t *testing.T) {
 	m, _, chat := correctFixture(t,
 		store.MeetingSegment{Idx: 0, Source: store.SegmentMic, Text: "Box one"},
@@ -22,7 +21,7 @@ func TestCorrectionTuning(t *testing.T) {
 		store.MeetingSegment{Idx: 2, Source: store.SegmentMic, Text: "Box three"},
 	)
 	m.cfg.Tuning = func() settings.MeetingTuning {
-		return settings.MeetingTuning{CorrectBatchLines: 1, CorrectThinking: "high", CorrectTurns: true}
+		return settings.MeetingTuning{CorrectBatchLines: 1, CorrectThinking: "high"}
 	}
 	var logs []string
 	m.cfg.Log = func(msg string) { logs = append(logs, msg) }
@@ -36,13 +35,10 @@ func TestCorrectionTuning(t *testing.T) {
 		if req.Thinking == nil || req.Thinking.Effort != "high" {
 			t.Errorf("request %d thinking %+v", i, req.Thinking)
 		}
-		// The system prompt, two turns for each request before, the ask.
-		if want := 2 + 2*i; len(req.Messages) != want {
-			t.Errorf("request %d has %d messages, want %d", i, len(req.Messages), want)
+		// Nothing was corrected while it recorded: no conversation to join.
+		if len(req.Messages) != 2 {
+			t.Errorf("request %d has %d messages, want 2", i, len(req.Messages))
 		}
-	}
-	if len(chat.reqs[2].Messages) == 6 && chat.reqs[2].Messages[2].Role != llm.Assistant {
-		t.Errorf("the earlier turn is not the answer: %+v", chat.reqs[2].Messages[2])
 	}
 	if len(logs) != 3 || !strings.Contains(logs[0], "correction batch of 1 lines") || strings.Contains(strings.Join(logs, ""), "Box") {
 		t.Errorf("logs %q", logs)
@@ -89,34 +85,60 @@ func (e *emptyOnceChat) Chat(ctx context.Context, req llm.Request) (llm.Response
 	return e.fixingChat.Chat(ctx, req)
 }
 
-// TestCorrectionTurnsBounded: with turns on, an empty answer is no turn
-// (the Messages API refuses an empty assistant message), and a request
-// carries only the last correctTurnsKept batches.
-func TestCorrectionTurnsBounded(t *testing.T) {
-	var segs []store.MeetingSegment
-	for i := range 5 {
-		segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Text: "Box line"})
-	}
-	m, _, _ := correctFixture(t, segs...)
-	chat := &emptyOnceChat{}
-	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
-	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{CorrectBatchLines: 1, CorrectTurns: true} }
-	if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
-		t.Fatal(err)
-	}
-	var got []int
-	for _, req := range chat.reqs {
-		got = append(got, len(req.Messages))
-		for _, msg := range req.Messages {
-			if msg.Role == llm.Assistant && msg.Content == "" {
-				t.Errorf("an empty answer went along as a turn")
+// TestCorrectionTurnsLikeDictation: the pieces corrected while the
+// meeting records are turns of one conversation, as a dictation's pieces
+// are cleaned up: each carries the ones before it, an empty answer is no
+// turn (the Messages API refuses an empty assistant message), and the
+// system prompt says that the transcript comes as several messages. After
+// it, every line not yet corrected joins that conversation; the lines
+// corrected while it recorded are not asked again. Cleaning up each piece
+// on its own sends no turns.
+func TestCorrectionTurnsLikeDictation(t *testing.T) {
+	for _, separate := range []bool{false, true} {
+		var segs []store.MeetingSegment
+		for i, text := range []string{"Box a", "Box b", "Box c", "Box d", "Box e"} {
+			segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Text: text})
+		}
+		m, repo, _ := correctFixture(t, segs...)
+		chat := &emptyOnceChat{}
+		m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+		m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{CorrectSeparate: separate} }
+		o := m.startCorrectOverlap("m")
+		m.cfg.correctOverlap = o
+		for _, text := range []string{"Box a", "Box b", "Box c"} {
+			m.feedCorrection("m", []Segment{{Text: text}})
+			o.take()
+		}
+		if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for _, req := range chat.reqs {
+			got = append(got, len(req.Messages))
+			for _, msg := range req.Messages {
+				if msg.Role == llm.Assistant && msg.Content == "" {
+					t.Errorf("an empty answer went along as a turn")
+				}
+			}
+			if turns := len(req.Messages) > 2; turns != strings.Contains(req.Messages[0].Content, correctionTurns) {
+				t.Errorf("separate %t: %d messages, the system prompt says otherwise", separate, len(req.Messages))
 			}
 		}
-	}
-	// The first answer is empty: the second request has no turn. Then one,
-	// then two batches, and never more than two.
-	if want := []int{2, 2, 4, 6, 6}; !slices.Equal(got, want) {
-		t.Fatalf("messages per request %v, want %v", got, want)
+		// Three pieces: a's answer is empty, so b has no turn and c has b's.
+		// After it a, d and e in one request, after b's and c's turns.
+		want := []int{2, 2, 4, 6}
+		if separate {
+			want = []int{2, 2, 2, 2}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("separate %t: messages per request %v, want %v", separate, got, want)
+		}
+		_, stored, _ := repo.Meeting(context.Background(), "m")
+		for _, s := range stored {
+			if !strings.HasPrefix(s.Text, "Voxt ") {
+				t.Errorf("separate %t: line %d not corrected: %q", separate, s.Idx, s.Text)
+			}
+		}
 	}
 }
 

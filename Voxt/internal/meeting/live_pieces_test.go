@@ -175,9 +175,9 @@ func TestCorrectionLandedLooksAtTheSummary(t *testing.T) {
 	}
 }
 
-// TestFeedCorrection: the lines of pieces recognised while recording are
-// corrected batch by batch as they fill one; the last batch waits for
-// more lines, and the final pass's speculation skips the lines asked.
+// TestFeedCorrection: the lines of a piece recognised while recording
+// are corrected as the piece comes, another meeting's are not, and the
+// final pass's speculation skips the lines asked.
 func TestFeedCorrection(t *testing.T) {
 	m, _, chat := correctFixture(t)
 	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{CorrectBatchLines: 2} }
@@ -186,15 +186,15 @@ func TestFeedCorrection(t *testing.T) {
 	m.feedCorrection("m", []Segment{{Text: "Box one"}, {Text: "Box two"}, {Text: "Box three"}})
 	m.feedCorrection("other", []Segment{{Text: "Box four"}, {Text: "Box five"}, {Text: "Box six"}})
 	fixed := o.take()
-	if len(fixed) != 2 || fixed["Box one"] != "Voxt one" || fixed["Box two"] != "Voxt two" {
-		t.Fatalf("corrected while recording: %v, want the first full batch", fixed)
+	if len(fixed) != 3 || fixed["Box one"] != "Voxt one" || fixed["Box three"] != "Voxt three" {
+		t.Fatalf("corrected while recording: %v, want the piece's three lines", fixed)
 	}
-	o.speculate(m.cfg, []Segment{{Text: "Box one"}, {Text: "Box two"}, {Text: "Box three"}})
+	o.speculate(m.cfg, []Segment{{Text: "Box one"}, {Text: "Box two"}, {Text: "Box three"}, {Text: "Box four"}})
 	o.take()
-	if n := len(chat.reqs); n != 2 {
-		t.Fatalf("%d requests, want 2: the lines asked while recording are not asked again", n)
+	if n := len(chat.reqs); n != 3 {
+		t.Fatalf("%d requests, want 3: the lines asked while recording are not asked again", n)
 	}
-	if got := o.take()["Box three"]; got != "Voxt three" {
-		t.Errorf("the last line: %q", got)
+	if got := o.take()["Box four"]; got != "Voxt four" {
+		t.Errorf("the line after the piece: %q", got)
 	}
 }
