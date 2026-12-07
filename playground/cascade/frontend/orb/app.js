@@ -387,6 +387,7 @@ function sessionListeners() {
       }
       mediaGate.audio(samples, responseId);
     },
+    playback: (control) => playbackNode?.port.postMessage(control),
     response: ({ open, id, status }) => {
       if (open) mutedResponse = false;
       if (open) mediaGate.open(id);
