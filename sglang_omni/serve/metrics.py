@@ -196,5 +196,5 @@ def mount_metrics_route(app: FastAPI) -> None:
     )
     route = Mount("/metrics", app=make_asgi_app(registry=registry))
     # note (Wes): Starlette normally redirects /metrics to the mount's trailing slash.
-    route.path_regex = re.compile(r"^/metrics(?P<path>.*)$")
+    route.path_regex = re.compile(r"^/metrics(?:/|$)(?P<path>.*)$")
     app.routes.append(route)

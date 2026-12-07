@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry, multiprocess
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
@@ -16,8 +18,15 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
-from sglang_omni.serve.metrics import ImageGenerationMetricsMiddleware
-from sglang_omni.serve.stage_routes import StageHttpServer, StageRoutes
+from sglang_omni.serve.metrics import (
+    ImageGenerationMetricsMiddleware,
+    mount_metrics_route,
+)
+from sglang_omni.serve.stage_routes import (
+    StageHttpServer,
+    StageRoutes,
+    check_route_ownership,
+)
 
 IMAGE_PATH = "/v1/images/generations"
 EDIT_PATH = "/v1/images/edits"
@@ -45,6 +54,22 @@ def request_counts(registry: CollectorRegistry) -> dict[tuple[str, str], float]:
         for sample in metric.samples
         if sample.name == REQUESTS
     }
+
+
+def test_metrics_mount_allows_sibling_stage_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stage can claim /metrics-extra while /metrics remains available for scraping."""
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path))
+    app = FastAPI()
+    mount_metrics_route(app)
+    with TestClient(app, follow_redirects=False) as client:
+        assert client.get("/metrics-extra").status_code == 404
+        assert client.get("/metrics").status_code == 200
+    check_route_ownership(
+        app.routes,
+        StageRoutes("stage", ["/metrics-extra"], str(tmp_path / "stage.sock")),
+    )
 
 
 @pytest.mark.asyncio
