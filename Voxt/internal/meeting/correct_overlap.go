@@ -30,13 +30,12 @@ type correctionOverlap struct {
 	meeting string
 	ctx     context.Context
 	cancel  context.CancelFunc
-	slots   chan struct{} // the correction requests in flight; nil: no limit
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	fixed   map[string]string // recognised line text -> corrected text
 	asked   map[string]bool   // line texts already asked, or being asked
 	turns   []llm.Message     // the pieces corrected while it records, and their answers
-	live    sync.Mutex        // held by the pieces' correction: one turn after another
+	round   sync.Mutex        // held by each round of batches: the pieces' turns in order, corrector.at requests at once
 	landed  func()            // after each round of batches: the summary looks at what settled
 }
 
@@ -51,9 +50,8 @@ func (m *Manager) startCorrectOverlap(id string) *correctionOverlap {
 	if m.cfg.LLMIsLocal != nil && m.cfg.LLMIsLocal(m.cfg.Settings().LLM) && !m.cfg.tuning().OverlapOnLocalLLM {
 		return nil
 	}
-	c := corrector{tuning: m.cfg.tuning(), together: m.cfg.together()}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &correctionOverlap{meeting: id, ctx: ctx, cancel: cancel, fixed: map[string]string{}, slots: make(chan struct{}, c.at())}
+	return &correctionOverlap{meeting: id, ctx: ctx, cancel: cancel, fixed: map[string]string{}}
 }
 
 // speculate corrects the first track's final segments in the background,
@@ -116,9 +114,10 @@ func (o *correctionOverlap) markAsked(batches [][]store.MeetingSegment) {
 	}
 }
 
-// ask corrects the batches in the background, as many at once as the
-// correction itself asks (corrector.at). With live, they are the turns
-// of the pieces' conversation, one after another; else each joins it.
+// ask corrects the batches in the background, one round after another,
+// each as many at once as the correction itself asks (corrector.at). With
+// live, they are the turns of the pieces' conversation; else each joins
+// it.
 func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment, live bool) {
 	if len(batches) == 0 {
 		return
@@ -142,11 +141,11 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment, li
 		if !c.clean.SeparateParts {
 			c.turns = o.liveTurns
 		}
+		o.round.Lock()
+		defer o.round.Unlock()
 		if live {
 			// shortcut: two pieces close together may take their turns out of
 			// order; each turn still answers its own lines.
-			o.live.Lock()
-			defer o.live.Unlock()
 			c.keep = func(ask, answer llm.Message) {
 				o.mu.Lock()
 				o.turns = append(o.turns, ask, answer)
@@ -154,7 +153,7 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment, li
 			}
 		}
 		llm.Together(len(batches), c.at(), func(i int) {
-			got, err := o.correctBatch(ctx, c, batches[i])
+			got, err := c.batch(ctx, batches[i])
 			if err != nil {
 				return
 			}
@@ -179,15 +178,4 @@ func (o *correctionOverlap) take() map[string]string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.fixed
-}
-
-// correctBatch runs one batch in one of the overlap's slots; a nil
-// overlap means no other correction can be running.
-func (o *correctionOverlap) correctBatch(ctx context.Context, c *corrector, batch []store.MeetingSegment) (map[int]string, error) {
-	if o == nil || o.slots == nil {
-		return c.batch(ctx, batch)
-	}
-	o.slots <- struct{}{}
-	defer func() { <-o.slots }()
-	return c.batch(ctx, batch)
 }

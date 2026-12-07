@@ -179,7 +179,7 @@ func TestMeetingCorrectionOverlapStartsDuringSystemTrack(t *testing.T) {
 	micTexts := []string{"mic Box one", "mic Box two"}
 	sysTexts := []string{"system Box three", "system Box four"}
 	ctx, cfg, repo, mt, chat := overlapFixture(t, 3, 3, micTexts, sysTexts)
-	cfg.correctOverlap = &correctionOverlap{meeting: mt.ID, fixed: map[string]string{}, slots: make(chan struct{}, 1)}
+	cfg.correctOverlap = &correctionOverlap{meeting: mt.ID, fixed: map[string]string{}}
 	chat.first = make(chan struct{})
 	sysASR := &overlapFileASR{texts: sysTexts}
 	cfg.ASR = func(_ context.Context, src Source) (TrackASR, error) {
@@ -244,7 +244,7 @@ func TestMeetingCorrectionOverlapCoversBothTracks(t *testing.T) {
 	}
 	ctx, cfg, repo, mt, chat := overlapFixture(t, 32, 31, micTexts, sysTexts)
 	cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 120} }
-	cfg.correctOverlap = &correctionOverlap{meeting: mt.ID, fixed: map[string]string{}, slots: make(chan struct{}, 1)}
+	cfg.correctOverlap = &correctionOverlap{meeting: mt.ID, fixed: map[string]string{}}
 	if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestMeetingCorrectionOverlapEchoDroppedLine(t *testing.T) {
 	micTexts := []string{echo, "mic Box own words", echo}
 	sysTexts := []string{echo}
 	ctx, cfg, repo, mt, chat := overlapFixture(t, 4, 2, micTexts, sysTexts)
-	cfg.correctOverlap = &correctionOverlap{meeting: mt.ID, fixed: map[string]string{}, slots: make(chan struct{}, 1)}
+	cfg.correctOverlap = &correctionOverlap{meeting: mt.ID, fixed: map[string]string{}}
 	if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
 		t.Fatal(err)
 	}

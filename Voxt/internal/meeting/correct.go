@@ -106,7 +106,7 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	errs := make([]error, len(ask))
 	var mu sync.Mutex
 	llm.Together(len(ask), c.at(), func(i int) {
-		got, err := overlap.correctBatch(ctx, c, ask[i])
+		got, err := c.batch(ctx, ask[i])
 		mu.Lock()
 		defer mu.Unlock()
 		if errs[i] = err; err != nil {
