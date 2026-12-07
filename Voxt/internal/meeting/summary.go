@@ -278,10 +278,14 @@ func pickText(parts ...string) string {
 	return ""
 }
 
+// cleanTodos drops empty and repeated to-dos: a model caught in a loop
+// wrote one to-do 115 times in a 60-minute summary.
 func cleanTodos(in []string) []string {
 	var out []string
+	seen := map[string]bool{}
 	for _, t := range in {
-		if s := strings.TrimSpace(t); s != "" {
+		if s := strings.TrimSpace(t); s != "" && !seen[s] {
+			seen[s] = true
 			out = append(out, s)
 		}
 	}

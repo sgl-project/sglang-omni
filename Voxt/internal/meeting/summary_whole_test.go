@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -118,6 +119,18 @@ func TestSummaryTakesTheLastWord(t *testing.T) {
 	}
 	if !strings.Contains(chat.prompts[0], "a self-correction is not a disagreement") {
 		t.Errorf("the summary prompt does not say how to read a self-correction:\n%s", chat.prompts[0])
+	}
+}
+
+// TestSummaryDropsRepeatedTodos: a model caught in a loop repeats a
+// to-do; the summary keeps each one once, in its first place.
+func TestSummaryDropsRepeatedTodos(t *testing.T) {
+	s, err := ParseSummary(`{"transcript_summary":{"title":"T","content":"c"},"todo_list":["ship it"," ship it","test it","ship it"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(s.Todos, []string{"ship it", "test it"}) {
+		t.Errorf("to-dos %q, want each once", s.Todos)
 	}
 }
 
