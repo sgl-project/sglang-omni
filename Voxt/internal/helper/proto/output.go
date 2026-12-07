@@ -87,8 +87,8 @@ type OutputRecoverResult struct {
 }
 
 // OutputPlayingResult says whether a process other than the helper and
-// the app (its cues) plays sound now: Core Audio's
-// kAudioProcessPropertyIsRunningOutput, on any output device.
+// the app (its cues) is in a call: Core Audio's
+// kAudioProcessPropertyIsRunningInput and IsRunningOutput are both set.
 type OutputPlayingResult struct {
 	Others bool `json:"others"`
 }

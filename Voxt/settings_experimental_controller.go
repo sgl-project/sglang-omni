@@ -9,7 +9,18 @@ import (
 func (a *app) experimentalSettingsModel() settingsExperimentalViewState {
 	return buildSettingsExperimentalViewState(i18n.CurrentTranslator(), settingsExperimentalStateInput{
 		Features: a.prefs.Features, HelperRecordsKeys: a.helperRecordsKeys(), KeepHistory: a.prefs.Privacy.KeepHistory,
+		Tuning: a.prefs.Tuning,
 	})
+}
+
+// setTuning stores one tuning row (Settings → Experimental).
+func (a *app) setTuning(key string, value float64, on bool, choice string) {
+	a.updateSettings(func(s *settings.Settings) { setTuningField(&s.Tuning, key, value, on, choice) })
+}
+
+// resetTuning puts every tuning row back to Voxt's value.
+func (a *app) resetTuning() {
+	a.updateSettings(func(s *settings.Settings) { s.Tuning = settings.Tuning{} })
 }
 
 // setSessionKeys saves a session slot's shortcut (Settings → Experimental's

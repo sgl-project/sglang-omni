@@ -201,10 +201,6 @@ func (a *app) homePageModel(now time.Time) homeViewState {
 	return a.hm.view
 }
 
-func (a *app) readinessList() []homeReadinessViewState {
-	return buildHomeReadinessList(i18n.CurrentTranslator(), a.prefs.Features, a.homeReadinessInput())
-}
-
 func (a *app) homeReadinessInput() homeReadinessInput {
 	speech, speechReady := a.featureModel(local.ASR, hotkey.Transcribe)
 	language, languageReady := a.featureModel(local.LLM, hotkey.Transcribe)

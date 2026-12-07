@@ -108,6 +108,7 @@ func buildReleaseViewState(translator *i18n.Translator, input releaseViewStateIn
 	return state
 }
 
+// releaseErrTextFor says why a check failed.
 func releaseErrTextFor(translator *i18n.Translator, err error) string {
 	var netError net.Error
 	switch {

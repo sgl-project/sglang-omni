@@ -20,6 +20,9 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
   let microphoneRequests = 0;
   const context = vm.createContext({
     DuplexSession,
+    registerPluginRenderer,
+    SMPLX_MOTION: "smplx_motion",
+    SkeletonView: class { push() {} draw() {} reset() {} voiceAt(mediaMs, playing) { this.voice = [mediaMs, playing]; } },
     window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
     location: { search: "" },
     URLSearchParams,
@@ -32,8 +35,9 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
     document: {
       documentElement: { dataset: {} },
       addEventListener() {},
+      createElement: () => ({}),
       getElementById: (id) => {
-        if (!elements.has(id)) elements.set(id, { dataset: {}, attributes: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute(name, value) { this.attributes[name] = value; } });
+        if (!elements.has(id)) elements.set(id, { dataset: {}, attributes: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute(name, value) { this.attributes[name] = value; }, replaceChildren() {} });
         return elements.get(id);
       },
     },
@@ -573,4 +577,42 @@ test("settings the server rejects end the call with its reason instead of leavin
   assert.equal(elements.get("startBtn").hidden, false);
   assert.equal(elements.get("warning").hidden, false);
   assert.equal(elements.get("warning").textContent, "The server rejected these settings: stacked frames need max_slice_nums 4 or lower (session.sglang.stack_frames)");
+});
+
+test("the skeleton follows the voice the playback has reached, and holds while it stalls", async () => {
+  const app = createApp();
+  await app.connect();
+  const socket = app.sockets.at(-1);
+  socket.open();
+  grant(socket, 80);
+  await app.settled();
+  const node = app.nodes[0];
+  socket.receive({ type: "response.output_audio.delta", response_id: "reply", delta: Buffer.alloc(48000).toString("base64") });
+  await app.settled();
+  node.render(12000);
+  const [mediaMs, playing] = app.run("skeleton.voice");
+  const { playedMs } = app.session.trace.findLast((row) => row.event.type === "playback.status").event;
+  assert.ok(playing);
+  assert.ok(Math.abs(mediaMs - playedMs) < 20);
+  node.render(24000);
+  assert.deepEqual([...app.run("skeleton.voice")], [1000, false]);
+});
+
+test("a native session's caption shows the end of its reply, and a turn-based one keeps its opening lines", async () => {
+  for (const [interaction, follow, scrollTop] of [["native", "true", 332], ["turn_based", "false", 0]]) {
+    const elements = new Map();
+    const app = createApp({ elements });
+    await app.connect();
+    const socket = app.sockets.at(-1);
+    socket.open();
+    grant(socket, 80, 24000, interaction);
+    await app.settled();
+    const caption = elements.get("caption");
+    caption.scrollHeight = 332;
+    socket.receive({ type: "response.output_audio_transcript.delta", delta: "There are five cars in the picture." });
+    await app.settled();
+    assert.equal(caption.textContent, "There are five cars in the picture.");
+    assert.equal(caption.dataset.follow, follow);
+    assert.equal(caption.scrollTop, scrollTop);
+  }
 });

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -125,6 +127,47 @@ func TestRewriteCardInputStaysAtTheFoot(t *testing.T) {
 	if _, ok := tt.Find("Insert"); !ok {
 		t.Errorf("no Insert in the card's header: %q", firstTexts(tt))
 	}
+}
+
+// TestRewriteCardShowsAThumbOnALongTranslation: a translation followed
+// up in the Rewrite card (Continue) is longer than the card: with the
+// pointer away its turns show a scroll thumb, which moves as they scroll.
+// MyGo draws its bar only under the pointer, so the end looked cut off
+// (wall 176).
+func TestRewriteCardShowsAThumbOnALongTranslation(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.box = rewriteBox{open: true, shown: true, area: ovTestArea}
+	email := strings.TrimSpace(strings.Repeat("Thank you for the update; the team will reply by Friday.\n", 40))
+	// As followUpWith leaves it: the translation is the conversation's first turn.
+	a.answer = answerCard{open: true, id: "t1", conv: "t1", kind: store.KindTranslate, lang: "en", text: email, conversation: true,
+		turns: []compose.Turn{{Instruction: "Translate into English", Selection: "感谢更新。", Answer: compose.Answer{Content: email}}}}
+	a.followUp = "t1"
+	tt := hudTester(a.boxView, boxWinW, boxWinH)
+	tt.Move(1, 1) // off the card: MyGo's own bar hides
+	frames(tt)
+	turns := &a.box.ui.turnScroll
+	if turns.MaxY <= 0 {
+		t.Fatalf("the translation does not overflow the turns: max scroll %v, texts %q", turns.MaxY, firstTexts(tt))
+	}
+	end := slices.Clone(tt.Image().Pix)
+	tt.Scroll(boxWinW/2, boxWinH/3, 0, -400) // up from the end the card opens at
+	tt.Move(1, 1)
+	frames(tt)
+	if turns.Y >= turns.MaxY-1 {
+		t.Fatalf("the turns did not scroll: at %v of %v", turns.Y, turns.MaxY)
+	}
+	// The thumb's band: right of the text, in the turns' inset.
+	right := boxWinW - layout.Pad - layout.CardPadX
+	image := tt.Image()
+	for x := right - 7; x <= right-5; x++ {
+		for y := range image.Bounds().Dy() {
+			at := y*image.Stride + x*4
+			if !slices.Equal(end[at:at+4], image.Pix[at:at+4]) {
+				return
+			}
+		}
+	}
+	t.Fatal("no scroll thumb moved right of the turns' text with the pointer away")
 }
 
 // TestRewriteFollowUpTypedInTheCard: the card stays after its answer,
@@ -351,6 +394,24 @@ func TestRewriteKeepsTheLiveTextWhileRecognising(t *testing.T) {
 	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Recognizing})
 	if got := a.boxVoiceLine(); got != i18n.T("Recognising…") {
 		t.Errorf("with nothing heard live the card shows %q", got)
+	}
+}
+
+// TestRewriteCardSaysThePolish: while Rewrite's spoken instruction goes
+// through Transcribe's clean-up, the card says so instead of
+// "Recognising…" (wall 162: the words as heard looked like no polish);
+// when the clean-up failed, the answer card says the instruction went as
+// heard.
+func TestRewriteCardSaysThePolish(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.box = rewriteBox{open: true, shown: true, session: "r1"}
+	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Recognizing, Raw: "um make it polite", Polishing: true})
+	if got := a.boxVoiceLine(); got != i18n.T("Polishing the instruction…") {
+		t.Errorf("while the instruction is polished the card shows %q", got)
+	}
+	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Raw: "um make it polite", Result: "Dear team,", PolishFailed: true})
+	if !a.answer.open || a.answer.msg != i18n.T("The instruction could not be polished, so it was sent as heard.") {
+		t.Errorf("after a failed polish: answer open %v, message %q", a.answer.open, a.answer.msg)
 	}
 }
 

@@ -9,9 +9,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -49,7 +52,13 @@ const correctPrompt = correctionRequest + "\n\n" + DefaultCorrectionStyle + "\n\
 // exhaust the service's output limit on degenerate text. Services without
 // such a field see no change (applyThinking), and a service that rejects
 // the field gets the request retried without it (OpenAI.chat's relax).
-var correctionThinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: "low"}
+// It is a cap: a preset whose settings turn thinking off (DeepSeek's)
+// keeps it off rather than reasoning at low effort.
+// correctTurnsKept is how many earlier batches a correction with turns
+// carries (settings.MeetingTuning.CorrectTurns).
+const correctTurnsKept = 2
+
+var correctionThinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: "low", Cap: true}
 
 // CorrectTranscript has the language model correct a stored meeting's
 // lines in place: their times, speakers and order stay. A line the
@@ -84,26 +93,38 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	}
 	fixed := map[int]string{}
 	var firstErr error
-	for _, batch := range correctionBatches(segs) {
-		if speculativelyCorrected(batch, speculative) {
-			for _, s := range batch {
-				if t := speculative[s.Text]; t != s.Text {
-					fixed[s.Idx] = t
-				}
-			}
+	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
+	var ask [][]store.MeetingSegment
+	for _, batch := range c.batches(segs) {
+		if !speculativelyCorrected(batch, speculative) {
+			ask = append(ask, batch)
 			continue
 		}
-		got, err := overlap.correctBatch(ctx, chat, tc, currentSettings.CorrectionStyle, batch)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue // this batch's lines stay as recognised; the rest land
-		}
 		for _, s := range batch {
+			if t := speculative[s.Text]; t != s.Text {
+				fixed[s.Idx] = t
+			}
+		}
+	}
+	errs := make([]error, len(ask))
+	var mu sync.Mutex
+	llm.Together(len(ask), c.at(), func(i int) {
+		got, err := overlap.correctBatch(ctx, c, ask[i])
+		mu.Lock()
+		defer mu.Unlock()
+		if errs[i] = err; err != nil {
+			return // this batch's lines stay as recognised; the rest land
+		}
+		for _, s := range ask[i] {
 			if t, ok := got[s.Idx]; ok && t != s.Text {
 				fixed[s.Idx] = t
 			}
+		}
+	})
+	for _, err := range errs {
+		if err != nil {
+			firstErr = err
+			break
 		}
 	}
 	// A failed save still lands nothing: no half-written transcript.
@@ -129,20 +150,26 @@ func speculativelyCorrected(batch []store.MeetingSegment, speculative map[string
 
 // correctionBatches splits the lines with text into requests.
 func correctionBatches(segs []store.MeetingSegment) [][]store.MeetingSegment {
+	return correctionBatchesOf(segs, correctBatchLines, correctBatchRunes)
+}
+
+// correctionBatchesOf splits them into batches of at most lines lines and
+// runes runes (a longer line is a batch of its own).
+func correctionBatchesOf(segs []store.MeetingSegment, lines, runes int) [][]store.MeetingSegment {
 	var out [][]store.MeetingSegment
 	var cur []store.MeetingSegment
-	runes := 0
+	size := 0
 	for _, s := range segs {
 		if strings.TrimSpace(s.Text) == "" {
 			continue
 		}
 		n := len([]rune(s.Text))
-		if len(cur) > 0 && (len(cur) == correctBatchLines || runes+n > correctBatchRunes) {
+		if len(cur) > 0 && (len(cur) == lines || size+n > runes) {
 			out = append(out, cur)
-			cur, runes = nil, 0
+			cur, size = nil, 0
 		}
 		cur = append(cur, s)
-		runes += n
+		size += n
 	}
 	if len(cur) > 0 {
 		out = append(out, cur)
@@ -155,9 +182,38 @@ type correctLine struct {
 	Text string `json:"text"`
 }
 
-// correctBatch asks for one batch; it returns the corrected text by
-// segment index, without the lines the answer has no text for.
-func correctBatch(ctx context.Context, chat SummaryChat, tc TranscriptContext, style string, batch []store.MeetingSegment) (map[int]string, error) {
+// corrector asks one pass's batches (settings.MeetingTuning): with
+// CorrectTurns, each batch after the ones before it, as earlier turns of
+// one conversation; else each on its own, together at a time.
+type corrector struct {
+	chat     SummaryChat
+	tc       TranscriptContext
+	style    string
+	tuning   settings.MeetingTuning
+	together int
+	turns    []llm.Message // the batches asked so far and their answers
+	log      func(msg string)
+	now      func() time.Time // the meeting's clock, for the log's timing
+}
+
+// at is how many batches are asked at once: one with CorrectTurns, whose
+// batches each carry the answers before it.
+func (c *corrector) at() int {
+	if c.tuning.CorrectTurns {
+		return 1
+	}
+	return max(c.together, 1)
+}
+
+// batches splits segs as the tuning says.
+func (c *corrector) batches(segs []store.MeetingSegment) [][]store.MeetingSegment {
+	return correctionBatchesOf(segs, settings.Or(c.tuning.CorrectBatchLines, correctBatchLines), settings.Or(c.tuning.CorrectBatchRunes, correctBatchRunes))
+}
+
+// batch asks for one batch; it returns the corrected text by segment
+// index, without the lines the answer has no text for.
+func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (map[int]string, error) {
+	chat, tc, style := c.chat, c.tc, c.style
 	lines := make([]correctLine, len(batch))
 	var text strings.Builder
 	for i, s := range batch {
@@ -169,14 +225,29 @@ func correctBatch(ctx context.Context, chat SummaryChat, tc TranscriptContext, s
 		return nil, err
 	}
 	zero := 0.0
-	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: correctionThinking, Messages: []llm.Message{
-		{Role: llm.System, Content: correctSystem(tc, text.String(), style)},
-		{Role: llm.User, Content: string(user)},
-	}})
+	thinking := correctionThinking
+	if effort := c.tuning.CorrectThinking; effort != "" {
+		thinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: effort, Cap: true}
+	}
+	ask := llm.Message{Role: llm.User, Content: string(user)}
+	msgs := append([]llm.Message{{Role: llm.System, Content: correctSystem(tc, text.String(), style)}}, c.turns...)
+	start := c.now()
+	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: append(msgs, ask)})
+	if c.log != nil {
+		c.log(fmt.Sprintf("correction batch of %d lines (%d earlier turns, thinking %s): %d output tokens, %v in all, failed %t",
+			len(batch), len(c.turns)/2, thinking.Effort, resp.Usage.CompletionTokens, c.now().Sub(start).Round(time.Millisecond), err != nil))
+	}
 	if err != nil {
 		return nil, err
 	}
-	return parseCorrection(resp.Text, batch), nil
+	got := parseCorrection(resp.Text, batch)
+	// An empty answer is no turn (the Messages API refuses one), and only the
+	// last correctTurnsKept batches go along, so the input stays bounded.
+	if c.tuning.CorrectTurns && strings.TrimSpace(resp.Text) != "" && len(got) > 0 {
+		c.turns = append(c.turns, ask, llm.Message{Role: llm.Assistant, Content: resp.Text})
+		c.turns = c.turns[max(0, len(c.turns)-2*correctTurnsKept):]
+	}
+	return got, nil
 }
 
 // correctSystem is the system prompt: the rules, then the user's context.
