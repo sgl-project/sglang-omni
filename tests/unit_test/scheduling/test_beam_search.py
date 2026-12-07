@@ -752,6 +752,7 @@ def test_beam_logits_capture_matches_sglang_and_survives_sampling(
             next_token_logits=torch.randn(num_rows, 16),
             hidden_states=torch.randn(num_rows, 4),
             beam=None,
+            beam_normalizer=None,
         )
         return batch, forward_batch, logits_output
 
@@ -788,7 +789,7 @@ def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
         req_to_token=torch.arange(8 * 16, dtype=torch.int32).reshape(8, 16),
     )
     coordinator.token_to_kv_pool_allocator = SimpleNamespace(
-        free=lambda slots: freed_slots.append(slots.tolist())
+        storage=None, free=lambda slots: freed_slots.append(slots.tolist())
     )
     coordinator.future_map = SimpleNamespace(stash=lambda rows, payload: None)
     group = OmniBeamGroup(

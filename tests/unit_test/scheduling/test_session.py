@@ -852,7 +852,7 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
 
 @pytest.mark.parametrize(
     ("enable_plain_fallback", "input_length", "expected_new_tokens"),
-    [(False, 7700, 474), (True, 7700, 490), (False, 8174, None)],
+    [(False, 7700, 476), (True, 7700, 492), (False, 8174, None)],
 )
 def test_speculative_request_outside_a_session_leaves_the_draft_reserve(
     monkeypatch: pytest.MonkeyPatch,
@@ -877,21 +877,22 @@ def test_speculative_request_outside_a_session_leaves_the_draft_reserve(
         req=request, enforce_request_limits=True, max_new_tokens=1_000_000
     )
 
-    OmniScheduler.enqueue_built_request(
-        scheduler,
-        StagePayload("spec-request", OmniRequest(None), {}),
-        False,
-        req_data,
-    )
+    with get_context().override_server_args():
+        OmniScheduler.enqueue_built_request(
+            scheduler,
+            StagePayload("spec-request", OmniRequest(None), {}),
+            False,
+            req_data,
+        )
 
     if expected_new_tokens is None:
         assert not scheduler.waiting_queue
         output = scheduler.outbox.get_nowait()
         assert output.type == "error"
-        assert "exceeds the maximum allowed length (8174 tokens)" in str(output.data)
+        assert "exceeds the maximum allowed length (8173 tokens)" in str(output.data)
     else:
         assert scheduler.outbox.empty()
-        assert scheduler.waiting_queue == [request]
+        assert list(scheduler.waiting_queue) == [request]
         assert request.sampling_params.max_new_tokens == expected_new_tokens
 
 

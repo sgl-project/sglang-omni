@@ -763,7 +763,8 @@ def test_worker_follows_seeded_requests_through_filter_merge_and_slot_reuse(
         rows = torch.tensor([slot for _, slot, _, _ in requests])
         prompt_lengths = torch.full_like(rows, 12)
         with get_context().override_server_args(
-            enable_deterministic_inference=deterministic
+            enable_deterministic_inference=deterministic,
+            speculative_algorithm="DSPARK",
         ):
             batch = ScheduleBatch(
                 reqs=[
