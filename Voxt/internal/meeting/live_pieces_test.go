@@ -266,3 +266,16 @@ func TestSystemTrackLiveWithoutMTD(t *testing.T) {
 		t.Errorf("pieces %+v, want the system track left to MTD", l)
 	}
 }
+
+// TestPiecePunctuationOnlyDropped: a piece over silence that comes back as
+// only punctuation ("。") is no words, not a line of its own.
+func TestPiecePunctuationOnlyDropped(t *testing.T) {
+	for _, text := range []string{"。", " ... ", "？！"} {
+		if got := sanitizeSegmentText(text, asr.FileRequest{}, true); got != "" {
+			t.Errorf("%q kept as %q", text, got)
+		}
+	}
+	if got := sanitizeSegmentText("好。", asr.FileRequest{}, true); got != "好。" {
+		t.Errorf("a word with its full stop: %q", got)
+	}
+}

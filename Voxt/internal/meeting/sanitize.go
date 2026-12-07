@@ -12,7 +12,8 @@ import (
 
 func sanitizeSegmentText(text string, req asr.FileRequest, suppressPromptEcho bool) string {
 	text = strings.TrimSpace(lang.RenderChineseScript(text, req.Lang))
-	if text == "" {
+	// A model may answer silence with only punctuation ("。"): no words.
+	if !strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
 		return ""
 	}
 	if suppressPromptEcho && isPromptEcho(text, req.Prompt) {
