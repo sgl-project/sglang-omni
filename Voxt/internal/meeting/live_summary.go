@@ -151,7 +151,13 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 	}
 	lines = lines[:n]
 	l.wg.Go(func() {
-		defer done()
+		landed := false
+		defer func() {
+			done()
+			if landed {
+				m.summariseSettled(ctx, l) // the lines after it may be asked ahead
+			}
+		}()
 		chat, err := cfg.LLM(ctx, cfg.Settings().LLM)
 		if err != nil || chat == nil {
 			return
@@ -173,6 +179,7 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 		l.sumMu.Lock()
 		l.windows = append(l.windows, w)
 		l.sumMu.Unlock()
+		landed = true
 		if cfg.Log != nil {
 			cfg.Log(fmt.Sprintf("meeting summary window of %d lines while recording", len(lines)))
 		}
