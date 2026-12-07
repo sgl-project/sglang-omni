@@ -192,9 +192,7 @@ def needs_quant_config_normalization(
 ) -> bool:
     """True when the checkpoint's method uses stage-local per-block quant names."""
     method = quant_method_name(quant_dict)
-    # Omni only normalizes names here. The XPU MoE scheme for compressed-tensors
-    # is chosen by SGLang's get_moe_scheme (sgl-project/sglang#50810), so Omni
-    # deliberately adds no MoE backend override for it.
+    # note (Siju Samuel): Omni only normalizes names; SGLang picks the XPU MoE scheme, so there is no backend override here.
     return method in ("auto-round", "compressed-tensors")
 
 
@@ -283,14 +281,19 @@ def normalize_ignore_list(quant_config: dict[str, object], stage_prefix: str) ->
 
     A stage sees its modules without the checkpoint's prefix; re: entries are left as written.
     """
-    ignored = quant_config.get("ignore") or []
-    normalized = [entry.removeprefix(stage_prefix) for entry in ignored]
-    if normalized == ignored:
+    ignored_names = quant_config.get("ignore")
+    if not isinstance(ignored_names, list):
         return False
     else:
         pass
 
-    quant_config["ignore"] = normalized
+    normalized_names = [str(name).removeprefix(stage_prefix) for name in ignored_names]
+    if normalized_names == ignored_names:
+        return False
+    else:
+        pass
+
+    quant_config["ignore"] = normalized_names
     return True
 
 

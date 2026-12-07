@@ -279,14 +279,17 @@ class TestNormalizeCompressedTensorsIgnoreList:
 
     def test_sglang_then_ignores_the_stage_local_module(self) -> None:
         """The talker loads model.layers.0.self_attn.q_proj; only the stripped entry names it."""
-        raw = ["talker.model.layers.0.self_attn.q_proj"]
-        quant_config = {"quant_method": "compressed-tensors", "ignore": list(raw)}
-        layer = "model.layers.0.self_attn.q_proj"
-        assert not should_ignore_layer(layer, ignore=raw)
+        checkpoint_ignore = ["talker.model.layers.0.self_attn.q_proj"]
+        quant_config = {
+            "quant_method": "compressed-tensors",
+            "ignore": list(checkpoint_ignore),
+        }
+        module_name = "model.layers.0.self_attn.q_proj"
+        assert not should_ignore_layer(module_name, ignore=checkpoint_ignore)
 
         normalize_quant_config(make_model_config("Qwen3OmniTalker", quant_config))
 
-        assert should_ignore_layer(layer, ignore=quant_config["ignore"])
+        assert should_ignore_layer(module_name, ignore=quant_config["ignore"])
 
     def test_another_stage_and_regex_entries_are_left_as_written(self) -> None:
         ignore = [
