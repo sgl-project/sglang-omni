@@ -52,8 +52,8 @@ PYTHON=$(which python) scripts/xpu/install_xpu.sh
 
 Pick extras with `--extras` (comma-separated). `[eval]` adds SeedTTS/WER tools
 and tests; `[all]` is an alias. See [Fun-CosyVoice3](#fun-cosyvoice3-text-to-speech-single-xpu),
-[Zonos2](#zonos2-moe-tts-single-xpu), and [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu)
-for their optional dependencies.
+[Zonos2](#zonos2-moe-tts-single-xpu), [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu),
+and [Haru](#haru-full-duplex-speech-to-speech-single-xpu) for their optional dependencies.
 
 ```bash
 scripts/xpu/install_xpu.sh --extras eval           # core + SeedTTS/WER eval + tests
@@ -718,6 +718,46 @@ are captured before serving, which adds about 20 s to startup on one Arc Pro B60
 and is applied automatically.
 
 **Expected result:** Play `out.wav` to hear the generated 44.1 kHz mono audio.
+
+### Haru (full-duplex speech-to-speech, single XPU)
+
+Haru needs the `[haru]` extra (`haru-speech==0.1.1`). Install it through the helper above, not
+with `pip install -e ".[haru]"`, which would resolve the CUDA project file. Only Haru-4B is
+validated on XPU; Haru-122B-A10B-Preview needs about 247 GB of weights. On XPU the stage pins
+`mem_fraction_static` to 0.85, because a 24 GB card cannot hold SGLang's automatic activation
+reserve. Leave `--codec_backend` at `auto`, which picks the torch codec here: `triton` replays
+CUDA graphs, so off CUDA the stage fails at startup. A long character card is bounded by the
+session-open deadline rather than by memory — an 8k-character card prefills in about 6 s, while
+a 28k-character card overruns the fixed 30 s session-open deadline, which no flag raises, and
+the session closes with `session_open_timeout`.
+
+```bash
+scripts/xpu/install_xpu.sh --extras haru
+```
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path higurashi-ai/Haru-4B \
+  --enable-realtime \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+Haru serves `/v1/realtime` only, so check readiness and then drive the session over the
+WebSocket as in the [Haru cookbook](../cookbook/haru.md#connect-over-v1realtime).
+
+```bash
+curl -fS http://localhost:8000/v1/realtime/capabilities
+curl -fS http://localhost:8000/health
+```
+
+**Expected result:** `capabilities` reports `"native_full_duplex":true`, and `/health` turns
+`healthy` once warmup finishes. A session then answers each 3,200-sample 24 kHz PCM16 caller
+frame with one frame of its own, about 60 ms per frame on one Arc Pro B60 against the 133 ms
+budget. Two concurrent sessions fit on one Arc Pro B60 when launched with `--max_sessions 2`; a third is then refused with HTTP 503. The default limit is one session.
 
 ### PersonaPlex (speech-to-speech, single XPU)
 
