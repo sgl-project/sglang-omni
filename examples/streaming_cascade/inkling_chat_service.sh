@@ -9,6 +9,7 @@
 # Usage:
 #   examples/streaming_cascade/inkling_chat_service.sh install
 #   examples/streaming_cascade/inkling_chat_service.sh serve <sglang.launch_server arguments>
+#   INKLING_MUSA_PYTHON=<prebuilt-python> examples/streaming_cascade/inkling_chat_service.sh serve <arguments>
 #
 # The venv is INKLING_VENV, by default .venv-inkling in the repository.
 # install builds it once per pinned commit and checks it; serve runs
@@ -26,6 +27,10 @@ PYTHON_VERSION="3.12"
 MARKER="${INKLING_VENV}/.sglang-commit"
 
 install() {
+  if [[ -n "${INKLING_MUSA_PYTHON:-}" ]]; then
+    echo "ERROR: supply a prebuilt MUSA interpreter to serve; install only builds the CUDA venv" >&2
+    return 1
+  fi
   if [[ -f "${MARKER}" && "$(cat "${MARKER}")" == "${SGLANG_COMMIT}" ]]; then
     echo "Inkling venv at ${INKLING_VENV} already has SGLang ${SGLANG_COMMIT}"
     return 0
@@ -63,11 +68,27 @@ PY
 }
 
 serve() {
+  export PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+  if [[ -n "${INKLING_MUSA_PYTHON:-}" ]]; then
+    if [[ "${INKLING_MUSA_PYTHON}" != /* || ! -f "${INKLING_MUSA_PYTHON}" || ! -x "${INKLING_MUSA_PYTHON}" ]]; then
+      echo "ERROR: INKLING_MUSA_PYTHON must point to an executable prebuilt MUSA interpreter" >&2
+      return 1
+    fi
+    # Activate device mappings before the chat module captures Torch symbols.
+    exec "${INKLING_MUSA_PYTHON}" -c '
+import sys
+import torchada
+import torch
+if not getattr(torch.version, "musa", None) or not torch.musa.is_available():
+    sys.exit("Inkling MUSA serving requires a MUSA build of torch and a visible device")
+from sglang_omni.models.streaming_cascade.chat_service import main
+main()
+' "$@"
+  fi
   if [[ ! -f "${MARKER}" || "$(cat "${MARKER}")" != "${SGLANG_COMMIT}" ]]; then
     echo "ERROR: no Inkling venv with SGLang ${SGLANG_COMMIT} at ${INKLING_VENV}; run $0 install first" >&2
     exit 1
   fi
-  export PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
   exec "${INKLING_VENV}/bin/python" -m sglang_omni.models.streaming_cascade.chat_service "$@"
 }
 

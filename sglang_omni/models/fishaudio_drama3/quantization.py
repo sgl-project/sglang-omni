@@ -60,10 +60,8 @@ class ExpertFp8Config(QuantizationConfig):
     def get_supported_act_dtypes(self) -> list[torch.dtype]:
         return [torch.bfloat16, torch.half]
 
-    @classmethod
-    def get_min_capability(cls) -> int:
-        # Same floor as Fp8Config, which the experts run under.
-        return 80
+    def get_min_capability(self) -> int:
+        return self.expert_fp8_config.get_min_capability()
 
     @staticmethod
     def get_config_filenames() -> list[str]:
