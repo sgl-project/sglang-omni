@@ -111,7 +111,10 @@ def backends(request, backend_requests, tentative_tts_gate):
                     pass
                 self.send("audio/pcm", pcm[:3], **rate)
                 self.wfile.write(pcm[3:])
-                audio_sent.set()
+                if scenario != "speech_tool" or request["input"] == "world":
+                    audio_sent.set()
+                else:
+                    pass
             elif self.path == "/align" and scenario == "failed_align":
                 self.send_response(500)
                 self.end_headers()
@@ -170,7 +173,10 @@ def backends(request, backend_requests, tentative_tts_gate):
             self.wfile.write(b"data: [DONE]\n\n")
 
         def call_speech_tool(self, messages: list[dict]) -> None:
-            """Speak through tts_start in two fragments."""
+            """Withhold screen details until this turn has spoken its unpunctuated tail."""
+            audio_sent.clear()
+            self.event({"delta": {"reasoning_content": "Private thought."}})
+            self.event({"delta": {"content": "Not spoken."}})
             for fragment in (
                 {
                     "index": 0,
@@ -180,9 +186,22 @@ def backends(request, backend_requests, tentative_tts_gate):
                         "arguments": '{"text": "Hel',
                     },
                 },
-                {"index": 0, "function": {"arguments": 'lo world."}'}},
+                {
+                    "index": 0,
+                    "function": {
+                        "arguments": (
+                            'lo world"' if scenario == "speech_tool" else 'lo world."'
+                        )
+                    },
+                },
             ):
                 self.event({"delta": {"tool_calls": [fragment]}, "finish_reason": None})
+            if scenario == "speech_tool":
+                assert audio_sent.wait(3), "TTS waited for the display-only argument"
+            else:
+                pass
+            screen = {"arguments": ', "screen": "Full details."}'}
+            self.event({"delta": {"tool_calls": [{"index": 0, "function": screen}]}})
             self.event({"delta": {}, "finish_reason": "tool_calls"})
             self.wfile.write(b"data: [DONE]\n\n")
 

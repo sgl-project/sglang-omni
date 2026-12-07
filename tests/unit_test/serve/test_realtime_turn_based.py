@@ -25,6 +25,7 @@ from sglang_omni.serve.realtime.output import (
     PlaybackControl,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     SpeechStarted,
     SpeechStopped,
 )
@@ -216,6 +217,33 @@ def test_realtime_events_project_to_openai_and_extension_names():
         "text_end": 4,
         "audio_ms": 500.0,
     }
+
+
+def test_reply_screen_projects_to_a_response_event():
+    assert project_output(ResponseScreen("resp_0", "item_0", "On screen.")) == {
+        "type": "sglang.response.screen",
+        "response_id": "resp_0",
+        "item_id": "item_0",
+        "text": "On screen.",
+    }
+
+
+def test_aligned_reply_progress_marks_the_forced_boundary():
+    assert project_output(
+        ResponseProgress("resp_0", "item_0", 4, 500.0, aligned=True)
+    ) == {
+        "type": "sglang.response.progress",
+        "response_id": "resp_0",
+        "item_id": "item_0",
+        "output_index": 0,
+        "content_index": 0,
+        "text_end": 4,
+        "audio_ms": 500.0,
+        "aligned": True,
+    }
+
+
+def test_reply_heard_projects_to_a_response_event():
     assert project_output(ResponseHeard("resp_0", "item_0", 3)) == {
         "type": "sglang.response.heard",
         "response_id": "resp_0",
