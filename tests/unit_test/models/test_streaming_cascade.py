@@ -3577,6 +3577,22 @@ async def test_history_prefill_overlaps_transcription_and_never_owns_the_reply(
     assert [chunk.turn for chunk in outputs if control_type(chunk) == TURN_DONE] == [1]
 
 
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "qwen3-asr-qwen3.8-27b-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
+    ],
+)
+def test_tool_profiles_enable_history_warming_and_a_shorter_opening(profile):
+    graph = profile_config(profile).component_graph()
+    assert graph.node("dialog").component.prefill_history
+    tts = graph.node("tts").component
+    assert (tts.min_cjk_clause_chars, tts.first_cjk_clause_chars) == (6, 3)
+    assert not profile.endswith("-one-gpu") or tts.prefetch_next
+
+
 @pytest.mark.asyncio
 async def test_history_prefill_does_not_continue_a_tool_call():
     sent = []
