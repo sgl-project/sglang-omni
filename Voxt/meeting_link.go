@@ -47,11 +47,16 @@ func (a *app) openMeetings() {
 		modelHold = h
 	}
 	a.meetMgr = meeting.NewManager(meeting.Config{
-		Mic:       session.HelperAudio{H: a.host.sup},
-		System:    session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem},
-		Store:     a.lib.store.Meetings(),
-		Dir:       dir,
-		Settings:  func() settings.Meeting { return a.prefs.Features.Meeting },
+		Mic:      session.HelperAudio{H: a.host.sup},
+		System:   session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem},
+		Store:    a.lib.store.Meetings(),
+		Dir:      dir,
+		Settings: func() settings.Meeting { return a.prefs.Features.Meeting },
+		Tuning:   func() settings.MeetingTuning { return a.prefs.Tuning.Meeting },
+		Together: func() int { return settings.Or(a.prefs.Tuning.Clean.PartsTogether, llm.PartsTogether) },
+		Log: func(msg string) {
+			a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityInfo, Message: msg})
+		},
 		Privacy:   func() settings.Privacy { return a.prefs.Privacy },
 		Now:       time.Now,
 		FreeSpace: func(path string) (int64, error) { return diskFree(path), nil },

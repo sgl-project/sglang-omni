@@ -38,6 +38,13 @@ type Generation struct {
 	// PromptCache marks the system prompt for the service's prompt cache
 	// (the Messages API).
 	PromptCache bool
+	// OutputPerInput caps a request's output at this many times its input
+	// (the last user message, EstimateTokens), at least minOutputTokens;
+	// 0: no cap. A smaller MaxOutputTokens wins.
+	OutputPerInput float64
+	// WarmUp: Prefill sends the prompt for one output token when a
+	// recording starts, so that the service's prompt cache has it.
+	WarmUp bool
 	// ExtraBody is applied to the body last as a JSON merge patch (RFC
 	// 7386): its keys win, an object merges into the body's, null removes.
 	ExtraBody map[string]any
