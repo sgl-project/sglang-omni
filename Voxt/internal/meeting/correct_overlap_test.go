@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -371,5 +372,21 @@ func TestLiveSystemTrackSkipsMTD(t *testing.T) {
 	}
 	if len(d.requests) != 0 {
 		t.Errorf("%d MTD requests for a track recognised while recording", len(d.requests))
+	}
+}
+
+// The final pass logs how long each of its steps took, so the wait after
+// a meeting stops can be split without guessing (behavior.md 5.31c).
+func TestFinalPassLogsItsSteps(t *testing.T) {
+	ctx, cfg, _, mt, _ := overlapFixture(t, 3, 3, []string{"mic one", "mic two"}, []string{"system one", "system two"})
+	var lines []string
+	cfg.Log = func(msg string) { lines = append(lines, msg) }
+	if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(lines, func(l string) bool {
+		return strings.HasPrefix(l, "final pass: speech regions ") && strings.Contains(l, ", recognition ") && strings.Contains(l, ", echoes and save ")
+	}) {
+		t.Errorf("log %q, want the final pass's steps", lines)
 	}
 }

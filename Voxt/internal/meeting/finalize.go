@@ -45,6 +45,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		}()
 	}
 	var first error
+	start := time.Now()
 	// Every track's speech first: the progress is the share of all of it
 	// recognised, so a long track does not stand still at half and a
 	// short one jump.
@@ -63,6 +64,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 			speechTotal += ts.samples
 		}
 	}
+	tookSpeech := time.Since(start)
 	live := cfg.livePieces
 	if live != nil && live.meeting != mt.ID {
 		live = nil
@@ -115,6 +117,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 			}
 		}
 	}
+	tookRecognise := time.Since(start) - tookSpeech
 	// Speech from the speakers reaches the microphone too (#3982).
 	mic, micOK := done[SourceMic]
 	if sys, ok := done[SourceSystem]; ok && micOK {
@@ -137,8 +140,13 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		_ = markFinalizeFailed(ctx, cfg, mt)
 		return first
 	}
+	tookSave := time.Since(start) - tookSpeech - tookRecognise
 	if err := applyAudioRetention(ctx, cfg, mt, mode, true); err != nil {
 		return err
+	}
+	if cfg.Log != nil {
+		cfg.Log(fmt.Sprintf("final pass: speech regions %v, recognition %v, echoes and save %v, audio kept or removed %v",
+			tookSpeech.Round(time.Millisecond), tookRecognise.Round(time.Millisecond), tookSave.Round(time.Millisecond), (time.Since(start) - tookSpeech - tookRecognise - tookSave).Round(time.Millisecond)))
 	}
 	// A recording kept after a successful pass no longer expires, whatever
 	// a failed pass set.
