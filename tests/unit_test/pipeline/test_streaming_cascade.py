@@ -216,7 +216,15 @@ async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_p
         ]
         assert messages[1][3]["content"] == '{"status": "completed"}'
         arguments = messages[1][2]["tool_calls"][0]["function"]["arguments"]
-        assert yaml.safe_load(arguments) == {"text": "Hello world."}
+        assert yaml.safe_load(arguments) == {
+            "text": "Hello world.",
+            "screen": "Full details.",
+        }
+        assert [
+            (o.turn, o.payload["text"])
+            for o in session.outputs
+            if control_type(o) == "reply.screen"
+        ] == [(1, "Full details."), (2, "Full details.")]
         replies = [
             (control_type(o), o.turn)
             for o in session.outputs

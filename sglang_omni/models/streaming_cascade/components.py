@@ -39,6 +39,7 @@ from sglang_omni.models.streaming_cascade.synthesizers import (
     probe_speech_service,
 )
 from sglang_omni.proto.streams import (
+    HISTORY_PREFIX,
     MESSAGES,
     PCM16,
     PCM_F32,
@@ -187,17 +188,18 @@ COMPONENTS.register(
     DialogConfig,
     Dialog,
     consumes=frozenset({TRANSCRIPT_FORMAT, TEXT_DELTA, TOOL_CALL, SESSION_CONTROL}),
-    produces=frozenset({MESSAGES, TOOL_CALL, SESSION_CONTROL}),
+    produces=frozenset({MESSAGES, HISTORY_PREFIX, TOOL_CALL, SESSION_CONTROL}),
     opens_turns=True,
     optional=frozenset({TOOL_CALL}),
 )
 COMPONENTS.register(
     OpenAIChatGeneratorConfig,
     OpenAIChatGenerator,
-    consumes=frozenset({MESSAGES}),
+    consumes=frozenset({MESSAGES, HISTORY_PREFIX}),
     produces=frozenset({TEXT_DELTA, TOOL_CALL, SESSION_CONTROL}),
     ends_turns=True,
     probe=probe_chat_service,
+    optional=frozenset({HISTORY_PREFIX}),
 )
 COMPONENTS.register(
     OpenAISpeechSynthesizerConfig,

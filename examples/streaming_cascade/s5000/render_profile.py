@@ -25,6 +25,11 @@ def main():
     parser.add_argument("--smart-turn", type=Path)
     parser.add_argument("--alignment-url")
     parser.add_argument(
+        "--prefill-history",
+        action="store_true",
+        help="Warm the chat prefix cache while the final transcript is pending",
+    )
+    parser.add_argument(
         "--timed-speech",
         action="store_true",
         help="Align each synthesized span before sending its audio (requires --alignment-url)",
@@ -212,6 +217,9 @@ def main():
         config["session_nodes"]["tts"]["timing_startup_reserve_ms"] = (
             args.timing_startup_reserve_ms
         )
+
+    if args.prefill_history:
+        config["session_nodes"]["dialog"]["prefill_history"] = True
 
     if args.min_cjk_clause_chars < 0:
         parser.error("--min-cjk-clause-chars must be nonnegative")

@@ -28,6 +28,7 @@ from sglang_omni.proto.streams import (
     REPLY_PROGRESS,
     REPLY_TRACE,
     REPLY_WORD_TIMING,
+    REPLY_SCREEN,
     SESSION_CONTROL,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -52,6 +53,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     ResponseTrace,
     SpeechStarted,
@@ -306,6 +308,8 @@ async def test_reply_progress_maps_to_the_open_response_of_its_turn():
         aligned=True,
     )
     h.client.control(REPLY_PROGRESS, turn=2, text_end=9, audio_ms=900.0)
+    h.client.control(REPLY_SCREEN, turn=3, text="Written details.")
+    h.client.control(REPLY_SCREEN, turn=2, text="Another turn.")
     h.client.control(TURN_DONE, turn=3)
     h.client.control(REPLY_PROGRESS, turn=3, text_end=9, audio_ms=1000.0)
     await settle()
@@ -389,6 +393,9 @@ async def test_reply_trace_projects_only_timing_for_the_open_response() -> None:
             "audible_end_ms": 250.0,
             "inserted_pause_ms": 0.0,
         },
+    ]
+    assert [event for event in h.published if isinstance(event, ResponseScreen)] == [
+        ResponseScreen("resp_0", "item_0", "Written details.")
     ]
     await h.bridge.close()
 

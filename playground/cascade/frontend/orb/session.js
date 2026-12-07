@@ -34,11 +34,16 @@ export function base64ToBytes(encoded) {
   return bytes;
 }
 
+// The server sums chunk durations; the player divides its sample count once. 0.01 ms is less than a 24 kHz sample.
+function hasPlayedPoint(audioMs, playedMs) {
+  return audioMs <= playedMs + 0.01;
+}
+
 // How much of a reply's text the listener has heard: the largest text_end whose audio ends by playedMs.
 export function heardTextEnd(progress, playedMs) {
   let textEnd = 0;
   for (const point of progress) {
-    if (point.audioMs <= playedMs) textEnd = Math.max(textEnd, point.textEnd);
+    if (hasPlayedPoint(point.audioMs, playedMs)) textEnd = Math.max(textEnd, point.textEnd);
   }
   return textEnd;
 }
@@ -218,8 +223,9 @@ export class DuplexSession {
   // reply cut before or inside its block never shows it. A block the reply left open ends with the reply once it
   // has completed.
   get screen() {
-    if (!this.skipsScreenBlocks) return "";
     for (const reply of [...this.replies.values()].reverse()) {
+      if (reply.screen) return reply.screen;
+      if (!this.skipsScreenBlocks) continue;
       const cut = (reply.status !== null && reply.status !== "completed") || reply.stopped;
       let reachedEnd;
       if (cut && reply.keptEnd !== null) {
@@ -477,6 +483,14 @@ export class DuplexSession {
           this.advanceCaption(reply);
         }
         this.emit("progress", event.response_id);
+        break;
+      }
+      case "sglang.response.screen": {
+        const reply = this.reply(event.response_id);
+        if (reply && !reply.stopped && reply.status === null) {
+          reply.screen = event.text;
+          this.emit("progress", event.response_id);
+        }
         break;
       }
       case "sglang.response.heard": {

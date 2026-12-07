@@ -28,6 +28,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     ResponseStatus,
     ResponseTrace,
@@ -287,6 +288,13 @@ def project_output(
         else:
             pass
         return server_event
+    elif isinstance(event, ResponseScreen):
+        return dict(
+            type="sglang.response.screen",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            text=event.text,
+        )
     elif isinstance(event, ResponseHeard):
         return dict(
             type="sglang.response.heard",

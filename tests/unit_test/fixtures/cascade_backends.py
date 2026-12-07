@@ -167,6 +167,8 @@ def loopback_backends(scenario, backend_requests, *, first_chat_closed=None):
 
         def call_speech_tool(self, messages: list[dict]) -> None:
             """Speak through tts_start in two fragments."""
+            self.event({"delta": {"reasoning_content": "Private thought."}})
+            self.event({"delta": {"content": "Not spoken."}})
             for fragment in (
                 {
                     "index": 0,
@@ -176,7 +178,10 @@ def loopback_backends(scenario, backend_requests, *, first_chat_closed=None):
                         "arguments": '{"text": "Hel',
                     },
                 },
-                {"index": 0, "function": {"arguments": 'lo world."}'}},
+                {
+                    "index": 0,
+                    "function": {"arguments": 'lo world.", "screen": "Full details."}'},
+                },
             ):
                 self.event({"delta": {"tool_calls": [fragment]}, "finish_reason": None})
             self.event({"delta": {}, "finish_reason": "tool_calls"})

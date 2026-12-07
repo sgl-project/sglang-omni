@@ -25,12 +25,14 @@ from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
     CONTROL,
+    HISTORY_PREFIX,
     INTERRUPT,
     MESSAGES,
     PCM16,
     PCM_F32,
     REPLY_TRACE,
     SESSION_CONTROL,
+    SPEECH_TEXT_COMPLETE,
     TEXT,
     TEXT_DELTA,
     TRANSCRIPT,
@@ -211,7 +213,7 @@ def text_chunk(
 
 def messages_chunk(
     messages: list[ChatMessage],
-    turn: int,
+    turn: int | None,
     language: str | None = None,
     tool_choice: str | None = None,
 ) -> TimedChunk:
@@ -228,7 +230,7 @@ def messages_chunk(
         0,
         0,
         payload,
-        format=MESSAGES,
+        format=HISTORY_PREFIX if turn is None else MESSAGES,
         turn=turn,
     )
 
@@ -261,7 +263,9 @@ def audio_bytes(chunk: TimedChunk) -> bytes:
 
 
 def messages_of(chunk: TimedChunk) -> list[ChatMessage]:
-    if chunk.format != MESSAGES or not isinstance(chunk.payload, dict):
+    if chunk.format not in (MESSAGES, HISTORY_PREFIX) or not isinstance(
+        chunk.payload, dict
+    ):
         raise ValueError("generator input must be messages chunks")
     else:
         return [ChatMessage.model_validate(item) for item in chunk.payload["messages"]]
@@ -424,14 +428,6 @@ async def replying(
                 pass
 
 
-async def texts(inputs: AsyncIterator[TimedChunk]) -> AsyncIterator[str]:
-    async for chunk in inputs:
-        if chunk.format != TEXT_DELTA or not isinstance(chunk.payload, dict):
-            raise ValueError("expected text delta chunks")
-        else:
-            yield str(chunk.payload["text"])
-
-
 def first_sentence_end(text: str, is_complete: bool) -> int | None:
     """Where the first sentence of `text` ends: after a whole word with terminal punctuation, after a run of CJK terminal punctuation that something follows, at the end of a line, or at the end of a complete text; None while it may still grow."""
     ends = [len(text)] if is_complete else []
@@ -516,13 +512,21 @@ def speech_span_end(
             ):
                 end = boundary.end()
                 break
+            else:
+                pass
+    else:
+        pass
     if not min_clause_words:
         return end
+    else:
+        pass
 
     prefix = text[:end]
     for count, word in enumerate(re.finditer(r"\S+(?=\s)", prefix), 1):
         if count >= min_clause_words and CLAUSE_END.search(word.group()):
             return word.end()
+        else:
+            pass
     return end
 
 
@@ -656,9 +660,12 @@ async def sentences(
             clause_chars = min_cjk_clause_chars
             yield span, ends_sentence
 
-    async for text in texts(inputs):
-        pending += text
-        for span in split(False):
+    async for chunk in inputs:
+        if chunk.format != TEXT_DELTA or not isinstance(chunk.payload, dict):
+            raise ValueError("expected text delta chunks")
+        else:
+            pending += chunk.payload["text"]
+        for span in split(chunk.payload.get(SPEECH_TEXT_COMPLETE) is True):
             yield span
     for span in split(True):
         yield span

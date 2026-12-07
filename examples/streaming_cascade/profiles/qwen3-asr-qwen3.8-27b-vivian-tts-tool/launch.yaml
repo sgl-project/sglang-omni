@@ -60,6 +60,9 @@ session_nodes:
             text:
               type: string
               description: The complete text to say
+            screen:
+              type: string
+              description: Optional additional details to display without speaking, such as a link or a list. Omit for speech-only replies.
           required:
             - text
     extra_body:

@@ -32,6 +32,20 @@ test("an endpoint-only caption advances only at the reported endpoint", () => {
   }), ["", "", "", "One, two, three.", "One, two, three.", "One, two, three. Four five."]);
 });
 
+test("the last played sample highlights a word even when chunk durations round up", () => {
+  const rate = 24000;
+  const chunks = Array(15).fill(320);
+  const audioMs = chunks.reduce((ms, samples) => ms + samples * 1000 / rate, 0);
+  const frames = chunks.reduce((total, samples) => total + samples, 0);
+  const { session } = openSession("Hello", [{ textEnd: 5, audioMs }]);
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  session.played("resp_0", (frames - 1) * 1000 / rate, false);
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "", pending: "Hello" });
+  session.played("resp_0", frames * 1000 / rate, false);
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "Hello", pending: "" });
+  assert.equal(session.heardEnd("resp_0"), 5);
+});
+
 test("a cut reply's caption stays where it stopped until the server reports what it kept", () => {
   const { session } = openSession("One, two, three.", [{ textEnd: 8, audioMs: 900 }]);
   session.played("resp_0", 900, false);
@@ -213,6 +227,18 @@ function captionWords(session, responseId) {
   const { heard, pending } = session.captionParts(responseId);
   return { heard: heard.replace(/\s+/g, " ").trim(), pending: pending.replace(/\s+/g, " ").trim() };
 }
+
+test("a speech tool card is independent of its audio caption and playback offsets", () => {
+  const { session } = openSession("Hello.", [{ textEnd: 6, audioMs: 500 }]);
+  session.handle({ type: "sglang.response.screen", response_id: "resp_0", text: "Full details." });
+  assert.equal(session.screen, "Full details.");
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "", pending: "Hello." });
+  session.played("resp_0", 500, false);
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "Hello.", pending: "" });
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  session.handle({ type: "sglang.response.screen", response_id: "resp_0", text: "Late." });
+  assert.equal(session.screen, "Full details.");
+});
 
 test("a screen block stays out of the caption, heard or still to play, and the server's offsets still fit", () => {
   const text = "On screen. <screen>\nbrew install python\n</screen>\nThen run it.";

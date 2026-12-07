@@ -72,6 +72,12 @@ class ResponseTrace(ResponseEvent):
 
 
 @dataclass(frozen=True)
+class ResponseScreen(ResponseEvent):
+    item_id: str
+    text: str
+
+
+@dataclass(frozen=True)
 class AudioFinished(ResponseEvent):
     item_id: str
 
@@ -147,6 +153,7 @@ OutputEvent = (
     | ResponseProgress
     | ResponseHeard
     | ResponseTrace
+    | ResponseScreen
     | AudioFinished
     | ResponseFinished
     | TurnFailure

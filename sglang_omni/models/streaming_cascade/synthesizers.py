@@ -52,6 +52,7 @@ from sglang_omni.proto.streams import (
     REPLY_TRUNCATED,
     REPLY_WORD_TIMING,
     SPEECH_ERROR,
+    SPEECH_TEXT_COMPLETE,
     SPOKEN_TEXT_END,
     TEXT_DELTA,
     TOOL_CALL,
@@ -298,7 +299,10 @@ class TurnSpeaker(Replier):
             speech: asyncio.Queue[TimedChunk | None],
         ) -> AsyncIterator[TimedChunk]:
             async for text in iterate(speech):
-                emit(text)
+                if text.payload["text"]:
+                    emit(text)
+                else:
+                    pass
                 yield text
 
         async def speak_call_then_end(
@@ -344,6 +348,10 @@ class TurnSpeaker(Replier):
                 text = text_chunk(
                     call.arguments["text"], chunk.turn, chunk_language(chunk)
                 )
+                if chunk.payload.get(SPEECH_TEXT_COMPLETE):
+                    text.payload[SPEECH_TEXT_COMPLETE] = True
+                else:
+                    pass
                 is_streamed = chunk.turn == streamed_turn
                 if not is_streamed:
                     await replies.finish()

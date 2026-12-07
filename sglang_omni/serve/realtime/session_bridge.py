@@ -33,6 +33,7 @@ from sglang_omni.proto.streams import (
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_TRACE,
+    REPLY_SCREEN,
     REPLY_TRUNCATED,
     REPLY_WORD_TIMING,
     SESSION_CONTROL,
@@ -63,6 +64,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     ResponseTrace,
     SpeechStarted,
@@ -207,6 +209,7 @@ class SessionBridge(InteractionAdapter):
             REPLY_WORD_TIMING: self.on_progress,
             REPLY_HEARD: self.on_heard,
             REPLY_TRACE: self.on_trace,
+            REPLY_SCREEN: self.on_screen,
         }
         self.session_identity: SessionIdentity | None = None
         self.output_sink: OutputSink | None = None
@@ -526,6 +529,16 @@ class SessionBridge(InteractionAdapter):
                     inserted_pause_ms=output.payload.get("inserted_pause_ms"),
                 )
             ]
+
+    def on_screen(self, output: OutputChunk) -> list[OutputEvent]:
+        if self.response_id is not None and output.turn == self.response_turn:
+            return [
+                ResponseScreen(
+                    self.response_id, self.response_item_id, output.payload["text"]
+                )
+            ]
+        else:
+            return []
 
     def on_speech_started(self, output: OutputChunk) -> list[OutputEvent]:
         return [SpeechStarted(self.new_user_item(), output.payload["t_ms"])]
