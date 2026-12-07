@@ -151,7 +151,7 @@ func tuningGroups(translator *i18n.Translator) []tuningGroup {
 				up:   translator.T("Less left after you stop; the language model shares the GPU with the speech model, which can slow both down."),
 				down: translator.T("With a model on this Mac, the clean-up waits until you stop.")},
 		}},
-		{title: translator.T("Meetings"), note: translator.T("How a meeting's transcript is corrected and summarised. Parts sent at once (Dictation clean-up) applies here too."), fields: []tuningField{
+		{title: translator.T("Meetings"), note: translator.T("How a meeting is recognised, corrected and summarised. A meeting runs as a long dictation: while it records, its pieces are recognised, corrected and summarised."), fields: []tuningField{
 			{key: "meeting.lines", stage: "both", title: translator.T("Lines per correction request"), unit: lines, def: 250, lo: 10, hi: 2000, step: 10, num: func(t *settings.Tuning) *int { return &t.Meeting.CorrectBatchLines },
 				help: translator.T("A correction request carries at most this many lines."),
 				up:   translator.T("Fewer requests; each line sees more of the meeting, and each answer takes longer."),
@@ -173,6 +173,14 @@ func tuningGroups(translator *i18n.Translator) []tuningGroup {
 				help: translator.T("A longer transcript is summarised in chunks of this size, then the summaries are joined."),
 				up:   translator.T("Fewer chunks: the summary sees more at once, which needs a model with a larger context."),
 				down: translator.T("More chunks and requests; points far apart meet only in the last step.")},
+			{key: "meeting.together", stage: "decode", title: translator.T("Requests at once"), def: 4, lo: 1, hi: 16, step: 1, num: func(t *settings.Tuning) *int { return &t.Meeting.Together },
+				help: translator.T("How many correction requests or summary chunks go to a model on another computer at once. A model on this Mac gets one at a time."),
+				up:   translator.T("The meeting is done sooner; a slow or rate-limited service may refuse some requests."),
+				down: translator.T("Fewer requests at once; the meeting takes longer to finish.")},
+			{key: "meeting.afterStop", stage: "both", title: translator.T("Work only after the meeting ends"), flag: func(t *settings.Tuning) *bool { return &t.Meeting.AfterStop },
+				help: translator.T("Off: a meeting is recognised, corrected and summarised in pieces while it records, as a long dictation is. On: all of it waits until the meeting ends."),
+				up:   translator.T("Nothing is sent while you record; the meeting takes longer to finish after it ends."),
+				down: translator.T("Less is left when the meeting ends; requests run while you record.")},
 			{key: "meeting.local", stage: "both", title: translator.T("Correct during the final pass with a model on this Mac"), flag: func(t *settings.Tuning) *bool { return &t.Meeting.OverlapOnLocalLLM },
 				help: translator.T("Whether a language model on this Mac corrects while recognition finishes."),
 				up:   translator.T("The meeting is done sooner; the correction shares the GPU with recognition."),

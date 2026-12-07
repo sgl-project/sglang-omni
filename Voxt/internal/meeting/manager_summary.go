@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,7 +36,16 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	for _, row := range segs {
 		live = append(live, storeSegmentToMeeting(row))
 	}
-	record := TranscriptRecord(live, names)
+	byStart := slices.Clone(live)
+	slices.SortStableFunc(byStart, func(a, b Segment) int { return int(a.Start - b.Start) })
+	done, used := m.liveWindows(meetingID, byStart)
+	rest := live[:0:0] // in the order it was said: the store keeps each track's lines together
+	for _, s := range byStart {
+		if !used[keyOf(s)] {
+			rest = append(rest, s)
+		}
+	}
+	record := TranscriptRecord(rest, names)
 	tpl := m.cfg.Settings().Prompt
 	mainLang := m.mainLanguage()
 	if activeID == meetingID {
@@ -47,7 +57,7 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 		m.mu.Unlock()
 		m.notify(s)
 	}
-	sum, err := generateSummary(ctx, chat, tpl, mainLang, record, settings.Or(m.cfg.tuning().SummaryWindowRunes, summaryWindowMax), m.cfg.together())
+	sum, err := summaryAfter(ctx, chat, tpl, mainLang, done, record, settings.Or(m.cfg.tuning().SummaryWindowRunes, summaryWindowMax), m.cfg.together())
 	if err != nil {
 		if activeID == meetingID {
 			m.mu.Lock()

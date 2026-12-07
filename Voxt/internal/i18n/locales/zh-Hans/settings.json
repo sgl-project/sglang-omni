@@ -337,7 +337,6 @@
   "Speech pieces": "语音分段",
   "Summary chunk size": "摘要每段大小",
   "Earlier text sent with a block (Balanced)": "每块附带的前文（均衡）",
-  "How a meeting's transcript is corrected and summarised. Parts sent at once (Dictation clean-up) applies here too.": "会议转录稿怎么校对、怎么写摘要。“同时发出的块数”（听写整理）在这里也生效。",
   "The most whole-text requests one recording sends before you stop.": "停止之前，一次录音最多发几次全文。",
   "The same, when Transcribe uses Fastest and cleans up pieces while you speak.": "同上，用于转录选“最快”、边说边整理各段时。",
   "Thinking for the correction": "校对时的思考程度",
@@ -434,5 +433,14 @@
   "When a piece ends mid-sentence, that sentence waits and is cleaned up with the next piece.": "一段在句子中间结束时，这半句等到下一段一起整理。",
   "In the evaluation, 5-minute recordings scored about 5 points higher; the last sentence waits for the next piece.": "评测里 5 分钟录音约高 5 分；最后一句要等下一段。",
   "A sentence cut between two pieces is cleaned up in two halves.": "被切开的句子分两半整理。",
-  "1000 words: %d parts, %d at a time. Rounds: %d.": "1000 词：分 %d 块，每次同时 %d 块，共 %d 轮。"
+  "1000 words: %d parts, %d at a time. Rounds: %d.": "1000 词：分 %d 块，每次同时 %d 块，共 %d 轮。",
+  "How a meeting is recognised, corrected and summarised. A meeting runs as a long dictation: while it records, its pieces are recognised, corrected and summarised.": "会议怎么识别、校对和总结。会议按长听写处理：边录边分段识别、校对和总结。",
+  "Requests at once": "同时发出的请求数",
+  "How many correction requests or summary chunks go to a model on another computer at once. A model on this Mac gets one at a time.": "校对请求或摘要分块一次发给其他电脑上的模型几个。本机上的模型一次只发一个。",
+  "The meeting is done sooner; a slow or rate-limited service may refuse some requests.": "会议更快整理完；慢的服务或限流的服务可能拒绝一部分请求。",
+  "Fewer requests at once; the meeting takes longer to finish.": "同时发出的请求少一些；会议整理完要更久。",
+  "Work only after the meeting ends": "会议结束后才处理",
+  "Off: a meeting is recognised, corrected and summarised in pieces while it records, as a long dictation is. On: all of it waits until the meeting ends.": "关闭时，会议像长听写一样，边录边分段识别、校对和总结。打开后，这些都等会议结束再做。",
+  "Nothing is sent while you record; the meeting takes longer to finish after it ends.": "录音时不发请求；会议结束后要等更久才整理完。",
+  "Less is left when the meeting ends; requests run while you record.": "会议结束时剩下的更少；录音期间会发请求。"
 }

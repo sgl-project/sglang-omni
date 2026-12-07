@@ -278,9 +278,15 @@ func TestLivePiecesEvents(t *testing.T) {
 		t.Fatalf("last %+v", final)
 	}
 	var pieces []string
+	var covered time.Duration
 	for _, ev := range evs[:len(evs)-1] {
 		if ev.Kind == asr.EventPiece {
 			pieces = append(pieces, ev.Text)
+			// Each covers more of the audio, never past what was sent.
+			if d := ev.Result.Duration; d <= covered || d > asr.Duration(pcm, sampleRate) {
+				t.Fatalf("piece %d covers %v after %v, of %v sent", len(pieces), d, covered, asr.Duration(pcm, sampleRate))
+			}
+			covered = ev.Result.Duration
 		}
 	}
 	if want := []string{"p1", "p1 p2", "p1 p2 p3", "p1 p2 p3 p4"}; !slices.Equal(pieces, want) {

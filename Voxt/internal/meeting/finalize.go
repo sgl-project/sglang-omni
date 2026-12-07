@@ -63,6 +63,10 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 			speechTotal += ts.samples
 		}
 	}
+	live := cfg.livePieces
+	if live != nil && live.meeting != mt.ID {
+		live = nil
+	}
 	done := map[Source][]Segment{}
 	base := 0.0
 	for i, src := range sources {
@@ -84,7 +88,8 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		}
 		from := base
 		base += share
-		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, mode.Diarize(), func(p float64) {
+		head, after := live.take(src)
+		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, mode.Diarize(), head, after, func(p float64) {
 			if onProgress != nil {
 				onProgress(from + p*share)
 			}
@@ -101,7 +106,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 				// The first track's correction hides under the next
 				// track's transcription; the text only loses whole
 				// lines to echo dropping afterwards, never rewrites.
-				cfg.correctOverlap.speculate(ctx, cfg, segs)
+				cfg.correctOverlap.speculate(cfg, segs)
 			}
 		}
 	}
@@ -179,8 +184,9 @@ func findTrackSpeech(ctx context.Context, cfg Config, dir string, src Source) (*
 
 // finalizeTrack transcribes one track's recording again where ts found speech;
 // nil segments mean the track has nothing to replace (no file, or no
-// audio).
-func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *trackSpeech, diarize bool, onProgress func(float64)) ([]Segment, error) {
+// audio). head is what its pieces recognised while it recorded, up to
+// sample from: only the rest is recognised now.
+func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *trackSpeech, diarize bool, head []Segment, from int, onProgress func(float64)) ([]Segment, error) {
 	if ts == nil {
 		return nil, nil
 	}
@@ -206,13 +212,10 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 		if ta.File == nil {
 			return nil, fmt.Errorf("meeting: no file ASR for %s", src)
 		}
-		file := asr.FileTranscriber(scriptedFile{ta.File, ta.Script})
+		file, req := finalRequest(ta, rate)
 		chunks := PlanChunks(speech, total, chunkP)
-		if ta.Pieces.Max > 0 {
-			chunks = planPieces(speech, total, ta.Pieces, chunkP)
-		}
-		req := asr.FileRequest{
-			SampleRate: rate, Lang: ta.Lang, Prompt: ta.Prompt, Hints: ta.Hints, Format: "pcm",
+		if ta.Pieces.Max > 0 || from > 0 {
+			chunks = planPieces(speech, total, from, ta.Pieces, chunkP)
 		}
 		if diarize && src == SourceSystem && cfg.Diarizer != nil {
 			d, err := cfg.Diarizer(ctx)
@@ -233,6 +236,15 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 		segs, err := transcribeChunks(ctx, src, file, req, rate, pcm, chunks, onProgress)
 		if err != nil {
 			return nil, err
+		}
+		if len(head) > 0 && len(segs) > 0 {
+			// After a hard cut the rest starts inside the last piece's audio.
+			if segs[0].Text = DedupeOverlapText(head[len(head)-1].Text, segs[0].Text); segs[0].Text == "" {
+				segs = segs[1:]
+			}
+		}
+		if len(head) > 0 {
+			segs = append(head, segs...)
 		}
 		if segs == nil {
 			segs = []Segment{} // the track has audio but no words: still replace the live text

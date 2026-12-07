@@ -179,6 +179,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	}
 	m.mu.Unlock()
 	m.notify(m.Current())
+	m.armWhileRecording(id, req.Mode)
 	return id, nil
 }
 
@@ -354,6 +355,7 @@ func (m *Manager) Discard(ctx context.Context, id string) error {
 			return fmt.Errorf("meeting: ended while it was being cancelled")
 		}
 	}
+	m.dropWhileRecordingLocked()
 	if m.archive != nil {
 		_ = m.archive.Close() // an error here is of a file deleted next
 	}

@@ -659,7 +659,7 @@
         },
         {
           "title": "Meetings",
-          "note": "How a meeting's transcript is corrected and summarised. Parts sent at once (Dictation clean-up) applies here too.",
+          "note": "How a meeting is recognised, corrected and summarised. A meeting runs as a long dictation: while it records, its pieces are recognised, corrected and summarised.",
           "rows": [
             {
               "key": "meeting.lines",
@@ -772,6 +772,46 @@
                 }
               ],
               "stage": "Affects reading the input (prefill)"
+            },
+            {
+              "key": "meeting.together",
+              "title": "Requests at once",
+              "help": "How many correction requests or summary chunks go to a model on another computer at once. A model on this Mac gets one at a time.",
+              "kind": "number",
+              "value": 4,
+              "lo": 1,
+              "hi": 16,
+              "step": 1,
+              "default": "Default: 4 ",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "The meeting is done sooner; a slow or rate-limited service may refuse some requests."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Fewer requests at once; the meeting takes longer to finish."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "meeting.afterStop",
+              "title": "Work only after the meeting ends",
+              "help": "Off: a meeting is recognised, corrected and summarised in pieces while it records, as a long dictation is. On: all of it waits until the meeting ends.",
+              "kind": "switch",
+              "default": "Default: off",
+              "effects": [
+                {
+                  "label": "Turned on",
+                  "text": "Nothing is sent while you record; the meeting takes longer to finish after it ends."
+                },
+                {
+                  "label": "Turned off",
+                  "text": "Less is left when the meeting ends; requests run while you record."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
             },
             {
               "key": "meeting.local",

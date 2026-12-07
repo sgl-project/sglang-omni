@@ -1,6 +1,7 @@
 package meeting
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ type liveFakeStream struct {
 	done    bool
 	events  chan asr.Event
 	partial string
+	final   string // the Final's text; "" means "line"
 }
 
 func (s *liveFakeStream) Send(pcm []byte) error {
@@ -59,7 +61,8 @@ func (s *liveFakeStream) Finish() error {
 		return nil
 	}
 	s.done = true
-	s.events <- asr.Event{Kind: asr.EventFinal, Text: "line", Result: asr.Result{Text: "line"}}
+	final := cmp.Or(s.final, "line")
+	s.events <- asr.Event{Kind: asr.EventFinal, Text: final, Result: asr.Result{Text: final}}
 	close(s.events)
 	return nil
 }
@@ -587,5 +590,48 @@ func TestRepeatedBlipsDoNotPinPhraseStart(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Text != "The reply" || got[0].Start < 19*time.Second {
 		t.Fatalf("phrase start pinned at the first blip: %+v", got)
+	}
+}
+
+func piece(text string, covered time.Duration) asr.Event {
+	return asr.Event{Kind: asr.EventPiece, Text: text, Result: asr.Result{Duration: covered}}
+}
+
+// TestLivePieceLines: the stream's pieces become lines over the audio each
+// covers, and its Final's rest the line up to where its audio ends; the
+// next stream's lines start there, and a looping stream's rest is left out.
+func TestLivePieceLines(t *testing.T) {
+	fs := &liveFakeStreamer{}
+	var got []Segment
+	live := Live{Clock: time.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Source: SourceMic,
+		OnPiece: func(s Segment) { got = append(got, s) }}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs.streams[0].events <- piece("one", 20*time.Second)
+	if err := live.Push(ctx, silencePCM(30*time.Second, 16000)); err != nil {
+		t.Fatal(err)
+	}
+	fs.streams[0].events <- piece("one two", 28*time.Second)
+	fs.streams[0].final = "one two three"
+	if err := live.rotate(ctx, false, true); err != nil {
+		t.Fatal(err)
+	}
+	fs.streams[1].events <- piece("four", 10*time.Second)
+	fs.streams[1].final = "four five"
+	if err := live.rotate(ctx, true, false); err != nil { // it looped
+		t.Fatal(err)
+	}
+	s := time.Second
+	want := []Segment{{Start: 0, End: 20 * s, Text: "one"}, {Start: 20 * s, End: 28 * s, Text: "two"},
+		{Start: 28 * s, End: 30 * s, Text: "three"}, {Start: 30 * s, End: 40 * s, Text: "four"}}
+	if len(got) != len(want) {
+		t.Fatalf("lines %+v, want %+v", got, want)
+	}
+	for i, w := range want {
+		if g := got[i]; g.Start != w.Start || g.End != w.End || g.Text != w.Text || g.Source != SourceMic || !g.Final {
+			t.Errorf("line %d: %+v, want %+v", i, g, w)
+		}
 	}
 }

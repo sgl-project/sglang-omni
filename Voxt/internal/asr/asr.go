@@ -215,7 +215,8 @@ const (
 	// EventPiece: a stretch of the recording is final while the recording
 	// continues. Text is the final text so far (the stretches joined, a
 	// prefix of the EventFinal's text), as EventPartial's is the whole
-	// hypothesis. Never the last event.
+	// hypothesis; Result.Duration is the audio that text covers, from
+	// the stream's start. Never the last event.
 	EventPiece
 	// note (chenye): EventCandidate is a whole provisional transcript for opted-in speculative work, never authoritative speech.
 	EventCandidate

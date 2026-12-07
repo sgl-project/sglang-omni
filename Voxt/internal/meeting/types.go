@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -150,13 +151,12 @@ type Config struct {
 	// correction does not overlap the final pass: it would share the GPU
 	// and memory with recognition (as live polish avoids, 5.31b).
 	LLMIsLocal func(id string) bool
-	// Together is how many correction batches or summary windows a remote
-	// model is asked at once, as many as a dictation's parts
-	// (settings.CleanTuning.PartsTogether); nil asks one at a time.
-	Together func() int
 	// correctOverlap carries the first track's speculative correction
-	// from the final pass to CorrectTranscript; runFinalize arms it.
+	// to CorrectTranscript; Start or runFinalize arms it.
 	correctOverlap *correctionOverlap
+	// livePieces carries the tracks recognised while the meeting recorded
+	// to the final pass, which recognises only what follows; Start arms it.
+	livePieces *livePieces
 	// MainLanguage names the user's primary language for summary prompts;
 	// "" writes them in the transcript's language.
 	MainLanguage func() string
@@ -206,13 +206,22 @@ func (cfg Config) clock() func() time.Time {
 	return cfg.Now
 }
 
-// together is Config.Together for a remote model, one for a model on this
-// Mac (as dictation asks it, behavior.md 5.31b) or without the setting.
+// together is how many correction batches or summary windows a remote
+// model is asked at once (settings.MeetingTuning.Together, as a
+// dictation's parts), one for a model on this Mac (as dictation asks it,
+// behavior.md 5.31b) or without Config.Tuning.
 func (cfg Config) together() int {
-	if cfg.Together == nil || cfg.LLMIsLocal != nil && cfg.LLMIsLocal(cfg.Settings().LLM) {
+	if cfg.Tuning == nil || cfg.LLMIsLocal != nil && cfg.LLMIsLocal(cfg.Settings().LLM) {
 		return 1
 	}
-	return max(cfg.Together(), 1)
+	return settings.Or(cfg.tuning().Together, llm.PartsTogether)
+}
+
+// whileRecording says whether the meeting is recognised in pieces,
+// corrected and summarised while it records, as a dictation is
+// (settings.MeetingTuning.AfterStop off); not without Config.Tuning.
+func (cfg Config) whileRecording() bool {
+	return cfg.Tuning != nil && !cfg.tuning().AfterStop
 }
 
 // tuning is cfg.Tuning's value, zero without it.

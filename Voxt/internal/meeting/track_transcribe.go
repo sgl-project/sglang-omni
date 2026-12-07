@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,10 @@ type trackTranscriber struct {
 	script   string // TrackASR.Script
 	pcmBytes int64
 	timeBase time.Duration
+	// marks place the stream's audio in the archive, which pads gaps and
+	// cuts overlaps by the frames' times (Archive.WriteAt).
+	marksMu sync.Mutex
+	marks   []archiveMark
 
 	utterCh  chan Utterance
 	stop     chan struct{}
@@ -95,6 +100,7 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 			Source:   src,
 			Speech:   NewSpeech(asr.SampleRate, vadStream),
 			OnCommit: tr.emit,
+			OnPiece:  tr.piece,
 		}
 		if err := live.Open(ctx); err != nil {
 			tr.closeVADStream()
@@ -180,13 +186,61 @@ func (tr *trackTranscriber) finish(ctx context.Context) error {
 }
 
 func (tr *trackTranscriber) emit(seg Segment) {
+	tr.mgr.commitSegment(tr.place(seg), tr.owner)
+}
+
+// archiveMark: from the stream's byte bytes on, its sample n is the
+// archive's sample n+delta.
+type archiveMark struct{ bytes, delta int64 }
+
+// noteArchive notes where the archive put the chunk of n bytes the
+// stream gets next: it ends at sample end.
+func (tr *trackTranscriber) noteArchive(n int, end int64) {
+	delta := end - (tr.pcmBytes+int64(n))/2
+	tr.marksMu.Lock()
+	defer tr.marksMu.Unlock()
+	if k := len(tr.marks); k == 0 || abs64(delta-tr.marks[k-1].delta) > archiveSlack {
+		tr.marks = append(tr.marks, archiveMark{tr.pcmBytes, delta})
+	}
+}
+
+// archiveAt is where the stream's audio at d lands in the archive; false
+// without an archive.
+func (tr *trackTranscriber) archiveAt(d time.Duration) (time.Duration, bool) {
+	b := int64(d) * asr.BytesPerSecond / int64(time.Second)
+	tr.marksMu.Lock()
+	defer tr.marksMu.Unlock()
+	i := sort.Search(len(tr.marks), func(i int) bool { return tr.marks[i].bytes > b }) - 1
+	if i < 0 {
+		return 0, false
+	}
+	return time.Duration(b/2+tr.marks[i].delta) * time.Second / asr.SampleRate, true
+}
+
+func abs64(n int64) int64 { return max(n, -n) }
+
+// piece hands a piece of the stream's final text to the meeting's pieces,
+// placed where the final pass finds its audio.
+func (tr *trackTranscriber) piece(seg Segment) {
+	from, to := seg.Start, seg.End
+	seg = tr.place(seg)
+	if at, ok := tr.archiveAt(from); ok {
+		seg.Start = at
+		seg.End, _ = tr.archiveAt(to)
+	}
+	seg.Text = collapseLoops(seg.Text)
+	tr.mgr.addPiece(seg, tr.owner)
+}
+
+// place puts a line of the stream on the meeting's timeline, in its script.
+func (tr *trackTranscriber) place(seg Segment) Segment {
 	seg.Text = inScript(seg.Text, "", tr.script)
 	seg.Start += tr.timeBase
 	seg.End += tr.timeBase
 	if seg.Source == SourceMic {
 		seg.Speaker = "me"
 	}
-	tr.mgr.commitSegment(seg, tr.owner)
+	return seg
 }
 
 func (tr *trackTranscriber) fileWorker(ctx context.Context) {

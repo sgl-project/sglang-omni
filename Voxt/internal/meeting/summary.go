@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -435,21 +436,31 @@ func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 // (settings.MeetingTuning.SummaryWindowRunes), together of a round's
 // requests at once (Config.together).
 func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window, together int) (Summary, error) {
+	return summaryAfter(ctx, chat, template, mainLanguage, nil, transcriptRecord, window, together)
+}
+
+// summaryAfter is generateSummary of a transcript whose first windows
+// were summarised while the meeting recorded (done, in order): only the
+// rest, transcriptRecord, is summarised now, then all are joined.
+func summaryAfter(ctx context.Context, chat SummaryChat, template, mainLanguage string, done []string, transcriptRecord string, window, together int) (Summary, error) {
 	if chat == nil {
 		return Summary{}, fmt.Errorf("meeting: no language model")
 	}
-	transcriptRecord = strings.TrimSpace(transcriptRecord)
-	if transcriptRecord == "" {
+	units := SummaryWindows(strings.TrimSpace(transcriptRecord), window)
+	if len(units) == 0 && len(done) == 0 {
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
-	units := SummaryWindows(transcriptRecord, window)
-	if len(units) == 0 {
-		return Summary{}, fmt.Errorf("meeting: empty transcript")
-	}
-	for {
-		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together)
-		if err != nil {
-			return Summary{}, err
+	for first := true; ; first = false {
+		var outputs []string
+		if first {
+			outputs = done
+		}
+		if len(units) > 0 {
+			got, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together)
+			if err != nil {
+				return Summary{}, err
+			}
+			outputs = append(slices.Clone(outputs), got...)
 		}
 		if len(outputs) == 1 {
 			return ParseSummary(outputs[0])

@@ -24,7 +24,7 @@ func TestPlanPiecesAsDictation(t *testing.T) {
 	}
 	p := DefaultChunkParams()
 	p.Pad = 0
-	chunks := planPieces(speech, at, asr.Pieces{Min: 20 * time.Second, Max: 45 * time.Second, PauseMin: 300 * time.Millisecond}, p)
+	chunks := planPieces(speech, at, 0, asr.Pieces{Min: 20 * time.Second, Max: 45 * time.Second, PauseMin: 300 * time.Millisecond}, p)
 	if len(chunks) < 4 {
 		t.Fatalf("%d pieces: %+v", len(chunks), chunks)
 	}
