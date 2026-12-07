@@ -561,7 +561,7 @@ func (r *run) partRequest(text string, p compose.Part, turns []llm.Message, thin
 	own := llmMessages(p.Output)
 	msgs := own
 	if len(turns) > 0 {
-		msgs = inConversation(own, p.Language, turns)
+		msgs = llm.InConversation(own, compose.TurnsNote(p.Language), turns)
 	}
 	req := llm.Request{Messages: msgs, Skill: llm.SkillTranscribeEnhance, Thinking: think, InputChars: utf8.RuneCountInString(text), OnDelta: onDelta}
 	return partAsk{req: r.m.cfg.llmDeadlines(req, utf8.RuneCountInString(p.Text), r.llmFloor(r.m.cfg.LLMTimeout)), own: own, text: p.Text}

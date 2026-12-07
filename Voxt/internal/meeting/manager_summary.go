@@ -57,7 +57,7 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 		m.mu.Unlock()
 		m.notify(s)
 	}
-	window := settings.Or(m.cfg.tuning().SummaryWindowRunes, summaryWindowMax)
+	window := settings.Or(m.cfg.tuning().SummaryWindowWords, summaryWindowWords)
 	var sum Summary
 	if m.cfg.tuning().SummarySeparate {
 		sum, err = summaryAfter(ctx, chat, tpl, mainLang, windowOutputs(done), record, window, m.cfg.together())

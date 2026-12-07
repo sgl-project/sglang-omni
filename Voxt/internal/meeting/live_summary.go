@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -136,16 +137,16 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 		l.summarising = false
 		l.sumMu.Unlock()
 	}
-	window := settings.Or(cfg.tuning().SummaryWindowRunes, summaryWindowMax)
+	window := settings.Or(cfg.tuning().SummaryWindowWords, summaryWindowWords)
 	lines := l.settled(o)
 	// shortcut: the labels are Me and Them; a speaker renamed while the meeting records is named only in the tail.
-	if len([]rune(TranscriptRecord(lines, nil))) <= window {
+	if compose.Words(TranscriptRecord(lines, nil)) <= window {
 		done()
 		m.askAhead(ctx, l, cfg, lines)
 		return
 	}
 	n := 1
-	for n < len(lines) && len([]rune(TranscriptRecord(lines[:n+1], nil))) <= window {
+	for n < len(lines) && compose.Words(TranscriptRecord(lines[:n+1], nil)) <= window {
 		n++
 	}
 	lines = lines[:n]

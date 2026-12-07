@@ -153,13 +153,13 @@ func TestSummaryWindowTuned(t *testing.T) {
 	line := strings.Repeat("Box ships today. ", 10)
 	for _, c := range []struct {
 		window, atLeast int
-	}{{0, 1}, {200, 2}} {
+	}{{0, 1}, {40, 2}} {
 		m, _, chat := correctFixture(t,
 			store.MeetingSegment{Idx: -1, Source: store.SegmentMic, Speaker: "me", Text: line},
 			store.MeetingSegment{Idx: -1, Source: store.SegmentMic, Speaker: "me", Text: line},
 			store.MeetingSegment{Idx: -1, Source: store.SegmentMic, Speaker: "me", Text: line},
 		)
-		m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{SummaryWindowRunes: c.window} }
+		m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{SummaryWindowWords: c.window} }
 		m.correctAndSummarize(context.Background(), "m")
 		summaries := 0
 		for _, req := range chat.reqs {
@@ -199,9 +199,9 @@ func (w *wordyChat) Chat(context.Context, llm.Request) (llm.Response, error) {
 // window the user can set still come down to one; each round sends two or
 // more of them together.
 func TestSummarySmallWindowEnds(t *testing.T) {
-	transcript := strings.TrimSpace(strings.Repeat("Box ships today and the team agrees on it.\n", 500)) // 21500 characters
+	transcript := strings.TrimSpace(strings.Repeat("Box ships today and the team agrees on it.\n", 500)) // 4500 words
 	chat := &wordyChat{}
-	if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 2000, 1); err != nil {
+	if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 500, 1); err != nil {
 		t.Fatalf("after %d requests: %v", chat.n, err)
 	}
 }

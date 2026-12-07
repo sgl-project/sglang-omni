@@ -38,7 +38,7 @@ const (
 	pictureRecordingSec = 180
 	pictureTextWords    = 1000
 	pictureMeetingLines = 1000
-	pictureLineChars    = 60
+	pictureLineWords    = 12
 	picturePieces       = 5
 )
 
@@ -114,7 +114,7 @@ func turnsBar(translator *i18n.Translator, separate bool) tuningBarViewState {
 // tall as what it reads (with turns, every request before it), and its
 // summary windows, joined by a last step.
 func meetingBars(translator *i18n.Translator, window float64, summarySeparate bool) []tuningBarViewState {
-	windows := int(math.Ceil(pictureMeetingLines * pictureLineChars / max(window, 1)))
+	windows := int(math.Ceil(pictureMeetingLines * pictureLineWords / max(window, 1)))
 	summary := tuningBarViewState{Label: translator.T("Summary"), Note: translator.T("The summary is written in one request.")}
 	if windows == 1 {
 		summary.Blocks = []tuningBlockViewState{{Size: 1, Dark: true}}

@@ -10,12 +10,14 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 const (
 	VarTranscriptRecord = "{{TRANSCRIPT_RECORD}}"
-	summaryWindowMax    = 12000
+	summaryWindowWords  = 3000 // a summary window's most words (compose.Words)
 )
 
 // DefaultSummaryPrompt is the built-in meeting summary template (Voxt 1.x en-transcript-summary.txt).
@@ -194,91 +196,20 @@ const summarySpeakers = `Speakers: in the transcript, "Me" is the user, who reco
 // follows every template, the user's own too.
 const OwnWordsRule = `Write the answer entirely in its language, words taken from these instructions too: in a Chinese answer, write 会议记录 for "transcript", never the English word. Names and terms keep the spelling they have in the transcript.`
 
-// SummaryWindows splits a long transcript for hierarchical summary (default 12000 runes per window).
-func SummaryWindows(text string, maxRunes int) []string {
-	if maxRunes <= 0 {
-		maxRunes = summaryWindowMax
-	}
+// SummaryWindows cuts a long transcript into windows of at most maxWords
+// words (0: summaryWindowWords) as a dictation's long text is cut into
+// parts (compose.PiecesOf): at lines, about as long as each other, a line
+// longer than a window at its sentences.
+func SummaryWindows(text string, maxWords int) []string {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil
 	}
-	paragraphs := strings.Split(text, "\n")
-	var chunks []string
-	for _, p := range paragraphs {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		if len([]rune(p)) > maxRunes {
-			chunks = append(chunks, splitLongText(p, maxRunes)...)
-			continue
-		}
-		chunks = append(chunks, p)
-	}
-	if len(chunks) == 0 {
-		return splitLongText(text, maxRunes)
-	}
 	var out []string
-	var cur string
-	for _, p := range chunks {
-		candidate := p
-		if cur != "" {
-			candidate = cur + "\n" + p
-		}
-		if len([]rune(candidate)) > maxRunes {
-			if cur != "" {
-				out = append(out, cur)
-			}
-			cur = p
-			continue
-		}
-		cur = candidate
-	}
-	if cur != "" {
-		out = append(out, cur)
+	for _, p := range compose.PiecesOf(text, settings.Or(maxWords, summaryWindowWords)) {
+		out = append(out, p.Text)
 	}
 	return out
-}
-
-func splitLongText(text string, max int) []string {
-	runes := []rune(text)
-	if len(runes) <= max {
-		return []string{text}
-	}
-	var out []string
-	for len(runes) > max {
-		cut := max
-		best := -1
-		scanFrom := cut
-		if scanFrom > max/2 {
-			scanFrom = max / 2
-		}
-		for i := cut; i > scanFrom; i-- {
-			if isSentenceBreak(runes[i-1]) {
-				best = i
-				break
-			}
-		}
-		if best > 0 {
-			cut = best
-		}
-		out = append(out, strings.TrimSpace(string(runes[:cut])))
-		runes = []rune(strings.TrimSpace(string(runes[cut:])))
-	}
-	if len(runes) > 0 {
-		out = append(out, string(runes))
-	}
-	return out
-}
-
-func isSentenceBreak(r rune) bool {
-	switch r {
-	case '.', '!', '?', '。', '！', '？', '\n':
-		return true
-	default:
-		return false
-	}
 }
 
 // ParseSummary decodes model output (JSON, fenced JSON, or plain text body).
@@ -429,11 +360,11 @@ type SummaryChat interface {
 
 // GenerateSummary runs a hierarchical summary over transcriptRecord (Voxt 1.x flow).
 func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string) (Summary, error) {
-	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowMax, 1)
+	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowWords, 1)
 }
 
 // generateSummary is GenerateSummary with windows of at most window runes
-// (settings.MeetingTuning.SummaryWindowRunes), together of a round's
+// (settings.MeetingTuning.SummaryWindowWords), together of a round's
 // requests at once (Config.together).
 func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window, together int) (Summary, error) {
 	return summaryAfter(ctx, chat, template, mainLanguage, nil, transcriptRecord, window, together)
@@ -468,14 +399,10 @@ func summaryAfter(ctx context.Context, chat SummaryChat, template, mainLanguage 
 		// At most half a window each, so two summaries share a request and
 		// every round halves them: a long summary in a small window would
 		// otherwise stay alone in its request round after round.
-		most := min(4000, max((window-2)/2, 1))
+		most := max(window/2, 1)
 		units = make([]string, len(outputs))
 		for i, o := range outputs {
-			r := []rune(strings.TrimSpace(o))
-			if len(r) > most {
-				r = r[:most]
-			}
-			units[i] = string(r)
+			units[i] = compose.PiecesOf(strings.TrimSpace(o), most)[0].Text
 		}
 	}
 }
@@ -545,28 +472,13 @@ func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainL
 }
 
 func groupSummaryUnits(units []string, limit int) [][]string {
-	var groups [][]string
-	var cur []string
-	curCount := 0
-	for _, u := range units {
-		bounded := u
-		if len([]rune(bounded)) > limit {
-			bounded = string([]rune(bounded)[:limit])
-		}
-		added := len([]rune(bounded))
-		if len(cur) > 0 {
-			added += 2
-		}
-		if len(cur) > 0 && curCount+added > limit {
-			groups = append(groups, cur)
-			cur = nil
-			curCount = 0
-		}
-		cur = append(cur, bounded)
-		curCount += added
+	sizes := make([]int, len(units))
+	for i, u := range units {
+		sizes[i] = compose.Words(u)
 	}
-	if len(cur) > 0 {
-		groups = append(groups, cur)
+	var groups [][]string
+	for _, k := range compose.Batches(sizes, limit) { // as a meeting's correction groups its lines
+		groups, units = append(groups, units[:k]), units[k:]
 	}
 	return groups
 }

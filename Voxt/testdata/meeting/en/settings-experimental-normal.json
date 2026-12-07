@@ -691,12 +691,12 @@
               "title": "Summary chunk size",
               "help": "A longer transcript is summarised in chunks of this size, then the summaries are joined.",
               "kind": "number",
-              "value": 12000,
-              "lo": 2000,
-              "hi": 200000,
-              "step": 1000,
-              "unit": "characters",
-              "default": "Default: 12000 characters",
+              "value": 3000,
+              "lo": 500,
+              "hi": 50000,
+              "step": 250,
+              "unit": "words",
+              "default": "Default: 3000 words",
               "effects": [
                 {
                   "label": "Higher",
@@ -770,32 +770,27 @@
               "blocks": [
                 {
                   "from": 0,
-                  "size": 0.2,
-                  "height": 0.2
+                  "size": 0.25,
+                  "height": 0.25
                 },
                 {
-                  "from": 0.2,
-                  "size": 0.2,
-                  "height": 0.4
+                  "from": 0.25,
+                  "size": 0.25,
+                  "height": 0.5
                 },
                 {
-                  "from": 0.4,
-                  "size": 0.2,
-                  "height": 0.6
+                  "from": 0.5,
+                  "size": 0.25,
+                  "height": 0.75
                 },
                 {
-                  "from": 0.6,
-                  "size": 0.2,
-                  "height": 0.8
-                },
-                {
-                  "from": 0.8,
-                  "size": 0.2,
+                  "from": 0.75,
+                  "size": 0.25,
                   "height": 1,
                   "dark": true
                 }
               ],
-              "note": "The summary is written in 5 windows, each reading the ones before it."
+              "note": "The summary is written in 4 windows, each reading the ones before it."
             }
           ]
         }

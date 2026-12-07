@@ -157,7 +157,7 @@ func tuningGroups(translator *i18n.Translator) []tuningGroup {
 				help: translator.T("How much the model thinks before it corrects. A model without thinking ignores this."),
 				up:   translator.T("More careful corrections, slower and costlier."),
 				down: translator.T("Faster and cheaper corrections.")},
-			{key: "meeting.window", stage: "prefill", title: translator.T("Summary chunk size"), unit: chars, def: 12000, lo: 2000, hi: 200000, step: 1000, num: func(t *settings.Tuning) *int { return &t.Meeting.SummaryWindowRunes },
+			{key: "meeting.window", stage: "prefill", title: translator.T("Summary chunk size"), unit: words, def: 3000, lo: 500, hi: 50000, step: 250, num: func(t *settings.Tuning) *int { return &t.Meeting.SummaryWindowWords },
 				help: translator.T("A longer transcript is summarised in chunks of this size, then the summaries are joined."),
 				up:   translator.T("Fewer chunks: the summary sees more at once, which needs a model with a larger context."),
 				down: translator.T("More chunks and requests; points far apart meet only in the last step.")},

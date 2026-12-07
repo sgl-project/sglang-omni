@@ -691,12 +691,12 @@
               "title": "摘要每段大小",
               "help": "更长的转录稿分段写摘要，再把各段摘要合起来。",
               "kind": "number",
-              "value": 12000,
-              "lo": 2000,
-              "hi": 200000,
-              "step": 1000,
-              "unit": "字",
-              "default": "默认：12000 字",
+              "value": 3000,
+              "lo": 500,
+              "hi": 50000,
+              "step": 250,
+              "unit": "词",
+              "default": "默认：3000 词",
               "effects": [
                 {
                   "label": "调大",
@@ -770,32 +770,27 @@
               "blocks": [
                 {
                   "from": 0,
-                  "size": 0.2,
-                  "height": 0.2
+                  "size": 0.25,
+                  "height": 0.25
                 },
                 {
-                  "from": 0.2,
-                  "size": 0.2,
-                  "height": 0.4
+                  "from": 0.25,
+                  "size": 0.25,
+                  "height": 0.5
                 },
                 {
-                  "from": 0.4,
-                  "size": 0.2,
-                  "height": 0.6
+                  "from": 0.5,
+                  "size": 0.25,
+                  "height": 0.75
                 },
                 {
-                  "from": 0.6,
-                  "size": 0.2,
-                  "height": 0.8
-                },
-                {
-                  "from": 0.8,
-                  "size": 0.2,
+                  "from": 0.75,
+                  "size": 0.25,
                   "height": 1,
                   "dark": true
                 }
               ],
-              "note": "总结分 5 块写，每块都读前面的块。"
+              "note": "总结分 4 块写，每块都读前面的块。"
             }
           ]
         }

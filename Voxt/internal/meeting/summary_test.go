@@ -91,7 +91,7 @@ func TestSummaryWindows30000IntoThree(t *testing.T) {
 		b.WriteString(strings.Repeat("x", 90))
 		b.WriteString(".\n")
 	}
-	windows := meeting.SummaryWindows(b.String(), 12000)
+	windows := meeting.SummaryWindows(b.String(), 500) // 1500 words
 	if len(windows) != 3 {
 		t.Fatalf("want 3 windows got %d", len(windows))
 	}
@@ -103,8 +103,8 @@ func TestSummaryWindows30000IntoThree(t *testing.T) {
 }
 
 func TestGenerateSummaryHierarchicalCalls(t *testing.T) {
-	transcript := strings.Repeat("a", 11000) + "\n" + strings.Repeat("b", 11000) + "\n" + strings.Repeat("c", 11000)
-	if len(meeting.SummaryWindows(transcript, 12000)) != 3 {
+	transcript := strings.Repeat("a ", 2500) + "\n" + strings.Repeat("b ", 2500) + "\n" + strings.Repeat("c ", 2500)
+	if len(meeting.SummaryWindows(transcript, 0)) != 3 {
 		t.Fatal("setup: want three windows")
 	}
 	chat := &recordingChat{}

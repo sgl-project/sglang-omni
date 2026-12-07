@@ -73,7 +73,7 @@ func TestTuningPictures(t *testing.T) {
 	var tu settings.Tuning
 	tu.ASR.PiecesAfterSec = 600
 	tu.Clean.PartWords, tu.Clean.PartsTogether = 100, 4
-	tu.Meeting.SummaryWindowRunes = 100000
+	tu.Meeting.SummaryWindowWords = 50000
 	g = groups(tu)
 	if b := g[0].Picture[0]; len(b.Blocks) != 1 || !b.Blocks[0].Dark || b.Mark != 0 {
 		t.Errorf("a recording under the threshold is not one piece after you stop: %+v", b)

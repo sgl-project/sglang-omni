@@ -67,7 +67,8 @@ func TestSummaryWhileRecording(t *testing.T) {
 			m, _, _ := correctFixture(t, rows...)
 			chat := &promptChat{}
 			m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
-			m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{SummaryWindowRunes: 200} }
+			// A window is three lines of five words ("Me", "：", "line", i, x…).
+			m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{SummaryWindowWords: 15} }
 			l := &livePieces{meeting: "m", all: true, tracks: map[Source]*pieceTrack{SourceMic: {segs: live, done: rateSamples(10 * time.Second)}}}
 			m.cfg.livePieces = l
 			m.cfg.correctOverlap = &correctionOverlap{meeting: "m", fixed: fixed}
@@ -144,7 +145,7 @@ func TestSummaryWindowsAsTurns(t *testing.T) {
 		chat := &turnsChat{}
 		m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
 		m.cfg.Tuning = func() settings.MeetingTuning {
-			return settings.MeetingTuning{SummaryWindowRunes: 200, SummarySeparate: separate}
+			return settings.MeetingTuning{SummaryWindowWords: 15, SummarySeparate: separate}
 		}
 		ctx := context.Background()
 		if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {

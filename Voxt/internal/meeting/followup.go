@@ -13,8 +13,11 @@ import (
 
 const (
 	// FollowUpWindowMax is the transcript context size for meeting follow-up (Voxt 1.x).
-	FollowUpWindowMax  = 6000
-	followUpMaxWindows = 3
+	FollowUpWindowMax = 6000
+	// followUpWindowWords: the transcript is cut into windows of this many
+	// words, as a summary's are (SummaryWindows), to pick the relevant ones.
+	followUpWindowWords = 1500
+	followUpMaxWindows  = 3
 )
 
 // DefaultFollowUpPrompt is the meeting follow-up system template (Voxt 1.x transcript-follow-up.txt).
@@ -82,7 +85,7 @@ type followUpScoredWindow struct {
 
 // RelevantFollowUpContext picks transcript windows for a question (Voxt 1.x MeetingSummaryContextPlanning).
 func RelevantFollowUpContext(transcript, question string) string {
-	windows := SummaryWindows(transcript, FollowUpWindowMax)
+	windows := SummaryWindows(transcript, followUpWindowWords)
 	if len(windows) == 0 {
 		return ""
 	}

@@ -208,13 +208,14 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	// prompt cache keeps the turns before: the pieces' conversation says so
 	// from its first turn, as a dictation's does (compose.TurnsNote).
 	system, glossary := correctSystem(tc, text.String(), style)
+	note := ""
 	if c.keep != nil || len(turns) > 0 {
-		system += "\n\n" + correctionTurns
+		note = correctionTurns
 	}
 	ask := llm.Message{Role: llm.User, Content: glossary + string(user)}
-	msgs := append([]llm.Message{{Role: llm.System, Content: system}}, turns...)
+	msgs := llm.InConversation([]llm.Message{{Role: llm.System, Content: system}, ask}, note, turns)
 	start := c.now()
-	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: append(msgs, ask)})
+	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: msgs})
 	if c.log != nil {
 		c.log(fmt.Sprintf("correction batch of %d lines (%d earlier turns, thinking %s): %d output tokens, %v in all, failed %t",
 			len(batch), len(turns)/2, thinking.Effort, resp.Usage.CompletionTokens, c.now().Sub(start).Round(time.Millisecond), err != nil))
