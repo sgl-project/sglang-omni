@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import torch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 
-# Requests between their build and their result; an entry is a few hundred bytes.
+# Least recently used goes first; far above the requests in flight and the audios whose encoder slots the KV pool can hold; an entry is a few hundred bytes.
 SCORE_CAPACITY = 16384
 
 # The audio fingerprint and the decoder tokens through <|startoftranscript|>, the only inputs the scores depend on.
@@ -92,6 +92,11 @@ class WhisperStartOfTranscript:
             self.prompts_by_request_id.move_to_end(request_id)
             while len(self.prompts_by_request_id) > SCORE_CAPACITY:
                 self.prompts_by_request_id.popitem(last=False)
+            # note (zhumengzhiren): a prefix cache hit computes no scores, so each reuse of a prompt has to keep the ones it will read.
+            if prompt.prompt_key in self.scores_by_prompt_key:
+                self.scores_by_prompt_key.move_to_end(prompt.prompt_key)
+            else:
+                pass
 
     def extend_rows(self, forward_batch: ForwardBatch) -> ExtendRows:
         """The requests whose <|startoftranscript|> this extend computes rather than reads from the prefix cache."""

@@ -18,7 +18,10 @@ from sglang_omni.models.whisper_asr.request_builders import (
     decoder_token_budgets,
     make_whisper_scheduler_adapters,
 )
-from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTranscript
+from sglang_omni.models.whisper_asr.start_of_transcript import (
+    StartOfTranscriptPrompt,
+    WhisperStartOfTranscript,
+)
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import BeamHypothesis
 from sglang_omni.serve.openai_errors import generation_error_status_code
@@ -838,3 +841,25 @@ def test_result_adapter_reports_the_language_a_request_decodes_in(
         pytest.approx(expected[0]),
         pytest.approx(expected[1]),
     )
+
+
+def test_a_reused_prompt_keeps_its_scores_past_newer_ones(monkeypatch) -> None:
+    """A request served from the prefix cache computes no scores, so using a prompt keeps the stored ones."""
+    monkeypatch.setattr(
+        "sglang_omni.models.whisper_asr.start_of_transcript.SCORE_CAPACITY", 2
+    )
+    start_of_transcript = WhisperStartOfTranscript(
+        no_speech_token_id=1, language_token_ids=[2], device=torch.device("cpu")
+    )
+    reused_prompt_key = ("reused-audio", (3,))
+    other_prompt_key = ("other-audio", (3,))
+    start_of_transcript.record([reused_prompt_key, other_prompt_key], torch.zeros(2, 2))
+
+    start_of_transcript.expect(
+        "later-request",
+        StartOfTranscriptPrompt(prompt_key=reused_prompt_key, decoder_position=0),
+    )
+    start_of_transcript.record([("new-audio", (3,))], torch.zeros(1, 2))
+
+    assert start_of_transcript.read(reused_prompt_key) == [0.0, 0.0]
+    assert start_of_transcript.read(other_prompt_key) is None
