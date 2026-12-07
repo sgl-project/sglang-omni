@@ -442,10 +442,11 @@ func TestOpenAIRelaxReasoningEffort(t *testing.T) {
 // empty effort that reads as the model's default.
 func TestOpenAIEffortOff(t *testing.T) {
 	f := newFakeServer(t, jsonReply(200, oaText("ok")))
-	p, err := ProviderConfig{ID: Custom, BaseURL: f.srv.URL + "/v1", Model: "m", Generation: Generation{ExtraBody: map[string]any{"thinking": map[string]any{"type": "disabled"}}}}.Resolve()
+	p, err := ProviderConfig{ID: Custom, BaseURL: f.srv.URL + "/v1", Model: "m"}.Resolve()
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.ExtraBody = map[string]any{"thinking": map[string]any{"type": "disabled"}}
 	c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
 	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, Thinking: &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}})
 	if err != nil {
