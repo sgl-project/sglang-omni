@@ -849,7 +849,7 @@ The official `eval_general_before_after.py` also scores the model's speech in th
 | background_speech | SQuIM PESQ | 3.828 (97) | 3.781 (99) | 3.771 (96) |
 | background_speech | SQuIM SI-SDR (dB) | 24.582 (97) | 25.272 (99) | 24.650 (96) |
 
-The official `significance_test.py` keeps only `C_RESPOND` pairs with a nonzero speaking rate (15, 28, 7 and 128 pairs in `background_speech`, `talking_to_other`, `user_backchannel` and `user_interruption`), runs a paired t-test per metric after a MAD filter on the differences, and Holm-corrects the 23 comparisons within each category. In the 128 `user_interruption` pairs, UTMOSv2 is 0.1915 lower in `post` than in `pre` (Holm p = 6.10e-4) and 0.3251 lower than in `clean` (p = 3.94e-10); no UTMOSv2 comparison is significant in the other three categories.
+The official `significance_test.py` keeps only `C_RESPOND` pairs with a nonzero speaking rate (15, 28, 7 and 128 pairs in `background_speech`, `talking_to_other`, `user_backchannel` and `user_interruption`), runs a paired t-test per metric after a MAD filter on the differences, and Holm-corrects the 23 comparisons within each category. In the 128 `user_interruption` pairs, UTMOSv2 is 0.1915 lower in `post` than in `pre` (Holm p = 6.10e-4) and 0.3251 lower than in `clean` (p = 3.94e-10); no UTMOSv2 comparison is significant in the other three categories. [#5083](https://github.com/sgl-project/sglang-omni/pull/5083) has the trimmed means and every significant comparison.
 
 ### Settings
 
