@@ -48,6 +48,8 @@ func (f *fakeBoxWindow) SetVisibleOnAllWorkspaces(bool) {}
 
 func (f *fakeBoxWindow) ContentBounds() mygo.Rectangle { return f.bounds }
 
+func (f *fakeBoxWindow) NativeHandle() uintptr { return 0 }
+
 func (f *fakeBoxWindow) ShowInactive() {}
 
 func TestRewriteBoxWindowAcceptsFileDrops(t *testing.T) {

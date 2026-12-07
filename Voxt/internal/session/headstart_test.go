@@ -296,7 +296,8 @@ func TestHeadStartOrdinaryPartialAfterCapture(t *testing.T) {
 }
 
 // TestHeadStartNothingEarly: nothing is asked before Stop when the user
-// turned that off, or the service limited the rate lately.
+// turned that off or chose the clean-up by turn (no head start), or the
+// service limited the rate lately.
 func TestHeadStartNothingEarly(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -304,6 +305,7 @@ func TestHeadStartNothingEarly(t *testing.T) {
 		set   func(*headSession, *settings.Settings)
 	}{
 		{"cleaned after Stop", false, func(_ *headSession, s *settings.Settings) { s.Features.Transcribe.CleanAfterStop = true }},
+		{"cleaned by turn", false, func(_ *headSession, s *settings.Settings) { s.Features.Transcribe.SetCleanWhen(settings.CleanTurns) }},
 		{"the service rests", true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

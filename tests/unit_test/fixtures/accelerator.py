@@ -7,6 +7,8 @@ the test to the accelerator CI job (see tests/README.md).
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
@@ -33,3 +35,17 @@ def require_device_streams() -> torch.device:
     except RuntimeError as exc:
         pytest.skip(f"{device.type} cannot initialize in this session: {exc}")
     return torch.device(device.type, index)
+
+
+def fake_gcn_arch_name(
+    monkeypatch: pytest.MonkeyPatch, gcn_arch_name: str
+) -> list[int]:
+    """Report gcn_arch_name for every GPU; return the GPU ids that were queried."""
+    queried_gpu_ids: list[int] = []
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda gpu_id: queried_gpu_ids.append(gpu_id)
+        or SimpleNamespace(gcnArchName=gcn_arch_name),
+    )
+    return queried_gpu_ids
