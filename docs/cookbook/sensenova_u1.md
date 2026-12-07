@@ -4,49 +4,44 @@
 
 ## Ascend NPU
 
-Follow the [NPU installation guide](../other_platforms/installation_npu.md) and use a source checkout of SGLang-Omni. Download the checkpoint and start the server on one Ascend NPU.
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and run the server from a source checkout of SGLang-Omni. Set `MODEL_PATH` to the checkpoint directory containing `config.json`.
 
 ```bash
-hf download sensenova/SenseNova-U1.5-8B-MoT --local-dir ./SenseNova-U1.5-8B-MoT
+export MODEL_PATH=/path/to/SenseNova-U1.5-8B-MoT
 export ASCEND_RT_VISIBLE_DEVICES=0
 export SGLANG_EXTERNAL_MODEL_PACKAGE=sglang_omni.models.sensenova_u1.native
-sgl-omni serve \
-  --model-path ./SenseNova-U1.5-8B-MoT \
+
+python3 -m sglang_omni.cli serve \
+  --model-path "$MODEL_PATH" \
   --host 127.0.0.1 \
   --port 30000 \
   --skip-server-warmup
 ```
 
-If you already have the checkpoint, set `--model-path` to the directory containing its `config.json`.
+## Generate an image
 
-## Generate and edit an image
+In another terminal, send a text prompt to the generation endpoint with Cache-DiT enabled.
 
-Run this example in a second terminal. It saves the first response as `apple.png` and uploads that image to the editing endpoint to change the background.
-
-```python
-import base64
-from pathlib import Path
-
-import requests
-
-url = "http://127.0.0.1:30000/v1/images"
-options = {"size": "1024x1024", "response_format": "b64_json", "seed": 42}
-
-generated = requests.post(
-    f"{url}/generations",
-    json={**options, "prompt": "A red apple on a wooden table."},
-)
-generated.raise_for_status()
-image = base64.b64decode(generated.json()["data"][0]["b64_json"])
-Path("apple.png").write_bytes(image)
-
-edited = requests.post(
-    f"{url}/edits",
-    files={"image": ("apple.png", image, "image/png")},
-    data={**options, "prompt": "Change the background to a snowy forest."},
-)
-edited.raise_for_status()
-Path("edited.png").write_bytes(base64.b64decode(edited.json()["data"][0]["b64_json"]))
+```bash
+curl http://localhost:30000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt": "A red apple on a wooden table.", "size": "1024x1024",
+       "enable_cache_dit": true,
+       "cache_dit_params": {"residual_diff_threshold": 0.12, "max_warmup_steps": 8}}'
 ```
 
-For multiple references, send one `image` field per file in the order the prompt refers to them.
+## Edit an image
+
+Run this command from the directory containing `reference.png`. For multiple references, repeat the `image` field in the order the prompt refers to them.
+
+```bash
+curl http://localhost:30000/v1/images/edits \
+  -F 'image=@reference.png' \
+  -F 'prompt=Change the background to a snowy forest.' \
+  -F 'size=1024x1024' \
+  -F 'seed=42' \
+  -F 'num_inference_steps=50' \
+  -F 'response_format=b64_json'
+```
+
+The response contains the edited image in `data[0].b64_json`.

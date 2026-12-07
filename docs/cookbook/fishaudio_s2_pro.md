@@ -52,14 +52,11 @@ sgl-omni serve \
 
 ### Ascend NPU
 
-Follow the [NPU installation guide](../other_platforms/installation_npu.md) and install the [DAC dependencies](#prerequisites). Use the same S2-Pro configuration on one NPU.
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and install the [DAC dependencies](#prerequisites). Run the server from the repository root. The `--allowed-local-media-path .` option lets the server read reference audio from the current directory and its subdirectories.
 
 ```bash
-export ASCEND_RT_VISIBLE_DEVICES=0
-sgl-omni serve \
-  --model-path fishaudio/s2-pro \
-  --config examples/configs/s2pro_tts.yaml \
-  --port 8000
+sgl-omni serve --model-path fishaudio/s2-pro --config examples/configs/s2pro_tts.yaml \
+  --port 8000 --allowed-local-media-path .
 ```
 
 S2-Pro selects the `ascend` attention backend and enables NPU graph replay for decoding. Single-token Fast-AR decoding requires `torch.ops.npu.npu_fused_infer_attention_score`.

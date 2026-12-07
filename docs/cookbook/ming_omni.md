@@ -85,23 +85,13 @@ This smoke command launches the default speech-capable Ming pipeline. Add `--tex
 
 ### Ascend NPU
 
-Follow the [NPU installation guide](../other_platforms/installation_npu.md) and prepare the [Ming checkpoint and tokenizer](#prerequisites). This speech configuration splits the Thinker across four NPUs. The image encoder shares the first two, and the Talker uses a dedicated fifth NPU.
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and prepare the [Ming checkpoint and tokenizer](#prerequisites). The Ascend 910 speech tests used the DB30 voice and the following settings.
 
-```bash
-export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4
-sgl-omni serve \
-  --model-path inclusionAI/Ming-flash-omni-2.0 \
-  --model-name ming-omni \
-  --thinker.tp_size 4 \
-  --thinker.gpu "[0, 1, 2, 3]" \
-  --thinker.engine.enable_torch_compile false \
-  --image_encoder.tp_size 2 \
-  --image_encoder.gpu "[0, 1]" \
-  --talker.gpu 4 \
-  --port 8000
-```
-
-For text output only, replace `--talker.gpu 4` with `--text-only` and set `ASCEND_RT_VISIBLE_DEVICES=0,1,2,3`.
+| Stage | Configuration |
+|---|---|
+| Thinker | Tensor parallelism across NPUs 0–3 (TP=4), with graph replay for decoding |
+| Image encoder | [Tensor parallelism](#vision-encoder-tensor-parallelism) across two NPUs (TP=2) |
+| Talker | Dedicated NPU 10, with graph replay for decoding |
 
 ### Vision Encoder Tensor Parallelism
 

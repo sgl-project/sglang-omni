@@ -72,18 +72,7 @@ validation; CPU encoding does not have this restriction.
 
 ## Ascend NPU
 
-Follow the [NPU installation guide](../other_platforms/installation_npu.md), then run the server from the repository root so it can read the [voice cloning](#voice-cloning) clips in `docs/_static/audio`.
-
-```bash
-export ASCEND_RT_VISIBLE_DEVICES=0
-sgl-omni serve \
-  --model-path bosonai/higgs-audio-v3-tts-4b \
-  --tts_engine.engine.enable_torch_compile false \
-  --allowed-local-media-path docs/_static/audio \
-  --port 8000
-```
-
-The TTS engine can replay NPU graphs with `torch.compile` disabled.
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). On a single Ascend 910B, use the [server command in Prerequisites](#prerequisites). Run it from the repository root so the server can read the [voice cloning](#voice-cloning) clips in `docs/_static/audio`.
 
 ## Synthesizing Speech
 

@@ -47,19 +47,16 @@ curl -i http://localhost:8000/health
 
 ### Ascend NPU
 
-Follow the [NPU installation guide](../other_platforms/installation_npu.md). The NPU Docker image includes `qwen-tts`. For a manual install, pass `--with-qwen-tts` to `scripts/npu/install_npu.sh`.
-
-To use a built-in voice on one NPU, start the 0.6B CustomVoice checkpoint from the repository root.
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). From the repository root, start the 0.6B Base model on one NPU for [voice cloning](#voice-cloning).
 
 ```bash
-export ASCEND_RT_VISIBLE_DEVICES=0
 sgl-omni serve \
-  --model-path Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice \
-  --config examples/configs/qwen3_tts_0_6b_customvoice_npu.yaml \
+  --model-path Qwen/Qwen3-TTS-12Hz-0.6B-Base \
+  --config examples/configs/qwen3_tts_0_6b_npu.yaml \
   --port 8000
 ```
 
-Set `model` to `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` in the [speech request](../basic_usage/tts.md#curl). For Base and VoiceDesign checkpoints, see the [NPU configurations and graph settings](qwen3_tts/platforms.md#ascend-npu-baseline).
+For the 1.7B Base model, use `examples/configs/qwen3_tts_1_7b_npu.yaml`. See [NPU configurations and graph settings](qwen3_tts/platforms.md#ascend-npu-baseline) for the other checkpoints.
 
 <span id="generate-speech"></span>
 

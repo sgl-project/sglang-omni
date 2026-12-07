@@ -32,12 +32,10 @@ The server is ready when this returns HTTP 200 with `"status": "healthy"`. Durin
 
 ### Ascend NPU
 
-Follow the [NPU installation guide](../other_platforms/installation_npu.md). For speech output, install the MiniCPM-o dependencies in the NPU environment and start the server from the repository root.
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and start the speech server from the repository root.
 
 ```bash
-python -m pip install 'einops>=0.8.1' 'onnx>=1.18.0'
-export ASCEND_RT_VISIBLE_DEVICES=0
-sgl-omni serve \
+python -m sglang_omni.cli serve \
   --model-path openbmb/MiniCPM-o-4_5 \
   --config examples/configs/minicpm_o_npu.yaml \
   --port 8000
