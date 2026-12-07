@@ -155,7 +155,8 @@ func TestLivePiecesOff(t *testing.T) {
 // waiting for another piece (the meeting may have gone quiet).
 func TestCorrectionLandedLooksAtTheSummary(t *testing.T) {
 	m, _, _ := correctFixture(t)
-	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{CorrectBatchLines: 2} }
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 4} }
 	o := m.startCorrectOverlap("m")
 	looked := make(chan bool, 1)
 	o.landed = func() {
@@ -180,7 +181,8 @@ func TestCorrectionLandedLooksAtTheSummary(t *testing.T) {
 // final pass's speculation skips the lines asked.
 func TestFeedCorrection(t *testing.T) {
 	m, _, chat := correctFixture(t)
-	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{CorrectBatchLines: 2} }
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 4} }
 	o := m.startCorrectOverlap("m")
 	m.cfg.correctOverlap = o
 	m.feedCorrection("m", []Segment{{Text: "Box one"}, {Text: "Box two"}, {Text: "Box three"}})

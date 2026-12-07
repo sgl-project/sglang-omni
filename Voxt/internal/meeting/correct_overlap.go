@@ -68,7 +68,7 @@ func (o *correctionOverlap) speculate(cfg Config, segs []Segment) {
 			rows = append(rows, store.MeetingSegment{Idx: len(rows), Text: s.Text})
 		}
 	}
-	batches := (&corrector{tuning: cfg.tuning()}).batches(rows)
+	batches := (&corrector{clean: cfg.clean()}).batches(rows)
 	o.markAsked(batches)
 	o.mu.Unlock()
 	o.ask(cfg, batches, false)
@@ -91,10 +91,10 @@ func (m *Manager) feedCorrection(id string, segs []Segment) {
 			rows = append(rows, store.MeetingSegment{Idx: len(rows), Text: s.Text})
 		}
 	}
-	batches := (&corrector{tuning: cfg.tuning()}).batches(rows)
+	batches := (&corrector{clean: cfg.clean()}).batches(rows)
 	o.markAsked(batches)
 	o.mu.Unlock()
-	o.ask(cfg, batches, !cfg.tuning().CorrectSeparate)
+	o.ask(cfg, batches, !cfg.clean().SeparateParts)
 }
 
 // liveTurns is the conversation of the pieces corrected so far.
@@ -138,8 +138,8 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment, li
 		if cfg.Context != nil {
 			tc = cfg.Context(ctx)
 		}
-		c := &corrector{chat: chat, tc: tc, style: cfg.Settings().CorrectionStyle, tuning: cfg.tuning(), together: cfg.together(), log: cfg.Log, now: cfg.clock()}
-		if !c.tuning.CorrectSeparate {
+		c := &corrector{chat: chat, tc: tc, style: cfg.Settings().CorrectionStyle, tuning: cfg.tuning(), clean: cfg.clean(), together: cfg.together(), log: cfg.Log, now: cfg.clock()}
+		if !c.clean.SeparateParts {
 			c.turns = o.liveTurns
 		}
 		if live {

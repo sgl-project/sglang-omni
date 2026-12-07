@@ -67,9 +67,8 @@ func TestCorrectionBatchesTogether(t *testing.T) {
 			chat := newPeakChat(c.want)
 			m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
 			m.cfg.LLMIsLocal = func(string) bool { return c.local }
-			m.cfg.Tuning = func() settings.MeetingTuning {
-				return settings.MeetingTuning{CorrectBatchLines: 1, Together: 3}
-			}
+			m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
+			m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 2, PartsTogether: 3} }
 			if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
 				t.Fatal(err)
 			}

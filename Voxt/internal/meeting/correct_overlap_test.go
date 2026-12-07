@@ -224,20 +224,17 @@ func TestMeetingCorrectionOverlapStartsDuringSystemTrack(t *testing.T) {
 // again, one request is in flight at a time, and at least 95% of the
 // recognised characters went through a correction request.
 func TestMeetingCorrectionOverlapCoversBothTracks(t *testing.T) {
-	// The line counts below are sized for 30-line, 3000-rune batches: 31
-	// mic lines make two batches, like a long meeting's mic track (#4539
-	// raised the real limits).
-	lines, runes := correctBatchLines, correctBatchRunes
-	correctBatchLines, correctBatchRunes = 30, 3000
-	t.Cleanup(func() { correctBatchLines, correctBatchRunes = lines, runes })
+	// The lines below are sized for parts of 120 words: the 31 mic lines
+	// (124 words) and the 30 system lines (240) make two parts each, like a
+	// long meeting's tracks.
 	var micTexts, sysTexts []string
 	for i := 0; i < 31; i++ {
 		micTexts = append(micTexts, fmt.Sprintf("mic Box line %02d", i))
 	}
-	// 80 different characters: a repeated one is a recognition loop the
+	// Different characters: a repeated one is a recognition loop the
 	// final pass collapses, and the stored line would no longer match.
 	var filler []rune
-	for r := '一'; len(filler) < 80; r++ {
+	for r := '一'; len(filler) < 4; r++ {
 		filler = append(filler, r)
 	}
 	for i := 0; i < 30; i++ {
@@ -246,6 +243,7 @@ func TestMeetingCorrectionOverlapCoversBothTracks(t *testing.T) {
 		sysTexts = append(sysTexts, fmt.Sprintf("system Box utterance %02d %s", i, string(filler)))
 	}
 	ctx, cfg, repo, mt, chat := overlapFixture(t, 32, 31, micTexts, sysTexts)
+	cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 120} }
 	cfg.correctOverlap = &correctionOverlap{meeting: mt.ID, fixed: map[string]string{}, slots: make(chan struct{}, 1)}
 	if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
 		t.Fatal(err)

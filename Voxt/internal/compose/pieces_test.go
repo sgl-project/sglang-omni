@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -213,5 +214,29 @@ func TestPiecesKeepMarks(t *testing.T) {
 				t.Errorf("a piece cuts a mark: %q", p.Text)
 			}
 		}
+	}
+}
+
+// TestBatchesArePieces: Batches groups units as PiecesOf groups a text's
+// sentences, so a meeting's lines go to the model in parts of the same
+// size as a dictation's.
+func TestBatchesArePieces(t *testing.T) {
+	var lines []string
+	var sizes []int
+	for i := range 40 {
+		l := strings.TrimSpace(strings.Repeat("word ", 5+i*7%23)) + "."
+		lines, sizes = append(lines, l), append(sizes, Words(l))
+	}
+	for _, most := range []int{30, 100, PieceWords, 5000} {
+		var got []int
+		for _, p := range PiecesOf(strings.Join(lines, "\n"), most) {
+			got = append(got, len(strings.Split(p.Text, "\n")))
+		}
+		if want := Batches(sizes, most); !slices.Equal(got, want) {
+			t.Errorf("most %d: pieces of %v lines, Batches %v", most, got, want)
+		}
+	}
+	if got := Batches([]int{5, 50, 5}, 10); !slices.Equal(got, []int{1, 1, 1}) {
+		t.Errorf("a unit longer than most: %v, want a group of its own", got)
 	}
 }

@@ -73,7 +73,7 @@ func TestTuningPictures(t *testing.T) {
 	var tu settings.Tuning
 	tu.ASR.PiecesAfterSec = 600
 	tu.Clean.PartWords, tu.Clean.PartsTogether = 100, 4
-	tu.Meeting.CorrectBatchLines, tu.Meeting.SummaryWindowRunes = 100, 100000
+	tu.Meeting.SummaryWindowRunes = 100000
 	g = groups(tu)
 	if b := g[0].Picture[0]; len(b.Blocks) != 1 || !b.Blocks[0].Dark || b.Mark != 0 {
 		t.Errorf("a recording under the threshold is not one piece after you stop: %+v", b)
@@ -81,17 +81,9 @@ func TestTuningPictures(t *testing.T) {
 	if b := g[1].Picture[0]; b.Note != "1000 words: 10 parts, 4 at a time. Rounds: 3." || b.Lanes != 4 {
 		t.Errorf("parts %+v", b)
 	}
-	correct := g[2].Picture[0]
-	var heights []float64
-	for _, b := range correct.Blocks {
-		heights = append(heights, b.Height)
-	}
-	// As turns, each request reads every one before it.
-	if len(heights) != 10 || heights[0] >= heights[1] || heights[8] >= heights[9] || heights[9] != 1 {
-		t.Errorf("correction requests' reading %v", heights)
-	}
-	if s := g[2].Picture[1]; s.Note != "The summary is written in one request." {
-		t.Errorf("summary %q", s.Note)
+	// The correction's parts are the dictation's (g[1]); the meetings show the summary.
+	if s := g[2].Picture; len(s) != 1 || s[0].Note != "The summary is written in one request." {
+		t.Errorf("meeting picture %+v", s)
 	}
 }
 
@@ -105,10 +97,10 @@ var tuningEffectTests = map[string][]string{
 	"asr.earlyAfter":          {"TestEarlyPieceTuningTakesEffect"},
 	"asr.earlyMin":            {"TestEarlyPieceTuningTakesEffect"},
 	"asr.earlyMax":            {"TestEarlyPieceTuningTakesEffect"},
-	"clean.partWords":         {"TestPartWordsTuned"},
-	"clean.together":          {"TestPartsTogetherTuned", "TestLongDictationTogetherLimit"},
+	"clean.partWords":         {"TestPartWordsTuned", "TestCorrectionPartsLikeDictation"},
+	"clean.together":          {"TestPartsTogetherTuned", "TestLongDictationTogetherLimit", "TestCorrectionBatchesTogether", "TestSummaryWindowsTogether"},
 	"clean.earlyAfter":        {"TestEarlyCleanAfterTuned", "TestEarlyCleanCatchesUpAt45Seconds"},
-	"clean.separate":          {"TestSeparateParts", "TestEarlyCleanCatchesUpAt45Seconds"},
+	"clean.separate":          {"TestSeparateParts", "TestEarlyCleanCatchesUpAt45Seconds", "TestCorrectionTurnsLikeDictation"},
 	"clean.carry":             {"TestCarrySentence", "TestCarrySentenceOff"},
 	"clean.block":             {"TestLiveBlockCharsTuned", "TestLivePolishBlocks"},
 	"clean.context":           {"TestLiveContextCharsTuned", "TestLivePolishBoundsTheContext"},
@@ -117,14 +109,10 @@ var tuningEffectTests = map[string][]string{
 	"clean.headKeep":          {"TestHeadKeepTuned", "TestHeadStartKeeps"},
 	"clean.terms":             {"TestLiveMaxTermsTuned"},
 	"clean.local":             {"TestLiveOnLocalLLMTuned", "TestLivePolishOff"},
-	"meeting.lines":           {"TestCorrectionTuning", "TestCorrectionUntuned"},
-	"meeting.chars":           {"TestCorrectionBatchRunesTuned", "TestCorrectionUntuned"},
 	"meeting.thinking":        {"TestCorrectionTuning", "TestCorrectionUntuned"},
-	"meeting.separate":        {"TestCorrectionTurnsLikeDictation"},
 	"meeting.summarySeparate": {"TestSummaryWindowsAsTurns"},
 	"meeting.window":          {"TestSummaryWindowTuned"},
 	"meeting.local":           {"TestOverlapOnLocalLLM", "TestCorrectionUntuned"},
-	"meeting.together":        {"TestCorrectionBatchesTogether", "TestSummaryWindowsTogether"},
 	"meeting.afterStop":       {"TestLivePiecesLeaveTheRestToTheFinalPass", "TestLivePiecesOff", "TestFeedCorrection", "TestSummaryWhileRecording"},
 }
 

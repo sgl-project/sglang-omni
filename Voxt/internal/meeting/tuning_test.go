@@ -11,12 +11,14 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm/llmtest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// TestCorrectionTuning: the meeting rows set the lines of a correction
-// request and its thinking; each request logs its timing without text.
+// TestCorrectionTuning: the dictation's part size sets the lines of a
+// correction request and the meeting row its thinking; each request logs
+// its timing without text.
 func TestCorrectionTuning(t *testing.T) {
 	m, _, chat := correctFixture(t,
 		store.MeetingSegment{Idx: 0, Source: store.SegmentMic, Text: "Box one"},
@@ -24,8 +26,9 @@ func TestCorrectionTuning(t *testing.T) {
 		store.MeetingSegment{Idx: 2, Source: store.SegmentMic, Text: "Box three"},
 	)
 	m.cfg.Tuning = func() settings.MeetingTuning {
-		return settings.MeetingTuning{CorrectBatchLines: 1, CorrectThinking: "high"}
+		return settings.MeetingTuning{CorrectThinking: "high"}
 	}
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 2} } // a request a line
 	var logs []string
 	m.cfg.Log = func(msg string) { logs = append(logs, msg) }
 	if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
@@ -107,7 +110,8 @@ func TestCorrectionTurnsLikeDictation(t *testing.T) {
 		m, repo, _ := correctFixture(t, segs...)
 		chat := &emptyOnceChat{}
 		m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
-		m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{CorrectSeparate: separate} }
+		m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
+		m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{SeparateParts: separate} }
 		o := m.startCorrectOverlap("m")
 		m.cfg.correctOverlap = o
 		for _, text := range []string{"Box a", "Box b", "Box c"} {
@@ -117,17 +121,10 @@ func TestCorrectionTurnsLikeDictation(t *testing.T) {
 		if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
 			t.Fatal(err)
 		}
+		llmtest.Conversation(t, chat.reqs) // as TestEarlyCleanCatchesUpAt45Seconds checks a dictation's
 		var got []int
 		for _, req := range chat.reqs {
 			got = append(got, len(req.Messages))
-			for _, msg := range req.Messages {
-				if msg.Role == llm.Assistant && msg.Content == "" {
-					t.Errorf("an empty answer went along as a turn")
-				}
-			}
-			if req.Messages[0].Content != chat.reqs[0].Messages[0].Content {
-				t.Errorf("separate %t: the system prompt changed from request to request", separate)
-			}
 			if strings.Contains(req.Messages[0].Content, correctionTurns) == separate {
 				t.Errorf("separate %t: the system prompt says otherwise about turns", separate)
 			}
@@ -147,22 +144,6 @@ func TestCorrectionTurnsLikeDictation(t *testing.T) {
 				t.Errorf("separate %t: line %d not corrected: %q", separate, s.Idx, s.Text)
 			}
 		}
-	}
-}
-
-// TestCorrectionBatchRunesTuned: a request ends at the characters the
-// user set.
-func TestCorrectionBatchRunesTuned(t *testing.T) {
-	m, _, chat := correctFixture(t,
-		store.MeetingSegment{Idx: 0, Source: store.SegmentMic, Text: "Box one"},
-		store.MeetingSegment{Idx: 1, Source: store.SegmentMic, Text: "Box two"},
-	)
-	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{CorrectBatchRunes: 10} }
-	if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
-		t.Fatal(err)
-	}
-	if len(chat.reqs) != 2 {
-		t.Fatalf("%d requests, want 2", len(chat.reqs))
 	}
 }
 
@@ -240,7 +221,8 @@ func TestCorrectionLargeGlossaryInUserMessage(t *testing.T) {
 	m.cfg.Context = func(context.Context) TranscriptContext { return TranscriptContext{Terms: terms} }
 	chat := &recordChat{}
 	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
-	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{CorrectBatchLines: 1, Together: 1} }
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 3, PartsTogether: 1} } // a request a line
 	if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
 		t.Fatal(err)
 	}

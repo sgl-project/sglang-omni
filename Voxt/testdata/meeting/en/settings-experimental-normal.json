@@ -340,7 +340,7 @@
             {
               "key": "clean.partWords",
               "title": "Part size for a long text",
-              "help": "A long text is cleaned up in parts of at most this size.",
+              "help": "A long text, and a meeting's transcript for its correction, is cleaned up in parts of at most this size.",
               "kind": "number",
               "value": 300,
               "lo": 50,
@@ -408,7 +408,7 @@
             {
               "key": "clean.separate",
               "title": "Clean up each piece on its own",
-              "help": "How the pieces cleaned up while you speak go to the language model.",
+              "help": "How the pieces cleaned up while you speak, and a meeting's pieces corrected while it records, go to the language model.",
               "kind": "switch",
               "default": "Default: off",
               "effects": [
@@ -659,54 +659,8 @@
         },
         {
           "title": "Meetings",
-          "note": "How a meeting is recognised, corrected and summarised. A meeting runs as a long dictation: while it records, its pieces are recognised, corrected and summarised.",
+          "note": "How a meeting is recognised, corrected and summarised. A meeting runs as a long dictation: while it records, its pieces are recognised, corrected and summarised. Its correction is cut into parts and asked as a dictation's clean-up is, by the Dictation clean-up rows.",
           "rows": [
-            {
-              "key": "meeting.lines",
-              "title": "Lines per correction request",
-              "help": "A correction request carries at most this many lines.",
-              "kind": "number",
-              "value": 250,
-              "lo": 10,
-              "hi": 2000,
-              "step": 10,
-              "unit": "lines",
-              "default": "Default: 250 lines",
-              "effects": [
-                {
-                  "label": "Higher",
-                  "text": "Fewer requests; each line sees more of the meeting, and each answer takes longer."
-                },
-                {
-                  "label": "Lower",
-                  "text": "More requests, each answered sooner; each line sees less of the meeting."
-                }
-              ],
-              "stage": "Affects reading and writing (prefill and decode)"
-            },
-            {
-              "key": "meeting.chars",
-              "title": "Characters per correction request",
-              "help": "A request ends at whichever comes first: the lines or the characters.",
-              "kind": "number",
-              "value": 20000,
-              "lo": 1000,
-              "hi": 200000,
-              "step": 1000,
-              "unit": "characters",
-              "default": "Default: 20000 characters",
-              "effects": [
-                {
-                  "label": "Higher",
-                  "text": "Fewer, longer requests; the model needs a larger context."
-                },
-                {
-                  "label": "Lower",
-                  "text": "More, shorter requests, which fit a model with a smaller context."
-                }
-              ],
-              "stage": "Affects reading and writing (prefill and decode)"
-            },
             {
               "key": "meeting.thinking",
               "title": "Thinking for the correction",
@@ -731,24 +685,6 @@
                 }
               ],
               "stage": "Affects writing the answer (decode)"
-            },
-            {
-              "key": "meeting.separate",
-              "title": "Correct each piece on its own",
-              "help": "How the pieces corrected while the meeting records go to the language model, as a dictation's pieces do.",
-              "kind": "switch",
-              "default": "Default: off",
-              "effects": [
-                {
-                  "label": "Turned on",
-                  "text": "Each request carries its own lines only: fewer tokens, but a name may be spelled differently in different parts."
-                },
-                {
-                  "label": "Turned off",
-                  "text": "The pieces go as turns of one conversation, so the model reads every earlier piece and keeps names the same."
-                }
-              ],
-              "stage": "Affects reading the input (prefill)"
             },
             {
               "key": "meeting.window",
@@ -792,28 +728,6 @@
               "stage": "Affects reading the input (prefill)"
             },
             {
-              "key": "meeting.together",
-              "title": "Requests at once",
-              "help": "How many correction requests or summary chunks go to a model on another computer at once. A model on this Mac gets one at a time.",
-              "kind": "number",
-              "value": 4,
-              "lo": 1,
-              "hi": 16,
-              "step": 1,
-              "default": "Default: 4 ",
-              "effects": [
-                {
-                  "label": "Higher",
-                  "text": "The meeting is done sooner; a slow or rate-limited service may refuse some requests."
-                },
-                {
-                  "label": "Lower",
-                  "text": "Fewer requests at once; the meeting takes longer to finish."
-                }
-              ],
-              "stage": "Affects writing the answer (decode)"
-            },
-            {
               "key": "meeting.afterStop",
               "title": "Work only after the meeting ends",
               "help": "Off: a meeting is recognised, corrected and summarised in pieces while it records, as a long dictation is. On: all of it waits until the meeting ends.",
@@ -851,32 +765,6 @@
             }
           ],
           "picture": [
-            {
-              "label": "Correction",
-              "blocks": [
-                {
-                  "from": 0,
-                  "size": 0.25,
-                  "height": 0.25
-                },
-                {
-                  "from": 0.25,
-                  "size": 0.25,
-                  "height": 0.5
-                },
-                {
-                  "from": 0.5,
-                  "size": 0.25,
-                  "height": 0.75
-                },
-                {
-                  "from": 0.75,
-                  "size": 0.25,
-                  "height": 1
-                }
-              ],
-              "note": "A one-hour meeting of 1000 lines: 4 correction requests, each reading every one before it too."
-            },
             {
               "label": "Summary",
               "blocks": [

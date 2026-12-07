@@ -69,7 +69,7 @@ type tuningGroup struct {
 // help says what a row is, up and down what raising or lowering it (for
 // a switch: turning it on or off) does.
 func tuningGroups(translator *i18n.Translator) []tuningGroup {
-	sec, ms, words, chars, lines := translator.T("s"), translator.T("ms"), translator.T("words"), translator.T("characters"), translator.T("lines")
+	sec, ms, words, chars := translator.T("s"), translator.T("ms"), translator.T("words"), translator.T("characters")
 	return []tuningGroup{
 		{title: translator.T("Speech pieces"), note: translator.T("While you speak, a long recording is recognised piece by piece, so less is left after you stop. A meeting's last pass is cut into the same pieces. Speech models on this Mac only."), fields: []tuningField{
 			{key: "asr.after", title: translator.T("Split recordings longer than"), unit: sec, def: 60, lo: 10, hi: 600, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.PiecesAfterSec },
@@ -103,7 +103,7 @@ func tuningGroups(translator *i18n.Translator) []tuningGroup {
 		}},
 		{title: translator.T("Dictation clean-up"), note: translator.T("How Transcribe splits a text for the language model, and when it asks. Pick when to clean up on the Transcribe page. After you stop, you mostly wait for the model to write its answer (decode); reading the input (prefill) takes a few percent of that."), fields: []tuningField{
 			{key: "clean.partWords", stage: "decode", title: translator.T("Part size for a long text"), unit: words, def: compose.PieceWords, lo: 50, hi: 5000, step: 50, num: func(t *settings.Tuning) *int { return &t.Clean.PartWords },
-				help: translator.T("A long text is cleaned up in parts of at most this size."),
+				help: translator.T("A long text, and a meeting's transcript for its correction, is cleaned up in parts of at most this size."),
 				up:   translator.T("Fewer seams between parts; each part takes longer on a slow model."),
 				down: translator.T("More parts, each done sooner; sentences may not join up at the seams.")},
 			{key: "clean.together", stage: "decode", title: translator.T("Parts sent at once"), def: 4, lo: 1, hi: 16, step: 1, num: func(t *settings.Tuning) *int { return &t.Clean.PartsTogether },
@@ -115,7 +115,7 @@ func tuningGroups(translator *i18n.Translator) []tuningGroup {
 				up:   translator.T("Fewer recordings are cleaned up piece by piece; more is left after you stop."),
 				down: translator.T("Shorter recordings are cleaned up piece by piece too: less wait, more requests.")},
 			{key: "clean.separate", stage: "prefill", title: translator.T("Clean up each piece on its own"), flag: func(t *settings.Tuning) *bool { return &t.Clean.SeparateParts },
-				help: translator.T("How the pieces cleaned up while you speak go to the language model."),
+				help: translator.T("How the pieces cleaned up while you speak, and a meeting's pieces corrected while it records, go to the language model."),
 				up:   translator.T("Each request carries its own piece only: fewer tokens, but a correction that refers to an earlier piece is missed."),
 				down: translator.T("The pieces go as turns of one conversation, so the model reads every earlier piece: about 12 times the input.")},
 			{key: "clean.carry", title: translator.T("Move a cut sentence to the next piece"), flag: func(t *settings.Tuning) *bool { return &t.Clean.CarrySentence },
@@ -151,24 +151,12 @@ func tuningGroups(translator *i18n.Translator) []tuningGroup {
 				up:   translator.T("Less left after you stop; the language model shares the GPU with the speech model, which can slow both down."),
 				down: translator.T("With a model on this Mac, the clean-up waits until you stop.")},
 		}},
-		{title: translator.T("Meetings"), note: translator.T("How a meeting is recognised, corrected and summarised. A meeting runs as a long dictation: while it records, its pieces are recognised, corrected and summarised."), fields: []tuningField{
-			{key: "meeting.lines", stage: "both", title: translator.T("Lines per correction request"), unit: lines, def: 250, lo: 10, hi: 2000, step: 10, num: func(t *settings.Tuning) *int { return &t.Meeting.CorrectBatchLines },
-				help: translator.T("A correction request carries at most this many lines."),
-				up:   translator.T("Fewer requests; each line sees more of the meeting, and each answer takes longer."),
-				down: translator.T("More requests, each answered sooner; each line sees less of the meeting.")},
-			{key: "meeting.chars", stage: "both", title: translator.T("Characters per correction request"), unit: chars, def: 20000, lo: 1000, hi: 200000, step: 1000, num: func(t *settings.Tuning) *int { return &t.Meeting.CorrectBatchRunes },
-				help: translator.T("A request ends at whichever comes first: the lines or the characters."),
-				up:   translator.T("Fewer, longer requests; the model needs a larger context."),
-				down: translator.T("More, shorter requests, which fit a model with a smaller context.")},
+		{title: translator.T("Meetings"), note: translator.T("How a meeting is recognised, corrected and summarised. A meeting runs as a long dictation: while it records, its pieces are recognised, corrected and summarised. Its correction is cut into parts and asked as a dictation's clean-up is, by the Dictation clean-up rows."), fields: []tuningField{
 			{key: "meeting.thinking", stage: "decode", title: translator.T("Thinking for the correction"), text: func(t *settings.Tuning) *string { return &t.Meeting.CorrectThinking },
 				values: []string{"", "none", "medium", "high"}, labels: []string{translator.T("Low"), translator.T("None"), translator.T("Medium"), translator.T("High")},
 				help: translator.T("How much the model thinks before it corrects. A model without thinking ignores this."),
 				up:   translator.T("More careful corrections, slower and costlier."),
 				down: translator.T("Faster and cheaper corrections.")},
-			{key: "meeting.separate", stage: "prefill", title: translator.T("Correct each piece on its own"), flag: func(t *settings.Tuning) *bool { return &t.Meeting.CorrectSeparate },
-				help: translator.T("How the pieces corrected while the meeting records go to the language model, as a dictation's pieces do."),
-				up:   translator.T("Each request carries its own lines only: fewer tokens, but a name may be spelled differently in different parts."),
-				down: translator.T("The pieces go as turns of one conversation, so the model reads every earlier piece and keeps names the same.")},
 			{key: "meeting.window", stage: "prefill", title: translator.T("Summary chunk size"), unit: chars, def: 12000, lo: 2000, hi: 200000, step: 1000, num: func(t *settings.Tuning) *int { return &t.Meeting.SummaryWindowRunes },
 				help: translator.T("A longer transcript is summarised in chunks of this size, then the summaries are joined."),
 				up:   translator.T("Fewer chunks: the summary sees more at once, which needs a model with a larger context."),
@@ -177,10 +165,6 @@ func tuningGroups(translator *i18n.Translator) []tuningGroup {
 				help: translator.T("How the chunks of a long meeting go to the language model for its summary."),
 				up:   translator.T("Each chunk is summarised alone, several at once, and the summaries are joined in a last step."),
 				down: translator.T("The chunks go as turns of one conversation: each answer is the summary so far, and the last one is the summary, with no joining step.")},
-			{key: "meeting.together", stage: "decode", title: translator.T("Requests at once"), def: 4, lo: 1, hi: 16, step: 1, num: func(t *settings.Tuning) *int { return &t.Meeting.Together },
-				help: translator.T("How many correction requests or summary chunks go to a model on another computer at once. A model on this Mac gets one at a time."),
-				up:   translator.T("The meeting is done sooner; a slow or rate-limited service may refuse some requests."),
-				down: translator.T("Fewer requests at once; the meeting takes longer to finish.")},
 			{key: "meeting.afterStop", stage: "both", title: translator.T("Work only after the meeting ends"), flag: func(t *settings.Tuning) *bool { return &t.Meeting.AfterStop },
 				help: translator.T("Off: a meeting is recognised, corrected and summarised in pieces while it records, as a long dictation is. On: all of it waits until the meeting ends."),
 				up:   translator.T("Nothing is sent while you record; the meeting takes longer to finish after it ends."),

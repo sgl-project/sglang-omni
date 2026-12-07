@@ -27,15 +27,6 @@ type TranscriptContext struct {
 	Speech string
 }
 
-// A correction request holds at most this many lines and runes of text. A
-// whole meeting's transcript usually fits one request: every extra request
-// is another full round trip of queueing on the language model. Variables
-// only so a test can batch a small transcript the way a long one is.
-var (
-	correctBatchLines = 250
-	correctBatchRunes = 20000
-)
-
 const correctionRequest = `You proofread a meeting transcript that speech recognition wrote. The user message is a JSON array of its lines: [{"i": number, "text": "..."}].`
 
 // DefaultCorrectionStyle is the built-in transcript-correction behavior.
@@ -98,8 +89,8 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	}
 	fixed := map[int]string{}
 	var firstErr error
-	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
-	if overlap != nil && overlap.meeting == id && !c.tuning.CorrectSeparate {
+	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), clean: m.cfg.clean(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
+	if overlap != nil && overlap.meeting == id && !c.clean.SeparateParts {
 		c.turns = overlap.liveTurns // the rest joins the conversation of the pieces corrected while it recorded
 	}
 	var rest []store.MeetingSegment
@@ -140,35 +131,6 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	return firstErr
 }
 
-// correctionBatches splits the lines with text into requests.
-func correctionBatches(segs []store.MeetingSegment) [][]store.MeetingSegment {
-	return correctionBatchesOf(segs, correctBatchLines, correctBatchRunes)
-}
-
-// correctionBatchesOf splits them into batches of at most lines lines and
-// runes runes (a longer line is a batch of its own).
-func correctionBatchesOf(segs []store.MeetingSegment, lines, runes int) [][]store.MeetingSegment {
-	var out [][]store.MeetingSegment
-	var cur []store.MeetingSegment
-	size := 0
-	for _, s := range segs {
-		if strings.TrimSpace(s.Text) == "" {
-			continue
-		}
-		n := len([]rune(s.Text))
-		if len(cur) > 0 && (len(cur) == lines || size+n > runes) {
-			out = append(out, cur)
-			cur, size = nil, 0
-		}
-		cur = append(cur, s)
-		size += n
-	}
-	if len(cur) > 0 {
-		out = append(out, cur)
-	}
-	return out
-}
-
 type correctLine struct {
 	I    int    `json:"i"`
 	Text string `json:"text"`
@@ -178,12 +140,13 @@ type correctLine struct {
 // (behavior.md 5.31c): the pieces recognised while the meeting records
 // one after another, each as the next turn of one conversation (keep);
 // the rest after it, together at a time, each joining that conversation
-// (turns). settings.MeetingTuning.CorrectSeparate asks each on its own.
+// (turns). settings.CleanTuning.SeparateParts asks each on its own.
 type corrector struct {
 	chat     SummaryChat
 	tc       TranscriptContext
 	style    string
 	tuning   settings.MeetingTuning
+	clean    settings.CleanTuning // a dictation's part size and switches
 	together int
 	turns    func() []llm.Message          // the conversation a batch joins; nil: none
 	keep     func(ask, answer llm.Message) // a live batch's turn, for the batches after it
@@ -200,9 +163,22 @@ func (c *corrector) at() int {
 	return max(c.together, 1)
 }
 
-// batches splits segs as the tuning says.
+// batches groups the lines with text into requests as a dictation groups
+// its sentences into parts (compose.Batches): of at most the dictation's
+// part size in words (settings.CleanTuning.PartWords), a longer line alone.
 func (c *corrector) batches(segs []store.MeetingSegment) [][]store.MeetingSegment {
-	return correctionBatchesOf(segs, settings.Or(c.tuning.CorrectBatchLines, correctBatchLines), settings.Or(c.tuning.CorrectBatchRunes, correctBatchRunes))
+	var lines []store.MeetingSegment
+	var sizes []int
+	for _, s := range segs {
+		if strings.TrimSpace(s.Text) != "" {
+			lines, sizes = append(lines, s), append(sizes, compose.Words(s.Text))
+		}
+	}
+	var out [][]store.MeetingSegment
+	for _, k := range compose.Batches(sizes, settings.Or(c.clean.PartWords, compose.PieceWords)) {
+		out, lines = append(out, lines[:k]), lines[k:]
+	}
+	return out
 }
 
 // batch asks for one batch; it returns the corrected text by segment

@@ -53,6 +53,7 @@ func (a *app) openMeetings() {
 		Dir:      dir,
 		Settings: func() settings.Meeting { return a.prefs.Features.Meeting },
 		Tuning:   func() settings.MeetingTuning { return a.prefs.Tuning.Meeting },
+		Clean:    func() settings.CleanTuning { return a.prefs.Tuning.Clean },
 		Log: func(msg string) {
 			a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityInfo, Message: msg})
 		},

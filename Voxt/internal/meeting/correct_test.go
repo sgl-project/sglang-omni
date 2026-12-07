@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -167,39 +169,30 @@ func TestSummaryReadsCorrectedTranscript(t *testing.T) {
 	}
 }
 
-// Long transcripts go in several requests, each within its limits.
-func TestCorrectionBatches(t *testing.T) {
+// TestCorrectionPartsLikeDictation: the correction groups a meeting's
+// lines into requests as a dictation's clean-up groups a long text's
+// sentences into parts: the same word count, the same part size
+// (settings.CleanTuning.PartWords) and the same balanced cut.
+func TestCorrectionPartsLikeDictation(t *testing.T) {
 	var segs []store.MeetingSegment
-	for i := range 300 {
-		segs = append(segs, store.MeetingSegment{Idx: i, Text: strings.Repeat("字", 100)})
+	var text []string
+	for i := range 60 {
+		line := fmt.Sprintf("Line %d goes over the plan for the %sweek.", i, strings.Repeat("next ", i%9))
+		segs = append(segs, store.MeetingSegment{Idx: i, Text: line})
+		text = append(text, line)
 	}
-	segs = append(segs, store.MeetingSegment{Idx: 300, Text: "  "})
-	b := correctionBatches(segs)
-	n := 0
-	for _, batch := range b {
-		runes := 0
-		for _, s := range batch {
-			runes += len([]rune(s.Text))
+	segs = append(segs, store.MeetingSegment{Idx: 60, Text: "  "})
+	for _, words := range []int{0, 50} {
+		var got, want []int
+		for _, b := range (&corrector{clean: settings.CleanTuning{PartWords: words}}).batches(segs) {
+			got = append(got, len(b))
 		}
-		if len(batch) > correctBatchLines || runes > correctBatchRunes {
-			t.Fatalf("batch of %d lines, %d runes", len(batch), runes)
+		for _, p := range compose.PiecesOf(strings.Join(text, "\n"), settings.Or(words, compose.PieceWords)) {
+			want = append(want, strings.Count(p.Text, "\n")+1)
 		}
-		n += len(batch)
-	}
-	if n != 300 || len(b) != 2 {
-		t.Fatalf("%d lines in %d batches", n, len(b))
-	}
-}
-
-// A whole meeting's transcript fits one request: the proofread finishes
-// after one language-model round trip instead of several queued ones.
-func TestCorrectionBatchesMeetingFitsOneRequest(t *testing.T) {
-	var segs []store.MeetingSegment
-	for i := range 170 {
-		segs = append(segs, store.MeetingSegment{Idx: i, Text: "The meeting goes over the plan."})
-	}
-	if b := correctionBatches(segs); len(b) != 1 {
-		t.Fatalf("a 170-line meeting became %d requests", len(b))
+		if len(got) < 2 || !slices.Equal(got, want) {
+			t.Errorf("part words %d: requests of %v lines, a dictation's parts of %v sentences", words, got, want)
+		}
 	}
 }
 
@@ -301,10 +294,11 @@ func TestCorrectTranscriptWriteFailureIsWhole(t *testing.T) {
 // surfaces, so it is logged.
 func TestCorrectTranscriptBatchFailureKeepsOtherBatches(t *testing.T) {
 	var segs []store.MeetingSegment
-	for i := 0; i <= correctBatchLines; i++ {
+	for i := 0; i <= 1; i++ {
 		segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, StartMS: int64(i * 1000), EndMS: int64(i*1000 + 900), Text: "Box line"})
 	}
 	m, repo, chat := correctFixture(t, segs...)
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 2} } // a part per line
 	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) {
 		return &failAfterChat{inner: chat, n: 1, err: errors.New("the model stopped")}, nil
 	}
@@ -318,7 +312,7 @@ func TestCorrectTranscriptBatchFailureKeepsOtherBatches(t *testing.T) {
 	}
 	for _, s := range got {
 		want := "Voxt line"
-		if s.Idx == correctBatchLines {
+		if s.Idx == 1 {
 			want = "Box line" // the failed batch's line stays as recognised
 		}
 		if s.Text != want {

@@ -119,6 +119,9 @@ type Config struct {
 	Settings    func() settings.Meeting
 	// Tuning is Settings → Experimental's meeting rows; nil: Voxt's values.
 	Tuning func() settings.MeetingTuning
+	// Clean is Settings → Experimental's dictation clean-up rows: the
+	// correction cuts and asks its parts as a dictation does; nil: Voxt's values.
+	Clean func() settings.CleanTuning
 	// Log writes a line of the correction's timing, without text; nil: none.
 	Log       func(msg string)
 	Privacy   func() settings.Privacy
@@ -207,14 +210,14 @@ func (cfg Config) clock() func() time.Time {
 }
 
 // together is how many correction batches or summary windows a remote
-// model is asked at once (settings.MeetingTuning.Together, as a
+// model is asked at once (settings.CleanTuning.PartsTogether, a
 // dictation's parts), one for a model on this Mac (as dictation asks it,
 // behavior.md 5.31b) or without Config.Tuning.
 func (cfg Config) together() int {
 	if cfg.Tuning == nil || cfg.LLMIsLocal != nil && cfg.LLMIsLocal(cfg.Settings().LLM) {
 		return 1
 	}
-	return settings.Or(cfg.tuning().Together, llm.PartsTogether)
+	return settings.Or(cfg.clean().PartsTogether, llm.PartsTogether)
 }
 
 // whileRecording says whether the meeting is recognised in pieces,
@@ -222,6 +225,14 @@ func (cfg Config) together() int {
 // (settings.MeetingTuning.AfterStop off); not without Config.Tuning.
 func (cfg Config) whileRecording() bool {
 	return cfg.Tuning != nil && !cfg.tuning().AfterStop
+}
+
+// clean is cfg.Clean's value, zero without it.
+func (cfg Config) clean() settings.CleanTuning {
+	if cfg.Clean == nil {
+		return settings.CleanTuning{}
+	}
+	return cfg.Clean()
 }
 
 // tuning is cfg.Tuning's value, zero without it.
