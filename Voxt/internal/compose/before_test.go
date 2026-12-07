@@ -59,3 +59,18 @@ func TestBefore(t *testing.T) {
 		t.Errorf("Translate took Before: %q", tr.User)
 	}
 }
+
+// TestTurnsNoteFitsEveryTask: the note closes the system prompt of a
+// dictation's clean-up and of a meeting's correction (JSON, recognition
+// errors only), so it asks for the newest message in the form the
+// instructions above ask, never for cleaned-up dictation text.
+func TestTurnsNoteFitsEveryTask(t *testing.T) {
+	for _, set := range []string{English, Chinese} {
+		note := strings.ToLower(TurnsNote(set))
+		for _, w := range []string{"dictation", "cleaned", "口述", "整理"} {
+			if strings.Contains(note, w) {
+				t.Errorf("%s note says %q, which a meeting's correction does not do: %s", set, w, note)
+			}
+		}
+	}
+}
