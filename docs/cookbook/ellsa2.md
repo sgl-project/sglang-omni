@@ -105,7 +105,7 @@ Measured on one H100 with the profile, a spoken question over `/v1/realtime` and
 |---|---|
 | Latency per 0.8 s block, one Session, stage alone | 90 ms, p95 93 ms |
 | Sessions within the 0.8 s block, stage alone | 8 |
-| Sessions with the profile's services replying on the same GPU | 6, each block at most 0.31 s after it is due; with 7 the motion falls over 1 s behind |
+| Sessions with the profile's services replying on the same GPU | 6, each block within 0.4 s of when it is due; with 7 the motion falls up to 1.1 s behind |
 | Extra wait before a reply's audio for its first motion frame, one Session | 544 to 599 ms |
 | The interrupted reply's last motion before a barge-in / the closing motion after it | 0.11 s / 0.69 s |
 | Posed vertices against the reference's SMPL-X rendering | max 6.7e-7 m over 1800 recorded frames |
