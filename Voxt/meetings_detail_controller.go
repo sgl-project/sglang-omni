@@ -269,10 +269,21 @@ func (a *app) copyMeetingSummary(id string) {
 	if detail == nil || detail.id != id {
 		return
 	}
-	if text := meetingSummaryMarkdown(detail); text != "" {
-		_ = mygo.Clipboard.Write(transfer.TextData(text))
-		a.toast(i18n.T("Copied"))
+	text := meetingSummaryMarkdown(detail)
+	if text == "" {
+		return
 	}
+	var err error
+	if a.copyText != nil {
+		err = a.copyText(text)
+	} else {
+		err = mygo.Clipboard.Write(transfer.TextData(text))
+	}
+	if err != nil {
+		a.toast(i18n.T("Could not copy: %v", err))
+		return
+	}
+	a.toast(i18n.T("Copied"))
 }
 
 func (a *app) saveMeetingExport(id string, format meetingExportFormat) {

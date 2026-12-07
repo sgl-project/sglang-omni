@@ -96,6 +96,8 @@ func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
 		name = n
 		then(filepath.Join(dir, n))
 	}
+	var copied string
+	a.copyText = func(s string) error { copied = s; return nil }
 	tt.SetSize(windowWidth, 1400)
 	a.navigate("/meetings")
 	a.openMeetingDetail("m-sum")
@@ -105,8 +107,8 @@ func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
 		t.Fatalf("%v (%q)", err, firstTexts(tt))
 	}
 	frames(tt)
-	if got := tt.Clipboard(); got != want {
-		t.Errorf("clipboard = %q", got)
+	if copied != want {
+		t.Errorf("copied %q", copied)
 	}
 	if !has(tt, "To-dos") || !hasExact(tt, "2") {
 		t.Errorf("the to-dos show no heading and count: %q", tt.Texts())
