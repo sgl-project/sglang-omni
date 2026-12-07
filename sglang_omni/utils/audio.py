@@ -38,6 +38,10 @@ class AudioDecodeError(ValueError):
     """Raised when supplied encoded audio cannot be decoded."""
 
 
+class UnsupportedAudioFormatError(AudioDecodeError):
+    """Raised when valid audio is in a format the soundfile fallback cannot read."""
+
+
 _TORCHCODEC_USABLE: bool | None = None
 
 
@@ -77,7 +81,7 @@ def check_torchcodec_ready() -> bool:
 
 
 def decode_with_soundfile(
-    source: str | bytes | io.BytesIO,
+    source: str | bytes,
     *,
     source_name: str,
 ) -> tuple[torch.Tensor, int]:
@@ -94,8 +98,17 @@ def decode_with_soundfile(
     try:
         data, sample_rate = sf.read(decoder_source, dtype="float32", always_2d=True)
     except Exception as exc:
-        # openai_errors.py regex-matches this message to return 400, not 500.
-        raise AudioDecodeError(f"Could not decode {source_name} audio input") from exc
+        # openai_errors.py matches these messages to return 400 for corrupt audio and 415 for a valid format the fallback cannot read.
+        if is_invalid_audio_source(source):
+            raise AudioDecodeError(
+                f"Could not decode {source_name} audio input"
+            ) from exc
+        else:
+            raise UnsupportedAudioFormatError(
+                f"Unsupported {source_name} audio format on this server: TorchCodec "
+                "could not load FFmpeg, so only formats libsndfile reads "
+                "(such as WAV, FLAC, OGG and MP3) can be decoded"
+            ) from exc
     return torch.from_numpy(np.ascontiguousarray(data.T)), int(sample_rate)
 
 
@@ -157,7 +170,7 @@ def load_with_torchaudio(
 ) -> tuple[torch.Tensor, int]:
     decoder_source = io.BytesIO(source) if isinstance(source, bytes) else source
     if not check_torchcodec_ready():
-        return decode_with_soundfile(decoder_source, source_name=source_name)
+        return decode_with_soundfile(source, source_name=source_name)
     else:
         pass
     try:
@@ -168,7 +181,7 @@ def load_with_torchaudio(
 
         return _torchaudio.load(decoder_source)
     except ImportError:
-        return decode_with_soundfile(decoder_source, source_name=source_name)
+        return decode_with_soundfile(source, source_name=source_name)
     except (MemoryError, torch.OutOfMemoryError):
         raise
     except RuntimeError as exc:

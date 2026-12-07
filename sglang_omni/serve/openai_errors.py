@@ -78,6 +78,8 @@ _BAD_REQUEST_MARKERS = (
     "Native chat request rejected: ",
     "Invalid UMM request: ",
 )
+UNSUPPORTED_MEDIA_MARKERS = ("audio format on this server:",)
+
 _BAD_REQUEST_PATTERNS = (
     re.compile(
         r"\bAuK (?:nfe|cfg_strength|sway_sampling_coef|max_seconds) is a server-level setting"
@@ -108,10 +110,17 @@ def is_bad_request_error(exc: BaseException) -> bool:
     )
 
 
+def is_unsupported_media_error(exc: BaseException) -> bool:
+    message = str(exc)
+    return any(marker in message for marker in UNSUPPORTED_MEDIA_MARKERS)
+
+
 def generation_error_status_code(exc: BaseException) -> int:
-    """Map a failure to 503 for a full queue, 400 for a caller error, else 500."""
+    """Map a failure to 503 for a full queue, 415 for an undecodable media format, 400 for a caller error, else 500."""
     if QueueFullError.matches(exc):
         return 503
+    elif is_unsupported_media_error(exc):
+        return 415
     elif is_bad_request_error(exc):
         return 400
     else:

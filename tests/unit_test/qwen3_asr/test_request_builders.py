@@ -27,7 +27,7 @@ from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import DeferredAdmission
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.utils import audio as audio_utils
-from sglang_omni.utils.audio import AudioDecodeError
+from sglang_omni.utils.audio import AudioDecodeError, UnsupportedAudioFormatError
 
 EXPECTED_QWEN3_ASR_PROMPT_PREFIX = (
     "<|im_start|>system\n<|im_end|>\n"
@@ -613,13 +613,36 @@ def test_qwen3_asr_request_builder_preserves_audio_beyond_30_seconds(
     assert data.audio_duration_s == audio_duration_s
 
 
-def test_qwen3_asr_request_builder_rejects_undecodable_audio(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("decode_error", "expected_error", "expected_message"),
+    [
+        pytest.param(
+            AudioDecodeError("decode failed"),
+            ValueError,
+            "could not decode the uploaded audio",
+            id="corrupt",
+        ),
+        pytest.param(
+            UnsupportedAudioFormatError(
+                "Unsupported Qwen3-ASR audio format on this server: TorchCodec could not load FFmpeg"
+            ),
+            UnsupportedAudioFormatError,
+            "audio format on this server",
+            id="unsupported-format",
+        ),
+    ],
+)
+def test_qwen3_asr_request_builder_rejects_undecodable_audio(
+    monkeypatch,
+    decode_error: AudioDecodeError,
+    expected_error: type[ValueError],
+    expected_message: str,
+) -> None:
+    """The unsupported-format error was rewritten as an invalid-file error, hiding the server-side cause."""
     monkeypatch.setattr(
         transcription,
         "load_audio",
-        lambda source, **kwargs: (_ for _ in ()).throw(
-            AudioDecodeError("decode failed")
-        ),
+        lambda source, **kwargs: (_ for _ in ()).throw(decode_error),
     )
     request_builder, _ = make_qwen3_asr_scheduler_adapters(
         tokenizer=FakeTokenizer(),
@@ -632,7 +655,7 @@ def test_qwen3_asr_request_builder_rejects_undecodable_audio(monkeypatch) -> Non
         data={},
     )
 
-    with pytest.raises(ValueError, match="could not decode the uploaded audio"):
+    with pytest.raises(expected_error, match=expected_message):
         request_builder(payload)
 
 

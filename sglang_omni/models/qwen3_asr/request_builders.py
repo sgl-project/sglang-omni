@@ -43,7 +43,7 @@ from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
-from sglang_omni.utils.audio import AudioDecodeError
+from sglang_omni.utils.audio import AudioDecodeError, UnsupportedAudioFormatError
 
 from . import mrope_fast_path
 from .audio_lengths import (
@@ -273,6 +273,8 @@ def make_qwen3_asr_scheduler_adapters(
             prepared = prepare_audio(
                 payload, source_name="Qwen3-ASR", target_sample_rate=_SAMPLE_RATE
             )
+        except UnsupportedAudioFormatError:
+            raise
         except AudioDecodeError as exc:
             raise ValueError(
                 "Qwen3-ASR could not decode the uploaded audio; provide a valid "
