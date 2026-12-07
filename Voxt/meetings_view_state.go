@@ -33,6 +33,15 @@ type meetingSummaryViewState struct {
 	Title   string   `json:"title"`
 	Body    string   `json:"body"`
 	Todos   []string `json:"todos"`
+	// Pending: the meeting just ended and its summary is being written.
+	Pending bool `json:"pending,omitempty"`
+	// Typing shows Typed instead: the title, text and to-dos (or, while
+	// Pending, the meeting's title and time) cut to the runes typed so far
+	// (meetings_summary_typing.go). PendingDone: those finished typing.
+	Typing      bool     `json:"typing,omitempty"`
+	Shown       int      `json:"shown,omitempty"`
+	Typed       []string `json:"typed,omitempty"`
+	PendingDone bool     `json:"pending_done,omitempty"`
 }
 
 type meetingChatViewState struct {
@@ -232,7 +241,8 @@ func meetingDisplayTitle(translator *i18n.Translator, stored store.Meeting) stri
 	if stored.Title != "" {
 		return stored.Title
 	}
-	return translator.T("Untitled meeting")
+	// Named by its start until the summary names it: never "Untitled".
+	return translator.T("Meeting at %s", stored.CreatedAt.Format("15:04"))
 }
 
 func meetingStatusLabel(translator *i18n.Translator, status store.MeetingStatus) string {

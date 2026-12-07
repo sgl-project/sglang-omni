@@ -70,6 +70,7 @@ from sglang.srt.runtime_context import get_model, get_parallel, get_serving, get
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
+from sglang.srt.speculative.dflash_utils import is_dflash_sampling_verify_available
 from sglang.srt.speculative.ragged_verify import ragged_verify_compact_enabled
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import DynamicGradMode, broadcast_pyobj
@@ -115,6 +116,7 @@ from sglang_omni.scheduling.beam_search import (
     install_encoder_beam_tail,
     strip_encoder_beam_tail,
 )
+from sglang_omni.scheduling.bootstrap import resolve_speculative_async_decode
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
     get_prefill_cuda_graph_backend,
@@ -127,6 +129,7 @@ from sglang_omni.scheduling.message import (
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionBridge,
+    SessionPrefillAdder,
     SessionUnit,
     is_close_request,
 )
@@ -528,6 +531,11 @@ class OmniScheduler(Generic[RequestDataT]):
         self.pp_size = get_parallel().pp_size
         self.attn_cp_size = get_parallel().attn_cp_size
         self.page_size = get_schedule().page_size
+        if tp_worker.speculative_worker is not None:
+            enable_async_decode = resolve_speculative_async_decode(enable_async_decode)
+            enable_overlap = resolve_speculative_async_decode(enable_overlap)
+        else:
+            pass
         self.enable_overlap = enable_overlap or (
             tp_worker.speculative_worker is not None and enable_async_decode
         )
@@ -2111,11 +2119,15 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         if req_data.enforce_request_limits:
-            speculative_reserve_tokens = (
-                self.session_bridge.speculative_reserve_tokens
-                if session_unit is not None and self.session_bridge is not None
-                else 0
-            )
+            if session_unit is not None and self.session_bridge is not None:
+                speculative_reserve_tokens = (
+                    self.session_bridge.speculative_reserve_tokens
+                )
+            elif self.draft_worker is not None and not self.enable_plain_fallback:
+                # note (jiaxuan030331): request_kv_capacity_error() adds this reserve to a drafted request, and on a small KV pool max_req_len sits below the context.
+                speculative_reserve_tokens = get_alloc_reserve_per_decode()
+            else:
+                speculative_reserve_tokens = 0
             error_msg = self.prepare_request_limits(
                 req_data,
                 speculative_reserve_tokens=speculative_reserve_tokens,
@@ -2558,22 +2570,55 @@ class OmniScheduler(Generic[RequestDataT]):
             return None
         else:
             pass
+        is_sampled_under_xpu_greedy_verify = (
+            current_platform.is_xpu()
+            and sampling_params.top_k != 1
+            and (
+                (
+                    self.draft_algorithm == SpeculativeAlgorithm.DFLASH
+                    and not is_dflash_sampling_verify_available()
+                    and self.draft_worker.selector is None
+                )
+                or self.draft_algorithm
+                in (
+                    SpeculativeAlgorithm.EAGLE,
+                    SpeculativeAlgorithm.EAGLE3,
+                    SpeculativeAlgorithm.FROZEN_KV_MTP,
+                    SpeculativeAlgorithm.STANDALONE,
+                    SpeculativeAlgorithm.NGRAM,
+                )
+            )
+        )
         # note (wilsonzheng0327): SGLang's draft workers drop min_p and apply each
-        # penalty once per verify block; logprobs come from the runner's sampler, which
-        # speculative decode bypasses, and hidden-state results need the per-request
+        # penalty once per verify block, and hidden-state results need the per-request
         # extend lengths run_speculative_batch leaves unset. A greedy request keeps
         # min_p, since min_p never drops the most likely token, and so does a sampled
-        # one when the runner's verify filters the target distribution by it.
+        # one when the runner's verify filters the target distribution by it. DFlash
+        # and EAGLE3 verify rows give each accepted token's logprob as the sampler
+        # would; other drafts sample their own way, so they keep refusing logprobs.
         unsupported_options = [
             option_name
             for option_name, is_set in (
-                ("logprobs", request_data.return_logprob),
+                (
+                    "logprobs",
+                    request_data.return_logprob
+                    and self.draft_algorithm
+                    not in (SpeculativeAlgorithm.DFLASH, SpeculativeAlgorithm.EAGLE3),
+                ),
                 ("return_hidden_states", request.return_hidden_states),
                 (
                     "min_p",
                     sampling_params.min_p > 0.0
                     and sampling_params.top_k != 1
-                    and not self.model_runner.speculative_verify_applies_min_p,
+                    and not self.model_runner.speculative_verify_applies_min_p
+                    # note (wilsonzheng0327): the mask writes -inf into the verify logits the
+                    # spec logprobs read, so masked rows would report logprobs renormalized
+                    # over the tokens min_p keeps instead of the full softmax.
+                    and not (
+                        self.model_runner.speculative_verify_masks_min_p
+                        and sampling_params.top_p >= 1.0
+                        and not request_data.return_logprob
+                    ),
                 ),
                 (
                     "seed",
@@ -2583,6 +2628,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     in (SpeculativeAlgorithm.DFLASH, SpeculativeAlgorithm.DSPARK)
                     and self.model_runner.speculative_ignores_request_seed,
                 ),
+                ("temperature", is_sampled_under_xpu_greedy_verify),
                 ("frequency_penalty", sampling_params.frequency_penalty != 0.0),
                 ("presence_penalty", sampling_params.presence_penalty != 0.0),
                 (
@@ -2593,7 +2639,14 @@ class OmniScheduler(Generic[RequestDataT]):
             )
             if is_set
         ]
-        if unsupported_options:
+        if unsupported_options and is_sampled_under_xpu_greedy_verify:
+            return (
+                f"Speculative decoding does not support "
+                f"{', '.join(unsupported_options)}. Unset them for this request. On "
+                "Intel XPU this draft verifies greedily, so to sample, serve the stage "
+                "without its draft: --<stage>.engine.disable_speculative_decoding true."
+            )
+        elif unsupported_options:
             return (
                 f"Speculative decoding does not support "
                 f"{', '.join(unsupported_options)}. Unset them for this request."
@@ -2655,6 +2708,23 @@ class OmniScheduler(Generic[RequestDataT]):
                 self, running_batch, self.last_batch
             )
             self.running_batch = batch_plan.running_batch
+            if batch_plan.batch_to_run is None and self.session_bridge is not None:
+                # Note (Junnan Li): The bridge's capacity check passes units that SGLang's prefill budget, which keeps headroom past a request's own slots, still refuses.
+                for request in [
+                    queued_request
+                    for queued_request in self.waiting_queue
+                    if queued_request.omni_data.kv_admission_refused
+                ]:
+                    self.emit_request_error(
+                        request.rid,
+                        SessionCapacityExhaustedError(
+                            f"{SessionCapacityExhaustedError.CODE}: "
+                            "session KV capacity exhausted"
+                        ),
+                    )
+                    self.abort(request.rid)
+            else:
+                pass
             if batch_plan.batch_to_run is not None or not self.enable_plain_fallback:
                 return batch_plan.batch_to_run
             else:
@@ -2972,6 +3042,8 @@ class OmniScheduler(Generic[RequestDataT]):
     def get_prefill_adder_class(self) -> type[PrefillAdder]:
         if self.beam_coordinator is not None and self.beam_coordinator.has_live_groups:
             return BeamPrefillAdder
+        elif self.session_bridge is not None:
+            return SessionPrefillAdder
         else:
             return _Upstream.get_prefill_adder_class(self)
 
@@ -3071,6 +3143,14 @@ class OmniScheduler(Generic[RequestDataT]):
             self.emit_prefill_end_for_batch(batch)
         else:
             pass
+        if (
+            self.draft_worker is not None
+            and batch.return_logprob
+            and batch.forward_mode.is_decode()
+        ):
+            self.hold_verify_token_logprobs(batch, result)
+        else:
+            pass
         _Upstream.process_batch_result(self, batch, result)
         # note (Richard Wang): cache prompt before blocking tail inserts
         for req in batch.reqs:
@@ -3120,6 +3200,26 @@ class OmniScheduler(Generic[RequestDataT]):
         self.emit_stream_output(sched_output, mr_output)
         return self.make_batch_result(mr_output)
 
+    def hold_verify_token_logprobs(
+        self, batch: ScheduleBatch, result: GenerationBatchResult
+    ) -> None:
+        """Give each logprob request its verify row before upstream commits, streams and may finish it."""
+        result.copy_done.synchronize()
+        verify_rows = result.logits_output.next_token_logprobs.tolist()
+        for request, verify_row in zip(batch.reqs, verify_rows, strict=True):
+            request_data = request.omni_data
+            # note (wilsonzheng0327): upstream skips a finished or retracted row under
+            # overlap, so a held row would land on the request's next emission.
+            if (
+                request_data is not None
+                and request_data.return_logprob
+                and not request.finished()
+                and not request.is_retracted
+            ):
+                request_data.verify_token_logprobs = verify_row
+            else:
+                pass
+
     def run_speculative_batch(self, batch: ScheduleBatch) -> GenerationBatchResult:
         """Submit a draft/verify round; stream_output emits the committed tokens."""
         is_prefill = batch.forward_mode.is_extend()
@@ -3128,7 +3228,19 @@ class OmniScheduler(Generic[RequestDataT]):
             # here, and speculative decode never cumulates penalty history.
             self.model_runner.restore_output_penalty_history(batch)
         else:
-            pass
+            # note (wilsonzheng0327): requests keep Req.return_logprob off, which would
+            # rescore the prompt and skip the prefix cache, so the batch asks the draft
+            # worker for the verified tokens' logprobs itself. The runner's sampler
+            # still records each prefill token's.
+            batch.return_logprob = any(
+                request.omni_data is not None and request.omni_data.return_logprob
+                for request in batch.reqs
+            )
+            if batch.return_logprob:
+                batch.top_logprobs_nums = [0] * len(batch.reqs)
+                batch.token_ids_logprobs = [None] * len(batch.reqs)
+            else:
+                pass
         if self.enable_overlap:
             self.future_map.resolve_seq_lens_cpu(batch)
             if (
@@ -3229,16 +3341,20 @@ class OmniScheduler(Generic[RequestDataT]):
         return result
 
     def publish_verify_requests(self, batch: ScheduleBatch) -> None:
-        """Hand this step's verify its requests in row order, when the runner hooks or penalizes verify rows."""
+        """Hand this step's verify its requests in row order, when the runner hooks, penalizes or masks verify rows."""
         if (
             self.model_runner.speculative_verify_takes_logits_hooks
             or self.model_runner.speculative_penalized_rows(batch.reqs)
+            or self.model_runner.speculative_masks_min_p_of(batch.reqs)
         ):
             self.tp_worker.speculative_target_worker.verify_requests = (
                 self.build_sched_output(batch).requests
             )
-        elif self.model_runner.speculative_repetition_penalty_owner == "verify_logits":
-            # An earlier step's list would penalize this step's rows.
+        elif (
+            self.model_runner.speculative_repetition_penalty_owner == "verify_logits"
+            or self.model_runner.speculative_verify_masks_min_p
+        ):
+            # An earlier step's list would penalize or mask this step's rows.
             self.tp_worker.speculative_target_worker.verify_requests = []
         else:
             pass
@@ -3716,6 +3832,20 @@ class OmniScheduler(Generic[RequestDataT]):
             pass
         request_data.emitted_token_count = len(committed_ids)
         request_data.generation_steps += len(new_token_ids)
+        verify_logprobs = request_data.verify_token_logprobs
+        request_data.verify_token_logprobs = []
+        # A prefill's token has no verify row: the runner's sampler logged its logprob.
+        if verify_logprobs:
+            assert len(new_token_ids) <= len(verify_logprobs), (
+                f"{len(new_token_ids)} committed tokens but "
+                f"{len(verify_logprobs)} verify logprobs"
+            )
+            request_data.output_token_logprobs.extend(
+                [logprob, token_id]
+                for logprob, token_id in zip(verify_logprobs, new_token_ids)
+            )
+        else:
+            pass
         scheduler_request = SchedulerRequest(request_id=request_id, data=request_data)
         self.model_runner.on_speculative_tokens(scheduler_request, new_token_ids)
         stream_output_builder = self.stream_output_builder

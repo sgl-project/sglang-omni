@@ -9,12 +9,13 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 )
 
 // partsTogether is how many of a long dictation's parts a remote service
 // is asked at once. One that limits the rate answers some with 429, which
 // the client waits out; it is asked one by one afterwards (resting).
-const partsTogether = 4
+const partsTogether = llm.PartsTogether
 
 // cleanPartsTogether runs the remaining parts side by side. Drafts publish
 // in order up to the first part not answered yet.
@@ -54,42 +55,36 @@ func (r *run) cleanPartsTogether(text string, parts []compose.Part, answered []s
 			return false
 		})
 	}
-	slots := make(chan struct{}, partsTogether)
-	var wg sync.WaitGroup
-	for i := len(answered); i < len(parts); i++ {
-		wg.Go(func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			if r.ctx.Err() != nil || !r.cleanupMayContinue() {
-				return
-			}
-			p := parts[i]
-			resp, err := r.askPart(request.ctx, r.partRequest(text, p, request.thinking, func(delta string) {
-				mu.Lock()
-				defer mu.Unlock()
-				drafts[i].WriteString(delta)
-				if now := time.Now(); i == first() && now.Sub(published) >= draftEvery {
-					published = now
-					publish()
-				}
-			}), p.Text)
-			if request.ctx.Err() != nil || r.ctx.Err() != nil || r.skipped.Load() || r.rethink.Load() {
-				return
-			}
+	llm.Together(len(parts)-len(answered), r.clean().partsTogether, func(k int) {
+		i := len(answered) + k
+		if r.ctx.Err() != nil || !r.cleanupMayContinue() {
+			return
+		}
+		p := parts[i]
+		resp, err := r.askPart(request.ctx, r.partRequest(text, p, request.turns, request.thinking, func(delta string) {
 			mu.Lock()
 			defer mu.Unlock()
-			if err != nil {
-				fails[i] = fmt.Errorf("piece %d of %d: %w", i+1, len(parts), err)
-				r.logf("warning", "%v: kept as recognised", fails[i])
-				answers[i] = p.Text
-			} else {
-				answers[i] = compose.CleanOutput(resp.Text, p.Text, p.Custom())
+			drafts[i].WriteString(delta)
+			if now := time.Now(); i == first() && now.Sub(published) >= draftEvery {
+				published = now
+				publish()
 			}
-			done[i] = true
-			publish()
-		})
-	}
-	wg.Wait()
+		}))
+		if request.ctx.Err() != nil || r.ctx.Err() != nil || r.skipped.Load() || r.rethink.Load() {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			fails[i] = fmt.Errorf("piece %d of %d: %w", i+1, len(parts), err)
+			r.logf("warning", "%v: kept as recognised", fails[i])
+			answers[i] = p.Text
+		} else {
+			answers[i] = compose.CleanOutput(resp.Text, p.Text, p.Custom())
+		}
+		done[i] = true
+		publish()
+	})
 	if r.ctx.Err() != nil || !r.cleanupMayContinue() {
 		return text, parts[0].Profile(), context.DeadlineExceeded
 	}

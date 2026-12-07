@@ -57,8 +57,11 @@ type app struct {
 	postQueue func(func())
 	// now is the clock of the view build and the sound previews; tests
 	// replace it with a fake one (production keeps time.Now).
-	now    func() time.Time
-	events // events.go: the observers of sessions and the history
+	now func() time.Time
+	// systemDark is the system's dark appearance, for overlays that follow
+	// a system or transparent theme (systemThemeChanged).
+	systemDark bool
+	events     // events.go: the observers of sessions and the history
 
 	shellState
 	settingsState
@@ -156,6 +159,7 @@ func (a *app) quit() {
 	a.closeBoxWindow()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.destroyMeetingOverlay()
+	a.destroyMeetingAsk()
 	a.closeTray()
 	a.closeMute() // mute_link.go: the output back before the helper goes
 	a.stopHelper()

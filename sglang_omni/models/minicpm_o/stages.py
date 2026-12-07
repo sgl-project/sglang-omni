@@ -13,6 +13,8 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import AutoConfig, AutoTokenizer
 
@@ -32,7 +34,10 @@ from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
 )
 from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
 from sglang_omni.models.minicpm_o.merge import build_decode_result
-from sglang_omni.models.minicpm_o.native_config import TALKER_CONTEXT_LENGTH
+from sglang_omni.models.minicpm_o.native_config import (
+    DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
+    TALKER_CONTEXT_LENGTH,
+)
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_encoder_request
 from sglang_omni.models.minicpm_o.routing import TALKER_STAGE, code2wav_reference_audio
@@ -343,14 +348,14 @@ def create_sglang_talker_executor_from_config(
     concrete_device = resolve_concrete_device(device, gpu_id)
     gpu_id = concrete_device.index or 0
     register_minicpm_o_hf_config()
-    if (
-        current_platform.is_cuda()
-        and current_platform.enable_talker_graph()
-        and not session_mode
-    ):
+    if current_platform.is_cuda() and current_platform.enable_talker_graph():
         prefill_graph_backend = CudaGraphBackend.BREAKABLE
     else:
         prefill_graph_backend = CudaGraphBackend.DISABLED
+    if session_mode:
+        prefill_graph_max_tokens = DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS
+    else:
+        prefill_graph_max_tokens = TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
     overrides = build_generation_batch_overrides(
         max_running_requests=32,
         server_args_overrides=server_args_overrides,
@@ -360,7 +365,7 @@ def create_sglang_talker_executor_from_config(
         sampling_backend="pytorch",
         cuda_graph_backend_prefill=prefill_graph_backend,
         cuda_graph_bs_prefill=build_default_prefill_cuda_graph_bs(
-            TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
+            prefill_graph_max_tokens
         ),
     )
     overrides.setdefault("trust_remote_code", False)
@@ -580,6 +585,18 @@ def create_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:
     )
 
 
+def speculative_reserve_tokens(server_args: ServerArgs) -> int:
+    """KV slots SGLang reserves past a request's tokens at each speculative step, for a chain draft."""
+    cfg = resolved_view(server_args)
+    # note (wilsonzheng0327): get_alloc_reserve_per_decode needs the published config,
+    # which exists only once the worker starts; this is its page-size-1 or top-1 case,
+    # and the thinker checks the two agree once its scheduler is built.
+    return 2 * max(
+        cfg.speculative_num_steps * cfg.speculative_eagle_topk,
+        cfg.speculative_num_draft_tokens,
+    )
+
+
 def create_sglang_thinker_executor_from_config(
     model_path: str,
     *,
@@ -645,6 +662,18 @@ def create_sglang_thinker_executor_from_config(
             pass
         # note (0xtoward): the draft worker verifies whole blocks without mixed-chunk prefill.
         overrides["enable_mixed_chunk"] = False
+    server_args = build_sglang_server_args(
+        model_path,
+        context_length=max_seq_len,
+        **overrides,
+    )
+    if speculative_algorithm.is_none():
+        speculative_reserve = 0
+    else:
+        # note (wilsonzheng0327): each speculative step reserves KV slots past a request's
+        # tokens, so the context grows by that reserve and every request that fits
+        # max_seq_len without the draft still fits with it.
+        speculative_reserve = speculative_reserve_tokens(server_args)
         # The draft has its own positional capacity; the target serves within it.
         draft_context_length = int(
             AutoConfig.from_pretrained(
@@ -659,11 +688,24 @@ def create_sglang_thinker_executor_from_config(
             )
         else:
             pass
-    server_args = build_sglang_server_args(
-        model_path,
-        context_length=max_seq_len,
-        **overrides,
-    )
+        # note (wilsonzheng0327): the reserve stays within the draft's positions, so at
+        # max_seq_len near that limit admission refuses the requests the reserve leaves no room for.
+        engine_context_length = min(
+            max_seq_len + speculative_reserve, draft_context_length
+        )
+        # note (wilsonzheng0327): a capped KV pool holds the same reserve, so a request
+        # that fits the cap without a draft still fits with one.
+        if "max_total_tokens" in overrides:
+            overrides["max_total_tokens"] = (
+                int(overrides["max_total_tokens"]) + speculative_reserve
+            )
+        else:
+            pass
+        server_args = build_sglang_server_args(
+            model_path,
+            context_length=engine_context_length,
+            **overrides,
+        )
     validate_generation_batch_policy(
         model_name="MiniCPM-o thinker",
         server_args=server_args,
@@ -686,6 +728,15 @@ def create_sglang_thinker_executor_from_config(
         async_decode_min_batch_size=async_decode_min_batch_size,
         speech_enabled=speech_enabled,
     )
+    if speculative_algorithm.is_none():
+        pass
+    elif get_alloc_reserve_per_decode() != speculative_reserve:
+        raise RuntimeError(
+            f"MiniCPM-o thinker sized its context for a {speculative_reserve}-token "
+            f"speculative reserve, but the scheduler reserves {get_alloc_reserve_per_decode()}"
+        )
+    else:
+        pass
     logger.info(
         f"sglang_ar_started stage=thinker gpu_id={gpu_id} "
         f"post_load_avail_mem={avail_gpu_mem(gpu_id)} pid={os.getpid()}"
