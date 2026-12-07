@@ -774,6 +774,24 @@
               "stage": "Affects reading the input (prefill)"
             },
             {
+              "key": "meeting.summarySeparate",
+              "title": "Summarise each chunk on its own",
+              "help": "How the chunks of a long meeting go to the language model for its summary.",
+              "kind": "switch",
+              "default": "Default: off",
+              "effects": [
+                {
+                  "label": "Turned on",
+                  "text": "Each chunk is summarised alone, several at once, and the summaries are joined in a last step."
+                },
+                {
+                  "label": "Turned off",
+                  "text": "The chunks go as turns of one conversation: each answer is the summary so far, and the last one is the summary, with no joining step."
+                }
+              ],
+              "stage": "Affects reading the input (prefill)"
+            },
+            {
               "key": "meeting.together",
               "title": "Requests at once",
               "help": "How many correction requests or summary chunks go to a model on another computer at once. A model on this Mac gets one at a time.",
@@ -864,31 +882,32 @@
               "blocks": [
                 {
                   "from": 0,
-                  "size": 0.16
+                  "size": 0.2,
+                  "height": 0.2
                 },
                 {
-                  "from": 0.16,
-                  "size": 0.16
+                  "from": 0.2,
+                  "size": 0.2,
+                  "height": 0.4
                 },
                 {
-                  "from": 0.32,
-                  "size": 0.16
+                  "from": 0.4,
+                  "size": 0.2,
+                  "height": 0.6
                 },
                 {
-                  "from": 0.48,
-                  "size": 0.16
-                },
-                {
-                  "from": 0.64,
-                  "size": 0.16
+                  "from": 0.6,
+                  "size": 0.2,
+                  "height": 0.8
                 },
                 {
                   "from": 0.8,
                   "size": 0.2,
+                  "height": 1,
                   "dark": true
                 }
               ],
-              "note": "The summary is written in 5 windows, then joined."
+              "note": "The summary is written in 5 windows, each reading the ones before it."
             }
           ]
         }

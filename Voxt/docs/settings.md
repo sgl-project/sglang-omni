@@ -215,8 +215,8 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 | `tuning.clean.separateParts`, `tuning.clean.carrySentence`, `tuning.clean.liveOnLocalLLM` | bools | `false` | Clean up each piece on its own; Carry an unfinished sentence to the next piece; Clean up as you speak with a model on this Mac |
 | `tuning.meeting.correctBatchLines`, `tuning.meeting.correctBatchRunes`, `tuning.meeting.summaryWindowRunes` | integers | absent or `0`: 250 lines, 20,000 and 12,000 characters | Settings → Experimental → Meetings |
 | `tuning.meeting.correctThinking` | string | `""`: `low`; `none`, `medium`, `high` | Thinking for the correction |
-| `tuning.meeting.correctSeparate`, `tuning.meeting.overlapOnLocalLLM` | bools | `false` | Correct each piece on its own; Correct during the last pass with a model on this Mac |
-| `tuning.meeting.together` | integer | absent or `0`: 4 | Requests at once: correction batches and summary windows asked together on a remote model |
+| `tuning.meeting.correctSeparate`, `tuning.meeting.summarySeparate`, `tuning.meeting.overlapOnLocalLLM` | bools | `false` | Correct each piece on its own; Summarise each chunk on its own; Correct during the last pass with a model on this Mac |
+| `tuning.meeting.together` | integer | absent or `0`: 4 | Requests at once: correction batches, and summary windows summarised on their own, asked together on a remote model |
 | `tuning.meeting.afterStop` | bool | `false` | Work only after the meeting ends: no correction or summary while it records |
 
 ### Transcribe, Translate and Rewrite (their pages in the sidebar)

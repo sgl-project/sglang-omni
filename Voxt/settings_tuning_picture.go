@@ -56,7 +56,7 @@ func tuningPicture(translator *i18n.Translator, group int, rows []tuningRowViewS
 	case 1:
 		return []tuningBarViewState{partsBar(translator, num["clean.partWords"], num["clean.together"]), turnsBar(translator, on["clean.separate"])}
 	case 2:
-		return meetingBars(translator, num["meeting.lines"], num["meeting.chars"], on["meeting.separate"], num["meeting.window"])
+		return meetingBars(translator, num["meeting.lines"], num["meeting.chars"], on["meeting.separate"], num["meeting.window"], on["meeting.summarySeparate"])
 	}
 	return nil
 }
@@ -113,7 +113,7 @@ func turnsBar(translator *i18n.Translator, separate bool) tuningBarViewState {
 // meetingBars is the one-hour meeting: its correction requests, each as
 // tall as what it reads (with turns, every request before it), and its
 // summary windows, joined by a last step.
-func meetingBars(translator *i18n.Translator, lines, chars float64, separate bool, window float64) []tuningBarViewState {
+func meetingBars(translator *i18n.Translator, lines, chars float64, separate bool, window float64, summarySeparate bool) []tuningBarViewState {
 	per := max(min(lines, math.Floor(chars/pictureLineChars)), 1)
 	batches := int(math.Ceil(pictureMeetingLines / per))
 	correct := tuningBarViewState{Label: translator.T("Correction")}
@@ -132,6 +132,14 @@ func meetingBars(translator *i18n.Translator, lines, chars float64, separate boo
 	summary := tuningBarViewState{Label: translator.T("Summary"), Note: translator.T("The summary is written in one request.")}
 	if windows == 1 {
 		summary.Blocks = []tuningBlockViewState{{Size: 1, Dark: true}}
+		return []tuningBarViewState{correct, summary}
+	}
+	if !summarySeparate {
+		// As turns: each window reads the ones before it, and its answer is the summary so far.
+		for i := range windows {
+			summary.Blocks = append(summary.Blocks, tuningBlockViewState{From: float64(i) / float64(windows), Size: 1 / float64(windows), Height: float64(i+1) / float64(windows), Dark: i == windows-1})
+		}
+		summary.Note = translator.T("The summary is written in %d windows, each reading the ones before it.", windows)
 		return []tuningBarViewState{correct, summary}
 	}
 	share := 0.8 / float64(windows)

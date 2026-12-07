@@ -49,6 +49,7 @@ type MeetingTuning struct {
 	CorrectThinking    string `json:"correctThinking,omitempty"`    // "" = "low"
 	CorrectSeparate    bool   `json:"correctSeparate,omitempty"`    // each batch alone, not as turns
 	SummaryWindowRunes int    `json:"summaryWindowRunes,omitempty"` // 12,000
+	SummarySeparate    bool   `json:"summarySeparate,omitempty"`    // each window alone, then joined, not as turns
 	OverlapOnLocalLLM  bool   `json:"overlapOnLocalLLM,omitempty"`  // correct during the final pass with a model on this Mac
 	Together           int    `json:"together,omitempty"`           // requests at once to a remote model: 4
 	AfterStop          bool   `json:"afterStop,omitempty"`          // recognise, correct and summarise only once the meeting ends

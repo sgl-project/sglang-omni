@@ -774,6 +774,24 @@
               "stage": "影响读入（prefill）"
             },
             {
+              "key": "meeting.summarySeparate",
+              "title": "每块单独总结",
+              "help": "长会议总结时各块怎样发给语言模型。",
+              "kind": "switch",
+              "default": "默认：关",
+              "effects": [
+                {
+                  "label": "打开",
+                  "text": "每块单独总结、几块同时发出，最后一步再把各块的总结合并。"
+                },
+                {
+                  "label": "关闭",
+                  "text": "各块作为同一段对话的多轮发出：每次回答都是到目前为止的总结，最后一次就是总结，不用再合并。"
+                }
+              ],
+              "stage": "影响读入（prefill）"
+            },
+            {
               "key": "meeting.together",
               "title": "同时发出的请求数",
               "help": "校对请求或摘要分块一次发给其他电脑上的模型几个。本机上的模型一次只发一个。",
@@ -864,31 +882,32 @@
               "blocks": [
                 {
                   "from": 0,
-                  "size": 0.16
+                  "size": 0.2,
+                  "height": 0.2
                 },
                 {
-                  "from": 0.16,
-                  "size": 0.16
+                  "from": 0.2,
+                  "size": 0.2,
+                  "height": 0.4
                 },
                 {
-                  "from": 0.32,
-                  "size": 0.16
+                  "from": 0.4,
+                  "size": 0.2,
+                  "height": 0.6
                 },
                 {
-                  "from": 0.48,
-                  "size": 0.16
-                },
-                {
-                  "from": 0.64,
-                  "size": 0.16
+                  "from": 0.6,
+                  "size": 0.2,
+                  "height": 0.8
                 },
                 {
                   "from": 0.8,
                   "size": 0.2,
+                  "height": 1,
                   "dark": true
                 }
               ],
-              "note": "摘要分 5 个窗口写，再合在一起。"
+              "note": "总结分 5 块写，每块都读前面的块。"
             }
           ]
         }

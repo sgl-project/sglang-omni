@@ -2,9 +2,11 @@ package meeting
 
 // A meeting is summarised while it records, as its pieces are cleaned up
 // (behavior.md 5.31c): once both tracks have passed a window's worth of
-// corrected lines, that window is summarised in the background. After
-// the meeting, only the lines after the last such window are summarised,
-// and the windows' summaries are joined with theirs.
+// corrected lines, that window is summarised in the background, as the
+// next turn of one conversation whose answers are the summary so far.
+// After the meeting, only the lines after the last such window are
+// summarised, as the turns after them. settings.MeetingTuning.
+// SummarySeparate summarises each window on its own and joins them.
 
 import (
 	"context"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -28,7 +31,26 @@ func keyOf(s Segment) lineKey { return lineKey{s.Source, s.Start.Milliseconds()}
 // summaryWindow is a window summarised while the meeting recorded.
 type summaryWindow struct {
 	keys   map[lineKey]bool
+	ask    llm.Message // its request's user message
 	output string
+}
+
+// windowTurns is the windows as the turns of the summary's conversation.
+func windowTurns(windows []summaryWindow) []llm.Message {
+	var turns []llm.Message
+	for _, w := range windows {
+		turns = append(turns, w.ask, llm.Message{Role: llm.Assistant, Content: w.output})
+	}
+	return turns
+}
+
+// windowOutputs is the windows' summaries, in order.
+func windowOutputs(windows []summaryWindow) []string {
+	var out []string
+	for _, w := range windows {
+		out = append(out, w.output)
+	}
+	return out
 }
 
 // settled is the lines no window holds yet that every track has passed,
@@ -121,11 +143,17 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 		if err != nil || chat == nil {
 			return
 		}
-		out, err := summarizeWindowGroup(ctx, chat, cfg.Settings().Prompt, m.mainLanguage(), []string{TranscriptRecord(lines, nil)}, window, 1)
-		if err != nil || len(out) != 1 {
+		var turns []llm.Message // summarising runs one window at a time: l.windows stays put
+		if !cfg.tuning().SummarySeparate {
+			l.sumMu.Lock()
+			turns = windowTurns(l.windows)
+			l.sumMu.Unlock()
+		}
+		ask, out, err := summaryTurn(ctx, chat, cfg.Settings().Prompt, m.mainLanguage(), turns, TranscriptRecord(lines, nil))
+		if err != nil {
 			return
 		}
-		w := summaryWindow{keys: map[lineKey]bool{}, output: out[0]}
+		w := summaryWindow{keys: map[lineKey]bool{}, ask: ask, output: out}
 		for _, s := range lines {
 			w.keys[keyOf(s)] = true
 		}
@@ -138,11 +166,11 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 	})
 }
 
-// liveWindows is the summaries of the windows of meeting id summarised
-// while it recorded that its final lines still match, in order, and the
-// lines they hold: a window is kept while every final line in its span
-// is one it summarised (an echo it held may have gone).
-func (m *Manager) liveWindows(id string, final []Segment) ([]string, map[lineKey]bool) {
+// liveWindows is the windows of meeting id summarised while it recorded
+// that its final lines still match, in order, and the lines they hold: a
+// window is kept while every final line in its span is one it summarised
+// (an echo it held may have gone).
+func (m *Manager) liveWindows(id string, final []Segment) ([]summaryWindow, map[lineKey]bool) {
 	m.mu.Lock()
 	l := m.cfg.livePieces
 	m.mu.Unlock()
@@ -152,7 +180,7 @@ func (m *Manager) liveWindows(id string, final []Segment) ([]string, map[lineKey
 	l.sumMu.Lock()
 	windows := slices.Clone(l.windows)
 	l.sumMu.Unlock()
-	var outputs []string
+	var kept []summaryWindow
 	used := map[lineKey]bool{}
 	i := 0
 	for _, w := range windows {
@@ -170,10 +198,10 @@ func (m *Manager) liveWindows(id string, final []Segment) ([]string, map[lineKey
 		if !ok {
 			break
 		}
-		outputs = append(outputs, w.output)
+		kept = append(kept, w)
 		for k := range w.keys {
 			used[k] = true
 		}
 	}
-	return outputs, used
+	return kept, used
 }

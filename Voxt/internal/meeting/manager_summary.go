@@ -57,7 +57,13 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 		m.mu.Unlock()
 		m.notify(s)
 	}
-	sum, err := summaryAfter(ctx, chat, tpl, mainLang, done, record, settings.Or(m.cfg.tuning().SummaryWindowRunes, summaryWindowMax), m.cfg.together())
+	window := settings.Or(m.cfg.tuning().SummaryWindowRunes, summaryWindowMax)
+	var sum Summary
+	if m.cfg.tuning().SummarySeparate {
+		sum, err = summaryAfter(ctx, chat, tpl, mainLang, windowOutputs(done), record, window, m.cfg.together())
+	} else {
+		sum, err = summaryInTurns(ctx, chat, tpl, mainLang, windowTurns(done), record, window)
+	}
 	if err != nil {
 		if activeID == meetingID {
 			m.mu.Lock()

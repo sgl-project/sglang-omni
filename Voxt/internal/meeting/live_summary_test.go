@@ -88,6 +88,10 @@ func TestSummaryWhileRecording(t *testing.T) {
 			if chat.asking("line 5 ") != 1 {
 				t.Error("the lines after the window were not summarised once")
 			}
+			// The lines after the window are the next turn of its conversation.
+			if !c.extra && chat.asking(summaryNext) != 1 {
+				t.Error("the summary after the meeting did not follow the window's turn")
+			}
 		})
 	}
 }
@@ -108,5 +112,64 @@ func TestSummaryReadsTheMeetingInOrder(t *testing.T) {
 	q := chat.prompts[0]
 	if a, b, c := strings.Index(q, "first question"), strings.Index(q, "first answer"), strings.Index(q, "second question"); a < 0 || !(a < b && b < c) {
 		t.Errorf("the summary read the lines out of order:\n%s", q)
+	}
+}
+
+// turnsChat answers each summary request with the summary so far,
+// numbered, and keeps the requests.
+type turnsChat struct {
+	mu   sync.Mutex
+	reqs []llm.Request
+}
+
+func (c *turnsChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reqs = append(c.reqs, req)
+	return llm.Response{Text: fmt.Sprintf(`{"transcript_summary":{"title":"T","content":"so far %d"},"todo_list":[]}`, len(c.reqs))}, nil
+}
+
+// TestSummaryWindowsAsTurns: a transcript longer than a window is
+// summarised window after window as turns of one conversation, as a
+// dictation's pieces are cleaned up; each answer is the summary so far
+// and the last one is the summary, with no joining round. Summarising
+// each window on its own joins them in a last request.
+func TestSummaryWindowsAsTurns(t *testing.T) {
+	for _, separate := range []bool{false, true} {
+		var rows []store.MeetingSegment
+		for i := range 6 {
+			rows = append(rows, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Speaker: "me", StartMS: int64(i) * 1000, EndMS: int64(i)*1000 + 500, Text: fmt.Sprintf("line %d %s", i, strings.Repeat("x", 50)), Final: true})
+		}
+		m, repo, _ := correctFixture(t, rows...)
+		chat := &turnsChat{}
+		m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+		m.cfg.Tuning = func() settings.MeetingTuning {
+			return settings.MeetingTuning{SummaryWindowRunes: 200, SummarySeparate: separate}
+		}
+		ctx := context.Background()
+		if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for _, req := range chat.reqs {
+			got = append(got, len(req.Messages))
+		}
+		mt, _, _ := repo.Meeting(ctx, "m")
+		if separate {
+			if len(got) != 3 || got[0] != 1 || got[2] != 1 {
+				t.Errorf("separate: messages per request %v, want two windows and a join of one message each", got)
+			}
+			continue
+		}
+		if len(got) != 2 || got[0] != 1 || got[1] != 3 {
+			t.Fatalf("messages per request %v, want [1 3]", got)
+		}
+		turn := chat.reqs[1].Messages
+		if turn[1].Role != llm.Assistant || !strings.Contains(turn[1].Content, "so far 1") || !strings.HasPrefix(turn[2].Content, summaryNext) {
+			t.Errorf("the second window is not the next turn: %+v", turn)
+		}
+		if !strings.Contains(fmt.Sprint(mt.Summary), "so far 2") {
+			t.Errorf("the summary is not the last answer: %s", mt.Summary)
+		}
 	}
 }
