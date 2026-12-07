@@ -245,3 +245,19 @@ func meetingWorkRow(c *ui.Context, label string, work *meetingWork) {
 		}
 	})
 }
+
+// summaryFadeRunes is how many of a draft's newest runes fade in.
+const summaryFadeRunes = 24
+
+// fadeTail is text as spans in color, its last summaryFadeRunes runes
+// fading in: the newest the faintest.
+func fadeTail(text string, color ui.Color) []ui.Span {
+	r := []rune(text)
+	from := max(0, len(r)-summaryFadeRunes)
+	spans := []ui.Span{{Text: string(r[:from]), Color: color}}
+	for i := from; i < len(r); i++ {
+		fresh := float32(i-from+1) / float32(len(r)-from) // 1 for the newest
+		spans = append(spans, ui.Span{Text: string(r[i]), Color: color.Alpha(1 - 0.85*fresh)})
+	}
+	return spans
+}

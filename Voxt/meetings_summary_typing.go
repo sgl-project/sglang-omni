@@ -6,14 +6,9 @@ package main
 import (
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
-
-// summaryFadeRunes is how many of a draft's newest runes fade in.
-const summaryFadeRunes = 24
 
 type summaryTyping struct {
 	// drafts: the summaries the model is writing, as they stream in.
@@ -59,17 +54,4 @@ func (a *app) applySummaryTyping(view *meetingDetailViewState, stored store.Meet
 	default:
 		delete(t.drafts, stored.ID) // it failed
 	}
-}
-
-// fadeTail is text as spans in color, its last summaryFadeRunes runes
-// fading in: the newest the faintest.
-func fadeTail(text string, color ui.Color) []ui.Span {
-	r := []rune(text)
-	from := max(0, len(r)-summaryFadeRunes)
-	spans := []ui.Span{{Text: string(r[:from]), Color: color}}
-	for i := from; i < len(r); i++ {
-		fresh := float32(i-from+1) / float32(len(r)-from) // 1 for the newest
-		spans = append(spans, ui.Span{Text: string(r[i]), Color: color.Alpha(1 - 0.85*fresh)})
-	}
-	return spans
 }

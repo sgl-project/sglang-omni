@@ -178,9 +178,9 @@ Meeting detection	M	TestMacE2EMeetingDetectLive	Requires a prepared real Zoom mi
 Meeting detection	L	TestChatHoldSurvivesMute	Real Lark microphone ownership while muted and a shorter hold still require a joined call in docs/manual-test.md
 Meeting detection	L	TestMeetingsHintWithPendingCard	none
 Meeting detection	L	TestMeetingDetectOff	none
-Meeting summary types out	L	TestMeetingSummaryTypesOutOnce	The pace is checked on screenshots only
+Meeting summary shows as it is written	L	TestMeetingSummaryDraftShows	The fade-in is checked on screenshots only
 Meeting summary types out	L	TestSummaryReadsTheMeetingInOrder	none
-Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryTypesOutOnce	The spinner and the ticking are checked on screenshots only
+Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryPendingShowsTheTimer	The spinner and the ticking are checked on screenshots only
 Meeting detail shows the work left and how long it has taken	L	TestMeetingViewStateGolden	none
 Meeting detail shows the work left and how long it has taken	L	TestMeetingFinishingTimerStart	none
 Meeting detail shows the work left and how long it has taken	L	TestSummaryStreamsItsDraft	none
