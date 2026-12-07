@@ -635,3 +635,25 @@ func TestLivePieceLines(t *testing.T) {
 		}
 	}
 }
+
+// TestLivePieceOverSilenceHasNoWords: a piece whose words came while the
+// speech model heard no one (#4683) goes on as an empty piece, as emit
+// drops such a phrase, and makes no line.
+func TestLivePieceOverSilenceHasNoWords(t *testing.T) {
+	const rate = 16000
+	fs := &liveFakeStreamer{}
+	var got []Segment
+	live := Live{Clock: time.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: rate}, Source: SourceMic,
+		Speech: NewSpeech(rate, &fixedProbModel{prob: 0.05}), OnPiece: func(s Segment) { got = append(got, s) }}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs.streams[0].events <- piece("Thanks for watching", 3*time.Second)
+	if err := live.Push(ctx, speechPCM(4*time.Second, rate)); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Text != "" || got[0].End != 3*time.Second {
+		t.Fatalf("pieces %+v, want one empty piece to 3 s", got)
+	}
+}
