@@ -249,6 +249,30 @@ func (l *livePieces) take(src Source, speech []vad.Segment) ([]Segment, int) {
 	return head, from
 }
 
+// scanFrom is where the final pass must look for speech in the track: from
+// the first piece that came back empty over speech (speech says whether a
+// span of samples has some), which take then recognises again, else from
+// where the pieces end. 0 for a track without pieces.
+func (l *livePieces) scanFrom(src Source, speech func(from, to int) bool) int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	tr := l.tracks[src]
+	if tr == nil {
+		l.mu.Unlock()
+		return 0
+	}
+	done, empty := tr.done, slices.Clone(tr.empty)
+	l.mu.Unlock()
+	for _, e := range empty {
+		if speech(e.Start, e.End) {
+			return e.Start
+		}
+	}
+	return done
+}
+
 // has says whether the track's lines came in while it recorded; the
 // final pass then only finishes them, without MTD.
 func (l *livePieces) has(src Source) bool {

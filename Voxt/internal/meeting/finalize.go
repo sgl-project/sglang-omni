@@ -49,10 +49,14 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	// Every track's speech first: the progress is the share of all of it
 	// recognised, so a long track does not stand still at half and a
 	// short one jump.
+	live := cfg.livePieces
+	if live != nil && live.meeting != mt.ID {
+		live = nil
+	}
 	found := map[Source]*trackSpeech{}
 	speechTotal := 0
 	for _, src := range sources {
-		ts, err := findTrackSpeech(ctx, cfg, audioDir, src)
+		ts, err := findTrackSpeech(ctx, cfg, audioDir, src, live)
 		if err != nil {
 			if first == nil {
 				first = err
@@ -65,10 +69,6 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		}
 	}
 	tookSpeech := time.Since(start)
-	live := cfg.livePieces
-	if live != nil && live.meeting != mt.ID {
-		live = nil
-	}
 	done := map[Source][]Segment{}
 	base := 0.0
 	for i, src := range sources {
@@ -164,7 +164,10 @@ type trackSpeech struct {
 	samples int // of speech: the track's weight in the progress
 }
 
-func findTrackSpeech(ctx context.Context, cfg Config, dir string, src Source) (*trackSpeech, error) {
+// findTrackSpeech finds where track src speaks. The pieces recognised while the track recorded need no second look: only
+// the rest is scanned (live.scanFrom), which keeps an hour's meeting from
+// waiting seconds on its whole recording.
+func findTrackSpeech(ctx context.Context, cfg Config, dir string, src Source, live *livePieces) (*trackSpeech, error) {
 	pcm, rate, err := readTrackPCM(cfg, trackPath(dir, src))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -183,10 +186,17 @@ func findTrackSpeech(ctx context.Context, cfg Config, dir string, src Source) (*
 		}
 		vadModel = ta.VADModel
 	}
-	speech, err := speechRegions(ctx, pcm, rate, vadModel)
-	if err != nil {
-		return nil, err
+	regions := func(from, to int) []vad.Segment {
+		segs, _ := speechRegions(ctx, pcm[from*2:to*2], rate, vadModel) // it falls back to energy, never fails
+		for i := range segs {
+			segs[i].Start += from
+			segs[i].End += from
+		}
+		return segs
 	}
+	total := len(pcm) / 2
+	from := min(live.scanFrom(src, func(a, b int) bool { return len(regions(min(a, total), min(b, total))) > 0 }), total)
+	speech := regions(from, total)
 	ts := &trackSpeech{speech: speech}
 	for _, s := range speech {
 		ts.samples += s.End - s.Start

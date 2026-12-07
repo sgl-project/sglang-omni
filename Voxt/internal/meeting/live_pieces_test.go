@@ -98,18 +98,50 @@ func TestLivePiecesLeaveTheRestToTheFinalPass(t *testing.T) {
 	s := time.Second
 	l.add(Segment{Source: SourceMic, Start: 0, End: 25 * s, Text: "one"})
 	l.add(Segment{Source: SourceMic, Start: 25 * s, End: 50 * s, Text: "two"})
-	head, after := l.take(SourceMic, nil)
 	ctx := context.Background()
-	ts, err := findTrackSpeech(ctx, m.cfg, dir, SourceMic)
+	ts, err := findTrackSpeech(ctx, m.cfg, dir, SourceMic, l)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The 50 s the pieces recognised are not scanned again for speech.
+	if len(ts.speech) == 0 || ts.speech[0].Start < rateSamples(50*time.Second) {
+		t.Fatalf("the final pass scanned the pieces' audio for speech: %+v", ts.speech)
+	}
+	head, after := l.take(SourceMic, ts.speech)
 	segs, err := finalizeTrack(ctx, m.cfg, dir, SourceMic, ts, false, head, after, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n := calls(file); n != 1 || len(segs) != 3 || segs[0].Text != "one" || segs[1].Text != "two" {
 		t.Errorf("the final pass asked %d times for %d lines (%+v), want once, 3 lines after the pieces'", n, len(segs), segs)
+	}
+}
+
+// TestFinalPassScansFromAnEmptyPiece: a piece that came back without
+// words over speech is scanned again, and recognised again from there.
+func TestFinalPassScansFromAnEmptyPiece(t *testing.T) {
+	m, _, _ := liveFixture(t, settings.MeetingTuning{})
+	dir := t.TempDir()
+	a := newArchive(dir)
+	if err := a.Write(SourceMic, tonePCMSamples(rateSamples(70*time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	l := m.startLivePieces("m1", ModeRecording)
+	s := time.Second
+	l.add(Segment{Source: SourceMic, Start: 0, End: 25 * s, Text: "one"})
+	l.add(Segment{Source: SourceMic, Start: 25 * s, End: 50 * s})
+	ts, err := findTrackSpeech(context.Background(), m.cfg, dir, SourceMic, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ts.speech) == 0 || ts.speech[0].Start < rateSamples(25*s) || ts.speech[0].Start > rateSamples(26*s) {
+		t.Fatalf("the scan does not start at the empty piece: %+v", ts.speech)
+	}
+	if head, after := l.take(SourceMic, ts.speech); len(head) != 1 || after != rateSamples(25*s) {
+		t.Errorf("take keeps %d lines from %d, want 1 from the empty piece", len(head), after)
 	}
 }
 
