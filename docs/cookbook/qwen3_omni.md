@@ -22,6 +22,26 @@ Use the selector below to generate the exact launch command for your configurati
 <div id="sgl-server-gen-mount"></div>
 ```
 
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and make four NPUs visible to the server. The Thinker uses tensor parallelism on devices 0 and 1. The Talker runs on device 2, and the image encoder, audio encoder and Code2Wav share device 3.
+
+```bash
+export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3
+sgl-omni serve \
+  --model-path Qwen/Qwen3-Omni-30B-A3B-Instruct \
+  --thinker.tp_size 2 \
+  --thinker.gpu "[0, 1]" \
+  --talker_ar.gpu 2 \
+  --talker_ar.engine.disable_cuda_graph true \
+  --image_encoder.gpu 3 \
+  --audio_encoder.gpu 3 \
+  --code2wav.gpu 3 \
+  --port 8008
+```
+
+The `.gpu` flags use logical device IDs within `ASCEND_RT_VISIBLE_DEVICES`. For a [spoken reply](../basic_usage/omni.md#speech-output), set `modalities` to `["text", "audio"]` in the request.
+
 ## Compatibility Matrix
 
 Colocated topology requires `--config examples/configs/qwen3_omni_colocated_h20.yaml` (or `qwen3_omni_colocated_h200.yaml` on H200) to set per-stage GPU memory budgets.

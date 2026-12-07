@@ -9,4 +9,5 @@ titlesonly: true
 ---
 
 ../miburi.md
+../sensenova_u1.md
 ```
