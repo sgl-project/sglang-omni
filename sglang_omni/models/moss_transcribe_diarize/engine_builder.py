@@ -271,20 +271,10 @@ class MossTranscribeDiarizeEngineBuilder(
             raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
             # note (wilsonzheng0327): hosts without a draft never load its kernels.
-            from sglang_omni.speculative.dflash_draft import (
-                draft_worker_class,
-                materialize_draft_checkpoint,
-            )
+            from sglang_omni.speculative.dflash_draft import prepare_dflash_draft
 
-            # note (wilsonzheng0327): SGLang reads the draft config while resolving
-            # the server args, so the flat copy must exist before that.
-            self.draft_checkpoint = materialize_draft_checkpoint(
-                str(draft_model_path), overrides.get("speculative_draft_model_revision")
-            )
-            overrides["speculative_draft_model_path"] = self.draft_checkpoint.name
-            overrides["speculative_draft_model_revision"] = None
-            self.speculative_worker_class = draft_worker_class(
-                self.draft_checkpoint.name
+            self.draft_checkpoint, self.speculative_worker_class = prepare_dflash_draft(
+                overrides
             )
             # note (Zhenning Guo): async decode under a draft means speculative overlap, which is on by default; plain fallback needs the synchronous verify loop, so it keeps overlap off.
             if self.enable_async_decode is None:

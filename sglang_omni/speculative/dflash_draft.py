@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from tempfile import TemporaryDirectory
 
 import torch
@@ -117,21 +117,53 @@ def draft_worker_class(draft_checkpoint_dir: str) -> type[DFlashWorkerV2]:
         return ReducedVocabularyDFlashWorker
 
 
-def dflash_speculative_reserve_tokens(
-    overrides: dict[str, object], draft_checkpoint_dir: str
+def prepare_dflash_draft(
+    overrides: dict[str, object], *, allow_non_causal: bool = False
+) -> tuple[TemporaryDirectory[str], type[DFlashWorkerV2]]:
+    """Point the engine at a loadable copy of its DFlash draft, and pick the worker that serves it.
+
+    The caller removes the copy once the engine has loaded.
+    """
+    draft_model_path = overrides.get("speculative_draft_model_path")
+    revision = overrides.get("speculative_draft_model_revision")
+    if not isinstance(draft_model_path, str) or not draft_model_path:
+        raise ValueError(
+            "speculative_algorithm=DFLASH needs speculative_draft_model_path"
+        )
+    elif revision is not None and not isinstance(revision, str):
+        raise ValueError("speculative_draft_model_revision must be a string")
+    else:
+        pass
+    # note (wilsonzheng0327): SGLang reads the draft config while resolving the server args, so the flat copy must exist before that.
+    draft_checkpoint = materialize_draft_checkpoint(
+        draft_model_path, revision, allow_non_causal=allow_non_causal
+    )
+    overrides["speculative_draft_model_path"] = draft_checkpoint.name
+    overrides["speculative_draft_model_revision"] = None
+    return draft_checkpoint, draft_worker_class(draft_checkpoint.name)
+
+
+def dflash_verify_width(
+    overrides: Mapping[str, object], draft_checkpoint_dir: str
 ) -> int:
-    """Token slots SGLang reserves past a draft request's committed tokens: two verify widths."""
+    """Tokens SGLang verifies per DFlash step."""
     dflash_block_size = overrides.get("speculative_dflash_block_size")
     num_draft_tokens = overrides.get("speculative_num_draft_tokens")
     # note (wilsonzheng0327): SGLang verifies speculative_dflash_block_size tokens per step, else speculative_num_draft_tokens, else the draft's block size.
     if dflash_block_size is not None:
-        draft_width = int(dflash_block_size)
+        return int(dflash_block_size)
     elif num_draft_tokens is not None:
-        draft_width = int(num_draft_tokens)
+        return int(num_draft_tokens)
     else:
         with open(os.path.join(draft_checkpoint_dir, "config.json")) as config_file:
-            draft_width = int(json.load(config_file)["dflash_config"]["block_size"])
-    return 2 * draft_width
+            return int(json.load(config_file)["dflash_config"]["block_size"])
+
+
+def dflash_speculative_reserve_tokens(
+    overrides: Mapping[str, object], draft_checkpoint_dir: str
+) -> int:
+    """Token slots SGLang reserves past a draft request's committed tokens: two verify widths."""
+    return 2 * dflash_verify_width(overrides, draft_checkpoint_dir)
 
 
 class ReducedVocabularyDFlashDraftModel(DFlashDraftModel):
