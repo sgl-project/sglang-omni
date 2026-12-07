@@ -548,14 +548,20 @@ def capped_cjk_span_end(
     match = CJK_OPENING.match(text)
     if not match:
         return None
+    else:
+        pass
     opening = match[1]
     opening_chars = len(HAN_CHARACTER.findall(opening))
     if opening_chars <= max_chars:
         return None
+    else:
+        pass
     # Give the segmenter two characters of context past the limit when the
     # run is still arriving. A terminal token may continue in the next delta.
     if not is_complete and match.end() == len(text) and opening_chars < max_chars + 2:
         return None
+    else:
+        pass
     last_boundary = 0
     preferred_boundary = 0
     offset = 0
@@ -565,15 +571,21 @@ def capped_cjk_span_end(
         word_chars = len(HAN_CHARACTER.findall(word))
         if count + word_chars > max_chars:
             break
+        else:
+            pass
         count += word_chars
         offset += len(word)
         if not word_chars or HAN_CHARACTER.match(next_word) is None:
             continue
+        else:
+            pass
         last_boundary = offset
         # Prepositions, conjunctions and modifiers tend to belong to the
         # following word. Localizers and particles usually attach to this one.
         if part[0] not in "pcdmqu" and next_part[0] not in "fu":
             preferred_boundary = last_boundary
+        else:
+            pass
     cut = preferred_boundary or last_boundary
     return match.start(1) + cut if cut else None
 
@@ -622,11 +634,17 @@ async def sentences(
                 )
                 if end is None:
                     return
+                else:
+                    pass
                 span, pending = pending[:end], pending[end:]
                 if skip_screen_blocks:
                     skipped += span
+                else:
+                    pass
                 yield span, True
                 continue
+            else:
+                pass
             end = speech_span_end(
                 pending,
                 max_words,
@@ -642,20 +660,32 @@ async def sentences(
             )
             if skip_screen_blocks and segment is not None:
                 spoken = blank_screen_blocks(skipped + pending)[len(skipped) :]
+            else:
+                pass
             if max_chars and segment is not None:
                 capped_end = capped_cjk_span_end(
                     spoken, max_chars, segment, is_complete=is_complete
                 )
                 if capped_end is not None and (end is None or capped_end < end):
                     end = capped_end
+                else:
+                    pass
+            else:
+                pass
             if end is None:
                 return
+            else:
+                pass
             span, pending_tail = pending[:end], pending[end:]
             ends_sentence = end == first_sentence_end(pending, is_complete)
             if max_chars and any(character.isalnum() for character in spoken[:end]):
                 is_first_spoken_span = False
+            else:
+                pass
             if skip_screen_blocks and segment is not None:
                 skipped += span
+            else:
+                pass
             pending = pending_tail
             clause_chars = min_cjk_clause_chars
             yield span, ends_sentence

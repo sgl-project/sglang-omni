@@ -236,7 +236,7 @@ class OpenAIChatGenerator(Replier):
             )
             response.raise_for_status()
         except httpx.HTTPError as error:
-            logger.warning("History prefill failed: %s", error)
+            logger.warning(f"History prefill failed: {error}")
 
     async def reply(
         self,

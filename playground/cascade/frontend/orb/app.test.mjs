@@ -16,7 +16,7 @@ const pageSource = readFileSync(new URL("./index.html", import.meta.url), "utf8"
 
 // The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock
 // and panelOptions what it constructed the panel with.
-function createApp(sessionOptions) {
+function createApp(sessionOptions, search = "") {
   const sockets = [];
   const posted = [];
   const locks = [];
@@ -35,7 +35,7 @@ function createApp(sessionOptions) {
     VideoFrameView,
     jpegFrameRenderer,
     window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
-    location: { search: "" },
+    location: { search },
     URLSearchParams,
     performance: { now: () => clock.ms },
     navigator: { mediaDevices: { getUserMedia: async () => { throw new Error("No microphone in playback test"); } } },
@@ -74,7 +74,8 @@ function createApp(sessionOptions) {
       createAnalyser() { return {}; }
     },
     AudioWorkletNode: class {
-      constructor() {
+      constructor(context, name, options) {
+        this.options = options;
         this.port = { onmessage: null, postMessage: (message) => posted.push(message) };
       }
       connect() { return this; }
@@ -115,6 +116,14 @@ function createApp(sessionOptions) {
     settled: () => vm.runInContext("eventChain", context),
   };
 }
+
+test("the playback comparison sets the worklet reserve without changing the default", async () => {
+  for (const [query, milliseconds] of [["", 300], ["100", 100], ["200", 200], ["300", 300], ["-1", 300], ["abc", 300]]) {
+    const page = createApp(undefined, `?playbackBufferMs=${query}`);
+    await page.run("ensurePlayback(24000)");
+    assert.equal(page.run("playbackNode.options.processorOptions.initialSamples"), milliseconds * 24);
+  }
+});
 
 test("captions follow device time and stop advancing through a playback underrun", async () => {
   const page = createApp();
@@ -258,7 +267,7 @@ test("the opt-in timeline separates server timing, acoustic gaps and browser und
   assert.equal(second.worklet_buffer_before_span_ms, 5);
 });
 
-function makePlaybackWorklet() {
+function makePlaybackWorklet(initialSamples = 1) {
   const workletSource = readFileSync(new URL("./worklet.js", import.meta.url), "utf8");
   const posted = [];
   const processors = new Map();
@@ -271,9 +280,27 @@ function makePlaybackWorklet() {
     },
   });
   vm.runInContext(workletSource, scope);
-  const processor = new (processors.get("playback-processor"))({ processorOptions: { initialSamples: 1 } });
+  const processor = new (processors.get("playback-processor"))({ processorOptions: { initialSamples } });
   return { processor, posted, scope };
 }
+
+test("identical PCM delivery trades earlier start for a refill at the lower reserve", () => {
+  for (const [reserveMs, expectedStarts] of [[100, [0, 200]], [300, [200]]]) {
+    const { processor, scope, posted } = makePlaybackWorklet(reserveMs * 24);
+    for (let ms = 0; ms < 350; ms += 10) {
+      scope.currentFrame = ms * 24;
+      if (ms === 0 || ms === 200) {
+        const samples = new Float32Array((ms === 0 ? 100 : 200) * 24).fill(0.5);
+        processor.port.onmessage({ data: { type: "push", samples, responseId: "reply" } });
+      }
+      processor.process([], [[new Float32Array(240)]]);
+    }
+    const clocks = posted.filter(e => e.type === "playback-clock");
+    assert.deepEqual(clocks.filter(e => e.running).map(e => e.contextTime * 1000), expectedStarts);
+    assert.deepEqual(clocks.filter(e => e.reason === "empty").map(e => e.contextTime * 1000),
+      reserveMs === 100 ? [100] : []);
+  }
+});
 
 test("the playback Worklet measures audio ahead of every span boundary in a packet", () => {
   const { processor, posted, scope } = makePlaybackWorklet();

@@ -2457,6 +2457,12 @@ def test_the_one_gpu_inkling_profile_is_the_two_gpu_profile_with_every_model_on_
     two_gpu_chat.pop(two_gpu_chat.index("--mem-fraction-static") + 1)
     assert one_gpu_services == two_gpu_services
     assert one_gpu == two_gpu
+    nodes = one_gpu["session_nodes"]
+    assert nodes["dialog"]["prefill_history"]
+    (speech_tool,) = nodes["llm"]["tools"]
+    assert speech_tool["name"] == nodes["dialog"]["speech_tool"]
+    assert speech_tool["parameters"]["required"] == ["text"]
+    assert speech_tool["parameters"]["properties"]["screen"]["type"] == "string"
 
 
 @pytest.mark.parametrize("profile", PROFILE_NAMES)
@@ -3424,6 +3430,42 @@ async def test_history_prefill_overlaps_transcription_and_never_owns_the_reply(
     assert [
         chunk.payload["text"] for chunk in outputs if chunk.format == TEXT_DELTA
     ] == ["New answer."]
+    assert [chunk.turn for chunk in outputs if control_type(chunk) == TURN_DONE] == [1]
+
+
+@pytest.mark.asyncio
+async def test_prefill_http_failure_keeps_the_completed_transcript_reply():
+    warmed = asyncio.Event()
+
+    async def chat(request):
+        body = json.loads(request.content)
+        if not body["stream"]:
+            warmed.set()
+            return httpx.Response(503)
+        else:
+            return httpx.Response(
+                200,
+                text='data: {"choices":[{"delta":{"content":"Answer."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            )
+
+    generator = build({"kind": "openai_chat", **HTTP_SERVICE})
+    generator.client = httpx.AsyncClient(transport=httpx.MockTransport(chat))
+    history = [ChatMessage(role="system", content="Prompt")]
+
+    async def inputs():
+        yield messages_chunk(history, None)
+        await asyncio.wait_for(warmed.wait(), timeout=2)
+        yield messages_chunk(
+            [*history, ChatMessage(role="user", content="Question")], 1
+        )
+
+    try:
+        outputs = [chunk async for chunk in generator.run(inputs())]
+    finally:
+        await generator.close()
+    assert [
+        chunk.payload["text"] for chunk in outputs if chunk.format == TEXT_DELTA
+    ] == ["Answer."]
     assert [chunk.turn for chunk in outputs if control_type(chunk) == TURN_DONE] == [1]
 
 

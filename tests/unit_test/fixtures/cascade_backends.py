@@ -166,7 +166,8 @@ def loopback_backends(scenario, backend_requests, *, first_chat_closed=None):
             self.wfile.write(b"data: [DONE]\n\n")
 
         def call_speech_tool(self, messages: list[dict]) -> None:
-            """Speak through tts_start in two fragments."""
+            """Withhold display details until the speech service has produced PCM."""
+            audio_sent.clear()
             self.event({"delta": {"reasoning_content": "Private thought."}})
             self.event({"delta": {"content": "Not spoken."}})
             for fragment in (
@@ -180,10 +181,28 @@ def loopback_backends(scenario, backend_requests, *, first_chat_closed=None):
                 },
                 {
                     "index": 0,
-                    "function": {"arguments": 'lo world.", "screen": "Full details."}'},
+                    "function": {"arguments": 'lo world."'},
                 },
             ):
                 self.event({"delta": {"tool_calls": [fragment]}, "finish_reason": None})
+            if scenario == "speech_tool":
+                assert audio_sent.wait(3), "TTS waited for the display-only argument"
+            else:
+                pass
+            self.event(
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "function": {
+                                    "arguments": ', "screen": "Full details."}'
+                                },
+                            }
+                        ]
+                    }
+                }
+            )
             self.event({"delta": {}, "finish_reason": "tool_calls"})
             self.wfile.write(b"data: [DONE]\n\n")
 

@@ -531,7 +531,7 @@ async def test_incremental_alignment_only_releases_committed_pcm(
                     for index, (start_samples, end_samples) in enumerate(
                         (
                             (0, 960 if is_final else 1920),
-                            (1920, 7600),
+                            (960 if is_final else 1920, 7600),
                             (7600, duration_samples),
                         )
                     )
@@ -601,6 +601,15 @@ async def test_incremental_alignment_only_releases_committed_pcm(
             (2, 7600 / 24),
             (3, 800),
         ]
+        second_word = next(
+            chunk
+            for chunk in outputs
+            if control_type(chunk) == REPLY_WORD_TIMING
+            and chunk.payload["text_end"] == 2
+        )
+        assert second_word.payload["audio_start_ms"] == (
+            40 if scenario == "fallback" else 80
+        )
         sent_audio_ms = 0.0
         for chunk in outputs:
             if control_type(chunk) == REPLY_WORD_TIMING:

@@ -132,6 +132,10 @@ Progress events are sampled after at least 240 ms of additional audio.
 The export keeps server, browser receipt, and Worklet times in separate clock
 domains. Compare timestamps from the same clock to measure an interval.
 
+The player normally buffers 300 ms of PCM before starting and after an underrun; a completed response flushes the tail. To compare playback reserves, rerun the same turn with `?timeline=1&playbackBufferMs=300`, `200`, and `100`. The exported `playback_buffer_ms` labels each recording. Compare speech end to `playback.start` on the client clock, and each reply's `playback_stalls` count and duration. A smaller reserve is not necessarily faster to the last word.
+
+As a controlled comparison, four saved direct TTS delivery traces per model were replayed through the same 24 kHz worklet in 128-sample blocks. For Qwen3-TTS, median simulated playback start from the HTTP request was 184 ms at a 300 ms reserve and 115 ms at 100 ms, with no underruns in either arm. For Drama 3 with MATE, the corresponding medians were 373 and 171 ms, but lowering the reserve introduced four underruns across the four traces (longest 32 ms). This isolates buffering with fixed arrivals; it does not include realtime WebSocket delivery, browser scheduling, or device output latency.
+
 Use **Interrupt fade** in the Timeline to adjust the tail of interrupted speech. The options are Off, ½, 1, 1½, and 2 characters, at approximately 180 ms per character. The default is 1 character. Changes apply on the next interruption. Set the initial value with `?timeline=1&interruptFadeChars=0.5`.
 
 The fade uses audio already queued in the browser, so it can be shorter when the queue is low. When timing recording is enabled, the Timeline shows the actual length in **Fade ms**, and the `playback.stop` event exports it as `fade_ms`.
@@ -182,3 +186,18 @@ With both options enabled, `--timing-startup-reserve-ms` can protect very
 short openings. If the first span's audio is shorter than the reserve,
 the cascade gives the pending second span up to that many milliseconds to
 finish before releasing the first span. The limit is zero by default.
+
+### History prefill during transcription
+
+For a chat server with prefix caching and support for zero output tokens, add `--prefill-history` when rendering a profile. The one-H100 Inkling voice demo already enables `session_nodes.dialog.prefill_history`. Speech end starts a request for committed history; only the final transcript starts generation. To measure net benefit, alternate off/on with the same warmed backend, history and recordings. Start each arm with equivalent cache contents. Check request overlap and prefix cache hits, then compare speech end to first playback p50/p90.
+
+### Qwen3-TTS and Drama 3 on S5000
+
+On one S5000 (80 GiB), the services ran sequentially with the same reference recording, transcript and Mandarin/English inputs, two repetitions per language. First PCM is measured at the HTTP client; RTF is request time divided by generated audio duration. These are individual samples, not H100 or browser latencies.
+
+| Service | First measured request, zh (ms) | Second zh: first PCM (ms) / RTF | Second en: first PCM (ms) / RTF |
+|---|---:|---:|---:|
+| Qwen3-TTS 1.7B Base | 91 | 66 / 0.231 | 77 / 0.225 |
+| Drama 3 with MATE codec | 263 | 168 / 0.452 | 168 / 0.449 |
+
+For an authorized offline listening comparison, the [paired sample client and commands](https://github.com/yingzhou-bjtu/sglang-omni/tree/bd8983ebc946800a0e2a1aa1d6a77d906a2821c5/examples/streaming_cascade/s5000#compare-streaming-speech-services) save validated WAVs from both endpoints. Use fresh WAV paths. Hide model names and alternate sample order for listeners. Record intelligibility, naturalness and voice similarity separately. Timing and ASR agreement are not listening scores.

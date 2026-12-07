@@ -386,6 +386,8 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
 
 (inkling-2-mini-on-one-gpu)=
 
+The Inkling voice demo speaks only `tts_start.text`. Try asking for a short spoken summary and a longer on-screen list. The `screen` string is optional and follows `text`, so finishing the spoken field lets TTS start while the model is still writing the list. The dialog starts a best-effort history prefill at speech end while ASR finishes. Set `session_nodes.dialog.prefill_history` to `false` for a control run. The measurements below describe the original one-GPU deployment, not a prefill speedup.
+
 `qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` is the same cascade on one H100 80 GB, for a demo that one or a few people use at a time. Each `--mem-fraction-static` is a share of the memory still free when its service starts, so the profile starts the speech models first, after the forced-alignment worker, and they get the memory they have on the second GPU of the two-GPU profile; the chat model starts last and takes 0.70 of what is left. Start the worker with `--device cuda:0` and wait for its `/health` before starting the cascade with this profile:
 
 | Service, in start order | Two GPUs, as shipped | One H100 |

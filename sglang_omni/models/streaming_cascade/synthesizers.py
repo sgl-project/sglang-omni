@@ -118,6 +118,8 @@ def speech_text(spoken: str) -> tuple[str, list[int]]:
                 retained_indices.extend(
                     [source_indices[match.start()]] * len(replacement)
                 )
+            else:
+                pass
             previous_end = match.end()
         fragments.append(spoken[previous_end:])
         spoken = "".join(fragments)
@@ -128,6 +130,8 @@ def speech_text(spoken: str) -> tuple[str, list[int]]:
     for word in re.finditer(r"\S+", spoken):
         if words:
             indices.append(source_indices[word.start() - 1])
+        else:
+            pass
         words.append(word[0])
         indices.extend(source_indices[word.start() : word.end()])
     return " ".join(words), indices
@@ -236,6 +240,8 @@ async def probe_speech_service(config: OpenAISpeechSynthesizerConfig) -> None:
         config.first_cjk_span_max_chars or config.max_cjk_span_chars
     ):
         await asyncio.to_thread(cjk_opening_segmenter(), "分词")
+    else:
+        pass
     await probe_openai_service(config)
     if config.timing_alignment_url:
         await probe_models(
@@ -243,6 +249,8 @@ async def probe_speech_service(config: OpenAISpeechSynthesizerConfig) -> None:
             config.timing_alignment_timeout_s,
             "",
         )
+    else:
+        pass
 
 
 class TurnSpeaker(Replier):
@@ -437,7 +445,7 @@ class WordTimingEmitter(Protocol):
 
 
 @dataclass(slots=True)
-class _SpeechSpan:
+class SpeechSpan:
     text_end: int
     language: str | None
     ends_sentence: bool
@@ -510,14 +518,14 @@ class _SpeechSpan:
 
 
 @dataclass
-class _SpeechPrefetch:
-    task: asyncio.Task[_SpeechSpan | None]
+class SpeechPrefetch:
+    task: asyncio.Task[SpeechSpan | None]
     started: asyncio.Event
 
     async def close(self) -> None:
         self.task.cancel()
         (result,) = await asyncio.gather(self.task, return_exceptions=True)
-        if isinstance(result, _SpeechSpan):
+        if isinstance(result, SpeechSpan):
             await result.aclose()
         else:
             pass
@@ -744,12 +752,12 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             else:
                 pass
 
-    async def _speech_spans(
+    async def speech_spans(
         self,
         deltas: AsyncIterator[TimedChunk],
         turn: int,
         trace_emit: ChunkEmitter | None,
-    ) -> AsyncGenerator[_SpeechSpan, None]:
+    ) -> AsyncGenerator[SpeechSpan, None]:
         reply_text = ""
         delta_styles: list[tuple[int, str | None]] = []
         async for span, ends_sentence in sentences(
@@ -799,7 +807,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                 trace = SpeechSpanTrace(trace_emit, turn, len(reply_text))
                 trace.mark("speech.span_ready")
                 audio = self.speak(sentence, language, style, trace=trace)
-            yield _SpeechSpan(
+            yield SpeechSpan(
                 len(reply_text),
                 language,
                 ends_heard_sentence,
@@ -817,16 +825,18 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             self.config.sentence_pause_ms * self.sample_rate_hz / 1000
         )
         follows_sentence_end = True
-        prefetch: _SpeechPrefetch | None = None
-        preparing: _SpeechPrefetch | None = None
+        prefetch: SpeechPrefetch | None = None
+        preparing: SpeechPrefetch | None = None
         trace_emit = emit if self.trace_enabled else None
-        async with aclosing(self._speech_spans(deltas, turn, trace_emit)) as spans:
+        async with aclosing(self.speech_spans(deltas, turn, trace_emit)) as spans:
 
-            async def prepare_next(started: asyncio.Event) -> _SpeechSpan | None:
+            async def prepare_next(started: asyncio.Event) -> SpeechSpan | None:
                 try:
                     span = await anext(spans, None)
                     if span is not None:
                         await self.prepare_span(span, started.set)
+                    else:
+                        pass
                     return span
                 finally:
                     started.set()
@@ -835,9 +845,11 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                 nonlocal prefetch
                 if self.config.prefetch_next and prefetch is None:
                     started = asyncio.Event()
-                    prefetch = _SpeechPrefetch(
+                    prefetch = SpeechPrefetch(
                         asyncio.create_task(prepare_next(started)), started
                     )
+                else:
+                    pass
 
             try:
                 span = await anext(spans, None)
@@ -856,6 +868,8 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                         )
                         if not span.buffered and self.alignment_client is not None:
                             await self.prepare_span(span, start_prefetch)
+                        else:
+                            pass
                         reserve_ms = self.config.timing_startup_reserve_ms
                         if (
                             prefetch is not None
@@ -870,6 +884,8 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                             await asyncio.wait(
                                 (prefetch.task,), timeout=reserve_ms / 1000
                             )
+                        else:
+                            pass
                         audio_start_samples = reply_samples + preceding_pause_samples
 
                         def emit_timing(
@@ -904,6 +920,8 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                                     )
                                     reply_samples += preceding_pause_samples
                                     preceding_pause_samples = 0
+                                else:
+                                    pass
                                 reply_samples += len(samples)
                                 emit(audio_chunk(samples, self.sample_rate_hz, turn))
                                 start_prefetch()
@@ -928,27 +946,39 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                             await preparing.started.wait()
                             if not preparing.task.done():
                                 start_prefetch()
+                            else:
+                                pass
+                        else:
+                            pass
                         span = await preparing.task
                         preparing = None
             finally:
                 if prefetch is not None:
                     await prefetch.close()
+                else:
+                    pass
                 if preparing is not None:
                     await preparing.close()
+                else:
+                    pass
 
     async def prepare_span(
         self,
-        span: _SpeechSpan,
+        span: SpeechSpan,
         on_first_pcm: Callable[[], None] | None = None,
     ) -> None:
         if span.audio is None:
             return
+        else:
+            pass
         audio = span.audio
         try:
             first = await anext(audio, None)
             if first is None:
                 span.audio = None
                 return
+            else:
+                pass
             if on_first_pcm is not None:
                 on_first_pcm()
             else:
@@ -989,18 +1019,26 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                                     span, np.concatenate(buffered), is_final=True
                                 )
                             )
+                        else:
+                            pass
                         break
+                    else:
+                        pass
                     buffered.append(samples)
                     count += len(samples)
                 if count > limit:
                     logger.warning("speech span exceeds the word alignment buffer")
+                else:
+                    pass
+            else:
+                pass
             span.buffered = tuple(buffered)
         except BaseException:
             await audio.aclose()
             raise
 
     async def align_span(
-        self, span: _SpeechSpan, samples: np.ndarray, *, is_final: bool
+        self, span: SpeechSpan, samples: np.ndarray, *, is_final: bool
     ) -> list[AlignmentBoundary]:
         assert self.alignment_client is not None
         if is_final and span.trace is not None:
@@ -1022,7 +1060,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
 
     def emit_word_timing(
         self,
-        span: _SpeechSpan,
+        span: SpeechSpan,
         boundaries: tuple[AlignmentBoundary, ...],
         turn: int,
         audio_start_samples: int,
@@ -1031,6 +1069,8 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
         for word in boundaries:
             if word.text_start_chars is None or word.audio_start_samples is None:
                 continue
+            else:
+                pass
             emit(
                 control_chunk(
                     REPLY_WORD_TIMING,
@@ -1052,3 +1092,5 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
         await self.client.aclose()
         if self.alignment_client is not None:
             await self.alignment_client.aclose()
+        else:
+            pass

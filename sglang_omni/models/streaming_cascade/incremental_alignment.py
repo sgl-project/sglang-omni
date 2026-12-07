@@ -105,12 +105,23 @@ async def incremental_alignment(
             yield AlignedPCM(
                 waveform[committed_samples:],
                 tuple(
-                    boundary
+                    # The final fit can move a word across the committed cut.
+                    # Publish only the suffix; never retime audio already sent.
+                    boundary.model_copy(
+                        update={
+                            "text_start_chars": max(
+                                boundary.text_start_chars, committed_chars
+                            ),
+                            "audio_start_samples": max(
+                                boundary.audio_start_samples, committed_samples
+                            ),
+                        }
+                    )
                     for boundary in final
                     if boundary.text_start_chars is not None
                     and boundary.audio_start_samples is not None
-                    and boundary.text_start_chars >= committed_chars
-                    and boundary.audio_start_samples >= committed_samples
+                    and boundary.text_end_chars > committed_chars
+                    and boundary.audio_end_samples > committed_samples
                 ),
                 is_final=True,
             )

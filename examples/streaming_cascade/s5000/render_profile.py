@@ -214,9 +214,9 @@ def main():
             parser.error(
                 "--timing-startup-reserve-ms requires timed speech and prefetch"
             )
-        config["session_nodes"]["tts"]["timing_startup_reserve_ms"] = (
-            args.timing_startup_reserve_ms
-        )
+        config["session_nodes"]["tts"][
+            "timing_startup_reserve_ms"
+        ] = args.timing_startup_reserve_ms
 
     if args.prefill_history:
         config["session_nodes"]["dialog"]["prefill_history"] = True
@@ -224,21 +224,21 @@ def main():
     if args.min_cjk_clause_chars < 0:
         parser.error("--min-cjk-clause-chars must be nonnegative")
     if args.min_cjk_clause_chars:
-        config["session_nodes"]["tts"]["min_cjk_clause_chars"] = (
-            args.min_cjk_clause_chars
-        )
+        config["session_nodes"]["tts"][
+            "min_cjk_clause_chars"
+        ] = args.min_cjk_clause_chars
     if args.first_cjk_clause_chars is not None:
         if args.first_cjk_clause_chars < 0:
             parser.error("--first-cjk-clause-chars must be nonnegative")
-        config["session_nodes"]["tts"]["first_cjk_clause_chars"] = (
-            args.first_cjk_clause_chars
-        )
+        config["session_nodes"]["tts"][
+            "first_cjk_clause_chars"
+        ] = args.first_cjk_clause_chars
     if args.first_cjk_span_max_chars < 0:
         parser.error("--first-cjk-span-max-chars must be nonnegative")
     if args.first_cjk_span_max_chars:
-        config["session_nodes"]["tts"]["first_cjk_span_max_chars"] = (
-            args.first_cjk_span_max_chars
-        )
+        config["session_nodes"]["tts"][
+            "first_cjk_span_max_chars"
+        ] = args.first_cjk_span_max_chars
     if args.max_cjk_span_chars < 0:
         parser.error("--max-cjk-span-chars must be nonnegative")
     if args.max_cjk_span_chars:

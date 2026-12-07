@@ -7,7 +7,9 @@ import { Settings } from "./settings.js";
 import { CascadeTimeline } from "./timeline.js";
 import { initInterruptFade } from "./interrupt_fade.js";
 
-const JITTER_MS = 300;
+// Keep the production reserve unless a playback comparison explicitly selects a lower one.
+const requestedBufferMs = new URLSearchParams(location.search).get("playbackBufferMs");
+const playbackBufferMs = ["100", "200"].includes(requestedBufferMs) ? Number(requestedBufferMs) : 300;
 function pushPlaybackAudio({ samples, responseId, spanStarts }) {
   mediaGate.audio(samples, responseId, spanStarts);
 }
@@ -464,7 +466,7 @@ async function ensurePlayback(rate) {
   await playbackContext.audioWorklet.addModule("worklet.js");
   playbackNode = new AudioWorkletNode(playbackContext, "playback-processor", {
     outputChannelCount: [1],
-    processorOptions: { initialSamples: Math.max(1, Math.round(playbackContext.sampleRate * JITTER_MS / 1000)) },
+    processorOptions: { initialSamples: Math.max(1, Math.round(playbackContext.sampleRate * playbackBufferMs / 1000)) },
   });
   const context = playbackContext;
   const hasOutputClock = typeof context.getOutputTimestamp === "function";
@@ -842,7 +844,7 @@ ui.timelineClose.addEventListener("click", () => setTimelinePanel(false));
 ui.timelineReply.addEventListener("change", renderTimeline);
 ui.timelineRecord.addEventListener("change", () => timeline.record(ui.timelineRecord.checked));
 ui.timelineExport.addEventListener("click", () => {
-  downloadJson(JSON.stringify(timeline.snapshot(), null, 2), "cascade-timeline.json");
+  downloadJson(JSON.stringify({ ...timeline.snapshot(), playback_buffer_ms: playbackBufferMs }, null, 2), "cascade-timeline.json");
 });
 if (new URLSearchParams(location.search).get("timeline") === "1") {
   ui.timelineRecord.checked = true;
