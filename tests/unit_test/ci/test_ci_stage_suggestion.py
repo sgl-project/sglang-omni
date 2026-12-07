@@ -26,7 +26,9 @@ SHARED_CODE_PATH = "sglang_omni/serve/launcher.py"
 TEST_ONLY_PATH = "tests/unit_test/cpu/test_example.py"
 DOCS_ONLY_PATH = "docs/developer_reference/ci_labels.md"
 MLX_PATH = "sglang_omni_mlx/native/server.py"
+MLX_DOCS_PATH = "sglang_omni_mlx/native/README.md"
 VOXT_DOCS_PATH = "Voxt/README.md"
+VOXT_UPPERCASE_DOCS_PATH = "Voxt/README.MD"
 
 
 @pytest.fixture(scope="module")
@@ -437,6 +439,7 @@ def test_fork_pull_request_with_authorized_ci_approved_and_stage_label_reports_a
         (["run-lint-only"], [DOCS_ONLY_PATH]),
         (["run-mac-ci"], [MLX_PATH]),
         (["run-mac-metal-ci"], [TEST_ONLY_PATH]),
+        (["run-mac-metal-ci"], [MLX_DOCS_PATH]),
     ],
 )
 def test_non_approval_gated_labels_do_not_prompt_for_ci_approved(
@@ -578,3 +581,71 @@ def test_shared_code_fork_with_unit_test_label_separates_approval_paragraph(
     written_body = recording_github.writes[0][2]
     assert "\n\nThis pull request also needs `ci-approved`." in written_body
     assert "for the currently selected CI labels" in written_body
+
+
+def test_uppercase_voxt_markdown_with_ci_approved_still_prompts_for_mac_target(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=["ci-approved"],
+        changed_paths=[VOXT_UPPERCASE_DOCS_PATH],
+        head_repository_full_name=FORK_REPOSITORY,
+        approval_actor="github-actions[bot]",
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    assert "/tag-and-rerun-ci mac" in recording_github.writes[0][2]
+
+
+def test_removing_last_target_label_on_unapproved_fork_does_not_report_all_set(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[{"id": 12, "body": f"{MARKER}\nneeds approval", "user_type": "Bot"}],
+        labels=[],
+        changed_paths=[TEST_ONLY_PATH],
+        head_repository_full_name=FORK_REPOSITORY,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    written_body = recording_github.writes[0][2]
+    assert "No CI target label is selected yet." in written_body
+    assert "All set." not in written_body
+
+
+def test_conflicting_model_labels_on_approved_fork_report_conflict_instead_of_all_set(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[{"id": 13, "body": f"{MARKER}\nneeds approval", "user_type": "Bot"}],
+        labels=[
+            "ci-approved",
+            "run-higgs-tts-3-4b",
+            "run-moss-tts-local-transformer-v1.5",
+        ],
+        changed_paths=[TEST_ONLY_PATH],
+        head_repository_full_name=FORK_REPOSITORY,
+        approval_actor="github-actions[bot]",
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    written_body = recording_github.writes[0][2]
+    assert "CI labels conflict:" in written_body
+    assert "Keep only one tts model label" in written_body
+    assert "All set." not in written_body

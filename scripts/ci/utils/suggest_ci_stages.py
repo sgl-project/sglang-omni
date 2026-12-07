@@ -17,6 +17,7 @@ from resolve_ci_labels import (
     MODEL_DIRECTORY_ROOT,
     RUN_LINT_ONLY_LABEL,
     StageSuggestion,
+    resolve_ci_plan,
     select_workflows,
     suggest_shared_code_targets,
     suggest_stage_targets,
@@ -53,6 +54,8 @@ def build_comment_body(
     has_selected_approval_workflow: bool = False,
     has_unauthorized_approval_label: bool = False,
     missing_target_command: str | None = None,
+    has_ci_approval: bool = False,
+    label_conflict_error: str | None = None,
 ) -> str:
     lines = [COMMENT_MARKER]
     command_suggestions = [
@@ -118,9 +121,22 @@ def build_comment_body(
             lines.append("")
         else:
             pass
-        lines.append(
-            f"CI approval is in place, but no CI target label is selected yet. A maintainer can run `{missing_target_command}`, or add `{RUN_LINT_ONLY_LABEL}` manually if no self-hosted test is needed."
-        )
+        if has_ci_approval:
+            lines.append(
+                f"CI approval is in place, but no CI target label is selected yet. A maintainer can run `{missing_target_command}`, or add `{RUN_LINT_ONLY_LABEL}` manually if no self-hosted test is needed."
+            )
+        else:
+            lines.append(
+                f"No CI target label is selected yet. A maintainer can run `{missing_target_command}`, or add `{RUN_LINT_ONLY_LABEL}` manually if no self-hosted test is needed."
+            )
+    else:
+        pass
+    if label_conflict_error is not None:
+        if len(lines) > 1 and lines[-1] != "":
+            lines.append("")
+        else:
+            pass
+        lines.append(f"CI labels conflict: {label_conflict_error}")
     else:
         pass
     if len(lines) == 1:
@@ -206,11 +222,12 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     runs_omni_ci = any(not is_mlx_only_path(path) for path in changed_paths)
     needs_mac_ci_label = any(
         is_mlx_only_path(path)
-        and not (path.startswith(VOXT_PATH_PREFIX) and path.lower().endswith(".md"))
+        and not (path.startswith(VOXT_PATH_PREFIX) and path.endswith(".md"))
         for path in changed_paths
     )
     touches_mac_metal_paths = any(
-        path.startswith(MLX_PATH_PREFIX) or path == MAC_METAL_CI_WORKFLOW_PATH
+        (path.startswith(MLX_PATH_PREFIX) and not path.endswith(".md"))
+        or path == MAC_METAL_CI_WORKFLOW_PATH
         for path in changed_paths
     )
     selected_workflows = select_workflows(labels)
@@ -230,11 +247,25 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     has_unauthorized_approval_label = needs_ci_approval and APPROVAL_LABEL in labels
     requires_label_gate = runs_omni_ci or needs_mac_ci_label
     has_any_ci_label = bool(selected_workflows) or RUN_LINT_ONLY_LABEL in labels
+    # note (0xtoward): a person can paste the marker, so only a comment the bot wrote is ever rewritten.
+    own_comments = [
+        comment
+        for comment in comments
+        if comment["user_type"] == "Bot" and COMMENT_MARKER in comment["body"]
+    ]
+    label_conflict_error: str | None = None
+    if requires_label_gate and has_any_ci_label:
+        try:
+            resolve_ci_plan(labels, seed=str(pull_request_number))
+        except ValueError as error:
+            label_conflict_error = str(error)
+    else:
+        pass
     if (
-        is_ci_approved
-        and requires_label_gate
+        requires_label_gate
         and not has_any_ci_label
         and not has_target_suggestion
+        and (is_ci_approved or bool(own_comments))
     ):
         missing_target_command: str | None = (
             "/tag-and-rerun-ci mac"
@@ -251,15 +282,14 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         has_selected_approval_workflow=has_selected_approval_workflow,
         has_unauthorized_approval_label=has_unauthorized_approval_label,
         missing_target_command=missing_target_command,
+        has_ci_approval=is_ci_approved,
+        label_conflict_error=label_conflict_error,
     )
-    # note (0xtoward): a person can paste the marker, so only a comment the bot wrote is ever rewritten.
-    own_comments = [
-        comment
-        for comment in comments
-        if comment["user_type"] == "Bot" and COMMENT_MARKER in comment["body"]
-    ]
     has_actionable_notice = (
-        has_target_suggestion or needs_ci_approval or missing_target_command is not None
+        has_target_suggestion
+        or needs_ci_approval
+        or label_conflict_error is not None
+        or (missing_target_command is not None and is_ci_approved)
     )
     if own_comments and own_comments[0]["body"] != body:
         call_github(
