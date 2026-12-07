@@ -36,8 +36,6 @@ type livePieces struct {
 	sumMu       sync.Mutex
 	windows     []summaryWindow
 	summarising bool
-	head        *summaryHead // the summary asked ahead of the end
-	aheadAsks   int          // heads asked since the last window (session.HeadAsks at most)
 }
 
 // pieceTrack is one track's lines recognised so far, the sample they end

@@ -181,65 +181,54 @@ func TestSummaryWindowsAsTurns(t *testing.T) {
 	}
 }
 
-// TestSummaryAskedAhead: while the meeting records, the settled lines
-// shorter than a window are summarised ahead of the end, as a dictation's
-// head start; the summary after the meeting takes that answer when
-// nothing was said since, and asks again when a line was.
-func TestSummaryAskedAhead(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		extra bool
-		want  int // summary requests in all
-	}{{"nothing said since", false, 1}, {"a line since", true, 2}} {
-		t.Run(c.name, func(t *testing.T) {
-			text := func(i int) string { return fmt.Sprintf("line %d", i) }
-			var rows []store.MeetingSegment
-			var live []Segment
-			fixed := map[string]string{}
-			for i := range 3 {
-				rows = append(rows, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Speaker: "me", StartMS: int64(i) * 1000, EndMS: int64(i)*1000 + 500, Text: text(i), Final: true})
-				live = append(live, Segment{Source: SourceMic, Speaker: "me", Start: time.Duration(i) * time.Second, End: time.Duration(i)*time.Second + 500*time.Millisecond, Text: text(i)})
-				fixed[text(i)] = text(i)
-			}
-			if c.extra {
-				rows = append(rows, store.MeetingSegment{Idx: 3, Source: store.SegmentMic, Speaker: "me", StartMS: 3000, EndMS: 3500, Text: "said at the end", Final: true})
-			}
-			m, repo, _ := correctFixture(t, rows...)
-			chat := &turnsChat{}
-			m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
-			l := &livePieces{meeting: "m", all: true, tracks: map[Source]*pieceTrack{SourceMic: {segs: live, done: rateSamples(10 * time.Second)}}}
-			m.cfg.livePieces = l
-			m.cfg.correctOverlap = &correctionOverlap{meeting: "m", fixed: fixed}
-			ctx := context.Background()
-			m.summariseSettled(ctx, l)
-			l.wg.Wait()
-			if len(chat.reqs) != 1 {
-				t.Fatalf("%d requests while recording, want the one asked ahead", len(chat.reqs))
-			}
-			if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
-				t.Fatal(err)
-			}
-			if len(chat.reqs) != c.want {
-				t.Errorf("%d summary requests, want %d", len(chat.reqs), c.want)
-			}
-			mt, _, _ := repo.Meeting(ctx, "m")
-			if want := fmt.Sprintf("so far %d", c.want); !strings.Contains(mt.Summary, want) {
-				t.Errorf("summary %s, want %q", mt.Summary, want)
-			}
-		})
+// TestNoSummaryAheadOfTheEnd: settled lines shorter than a window wait
+// for the end; the summary after the meeting asks once for them (revert:
+// the head start asked them while it recorded).
+func TestNoSummaryAheadOfTheEnd(t *testing.T) {
+	m, l, chat := liveSummaryFixture(t, 3, 0)
+	ctx := context.Background()
+	m.summariseSettled(ctx, l)
+	l.wg.Wait()
+	if len(chat.reqs) != 0 {
+		t.Fatalf("%d requests while recording, want none before a window fills", len(chat.reqs))
+	}
+	if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.reqs) != 1 {
+		t.Errorf("%d summary requests, want 1", len(chat.reqs))
 	}
 }
 
-// TestSummaryAskedAheadAfterAWindow: once a window summarised while the
-// meeting records lands, the settled lines after it are asked ahead at
-// once, without waiting for another correction, and the summary at the
-// end takes that answer.
-func TestSummaryAskedAheadAfterAWindow(t *testing.T) {
+// TestSummaryWindowThenRestAtEnd: a full window is summarised while the
+// meeting records, the line after it only at the end, as the turn after
+// the window.
+func TestSummaryWindowThenRestAtEnd(t *testing.T) {
+	// A window is three lines of four words ("Me", "：", "line", i).
+	m, l, chat := liveSummaryFixture(t, 4, 12)
+	ctx := context.Background()
+	m.summariseSettled(ctx, l)
+	l.wg.Wait()
+	if len(l.windows) != 1 || len(chat.reqs) != 1 {
+		t.Fatalf("%d windows, %d requests while recording; want the window alone", len(l.windows), len(chat.reqs))
+	}
+	if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.reqs) != 2 || len(chat.reqs[1].Messages) < 4 {
+		t.Errorf("%d summary requests, the last with %d messages; want the rest after the window's turn", len(chat.reqs), len(chat.reqs[len(chat.reqs)-1].Messages))
+	}
+}
+
+// liveSummaryFixture is a meeting of n settled mic lines pieced while it
+// records, with summary windows of window words (0: Voxt's).
+func liveSummaryFixture(t *testing.T, n, window int) (*Manager, *livePieces, *turnsChat) {
+	t.Helper()
 	text := func(i int) string { return fmt.Sprintf("line %d", i) }
 	var rows []store.MeetingSegment
 	var live []Segment
 	fixed := map[string]string{}
-	for i := range 4 {
+	for i := range n {
 		rows = append(rows, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Speaker: "me", StartMS: int64(i) * 1000, EndMS: int64(i)*1000 + 500, Text: text(i), Final: true})
 		live = append(live, Segment{Source: SourceMic, Speaker: "me", Start: time.Duration(i) * time.Second, End: time.Duration(i)*time.Second + 500*time.Millisecond, Text: text(i)})
 		fixed[text(i)] = text(i)
@@ -247,57 +236,11 @@ func TestSummaryAskedAheadAfterAWindow(t *testing.T) {
 	m, _, _ := correctFixture(t, rows...)
 	chat := &turnsChat{}
 	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
-	// A window is three lines of four words ("Me", "：", "line", i).
-	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{SummaryWindowWords: 12} }
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{SummaryWindowWords: window} }
 	l := &livePieces{meeting: "m", all: true, tracks: map[Source]*pieceTrack{SourceMic: {segs: live, done: rateSamples(10 * time.Second)}}}
 	m.cfg.livePieces = l
 	m.cfg.correctOverlap = &correctionOverlap{meeting: "m", fixed: fixed}
-	ctx := context.Background()
-	m.summariseSettled(ctx, l)
-	l.wg.Wait()
-	if len(l.windows) != 1 || len(chat.reqs) != 2 {
-		t.Fatalf("%d windows, %d requests while recording; want a window, then its last line asked ahead", len(l.windows), len(chat.reqs))
-	}
-	if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
-		t.Fatal(err)
-	}
-	if len(chat.reqs) != 2 {
-		t.Errorf("%d summary requests, want the two asked while recording", len(chat.reqs))
-	}
-}
-
-// TestSummaryAskedAheadAtMostHeadAsks: the summary is asked ahead as
-// often as a dictation's head start asks (clean.headAsks) between two
-// windows, however many lines settle.
-func TestSummaryAskedAheadAtMostHeadAsks(t *testing.T) {
-	m, _, _ := correctFixture(t)
-	chat := &turnsChat{}
-	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
-	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{HeadAsks: 2} }
-	track := &pieceTrack{done: rateSamples(10 * time.Second)}
-	l := &livePieces{meeting: "m", all: true, tracks: map[Source]*pieceTrack{SourceMic: track}}
-	m.cfg.livePieces = l
-	o := &correctionOverlap{meeting: "m", fixed: map[string]string{}}
-	m.cfg.correctOverlap = o
-	var asked int // the log's lines for them, with their tokens: what asking ahead costs
-	var logMu sync.Mutex
-	m.cfg.Log = func(msg string) {
-		logMu.Lock()
-		defer logMu.Unlock()
-		if strings.Contains(msg, "asked ahead") && strings.Contains(msg, " cached, ") {
-			asked++
-		}
-	}
-	for i := range 4 {
-		text := fmt.Sprintf("line %d", i)
-		track.segs = append(track.segs, Segment{Source: SourceMic, Speaker: "me", Start: time.Duration(i) * time.Second, End: time.Duration(i)*time.Second + 500*time.Millisecond, Text: text})
-		o.fixed[text] = text
-		m.summariseSettled(context.Background(), l)
-		l.wg.Wait()
-	}
-	if len(chat.reqs) != 2 || asked != 2 {
-		t.Errorf("%d summaries asked ahead, %d logged with their tokens; want 2", len(chat.reqs), asked)
-	}
+	return m, l, chat
 }
 
 // summaryFixture is a meeting of n lines of five words, with summary

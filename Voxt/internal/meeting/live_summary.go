@@ -17,7 +17,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -35,17 +34,6 @@ type summaryWindow struct {
 	keys   map[lineKey]bool
 	ask    llm.Message // its request's user message
 	output string
-}
-
-// summaryHead is the summary asked ahead of the meeting's end, as a
-// dictation's head start asks its clean-up at a pause: of every settled
-// line after the windows, as the turn after them. The summary after the
-// meeting takes it when nothing was said since (its rest is the same).
-type summaryHead struct {
-	windows int    // how many windows it follows
-	record  string // the lines it summarised
-	out     string // its answer; empty when the request failed
-	done    chan struct{}
 }
 
 // windowTurns is the windows as the turns of the summary's conversation.
@@ -178,8 +166,7 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 	lines := l.settled(o)
 	// shortcut: the labels are Me and Them; a speaker renamed while the meeting records is named only in the tail.
 	if compose.Words(TranscriptRecord(lines, nil)) <= window {
-		done()
-		m.askAhead(ctx, l, cfg, lines)
+		done() // the rest is summarised after the meeting
 		return
 	}
 	n := 1
@@ -192,7 +179,7 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 		defer func() {
 			done()
 			if landed {
-				m.summariseSettled(ctx, l) // the lines after it may be asked ahead
+				m.summariseSettled(ctx, l) // the lines after it may fill the next window
 			}
 		}()
 		chat, err := cfg.LLM(ctx, cfg.Settings().LLM)
@@ -221,85 +208,6 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 			cfg.Log(fmt.Sprintf("meeting summary window of %d lines while recording (%d prompt, %d cached, %d output tokens)", len(lines), u.PromptTokens, u.CachedTokens, u.CompletionTokens))
 		}
 	})
-}
-
-// askAhead asks the summary of lines, the settled lines after the
-// windows, in the background, unless it was asked of the same lines, or
-// a head is still in flight (once it lands it looks again), or it was
-// asked as often as a dictation's head start is (clean.headAsks) since
-// the last window.
-func (m *Manager) askAhead(ctx context.Context, l *livePieces, cfg Config, lines []Segment) {
-	if cfg.tuning().SummarySeparate || len(lines) == 0 {
-		return
-	}
-	record := TranscriptRecord(lines, nil)
-	l.sumMu.Lock()
-	if h := l.head; h != nil {
-		select {
-		case <-h.done:
-		default:
-			l.sumMu.Unlock()
-			return
-		}
-		if h.record == record && h.windows == len(l.windows) {
-			l.sumMu.Unlock()
-			return
-		}
-	}
-	if l.head == nil || l.head.windows != len(l.windows) {
-		l.aheadAsks = 0
-	}
-	if l.aheadAsks >= settings.Or(cfg.clean().HeadAsks, session.HeadAsks) {
-		l.sumMu.Unlock()
-		return
-	}
-	l.aheadAsks++
-	h := &summaryHead{windows: len(l.windows), record: record, done: make(chan struct{})}
-	turns := windowTurns(l.windows)
-	l.head = h
-	l.sumMu.Unlock()
-	l.wg.Go(func() {
-		defer m.summariseSettled(ctx, l) // lines may have settled while it ran
-		defer close(h.done)
-		chat, err := cfg.LLM(ctx, cfg.Settings().LLM)
-		if err != nil || chat == nil {
-			return
-		}
-		_, out, u, err := summaryTurn(ctx, chat, cfg.Settings().Prompt, m.mainLanguage(), turns, record)
-		if err != nil {
-			return
-		}
-		l.sumMu.Lock()
-		h.out = out
-		l.sumMu.Unlock()
-		if cfg.Log != nil {
-			cfg.Log(fmt.Sprintf("meeting summary asked ahead of the end, of %d lines after %d windows (%d prompt, %d cached, %d output tokens)", len(lines), h.windows, u.PromptTokens, u.CachedTokens, u.CompletionTokens))
-		}
-	})
-}
-
-// aheadSummary is the summary asked ahead of meeting id's end when it
-// followed the same windows and summarised record, the rest; it waits for
-// one in flight.
-func (m *Manager) aheadSummary(ctx context.Context, id string, windows int, record string) (string, bool) {
-	l := m.piecesFor(id)
-	if l == nil {
-		return "", false
-	}
-	l.sumMu.Lock()
-	h := l.head
-	l.sumMu.Unlock()
-	if h == nil || h.windows != windows || h.record != record {
-		return "", false
-	}
-	select {
-	case <-h.done:
-	case <-ctx.Done():
-		return "", false
-	}
-	l.sumMu.Lock()
-	defer l.sumMu.Unlock()
-	return h.out, h.out != ""
 }
 
 // liveWindows is the windows of meeting id summarised while it recorded
