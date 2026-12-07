@@ -80,7 +80,11 @@ func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
 		{ID: "m-none", Title: "No summary"},
 	} {
 		m.CreatedAt, m.Status, m.Mode = time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC), store.MeetingDone, store.MeetingModeMeeting
-		if _, err := repo.CreateMeeting(ctx, m); err != nil {
+		rec, err := repo.CreateMeeting(ctx, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.AppendSegments(ctx, rec.Seq, []store.MeetingSegment{{Source: store.SegmentMic, Text: "budget review", StartMS: 0, EndMS: 1000}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -113,6 +117,15 @@ func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
 	frames(tt)
 	if data, err := os.ReadFile(filepath.Join(dir, "Weekly sync.md")); name != "Weekly sync.md" || err != nil || string(data) != want {
 		t.Errorf("exported %q: %q %v", name, data, err)
+	}
+	// The transcript's Markdown starts with the summary.
+	if err := tt.ClickControl("Export transcript"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	choose(t, tt, "Export Markdown…")
+	if data, _ := os.ReadFile(filepath.Join(dir, name)); !strings.HasPrefix(string(data), want+"\n\n## Transcript\n\n") || !strings.Contains(string(data), "budget review") {
+		t.Errorf("the transcript's Markdown: %q", data)
 	}
 
 	a.openMeetingDetail("m-none")

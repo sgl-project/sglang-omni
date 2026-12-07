@@ -291,6 +291,10 @@ func (a *app) saveMeetingExport(id string, format meetingExportFormat) {
 		name, text = filename+".txt", meeting.ExportTxt(segments, names)
 	case meetingExportMarkdown:
 		name, text = filename+".md", meeting.ExportMarkdown(title, segments, names)
+		if summary := meetingSummaryMarkdown(detail); summary != "" {
+			// The summary and its to-dos first, the transcript under them.
+			text = summary + "\n\n## " + i18n.T("Transcript") + "\n\n" + meeting.ExportMarkdown("", segments, names)
+		}
 	case meetingExportSummary:
 		name, text, heading = filename+".md", meetingSummaryMarkdown(detail), i18n.T("Export summary")
 	default:
