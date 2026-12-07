@@ -2,11 +2,13 @@ package meeting
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
@@ -15,7 +17,13 @@ var livePieceRule = asr.Pieces{Min: 10 * time.Second, Max: 25 * time.Second, Pau
 func liveFixture(t *testing.T, tuning settings.MeetingTuning) (*Manager, *overlapFileASR, *liveFakeStreamer) {
 	t.Helper()
 	file, streamer := &overlapFileASR{}, &liveFakeStreamer{}
+	db, err := sqlitestore.Open(context.Background(), filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
 	m := NewManager(Config{
+		Store:    db.Meetings(), // the stream's own lines are written as they come
 		Settings: func() settings.Meeting { return settings.Meeting{} },
 		Tuning:   func() settings.MeetingTuning { return tuning },
 		ASR: func(context.Context, Source) (TrackASR, error) {
@@ -45,8 +53,12 @@ func TestTrackPiecesReachTheMeeting(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.tracks[SourceMic].done = samplesAt(5 * time.Second)
+	// The piece comes after the speech it covers: words over silence make no line.
+	if err := tr.onPCM(ctx, speechPCM(24*time.Second, asr.SampleRate)); err != nil {
+		t.Fatal(err)
+	}
 	streamer.streams[0].events <- piece("one", 20*time.Second)
-	if err := tr.onPCM(ctx, speechPCM(25*time.Second, asr.SampleRate)); err != nil { // speech: words over silence make no line
+	if err := tr.onPCM(ctx, speechPCM(time.Second, asr.SampleRate)); err != nil {
 		t.Fatal(err)
 	}
 	head, after := l.take(SourceMic, nil)
@@ -241,9 +253,12 @@ func TestPieceEchoDropped(t *testing.T) {
 	}
 	tr.fileReq.Hints = []string{"Kubernetes", "FlashAttention"}
 	tr.fileReq.Prompt = "This meeting is about the release of the new speech model and its training data."
+	if err := tr.onPCM(ctx, speechPCM(24*time.Second, asr.SampleRate)); err != nil { // speech: the echo, not silence, drops it
+		t.Fatal(err)
+	}
 	streamer.streams[0].events <- piece("Kubernetes FlashAttention", 10*time.Second)
 	streamer.streams[0].events <- piece("Kubernetes FlashAttention "+tr.fileReq.Prompt, 20*time.Second)
-	if err := tr.onPCM(ctx, speechPCM(25*time.Second, asr.SampleRate)); err != nil { // speech: the echo, not silence, drops it
+	if err := tr.onPCM(ctx, speechPCM(time.Second, asr.SampleRate)); err != nil {
 		t.Fatal(err)
 	}
 	if head, _ := l.take(SourceMic, nil); len(head) != 0 {
