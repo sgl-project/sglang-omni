@@ -51,6 +51,10 @@ type Manager struct {
 	// summarizing holds the meetings whose transcript is being corrected
 	// and summarized after they ended (Summarizing).
 	summarizing map[string]bool
+	// ended holds the work a meeting did while it recorded once the next
+	// meeting took cfg's livePieces and correctOverlap: its final pass,
+	// correction and summary still use it (piecesFor, overlapFor).
+	ended map[string]endedWork
 }
 
 // NewManager returns a meeting manager from cfg.

@@ -88,7 +88,11 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		}
 		from := base
 		base += share
-		head, after := live.take(src)
+		var speech []vad.Segment
+		if ts != nil {
+			speech = ts.speech
+		}
+		head, after := live.take(src, speech)
 		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, mode.Diarize(), head, after, func(p float64) {
 			if onProgress != nil {
 				onProgress(from + p*share)

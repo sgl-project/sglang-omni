@@ -77,9 +77,10 @@ func (o *correctionOverlap) speculate(cfg Config, segs []Segment) {
 // before it (a meeting is a long dictation, behavior.md 5.31c).
 func (m *Manager) feedCorrection(id string, segs []Segment) {
 	m.mu.Lock()
-	o, cfg := m.cfg.correctOverlap, m.cfg
+	cfg := m.cfg
 	m.mu.Unlock()
-	if o == nil || o.meeting != id || len(segs) == 0 {
+	o := m.overlapFor(id)
+	if o == nil || len(segs) == 0 {
 		return
 	}
 	rows := make([]store.MeetingSegment, 0, len(segs))

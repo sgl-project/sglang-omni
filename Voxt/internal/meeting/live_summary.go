@@ -122,8 +122,8 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 	m.mu.Lock()
 	cfg := m.cfg
 	m.mu.Unlock()
-	o := cfg.correctOverlap
-	if !l.all || o == nil || o.meeting != l.meeting {
+	o := m.overlapFor(l.meeting)
+	if !l.all || o == nil {
 		return
 	}
 	l.sumMu.Lock()
@@ -246,10 +246,8 @@ func (m *Manager) askAhead(ctx context.Context, l *livePieces, cfg Config, lines
 // followed the same windows and summarised record, the rest; it waits for
 // one in flight.
 func (m *Manager) aheadSummary(ctx context.Context, id string, windows int, record string) (string, bool) {
-	m.mu.Lock()
-	l := m.cfg.livePieces
-	m.mu.Unlock()
-	if l == nil || l.meeting != id {
+	l := m.piecesFor(id)
+	if l == nil {
 		return "", false
 	}
 	l.sumMu.Lock()
@@ -271,13 +269,16 @@ func (m *Manager) aheadSummary(ctx context.Context, id string, windows int, reco
 // liveWindows is the windows of meeting id summarised while it recorded
 // that its final lines still match, in order, and the lines they hold: a
 // window is kept while every final line in its span is one it summarised
-// (an echo it held may have gone).
+// and every line it summarised is still there (an echo of the other track
+// it held may have gone: its summary would put their words in your mouth).
 func (m *Manager) liveWindows(id string, final []Segment) ([]summaryWindow, map[lineKey]bool) {
-	m.mu.Lock()
-	l := m.cfg.livePieces
-	m.mu.Unlock()
-	if l == nil || l.meeting != id {
+	l := m.piecesFor(id)
+	if l == nil {
 		return nil, nil
+	}
+	have := map[lineKey]bool{}
+	for _, s := range final {
+		have[keyOf(s)] = true
 	}
 	l.sumMu.Lock()
 	windows := slices.Clone(l.windows)
@@ -291,7 +292,10 @@ func (m *Manager) liveWindows(id string, final []Segment) ([]summaryWindow, map[
 			last = max(last, time.Duration(k.start)*time.Millisecond)
 		}
 		ok := true
-		for ; i < len(final) && final[i].Start <= last; i++ {
+		for k := range w.keys {
+			ok = ok && have[k]
+		}
+		for ; ok && i < len(final) && final[i].Start <= last; i++ {
 			if !w.keys[keyOf(final[i])] {
 				ok = false
 				break

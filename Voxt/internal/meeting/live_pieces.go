@@ -8,11 +8,14 @@ package meeting
 // land.
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 // pieceGap is how far a piece may start past the last one's end and still
@@ -43,6 +46,7 @@ type pieceTrack struct {
 	segs   []Segment
 	done   int
 	broken bool
+	empty  []vad.Segment // the pieces with no words, in samples
 }
 
 // startLivePieces collects the lines of the tracks of the meeting id
@@ -96,7 +100,58 @@ func (m *Manager) armWhileRecording(id string, mode Mode) {
 		}
 		return
 	}
+	m.setWork(id, l, o)
+}
+
+// endedWork is a meeting's pieces and correction, kept once the next
+// meeting has taken cfg's slots.
+type endedWork struct {
+	l *livePieces
+	o *correctionOverlap
+}
+
+// setWork makes l and o the work of meeting id, the one recording; the
+// work in cfg's slots of a meeting still finishing moves to m.ended. m.mu
+// is held.
+func (m *Manager) setWork(id string, l *livePieces, o *correctionOverlap) {
+	keep := func(prev string, w endedWork) {
+		if prev == "" || prev == id {
+			return
+		}
+		if m.ended == nil {
+			m.ended = map[string]endedWork{}
+		}
+		e := m.ended[prev]
+		e.l, e.o = cmp.Or(e.l, w.l), cmp.Or(e.o, w.o)
+		m.ended[prev] = e
+	}
+	if p := m.cfg.livePieces; p != nil {
+		keep(p.meeting, endedWork{l: p})
+	}
+	if p := m.cfg.correctOverlap; p != nil {
+		keep(p.meeting, endedWork{o: p})
+	}
 	m.cfg.livePieces, m.cfg.correctOverlap = l, o
+}
+
+// piecesFor is meeting id's pieces, nil when it has none.
+func (m *Manager) piecesFor(id string) *livePieces {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if l := m.cfg.livePieces; l != nil && l.meeting == id {
+		return l
+	}
+	return m.ended[id].l
+}
+
+// overlapFor is meeting id's correction asked ahead, nil when it has none.
+func (m *Manager) overlapFor(id string) *correctionOverlap {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if o := m.cfg.correctOverlap; o != nil && o.meeting == id {
+		return o
+	}
+	return m.ended[id].o
 }
 
 // addPiece adds a piece of a track's stream to the meeting's pieces, then
@@ -128,6 +183,7 @@ func (l *livePieces) add(seg Segment) bool {
 	}
 	tr.done = max(tr.done, samplesAt(seg.End))
 	if seg.Text == "" {
+		tr.empty = append(tr.empty, vad.Segment{Start: samplesAt(seg.Start), End: samplesAt(seg.End)})
 		return false
 	}
 	tr.segs = append(tr.segs, seg)
@@ -150,17 +206,34 @@ func (m *Manager) dropWhileRecordingLocked() {
 
 // dropLivePieces clears the pieces once the final pass has taken what
 // they recognised (or failed).
-func (m *Manager) dropLivePieces() {
+func (m *Manager) dropLivePieces(id string) {
 	m.mu.Lock()
-	l := m.cfg.livePieces
-	m.cfg.livePieces = nil
+	var l *livePieces
+	if l = m.cfg.livePieces; l != nil && l.meeting == id {
+		m.cfg.livePieces = nil
+	} else if e, ok := m.ended[id]; ok {
+		l, e.l = e.l, nil
+		m.setEnded(id, e)
+	}
 	m.mu.Unlock()
 	l.discard()
 }
 
+// setEnded keeps e as meeting id's ended work, or forgets it when empty.
+// m.mu is held.
+func (m *Manager) setEnded(id string, e endedWork) {
+	if e.l == nil && e.o == nil {
+		delete(m.ended, id)
+	} else {
+		m.ended[id] = e
+	}
+}
+
 // take returns src's lines so far and the sample the final pass starts
-// at; nil for a track recognised only at the end.
-func (l *livePieces) take(src Source) ([]Segment, int) {
+// at; nil for a track recognised only at the end. A piece that came back
+// with no words where the track has speech is recognised again, with
+// all after it: the final pass starts there.
+func (l *livePieces) take(src Source, speech []vad.Segment) ([]Segment, int) {
 	if l == nil {
 		return nil, 0
 	}
@@ -170,7 +243,20 @@ func (l *livePieces) take(src Source) ([]Segment, int) {
 	if tr == nil {
 		return nil, 0
 	}
-	return append([]Segment(nil), tr.segs...), tr.done
+	from := tr.done
+	for _, e := range tr.empty {
+		if slices.ContainsFunc(speech, func(s vad.Segment) bool { return s.Start < e.End && s.End > e.Start }) {
+			from = e.Start
+			break
+		}
+	}
+	var head []Segment
+	for _, s := range tr.segs {
+		if samplesAt(s.End) <= from {
+			head = append(head, s)
+		}
+	}
+	return head, from
 }
 
 // discard stops the summary windows in flight: the meeting is over.

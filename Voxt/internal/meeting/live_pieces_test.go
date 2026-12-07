@@ -7,6 +7,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 var livePieceRule = asr.Pieces{Min: 10 * time.Second, Max: 25 * time.Second, PauseMin: 300 * time.Millisecond}
@@ -48,7 +49,7 @@ func TestTrackPiecesReachTheMeeting(t *testing.T) {
 	if err := tr.onPCM(ctx, silencePCM(25*time.Second, asr.SampleRate)); err != nil {
 		t.Fatal(err)
 	}
-	head, after := l.take(SourceMic)
+	head, after := l.take(SourceMic, nil)
 	if len(head) != 1 || head[0].Text != "one" || head[0].Start != 5*time.Second || head[0].End != 25*time.Second || head[0].Speaker != "me" {
 		t.Fatalf("pieces %+v, want one line from 5 s to 25 s, mine", head)
 	}
@@ -97,7 +98,7 @@ func TestLivePiecesLeaveTheRestToTheFinalPass(t *testing.T) {
 	s := time.Second
 	l.add(Segment{Source: SourceMic, Start: 0, End: 25 * s, Text: "one"})
 	l.add(Segment{Source: SourceMic, Start: 25 * s, End: 50 * s, Text: "two"})
-	head, after := l.take(SourceMic)
+	head, after := l.take(SourceMic, nil)
 	ctx := context.Background()
 	ts, err := findTrackSpeech(ctx, m.cfg, dir, SourceMic)
 	if err != nil {
@@ -123,7 +124,7 @@ func TestLivePiecesStopAtAGap(t *testing.T) {
 	l.add(Segment{Source: SourceMic, Start: 25*s + 500*time.Millisecond, End: 40 * s, Text: "two"}) // a pause's restart
 	l.add(Segment{Source: SourceMic, Start: 50 * s, End: 70 * s, Text: "three"})
 	l.add(Segment{Source: SourceMic, Start: 70 * s, End: 90 * s, Text: "four"})
-	head, after := l.take(SourceMic)
+	head, after := l.take(SourceMic, nil)
 	if len(head) != 2 || head[1].Text != "two" || after != samplesAt(40*s) {
 		t.Fatalf("%d lines up to sample %d, want 2 up to 40 s", len(head), after)
 	}
@@ -198,5 +199,45 @@ func TestFeedCorrection(t *testing.T) {
 	}
 	if got := o.take()["Box four"]; got != "Voxt four" {
 		t.Errorf("the line after the piece: %q", got)
+	}
+}
+
+// TestPieceWithSpeechButNoWordsAgain: a piece that came back with no words
+// where the track has speech is recognised again by the final pass, from
+// there on; one over silence is not.
+func TestPieceWithSpeechButNoWordsAgain(t *testing.T) {
+	l := &livePieces{tracks: map[Source]*pieceTrack{SourceMic: {}}}
+	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
+	for _, s := range []Segment{{Source: SourceMic, End: sec(10), Text: "one"}, {Source: SourceMic, Start: sec(10), End: sec(20)}, {Source: SourceMic, Start: sec(20), End: sec(30), Text: "three"}} {
+		l.add(s)
+	}
+	if head, from := l.take(SourceMic, []vad.Segment{{Start: samplesAt(sec(2)), End: samplesAt(sec(8))}}); len(head) != 2 || from != samplesAt(sec(30)) {
+		t.Errorf("silence in the empty piece: %d lines, from %d; want 2, from 30 s", len(head), from)
+	}
+	if head, from := l.take(SourceMic, []vad.Segment{{Start: samplesAt(sec(12)), End: samplesAt(sec(15))}}); len(head) != 1 || from != samplesAt(sec(10)) {
+		t.Errorf("speech in the empty piece: %d lines, from %d; want 1, from 10 s", len(head), from)
+	}
+}
+
+// TestPieceEchoDropped: a piece that only repeats the dictionary, as a
+// model may over silence, is no words, as the final pass's lines are.
+func TestPieceEchoDropped(t *testing.T) {
+	m, _, streamer := liveFixture(t, settings.MeetingTuning{})
+	m.timeline = newTimeline(time.Now, time.Now())
+	m.timeline.Begin(SourceMic, "job", 0)
+	l := m.startLivePieces("m1", ModeRecording)
+	m.cfg.livePieces = l
+	ctx := context.Background()
+	tr, err := m.newTrackTranscriber(ctx, SourceMic, "job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.fileReq.Hints = []string{"Kubernetes", "FlashAttention"}
+	streamer.streams[0].events <- piece("Kubernetes FlashAttention", 20*time.Second)
+	if err := tr.onPCM(ctx, silencePCM(25*time.Second, asr.SampleRate)); err != nil {
+		t.Fatal(err)
+	}
+	if head, _ := l.take(SourceMic, nil); len(head) != 0 {
+		t.Errorf("lines %+v, want the echo dropped", head)
 	}
 }

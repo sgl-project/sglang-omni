@@ -68,6 +68,11 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 		}
 	} else {
 		sum, err = summaryInTurns(ctx, chat, tpl, mainLang, windowTurns(done), record, window)
+		if err != nil && ctx.Err() == nil {
+			// One window at a time, then joined: no request holds more than a window.
+			m.warn("summary in turns: " + err.Error())
+			sum, err = summaryAfter(ctx, chat, tpl, mainLang, windowOutputs(done), record, window, m.cfg.together())
+		}
 	}
 	if err != nil {
 		if activeID == meetingID {

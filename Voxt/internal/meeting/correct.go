@@ -71,11 +71,9 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	if m.cfg.LLM == nil {
 		return fmt.Errorf("meeting: no language model")
 	}
-	m.mu.Lock()
-	overlap := m.cfg.correctOverlap
-	m.mu.Unlock()
+	overlap := m.overlapFor(id)
 	var speculative map[string]string
-	if overlap != nil && overlap.meeting == id {
+	if overlap != nil {
 		speculative = overlap.take()
 	}
 	currentSettings := m.cfg.Settings()
@@ -90,7 +88,7 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	fixed := map[int]string{}
 	var firstErr error
 	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), clean: m.cfg.clean(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
-	if overlap != nil && overlap.meeting == id && !c.clean.SeparateParts {
+	if overlap != nil && !c.clean.SeparateParts {
 		c.turns = overlap.liveTurns // the rest joins the conversation of the pieces corrected while it recorded
 	}
 	var rest []store.MeetingSegment

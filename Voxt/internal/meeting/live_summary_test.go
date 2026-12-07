@@ -121,12 +121,16 @@ func TestSummaryReadsTheMeetingInOrder(t *testing.T) {
 type turnsChat struct {
 	mu   sync.Mutex
 	reqs []llm.Request
+	fail func(llm.Request) bool // nil: none fails
 }
 
 func (c *turnsChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.reqs = append(c.reqs, req)
+	if c.fail != nil && c.fail(req) {
+		return llm.Response{}, fmt.Errorf("context too long")
+	}
 	return llm.Response{Text: fmt.Sprintf(`{"transcript_summary":{"title":"T","content":"so far %d"},"todo_list":[]}`, len(c.reqs))}, nil
 }
 
@@ -282,5 +286,92 @@ func TestSummaryAskedAheadAtMostHeadAsks(t *testing.T) {
 	}
 	if len(chat.reqs) != 2 {
 		t.Errorf("%d summaries asked ahead, want 2", len(chat.reqs))
+	}
+}
+
+// summaryFixture is a meeting of n lines of five words, with summary
+// windows of three lines.
+func summaryFixture(t *testing.T, n int) (*Manager, store.Meetings, *turnsChat) {
+	var rows []store.MeetingSegment
+	for i := range n {
+		rows = append(rows, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Speaker: "me", StartMS: int64(i) * 1000, EndMS: int64(i)*1000 + 500, Text: fmt.Sprintf("line %d %s", i, strings.Repeat("x", 50)), Final: true})
+	}
+	m, repo, _ := correctFixture(t, rows...)
+	chat := &turnsChat{}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{SummaryWindowWords: 15} }
+	return m, repo, chat
+}
+
+// TestSummaryTurnsCarryOnlyTheLast: each window after the first carries
+// only the turn before it, whose answer sums up the meeting so far, so a
+// request holds at most two windows however long the meeting.
+func TestSummaryTurnsCarryOnlyTheLast(t *testing.T) {
+	m, _, chat := summaryFixture(t, 12)
+	if err := m.GenerateMeetingSummary(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for _, req := range chat.reqs {
+		got = append(got, len(req.Messages))
+	}
+	if fmt.Sprint(got) != "[1 3 3 3]" {
+		t.Errorf("messages per request %v, want [1 3 3 3]", got)
+	}
+}
+
+// TestSummaryFallsBackToWindows: when a window's turn fails (a model whose
+// context it does not fit), the meeting is still summarised, one window
+// at a time and then joined, as it was before the turns.
+func TestSummaryFallsBackToWindows(t *testing.T) {
+	m, repo, chat := summaryFixture(t, 6)
+	chat.fail = func(req llm.Request) bool { return len(req.Messages) > 1 }
+	ctx := context.Background()
+	if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
+		t.Fatal(err)
+	}
+	if mt, _, _ := repo.Meeting(ctx, "m"); !strings.Contains(mt.Summary, "so far") {
+		t.Errorf("no summary: %q", mt.Summary)
+	}
+}
+
+// TestLiveWindowLosesAnEcho: a window summarised while the meeting
+// recorded is not reused once a line it summarised is gone (an echo of
+// the other track, dropped at the end): its summary has their words.
+func TestLiveWindowLosesAnEcho(t *testing.T) {
+	m, _, _ := correctFixture(t)
+	line := func(i int, src Source) Segment {
+		return Segment{Source: src, Speaker: "me", Start: time.Duration(i) * time.Second, End: time.Duration(i)*time.Second + 500*time.Millisecond, Text: fmt.Sprintf("line %d", i)}
+	}
+	kept, echo := line(0, SourceMic), line(1, SourceMic)
+	l := &livePieces{meeting: "m", windows: []summaryWindow{{keys: map[lineKey]bool{keyOf(kept): true, keyOf(echo): true}, output: "S"}}}
+	m.cfg.livePieces = l
+	if got, _ := m.liveWindows("m", []Segment{kept, echo}); len(got) != 1 {
+		t.Fatalf("%d windows with every line there, want 1", len(got))
+	}
+	if got, _ := m.liveWindows("m", []Segment{kept}); len(got) != 0 {
+		t.Errorf("%d windows after the echo went, want 0", len(got))
+	}
+}
+
+// TestBackToBackMeetingsKeepTheirWork: a meeting that starts while the
+// one before finishes takes the slots, the one before keeps its own work,
+// and clearing it leaves the new meeting's.
+func TestBackToBackMeetingsKeepTheirWork(t *testing.T) {
+	m, _, _ := correctFixture(t)
+	la, oa := &livePieces{meeting: "a"}, &correctionOverlap{meeting: "a"}
+	lb, ob := &livePieces{meeting: "b"}, &correctionOverlap{meeting: "b"}
+	la.ctx, la.cancel = context.WithCancel(context.Background())
+	m.mu.Lock()
+	m.setWork("a", la, oa)
+	m.setWork("b", lb, ob)
+	m.mu.Unlock()
+	if m.piecesFor("a") != la || m.overlapFor("a") != oa || m.piecesFor("b") != lb || m.overlapFor("b") != ob {
+		t.Fatal("a meeting lost its work to the next one")
+	}
+	m.dropLivePieces("a")
+	m.dropCorrectOverlap("a")
+	if m.piecesFor("a") != nil || m.overlapFor("a") != nil || m.piecesFor("b") != lb || m.overlapFor("b") != ob {
+		t.Error("clearing the meeting before cleared the next one's work")
 	}
 }

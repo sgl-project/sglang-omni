@@ -87,6 +87,8 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 	tr.silero = vadStream != nil
 	path := PickLivePath(ta.Caps)
 	tr.path = path
+	// A file request's, and the filter the stream's pieces go through too.
+	tr.fileReq = asr.FileRequest{SampleRate: asr.SampleRate, Lang: ta.Lang, Prompt: ta.Prompt, Hints: ta.Hints, Format: "pcm"}
 	switch path {
 	case LivePathStream:
 		if ta.Streamer == nil {
@@ -114,13 +116,6 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 		}
 		tr.cutter.SetModel(vadStream)
 		tr.file = scriptedFile{ta.File, ta.Script}
-		tr.fileReq = asr.FileRequest{
-			SampleRate: asr.SampleRate,
-			Lang:       ta.Lang,
-			Prompt:     ta.Prompt,
-			Hints:      ta.Hints,
-			Format:     "pcm",
-		}
 		tr.utterCh = make(chan Utterance, 8)
 		tr.stop = make(chan struct{})
 		tr.wg.Add(1)
@@ -228,7 +223,9 @@ func (tr *trackTranscriber) piece(seg Segment) {
 		seg.Start = at
 		seg.End, _ = tr.archiveAt(to)
 	}
-	seg.Text = collapseLoops(seg.Text)
+	// The final pass's filter: a line that only repeats the prompt or the
+	// dictionary is no words.
+	seg.Text = sanitizeSegmentText(collapseLoops(seg.Text), tr.fileReq, false)
 	tr.mgr.addPiece(seg, tr.owner)
 }
 
