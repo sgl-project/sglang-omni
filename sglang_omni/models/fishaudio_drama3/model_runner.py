@@ -264,6 +264,15 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
             top_p=staged(
                 torch.tensor([data.top_p for data in request_data], dtype=torch.float32)
             ),
+            first_frame_mask=staged(
+                torch.tensor(
+                    [
+                        data.prompt_row_count == len(data.frame_rows)
+                        for data in request_data
+                    ],
+                    dtype=torch.bool,
+                )
+            ),
         )
         self.decode_buffers.epsilon_cutoff[: len(request_data)].copy_(
             self.pinned(
