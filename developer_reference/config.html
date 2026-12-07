@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.2.0" />
-    <meta name="docbuild:last-update" content="Dec 06, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 07, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -760,15 +760,17 @@ revision, the algorithm and its other <code class="docutils literal notranslate"
 and whether the model turns it on by default. A draft whose model card states
 no license stays off by default. No two entries share a draft repo. A stage
 can have several drafts of one algorithm, and at most one of them is on by
-default. A stage that names a registry draft without a <code class="docutils literal notranslate"><span class="pre">speculative_draft_model_revision</span></code> key
+default on each platform. A stage that names a registry draft without a <code class="docutils literal notranslate"><span class="pre">speculative_draft_model_revision</span></code> key
 loads the entry’s revision. A revision the stage sets wins, and <code class="docutils literal notranslate"><span class="pre">none</span></code> loads
 the repo’s default branch. A cookbook command, an example config or a model’s
 defaults that serve the draft give that entry’s algorithm, draft repo and
 settings. They leave the revision out, and a revision they do give must match
 the entry. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> adds a default-on entry’s draft after every
-source is merged, so the model path and TP size that launch decide it: only
-for that entry’s model path, with or without an <code class="docutils literal notranslate"><span class="pre">&#64;&lt;revision&gt;</span></code> pin, or a
-Hugging Face cache snapshot of it, only on CUDA, and only to a stage with
+source is merged, so the model path and TP size that launch decide it. An
+entry is default-on through <code class="docutils literal notranslate"><span class="pre">is_default_on</span></code> on CUDA and through
+<code class="docutils literal notranslate"><span class="pre">is_default_on_xpu</span></code> on Intel XPU, and on no other platform. Its draft goes
+only to that entry’s model path, with or without an <code class="docutils literal notranslate"><span class="pre">&#64;&lt;revision&gt;</span></code> pin, or a
+Hugging Face cache snapshot of it, and only to a stage not placed on <code class="docutils literal notranslate"><span class="pre">cpu</span></code> with
 <code class="docutils literal notranslate"><span class="pre">tp_size</span></code> 1, or at most the entry’s <code class="docutils literal notranslate"><span class="pre">max_default_on_tp_size</span></code>, that sets neither <code class="docutils literal notranslate"><span class="pre">disable_speculative_decoding</span></code>,
 <code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk</span></code> nor a <code class="docutils literal notranslate"><span class="pre">speculative_algorithm</span></code> other than the entry’s. An entry with
 <code class="docutils literal notranslate"><span class="pre">max_default_on_running_requests</span></code> goes only to a stage whose
@@ -1285,7 +1287,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 06, 2026.
+  Last updated on Dec 07, 2026.
   <br/>
 </p>
   </div>

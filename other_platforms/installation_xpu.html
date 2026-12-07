@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.2.0" />
-    <meta name="docbuild:last-update" content="Dec 06, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 07, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -652,6 +652,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-omni-chat-and-speech-one-or-two-xpus">Ming-Omni (omni chat and speech, one or two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-tts-16-8b-a3b-moe-two-xpus">Ming-Omni-TTS (16.8B-A3B MoE, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-3-0-audio-tiny-transcription-audio-chat-and-speech-two-xpus">Ming-3.0-audio-tiny (transcription, audio chat and speech, two XPUs)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding-dflash-and-dspark-drafts">Speculative decoding (DFlash and DSpark drafts)</a></li>
 </ul>
 </li>
 </ul>
@@ -1571,6 +1572,71 @@ Ming-Omni chat single-card and speech two-card, with the thinker offloaded to ho
 Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker across 8 cards with tensor parallelism).</p>
 </div></blockquote>
 </section>
+<section id="speculative-decoding-dflash-and-dspark-drafts">
+<h3>Speculative decoding (DFlash and DSpark drafts)<a class="headerlink" href="#speculative-decoding-dflash-and-dspark-drafts" title="Link to this heading">#</a></h3>
+<p>On Intel XPU, <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> adds a model’s published draft by default only where the draft was faster than plain decoding on Arc Pro B60 at low concurrency and never more than 4% slower up to the stage’s default concurrency cap (64 for Qwen3-ASR-1.7B, 32 for Fun-CosyVoice3): Qwen3-ASR-1.7B (DFlash) and Fun-CosyVoice3 (DSpark). The default applies when the model is served by its Hugging Face id, such as <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-ASR-1.7B</span></code>, or a Hugging Face cache snapshot of it. A checkpoint in a local directory, as in the Qwen3-ASR launch above, serves plain decoding unless the draft is named, as in the opt-in example below. To serve either model without its draft, add <code class="docutils literal notranslate"><span class="pre">--asr.engine.disable_speculative_decoding</span> <span class="pre">true</span></code> or <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.disable_speculative_decoding</span> <span class="pre">true</span></code>. On a 24 GB card the Qwen3-ASR-1.7B draft takes 21% of the KV pool (79,997 tokens against 101,272) plus a 1.5 GB draft pool; Fun-CosyVoice3 sizes its pool by its 32-request cap, so its draft costs no KV capacity.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Model</p></th>
+<th class="head"><p>Draft</p></th>
+<th class="head"><p>On XPU</p></th>
+<th class="head"><p>Draft over plain decoding, Arc Pro B60</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Qwen3-ASR-1.7B</p></td>
+<td><p>DFlash</p></td>
+<td><p>default</p></td>
+<td><p>1.45-1.53x requests/s at 1 concurrent, 1.14-1.33x at 8, 1.01-1.08x at 32, 0.97x at 64; WER unchanged</p></td>
+</tr>
+<tr class="row-odd"><td><p>Fun-CosyVoice3</p></td>
+<td><p>DSpark</p></td>
+<td><p>default</p></td>
+<td><p>13-21% lower latency at 1 concurrent, 0.98-1.13x requests/s at 8, 1.09-1.12x at 16, 1.03-1.04x at 32; WER unchanged</p></td>
+</tr>
+<tr class="row-even"><td><p>Qwen3-ASR-0.6B</p></td>
+<td><p>DFlash</p></td>
+<td><p>opt-in</p></td>
+<td><p>0.89-1.02x requests/s at 1 concurrent, 0.97-1.00x at 8, 0.65-0.75x at 32 and 64</p></td>
+</tr>
+<tr class="row-odd"><td><p>Fun-ASR-Nano</p></td>
+<td><p>DFlash</p></td>
+<td><p>opt-in</p></td>
+<td><p>1.34-1.36x requests/s at 1 concurrent, 0.99-1.05x at 8, 0.65-0.80x at 32 and 64</p></td>
+</tr>
+<tr class="row-even"><td><p>MOSS-Transcribe-Diarize</p></td>
+<td><p>DFlash</p></td>
+<td><p>opt-in</p></td>
+<td><p>1.49-1.51x requests/s at 1 concurrent, 0.74-0.75x at 8, 0.43-0.51x at 32 and 64</p></td>
+</tr>
+<tr class="row-odd"><td><p>MOSS-Transcribe-Diarize, <code class="docutils literal notranslate"><span class="pre">-dflash2</span></code> draft</p></td>
+<td><p>DFlash</p></td>
+<td><p>opt-in</p></td>
+<td><p>1.39-1.50x requests/s at 1 concurrent, 0.76-0.77x at 8, 0.53-0.55x at 32; WER unchanged</p></td>
+</tr>
+<tr class="row-even"><td><p>MiniCPM-o 4.5 thinker</p></td>
+<td><p>DSpark</p></td>
+<td><p>opt-in</p></td>
+<td><p>1.60-1.67x tokens/s at 1 concurrent, 1.08x at 4, 0.45-0.47x at 16</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The small-target drafts lose under load because the B60 becomes compute-bound: every request verifies a whole block, and the rejected tokens cost more than plain decoding’s one token. Opt in when a stage serves few concurrent requests, for example:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>FunAudioLLM/Fun-ASR-Nano-2512-hf<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_draft_model_path<span class="w"> </span>wilsonzheng0327/Fun-ASR-Nano-dflash<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>Under a draft on XPU:</p>
+<ul class="simple">
+<li><p>Every draft stage decodes synchronously. The server logs a line only when it overrides a stage that asked for async decode. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B 12% slower at 32 concurrent requests on B60.</p></li>
+<li><p>DFlash drafts without a candidate selector, and EAGLE-family, STANDALONE and NGRAM drafts, verify greedily on XPU. A request that samples (<code class="docutils literal notranslate"><span class="pre">temperature</span></code> above 0 with <code class="docutils literal notranslate"><span class="pre">top_k</span></code> other than 1) and asks for more than one token, so its tokens go through a draft verify, returns HTTP 400 naming <code class="docutils literal notranslate"><span class="pre">temperature</span></code> and Intel XPU rather than decoding greedily. A one-token request samples its token in the target prefill and is served. Serve without the draft to sample longer outputs. DSpark drafts, and DFlash drafts with a candidate selector such as MOSS-Transcribe-Diarize’s <code class="docutils literal notranslate"><span class="pre">-dflash2</span></code>, sample as on CUDA.</p></li>
+<li><p>For Qwen3-ASR, Fun-ASR-Nano and MOSS-Transcribe-Diarize, <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> is applied in the DFlash verify, as on CUDA. The MiniCPM-o thinker’s DSpark draft refuses it on XPU with HTTP 400.</p></li>
+</ul>
+<p>The table lists every draft run on XPU. Two drafts are refused there: Whisper’s STANDALONE draft and ARK-ASR-3B’s DFlash draft, which still requires CUDA. Ming-3.0-ASR-Tiny’s DSpark draft does not fit a 24 GB card beside the model. The other registered drafts have not been run on XPU: the Qwen3-Omni thinker’s DFlash and EAGLE3 drafts, the MiniCPM-o talker’s DSpark draft, Ming-3.0-audio-flash’s DFlash draft, the older <code class="docutils literal notranslate"><span class="pre">yuekai/cosyvoice3_llm_dspark</span></code> Fun-CosyVoice3 draft and the NEXTN drafts.</p>
+</section>
 </section>
 </section>
 
@@ -1658,6 +1724,7 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-omni-chat-and-speech-one-or-two-xpus">Ming-Omni (omni chat and speech, one or two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-tts-16-8b-a3b-moe-two-xpus">Ming-Omni-TTS (16.8B-A3B MoE, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-3-0-audio-tiny-transcription-audio-chat-and-speech-two-xpus">Ming-3.0-audio-tiny (transcription, audio chat and speech, two XPUs)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding-dflash-and-dspark-drafts">Speculative decoding (DFlash and DSpark drafts)</a></li>
 </ul>
 </li>
 </ul>
@@ -1693,7 +1760,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 06, 2026.
+  Last updated on Dec 07, 2026.
   <br/>
 </p>
   </div>
