@@ -4995,7 +4995,11 @@ def whisper_test_client(transcription_client: Any) -> TestClient:
 
 @pytest.mark.parametrize(
     "form",
-    [{"beam_width": "5", "response_format": "verbose_json"}, {"stream": "true"}],
+    [
+        {"beam_width": "5", "response_format": "verbose_json"},
+        {"return_language_probability": "true"},
+        {"stream": "true"},
+    ],
 )
 def test_whisper_transcription_without_a_language_detects_it_first(
     form: dict[str, str],
@@ -5019,6 +5023,8 @@ def test_whisper_transcription_without_a_language_detects_it_first(
     )
     if "response_format" in form:
         assert response.json()["language"] == "fr"
+    elif "return_language_probability" in form:
+        assert response.json()["sglext"] == {"language": "fr"}
     else:
         pass
 
@@ -5141,11 +5147,11 @@ def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
         ({"return_no_speech_prob": "true"}, {"no_speech_prob": 0.0125}),
         (
             {"return_language_probability": "true"},
-            {"language_probability": 0.875},
+            {"language_probability": 0.875, "language": "en"},
         ),
         (
             {"return_no_speech_prob": "true", "return_language_probability": "true"},
-            {"no_speech_prob": 0.0125, "language_probability": 0.875},
+            {"no_speech_prob": 0.0125, "language_probability": 0.875, "language": "en"},
         ),
     ],
 )

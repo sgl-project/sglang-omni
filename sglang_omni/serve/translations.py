@@ -213,6 +213,11 @@ def register_translations(app: FastAPI) -> None:
                         if form.return_language_probability
                         else None
                     ),
+                    language=(
+                        result.language or language
+                        if form.return_language_probability
+                        else None
+                    ),
                 ),
             )
         except HTTPException as exc:

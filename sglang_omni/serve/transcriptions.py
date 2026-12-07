@@ -460,6 +460,11 @@ async def transcribe_planned_upload(
                     if form.return_language_probability
                     else None
                 ),
+                language=(
+                    result.language or language
+                    if form.return_language_probability
+                    else None
+                ),
             ),
         )
     else:

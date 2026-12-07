@@ -234,14 +234,14 @@ for response formats and other ASR models.
 | `beam_search_length_penalty` | float | `1.0` | Beam search length penalty, from -10 to 10; `0` ranks hypotheses by their raw log-probability |
 | `beam_search_early_stopping` | string | `false` | When beam search stops: `false`, `true` or `never` |
 | `return_no_speech_prob` | bool | `false` | Return `sglext.no_speech_prob` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
-| `return_language_probability` | bool | `false` | Return `sglext.language_probability` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
+| `return_language_probability` | bool | `false` | Return `sglext.language_probability` and `sglext.language` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
 
 The serving route selects the internal `task` from the endpoint (`transcribe`
 or `translate`); it is not a public form field. The route uses the ASR stage
 default unless the pipeline is configured another way. For smoke tests, keep
 the request minimal and use `response_format=json`.
 
-Without `language`, a transcription first detects it with one extra decoder step on the same audio, which picks the most likely language as openai-whisper's `detect_language` does, and then transcribes in that language. This holds for greedy, beam and streaming requests, and `verbose_json` reports the detected language. A long upload detects once, on the first chunk with speech, and every chunk uses that language. English-only (`*.en`) checkpoints transcribe in English. Naming `language` skips the extra step.
+Without `language`, a transcription first detects it with one extra decoder step on the same audio, which picks the most likely language as openai-whisper's `detect_language` does, and then transcribes in that language. This holds for greedy, beam and streaming requests; `verbose_json` reports the detected language, and so does `sglext.language` with `return_language_probability=true`. A long upload detects once, on the first chunk with speech, and every chunk uses that language. English-only (`*.en`) checkpoints transcribe in English. Naming `language` skips the extra step.
 
 For both transcription and translation, `srt` and `vtt` request Whisper's
 model-derived segment timestamps. Non-streaming subtitle requests are
@@ -300,12 +300,13 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
   "sglext": {
     "n_best": [...],
     "no_speech_prob": 0.0021,
-    "language_probability": 0.9873
+    "language_probability": 0.9873,
+    "language": "english"
   }
 }
 ```
 
-Both come from the decoder's distribution at `<|startoftranscript|>`, computed from the raw logits during prefill, as openai-whisper computes them. `no_speech_prob` is the probability of the no-speech token over the whole vocabulary. `language_probability` is the probability of the request's language over the language tokens alone: the `language` the request names, or the detected one when it names none or only detects the language. A request has one value of each, so all hypotheses in `sglext.n_best` share them. A `prompt` sits before `<|startoftranscript|>` and so changes both.
+Both come from the decoder's distribution at `<|startoftranscript|>`, computed from the raw logits during prefill, as openai-whisper computes them. `no_speech_prob` is the probability of the no-speech token over the whole vocabulary. `language_probability` is the probability of the request's language over the language tokens alone: the `language` the request names, or the detected one when it names none or only detects the language. `return_language_probability=true` also returns that language in `sglext.language`. A request has one value of each, so all hypotheses in `sglext.n_best` share them. A `prompt` sits before `<|startoftranscript|>` and so changes both.
 
 `json` and `verbose_json` carry them on both `/v1/audio/transcriptions` and `/v1/audio/translations`. Either field returns HTTP 400 with `stream=true` and with audio long enough to be split into chunks, because each chunk has its own values.
 

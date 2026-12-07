@@ -81,6 +81,8 @@ class SglExt(BaseModel):
     n_best: list[TranscriptionHypothesis] | None = None
     no_speech_prob: float | None = None
     language_probability: float | None = None
+    # The language language_probability is for, which a client leaving language unset learns here.
+    language: str | None = None
 
     @model_serializer(mode="wrap")
     def drop_unset_fields(
@@ -92,6 +94,7 @@ class SglExt(BaseModel):
             "n_best",
             "no_speech_prob",
             "language_probability",
+            "language",
         ):
             if data.get(field_name) is None:
                 data.pop(field_name, None)
@@ -106,6 +109,7 @@ def build_sglext(
     n_best: list[TranscriptionHypothesis] | None = None,
     no_speech_prob: float | None = None,
     language_probability: float | None = None,
+    language: str | None = None,
 ) -> SglExt | None:
     details = (
         SpecTokensDetails(**spec_tokens_details)
@@ -117,6 +121,7 @@ def build_sglext(
         and n_best is None
         and no_speech_prob is None
         and language_probability is None
+        and language is None
     ):
         return None
     else:
@@ -125,6 +130,7 @@ def build_sglext(
             n_best=n_best,
             no_speech_prob=no_speech_prob,
             language_probability=language_probability,
+            language=language,
         )
 
 
