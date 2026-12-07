@@ -85,9 +85,6 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	fixed := map[int]string{}
 	var firstErr error
 	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), clean: m.cfg.clean(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
-	if overlap != nil && !c.clean.SeparateParts {
-		c.turns = overlap.liveTurns // the rest joins the conversation of the pieces corrected while it recorded
-	}
 	var rest []store.MeetingSegment
 	for _, s := range segs {
 		t, ok := speculative[s.Text]
@@ -131,11 +128,8 @@ type correctLine struct {
 	Text string `json:"text"`
 }
 
-// corrector asks batches as a dictation's clean-up asks its parts
-// (behavior.md 5.31c): the pieces recognised while the meeting records
-// one after another, each as the next turn of one conversation (keep);
-// the rest after it, together at a time, each joining that conversation
-// (turns). settings.CleanTuning.SeparateParts asks each on its own.
+// corrector asks batches of a dictation's part size (behavior.md 5.31c),
+// each on its own, together at a time.
 type corrector struct {
 	chat     SummaryChat
 	tc       TranscriptContext
@@ -143,20 +137,12 @@ type corrector struct {
 	tuning   settings.MeetingTuning
 	clean    settings.CleanTuning // a dictation's part size and switches
 	together int
-	turns    func() []llm.Message          // the conversation a batch joins; nil: none
-	keep     func(ask, answer llm.Message) // a live batch's turn, for the batches after it
 	log      func(msg string)
 	now      func() time.Time // the meeting's clock, for the log's timing
 }
 
-// at is how many batches are asked at once: one when each is the next
-// turn, else together.
-func (c *corrector) at() int {
-	if c.keep != nil {
-		return 1
-	}
-	return max(c.together, 1)
-}
+// at is how many batches are asked at once.
+func (c *corrector) at() int { return max(c.together, 1) }
 
 // batches groups the lines with text into requests as a dictation groups
 // its sentences into parts (compose.Batches): of at most the dictation's
@@ -195,20 +181,12 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	if effort := c.tuning.CorrectThinking; effort != "" {
 		thinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: effort, Cap: true}
 	}
-	var turns []llm.Message
-	if c.turns != nil {
-		turns = llm.Recent(c.turns(), llm.MaxTurns) // as InConversation carries them, so the log counts what is sent
-	}
-	// The system prompt stays the same from batch to batch, so the service's
-	// prompt cache keeps the turns before: the pieces' conversation says so
-	// from its first turn, as a dictation's does (compose.LinesTurnsNote).
+	// Each batch on its own, not as turns: with the earlier answers in view
+	// a model that does not think drops twice the words (decisions.md).
+	// The system prompt is the same from batch to batch, so the service's
+	// prompt cache still keeps it.
 	system, glossary := correctSystem(tc, text.String(), style)
-	note := ""
-	if c.keep != nil || len(turns) > 0 {
-		note = compose.LinesTurnsNote(compose.English)
-	}
-	ask := llm.Message{Role: llm.User, Content: glossary + string(user)}
-	msgs := llm.InConversation([]llm.Message{{Role: llm.System, Content: system}, ask}, note, turns)
+	msgs := []llm.Message{{Role: llm.System, Content: system}, {Role: llm.User, Content: glossary + string(user)}}
 	start := c.now()
 	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: msgs})
 	took := c.now().Sub(start).Round(time.Millisecond)
@@ -219,15 +197,11 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	if c.log != nil {
 		// Lines answered shows an answer the JSON parse lost; cached shows the turns' prefix reused;
 		// thinking is what went out, which the user's settings may have lowered.
-		c.log(fmt.Sprintf("correction batch of %d lines (%d earlier turns, thinking %s): %d lines answered, %d output tokens, %v in all (%d prompt, %d cached), failed %t",
-			len(batch), len(turns)/2, cmp.Or(resp.Effort, "default"), len(got), resp.Usage.CompletionTokens, took, resp.Usage.PromptTokens, resp.Usage.CachedTokens, err != nil))
+		c.log(fmt.Sprintf("correction batch of %d lines (thinking %s): %d lines answered, %d output tokens, %v in all (%d prompt, %d cached), failed %t",
+			len(batch), cmp.Or(resp.Effort, "default"), len(got), resp.Usage.CompletionTokens, took, resp.Usage.PromptTokens, resp.Usage.CachedTokens, err != nil))
 	}
 	if err != nil {
 		return nil, err
-	}
-	// An empty answer is no turn: the Messages API refuses one.
-	if c.keep != nil && strings.TrimSpace(resp.Text) != "" && len(got) > 0 {
-		c.keep(ask, llm.Message{Role: llm.Assistant, Content: resp.Text})
 	}
 	return got, nil
 }

@@ -112,7 +112,7 @@ func TestEarlyCleanCatchesUpAt45Seconds(t *testing.T) {
 	for i, req := range reqs {
 		checkConversation(t, "stretch "+stretches[i], req.Messages, stretches[:i], answers[:i], stretches[i])
 	}
-	llmtest.Conversation(t, reqs) // as TestCorrectionTurnsLikeDictation checks a meeting's
+	llmtest.Conversation(t, reqs)
 }
 
 // TestEarlyCleanShortRecordingAsMain: a recording stopped before 45 s

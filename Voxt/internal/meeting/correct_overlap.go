@@ -14,7 +14,6 @@ package meeting
 
 import (
 	"context"
-	"slices"
 	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
@@ -35,8 +34,7 @@ type correctionOverlap struct {
 	fixed   map[string]string // recognised line text -> corrected text
 	asked   map[string]bool   // line texts already asked, or being asked
 	missed  map[string]bool   // line texts asked whose answer never came
-	turns   []llm.Message     // the pieces corrected while it records, and their answers
-	round   sync.Mutex        // held by each round of batches: the pieces' turns in order, corrector.at requests at once
+	round   sync.Mutex        // held by each round of batches: corrector.at requests at once
 	landed  func()            // after each round of batches: the summary looks at what settled
 }
 
@@ -70,12 +68,11 @@ func (o *correctionOverlap) speculate(cfg Config, segs []Segment) {
 	batches := (&corrector{clean: cfg.clean()}).batches(rows)
 	o.markAsked(batches)
 	o.mu.Unlock()
-	o.ask(cfg, batches, false)
+	o.ask(cfg, batches)
 }
 
 // feedCorrection corrects the lines of a piece recognised while the
-// meeting records, as the next turn of the conversation of the pieces
-// before it (a meeting is a long dictation, behavior.md 5.31c).
+// meeting records (behavior.md 5.31c).
 func (m *Manager) feedCorrection(id string, segs []Segment) {
 	m.mu.Lock()
 	cfg := m.cfg
@@ -94,14 +91,7 @@ func (m *Manager) feedCorrection(id string, segs []Segment) {
 	batches := (&corrector{clean: cfg.clean()}).batches(rows)
 	o.markAsked(batches)
 	o.mu.Unlock()
-	o.ask(cfg, batches, !cfg.clean().SeparateParts)
-}
-
-// liveTurns is the conversation of the pieces corrected so far.
-func (o *correctionOverlap) liveTurns() []llm.Message {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return slices.Clone(o.turns)
+	o.ask(cfg, batches)
 }
 
 // markAsked notes the batches' texts as asked; o.mu is held.
@@ -117,10 +107,8 @@ func (o *correctionOverlap) markAsked(batches [][]store.MeetingSegment) {
 }
 
 // ask corrects the batches in the background, one round after another,
-// each as many at once as the correction itself asks (corrector.at). With
-// live, they are the turns of the pieces' conversation; else each joins
-// it.
-func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment, live bool) {
+// each as many at once as the correction itself asks (corrector.at).
+func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 	if len(batches) == 0 {
 		return
 	}
@@ -141,20 +129,8 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment, li
 			tc = cfg.Context(ctx)
 		}
 		c := &corrector{chat: chat, tc: tc, style: cfg.Settings().CorrectionStyle, tuning: cfg.tuning(), clean: cfg.clean(), together: cfg.together(), log: cfg.Log, now: cfg.clock()}
-		if !c.clean.SeparateParts {
-			c.turns = o.liveTurns
-		}
 		o.round.Lock()
 		defer o.round.Unlock()
-		if live {
-			// shortcut: two pieces close together may take their turns out of
-			// order; each turn still answers its own lines.
-			c.keep = func(ask, answer llm.Message) {
-				o.mu.Lock()
-				o.turns = append(o.turns, ask, answer)
-				o.mu.Unlock()
-			}
-		}
 		llm.Together(len(batches), c.at(), func(i int) {
 			got, err := c.batch(ctx, batches[i])
 			o.mu.Lock()

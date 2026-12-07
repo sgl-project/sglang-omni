@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/llm/llmtest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -99,58 +96,43 @@ func (e *emptyOnceChat) Chat(ctx context.Context, req llm.Request) (llm.Response
 	return e.fixingChat.Chat(ctx, req)
 }
 
-// TestCorrectionTurnsLikeDictation: the pieces corrected while the
-// meeting records are turns of one conversation, as a dictation's pieces
-// are cleaned up: each carries the ones before it, an empty answer is no
-// turn (the Messages API refuses an empty assistant message), and the
-// system prompt says that the transcript comes as several messages, from
-// the first turn, so it is the same for every request and the service's
-// prompt cache keeps the turns before. After
-// it, every line not yet corrected joins that conversation; the lines
-// corrected while it recorded are not asked again. Cleaning up each piece
-// on its own sends no turns.
-func TestCorrectionTurnsLikeDictation(t *testing.T) {
-	for _, separate := range []bool{false, true} {
-		var segs []store.MeetingSegment
-		for i, text := range []string{"Box a", "Box b", "Box c", "Box d", "Box e"} {
-			segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Text: text})
+// TestCorrectionBatchesAlone: the meeting's correction asks each batch
+// on its own, also while a dictation's parts go as turns (the default):
+// with its earlier answers in view a model that does not think dropped
+// twice the words. The system prompt is the same in every request, so the
+// service's prompt cache keeps it. A piece whose answer was empty is asked
+// again after the meeting; the lines corrected while it recorded are not.
+func TestCorrectionBatchesAlone(t *testing.T) {
+	var segs []store.MeetingSegment
+	for i, text := range []string{"Box a", "Box b", "Box c", "Box d", "Box e"} {
+		segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Text: text})
+	}
+	m, repo, _ := correctFixture(t, segs...)
+	chat := &emptyOnceChat{}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{} }
+	o := m.startCorrectOverlap("m")
+	m.cfg.correctOverlap = o
+	for _, text := range []string{"Box a", "Box b", "Box c"} {
+		m.feedCorrection("m", []Segment{{Text: text}})
+		o.take()
+	}
+	if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.reqs) != 4 {
+		t.Fatalf("%d requests, want a, b, c, then a, d and e", len(chat.reqs))
+	}
+	for i, req := range chat.reqs {
+		if len(req.Messages) != 2 || req.Messages[0].Content != chat.reqs[0].Messages[0].Content {
+			t.Errorf("request %d: %d messages, or a system prompt of its own", i, len(req.Messages))
 		}
-		m, repo, _ := correctFixture(t, segs...)
-		chat := &emptyOnceChat{}
-		m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
-		m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
-		m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{SeparateParts: separate} }
-		o := m.startCorrectOverlap("m")
-		m.cfg.correctOverlap = o
-		for _, text := range []string{"Box a", "Box b", "Box c"} {
-			m.feedCorrection("m", []Segment{{Text: text}})
-			o.take()
-		}
-		if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
-			t.Fatal(err)
-		}
-		llmtest.Conversation(t, chat.reqs) // as TestEarlyCleanCatchesUpAt45Seconds checks a dictation's
-		var got []int
-		for _, req := range chat.reqs {
-			got = append(got, len(req.Messages))
-			if strings.Contains(req.Messages[0].Content, compose.LinesTurnsNote(compose.English)) == separate {
-				t.Errorf("separate %t: the system prompt says otherwise about turns", separate)
-			}
-		}
-		// Three pieces: a's answer is empty, so b has no turn and c has b's.
-		// After it a, d and e in one request, after b's and c's turns.
-		want := []int{2, 2, 4, 6}
-		if separate {
-			want = []int{2, 2, 2, 2}
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("separate %t: messages per request %v, want %v", separate, got, want)
-		}
-		_, stored, _ := repo.Meeting(context.Background(), "m")
-		for _, s := range stored {
-			if !strings.HasPrefix(s.Text, "Voxt ") {
-				t.Errorf("separate %t: line %d not corrected: %q", separate, s.Idx, s.Text)
-			}
+	}
+	_, stored, _ := repo.Meeting(context.Background(), "m")
+	for _, s := range stored {
+		if !strings.HasPrefix(s.Text, "Voxt ") {
+			t.Errorf("line %d not corrected: %q", s.Idx, s.Text)
 		}
 	}
 }
@@ -257,21 +239,4 @@ func (r *recordChat) Chat(_ context.Context, req llm.Request) (llm.Response, err
 	defer r.mu.Unlock()
 	r.reqs = append(r.reqs, req)
 	return llm.Response{Text: "[]"}, nil
-}
-
-// TestCorrectionLogCountsTurnsSent: the log says how many earlier turns a
-// batch carries, not how many the meeting has had (llm.MaxTurns at most).
-func TestCorrectionLogCountsTurnsSent(t *testing.T) {
-	var turns []llm.Message
-	for i := range 30 {
-		turns = append(turns, llm.Message{Role: llm.User, Content: fmt.Sprint("ask ", i)}, llm.Message{Role: llm.Assistant, Content: "[]"})
-	}
-	var logged string
-	c := &corrector{chat: &fixingChat{}, turns: func() []llm.Message { return turns }, log: func(msg string) { logged = msg }, now: time.Now}
-	if _, err := c.batch(context.Background(), []store.MeetingSegment{{Idx: 0, Text: "Box one"}}); err != nil {
-		t.Fatal(err)
-	}
-	if want := fmt.Sprintf("(%d earlier turns,", len(llm.Recent(turns, llm.MaxTurns))/2); !strings.Contains(logged, want) {
-		t.Errorf("log %q, want %q", logged, want)
-	}
 }

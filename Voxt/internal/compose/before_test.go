@@ -59,24 +59,3 @@ func TestBefore(t *testing.T) {
 		t.Errorf("Translate took Before: %q", tr.User)
 	}
 }
-
-// TestTurnsNoteFitsEveryTask: a dictation's clean-up keeps its note for
-// cleaned text; a meeting's correction (a JSON array, recognition errors
-// only) gets one that asks for the JSON about the newest lines and never
-// for cleaned-up dictation text.
-func TestTurnsNoteFitsEveryTask(t *testing.T) {
-	for _, set := range []string{English, Chinese} {
-		if d := TurnsNote(set); !strings.Contains(d, "dictation") && !strings.Contains(d, "口述") {
-			t.Errorf("%s dictation note lost its words: %s", set, d)
-		}
-		lines := strings.ToLower(LinesTurnsNote(set))
-		if !strings.Contains(lines, "json") {
-			t.Errorf("%s lines note does not ask for the JSON: %s", set, lines)
-		}
-		for _, w := range []string{"dictation", "cleaned", "口述", "整理"} {
-			if strings.Contains(lines, w) {
-				t.Errorf("%s lines note says %q, which a meeting's correction does not do: %s", set, w, lines)
-			}
-		}
-	}
-}
