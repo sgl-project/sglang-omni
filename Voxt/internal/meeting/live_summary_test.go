@@ -259,3 +259,28 @@ func TestSummaryAskedAheadAfterAWindow(t *testing.T) {
 		t.Errorf("%d summary requests, want the two asked while recording", len(chat.reqs))
 	}
 }
+
+// TestSummaryAskedAheadAtMostHeadAsks: the summary is asked ahead as
+// often as a dictation's head start asks (clean.headAsks) between two
+// windows, however many lines settle.
+func TestSummaryAskedAheadAtMostHeadAsks(t *testing.T) {
+	m, _, _ := correctFixture(t)
+	chat := &turnsChat{}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{HeadAsks: 2} }
+	track := &pieceTrack{done: rateSamples(10 * time.Second)}
+	l := &livePieces{meeting: "m", all: true, tracks: map[Source]*pieceTrack{SourceMic: track}}
+	m.cfg.livePieces = l
+	o := &correctionOverlap{meeting: "m", fixed: map[string]string{}}
+	m.cfg.correctOverlap = o
+	for i := range 4 {
+		text := fmt.Sprintf("line %d", i)
+		track.segs = append(track.segs, Segment{Source: SourceMic, Speaker: "me", Start: time.Duration(i) * time.Second, End: time.Duration(i)*time.Second + 500*time.Millisecond, Text: text})
+		o.fixed[text] = text
+		m.summariseSettled(context.Background(), l)
+		l.wg.Wait()
+	}
+	if len(chat.reqs) != 2 {
+		t.Errorf("%d summaries asked ahead, want 2", len(chat.reqs))
+	}
+}

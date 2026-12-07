@@ -17,6 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -188,7 +189,9 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 
 // askAhead asks the summary of lines, the settled lines after the
 // windows, in the background, unless it was asked of the same lines, or
-// a head is still in flight: once it lands it looks again.
+// a head is still in flight (once it lands it looks again), or it was
+// asked as often as a dictation's head start is (clean.headAsks) since
+// the last window.
 func (m *Manager) askAhead(ctx context.Context, l *livePieces, cfg Config, lines []Segment) {
 	if cfg.tuning().SummarySeparate || len(lines) == 0 {
 		return
@@ -207,6 +210,14 @@ func (m *Manager) askAhead(ctx context.Context, l *livePieces, cfg Config, lines
 			return
 		}
 	}
+	if l.head == nil || l.head.windows != len(l.windows) {
+		l.aheadAsks = 0
+	}
+	if l.aheadAsks >= settings.Or(cfg.clean().HeadAsks, session.HeadAsks) {
+		l.sumMu.Unlock()
+		return
+	}
+	l.aheadAsks++
 	h := &summaryHead{windows: len(l.windows), record: record, done: make(chan struct{})}
 	turns := windowTurns(l.windows)
 	l.head = h

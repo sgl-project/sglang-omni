@@ -21,8 +21,9 @@ const (
 	// end often changes once more, and the answer to the text before it may
 	// be the Final's.
 	headKeep = 3
-	// headAsks is the most texts a recording is asked about before Stop.
-	headAsks = 20
+	// HeadAsks is the most texts a recording is asked about before Stop,
+	// and a meeting's summary per window before its end.
+	HeadAsks = 20
 )
 
 // headStart asks the language model to clean a dictation up before its
