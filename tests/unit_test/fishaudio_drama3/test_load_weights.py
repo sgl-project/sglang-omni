@@ -33,9 +33,7 @@ from tests.unit_test.fishaudio_drama3.test_audio_decoder import (
 class RecordingBackbone:
     """Minimal backbone stub that consumes streamed weights and runs a hook."""
 
-    def __init__(
-        self, on_backbone_weight: Callable[[str], None] | None = None
-    ) -> None:
+    def __init__(self, on_backbone_weight: Callable[[str], None] | None = None) -> None:
         self.received: list[tuple[str, tuple[int, ...]]] = []
         self.on_backbone_weight = on_backbone_weight
 
@@ -220,9 +218,7 @@ def test_load_weights_rejects_missing_or_duplicate_decoder_shards() -> None:
     missing_items.pop()
     missing_model, _ = make_model_harness()
     with pytest.raises(ValueError, match="decoder parameter shards unfilled"):
-        missing_model.load_weights(
-            [*missing_items, (LM_HEAD_CHECKPOINT_NAME, lm_head)]
-        )
+        missing_model.load_weights([*missing_items, (LM_HEAD_CHECKPOINT_NAME, lm_head)])
 
     first_name, first_tensor = next(iter(decoder_checkpoint.items()))
     duplicate_model, _ = make_model_harness()
