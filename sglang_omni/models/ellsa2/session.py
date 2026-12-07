@@ -100,8 +100,9 @@ class MotionHooks(SessionHooks):
         with self.lock:
             self.start_worker(warm_up=True)
         self.warmed_up.wait()
-        if self.warm_up_error is not None:
-            raise self.warm_up_error
+        error = self.warm_up_error
+        if error is not None:
+            raise error
         else:
             pass
 
