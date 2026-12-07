@@ -350,7 +350,7 @@ func (e *earlyClean) clean(job segJob, thinkOffUnder int) {
 		own := llmMessages(p.Output)
 		msgs := own // settings.CleanTuning.SeparateParts: each stretch on its own
 		if !r.clean().separateParts {
-			msgs = llm.InConversation(own, compose.TurnsNote(p.Language, false), slices.Concat(turns, res.turns))
+			msgs = llm.InConversation(own, compose.TurnsNote(p.Language), slices.Concat(turns, res.turns))
 		}
 		req := llm.Request{Messages: msgs, Skill: llm.SkillTranscribeEnhance, InputChars: chars}
 		if !r.cleanupMayContinue() {

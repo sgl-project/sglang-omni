@@ -279,6 +279,15 @@ func TestSummaryAskedAheadAtMostHeadAsks(t *testing.T) {
 	m.cfg.livePieces = l
 	o := &correctionOverlap{meeting: "m", fixed: map[string]string{}}
 	m.cfg.correctOverlap = o
+	var asked int // the log's lines for them, with their tokens: what asking ahead costs
+	var logMu sync.Mutex
+	m.cfg.Log = func(msg string) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		if strings.Contains(msg, "asked ahead") && strings.Contains(msg, " cached, ") {
+			asked++
+		}
+	}
 	for i := range 4 {
 		text := fmt.Sprintf("line %d", i)
 		track.segs = append(track.segs, Segment{Source: SourceMic, Speaker: "me", Start: time.Duration(i) * time.Second, End: time.Duration(i)*time.Second + 500*time.Millisecond, Text: text})
@@ -286,8 +295,8 @@ func TestSummaryAskedAheadAtMostHeadAsks(t *testing.T) {
 		m.summariseSettled(context.Background(), l)
 		l.wg.Wait()
 	}
-	if len(chat.reqs) != 2 {
-		t.Errorf("%d summaries asked ahead, want 2", len(chat.reqs))
+	if len(chat.reqs) != 2 || asked != 2 {
+		t.Errorf("%d summaries asked ahead, %d logged with their tokens; want 2", len(chat.reqs), asked)
 	}
 }
 
@@ -387,5 +396,50 @@ func TestBackToBackMeetingsKeepTheirWork(t *testing.T) {
 	m.dropCorrectOverlap("a")
 	if m.piecesFor("a") != nil || m.overlapFor("a") != nil || m.piecesFor("b") != lb || m.overlapFor("b") != ob {
 		t.Error("clearing the meeting before cleared the next one's work")
+	}
+}
+
+// TestUnansweredLineSettles: a line whose correction failed settles as
+// recognised, so the lines after it still reach the summary while the
+// meeting records; the correction after it asks the line again.
+func TestUnansweredLineSettles(t *testing.T) {
+	m, _, _ := correctFixture(t)
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 4} }
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) {
+		return &turnsChat{fail: func(llm.Request) bool { return true }}, nil
+	}
+	o := m.startCorrectOverlap("m")
+	m.cfg.correctOverlap = o
+	lines := []Segment{
+		{Source: SourceMic, Start: 0, End: 500 * time.Millisecond, Text: "Box one"},
+		{Source: SourceMic, Start: time.Second, End: 1500 * time.Millisecond, Text: "Box two"},
+	}
+	m.feedCorrection("m", lines)
+	if fixed := o.take(); len(fixed) != 0 {
+		t.Fatalf("corrected %v with every request failing", fixed)
+	}
+	l := &livePieces{meeting: "m", tracks: map[Source]*pieceTrack{SourceMic: {segs: lines, done: rateSamples(10 * time.Second)}}}
+	if got := l.settled(o); len(got) != 2 || got[0].Text != "Box one" {
+		t.Errorf("settled %v, want both lines as recognised", got)
+	}
+}
+
+// TestEchoNotInWindow: a mic line that echoes the system track never
+// settles into a window, so the window survives the echo's removal at
+// the meeting's end; the system line and the mic's own words settle.
+func TestEchoNotInWindow(t *testing.T) {
+	said := "we ship the new build to every customer on friday"
+	o := &correctionOverlap{meeting: "m", fixed: map[string]string{said: said, "my own words here": "my own words here"}}
+	l := &livePieces{meeting: "m", tracks: map[Source]*pieceTrack{
+		SourceSystem: {segs: []Segment{{Source: SourceSystem, Start: time.Second, End: 4 * time.Second, Text: said}}, done: rateSamples(10 * time.Second)},
+		SourceMic: {segs: []Segment{
+			{Source: SourceMic, Start: time.Second, End: 4 * time.Second, Text: said},
+			{Source: SourceMic, Start: 5 * time.Second, End: 6 * time.Second, Text: "my own words here"},
+		}, done: rateSamples(10 * time.Second)},
+	}}
+	got := l.settled(o)
+	if len(got) != 2 || got[0].Source != SourceSystem || got[1].Text != "my own words here" {
+		t.Errorf("settled %+v, want the system line and the mic's own words", got)
 	}
 }

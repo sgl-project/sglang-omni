@@ -200,11 +200,11 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	}
 	// The system prompt stays the same from batch to batch, so the service's
 	// prompt cache keeps the turns before: the pieces' conversation says so
-	// from its first turn, as a dictation's does (compose.TurnsNote, lines).
+	// from its first turn, as a dictation's does (compose.LinesTurnsNote).
 	system, glossary := correctSystem(tc, text.String(), style)
 	note := ""
 	if c.keep != nil || len(turns) > 0 {
-		note = compose.TurnsNote(compose.English, true)
+		note = compose.LinesTurnsNote(compose.English)
 	}
 	ask := llm.Message{Role: llm.User, Content: glossary + string(user)}
 	msgs := llm.InConversation([]llm.Message{{Role: llm.System, Content: system}, ask}, note, turns)

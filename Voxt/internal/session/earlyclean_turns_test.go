@@ -16,7 +16,7 @@ import (
 // dictation cleaned as one conversation (compose.TurnsNote).
 func hasTurnsNote(system string) bool {
 	for _, set := range []string{compose.English, compose.Chinese} {
-		if strings.HasSuffix(system, "\n\n"+compose.TurnsNote(set, false)) {
+		if strings.HasSuffix(system, "\n\n"+compose.TurnsNote(set)) {
 			return true
 		}
 	}

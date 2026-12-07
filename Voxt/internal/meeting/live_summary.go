@@ -67,8 +67,11 @@ func windowOutputs(windows []summaryWindow) []string {
 }
 
 // settled is the lines no window holds yet that every track has passed,
-// in order, with their corrected text; it stops at the first line whose
-// correction has not landed (it waits for the next look).
+// in order, with their corrected text, leaving out the mic's echoes of
+// the system track; it stops at the first line whose correction has not
+// landed (it waits for the next look). A line asked whose answer never
+// came (a failed request, a line the answer left out) settles as
+// recognised, or every line after it would wait for the meeting's end.
 func (l *livePieces) settled(o *correctionOverlap) []Segment {
 	l.mu.Lock()
 	water := time.Duration(-1)
@@ -81,17 +84,21 @@ func (l *livePieces) settled(o *correctionOverlap) []Segment {
 	}
 	l.mu.Unlock()
 	slices.SortStableFunc(all, func(a, b Segment) int { return int(a.Start - b.Start) })
+	echoes := echoKeys(all)
 	used := l.summarised()
 	var out []Segment
 	for _, s := range all {
-		if used[keyOf(s)] {
+		if used[keyOf(s)] || echoes[keyOf(s)] {
 			continue
 		}
-		if s.End > water {
+		if s.End+echoSlack > water { // the other track's lines that could echo it are in
 			break
 		}
 		o.mu.Lock()
 		t, ok := o.fixed[s.Text]
+		if !ok && o.missed[s.Text] {
+			t, ok = s.Text, true // asked, no answer: the correction after the meeting asks it again
+		}
 		o.mu.Unlock()
 		if !ok {
 			break
@@ -100,6 +107,35 @@ func (l *livePieces) settled(o *correctionOverlap) []Segment {
 		out = append(out, s)
 	}
 	return out
+}
+
+// echoKeys is the mic lines the meeting drops at its end as echoes of the
+// system track (dropEchoes), so that no window holds one and the windows
+// stay valid once they are gone.
+func echoKeys(all []Segment) map[lineKey]bool {
+	var mic, sys []Segment
+	for _, s := range all {
+		switch s.Source {
+		case SourceMic:
+			mic = append(mic, s)
+		case SourceSystem:
+			sys = append(sys, s)
+		}
+	}
+	echoes := map[lineKey]bool{}
+	if len(mic) == 0 || len(sys) == 0 {
+		return echoes
+	}
+	kept := map[lineKey]bool{}
+	for _, s := range dropEchoes(mic, sys) {
+		kept[keyOf(s)] = true
+	}
+	for _, s := range mic {
+		if !kept[keyOf(s)] {
+			echoes[keyOf(s)] = true
+		}
+	}
+	return echoes
 }
 
 // summarised is the lines the windows hold.
@@ -169,7 +205,7 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 			turns = windowTurns(l.windows)
 			l.sumMu.Unlock()
 		}
-		ask, out, err := summaryTurn(ctx, chat, cfg.Settings().Prompt, m.mainLanguage(), turns, TranscriptRecord(lines, nil))
+		ask, out, u, err := summaryTurn(ctx, chat, cfg.Settings().Prompt, m.mainLanguage(), turns, TranscriptRecord(lines, nil))
 		if err != nil {
 			return
 		}
@@ -182,7 +218,7 @@ func (m *Manager) summariseSettled(ctx context.Context, l *livePieces) {
 		l.sumMu.Unlock()
 		landed = true
 		if cfg.Log != nil {
-			cfg.Log(fmt.Sprintf("meeting summary window of %d lines while recording", len(lines)))
+			cfg.Log(fmt.Sprintf("meeting summary window of %d lines while recording (%d prompt, %d cached, %d output tokens)", len(lines), u.PromptTokens, u.CachedTokens, u.CompletionTokens))
 		}
 	})
 }
@@ -229,7 +265,7 @@ func (m *Manager) askAhead(ctx context.Context, l *livePieces, cfg Config, lines
 		if err != nil || chat == nil {
 			return
 		}
-		_, out, err := summaryTurn(ctx, chat, cfg.Settings().Prompt, m.mainLanguage(), turns, record)
+		_, out, u, err := summaryTurn(ctx, chat, cfg.Settings().Prompt, m.mainLanguage(), turns, record)
 		if err != nil {
 			return
 		}
@@ -237,7 +273,7 @@ func (m *Manager) askAhead(ctx context.Context, l *livePieces, cfg Config, lines
 		h.out = out
 		l.sumMu.Unlock()
 		if cfg.Log != nil {
-			cfg.Log(fmt.Sprintf("meeting summary asked ahead of the end, of %d lines after %d windows", len(lines), h.windows))
+			cfg.Log(fmt.Sprintf("meeting summary asked ahead of the end, of %d lines after %d windows (%d prompt, %d cached, %d output tokens)", len(lines), h.windows, u.PromptTokens, u.CachedTokens, u.CompletionTokens))
 		}
 	})
 }

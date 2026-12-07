@@ -66,10 +66,10 @@ func TestBefore(t *testing.T) {
 // for cleaned-up dictation text.
 func TestTurnsNoteFitsEveryTask(t *testing.T) {
 	for _, set := range []string{English, Chinese} {
-		if d := TurnsNote(set, false); !strings.Contains(d, "dictation") && !strings.Contains(d, "口述") {
+		if d := TurnsNote(set); !strings.Contains(d, "dictation") && !strings.Contains(d, "口述") {
 			t.Errorf("%s dictation note lost its words: %s", set, d)
 		}
-		lines := strings.ToLower(TurnsNote(set, true))
+		lines := strings.ToLower(LinesTurnsNote(set))
 		if !strings.Contains(lines, "json") {
 			t.Errorf("%s lines note does not ask for the JSON: %s", set, lines)
 		}

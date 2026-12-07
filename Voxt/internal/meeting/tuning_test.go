@@ -131,7 +131,7 @@ func TestCorrectionTurnsLikeDictation(t *testing.T) {
 		var got []int
 		for _, req := range chat.reqs {
 			got = append(got, len(req.Messages))
-			if strings.Contains(req.Messages[0].Content, compose.TurnsNote(compose.English, true)) == separate {
+			if strings.Contains(req.Messages[0].Content, compose.LinesTurnsNote(compose.English)) == separate {
 				t.Errorf("separate %t: the system prompt says otherwise about turns", separate)
 			}
 		}

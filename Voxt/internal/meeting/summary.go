@@ -419,20 +419,20 @@ const summaryNext = "Here is the next part of the same meeting's transcript. You
 // who Me and Them are). Only the last turn goes along: its answer
 // already sums up the windows before, and a request stays within two
 // windows however long the meeting.
-func summaryTurn(ctx context.Context, chat SummaryChat, template, mainLanguage string, turns []llm.Message, text string) (llm.Message, string, error) {
+func summaryTurn(ctx context.Context, chat SummaryChat, template, mainLanguage string, turns []llm.Message, text string) (llm.Message, string, llm.Usage, error) {
 	ask := llm.Message{Role: llm.User, Content: RenderSummaryPrompt(template, mainLanguage, text)}
 	if len(turns) > 0 {
 		ask.Content = summaryNext + ask.Content
 	}
 	resp, err := chat.Chat(ctx, llm.Request{Messages: append(slices.Clone(llm.Recent(turns, 1)), ask)})
 	if err != nil {
-		return ask, "", err
+		return ask, "", resp.Usage, err
 	}
 	out := strings.TrimSpace(resp.Text)
 	if out == "" { // no turn: the Messages API refuses an empty assistant message
-		return ask, "", fmt.Errorf("meeting: empty summary")
+		return ask, "", resp.Usage, fmt.Errorf("meeting: empty summary")
 	}
-	return ask, out, nil
+	return ask, out, resp.Usage, nil
 }
 
 // summaryInTurns summarises transcriptRecord's windows one after another,
@@ -448,7 +448,7 @@ func summaryInTurns(ctx context.Context, chat SummaryChat, template, mainLanguag
 	}
 	turns = slices.Clone(turns)
 	for _, u := range units {
-		ask, out, err := summaryTurn(ctx, chat, template, mainLanguage, turns, u)
+		ask, out, _, err := summaryTurn(ctx, chat, template, mainLanguage, turns, u)
 		if err != nil {
 			return Summary{}, err
 		}
