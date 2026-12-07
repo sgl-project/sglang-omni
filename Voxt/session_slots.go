@@ -268,7 +268,9 @@ func (a *app) sessionNumber() int {
 }
 
 // inSession says whether a run of kind belongs to the current session:
-// only a feature that opens a card does (wall 159). Rewrite always opens
+// only a feature that opens a card does (wall 159). A card such a run
+// still needs (Translate's over text it cannot replace) is outside the
+// sessions: it does not title or keep one (wall 177). Rewrite always opens
 // its card; Transcribe and Translate with their card off just type. With
 // nothing running (kind "") the session row's number stands.
 func (a *app) inSession(kind store.Kind) bool {
@@ -330,7 +332,7 @@ func (a *app) titleSession(s session.Snapshot) {
 	}
 	n := a.slotIndex(id)
 	text := strings.TrimSpace(cmpOr(cmpOr(strings.TrimSpace(s.Raw), strings.TrimSpace(s.Typed)), s.Selection))
-	if !a.prefs.Features.SessionsOn || !s.Card && !a.inSession(s.Kind) || n < 0 || a.slots[n].title != "" || text == "" {
+	if !a.prefs.Features.SessionsOn || !a.inSession(s.Kind) || n < 0 || a.slots[n].title != "" || text == "" {
 		return
 	}
 	a.slots[n].title, a.slots[n].titled = sessionTitle(text), text
