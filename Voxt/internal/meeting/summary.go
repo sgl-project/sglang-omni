@@ -375,8 +375,8 @@ func generateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 	if len(units) == 0 {
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
-	for {
-		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together)
+	for joining := false; ; joining = true {
+		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together, joining)
 		if err != nil {
 			return Summary{}, err
 		}
@@ -389,17 +389,39 @@ func generateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 		most := max(window/2, 1)
 		units = make([]string, len(outputs))
 		for i, o := range outputs {
-			units[i] = compose.Head(o, most)
+			units[i] = compose.Head(summaryPart(i, o), most)
 		}
 	}
 }
 
-func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window, together int) ([]string, error) {
+// summaryJoin goes before the prompt of a joining round. Given the parts'
+// summaries as JSON in place of a transcript, the model answered with the
+// last one nearly as it was, and a window of one sentence became the
+// meeting's summary (3 of 7 runs on a 60-minute meeting).
+const summaryJoin = "The transcript below is not a conversation: it is the summaries of consecutive parts of one meeting, in order. Write the summary of the whole meeting from all of the parts, giving each its due, following these instructions.\n\n"
+
+// summaryPart is a part's summary as plain text for a joining round.
+func summaryPart(i int, output string) string {
+	s, err := ParseSummary(output)
+	if err != nil {
+		return fmt.Sprintf("Part %d:\n%s", i+1, output)
+	}
+	text := fmt.Sprintf("Part %d: %s\n%s", i+1, s.Title, s.Body)
+	if len(s.Todos) > 0 {
+		text += "\nTo-dos:\n- " + strings.Join(s.Todos, "\n- ")
+	}
+	return text
+}
+
+func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window, together int, joining bool) ([]string, error) {
 	groups := groupSummaryUnits(units, window)
 	out := make([]string, len(groups))
 	errs := make([]error, len(groups))
 	llm.Together(len(groups), together, func(i int) {
 		prompt := RenderSummaryPrompt(template, mainLanguage, strings.Join(groups[i], "\n\n"))
+		if joining {
+			prompt = summaryJoin + prompt
+		}
 		resp, err := chat.Chat(ctx, llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}})
 		out[i], errs[i] = strings.TrimSpace(resp.Text), err
 	})

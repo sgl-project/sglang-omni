@@ -105,3 +105,22 @@ func TestSummaryReadsTheMeetingInOrder(t *testing.T) {
 		t.Errorf("the summary read the lines out of order:\n%s", q)
 	}
 }
+
+// TestSummaryJoinReadsPartsAsText: a joining round gets the parts'
+// summaries as numbered plain text, told they are parts of one meeting:
+// given them as JSON in place of a transcript, the model answered with
+// the last part, and a one-sentence window became the meeting's summary.
+func TestSummaryJoinReadsPartsAsText(t *testing.T) {
+	chat := &summaryChat{}
+	record := strings.Repeat("Box ships today and the team agrees. ", 40)
+	if _, err := generateSummary(context.Background(), chat, "", "en", record, 100, 1); err != nil {
+		t.Fatal(err)
+	}
+	join := chat.prompts[len(chat.prompts)-1]
+	if !strings.HasPrefix(join, summaryJoin) || !strings.Contains(join, "Part 1: T\nsummary") || !strings.Contains(join, "Part 2: T\nsummary") {
+		t.Errorf("the join round did not read numbered parts:\n%s", join)
+	}
+	if strings.Contains(join, "transcript_summary") {
+		t.Errorf("the join round read the parts as JSON:\n%s", join)
+	}
+}

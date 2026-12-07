@@ -185,3 +185,4 @@ Meeting detail shows the work left and how long it has taken	L	TestMeetingViewSt
 Meeting detail shows the work left and how long it has taken	L	TestMeetingFinishingTimerStart	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWholeMeetingInOneRequest	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryFallsBackToWindows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryJoinReadsPartsAsText	none
