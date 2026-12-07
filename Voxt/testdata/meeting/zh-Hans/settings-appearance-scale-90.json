@@ -32,11 +32,6 @@
         "english": "Audio microphone input device sounds silence"
       },
       {
-        "id": "overlay",
-        "title": "浮窗样式",
-        "english": "Overlay style position opacity corners recording pill"
-      },
-      {
         "id": "shortcuts",
         "title": "快捷键",
         "english": "Shortcuts hotkeys keys fn"
@@ -44,7 +39,7 @@
       {
         "id": "appearance",
         "title": "外观",
-        "english": "Appearance theme color palette transparency size sidebar"
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
       },
       {
         "id": "privacy",
@@ -67,6 +62,35 @@
         "english": "Diagnostics about version bug report"
       }
     ],
+    "overlay": {
+      "position": 0,
+      "position_options": [
+        "底部居中",
+        "顶部居中"
+      ],
+      "opacity": 0.8,
+      "radius": 24,
+      "margin": 96,
+      "show_time": false,
+      "live_text": true,
+      "live_layout": 1,
+      "live_layout_options": [
+        "单行",
+        "多行"
+      ],
+      "colors": 0,
+      "colors_options": [
+        "跟随外观",
+        "浅色",
+        "深色"
+      ],
+      "align": 0,
+      "align_options": [
+        "居中",
+        "靠左"
+      ],
+      "palette": "#0d9384"
+    },
     "appearance": {
       "theme": 0,
       "theme_options": [

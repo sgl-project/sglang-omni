@@ -99,6 +99,8 @@ type Request struct {
 	// selection and the instruction), for Generation.ThinkOffUnder; 0:
 	// unknown.
 	InputChars int
+	// warmUp: the request only reads the prompt (Prefill): one output token.
+	warmUp bool
 
 	// Skill tags the call for usage accounting.
 	Skill Skill

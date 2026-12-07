@@ -187,7 +187,7 @@ func (a *app) openSessions() {
 	lib := a.lib
 	logs := a.logs
 	st := a.settings
-	cleanupLatency, cleanupDiagnostic := cleanupLatencyFromEnv()
+	cleanupLatency, cleanupDiagnostic := session.CleanupLatencyFromEnv()
 	if cleanupDiagnostic != "" {
 		logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: sessionSource, Message: cleanupDiagnostic})
 	} else if cleanupLatency.AutoFallbackAfter > 0 {

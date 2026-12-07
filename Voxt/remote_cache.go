@@ -45,6 +45,7 @@ type remoteViewCacheKey struct {
 	wait, awayTo   string
 	llmSwitch      bool
 	llmOrder       string
+	translateFirst string
 	onboardingOpen bool
 	onboardingStep int
 }
@@ -105,7 +106,7 @@ func (a *app) remoteInputsCacheKey(kind local.Kind) remoteInputsCacheKey {
 func (a *app) remotePageCacheKey() remoteViewCacheKey {
 	return remoteViewCacheKey{
 		remoteInputsCacheKey: a.remoteInputsCacheKey(local.LLM), wait: a.prefs.Models.LLMWait,
-		llmSwitch: a.prefs.Models.LLMSwitch, llmOrder: strings.Join(a.prefs.Models.LLMOrder, "\n"), awayTo: a.ob.awayTo, onboardingOpen: a.ob.open, onboardingStep: a.ob.step,
+		llmSwitch: a.prefs.Models.LLMSwitch, llmOrder: strings.Join(a.prefs.Models.LLMOrder, "\n"), translateFirst: a.prefs.Features.Translate.Fallback, awayTo: a.ob.awayTo, onboardingOpen: a.ob.open, onboardingStep: a.ob.step,
 	}
 }
 
@@ -150,7 +151,7 @@ func (a *app) remotePageModel() remoteViewState {
 	}
 	input := remotePageStateInput{
 		Wait:   remoteWaitStateInput{Value: a.prefs.Models.LLMWait, Locale: i18n.Locale(), CurrentMinutes: a.prefs.Models.LLMWaitFor().Minutes()},
-		Switch: a.prefs.Models.LLMSwitch, Models: a.installed(local.LLM), Order: a.prefs.Models.LLMOrder,
+		Switch: a.prefs.Models.LLMSwitch, Models: a.installed(local.LLM), Order: a.prefs.Models.LLMOrder, TranslateFirst: a.prefs.Features.Translate.Fallback,
 		Cards: a.remoteCardsStateInput(local.LLM), Dialog: a.remoteDialogStateInput(),
 	}
 	if a.ob.awayTo == remotePath && !a.ob.open {
