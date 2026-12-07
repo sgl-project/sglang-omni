@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import torch
 from sglang.srt.arg_groups import memory_hook
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.hardware_backend.npu import utils as npu_utils
@@ -494,7 +495,9 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
                 from_pretrained=lambda *args, **kwargs: fake_processor
             ),
             GenerationConfig=SimpleNamespace(
-                from_pretrained=lambda *args, **kwargs: object()
+                from_pretrained=lambda *args, **kwargs: SimpleNamespace(
+                    no_timestamps_token_id=50364, lang_to_id={"<|en|>": 50259}
+                )
             ),
         ),
     )
@@ -557,7 +560,14 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
         return server_args
 
     def fake_create_infrastructure(server_args, gpu_id, **kwargs):
-        model_worker = SimpleNamespace(model_runner=SimpleNamespace(model=object()))
+        model = SimpleNamespace(
+            model=SimpleNamespace(
+                decoder=SimpleNamespace(
+                    embed_tokens=SimpleNamespace(weight=torch.empty(0))
+                )
+            )
+        )
+        model_worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
         return True, (
             model_worker,
             object(),
