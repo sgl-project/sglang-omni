@@ -1,5 +1,7 @@
 package settings
 
+import "encoding/json"
+
 // Tuning holds the thresholds of the speech pieces, the clean-up and the
 // meeting correction (Settings → Experimental). A zero field is Voxt's own value, the constant in the code that
 // reads it, so that a document without them needs no migration and the
@@ -49,6 +51,25 @@ type MeetingTuning struct {
 	SummarySeparate    bool   `json:"summarySeparate,omitempty"`    // each window alone, then joined, not as turns
 	OverlapOnLocalLLM  bool   `json:"overlapOnLocalLLM,omitempty"`  // correct during the final pass with a model on this Mac
 	AfterStop          bool   `json:"afterStop,omitempty"`          // recognise, correct and summarise only once the meeting ends
+}
+
+// UnmarshalJSON reads a summary chunk size set in characters, as the
+// beta that counted them saved it (summaryWindowRunes), as a quarter as
+// many words: its 12,000 characters are today's 3,000 words.
+func (m *MeetingTuning) UnmarshalJSON(b []byte) error {
+	type plain MeetingTuning
+	var v struct {
+		plain
+		Runes int `json:"summaryWindowRunes"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*m = MeetingTuning(v.plain)
+	if m.SummaryWindowWords == 0 && v.Runes > 0 {
+		m.SummaryWindowWords = max(v.Runes/4, 500)
+	}
+	return nil
 }
 
 // Or is v when it is set (above zero), else def: a Tuning field's value.

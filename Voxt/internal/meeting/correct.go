@@ -36,10 +36,6 @@ const DefaultCorrectionStyle = `1. Fix what recognition got wrong, from the cont
 
 const correctionResponse = `Answer with only a JSON array, one item for each line, with its i: [{"i": number, "text": "the corrected line"}].`
 
-// correctionTurns tells the model that the transcript comes as several
-// messages, as compose.TurnsNote does for a dictation's pieces.
-const correctionTurns = `The transcript comes as several user messages, in the order it was said, and your answers to the earlier ones are already in the conversation. Answer only for the lines of the last message.`
-
 // correctionGlossaryUser is the system prompt's line for a dictionary
 // whose terms come in the user message.
 const correctionGlossaryUser = `The user message may start with a glossary of the terms its lines mention, before the JSON array: write those terms as it gives them.`
@@ -208,7 +204,7 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	system, glossary := correctSystem(tc, text.String(), style)
 	note := ""
 	if c.keep != nil || len(turns) > 0 {
-		note = correctionTurns
+		note = compose.TurnsNote("en")
 	}
 	ask := llm.Message{Role: llm.User, Content: glossary + string(user)}
 	msgs := llm.InConversation([]llm.Message{{Role: llm.System, Content: system}, ask}, note, turns)

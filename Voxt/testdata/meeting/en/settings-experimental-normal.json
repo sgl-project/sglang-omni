@@ -418,7 +418,7 @@
                 },
                 {
                   "label": "Turned off",
-                  "text": "The pieces go as turns of one conversation, so the model reads every earlier piece: about 12 times the input."
+                  "text": "The pieces go as turns of one conversation, so each request also reads up to 24 earlier pieces: about 12 times the input for a 5-minute recording."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
@@ -689,7 +689,7 @@
             {
               "key": "meeting.window",
               "title": "Summary chunk size",
-              "help": "A longer transcript is summarised in chunks of this size, then the summaries are joined.",
+              "help": "A longer transcript is summarised in chunks of this size, each reading the summary of the one before; summarised on its own, the chunks are joined in a last step.",
               "kind": "number",
               "value": 3000,
               "lo": 500,
@@ -704,7 +704,7 @@
                 },
                 {
                   "label": "Lower",
-                  "text": "More chunks and requests; points far apart meet only in the last step."
+                  "text": "More chunks and requests; points far apart meet only through the summary so far."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
@@ -770,27 +770,23 @@
               "blocks": [
                 {
                   "from": 0,
-                  "size": 0.25,
-                  "height": 0.25
+                  "size": 0.25
                 },
                 {
                   "from": 0.25,
-                  "size": 0.25,
-                  "height": 0.5
+                  "size": 0.25
                 },
                 {
                   "from": 0.5,
-                  "size": 0.25,
-                  "height": 0.75
+                  "size": 0.25
                 },
                 {
                   "from": 0.75,
                   "size": 0.25,
-                  "height": 1,
                   "dark": true
                 }
               ],
-              "note": "The summary is written in 4 windows, each reading the ones before it."
+              "note": "The summary is written in 4 windows, each reading the summary of the one before."
             }
           ]
         }

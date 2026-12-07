@@ -402,7 +402,7 @@ func summaryAfter(ctx context.Context, chat SummaryChat, template, mainLanguage 
 		most := max(window/2, 1)
 		units = make([]string, len(outputs))
 		for i, o := range outputs {
-			units[i] = compose.PiecesOf(strings.TrimSpace(o), most)[0].Text
+			units[i] = compose.Head(o, most)
 		}
 	}
 }
@@ -424,10 +424,7 @@ func summaryTurn(ctx context.Context, chat SummaryChat, template, mainLanguage s
 	if len(turns) > 0 {
 		ask.Content = summaryNext + ask.Content
 	}
-	if len(turns) > 2 {
-		turns = turns[len(turns)-2:]
-	}
-	resp, err := chat.Chat(ctx, llm.Request{Messages: append(slices.Clone(turns), ask)})
+	resp, err := chat.Chat(ctx, llm.Request{Messages: append(slices.Clone(llm.Recent(turns, 1)), ask)})
 	if err != nil {
 		return ask, "", err
 	}

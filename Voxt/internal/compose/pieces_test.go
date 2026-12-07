@@ -240,3 +240,17 @@ func TestBatchesArePieces(t *testing.T) {
 		t.Errorf("a unit longer than most: %v, want a group of its own", got)
 	}
 }
+
+// TestHeadFillsItsWords: Head keeps as many whole sentences as fit, not
+// the first of equal pieces, in English and in Chinese.
+func TestHeadFillsItsWords(t *testing.T) {
+	for _, c := range []struct{ text, want string }{
+		{strings.Repeat("One two three four five. ", 5), strings.TrimSpace(strings.Repeat("One two three four five. ", 4))},
+		{strings.Repeat("一二三四五。", 5), strings.Repeat("一二三四五。", 3)}, // 。 is a word too
+		{"一二三四五六七八九十一二三四五六七八九十一二三", "一二三四五六七八九十一二三四五六七八九十一二"},
+	} {
+		if got := Head(c.text, 22); got != c.want {
+			t.Errorf("Head(%q, 22) = %q, want %q", c.text, got, c.want)
+		}
+	}
+}

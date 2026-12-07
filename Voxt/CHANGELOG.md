@@ -16,6 +16,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Several custom servers at once** (Wall 132, Language models → Add another custom service): after the first Custom (OpenAI-compatible) server, you can add more, each with its own address, model and API key. They show as Custom 2, Custom 3 and so on, can be chosen for features, and take part in Switch models when one fails.
 
 ### Changed
+- **A meeting is recognised, corrected and summarised while it records** (#5058; Settings → Experimental → Meetings → Work only after the meeting ends turns it off): as with a long dictation, each piece the speech model cuts becomes the meeting's lines and is corrected as the next turn of one conversation, and the summary is written chunk by chunk, so after you end the meeting only the rest is left. On a meeting of 5 minutes 40 seconds with DeepSeek V4.1 Flash, the summary came 7.1 s after End instead of 13.8 s. A language model on this Mac, a system track split by speaker, and the part of a track after a pause still wait for the end. The meeting correction's own batch rows are gone: it follows Dictation clean-up's piece size, Clean up each piece on its own and requests at once. Summary chunk size now counts words, a Chinese character as one; a size saved in characters by an earlier beta is read as a quarter as many words.
 - **Translate's fallback model moved to Language models** (Language models → Translate asks first, beside Switch models when one fails): the models a failure switches to are set in one place; your choice is kept.
 - **The overlays follow the app's theme, and their light face is new** (Wall 181, Settings → Appearance → Overlay style → Colours): As Appearance, the default, gives the recording bar, the answer and Rewrite cards and the meeting window a white face while Voxt is light and the dark face while it is dark; Light and Dark keep one face. Voxt's blue marks the icons (on a soft blue disc), the waveforms, what you said and the main button (Continue, Use transcript, Send); answers sit on white cards under a bold title.
 - **Overlay style is part of Appearance** (Wall 181): its colours, alignment and the other overlay settings moved from their own page into Settings → Appearance.
@@ -78,6 +79,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **可以同时配置多个自定义服务**（许愿墙 132，语言模型 →「再添加一个自定义服务」）：配好第一个自定义（OpenAI 兼容）服务后，可以再加，每个有自己的地址、模型和 API Key。它们显示为「自定义 2」「自定义 3」等，可以给功能选用，也会参与「模型出错时依次换用其他模型」。
 
 #### 变更
+- **会议边录边识别、校对和总结**（#5058；设置 → 实验性功能 → 会议 →“会议结束后才处理”可以关掉）：和长口述一样，语音模型切出的每一段直接成为会议的行，作为同一段对话的下一轮校对，总结按块边录边写，结束会议后只剩最后一部分要处理。一场 5 分 40 秒的会议用 DeepSeek V4.1 Flash，点结束后 7.1 秒出总结，原来要 13.8 秒。本机语言模型、按说话人分开的系统声音轨道，以及暂停之后的部分，仍然等结束后处理。会议校对不再有自己的分批设置，改用“听写整理”的分块大小、“每段单独整理”和同时发出的块数。“摘要分块大小”改按词数计，一个汉字算一个词；之前测试版按字数存的值读作四分之一的词数。
 - **翻译的备用模型移到语言模型页**（语言模型 →“翻译先问”，在“模型出错时换一个”旁边）：备用模型的设置都在一处了，原来的选择保留。
 - **浮窗跟随应用的主题，并新增浅色样式**（许愿墙 181，设置 → 外观 → 浮窗样式 → 颜色）：默认的“跟随外观”下，Voxt 是浅色时录音条、回答和改写卡片、会议浮窗都是白底，深色时是深色浮窗；选“浅色”或“深色”就固定一种。图标（衬一个浅蓝圆底）、波形、你说的话和主按钮（继续、使用转写、发送）用 Voxt 的蓝色，回答放在白色卡片里、标题加粗。
 - **浮窗样式并入外观**（许愿墙 181）：颜色、对齐和其他浮窗设置从单独的一页移到了设置 → 外观。

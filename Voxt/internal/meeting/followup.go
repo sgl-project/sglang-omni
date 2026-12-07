@@ -14,10 +14,11 @@ import (
 
 const (
 	// FollowUpWindowWords is the transcript context of a meeting follow-up,
-	// in words as compose counts them (about Voxt 1.x's 6000 characters of
-	// English); the transcript is cut into windows of this size, as a
-	// summary's are (SummaryWindows), to pick the relevant ones.
-	FollowUpWindowWords = 1000
+	// in words as compose counts them, where a Chinese character is a word:
+	// Voxt 1.x's 6000 characters of a Chinese meeting. The transcript is cut
+	// into windows of this size, as a summary's are (SummaryWindows), to
+	// pick the relevant ones.
+	FollowUpWindowWords = 6000
 	followUpMaxWindows  = 3
 )
 
@@ -72,7 +73,7 @@ func EncodeChatMessages(msgs []ChatMessage) (string, error) {
 
 func trimFollowUpContext(text string) string {
 	text = strings.TrimSpace(text)
-	return compose.PiecesOf(text, FollowUpWindowWords)[0].Text
+	return compose.Head(text, FollowUpWindowWords)
 }
 
 type followUpScoredWindow struct {
@@ -165,7 +166,7 @@ func joinFollowUpSelectedWindows(selected []followUpScoredWindow, max int) strin
 			break
 		}
 		if s.score > 0 || len(parts) == 0 {
-			parts = append(parts, compose.PiecesOf(w, remaining)[0].Text)
+			parts = append(parts, compose.Head(w, remaining))
 		}
 		break
 	}

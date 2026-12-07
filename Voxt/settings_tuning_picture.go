@@ -121,11 +121,11 @@ func meetingBars(translator *i18n.Translator, window float64, summarySeparate bo
 		return []tuningBarViewState{summary}
 	}
 	if !summarySeparate {
-		// As turns: each window reads the ones before it, and its answer is the summary so far.
+		// As turns: each window reads the summary of the one before, and its answer is the summary so far.
 		for i := range windows {
-			summary.Blocks = append(summary.Blocks, tuningBlockViewState{From: float64(i) / float64(windows), Size: 1 / float64(windows), Height: float64(i+1) / float64(windows), Dark: i == windows-1})
+			summary.Blocks = append(summary.Blocks, tuningBlockViewState{From: float64(i) / float64(windows), Size: 1 / float64(windows), Dark: i == windows-1})
 		}
-		summary.Note = translator.T("The summary is written in %d windows, each reading the ones before it.", windows)
+		summary.Note = translator.T("The summary is written in %d windows, each reading the summary of the one before.", windows)
 		return []tuningBarViewState{summary}
 	}
 	share := 0.8 / float64(windows)

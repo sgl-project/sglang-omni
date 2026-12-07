@@ -241,12 +241,6 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 		if err != nil {
 			return nil, err
 		}
-		if len(head) > 0 && len(segs) > 0 {
-			// After a hard cut the rest starts inside the last piece's audio.
-			if segs[0].Text = DedupeOverlapText(head[len(head)-1].Text, segs[0].Text); segs[0].Text == "" {
-				segs = segs[1:]
-			}
-		}
 		if len(head) > 0 {
 			segs = append(head, segs...)
 		}

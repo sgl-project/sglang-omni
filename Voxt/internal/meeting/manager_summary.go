@@ -69,7 +69,7 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 		}
 	} else {
 		sum, err = summaryInTurns(ctx, chat, tpl, mainLang, windowTurns(done), record, window)
-		if llm.Code(err) == llm.CodeContextLength {
+		if c := llm.Code(err); c == llm.CodeContextLength || c == llm.CodeBadRequest {
 			// One window at a time, then joined: no request holds more than a window.
 			sum, err = summaryAfter(ctx, chat, tpl, mainLang, windowOutputs(done), record, window, m.cfg.together())
 		}

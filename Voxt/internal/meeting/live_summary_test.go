@@ -1,6 +1,7 @@
 package meeting
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -122,6 +123,7 @@ type turnsChat struct {
 	mu   sync.Mutex
 	reqs []llm.Request
 	fail func(llm.Request) bool // nil: none fails
+	why  string                 // the 400's text; "": a context-length one
 }
 
 func (c *turnsChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
@@ -129,7 +131,7 @@ func (c *turnsChat) Chat(_ context.Context, req llm.Request) (llm.Response, erro
 	defer c.mu.Unlock()
 	c.reqs = append(c.reqs, req)
 	if c.fail != nil && c.fail(req) {
-		return llm.Response{}, llm.HTTPError("p", "m", 400, "maximum context length exceeded", 0)
+		return llm.Response{}, llm.HTTPError("p", "m", 400, cmp.Or(c.why, "maximum context length exceeded"), 0)
 	}
 	return llm.Response{Text: fmt.Sprintf(`{"transcript_summary":{"title":"T","content":"so far %d"},"todo_list":[]}`, len(c.reqs))}, nil
 }
@@ -328,17 +330,22 @@ func TestSummaryTurnsCarryOnlyTheLast(t *testing.T) {
 
 // TestSummaryFallsBackToWindows: when a window's turn does not fit the
 // model's context, the meeting is still summarised, one window at a time
-// and then joined, as it was before the turns. Another failure (TestCorrectAndSummarizeWarns:
-// rate limited) is not asked again.
+// and then joined, as it was before the turns. A provider that refuses
+// the long request in words Voxt does not know as a context limit is
+// treated the same. Another failure (TestCorrectAndSummarizeWarns: rate
+// limited) is not asked again.
 func TestSummaryFallsBackToWindows(t *testing.T) {
-	m, repo, chat := summaryFixture(t, 6)
-	chat.fail = func(req llm.Request) bool { return len(req.Messages) > 1 }
-	ctx := context.Background()
-	if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
-		t.Fatal(err)
-	}
-	if mt, _, _ := repo.Meeting(ctx, "m"); !strings.Contains(mt.Summary, "so far") {
-		t.Errorf("no summary: %q", mt.Summary)
+	for _, why := range []string{"", "prompt has 210000 tokens, over the 131072 allowed"} {
+		m, repo, chat := summaryFixture(t, 6)
+		chat.fail = func(req llm.Request) bool { return len(req.Messages) > 1 }
+		chat.why = why
+		ctx := context.Background()
+		if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
+			t.Fatalf("refused with %q: %v", why, err)
+		}
+		if mt, _, _ := repo.Meeting(ctx, "m"); !strings.Contains(mt.Summary, "so far") {
+			t.Errorf("refused with %q, no summary: %q", why, mt.Summary)
+		}
 	}
 }
 

@@ -163,6 +163,39 @@ func PiecesOf(text string, most int) []Piece {
 	return pack(text, 0, most)
 }
 
+// Head is the start of text of at most most words, cut where Pieces cuts:
+// after the last sentence that fits, else inside the first sentence at a
+// clause, then a space, then anywhere.
+func Head(text string, most int) string {
+	text = strings.TrimSpace(text)
+	if words(text) <= most {
+		return text
+	}
+	return head(text, 0, most)
+}
+
+func head(text string, level, most int) string {
+	var b strings.Builder
+	n := 0
+	for _, u := range units(text, level) {
+		w := words(u.Text)
+		if n+w <= most {
+			b.WriteString(u.Text + u.After)
+			n += w
+			continue
+		}
+		if n == 0 { // the first unit alone is too long: cut it finer
+			if level+1 < len(boundaries) {
+				return head(u.Text, level+1, most)
+			}
+			r := []rune(u.Text)
+			return string(r[:min(most, len(r))])
+		}
+		break
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // LanguagePieces is Pieces, also cut wherever whole sentences change
 // language, at any length: runs of sentences whose words are mostly
 // Chinese, Japanese or Korean apart from runs of other sentences (a
