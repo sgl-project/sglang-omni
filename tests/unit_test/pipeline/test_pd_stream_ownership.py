@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The Decode stage owns first-sample streaming and request-local failures."""
 
-import threading
 from collections.abc import Iterator
 from unittest.mock import Mock
 
@@ -14,8 +13,11 @@ from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.pd_scheduler import OmniDecodeScheduler
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import RequestOutput
-from tests.unit_test.pipeline.test_pd_lifecycle import decode_scheduler
-from tests.unit_test.pipeline.test_pd_utils import prefill_req, rebuilt_req
+from tests.unit_test.fixtures.pd_fakes import (
+    make_decode_scheduler,
+    prefill_req,
+    rebuilt_req,
+)
 
 
 def build_stream(
@@ -36,18 +38,9 @@ def build_stream(
 
 @pytest.fixture
 def stream_scheduler() -> Iterator[OmniDecodeScheduler]:
-    scheduler = decode_scheduler()
+    scheduler = make_decode_scheduler()
     scheduler.emit_transferred_token = True
-    scheduler.first_emit_done = set()
-    scheduler.prefill_start_done = set()
-    scheduler.prefill_end_done = set()
-    scheduler.completed_request_ids = {}
-    scheduler.pending_stream_ingress = {}
-    scheduler.request_admission_lock = threading.RLock()
-    scheduler.is_entry_rank = True
     scheduler.model_runner = None
-    scheduler.request_finished_callback = None
-    scheduler.abort_callback = Mock()
     scheduler.result_adapter = lambda request_data: request_data.stage_payload
     scheduler.stream_output_builder = build_stream
     with get_context().override_server_args(weight_version=None):

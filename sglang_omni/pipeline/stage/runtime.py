@@ -265,6 +265,7 @@ class Stage:
         self.running = False
         self.aborted: set[str] = set()
         self.active_requests: set[str] = set()
+        self.active_kv_transfers: dict[str, str] = {}
         self.stream_queue: StreamQueue | None = None
         self.stream_chunk_counters: dict[tuple[str, str], int] = {}
         self.first_stream_chunk_seen: set[str] = set()
@@ -285,19 +286,30 @@ class Stage:
         self.background_task_error: BaseException | None = None
 
     def record_replica_bindings(
-        self, request_id: str, bindings: dict[str, int] | None
+        self,
+        request_id: str,
+        bindings: dict[str, int] | None,
+        *,
+        overwrite: bool = False,
     ) -> None:
-        if not bindings:
-            return
-        else:
-            pass
         # Note (kaige): aborted requests may still have messages in flight,
         # while successful IDs can be reused after their coordinator owner closes.
         if request_id in self.aborted:
             return
         else:
             pass
-        self.replica_bindings.setdefault(request_id, dict(bindings))
+        if not bindings:
+            if overwrite:
+                self.replica_bindings.pop(request_id, None)
+            else:
+                pass
+            return
+        else:
+            pass
+        if overwrite:
+            self.replica_bindings[request_id] = dict(bindings)
+        else:
+            self.replica_bindings.setdefault(request_id, dict(bindings))
 
     def logical_source(self, from_stage: str) -> str:
         """Convert an incoming physical source name to its logical stage name.
@@ -457,6 +469,10 @@ class Stage:
         await asyncio.gather(*receive_tasks, return_exceptions=True)
         self.receive_tasks.clear()
         self.receive_lane_tails.clear()
+        try:
+            await self.comm.close_kv_transfers()
+        except Exception as exc:
+            _record_cleanup_error("comm kv transfers", exc)
         await self.shutdown_profiler_operations()
         if self.scheduler is not None:
             is_speculative_overlap = getattr(self.scheduler, "enable_overlap", False)
@@ -799,7 +815,7 @@ class Stage:
             return
         else:
             pass
-        self.record_replica_bindings(request_id, msg.replica_bindings)
+        self.record_replica_bindings(request_id, msg.replica_bindings, overwrite=True)
         self.active_requests.add(request_id)
         if self.stream_queue is not None and not self.stream_queue.has(request_id):
             self.stream_queue.open(request_id)
@@ -1596,7 +1612,7 @@ class Stage:
                         else:
                             pass
                     elif out.type == "kv_transfer":
-                        if out.request_id in self.active_requests:
+                        if self.running and out.request_id in self.active_requests:
                             self.launch_kv_transfer(out.data)
                         else:
                             self.discard_kv_transfer(out.data)
@@ -1755,6 +1771,7 @@ class Stage:
         else:
             pass
         lease = transfer.lease
+        cleared_request_state = False
         try:
             if transfer.request_id in self.aborted:
                 return
@@ -1763,15 +1780,17 @@ class Stage:
             to_stage = self.resolve_target_instance(
                 transfer.request_id, transfer.to_stage
             )
-            target_pool_id = (
-                transfer.target_pool_id
-                if to_stage == transfer.to_stage
-                else f"{to_stage}:kv"
-            )
+            target_pool_id = transfer.target_pool_id
             metadata = {
                 **transfer.metadata,
                 "replica_bindings": self.replica_bindings.get(transfer.request_id),
             }
+            # Local stage execution for this request is done; clear its state
+            # before awaiting the transfer so a reused request ID cannot be
+            # clobbered by a late completion or failure.
+            self.clear_request_state(transfer.request_id)
+            cleared_request_state = True
+            self.active_kv_transfers[transfer.transfer_id] = transfer.request_id
             # From here CommEngine owns the lease, including cancellation and
             # copies retained while their remote completion is uncertain.
             lease = None
@@ -1795,14 +1814,28 @@ class Stage:
                 self.name,
                 transfer.request_id,
             )
-            await self.send_failure(transfer.request_id, error_text(exc))
+            request_reused = transfer.request_id in self.active_requests or any(
+                tid != transfer.transfer_id and rid == transfer.request_id
+                for tid, rid in self.active_kv_transfers.items()
+            )
+            if cleared_request_state and request_reused:
+                logger.warning(
+                    f"Stage {self.name}: skipping stale KV failure for "
+                    f"re-admitted request {transfer.request_id}"
+                )
+            else:
+                await self.send_failure(transfer.request_id, error_text(exc))
             return
         finally:
+            self.active_kv_transfers.pop(transfer.transfer_id, None)
             if lease is not None:
                 lease.release()
             else:
                 pass
-            self.clear_request_state(transfer.request_id)
+            if not cleared_request_state:
+                self.clear_request_state(transfer.request_id)
+            else:
+                pass
 
     @staticmethod
     def discard_kv_transfer(transfer: object) -> None:
@@ -2688,11 +2721,16 @@ class Stage:
         else:
             pass
         error = f"scheduler crashed: {exc}"
-        active_request_ids = [
-            request_id
-            for request_id in list(self.active_requests)
-            if request_id not in self.aborted
-        ]
+        active_request_ids = list(
+            dict.fromkeys(
+                request_id
+                for request_id in (
+                    *list(self.active_requests),
+                    *list(self.active_kv_transfers.values()),
+                )
+                if request_id not in self.aborted
+            )
+        )
         for request_id in active_request_ids:
             with suppress(Exception):
                 self.scheduler.abort(request_id)

@@ -141,6 +141,9 @@ class CommConfig(BaseModel):
     mooncake_protocol: str = "rdma"
     mooncake_hostname: str | None = None
     mooncake_device_name: str = ""
+    # In PD pipelines, keep Prefill's prealloc_timeout_s >= partner Decode's
+    # so Decode's clean 503 backpressure reply arrives before Prefill times out.
+    prealloc_timeout_s: float = Field(default=60.0, gt=0)
 
 
 class EndpointsConfig(BaseModel):

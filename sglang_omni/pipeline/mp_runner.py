@@ -593,7 +593,7 @@ def resolve_comm_config(
     stage_cfg: StageConfig,
     *,
     gpu_id: int | None,
-) -> dict[str, int | str | None]:
+) -> dict[str, int | float | str | None]:
     """Build stage-local communication options from placement."""
     comm_config = build_comm_config(stage_cfg)
     if stage_cfg.gpu is not None:
