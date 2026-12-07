@@ -368,6 +368,9 @@ class TopKTopPSampler(Protocol):
         stream_id: int,
         *,
         keep_top_p_crossing_token: bool = False,
+        max_top_k: int | None = None,
+        presorted_logits: torch.Tensor | None = None,
+        presorted_token_ids: torch.Tensor | None = None,
     ) -> torch.Tensor: ...
 
 
@@ -389,6 +392,9 @@ class DrawRecorder:
         stream_id: int,
         *,
         keep_top_p_crossing_token: bool = False,
+        max_top_k: int | None = None,
+        presorted_logits: torch.Tensor | None = None,
+        presorted_token_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
         candidate_columns = self.sample(
             logits,
@@ -398,6 +404,9 @@ class DrawRecorder:
             sampler,
             stream_id,
             keep_top_p_crossing_token=keep_top_p_crossing_token,
+            max_top_k=max_top_k,
+            presorted_logits=presorted_logits,
+            presorted_token_ids=presorted_token_ids,
         )
         recording_buffers = self.model.recording_buffers
         column = self.model.draw_column

@@ -235,6 +235,7 @@ def test_ras_takes_the_second_draw_exactly_when_a_semantic_first_draw_repeats() 
             None,
             RAS_DRAW_STREAM,
             keep_top_p_crossing_token=True,
+            max_top_k=RAS_TOP_K,
         )
     ]
     window = torch.full((rows, 16), EMPTY_WINDOW_TOKEN)
@@ -300,6 +301,7 @@ def test_ras_keeps_repeated_eos_and_replaces_repeated_semantic(band_edge: str) -
             None,
             RAS_DRAW_STREAM,
             keep_top_p_crossing_token=True,
+            max_top_k=RAS_TOP_K,
         )
     ]
     window = torch.full((rows, 16), EMPTY_WINDOW_TOKEN)
@@ -599,3 +601,130 @@ def test_sampling_imports_and_samples_on_pytorch_without_triton() -> None:
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_pytorch_fallback_calls_softmax_once_and_ras_sorts_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_softmax = torch.softmax
+    real_sort = torch.sort
+    softmax_calls = 0
+    sort_calls = 0
+
+    def counting_softmax(*args: object, **kwargs: object) -> torch.Tensor:
+        nonlocal softmax_calls
+        softmax_calls += 1
+        return real_softmax(*args, **kwargs)
+
+    def counting_sort(*args: object, **kwargs: object) -> object:
+        nonlocal sort_calls
+        sort_calls += 1
+        return real_sort(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "softmax", counting_softmax)
+    monkeypatch.setattr(torch, "sort", counting_sort)
+
+    rows = 4
+    logits = torch.randn(rows, 64)
+    parameters = request_parameters(rows, 0.8, 30, 0.9)
+    sample_top_k_top_p(
+        logits,
+        *parameters,
+        None,
+        FIRST_DRAW_STREAM,
+        max_top_k=30,
+    )
+    assert softmax_calls == 1
+    assert sort_calls == 1
+
+    softmax_calls = 0
+    sort_calls = 0
+    candidates = candidate_token_ids()
+    sample_semantic_with_ras(
+        ras_logits(rows),
+        candidates,
+        torch.full((rows, 16), EMPTY_WINDOW_TOKEN),
+        *parameters,
+        SEMANTIC_BEGIN_ID,
+        CODEBOOK_SIZE,
+        None,
+    )
+    assert sort_calls == 1
+    assert softmax_calls == 2
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("keep_top_p_crossing_token", [False, True])
+def test_bounded_max_top_k_matches_full_vocab_with_paired_noise_and_ties(
+    monkeypatch: pytest.MonkeyPatch,
+    dtype: torch.dtype,
+    keep_top_p_crossing_token: bool,
+) -> None:
+    torch.manual_seed(7)
+    rows = 32
+    vocab_size = 128
+    logits = torch.randn(rows, vocab_size, dtype=dtype)
+    # Inject tied logits across rank 0 and the top_k=30 boundary.
+    logits[0, [3, 17, 42, 99]] = 5.0
+    logits[1, :40] = 5.0
+    shared_noise = torch.empty(rows, vocab_size, dtype=torch.float32).exponential_(1)
+    real_empty_like = torch.empty_like
+
+    def deterministic_empty_like(
+        tensor: torch.Tensor, *args: object, **kwargs: object
+    ) -> torch.Tensor:
+        out = real_empty_like(tensor, *args, **kwargs)
+        width = tensor.shape[-1]
+
+        def fill_shared_noise(*_a: object, **_kw: object) -> torch.Tensor:
+            return out.copy_(shared_noise[:, :width])
+
+        monkeypatch.setattr(out, "exponential_", fill_shared_noise)
+        return out
+
+    monkeypatch.setattr(torch, "empty_like", deterministic_empty_like)
+
+    for top_k_value in (1, 10, 30):
+        for top_p_value in (0.8, 0.9, 1.0):
+            parameters = request_parameters(rows, 0.8, top_k_value, top_p_value)
+            full_draw = sample_top_k_top_p(
+                logits,
+                *parameters,
+                None,
+                FIRST_DRAW_STREAM,
+                keep_top_p_crossing_token=keep_top_p_crossing_token,
+            )
+            bounded_draw = sample_top_k_top_p(
+                logits,
+                *parameters,
+                None,
+                FIRST_DRAW_STREAM,
+                keep_top_p_crossing_token=keep_top_p_crossing_token,
+                max_top_k=30,
+            )
+            assert torch.equal(bounded_draw, full_draw)
+            if top_k_value == 1:
+                assert int(bounded_draw[0]) == 3
+                assert int(bounded_draw[1]) == 0
+
+
+def test_bounded_max_top_k_preserves_sampling_distribution() -> None:
+    torch.manual_seed(0)
+    draw_count = 40000
+    vocab_size = 64
+    logits = torch.randn(vocab_size) * 1.5
+    expected = rule_probabilities(logits, 0.8, 12, 0.9)
+
+    sampled = sample_top_k_top_p(
+        logits.repeat(draw_count, 1),
+        *request_parameters(draw_count, 0.8, 12, 0.9),
+        None,
+        FIRST_DRAW_STREAM,
+        keep_top_p_crossing_token=True,
+        max_top_k=30,
+    )
+
+    frequencies = torch.bincount(sampled, minlength=vocab_size).double() / draw_count
+    standard_errors = (expected * (1 - expected) / draw_count).sqrt()
+    assert bool(((frequencies - expected).abs() <= 5 * standard_errors + 1e-9).all())
+    assert bool((frequencies[expected == 0] == 0).all())
