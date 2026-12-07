@@ -35,14 +35,8 @@ type meetingSummaryViewState struct {
 	Todos   []string `json:"todos"`
 	// Pending: the meeting just ended and its summary is being written.
 	Pending bool `json:"pending,omitempty"`
-	// Typing shows Typed instead: the title, text and to-dos (or, while
-	// Pending, the meeting's title and time) cut to the runes typed so far
-	// (meetings_summary_typing.go). PendingDone: those finished typing.
-	Typing      bool     `json:"typing,omitempty"`
-	Shown       int      `json:"shown,omitempty"`
-	Typed       []string `json:"typed,omitempty"`
-	PendingDone bool     `json:"pending_done,omitempty"`
-	// Draft is the summary as the model writes it, while Pending.
+	// Draft is the summary as the model writes it (meetings_summary_typing.go),
+	// kept until the written one is read back.
 	Draft *meetingSummaryDraft `json:"draft,omitempty"`
 }
 

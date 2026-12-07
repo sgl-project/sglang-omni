@@ -96,11 +96,7 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 		fillCard(c).Padding(px(t, sp3)).Gap(px(t, sp2)).Children(func() {
 			switch {
 			case state.Summary.Present:
-				summary := state.Summary
-				title, body, todos := summary.Title, summary.Body, summary.Todos
-				if summary.Typing && len(summary.Typed) >= 2 {
-					title, body, todos = summary.Typed[0], summary.Typed[1], summary.Typed[2:]
-				}
+				title, body, todos := state.Summary.Title, state.Summary.Body, state.Summary.Todos
 				if title != "" {
 					ui.Text(c, title).FontWeight(600).Selectable()
 				}
@@ -119,24 +115,18 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 				if state.Working != nil && state.Working.Doing == "summary" {
 					meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
 				}
-			case state.Summary.Pending && state.Summary.Draft != nil:
+			case state.Summary.Draft != nil:
 				if state.Summary.Draft.Title != "" {
 					ui.Text(c, state.Summary.Draft.Title).FontWeight(600)
 				}
 				if state.Summary.Draft.Body != "" {
-					ui.Text(c, state.Summary.Draft.Body).TextColor(colors.Text2)
+					ui.RichText(c, fadeTail(state.Summary.Draft.Body, colors.Text2)...)
 				}
-				meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
-			case state.Summary.Pending && len(state.Summary.Typed) == 2:
-				if state.Summary.Typed[0] != "" {
-					ui.Text(c, state.Summary.Typed[0]).FontWeight(600)
-				}
-				if state.Summary.Typed[1] != "" {
-					ui.Text(c, state.Summary.Typed[1]).TextColor(colors.Text3)
-				}
-				if state.Summary.PendingDone {
+				if state.Summary.Pending {
 					meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
 				}
+			case state.Summary.Pending:
+				meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
 			case state.CanUseLLM:
 				ui.Text(c, i18n.T("No summary yet.")).TextColor(colors.Text3)
 			default:
