@@ -395,10 +395,12 @@ def score_legs(
                 asr_concurrency=args.asr_concurrency,
                 leg_dir=args.output_dir / leg.name,
             )
+            # note (Zhendong Li): a concurrency scored on only some samples or repeats
+            # would compare different subsets across legs, so it counts as unscored.
             rates = [
                 load.accuracy[workload.error_rate]
                 for load in loads
-                if workload.error_rate in load.accuracy
+                if workload.error_rate in load.accuracy and not load.incomplete_reasons
             ]
             # A leg with an unscored concurrency has no WER, rather than the mean of the rest.
             wer_by_leg[leg.name] = (

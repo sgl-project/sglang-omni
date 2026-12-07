@@ -84,11 +84,14 @@ def write_generation(point_dir: Path, latency_s: float, concurrency: int) -> Non
     )
 
 
-def write_transcription(point_dir: Path) -> None:
+def write_transcription(point_dir: Path, untranscribed: int = 0) -> None:
     samples = []
     for index in range(SAMPLE_COUNT):
         sample = SampleOutput(sample_id=str(index), target_text="red blue")
-        apply_wer(sample, "red", "en")
+        if index >= untranscribed:
+            apply_wer(sample, "red", "en")
+        else:
+            pass
         samples.append(sample)
     save_wer_results(samples, calculate_wer_metrics(samples, "en"), {}, str(point_dir))
 
@@ -124,9 +127,15 @@ class FakeServers:
 class FakeClient:
     """Writes the files the TTS client would and records every call."""
 
-    def __init__(self, failing_leg: str | None = None) -> None:
+    def __init__(
+        self,
+        failing_leg: str | None = None,
+        untranscribed: dict[str, int] | None = None,
+    ) -> None:
         self.commands: list[list[str]] = []
         self.failing_leg = failing_leg
+        # Point directory "<leg>/<point>" -> how many of its samples the ASR server drops.
+        self.untranscribed = untranscribed or {}
 
     def run_client(self, command: list[str], log_path: Path, *, check: bool) -> None:
         self.commands.append(command)
@@ -159,7 +168,12 @@ class FakeClient:
                             point_dir, leg_latency(output_dir), concurrency
                         )
         else:
-            write_transcription(output_dir)
+            write_transcription(
+                output_dir,
+                self.untranscribed.get(
+                    f"{output_dir.parent.name}/{output_dir.name}", 0
+                ),
+            )
 
 
 @pytest.fixture
@@ -468,6 +482,52 @@ def test_a_point_whose_requests_all_failed_is_reported_not_averaged(
     summary = (output_dir / "summary.md").read_text()
     assert "## Incomplete" in summary
     assert sweep["blocks"][0]["failed"]["B"] == SAMPLE_COUNT
+
+
+@pytest.mark.parametrize(
+    "repeats, point, untranscribed, reason",
+    [
+        pytest.param(
+            1, "2_B/c4", 1, "1 generated samples were not transcribed", id="partial"
+        ),
+        pytest.param(
+            2, "3_B/c1_r2", SAMPLE_COUNT, "no scored samples", id="repeat-unscored"
+        ),
+    ],
+)
+def test_a_partly_scored_point_leaves_its_leg_without_wer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    one_gpu: None,
+    repeats: int,
+    point: str,
+    untranscribed: int,
+    reason: str,
+) -> None:
+    """A WER from a subset of samples or repeats would compare different audio, so it is withheld."""
+    output_dir = tmp_path / "out"
+    run_main(
+        monkeypatch,
+        [
+            *TEMPLATE_ARGUMENTS,
+            "--order",
+            "ABBA",
+            "--repeats",
+            str(repeats),
+            "--concurrencies",
+            "1,4",
+            "--output-dir",
+            str(output_dir),
+        ],
+        FakeClient(untranscribed={point: untranscribed}),
+    )
+    sweep = json.loads((output_dir / "sweep.json").read_text())
+    leg = point.split("/")[0]
+    assert sweep["wer"]["a"]["mean"] is not None
+    assert sweep["wer"]["b"]["values"][["2_B", "3_B"].index(leg)] is None
+    assert sweep["wer"]["b"]["mean"] is None
+    assert sweep["wer"]["b_over_a"] is None
+    assert f"{point}: {reason}" in sweep["incomplete"]
 
 
 @pytest.mark.parametrize(

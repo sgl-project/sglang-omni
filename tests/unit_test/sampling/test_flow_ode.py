@@ -92,6 +92,27 @@ def test_euler_is_the_default() -> None:
     assert torch.equal(default, explicit)
 
 
+@pytest.mark.parametrize("method", FLOW_METHODS)
+@pytest.mark.parametrize(
+    "points",
+    [
+        # note (Zhendong Li): AuK's sway grid gives [0, 0, 1] in float32 for nfe=2, sway=-2.414213562373095.
+        pytest.param([0.0, 0.0, 1.0], id="repeated-start"),
+        pytest.param([0.0, 0.5, 0.5, 1.0], id="repeated-middle"),
+    ],
+)
+def test_a_zero_length_interval_stays_finite(method: str, points: list[float]) -> None:
+    grid = torch.tensor(points, dtype=torch.float32)
+    x0 = torch.zeros(3)
+
+    def unit_velocity(t: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        return torch.ones_like(x)
+
+    result = integrate_flow(unit_velocity, x0, grid, method=method)
+    # A constant unit velocity moves x by the grid's total length, whatever the steps.
+    assert torch.equal(result, x0 + 1)
+
+
 def test_unknown_method_is_rejected() -> None:
     grid = torch.linspace(0, 1, 3)
     with pytest.raises(ValueError, match="unknown flow ODE method"):

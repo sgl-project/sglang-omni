@@ -52,7 +52,12 @@ def integrate_flow(
             dt = time_grid[step + 1] - time_grid[step]
             current = velocity(time_grid[step], x)
             # Variable-step AB2, so a warped grid keeps second order.
-            ratio = dt / previous_dt
+            # note (Zhendong Li): a zero-length previous interval (a repeated grid
+            # point) carries no slope history, so that step falls back to Euler
+            # instead of dividing by zero; torch.where keeps the loop sync-free.
+            ratio = torch.where(
+                previous_dt != 0, dt / previous_dt, torch.zeros_like(dt)
+            )
             x = x + dt * ((1 + ratio / 2) * current - (ratio / 2) * previous_velocity)
             previous_velocity = current.clone()
             previous_dt = dt
