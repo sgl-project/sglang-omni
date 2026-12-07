@@ -127,6 +127,9 @@ fun-cosyvoice3 = [
     "matplotlib",
     "hydra-core",
 ]
+haru = [
+    "haru-speech==0.1.1",
+]
 
 [project.scripts]
 sgl-omni = "sglang_omni.cli:app"
