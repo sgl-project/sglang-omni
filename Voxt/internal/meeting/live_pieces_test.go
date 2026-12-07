@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -298,5 +299,19 @@ func TestPiecePunctuationOnlyDropped(t *testing.T) {
 	}
 	if got := sanitizeSegmentText("好。", asr.FileRequest{}, true); got != "好。" {
 		t.Errorf("a word with its full stop: %q", got)
+	}
+}
+
+// TestPieceGapIsLogged: a track whose pieces stop at a gap (the stream
+// restarted) says so in the log, as its rest waits for the final pass.
+func TestPieceGapIsLogged(t *testing.T) {
+	var logged []string
+	l := &livePieces{meeting: "m1", log: func(s string) { logged = append(logged, s) }, tracks: map[Source]*pieceTrack{SourceMic: {}}}
+	l.add(Segment{Source: SourceMic, Start: 0, End: 10 * time.Second, Text: "one"})
+	if l.add(Segment{Source: SourceMic, Start: 40 * time.Second, End: 50 * time.Second, Text: "two"}) {
+		t.Fatal("a piece after a gap joined the lines")
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "stop at 10s, a gap to 40s") {
+		t.Errorf("logged %q, want the gap from 10 s to 40 s", logged)
 	}
 }

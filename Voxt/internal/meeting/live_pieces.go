@@ -10,6 +10,7 @@ package meeting
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -26,6 +27,7 @@ const pieceGap = time.Second
 // livePieces is a recording meeting's tracks recognised so far.
 type livePieces struct {
 	meeting string
+	log     func(string) // Config.Log: a track whose pieces stop says so
 	cancel  context.CancelFunc
 	ctx     context.Context
 	wg      sync.WaitGroup
@@ -52,9 +54,10 @@ func (m *Manager) startLivePieces(id string, mode Mode) *livePieces {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	l := &livePieces{meeting: id, ctx: ctx, cancel: cancel, tracks: map[Source]*pieceTrack{}}
+	l := &livePieces{meeting: id, log: m.cfg.Log, ctx: ctx, cancel: cancel, tracks: map[Source]*pieceTrack{}}
 	for _, src := range mode.Sources() {
 		if src == SourceSystem && mode.Diarize() && m.cfg.Diarizer != nil && (m.cfg.DiarizerReady == nil || m.cfg.DiarizerReady()) {
+			l.say("meeting %s: the system track waits for MTD: it is recognised after the meeting stops", id)
 			continue
 		}
 		ta, err := m.cfg.ASR(ctx, src)
@@ -169,6 +172,8 @@ func (l *livePieces) add(seg Segment) bool {
 	}
 	if start := samplesAt(seg.Start); start > tr.done+samplesAt(pieceGap) {
 		tr.broken = true
+		l.say("meeting %s: the %s track's pieces stop at %v, a gap to %v: the rest is recognised after the meeting stops",
+			l.meeting, seg.Source, time.Duration(tr.done)*time.Second/asr.SampleRate, seg.Start)
 		return false
 	}
 	tr.done = max(tr.done, samplesAt(seg.End))
@@ -178,6 +183,12 @@ func (l *livePieces) add(seg Segment) bool {
 	}
 	tr.segs = append(tr.segs, seg)
 	return true
+}
+
+func (l *livePieces) say(format string, args ...any) {
+	if l.log != nil {
+		l.log(fmt.Sprintf(format, args...))
+	}
 }
 
 // samplesAt is how many samples of a track d is.
