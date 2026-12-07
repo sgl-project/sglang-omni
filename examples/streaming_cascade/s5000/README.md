@@ -77,6 +77,10 @@ onset threshold.
 
 ### Inkling-2-Mini chat on S5000
 
+The `speech` and `tool` modes of `render_profile.py` configure Qwen chat. Changing
+`--chat-model-name` does not switch the reasoning parser, tool syntax, or runtime
+to Inkling. For the standalone Inkling check, use the launcher below.
+
 The Inkling chat server runs in a separate SGLang environment. The default installer builds the CUDA environment. For MUSA, set `INKLING_MUSA_PYTHON` to the absolute path of a prebuilt interpreter with the Inkling port installed. The [tested runtime requirements and SGLang patch](https://github.com/yingzhou-bjtu/sglang-omni/tree/d98a6d51964ffcc3f4f507165015fa662e4669aa/examples/streaming_cascade/s5000/inkling_musa) describe the required MUSA source baseline and wheels. A vanilla SGLang checkout does not provide that runtime.
 
 ```bash

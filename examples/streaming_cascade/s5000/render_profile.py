@@ -2,6 +2,7 @@
 """Adapt the upstream cascade profiles to one lease-visible S5000."""
 
 import argparse
+import json
 from pathlib import Path
 
 import yaml
@@ -96,6 +97,17 @@ def main():
         command.extend([name_option, model_name, "--host", "127.0.0.1"])
         service.pop("env", None)
         if name == "chat":
+            architectures = json.loads((model_path / "config.json").read_text()).get(
+                "architectures"
+            )
+            if (
+                model_name.casefold() == "thinkingmachines/inkling-2-mini"
+                or "Inkling2LoopForConditionalGeneration" in (architectures or [])
+            ):
+                parser.error(
+                    "These S5000 profiles configure Qwen chat, not Inkling. "
+                    "Use inkling_chat_service.sh with the S5000 README's MUSA settings."
+                )
             command.extend(["--context-length", "4096", "--max-running-requests", "4"])
             llm = config["session_nodes"]["llm"]
             if args.chat_port:
