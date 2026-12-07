@@ -129,6 +129,7 @@ from sglang_omni.scheduling.message import (
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionBridge,
+    SessionPrefillAdder,
     SessionUnit,
     is_close_request,
 )
@@ -2703,6 +2704,23 @@ class OmniScheduler(Generic[RequestDataT]):
                 self, running_batch, self.last_batch
             )
             self.running_batch = batch_plan.running_batch
+            if batch_plan.batch_to_run is None and self.session_bridge is not None:
+                # Note (Junnan Li): The bridge's capacity check passes units that SGLang's prefill budget, which keeps headroom past a request's own slots, still refuses.
+                for request in [
+                    queued_request
+                    for queued_request in self.waiting_queue
+                    if queued_request.omni_data.kv_admission_refused
+                ]:
+                    self.emit_request_error(
+                        request.rid,
+                        SessionCapacityExhaustedError(
+                            f"{SessionCapacityExhaustedError.CODE}: "
+                            "session KV capacity exhausted"
+                        ),
+                    )
+                    self.abort(request.rid)
+            else:
+                pass
             if batch_plan.batch_to_run is not None or not self.enable_plain_fallback:
                 return batch_plan.batch_to_run
             else:
@@ -3020,6 +3038,8 @@ class OmniScheduler(Generic[RequestDataT]):
     def get_prefill_adder_class(self) -> type[PrefillAdder]:
         if self.beam_coordinator is not None and self.beam_coordinator.has_live_groups:
             return BeamPrefillAdder
+        elif self.session_bridge is not None:
+            return SessionPrefillAdder
         else:
             return _Upstream.get_prefill_adder_class(self)
 
