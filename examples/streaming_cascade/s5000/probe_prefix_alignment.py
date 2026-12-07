@@ -75,9 +75,9 @@ def main() -> None:
                             "inference_ms": elapsed_ms,
                             "text_end": offset,
                             "audio_end_ms": end_ms,
-                            "full_error_ms": end_ms - full[offset]
-                            if offset in full
-                            else None,
+                            "full_error_ms": (
+                                end_ms - full[offset] if offset in full else None
+                            ),
                         }
                     )
                 )

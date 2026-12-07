@@ -222,10 +222,7 @@ async def replay(arguments: argparse.Namespace) -> None:
             )
 
         async def receive_events() -> None:
-            nonlocal \
-                second_speech_seconds, \
-                first_audio_latency_seconds, \
-                latest_speech_stop_seconds
+            nonlocal second_speech_seconds, first_audio_latency_seconds, latest_speech_stop_seconds
             async for message in websocket:
                 event = json.loads(message)
                 event_type = event["type"]
