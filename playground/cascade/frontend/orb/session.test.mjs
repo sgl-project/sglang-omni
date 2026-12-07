@@ -46,6 +46,15 @@ test("the last played sample highlights a word even when chunk durations round u
   assert.equal(session.heardEnd("resp_0"), 5);
 });
 
+test("underrun positions are reply-scoped and only recent events are retained", () => {
+  const { session } = openSession();
+  for (let playedMs = 0; playedMs < 101; playedMs++) session.underrun("resp_0", playedMs);
+  assert.equal(session.playbackUnderrunCount, 101);
+  assert.equal(session.playbackUnderruns.length, 100);
+  assert.deepEqual(session.playbackUnderruns[0], { responseId: "resp_0", playedMs: 1 });
+  assert.deepEqual(session.playbackUnderruns.at(-1), { responseId: "resp_0", playedMs: 100 });
+});
+
 test("a cut reply's caption stays where it stopped until the server reports what it kept", () => {
   const { session } = openSession("One, two, three.", [{ textEnd: 8, audioMs: 900 }]);
   session.played("resp_0", 900, false);
