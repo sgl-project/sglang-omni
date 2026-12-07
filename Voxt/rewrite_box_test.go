@@ -7,7 +7,6 @@ import (
 	"image/jpeg"
 	"image/png"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -67,16 +66,6 @@ func boxScript(t *testing.T) string {
 		hotkeyLine(0, "rewrite/0", proto.PhaseTrigger),
 		hotkeyLine(500, "rewrite/0", proto.PhaseTrigger),
 	)
-}
-
-// chatTexts is the text of the chat request's messages, joined.
-func chatTexts(body map[string]any) string {
-	var b strings.Builder
-	for _, m := range body["messages"].([]any) {
-		b.WriteString(m.(map[string]any)["content"].(string))
-		b.WriteByte('\n')
-	}
-	return b.String()
 }
 
 // lastUser is the chat request's last user message.

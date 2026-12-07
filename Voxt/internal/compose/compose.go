@@ -93,7 +93,8 @@ type Scene struct {
 
 // Input is everything a request is built from.
 type Input struct {
-	Task Task
+	Task       Task
+	PieceWords int // a Transcribe part's most words (BuildParts); 0: PieceWords
 	// Cleanup and Structure are the capability layers the feature has on
 	// (settings.Transcribe.Cleanup, Structure; Structure only for
 	// Transcribe).

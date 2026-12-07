@@ -373,9 +373,9 @@ def create_thinker_executor(
     model_runner = Ming3AudioModelRunner(worker, processor)
     if (
         speculative_algorithm == SpeculativeAlgorithm.EAGLE
-        and current_platform.is_cuda()
-    ):
-        # note (wilsonzheng0327): MTP verifies one topk-1 chain per request, a linear block the shared verify penalty applies exactly.
+        or speculative_algorithm.is_dflash()
+    ) and current_platform.is_cuda():
+        # note (wilsonzheng0327, 330205812): MTP verifies one topk-1 chain and DFlash verifies one linear block per request, so the shared verify penalty applies exactly.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
     else:
         pass

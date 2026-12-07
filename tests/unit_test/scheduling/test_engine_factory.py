@@ -20,11 +20,19 @@ from sglang.srt.runtime_context import override_platform
 from sglang.srt.server_args import ServerArgs
 
 import sglang_omni.platforms as platforms
-from sglang_omni.scheduling import bootstrap, engine_factory, sglang_backend
+import sglang_omni.scheduling.engine_factory as engine_factory
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
+from sglang_omni.scheduling import bootstrap, sglang_backend
 from sglang_omni.scheduling.engine_factory import GenerationDefaults, TtsEngineBuilder
-from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
+from sglang_omni.scheduling.generation_batch_policy import (
+    CudaGraphBackend,
+    build_generation_batch_overrides,
+)
 from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
 from sglang_omni.utils import cuda_graph_batch_validator
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 
 TEST_MAX_TOTAL_TOKENS = 82000
@@ -772,6 +780,143 @@ def test_builder_forwards_placement_fraction_to_bootstrap(
         )
 
     assert create_infrastructure.call_args.kwargs["total_gpu_memory_fraction"] == 0.52
+
+
+class AttentionDefaultsTestBuilder(engine_factory.AsrEngineBuilder[object]):
+    model_name = "Test ASR"
+    context_length = 4096
+
+    def generation_defaults(self, *, dtype: str) -> engine_factory.GenerationDefaults:
+        defaults: engine_factory.GenerationDefaults = {
+            "max_running_requests": 16,
+            "dtype": dtype,
+        }
+        self.apply_platform_attention_defaults(defaults)
+        return defaults
+
+    def make_adapters(self, model: object) -> tuple[None, None]:
+        return None, None
+
+
+@pytest.mark.parametrize(
+    ("platform_type", "gcn_arch_name", "expected_backend", "expected_lean"),
+    [
+        (ROCMOmniPlatform, "gfx1100", "triton", False),
+        (CUDAOmniPlatform, "gfx1100", None, None),
+    ],
+)
+def test_apply_platform_attention_defaults_by_platform_and_arch(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_type: type[OmniPlatform],
+    gcn_arch_name: str,
+    expected_backend: str | None,
+    expected_lean: bool | None,
+) -> None:
+    """Shared engine builder delegates GPU attention defaults to the active platform and lets explicit overrides win."""
+    monkeypatch.setattr(platforms, "current_platform", platform_type())
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, gcn_arch_name)
+    builder = AttentionDefaultsTestBuilder()
+    builder.gpu_id = 1
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={
+            "attention_backend": "aiter",
+            "enable_lean_attention": True,
+        },
+    )
+
+    assert overrides.get("attention_backend") == expected_backend
+    assert overrides.get("enable_lean_attention") == expected_lean
+    assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["enable_lean_attention"] is True
+    assert queried_gpu_ids == ([1, 1] if platform_type is ROCMOmniPlatform else [])
+
+
+def test_apply_platform_attention_defaults_skips_cpu_stage_without_probing_gpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stage placed on cpu on a consumer RDNA host must keep the CPU attention default without querying GPU properties."""
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1100")
+    builder = AttentionDefaultsTestBuilder()
+    builder.device = "cpu"
+    builder.gpu_id = 0
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+
+    assert overrides.get("attention_backend") is None
+    assert overrides.get("enable_lean_attention") is None
+    assert queried_gpu_ids == []
+
+
+class ModelWorkerReached(Exception):
+    def __init__(self, server_args: Any) -> None:
+        from sglang.srt.arg_groups.overrides import resolution_result
+
+        super().__init__("model worker reached")
+        self.disable_overlap_schedule = resolution_result(
+            server_args, "disable_overlap_schedule"
+        )
+
+
+@pytest.mark.parametrize(
+    ("decodes_draft_synchronously", "enable_async_decode", "overlaps"),
+    [(True, True, False), (False, True, True), (True, False, False)],
+)
+def test_a_draft_stage_decodes_synchronously_where_the_platform_has_no_speculative_overlap(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    decodes_draft_synchronously: bool,
+    enable_async_decode: bool,
+    overlaps: bool,
+) -> None:
+    """The draft worker is built for overlap or for the synchronous verify loop, so the platform's choice reaches its server args before the worker is built."""
+    from sglang.srt.server_args import ServerArgs
+
+    import sglang_omni.model_runner.model_worker as model_worker_module
+    from sglang_omni.scheduling import bootstrap
+
+    def reach_model_worker(*, server_args: Any, **kwargs: Any) -> None:
+        raise ModelWorkerReached(server_args)
+
+    monkeypatch.setattr(
+        bootstrap.current_platform,
+        "decodes_draft_synchronously",
+        lambda: decodes_draft_synchronously,
+    )
+    monkeypatch.setattr(
+        bootstrap,
+        "get_context",
+        lambda: SimpleNamespace(is_config_namespace_published=lambda namespace: False),
+    )
+    monkeypatch.setattr(model_worker_module, "ModelWorker", reach_model_worker)
+    server_args = ServerArgs(
+        model_path="dummy",
+        speculative_algorithm="DFLASH",
+        speculative_draft_model_path="draft",
+    )
+
+    with (
+        caplog.at_level("INFO", logger=bootstrap.__name__),
+        pytest.raises(ModelWorkerReached) as reached,
+    ):
+        bootstrap.create_sglang_infrastructure(
+            server_args,
+            0,
+            supports_speculative_decoding=True,
+            enable_async_decode=enable_async_decode,
+        )
+
+    assert reached.value.disable_overlap_schedule is not overlaps
+    assert ("decodes its draft synchronously" in caplog.text) is (
+        enable_async_decode and not overlaps
+    )
 
 
 def build_full_prefill_builder(

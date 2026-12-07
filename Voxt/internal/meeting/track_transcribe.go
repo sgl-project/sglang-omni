@@ -29,6 +29,10 @@ type TrackASR struct {
 	// Script is the script Chinese is written in, "zh-Hans" or "zh-Hant"
 	// ("": the speech model's), whatever Lang leaves to the model.
 	Script string
+	// Pieces is how dictation cuts a long recording with this model
+	// (asr.PieceCutter, with the Speech pieces rows); the final pass cuts
+	// each track the same way. Zero: the model has none, PlanChunks.
+	Pieces asr.Pieces
 }
 
 type trackTranscriber struct {

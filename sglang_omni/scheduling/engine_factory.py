@@ -17,6 +17,7 @@ from sglang.srt.arg_groups.model_override_base import (
 )
 from typing_extensions import TypedDict
 
+from sglang_omni import platforms
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.proto import StagePayload
@@ -117,6 +118,8 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
 
     model_name: str
     context_length: int
+    device: str | None = None
+    gpu_id: int = 0
     # The operator's overrides, to tell a set value from one the policy derived.
     server_args_overrides: Mapping[str, object]
     model_arch_override: str | None = None
@@ -127,6 +130,17 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
     supports_full_prefill_cuda_graph: bool = False
     # note (Xuanfei): SM versions on which this model was verified to serve with the full prefill graph on a substitute prefill attention backend; empty keeps the existing fallback everywhere.
     full_prefill_substitute_sm_versions: ClassVar[frozenset[int]] = frozenset()
+
+    def uses_cpu(self) -> bool:
+        return self.device is not None and torch.device(self.device).type == "cpu"
+
+    def apply_platform_attention_defaults(self, defaults: GenerationDefaults) -> None:
+        """Apply platform GPU attention defaults unless this stage runs on CPU."""
+        if self.uses_cpu():
+            return
+        else:
+            pass
+        defaults.update(platforms.current_platform.get_attention_defaults(self.gpu_id))
 
     def allowed_prefill_cuda_graph_backends(self) -> tuple[str, ...]:
         """Prefill graph backends the policy may accept for this model.
@@ -150,7 +164,6 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
         server_args_overrides: Mapping[str, object] | None = None,
         total_gpu_memory_fraction: float | None = None,
     ) -> "OmniScheduler[RequestDataT]":
-        from sglang_omni.platforms import current_platform
         from sglang_omni.scheduling import bootstrap as scheduling_bootstrap
         from sglang_omni.scheduling import sglang_backend
         from sglang_omni.utils.device import resolve_concrete_device
@@ -166,7 +179,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
 
         self.pre_infra_setup(checkpoint_dir)
 
-        if current_platform.is_cpu():
+        if platforms.current_platform.is_cpu():
             # A stage default asking for a graph would otherwise fail inside
             # capture rather than at configuration time.
             server_args_overrides = dict(server_args_overrides or {})
@@ -241,7 +254,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
         server_args = resolve_server_args()
         if (
             self.full_prefill_substitute_sm_versions
-            and current_platform.is_cuda()
+            and platforms.current_platform.is_cuda()
             and get_prefill_cuda_graph_backend(server_args) == CudaGraphBackend.FULL
             and get_visible_gpu_sm_version(gpu_id)
             in self.full_prefill_substitute_sm_versions
