@@ -819,17 +819,25 @@ def capture_beam_logits(
         logits = logits_output.next_token_logits
         logits_output.next_token_logits = logits[:num_base_rows]
         # note (zhumengzhiren): index_select with a pinned index copies the rows without the blocking copy a list index takes.
-        logits_output.beam = BeamLogitsCapture(
-            leader_logits=logits.index_select(
-                0,
-                async_h2d(
-                    [entry.leader_idx for entry in batch.beam_tail.entries],
-                    dtype=torch.int64,
-                    device=logits.device,
-                ),
-            ),
-            tail_logits=logits[num_base_rows:],
+        leader_index = async_h2d(
+            [entry.leader_idx for entry in batch.beam_tail.entries],
+            dtype=torch.int64,
+            device=logits.device,
         )
+        normalizer = logits_output.beam_normalizer
+        logits_output.beam = BeamLogitsCapture(
+            leader_logits=logits.index_select(0, leader_index),
+            tail_logits=logits[num_base_rows:],
+            leader_normalizer=(
+                normalizer.index_select(0, leader_index)
+                if normalizer is not None
+                else None
+            ),
+            tail_normalizer=(
+                normalizer[num_base_rows:].clone() if normalizer is not None else None
+            ),
+        )
+        logits_output.beam_normalizer = None
         if logits_output.hidden_states is not None:
             logits_output.hidden_states = logits_output.hidden_states[:num_base_rows]
         else:
@@ -840,17 +848,24 @@ def capture_beam_logits(
             row for row, req in enumerate(batch.reqs) if req.beam_group is not None
         ]
         if leader_rows:
+            leader_index = async_h2d(
+                leader_rows,
+                dtype=torch.int64,
+                device=logits_output.next_token_logits.device,
+            )
+            normalizer = logits_output.beam_normalizer
             logits_output.beam = BeamLogitsCapture(
                 leader_logits=logits_output.next_token_logits.index_select(
-                    0,
-                    async_h2d(
-                        leader_rows,
-                        dtype=torch.int64,
-                        device=logits_output.next_token_logits.device,
-                    ),
+                    0, leader_index
                 ),
                 leader_rows=leader_rows,
+                leader_normalizer=(
+                    normalizer.index_select(0, leader_index)
+                    if normalizer is not None
+                    else None
+                ),
             )
+            logits_output.beam_normalizer = None
         else:
             pass
     else:
