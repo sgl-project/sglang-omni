@@ -64,6 +64,64 @@ func TestMeetingDetailExportsFiles(t *testing.T) {
 	}
 }
 
+// TestMeetingDetailCopiesAndExportsTheSummary: the summary's buttons copy
+// it and save it as Markdown, its to-dos listed with their count; a meeting
+// without a summary has neither button.
+func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	repo := a.lib.store.Meetings()
+	ctx := context.Background()
+	blob, err := meeting.Summary{Title: "Release plan", Body: "We ship on Friday.", Todos: []string{"Send the notes", "Book the room"}}.EncodeJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []store.Meeting{
+		{ID: "m-sum", Title: "Weekly sync", Summary: blob},
+		{ID: "m-none", Title: "No summary"},
+	} {
+		m.CreatedAt, m.Status, m.Mode = time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC), store.MeetingDone, store.MeetingModeMeeting
+		if _, err := repo.CreateMeeting(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := chooseExportFile
+	t.Cleanup(func() { chooseExportFile = saved })
+	dir := t.TempDir()
+	var name string
+	chooseExportFile = func(a *app, _, n string, then func(string)) {
+		name = n
+		then(filepath.Join(dir, n))
+	}
+	tt.SetSize(windowWidth, 1400)
+	a.navigate("/meetings")
+	a.openMeetingDetail("m-sum")
+	frames(tt)
+	want := "# Release plan\n\nWe ship on Friday.\n\n## To-dos\n\n- [ ] Send the notes\n- [ ] Book the room"
+	if err := tt.ClickControl("Copy summary"); err != nil {
+		t.Fatalf("%v (%q)", err, firstTexts(tt))
+	}
+	frames(tt)
+	if got := tt.Clipboard(); got != want {
+		t.Errorf("clipboard = %q", got)
+	}
+	if !has(tt, "To-dos") || !hasExact(tt, "2") {
+		t.Errorf("the to-dos show no heading and count: %q", tt.Texts())
+	}
+	if err := tt.ClickControl("Export summary"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if data, err := os.ReadFile(filepath.Join(dir, "Weekly sync.md")); name != "Weekly sync.md" || err != nil || string(data) != want {
+		t.Errorf("exported %q: %q %v", name, data, err)
+	}
+
+	a.openMeetingDetail("m-none")
+	frames(tt)
+	if err := tt.ClickControl("Copy summary"); err == nil {
+		t.Error("a meeting without a summary offers to copy it")
+	}
+}
+
 func TestMeetingRowOpensDetailAndDeleteConfirms(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	repo := a.lib.store.Meetings()

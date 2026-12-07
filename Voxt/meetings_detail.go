@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,6 +90,14 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 		})
 	}
 	section("mt-sum", i18n.T("Summary"), func() {
+		if state.Summary.Present {
+			if iconButton(c.Key("mt-sum-copy"), icons.Copy, i18n.T("Copy summary")).Clicked() {
+				actions.copyMeetingSummary(state.ID)
+			}
+			if iconButton(c.Key("mt-sum-export"), icons.Export, i18n.T("Export summary")).Clicked() {
+				actions.saveMeetingExport(state.ID, meetingExportSummary)
+			}
+		}
 		if state.CanUseLLM && iconButton(c.Key("mt-regen"), icons.Refresh, i18n.T("Regenerate summary")).Clicked() {
 			actions.regenerateMeetingSummary(state.ID)
 		}
@@ -96,28 +105,19 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 		fillCard(c).Padding(px(t, sp3)).Gap(px(t, sp2)).Children(func() {
 			switch {
 			case state.Summary.Present:
-				title, body, todos := state.Summary.Title, state.Summary.Body, state.Summary.Todos
-				if title != "" {
-					ui.Text(c, title).FontWeight(600).Selectable()
+				if title := state.Summary.Title; title != "" {
+					summaryTitle(c, title).Selectable()
 				}
-				if body != "" {
+				if body := state.Summary.Body; body != "" {
 					ui.Text(c, body).TextColor(colors.Text2).Selectable()
 				}
-				for index, todo := range todos {
-					if todo == "" {
-						break
-					}
-					ui.Row(c.Key(fmt.Sprintf("mt-todo-%d", index))).Gap(px(t, sp2)).Children(func() {
-						ui.Text(c, "•").TextColor(colors.Text3)
-						ui.Text(c, todo).Grow(1).MinWidth(0).Selectable()
-					})
-				}
+				meetingTodos(c, state.Summary.Todos)
 				if state.Working != nil && state.Working.Doing == "summary" {
 					meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
 				}
 			case state.Summary.Draft != nil:
 				if state.Summary.Draft.Title != "" {
-					ui.Text(c, state.Summary.Draft.Title).FontWeight(600)
+					summaryTitle(c, state.Summary.Draft.Title)
 				}
 				if state.Summary.Draft.Body != "" {
 					ui.RichText(c, fadeTail(state.Summary.Draft.Body, colors.Text2)...)
@@ -244,6 +244,37 @@ func meetingWorkRow(c *ui.Context, label string, work *meetingWork) {
 			c.After(time.Second - took%time.Second)
 		}
 	})
+}
+
+// summaryTitle is a summary's title, a step larger than its body.
+func summaryTitle(c *ui.Context, title string) ui.Element {
+	return ui.Text(c, title).FontWeight(600).FontSize(c.Theme().FontSize * 1.15)
+}
+
+// meetingTodos lists a summary's to-dos under a line and their count;
+// nothing with none.
+func meetingTodos(c *ui.Context, todos []string) {
+	n := slices.Index(todos, "")
+	if n < 0 {
+		n = len(todos)
+	}
+	if n == 0 {
+		return
+	}
+	t := c.Theme()
+	colors := tok(t)
+	ui.Divider(c).Margin(px(t, sp1), 0)
+	ui.Row(c).Gap(px(t, sp1)).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, icons.ClipboardList.Linear).Size(px(t, 14), px(t, 14)).TextColor(colors.Text3).Shrink(0)
+		ui.Text(c, i18n.T("To-dos")).FontWeight(600).TextColor(colors.Text2)
+		ui.Text(c, fmt.Sprint(n)).TextColor(colors.Text3).FontFeatures("tnum")
+	})
+	for index, todo := range todos[:n] {
+		ui.Row(c.Key(fmt.Sprintf("mt-todo-%d", index))).Gap(px(t, sp2)).AlignItems(ui.Start).Children(func() {
+			ui.Icon(c, icons.CheckCircle.Linear).Size(px(t, 14), px(t, 14)).TextColor(colors.Accent).Shrink(0).Margin(px(t, 2), 0, 0, 0)
+			ui.Text(c, todo).Grow(1).MinWidth(0).Selectable()
+		})
+	}
 }
 
 // summaryFadeRunes is how many of a draft's newest runes fade in.

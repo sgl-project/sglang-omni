@@ -255,6 +255,26 @@ func (a *app) copyMeetingTranscript(id string) {
 	a.toast(i18n.T("Copied"))
 }
 
+// meetingSummaryMarkdown is meeting detail's summary as Markdown; "" with none.
+func meetingSummaryMarkdown(detail *meetingDetail) string {
+	s, ok := meeting.ParseStoredSummary(detail.meeting.Summary)
+	if !ok {
+		return ""
+	}
+	return meeting.SummaryMarkdown(s, i18n.T("To-dos"))
+}
+
+func (a *app) copyMeetingSummary(id string) {
+	detail := a.mv.detail
+	if detail == nil || detail.id != id {
+		return
+	}
+	if text := meetingSummaryMarkdown(detail); text != "" {
+		_ = mygo.Clipboard.Write(transfer.TextData(text))
+		a.toast(i18n.T("Copied"))
+	}
+}
+
 func (a *app) saveMeetingExport(id string, format meetingExportFormat) {
 	detail := a.mv.detail
 	if detail == nil || detail.id != id {
@@ -265,15 +285,21 @@ func (a *app) saveMeetingExport(id string, format meetingExportFormat) {
 	title := meetingTitle(detail.meeting)
 	filename := strings.NewReplacer("/", "-", ":", "-").Replace(title)
 	var name, text string
+	heading := i18n.T("Export transcript")
 	switch format {
 	case meetingExportText:
 		name, text = filename+".txt", meeting.ExportTxt(segments, names)
 	case meetingExportMarkdown:
 		name, text = filename+".md", meeting.ExportMarkdown(title, segments, names)
+	case meetingExportSummary:
+		name, text, heading = filename+".md", meetingSummaryMarkdown(detail), i18n.T("Export summary")
 	default:
 		return
 	}
-	chooseExportFile(a, i18n.T("Export transcript"), name, func(destination string) {
+	if text == "" {
+		return
+	}
+	chooseExportFile(a, heading, name, func(destination string) {
 		a.async(func() {
 			err := os.WriteFile(destination, []byte(text), 0o644)
 			a.post(func() {
