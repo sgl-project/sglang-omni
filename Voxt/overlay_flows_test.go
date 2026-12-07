@@ -252,7 +252,8 @@ func TestOverlayFlows(t *testing.T) {
 		"translate-speech":              "working recording working",
 		"translate-speech-not-inserted": "working recording working notice",
 		"translate-selection":           "working",
-		"translate-selection-readonly":  "working answer",
+		// Card off: a selection it cannot replace is copied, no card (wall 177).
+		"translate-selection-readonly": "working notice",
 		// Rewrite's input card shows the recording and the work: no pill
 		// (wall 122).
 		"rewrite":           "answer",
