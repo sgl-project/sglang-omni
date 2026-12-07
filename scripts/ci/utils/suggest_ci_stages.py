@@ -7,7 +7,12 @@ import json
 import os
 import subprocess
 
-from pr_ci_approval import APPROVAL_LABEL
+from pr_ci_approval import (
+    APPROVAL_LABEL,
+    can_auto_approve_source,
+    check_login_can_approve,
+    has_authorized_approval_label,
+)
 from resolve_ci_labels import (
     MODEL_DIRECTORY_ROOT,
     RUN_LINT_ONLY_LABEL,
@@ -18,6 +23,12 @@ from resolve_ci_labels import (
 )
 
 COMMENT_MARKER = "<!-- ci-stage-suggestion -->"
+APPROVAL_GATED_WORKFLOWS = frozenset({"Omni CI", "CPU CI", "XPU CI", "Mac Metal CI"})
+MLX_PATH_PREFIX = "sglang_omni_mlx/"
+VOXT_PATH_PREFIX = "Voxt/"
+MAC_CI_WORKFLOW_PATH = ".github/workflows/mac-ci.yaml"
+MAC_METAL_CI_WORKFLOW_PATH = ".github/workflows/mac-metal-ci.yaml"
+VOXT_WORKFLOW_PREFIX = ".github/workflows/voxt"
 
 
 def call_github(arguments: list[str]) -> str:
@@ -26,33 +37,12 @@ def call_github(arguments: list[str]) -> str:
     ).stdout
 
 
-def pull_request_needs_ci_approval(
-    repository: str,
-    head_repository_full_name: str | None,
-    labels: frozenset[str],
-    has_target_suggestion: bool,
-) -> bool:
-    """Whether a fork pull request lacks ci-approved for selected or suggested self-hosted CI."""
-    is_same_repository = (
-        head_repository_full_name is not None
-        and head_repository_full_name.lower() == repository.lower()
-    )
-    if is_same_repository or APPROVAL_LABEL in labels:
-        return False
-    else:
-        return bool(select_workflows(labels)) or has_target_suggestion
-
-
-def pull_request_needs_ci_target_label(
-    labels: frozenset[str],
-    has_target_suggestion: bool,
-) -> bool:
-    """Whether ci-approved is already set while no CI selection label or target suggestion exists."""
+def is_mlx_only_path(path: str) -> bool:
     return (
-        APPROVAL_LABEL in labels
-        and not select_workflows(labels)
-        and RUN_LINT_ONLY_LABEL not in labels
-        and not has_target_suggestion
+        path.startswith(MLX_PATH_PREFIX)
+        or path.startswith(VOXT_PATH_PREFIX)
+        or path == MAC_CI_WORKFLOW_PATH
+        or (path.startswith(VOXT_WORKFLOW_PREFIX) and path.endswith(".yaml"))
     )
 
 
@@ -60,7 +50,9 @@ def build_comment_body(
     suggestions: list[StageSuggestion],
     shared_code_targets: list[str],
     needs_ci_approval: bool = False,
-    needs_ci_target_label: bool = False,
+    has_selected_approval_workflow: bool = False,
+    has_unauthorized_approval_label: bool = False,
+    missing_target_command: str | None = None,
 ) -> str:
     lines = [COMMENT_MARKER]
     command_suggestions = [
@@ -98,19 +90,36 @@ def build_comment_body(
     else:
         pass
     if needs_ci_approval:
+        if len(lines) > 1 and lines[-1] != "":
+            lines.append("")
+        else:
+            pass
         if len(lines) > 1:
+            if has_selected_approval_workflow:
+                lines.append(
+                    f"This pull request also needs `{APPROVAL_LABEL}`. A maintainer can run `/approve-ci` for the currently selected CI labels, or use `/tag-and-rerun-ci` above to select another stage and approve it together."
+                )
+            else:
+                lines.append(
+                    f"This pull request also needs `{APPROVAL_LABEL}`; `/tag-and-rerun-ci` adds it automatically, or a maintainer can run `/approve-ci` after adding labels manually."
+                )
+        elif has_unauthorized_approval_label:
             lines.append(
-                f"This fork pull request also needs `{APPROVAL_LABEL}`; `/tag-and-rerun-ci` adds it automatically, or a maintainer can run `/approve-ci` after adding labels manually."
+                f"Self-hosted CI targets are selected, but the current `{APPROVAL_LABEL}` label is not from an authorized approver. A maintainer can run `/approve-ci` to authorize this pull request and its future commits."
             )
         else:
             lines.append(
-                f"Self-hosted CI targets are selected, but this fork pull request still needs `{APPROVAL_LABEL}`. A maintainer can run `/approve-ci` once to authorize this pull request and its future commits."
+                f"Self-hosted CI targets are selected, but this pull request still needs `{APPROVAL_LABEL}`. A maintainer can run `/approve-ci` once to authorize this pull request and its future commits."
             )
     else:
         pass
-    if needs_ci_target_label:
+    if missing_target_command is not None:
+        if len(lines) > 1 and lines[-1] != "":
+            lines.append("")
+        else:
+            pass
         lines.append(
-            f"This pull request has `{APPROVAL_LABEL}`, but no CI target label is selected yet. A maintainer can run `/tag-and-rerun-ci unit-test`, or `/tag-and-rerun-ci lint` if no self-hosted test is needed."
+            f"CI approval is in place, but no CI target label is selected yet. A maintainer can run `{missing_target_command}`, or add `{RUN_LINT_ONLY_LABEL}` manually if no self-hosted test is needed."
         )
     else:
         pass
@@ -128,7 +137,7 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     pull_request = json.loads(
         call_github([f"repos/{repository}/pulls/{pull_request_number}"])
     )
-    if pull_request["draft"]:
+    if pull_request["draft"] or pull_request.get("state") != "open":
         return
     else:
         pass
@@ -153,6 +162,11 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     ]
     labels = frozenset(label["name"] for label in pull_request["labels"])
     head = pull_request.get("head")
+    head_sha = (
+        head.get("sha")
+        if isinstance(head, dict) and isinstance(head.get("sha"), str)
+        else ""
+    )
     head_repository = head.get("repo") if isinstance(head, dict) else None
     head_repository_full_name = (
         head_repository.get("full_name")
@@ -160,26 +174,83 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         and isinstance(head_repository.get("full_name"), str)
         else None
     )
+    user = pull_request.get("user")
+    author_login = (
+        user.get("login")
+        if isinstance(user, dict) and isinstance(user.get("login"), str)
+        else ""
+    )
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    if head_repository_full_name == repository and author_login:
+        author_can_approve = check_login_can_approve(token, repository, author_login)
+    else:
+        author_can_approve = False
+    if can_auto_approve_source(
+        repository=repository,
+        head_repo_full_name=head_repository_full_name,
+        author_can_approve=author_can_approve,
+    ):
+        is_ci_approved = True
+    elif APPROVAL_LABEL in labels and head_sha:
+        is_ci_approved = has_authorized_approval_label(
+            token, repository, pull_request_number, head_sha
+        )
+    else:
+        is_ci_approved = False
+
     suggestions = suggest_stage_targets(changed_paths, labels)
     shared_code_targets = (
         [] if suggestions else suggest_shared_code_targets(changed_paths, labels)
     )
     has_target_suggestion = bool(suggestions or shared_code_targets)
-    needs_ci_approval = pull_request_needs_ci_approval(
-        repository=repository,
-        head_repository_full_name=head_repository_full_name,
-        labels=labels,
-        has_target_suggestion=has_target_suggestion,
+    runs_omni_ci = any(not is_mlx_only_path(path) for path in changed_paths)
+    needs_mac_ci_label = any(
+        is_mlx_only_path(path)
+        and not (path.startswith(VOXT_PATH_PREFIX) and path.lower().endswith(".md"))
+        for path in changed_paths
     )
-    needs_ci_target_label = pull_request_needs_ci_target_label(
-        labels=labels,
-        has_target_suggestion=has_target_suggestion,
+    touches_mac_metal_paths = any(
+        path.startswith(MLX_PATH_PREFIX) or path == MAC_METAL_CI_WORKFLOW_PATH
+        for path in changed_paths
     )
+    selected_workflows = select_workflows(labels)
+    active_approval_workflows: set[str] = set()
+    for workflow_name in selected_workflows & APPROVAL_GATED_WORKFLOWS:
+        if workflow_name in {"Omni CI", "CPU CI", "XPU CI"} and not runs_omni_ci:
+            continue
+        elif workflow_name == "Mac Metal CI" and not touches_mac_metal_paths:
+            continue
+        else:
+            active_approval_workflows.add(workflow_name)
+
+    has_selected_approval_workflow = bool(active_approval_workflows)
+    needs_ci_approval = not is_ci_approved and (
+        has_selected_approval_workflow or has_target_suggestion
+    )
+    has_unauthorized_approval_label = needs_ci_approval and APPROVAL_LABEL in labels
+    requires_label_gate = runs_omni_ci or needs_mac_ci_label
+    has_any_ci_label = bool(selected_workflows) or RUN_LINT_ONLY_LABEL in labels
+    if (
+        is_ci_approved
+        and requires_label_gate
+        and not has_any_ci_label
+        and not has_target_suggestion
+    ):
+        missing_target_command: str | None = (
+            "/tag-and-rerun-ci mac"
+            if needs_mac_ci_label and not runs_omni_ci
+            else "/tag-and-rerun-ci unit-test"
+        )
+    else:
+        missing_target_command = None
+
     body = build_comment_body(
         suggestions,
         shared_code_targets,
         needs_ci_approval=needs_ci_approval,
-        needs_ci_target_label=needs_ci_target_label,
+        has_selected_approval_workflow=has_selected_approval_workflow,
+        has_unauthorized_approval_label=has_unauthorized_approval_label,
+        missing_target_command=missing_target_command,
     )
     # note (0xtoward): a person can paste the marker, so only a comment the bot wrote is ever rewritten.
     own_comments = [
@@ -188,7 +259,7 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         if comment["user_type"] == "Bot" and COMMENT_MARKER in comment["body"]
     ]
     has_actionable_notice = (
-        has_target_suggestion or needs_ci_approval or needs_ci_target_label
+        has_target_suggestion or needs_ci_approval or missing_target_command is not None
     )
     if own_comments and own_comments[0]["body"] != body:
         call_github(

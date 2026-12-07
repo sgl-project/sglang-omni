@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The stage suggestion names /tag-and-rerun-ci targets that test what a pull request changes."""
+"""The stage suggestion names CI targets and approval needed to test what a pull request changes."""
 
 import importlib
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from types import ModuleType
 
@@ -17,9 +17,16 @@ MARKER = "<!-- ci-stage-suggestion -->"
 REPOSITORY = "example/example"
 FORK_REPOSITORY = "contributor/example"
 PULL_REQUEST_NUMBER = 42
+HEAD_SHA = "1" * 40
+MAINTAINER_LOGIN = "maintainer"
+CONTRIBUTOR_LOGIN = "contributor"
+TRIAGE_LOGIN = "triage-user"
 WHISPER_PATH = f"{MODELS}/whisper_asr/sglang_model.py"
+SHARED_CODE_PATH = "sglang_omni/serve/launcher.py"
 TEST_ONLY_PATH = "tests/unit_test/cpu/test_example.py"
 DOCS_ONLY_PATH = "docs/developer_reference/ci_labels.md"
+MLX_PATH = "sglang_omni_mlx/native/server.py"
+VOXT_DOCS_PATH = "Voxt/README.md"
 
 
 @pytest.fixture(scope="module")
@@ -36,27 +43,65 @@ def resolver() -> Iterator[ModuleType]:
 
 
 @pytest.fixture(scope="module")
-def suggester(resolver: ModuleType) -> ModuleType:
+def approval_module(resolver: ModuleType) -> ModuleType:
+    return importlib.import_module("pr_ci_approval")
+
+
+@pytest.fixture(scope="module")
+def suggester(approval_module: ModuleType) -> ModuleType:
     return importlib.import_module("suggest_ci_stages")
 
 
 class RecordingGithub:
-    """Answers the three pull request reads and records every comment write."""
+    """Answers pull request reads and records every comment write."""
 
     def __init__(
         self,
         comments: list[dict[str, str | int]],
         labels: list[str] | None = None,
         changed_paths: list[str] | None = None,
-        head_repository: str | None = FORK_REPOSITORY,
+        head_repository_full_name: str | None = FORK_REPOSITORY,
+        author_login: str = CONTRIBUTOR_LOGIN,
+        state: str = "open",
+        draft: bool = False,
+        approval_actor: str = "github-actions[bot]",
+        collaborator_permissions: dict[str, str] | None = None,
     ) -> None:
         self.comments = comments
         self.labels = labels if labels is not None else []
         self.changed_paths = (
             changed_paths if changed_paths is not None else [MINICPM_PATH]
         )
-        self.head_repository = head_repository
+        self.head_repository_full_name = head_repository_full_name
+        self.author_login = author_login
+        self.state = state
+        self.draft = draft
+        self.approval_actor = approval_actor
+        self.collaborator_permissions = (
+            collaborator_permissions
+            if collaborator_permissions is not None
+            else {MAINTAINER_LOGIN: "write", TRIAGE_LOGIN: "read"}
+        )
         self.writes: list[tuple[str, str, str]] = []
+        self.reads: list[str] = []
+
+    def pull_request_payload(
+        self,
+    ) -> dict[
+        str, str | bool | list[dict[str, str]] | dict[str, str | dict[str, str] | None]
+    ]:
+        head_repository_payload = (
+            {"full_name": self.head_repository_full_name}
+            if self.head_repository_full_name is not None
+            else None
+        )
+        return {
+            "state": self.state,
+            "draft": self.draft,
+            "labels": [{"name": label} for label in self.labels],
+            "user": {"login": self.author_login},
+            "head": {"sha": HEAD_SHA, "repo": head_repository_payload},
+        }
 
     def __call__(self, arguments: list[str]) -> str:
         endpoint = next(
@@ -67,23 +112,61 @@ class RecordingGithub:
                 (arguments[1], endpoint, arguments[-1].removeprefix("body="))
             )
             return ""
-        elif endpoint.endswith("/files"):
+        else:
+            self.reads.append(endpoint)
+        if endpoint.endswith("/files"):
             return "".join(f"{path}\n" for path in self.changed_paths)
         elif endpoint.endswith("/comments"):
             return "".join(f"{json.dumps(comment)}\n" for comment in self.comments)
         else:
-            head_repository_payload = (
-                {"full_name": self.head_repository}
-                if self.head_repository is not None
-                else None
-            )
-            return json.dumps(
-                {
-                    "draft": False,
-                    "labels": [{"name": label} for label in self.labels],
-                    "head": {"repo": head_repository_payload},
-                }
-            )
+            return json.dumps(self.pull_request_payload())
+
+    def approval_api_json(
+        self,
+        token: str,
+        repository: str,
+        path: str,
+        query: Mapping[str, str] | None = None,
+    ) -> (
+        dict[
+            str,
+            str | bool | list[dict[str, str]] | dict[str, str | dict[str, str] | None],
+        ]
+        | list[dict[str, str | dict[str, str]]]
+    ):
+        if path == f"/pulls/{PULL_REQUEST_NUMBER}":
+            return self.pull_request_payload()
+        elif path == f"/issues/{PULL_REQUEST_NUMBER}/events":
+            if "ci-approved" in self.labels:
+                return [
+                    {
+                        "event": "labeled",
+                        "label": {"name": "ci-approved"},
+                        "actor": {"login": self.approval_actor},
+                    }
+                ]
+            else:
+                return []
+        elif path.startswith("/collaborators/") and path.endswith("/permission"):
+            username = path.removeprefix("/collaborators/").removesuffix("/permission")
+            permission = self.collaborator_permissions.get(username, "read")
+            return {"permission": permission}
+        elif path == "/contents/.github/CI_PERMISSIONS.json":
+            return {"encoding": "base64", "content": "e30="}
+        else:
+            raise AssertionError(f"Unexpected approval API path: {path}")
+
+
+def patch_github(
+    monkeypatch: pytest.MonkeyPatch,
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    recording_github: RecordingGithub,
+) -> None:
+    monkeypatch.setattr(suggester, "call_github", recording_github)
+    monkeypatch.setattr(
+        approval_module, "github_api_json", recording_github.approval_api_json
+    )
 
 
 def test_the_handler_accepts_the_command_and_it_makes_every_stage_test_the_model(
@@ -182,7 +265,7 @@ def test_another_changed_model_of_a_selected_stage_is_listed_once_with_its_targe
 def test_shared_code_gets_the_stage_targets_until_a_model_stage_is_selected(
     resolver: ModuleType,
 ) -> None:
-    changed_paths = ["sglang_omni/serve/launcher.py"]
+    changed_paths = [SHARED_CODE_PATH]
 
     assert resolver.suggest_shared_code_targets(
         changed_paths, frozenset({"run-unit-test-ci-only"})
@@ -194,7 +277,9 @@ def test_shared_code_gets_the_stage_targets_until_a_model_stage_is_selected(
 
 
 def test_the_bot_rewrites_its_own_comment_and_leaves_one_a_person_wrote(
-    suggester: ModuleType, monkeypatch: pytest.MonkeyPatch
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
         [
@@ -202,7 +287,7 @@ def test_the_bot_rewrites_its_own_comment_and_leaves_one_a_person_wrote(
             {"id": 2, "body": f"{MARKER}\nstale", "user_type": "Bot"},
         ]
     )
-    monkeypatch.setattr(suggester, "call_github", recording_github)
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
 
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
@@ -212,14 +297,16 @@ def test_the_bot_rewrites_its_own_comment_and_leaves_one_a_person_wrote(
 
 
 def test_an_unchanged_suggestion_is_not_written_again(
-    suggester: ModuleType, monkeypatch: pytest.MonkeyPatch
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_run = RecordingGithub([])
-    monkeypatch.setattr(suggester, "call_github", first_run)
+    patch_github(monkeypatch, suggester, approval_module, first_run)
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
     written_body = first_run.writes[0][2]
     second_run = RecordingGithub([{"id": 2, "body": written_body, "user_type": "Bot"}])
-    monkeypatch.setattr(suggester, "call_github", second_run)
+    patch_github(monkeypatch, suggester, approval_module, second_run)
 
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
@@ -228,15 +315,17 @@ def test_an_unchanged_suggestion_is_not_written_again(
 
 
 def test_fork_pull_request_with_stage_label_and_no_ci_approved_prompts_for_approve_ci(
-    suggester: ModuleType, monkeypatch: pytest.MonkeyPatch
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
         comments=[],
         labels=["run-whisper-large-v3"],
         changed_paths=[WHISPER_PATH],
-        head_repository=FORK_REPOSITORY,
+        head_repository_full_name=FORK_REPOSITORY,
     )
-    monkeypatch.setattr(suggester, "call_github", recording_github)
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
 
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
@@ -249,32 +338,64 @@ def test_fork_pull_request_with_stage_label_and_no_ci_approved_prompts_for_appro
     assert "All set." not in written_body
 
 
-def test_fork_pull_request_with_run_lint_only_does_not_prompt_for_ci_approved(
-    suggester: ModuleType, monkeypatch: pytest.MonkeyPatch
+def test_unauthorized_ci_approved_label_on_fork_prompts_for_authorized_approval(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
-        comments=[],
-        labels=["run-lint-only"],
-        changed_paths=[DOCS_ONLY_PATH],
-        head_repository=FORK_REPOSITORY,
+        comments=[{"id": 5, "body": f"{MARKER}\nstale", "user_type": "Bot"}],
+        labels=["ci-approved", "run-whisper-large-v3"],
+        changed_paths=[WHISPER_PATH],
+        head_repository_full_name=FORK_REPOSITORY,
+        approval_actor=TRIAGE_LOGIN,
     )
-    monkeypatch.setattr(suggester, "call_github", recording_github)
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
 
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
-    assert recording_github.writes == []
+    assert len(recording_github.writes) == 1
+    written_body = recording_github.writes[0][2]
+    assert "not from an authorized approver" in written_body
+    assert "/approve-ci" in written_body
+    assert "All set." not in written_body
 
 
-def test_same_repository_pull_request_with_stage_label_and_no_ci_approved_reports_all_set(
-    suggester: ModuleType, monkeypatch: pytest.MonkeyPatch
+def test_same_repository_pull_request_by_unprivileged_author_still_prompts_for_approve_ci(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[{"id": 6, "body": f"{MARKER}\nstale", "user_type": "Bot"}],
+        labels=["run-whisper-large-v3"],
+        changed_paths=[WHISPER_PATH],
+        head_repository_full_name=REPOSITORY,
+        author_login=TRIAGE_LOGIN,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    written_body = recording_github.writes[0][2]
+    assert "/approve-ci" in written_body
+    assert "All set." not in written_body
+
+
+def test_same_repository_pull_request_by_authorized_maintainer_reports_all_set(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
         comments=[{"id": 7, "body": f"{MARKER}\nstale", "user_type": "Bot"}],
         labels=["run-whisper-large-v3"],
         changed_paths=[WHISPER_PATH],
-        head_repository=REPOSITORY,
+        head_repository_full_name=REPOSITORY,
+        author_login=MAINTAINER_LOGIN,
     )
-    monkeypatch.setattr(suggester, "call_github", recording_github)
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
 
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
@@ -286,16 +407,19 @@ def test_same_repository_pull_request_with_stage_label_and_no_ci_approved_report
     assert "/approve-ci" not in written_body
 
 
-def test_fork_pull_request_with_ci_approved_and_stage_label_reports_all_set(
-    suggester: ModuleType, monkeypatch: pytest.MonkeyPatch
+def test_fork_pull_request_with_authorized_ci_approved_and_stage_label_reports_all_set(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
         comments=[{"id": 9, "body": f"{MARKER}\nneeds approval", "user_type": "Bot"}],
         labels=["ci-approved", "run-whisper-large-v3"],
         changed_paths=[WHISPER_PATH],
-        head_repository=FORK_REPOSITORY,
+        head_repository_full_name=FORK_REPOSITORY,
+        approval_actor="github-actions[bot]",
     )
-    monkeypatch.setattr(suggester, "call_github", recording_github)
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
 
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
@@ -307,42 +431,150 @@ def test_fork_pull_request_with_ci_approved_and_stage_label_reports_all_set(
     assert "/approve-ci" not in written_body
 
 
-def test_pull_request_with_ci_approved_and_no_target_label_prompts_for_target_label(
-    suggester: ModuleType, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("labels", "changed_paths"),
+    [
+        (["run-lint-only"], [DOCS_ONLY_PATH]),
+        (["run-mac-ci"], [MLX_PATH]),
+        (["run-mac-metal-ci"], [TEST_ONLY_PATH]),
+    ],
+)
+def test_non_approval_gated_labels_do_not_prompt_for_ci_approved(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    labels: list[str],
+    changed_paths: list[str],
 ) -> None:
     recording_github = RecordingGithub(
         comments=[],
-        labels=["ci-approved"],
-        changed_paths=[TEST_ONLY_PATH],
-        head_repository=FORK_REPOSITORY,
+        labels=labels,
+        changed_paths=changed_paths,
+        head_repository_full_name=FORK_REPOSITORY,
     )
-    monkeypatch.setattr(suggester, "call_github", recording_github)
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert recording_github.writes == [], (labels, changed_paths)
+
+
+def test_fork_pull_request_with_mac_metal_label_on_mlx_path_prompts_for_approve_ci(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=["run-mac-metal-ci"],
+        changed_paths=[MLX_PATH],
+        head_repository_full_name=FORK_REPOSITORY,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
 
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
     assert len(recording_github.writes) == 1
-    method, endpoint, written_body = recording_github.writes[0]
-    assert method == "POST"
-    assert endpoint == f"repos/{REPOSITORY}/issues/{PULL_REQUEST_NUMBER}/comments"
-    assert "/tag-and-rerun-ci unit-test" in written_body
-    assert "All set." not in written_body
+    assert "/approve-ci" in recording_github.writes[0][2]
 
 
-def test_fork_pull_request_with_missing_model_target_notes_that_command_adds_ci_approved(
-    suggester: ModuleType, monkeypatch: pytest.MonkeyPatch
+def test_approved_pull_request_without_target_label_prompts_for_target_and_manual_lint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
         comments=[],
         labels=[],
-        changed_paths=[WHISPER_PATH],
-        head_repository=FORK_REPOSITORY,
+        changed_paths=[TEST_ONLY_PATH],
+        head_repository_full_name=REPOSITORY,
+        author_login=MAINTAINER_LOGIN,
     )
-    monkeypatch.setattr(suggester, "call_github", recording_github)
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
 
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
     assert len(recording_github.writes) == 1
     written_body = recording_github.writes[0][2]
-    assert "/tag-and-rerun-ci whisper-asr" in written_body
-    assert "ci-approved" in written_body
-    assert "/approve-ci" in written_body
+    assert "/tag-and-rerun-ci unit-test" in written_body
+    assert "add `run-lint-only` manually" in written_body
+    assert "/tag-and-rerun-ci lint" not in written_body
+    assert "All set." not in written_body
+
+
+def test_voxt_docs_only_pull_request_with_ci_approved_does_not_prompt_for_target_label(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=["ci-approved"],
+        changed_paths=[VOXT_DOCS_PATH],
+        head_repository_full_name=FORK_REPOSITORY,
+        approval_actor="github-actions[bot]",
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert recording_github.writes == []
+
+
+def test_closed_pull_request_skips_before_reading_files_or_comments(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=["run-whisper-large-v3"],
+        changed_paths=[WHISPER_PATH],
+        state="closed",
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert recording_github.writes == []
+    assert recording_github.reads == [f"repos/{REPOSITORY}/pulls/{PULL_REQUEST_NUMBER}"]
+
+
+def test_deleted_fork_with_combined_lint_and_unit_test_labels_prompts_for_approve_ci(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=["run-lint-only", "run-unit-test-ci-only"],
+        changed_paths=[TEST_ONLY_PATH],
+        head_repository_full_name=None,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    assert "/approve-ci" in recording_github.writes[0][2]
+
+
+def test_shared_code_fork_with_unit_test_label_separates_approval_paragraph(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=["run-unit-test-ci-only"],
+        changed_paths=[SHARED_CODE_PATH],
+        head_repository_full_name=FORK_REPOSITORY,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    written_body = recording_github.writes[0][2]
+    assert "\n\nThis pull request also needs `ci-approved`." in written_body
+    assert "for the currently selected CI labels" in written_body
