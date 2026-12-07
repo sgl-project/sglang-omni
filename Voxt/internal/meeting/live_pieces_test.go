@@ -46,7 +46,7 @@ func TestTrackPiecesReachTheMeeting(t *testing.T) {
 	}
 	l.tracks[SourceMic].done = samplesAt(5 * time.Second)
 	streamer.streams[0].events <- piece("one", 20*time.Second)
-	if err := tr.onPCM(ctx, silencePCM(25*time.Second, asr.SampleRate)); err != nil {
+	if err := tr.onPCM(ctx, speechPCM(25*time.Second, asr.SampleRate)); err != nil { // speech: words over silence make no line
 		t.Fatal(err)
 	}
 	head, after := l.take(SourceMic, nil)
@@ -243,7 +243,7 @@ func TestPieceEchoDropped(t *testing.T) {
 	tr.fileReq.Prompt = "This meeting is about the release of the new speech model and its training data."
 	streamer.streams[0].events <- piece("Kubernetes FlashAttention", 10*time.Second)
 	streamer.streams[0].events <- piece("Kubernetes FlashAttention "+tr.fileReq.Prompt, 20*time.Second)
-	if err := tr.onPCM(ctx, silencePCM(25*time.Second, asr.SampleRate)); err != nil {
+	if err := tr.onPCM(ctx, speechPCM(25*time.Second, asr.SampleRate)); err != nil { // speech: the echo, not silence, drops it
 		t.Fatal(err)
 	}
 	if head, _ := l.take(SourceMic, nil); len(head) != 0 {

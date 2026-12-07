@@ -610,7 +610,7 @@ func TestLivePieceLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs.streams[0].events <- piece("one", 20*time.Second)
-	if err := live.Push(ctx, silencePCM(30*time.Second, 16000)); err != nil {
+	if err := live.Push(ctx, speechPCM(30*time.Second, 16000)); err != nil { // speech: words over silence make no line
 		t.Fatal(err)
 	}
 	fs.streams[0].events <- piece("one two", 28*time.Second)
@@ -619,6 +619,9 @@ func TestLivePieceLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs.streams[1].events <- piece("four", 10*time.Second)
+	if err := live.Push(ctx, speechPCM(10*time.Second, 16000)); err != nil {
+		t.Fatal(err)
+	}
 	fs.streams[1].final = "four five"
 	if err := live.rotate(ctx, true, false); err != nil { // it looped
 		t.Fatal(err)
