@@ -215,7 +215,7 @@ func TestSummaryWindowThenRestAtEnd(t *testing.T) {
 	if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
 		t.Fatal(err)
 	}
-	if len(chat.reqs) != 2 || len(chat.reqs[1].Messages) < 4 {
+	if len(chat.reqs) != 2 || len(chat.reqs[1].Messages) != 3 { // the window's ask and answer, then the rest
 		t.Errorf("%d summary requests, the last with %d messages; want the rest after the window's turn", len(chat.reqs), len(chat.reqs[len(chat.reqs)-1].Messages))
 	}
 }
