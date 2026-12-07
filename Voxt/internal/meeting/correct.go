@@ -182,7 +182,7 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 		thinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: effort, Cap: true}
 	}
 	// Each batch on its own, not as turns: with the earlier answers in view
-	// a model that does not think drops twice the words (decisions.md).
+	// a model that does not think drops twice the words (behavior.md 5.31c).
 	// The system prompt is the same from batch to batch, so the service's
 	// prompt cache still keeps it.
 	system, glossary := correctSystem(tc, text.String(), style)
@@ -195,7 +195,7 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 		got = parseCorrection(resp.Text, batch)
 	}
 	if c.log != nil {
-		// Lines answered shows an answer the JSON parse lost; cached shows the turns' prefix reused;
+		// Lines answered shows an answer the JSON parse lost; cached shows the system prompt reused;
 		// thinking is what went out, which the user's settings may have lowered.
 		c.log(fmt.Sprintf("correction batch of %d lines (thinking %s): %d lines answered, %d output tokens, %v in all (%d prompt, %d cached), failed %t",
 			len(batch), cmp.Or(resp.Effort, "default"), len(got), resp.Usage.CompletionTokens, took, resp.Usage.PromptTokens, resp.Usage.CachedTokens, err != nil))

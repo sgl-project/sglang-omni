@@ -437,6 +437,25 @@ func TestOpenAIRelaxReasoningEffort(t *testing.T) {
 	}
 }
 
+// TestOpenAIEffortOff: a preset that turns thinking off without
+// reasoning_effort (DeepSeek's thinking disabled) reports "off", not an
+// empty effort that reads as the model's default.
+func TestOpenAIEffortOff(t *testing.T) {
+	f := newFakeServer(t, jsonReply(200, oaText("ok")))
+	p, err := ProviderConfig{ID: Custom, BaseURL: f.srv.URL + "/v1", Model: "m", Generation: Generation{ExtraBody: map[string]any{"thinking": map[string]any{"type": "disabled"}}}}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, Thinking: &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := f.requests()[0].Body; body["reasoning_effort"] != nil || body["thinking"] == nil || resp.Effort != "off" {
+		t.Errorf("sent %v, Effort %q", body, resp.Effort)
+	}
+}
+
 // TestOpenAIEffortSent: the response names the reasoning_effort that went
 // out, the preset's "none" where it caps the request's "low".
 func TestOpenAIEffortSent(t *testing.T) {

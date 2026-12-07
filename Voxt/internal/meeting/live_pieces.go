@@ -258,7 +258,6 @@ func (l *livePieces) take(src Source, speech []vad.Segment) ([]Segment, int) {
 	return head, from
 }
 
-// discard stops the summary windows in flight: the meeting is over.
 // has says whether the track's lines came in while it recorded; the
 // final pass then only finishes them, without MTD.
 func (l *livePieces) has(src Source) bool {
@@ -270,6 +269,7 @@ func (l *livePieces) has(src Source) bool {
 	return l.tracks[src] != nil
 }
 
+// discard stops the summary windows in flight: the meeting is over.
 func (l *livePieces) discard() {
 	if l != nil {
 		l.cancel()

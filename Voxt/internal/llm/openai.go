@@ -265,6 +265,9 @@ relax:
 	}
 	out.Provider = o.preset.ID
 	out.Effort, _ = sent["reasoning_effort"].(string)
+	if out.Effort == "" && thinksOff(o.preset) && !thinks(o.preset, req) {
+		out.Effort = "off" // turned off by another field (thinking disabled, enable_thinking false)
+	}
 	out.Latency = time.Since(start)
 	out.ImagesDropped = imagesDropped
 	if out.FinishReason == FinishFilter && out.Text == "" {
