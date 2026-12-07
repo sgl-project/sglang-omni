@@ -175,6 +175,9 @@ type Config struct {
 	// changed after it ended (the correction and summary that follow it);
 	// nil reports nothing.
 	Updated func(id string)
+	// SummaryDraft shows the summary of meeting id while the model writes
+	// it: the title and text so far, longer each call; nil shows nothing.
+	SummaryDraft func(id string, draft Summary)
 }
 
 // ErrBusy means a meeting is already live.

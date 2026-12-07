@@ -54,10 +54,14 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	// The whole meeting in one request: windows summarised on their own and
 	// joined, or as turns, lose its start (behavior.md 5.31c). Only a
 	// transcript the model cannot take goes window by window.
-	sum, err := generateSummary(ctx, chat, tpl, mainLang, record, wholeMeeting, 1)
+	var draft func(string)
+	if show := m.cfg.SummaryDraft; show != nil {
+		draft = func(text string) { show(meetingID, partialSummary(text)) }
+	}
+	sum, err := generateSummary(ctx, chat, tpl, mainLang, record, wholeMeeting, 1, draft)
 	if c := llm.Code(err); c == llm.CodeContextLength || c == llm.CodeBadRequest {
 		window := settings.Or(m.cfg.tuning().SummaryWindowWords, summaryWindowWords)
-		sum, err = generateSummary(ctx, chat, tpl, mainLang, record, window, m.cfg.together())
+		sum, err = generateSummary(ctx, chat, tpl, mainLang, record, window, m.cfg.together(), draft)
 	}
 	if err != nil {
 		if activeID == meetingID {

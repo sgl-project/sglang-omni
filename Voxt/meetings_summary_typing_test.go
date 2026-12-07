@@ -93,3 +93,30 @@ func TestMeetingSummaryTypesOutOnce(t *testing.T) {
 		t.Fatalf("a failed summary still shows as being written: %+v", failed.Summary)
 	}
 }
+
+// TestMeetingSummaryDraftShows: the summary shows as the model writes it,
+// and, once written, does not type out a second time.
+func TestMeetingSummaryDraftShows(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	f := (&fakeTimers{}).install(a)
+	a.now = f.clock
+	summarizing := true
+	a.meetSummarizing = func(id string) (time.Time, bool) { return f.clock(), id == "m4" && summarizing }
+	a.mv.detail = &meetingDetail{id: "m4", meeting: store.Meeting{ID: "m4", Status: store.MeetingDone}}
+	a.mv.detailView = &meetingDetailViewState{ID: "m4", Title: "周会", CanUseLLM: true}
+	a.meetingDraft("m4", meeting.Summary{Title: "周会总结", Body: "确定了发布"})
+	if d := a.mv.detailView.Summary.Draft; d == nil || d.Title != "周会总结" || d.Body != "确定了发布" || !a.mv.detailView.Summary.Pending {
+		t.Fatalf("the draft does not show: %+v", a.mv.detailView.Summary)
+	}
+
+	summarizing = false
+	blob, err := meeting.Summary{Title: "周会总结", Body: "确定了发布时间。", GeneratedAt: f.clock()}.EncodeJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.mv.detail.meeting.Summary = blob
+	a.rebuildMeetingDetail()
+	if s := a.mv.detailView.Summary; !s.Present || s.Typing || s.Draft != nil {
+		t.Errorf("the streamed summary typed out again or kept its draft: %+v", s)
+	}
+}

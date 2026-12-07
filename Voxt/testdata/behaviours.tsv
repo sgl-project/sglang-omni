@@ -183,6 +183,9 @@ Meeting summary types out	L	TestSummaryReadsTheMeetingInOrder	none
 Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryTypesOutOnce	The spinner and the ticking are checked on screenshots only
 Meeting detail shows the work left and how long it has taken	L	TestMeetingViewStateGolden	none
 Meeting detail shows the work left and how long it has taken	L	TestMeetingFinishingTimerStart	none
+Meeting detail shows the work left and how long it has taken	L	TestSummaryStreamsItsDraft	none
+Meeting detail shows the work left and how long it has taken	L	TestPartialSummary	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryDraftShows	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWholeMeetingInOneRequest	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryFallsBackToWindows	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryJoinReadsPartsAsText	none

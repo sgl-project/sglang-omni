@@ -360,14 +360,16 @@ type SummaryChat interface {
 
 // GenerateSummary runs a hierarchical summary over transcriptRecord (Voxt 1.x flow).
 func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string) (Summary, error) {
-	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowWords, 1)
+	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowWords, 1, nil)
 }
 
 // generateSummary is GenerateSummary with windows of at most window words
 // (settings.MeetingTuning.SummaryWindowWords), together of a round's
 // requests at once (Config.together): each window is summarised on its
 // own, then the summaries are joined, round after round, into one.
-func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window, together int) (Summary, error) {
+// draft, when set, gets the answer so far of a round of one request: the
+// summary itself.
+func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window, together int, draft func(text string)) (Summary, error) {
 	if chat == nil {
 		return Summary{}, fmt.Errorf("meeting: no language model")
 	}
@@ -376,7 +378,7 @@ func generateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
 	for joining := false; ; joining = true {
-		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together, joining)
+		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together, joining, draft)
 		if err != nil {
 			return Summary{}, err
 		}
@@ -413,7 +415,7 @@ func summaryPart(i int, output string) string {
 	return text
 }
 
-func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window, together int, joining bool) ([]string, error) {
+func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window, together int, joining bool, draft func(string)) ([]string, error) {
 	groups := groupSummaryUnits(units, window)
 	out := make([]string, len(groups))
 	errs := make([]error, len(groups))
@@ -422,7 +424,15 @@ func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainL
 		if joining {
 			prompt = summaryJoin + prompt
 		}
-		resp, err := chat.Chat(ctx, llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}})
+		req := llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}}
+		if draft != nil && len(groups) == 1 {
+			var soFar strings.Builder
+			req.OnDelta = func(d string) {
+				soFar.WriteString(d)
+				draft(soFar.String())
+			}
+		}
+		resp, err := chat.Chat(ctx, req)
 		out[i], errs[i] = strings.TrimSpace(resp.Text), err
 	})
 	for _, err := range errs {
@@ -443,4 +453,43 @@ func groupSummaryUnits(units []string, limit int) [][]string {
 		groups, units = append(groups, units[:k]), units[k:]
 	}
 	return groups
+}
+
+// partialSummary is the title and text of a summary the model is still
+// writing: the JSON's "title" and "content" strings so far, even unclosed.
+func partialSummary(text string) Summary {
+	return Summary{Title: partialField(text, "title"), Body: partialField(text, "content")}
+}
+
+func partialField(text, key string) string {
+	i := strings.Index(text, `"`+key+`"`)
+	if i < 0 {
+		return ""
+	}
+	rest := strings.TrimLeft(text[i+len(key)+2:], " \t\r\n")
+	if !strings.HasPrefix(rest, ":") {
+		return ""
+	}
+	rest = strings.TrimLeft(rest[1:], " \t\r\n")
+	if !strings.HasPrefix(rest, `"`) {
+		return ""
+	}
+	rest = rest[1:]
+	end := len(rest)
+	for j := 0; j < len(rest); j++ {
+		if rest[j] == '\\' {
+			j++
+			continue
+		}
+		if rest[j] == '"' {
+			end = j
+			break
+		}
+	}
+	raw := strings.TrimSuffix(rest[:end], `\`) // an escape cut in two
+	var out string
+	if json.Unmarshal([]byte(`"`+raw+`"`), &out) != nil {
+		return strings.ReplaceAll(raw, `\n`, "\n") // an escape like \u00 cut short: show it as it came
+	}
+	return out
 }

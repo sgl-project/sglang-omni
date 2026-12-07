@@ -116,6 +116,14 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 						ui.Text(c, todo).Grow(1).MinWidth(0).Selectable()
 					})
 				}
+			case state.Summary.Pending && state.Summary.Draft != nil:
+				if state.Summary.Draft.Title != "" {
+					ui.Text(c, state.Summary.Draft.Title).FontWeight(600)
+				}
+				if state.Summary.Draft.Body != "" {
+					ui.Text(c, state.Summary.Draft.Body).TextColor(colors.Text2)
+				}
+				meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
 			case state.Summary.Pending && len(state.Summary.Typed) == 2:
 				if state.Summary.Typed[0] != "" {
 					ui.Text(c, state.Summary.Typed[0]).FontWeight(600)

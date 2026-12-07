@@ -85,6 +85,9 @@ func (a *app) openMeetings() {
 			})
 		},
 		Updated: func(id string) { a.post(func() { a.meetingUpdated(id) }) },
+		SummaryDraft: func(id string, draft meeting.Summary) {
+			a.post(func() { a.meetingDraft(id, draft) })
+		},
 	})
 	a.meetSummarizing = a.meetMgr.Summarizing
 	a.meetMgr.Subscribe(func(s meeting.Snapshot) {

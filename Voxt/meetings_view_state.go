@@ -42,6 +42,13 @@ type meetingSummaryViewState struct {
 	Shown       int      `json:"shown,omitempty"`
 	Typed       []string `json:"typed,omitempty"`
 	PendingDone bool     `json:"pending_done,omitempty"`
+	// Draft is the summary as the model writes it, while Pending.
+	Draft *meetingSummaryDraft `json:"draft,omitempty"`
+}
+
+type meetingSummaryDraft struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 // meetingWork is what the app is still doing with a meeting that ended: the

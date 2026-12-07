@@ -28,6 +28,20 @@ type summaryTyping struct {
 	shown   int
 	ticking bool
 	done    map[string]bool // summaries that typed out (or showed) in this run
+	// drafts: the summaries the model is writing, as they stream in.
+	drafts map[string]meeting.Summary
+}
+
+// meetingDraft shows the summary of meeting id as the model writes it.
+func (a *app) meetingDraft(id string, draft meeting.Summary) {
+	t := &a.mv.typing
+	if t.drafts == nil {
+		t.drafts = map[string]meeting.Summary{}
+	}
+	t.drafts[id] = draft
+	if a.mv.detail != nil && a.mv.detail.id == id && a.mv.detailView != nil {
+		a.applySummaryTyping(a.mv.detailView, a.mv.detail.meeting)
+	}
 }
 
 // applySummaryTyping decides how much of the summary card shows, and keeps
@@ -44,9 +58,16 @@ func (a *app) applySummaryTyping(view *meetingDetailViewState, stored store.Meet
 	if a.meetSummarizing != nil {
 		since, summarizing = a.meetSummarizing(stored.ID)
 	}
+	draft, streamed := t.drafts[stored.ID]
+	if !summarizing {
+		delete(t.drafts, stored.ID)
+	}
 	switch {
 	case view.Summary.Present:
 		summary, _ := meeting.ParseStoredSummary(stored.Summary)
+		if streamed {
+			t.done[stored.ID] = true // it showed as the model wrote it: no typing it out again
+		}
 		if !t.done[stored.ID] && !summary.GeneratedAt.IsZero() && now.Sub(summary.GeneratedAt) < summaryFresh {
 			key = "summary:" + stored.ID
 		}
@@ -56,6 +77,10 @@ func (a *app) applySummaryTyping(view *meetingDetailViewState, stored store.Meet
 	case view.CanUseLLM && summarizing:
 		view.Summary.Pending = true
 		view.Working = &meetingWork{Doing: "summary", Since: since}
+		if draft.Title != "" || draft.Body != "" {
+			view.Summary.Draft = &meetingSummaryDraft{Title: draft.Title, Body: draft.Body}
+			return
+		}
 		key = "pending:" + stored.ID
 	}
 	if key == "" {

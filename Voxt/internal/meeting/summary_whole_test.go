@@ -31,7 +31,14 @@ func (c *summaryChat) Chat(_ context.Context, req llm.Request) (llm.Response, er
 	if c.fail != nil && c.fail(q) {
 		return llm.Response{}, llm.HTTPError("p", "m", 400, cmp.Or(c.why, "maximum context length exceeded"), 0)
 	}
-	return llm.Response{Text: fmt.Sprintf(`{"transcript_summary":{"title":"T","content":"summary %d"},"todo_list":[]}`, len(c.prompts))}, nil
+	text := fmt.Sprintf(`{"transcript_summary":{"title":"T","content":"summary %d"},"todo_list":[]}`, len(c.prompts))
+	if req.OnDelta != nil { // streamed in three pieces
+		third := len(text) / 3
+		req.OnDelta(text[:third])
+		req.OnDelta(text[third : 2*third])
+		req.OnDelta(text[2*third:])
+	}
+	return llm.Response{Text: text}, nil
 }
 
 // summaryFixture is a meeting of n lines, with summary windows of three
@@ -113,7 +120,7 @@ func TestSummaryReadsTheMeetingInOrder(t *testing.T) {
 func TestSummaryJoinReadsPartsAsText(t *testing.T) {
 	chat := &summaryChat{}
 	record := strings.Repeat("Box ships today and the team agrees. ", 40)
-	if _, err := generateSummary(context.Background(), chat, "", "en", record, 100, 1); err != nil {
+	if _, err := generateSummary(context.Background(), chat, "", "en", record, 100, 1, nil); err != nil {
 		t.Fatal(err)
 	}
 	join := chat.prompts[len(chat.prompts)-1]
@@ -122,5 +129,39 @@ func TestSummaryJoinReadsPartsAsText(t *testing.T) {
 	}
 	if strings.Contains(join, "transcript_summary") {
 		t.Errorf("the join round read the parts as JSON:\n%s", join)
+	}
+}
+
+// TestSummaryStreamsItsDraft: the summary request streams, and the
+// meeting shows its title and text as they come.
+func TestSummaryStreamsItsDraft(t *testing.T) {
+	m, _, _ := summaryFixture(t, 3)
+	var drafts []Summary
+	m.cfg.SummaryDraft = func(id string, d Summary) {
+		if id == "m" {
+			drafts = append(drafts, d)
+		}
+	}
+	if err := m.GenerateMeetingSummary(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if len(drafts) != 3 || drafts[0].Body == "summary 1" || drafts[2].Title != "T" || drafts[2].Body != "summary 1" {
+		t.Errorf("drafts %+v, want three growing to the summary", drafts)
+	}
+}
+
+// TestPartialSummary: the title and text of a summary cut off anywhere,
+// escapes included.
+func TestPartialSummary(t *testing.T) {
+	for _, c := range []struct{ in, title, body string }{
+		{`{"transcript_summary":{"ti`, "", ""},
+		{`{"transcript_summary":{"title":"周会`, "周会", ""},
+		{`{"transcript_summary":{"title": "周会总结", "content": "确定了\n发布`, "周会总结", "确定了\n发布"},
+		{`{"transcript_summary":{"title":"A","content":"say \"hi\`, "A", `say "hi`},
+		{`{"transcript_summary":{"title":"A","content":"done"},"todo_list":["x"]}`, "A", "done"},
+	} {
+		if got := partialSummary(c.in); got.Title != c.title || got.Body != c.body {
+			t.Errorf("%s: %q / %q, want %q / %q", c.in, got.Title, got.Body, c.title, c.body)
+		}
 	}
 }
