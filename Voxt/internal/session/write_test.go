@@ -92,9 +92,27 @@ func TestWrite(t *testing.T) {
 		{
 			name: "a selection on a web page goes to the card", kind: store.KindTranslate, sel: &fakeSelector{text: "Good morning"}, llm: &fakeLLM{text: "早上好"},
 			focus:  &proto.FocusResult{PID: 812, Role: "AXWebArea"},
-			states: "reading composing done", state: Done, result: "早上好", card: deliver.ReasonNotEditable,
+			set:    func(s *settings.Settings) { s.Features.Translate.ShowCard = true },
+			states: "reading composing done", state: Done, result: "早上好", card: deliver.ReasonCard,
 			check: func(t *testing.T, h *harness, end Snapshot, model *fakeLLM, sel *fakeSelector) {
 				h.rec.waitFor(t, "streaming into the card", func(s Snapshot) bool { return s.State == Composing && s.Card })
+			},
+		},
+		// Wall 177: with Translate's card off, a selection it cannot
+		// replace opened the card anyway, which took the current session.
+		{
+			name: "a selection on a web page, card off: no card", kind: store.KindTranslate, sel: &fakeSelector{text: "Good morning"}, llm: &fakeLLM{text: "早上好"},
+			focus:  &proto.FocusResult{PID: 812, Role: "AXWebArea"},
+			states: "reading composing delivering done", state: Done, result: "早上好",
+			check: func(t *testing.T, h *harness, end Snapshot, model *fakeLLM, sel *fakeSelector) {
+				if end.Card || end.Inserted || end.Delivery != deliver.ReasonNotEditable {
+					t.Errorf("card %v, inserted %v, delivery %q", end.Card, end.Inserted, end.Delivery)
+				}
+				for _, s := range h.rec.all() {
+					if s.Card {
+						t.Fatalf("the card showed in %s", s.State)
+					}
+				}
 			},
 		},
 		{

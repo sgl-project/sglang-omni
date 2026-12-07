@@ -202,7 +202,9 @@ func (r *run) write(raw, selection string) {
 	// Can it replace the selection? If not, the answer streams into the
 	// card at once. Other answers go where the user is typing when they
 	// are ready (finish): the user may still switch apps meanwhile.
-	if o.card == "" && o.replace && !r.req.Try {
+	// Translate with its card off keeps out of the card (and the session):
+	// a selection it cannot replace is copied, as any answer not typed.
+	if o.card == "" && o.replace && !r.req.Try && kind != store.KindTranslate {
 		ctx, cancel := context.WithTimeout(r.ctx, cfg.DeliverTime)
 		res := deliver.Check(ctx, cfg.Text, deliver.Request{Text: "-", Target: r.req.Target, Self: cfg.Self, Replace: true})
 		cancel()
