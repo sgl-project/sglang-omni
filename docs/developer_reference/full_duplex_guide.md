@@ -6,7 +6,7 @@ SGLang-Omni serves live voice conversations on `/v1/realtime` with three interac
 
 | Strategy | How the conversation works | Reference system | GPUs | Launch | Benchmark `ENGINE` | CI label |
 | --- | --- | --- | --- | --- | --- | --- |
-| Native full duplex | One model listens and speaks at the same time and decides itself when to talk | MiniCPM-o 4.5; also PersonaPlex and Nemotron VoiceChat | 1 | [MiniCPM-o](#native-full-duplex-minicpm-o) | `minicpmo` (default) | `run-native-duplex` |
+| Native full duplex | One model listens and speaks at the same time and decides itself when to talk | MiniCPM-o 4.5; also PersonaPlex, Nemotron VoiceChat, and Haru | 1 (4 for Haru-122B) | [MiniCPM-o](#native-full-duplex-minicpm-o), [Haru](#native-full-duplex-haru) | `minicpmo` (default) | `run-native-duplex` |
 | Turn-based | One omni model answers each user turn; the server's VAD ends the turn, and speaking over a reply interrupts it | Qwen3-Omni-30B-A3B-Instruct | 2 H100 or 1 H200 | [Qwen3-Omni](#turn-based-qwen3-omni) | `qwen3-omni` | `run-turn-based-duplex` |
 | Cascaded | Separate ASR, LLM and TTS services, composed by the server with VAD, conversation history, turn taking and interruption | Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS-12Hz-1.7B-Base | 1 or 2, by profile | [Streaming cascade](#streaming-cascade) | `cascade` | `run-cascaded-duplex` |
 
@@ -23,6 +23,7 @@ Then add what the strategy needs:
 | Native: MiniCPM-o | `uv pip install onnx einops` (the `minicpm-o` extra) | `hf download openbmb/MiniCPM-o-4_5` |
 | Native: PersonaPlex | `pyloudnorm`, only for recorded voice prompts | `hf download nvidia/personaplex-7b-v1` (gated: accept the license and `hf auth login` first) |
 | Native: Nemotron VoiceChat | None | `hf download nvidia/NVIDIA-NemotronLabs-VoiceChat-11B` (the tokenizer comes from `nvidia/NVIDIA-Nemotron-Nano-9B-v2`; see [Nemotron VoiceChat](../cookbook/nemotron_voicechat.md)) |
+| Native: Haru | `haru-speech==0.1.1` (the `haru` extra) | `hf download higurashi-ai/Haru-4B` or `hf download higurashi-ai/Haru-122B-A10B-Preview` (see [Haru](../cookbook/haru.md)) |
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
 | Cascaded | `uv pip install websockets httpx`, the dependencies of [Qwen3-ASR](../cookbook/qwen3_asr.md) and [Qwen3-TTS](../cookbook/qwen3_tts.md), and a separate venv for the {ref}`forced-alignment worker <the-forced-alignment-worker>` | The profile's models; see [Streaming Cascade](#streaming-cascade) |
 
@@ -136,6 +137,42 @@ The protocol follows the {ref}`MiniCPM-o steps <full-duplex-protocol>`, with the
 
 The whole session is one response: `response.created` arrives with the first output, each unit brings 80 ms of agent audio (160 ms for the first), and `response.done` follows the end of the input. The transcript is the words the model speaks, streamed word piece by word piece. `response.cancel` and `conversation.item.truncate` are answered with `not_supported`, and the capabilities grant neither `supports_cancel` nor `supports_truncate`: a client can only mute its own playback, and the model keeps talking. The session variant only accepts `/v1/realtime` requests; use the default pipeline for `/generate` and chat completions.
 
+### Native Full Duplex with Motion: MIBURI
+
+[MIBURI](https://github.com/m-hamza-mughal/miburi) is served from its checkpoint and holds a full-duplex conversation with body and face motion: a Moshi-family speech LM runs the conversation as [PersonaPlex](#native-full-duplex-personaplex) does, and a gesture LM reads each 80 ms agent frame's text token and Mimi codes and publishes SMPL-X motion on the reply's clock. Serving needs only the checkpoint: the gesture LM and its motion codecs are implemented in SGLang-Omni. [MIBURI](../cookbook/miburi.md) covers its installation and the playground's SMPL-X body.
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path m-hamza-mughal/miburi-release-checkpoints \
+  --enable-realtime --port 8000
+```
+
+The speech backbone is `kyutai/moshiko-pytorch-bf16`, the speech LM the gesture LM was trained on; it ships no voices and takes no role prompt. `--variant personaplex` runs `nvidia/personaplex-7b-v1` instead, with its voices and role prompt. That pairing is not quality-verified: the gesture LM was trained on moshiko's tokens.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `--speech-model-path` | `kyutai/moshiko-pytorch-bf16`, or `nvidia/personaplex-7b-v1` with `--variant personaplex` | Hub repo or local copy of the speech backbone |
+| `max_sessions`, `voice`, `instructions`, `sampling`, `--lm.*`, `--code2wav.*`, `--mimi_encode.*`, `--preprocessing.*` | As for [PersonaPlex](#native-full-duplex-personaplex), except no voice and no role prompt on moshiko | The speech node |
+| `--gesture.factory.experiment` | `demoexp_release_gtdm3_goodspk` | Gesture LM experiment under the checkpoint's `experiments/` |
+| `--gesture.factory.speaker_id` | 3 | Speaker style, one of the experiment's `speaker_id_to_index.json` values |
+| `--gesture.factory.cfg_coef`, `temporal_temperature`, `temporal_top_p`, `depth_temperature`, `depth_top_p` | 1.3, 0.9, 0.8, 0.9, 0.95 | Gesture sampling; temperature 0 picks the most likely code |
+| `--gesture.gpu` | 0 | GPU of the gesture node |
+
+A `smplx_motion` chunk has modality `motion`, `duration_ms` 80 and a little-endian float32 payload of 2 frames × 271 values at 25 fps: the 55-joint SMPL-X axis-angle pose in SMPL-X joint order (165), 100 expression coefficients, root translation in meters (3) and root velocity in meters per second (3). While the agent's last 240 ms of audio are quiet, upper body and face play the checkpoint's idle motion. Over `/v1/realtime` the session advertises the port under `session.sglang.granted.plugin_output_ports` of `session.updated` and each chunk arrives as an `sglang.output_chunk` event with `payload_b64`; the rest of the protocol is PersonaPlex's. Over `/v1/session` the reply arrives as `personaplex_reply` chunks from node `speech` and motion as `smplx_motion` chunks from node `gesture`; with the moshiko backbone a session opens there with `params` `{"voice": "", "instructions": ""}`.
+
+The server is ready when `curl --fail http://localhost:8000/v1/realtime/capabilities` returns `"plugin_output_ports":[{"modality":"motion","format":"smplx_motion","params":{"fps":25}}]`. `python benchmarks/eval/miburi_gesture_session.py --audio <caller.wav> --voice "" --instructions "" --out <dir>` streams a recording over `/v1/session` and exits non-zero unless every 80 ms reply frame has one motion chunk with the same `t_start_ms`.
+
+The MIBURI checkpoint `m-hamza-mughal/miburi-release-checkpoints` is licensed under CC BY-NC 4.0 and may be used for non-commercial purposes only; serving it through SGLang-Omni does not change its license. The gesture LM and motion codecs in `sglang_omni/models/miburi/` are an independent implementation written for SGLang-Omni with the MIBURI authors' permission. If you use MIBURI, please cite:
+
+```bibtex
+@InProceedings{mughal2026miburi,
+  title = {MIBURI: Towards Expressive Interactive Gesture Synthesis},
+  author = {M. Hamza Mughal and Rishabh Dabral and Vera Demberg and Christian Theobalt},
+  booktitle = {Computer Vision and Pattern Recognition (CVPR)},
+  year = {2026}
+}
+```
+
 ### Native Full Duplex: Nemotron VoiceChat
 
 [NemotronLabs VoiceChat 11B](https://huggingface.co/nvidia/NVIDIA-NemotronLabs-VoiceChat-11B) is served for full duplex with its `session` variant; [Nemotron VoiceChat](../cookbook/nemotron_voicechat.md) covers its installation and offline usage.
@@ -168,6 +205,24 @@ The protocol follows the {ref}`MiniCPM-o steps <full-duplex-protocol>`, with the
 | Prompt | `instructions` | Not accepted: the model uses its checkpoint's system prompt, and a session that sends `instructions` is refused |
 
 The whole session is one response, and every unit brings 80 ms of agent audio, silent while the model listens. The session variant only accepts `/v1/realtime` requests; use the default pipeline for offline recordings.
+
+### Native Full Duplex: Haru
+
+[Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) and [Haru-122B-A10B-Preview](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) serve full-duplex conversations on `/v1/realtime`; [Haru](../cookbook/haru.md) covers installation, options, and benchmarks. On Linux with CUDA, install the Haru extra and start the realtime server (`--model-path` also accepts a local checkpoint directory):
+
+```bash
+uv pip install --prerelease=allow -e '.[haru]'
+# Haru-4B on one GPU
+sgl-omni serve --model-path higurashi-ai/Haru-4B --enable-realtime --port 8000
+# Haru-122B-A10B-Preview on four 80 GB GPUs (TP=4)
+sgl-omni serve --config examples/haru/session_122b_h100.yaml --model-path higurashi-ai/Haru-122B-A10B-Preview --enable-realtime --port 8000
+```
+
+The server warms up `max_sessions` sessions before reporting ready. The WebSocket at `/v1/realtime` accepts 24 kHz mono PCM16 and streams 24 kHz speech with text. Haru processes each 3,200-sample frame as it arrives. `sglang.unit.done` acknowledges each 400 ms of input. Ending input pads the last unit with silence.
+
+Set a character prompt in `session.instructions` and upload a reference voice as a base64 PCM16 WAV in `session.sglang.reference_audio`. `session.sglang.sampling` accepts `temperature`, `top_k`, `top_p`, `guidance_scale`, `seed`, `speak_first`, `eop_bias`, and `dry`. With `speak_first` enabled, the server sends the initial audio frame after `session.updated`.
+
+`response.cancel` ends the current response. The next input frame continues the same model session and starts a new response.
 
 ### Turn-Based: Qwen3-Omni
 
@@ -219,7 +274,9 @@ The cascade composes independent speech recognition, language model and speech s
 | --- | --- | --- | --- | --- | --- |
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` (voice demo) | As above | As above | As above | 1: every model on GPU 0, {ref}`the speech models started before the language model <inkling-2-mini-on-one-gpu>` | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video), MuseTalk 1.5 in process, and publishing `jpeg_frame` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` (avatar demo) | As above | As above | As above | 1: every model and the `speech_video` stage on GPU 0, the speech models started before the language model | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-tts-tool` (rollback) | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1; one H200 with {ref}`other memory fractions <a-live-demo-of-the-reference-profile>` | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-screen` | As above | Qwen3.8-27B on 8003, thinking off, writing what the user should read between `<screen>` and `</screen>` | As above | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-styles` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, starting every reply with a style tag such as `[calm]`, held to the styles by a `regex` | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav`, or the Vivian recording of the reply's style, with its transcript ([speaking styles](#speaking-styles)) | 2, as above | Alignment worker on 8010 |
@@ -327,6 +384,26 @@ The FDB runbook's `setup` builds the same venv into `$FDB_WORK/inkling-venv` for
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml --enable-realtime --port 8765
 ```
 
+(inkling-2-mini-on-one-gpu)=
+
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` is the same cascade on one H100 80 GB, for a demo that one or a few people use at a time. Each `--mem-fraction-static` is a share of the memory still free when its service starts, so the profile starts the speech models first, after the forced-alignment worker, and they get the memory they have on the second GPU of the two-GPU profile; the chat model starts last and takes 0.70 of what is left. Start the worker with `--device cuda:0` and wait for its `/health` before starting the cascade with this profile:
+
+| Service, in start order | Two GPUs, as shipped | One H100 |
+| --- | --- | --- |
+| Forced-alignment worker | GPU 1 | GPU 0 |
+| `asr`, Qwen3-ASR-1.7B | GPU 1, `--mem-fraction-static 0.08`, KV cache of 9,743 tokens | GPU 0, 0.08, 9,708 tokens |
+| `tts`, Qwen3-TTS-12Hz-1.7B-Base | GPU 1, 0.12, 27,542 tokens | GPU 0, 0.12, 27,508 tokens |
+| `chat`, Inkling-2-Mini | GPU 0, started first, 0.85, 968,724 tokens | GPU 0, 0.70, 288,101 tokens |
+
+On one H100 80 GB the GPU held at most 67,193 MiB, sampled once a second over the start and the runs below, against 66,844 and 26,409 MiB on the two GPUs; with warm compile caches the cascade was ready about 186 s after the worker on either. The time from the end of the user's speech to the first audio, measured with `benchmarks/realtime_turn_latency.py` over two fresh starts of each profile in ABBA order, each session asking 10 recorded questions, 5 English, 4 Chinese and 1 mixed, with the profile's own system prompt; every turn ended `completed`:
+
+| Sessions at once | Turns | Two GPUs, median / p90 | One H100, median / p90 |
+| --- | --- | --- | --- |
+| 1 | 80 | 1,105 / 1,290 ms | 1,151 / 1,327 ms |
+| 16 | 320 | 1,184 / 1,559 ms | 1,421 / 2,104 ms |
+
+With one session the shared GPU adds about 46 ms to the median, and the two starts of each profile differed by up to 33 ms. With 16 the speech and chat models contend for it, and the slowest tenth of turns waited about 0.55 s longer, so the benchmark and the CI keep the two-GPU profile.
+
 The `tts_start` call streams. With `--reasoning-parser inkling`, SGLang reads Inkling's output token by token in `InklingOutputParser`, which sends a tool call only at the call's closing `end_message` token, so the first sentence would wait for the whole reply. `chat_service` replaces that parser with one that sends the call's name as soon as the model has written it, then each piece of the arguments while the model writes them, holding back only the brace that may close the call. The first sentence is therefore spoken while the model writes the rest of the reply, as with Qwen3.8-27B. On one H100 with DSpark, over 12 questions asked twice per server start and five server starts, the first piece of the text arrived a median 153 ms before the end of the call, where SGLang's parser sends it, and at most 0.77 s before. Through `/v1/realtime` on one H100 that served all three models, over 8 recorded questions asked twice each with a fresh session per turn, the median time from the end of the user's speech to the first audio was 1.85 s against 1.93 s with SGLang's parser, with 9 of 15 paired turns faster. The gain was small because most replies are one sentence, which ends where the call does, and because most of the 210 to 260 tokens Inkling then wrote per reply were reasoning before the call, which the opening below removes.
 
 Inkling cannot turn its reasoning off, and it wrote about 200 tokens of reasoning before every call. The `llm` node therefore writes the start of the reply for it. Its `required_call_opening` is a one-sentence thought, `The user asked something; I answer it rather than repeat it.`, and the 26 tokens with which Inkling opens a `tts_start` call up to its text, both as Inkling writes them, with each control token written as `<|name|>`. Every prompt requires a call, so every request ends inside the opened call, and the model writes the text at once. The thought is there because the opened call alone made Inkling answer some short requests by repeating them: at 16 requests at once, over 18 questions asked five times each, 6 of 90 replies were the user's own words, more at lower temperatures, and a sentence in the system prompt against it left 5 of 90. With the thought, none of 90 were, and the replies kept their length. SGLang continues an assistant message only as a text block, whose prefix it encodes as ordinary text, so `chat_service` reads a continued message that starts with `<|message_model|>` itself:
@@ -396,7 +473,7 @@ Clients connect to `/v1/realtime` over WebSocket. They send 16 kHz mono PCM16 au
 
 1. After `session.created`, send `session.update` and wait for `session.updated`.
 2. Send audio with `input_audio_buffer.append` at the pace it is captured; replies arrive while you send.
-3. When the audio ends, send `sglang.input_audio.end`, wait for `sglang.input_audio.drained`, then send `session.close`.
+3. When the audio ends, send `sglang.input_audio.end`, wait for `sglang.input_audio.drained`, then send `session.close`. With MiniCPM-o natural finish, follow [Let MiniCPM-o finish a reply](#let-minicpm-o-finish-a-reply) before closing.
 
 When the session ends, the server closes the WebSocket with one of these codes:
 
@@ -420,10 +497,34 @@ Session settings go in the `sglang` field of `session.update`, before the first 
 | Voice | `reference_audio` | `{"media_type": "audio/wav", "data": "<base64>"}`, a PCM16 WAV of at most 30 s and 1 MiB; `tts_reference_audio` changes only the output voice |
 | Sampling | `sampling` | For example `temperature`, `top_p` and `listen_prob_scale`; unset fields keep the server's defaults (`sampling` above) |
 | Image detail | `max_slice_nums` | Higher is sharper but accepts fewer frames per second |
+| Reply finish | `finish_mode` | MiniCPM-o accepts `input_end` (default) or `natural`. Natural finish feeds silence on the server after input ends until the reply completes. A reply cut by the default mode reports `incomplete/input_end`. |
+| Reply tail cap | `max_tail_units` | With natural finish, at most this many one-second silence units run after input ends; default 60, maximum 120. A reply stopped by the cap reports `incomplete/max_output_tokens`. |
 
 Send camera frames with `sglang.input_image.append`: a base64 JPEG or PNG in `image`, and its position on the audio timeline in `sglang.t_ms`. By default up to 4 frames per second are accepted; `session.updated` reports the actual limit.
 
 `response.cancel` ends the reply in progress: the turn ends, the server drops the audio of that reply it has not sent yet, and `response.done` arrives with status `cancelled` and reason `interrupted` about one second later, once the unit that was running completes. The unit the client did not receive is dropped from the session history, and the thinker then listens on every unit until the user speaks again, so the model does not resume the stopped answer. A cancel with no reply in progress, or a second cancel of the same reply, does nothing. `conversation.item.truncate` with `audio_end_ms` cuts a reply the client stopped, or one the model ended, at the last unit whose audio fully played, never past what the client received.
+
+### Let MiniCPM-o finish a reply
+
+MiniCPM-o ends a turn when the model signals `end_of_turn` or receives an input unit marked `eos`. In the default mode, ending the client's audio sends that final unit, which can cut off a reply mid-sentence. Simply withholding `eos` would leave the pipeline waiting for its next input unit. In `natural` mode, the server feeds one second of silence at a time. Each unit represents a quiet caller and lets the reply advance. The server can see which unit closes the reply and stop there, while a client padding its recording would have to guess how much silence to send. If the reply stays open for `max_tail_units`, the server ends it and reports `incomplete/max_output_tokens`.
+
+Suppose a client streams a recording that asks “Name three planets.” The recording ends while MiniCPM-o is still listing them. With the default `input_end` mode, ending input can cut the list short. Choose `natural` when the caller should hear the rest of the answer. Deployments that support this option advertise `supports_natural_finish: true`.
+
+1. After `session.created`, send this first WebSocket message. Wait for `session.updated` and check that `session.sglang.finish_mode` is `natural` before streaming audio.
+
+   ```json
+   {
+     "type": "session.update",
+     "event_id": "cfg-1",
+     "session": {
+       "sglang": {"finish_mode": "natural", "max_tail_units": 12}
+     }
+   }
+   ```
+
+2. Stream the recording as usual. Immediately after the last audio packet, send `sglang.input_audio.end`. The server acknowledges consumed input with `sglang.input_audio.drained`. Keep the WebSocket open and continue playing incoming audio.
+3. The server supplies silence one unit at a time so the model can finish speaking. In this example it processes up to 12 one-second units and stops early if the reply finishes. The client can omit padding entirely.
+4. For an active reply, read `response.status` and `response.status_details.reason` in its `response.done` event. A natural stop reports `completed` / `stop`. Reaching the tail cap or output token budget reports `incomplete` / `max_output_tokens`. Once input has drained and the reply has ended, send `session.close`.
 
 ## Full-Duplex-Bench runbook
 
@@ -1774,10 +1875,10 @@ which runs MuseTalk's preparation in-process: the S3FD face detector, the DWPose
 | `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply, so the mouth settles before the picture holds. |
 | `max_open_sessions` | integer ≥ 1 | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
 
-`qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` is the bundled profile; it serves one Session at a time:
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` runs the avatar cascade on one H100 80 GB, and `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` runs it on two GPUs with the language model on a GPU of its own. Each serves one Session at a time:
 
 ```bash
-sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk/launch.yaml \
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu/launch.yaml \
   --speech_video.factory.avatar_dir /path/to/prepared/avatar --enable-realtime
 ```
 
@@ -2032,7 +2133,7 @@ The node stamps a plugin stream's chunks on the Session input timeline, as such 
 
 A port whose frames show each reply, such as a talking avatar's, also declares `"reply_media_wait_ms"` in its `params`. The server times nothing by it: it tells a client that the frames of a reply carry the reply's `response_id`, and how long the reply's audio can wait for them. The cascade playground holds a reply's audio until a renderer shows the reply's first frame of such a port, or until the port's `reply_media_wait_ms` passes from the reply's first audio without one, so the voice starts with the picture when the frame shows within the wait, and without it once the wait has passed; the first word waits the node's visual latency. With several such ports the first frame any of them shows starts the audio, and the wait is the longest of theirs. A hidden page draws no frame, so it holds no audio: the held replies play when the page becomes hidden, and a reply that opens while it is hidden plays on arrival. An interrupt or a hang-up drops the held audio with the reply's frames. `playground/cascade/frontend/orb/reply_media_gate.js` implements it, and a renderer of such a format calls `mediaGate.shown(responseId)` when it shows a reply's first frame. The page's session trace keeps what ended each held reply's wait, as a `reply_media.release` row whose `cause` is `frame`, `wait` or `hidden`. A node sets `reply_media_wait_ms` from its visual latency, a block of the reply's audio and the block's compute, so a reply whose picture is late keeps its voice waiting no longer than the node ever needs.
 
-`/v1/session` forwards every published chunk as it is. `/v1/realtime` projects a chunk of a plugin output port as `{"type": "sglang.output_chunk", "response_id": str | null, "modality", "format", "t_start_ms", "duration_ms", "payload": <JSON>}`, with a bytes payload in `"payload_b64"` instead of `"payload"`; `response_id` is that of the reply of the chunk's turn, and the chunks of a cancelled reply are dropped. A published format with neither a projection nor a port fails the session. A Session with plugin ports lists them as `{"modality", "format", "params"}` under `plugin_output_ports`, in `session.sglang.granted` of `session.updated` and at the top level of the capabilities response; a Session without any sends no such key.
+`/v1/session` forwards every published chunk as it is. `/v1/realtime` projects a chunk of a plugin output port as `{"type": "sglang.output_chunk", "response_id": str | null, "modality", "format", "t_start_ms", "duration_ms", "payload": <JSON>}`, with a bytes payload in `"payload_b64"` instead of `"payload"`; `response_id` is that of the reply of the chunk's turn, and the chunks of a cancelled reply are dropped. A published format with neither a projection nor a port fails the session. A Session with plugin ports lists them as `{"modality", "format", "params"}` under `plugin_output_ports`, in `session.sglang.granted` of `session.updated` and at the top level of the capabilities response; a Session without any sends no such key. A native duplex deployment served through `CoordinatorAdapter` passes `plugin_output_ports=capabilities.plugin_output_ports` to it, and the adapter sends those chunks as they arrive instead of handing them to its output converter.
 
 The playground pages draw a format once `registerPluginRenderer(format, render)` in `playground/realtime/frontend/orb/session.js` or `playground/cascade/frontend/orb/session.js` names it; an unregistered format is logged once to the console and dropped. `tests/unit_test/serve/test_realtime_plugin_ports.py` exercises a fake format on CPU.
 

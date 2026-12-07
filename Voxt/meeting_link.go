@@ -17,6 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -28,8 +29,9 @@ const meetingLogSource = "meeting"
 type meetingState struct {
 	meetMgr            *meeting.Manager
 	meetSnap           meeting.Snapshot
-	meetingUI          *meetingSettingsUI // settings_meeting.go
-	meetingDetectState                    // meeting_detect.go
+	meetSummarizing    func(id string) bool // meetMgr.Summarizing; tests set their own
+	meetingUI          *meetingSettingsUI   // settings_meeting.go
+	meetingDetectState                      // meeting_detect.go
 	// savedNotice is the meeting "Meeting saved" was last shown for: a
 	// meeting kept from its question says it once, after its final pass.
 	savedNotice string
@@ -45,11 +47,16 @@ func (a *app) openMeetings() {
 		modelHold = h
 	}
 	a.meetMgr = meeting.NewManager(meeting.Config{
-		Mic:       session.HelperAudio{H: a.host.sup},
-		System:    session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem},
-		Store:     a.lib.store.Meetings(),
-		Dir:       dir,
-		Settings:  func() settings.Meeting { return a.prefs.Features.Meeting },
+		Mic:      session.HelperAudio{H: a.host.sup},
+		System:   session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem},
+		Store:    a.lib.store.Meetings(),
+		Dir:      dir,
+		Settings: func() settings.Meeting { return a.prefs.Features.Meeting },
+		Tuning:   func() settings.MeetingTuning { return a.prefs.Tuning.Meeting },
+		Together: func() int { return settings.Or(a.prefs.Tuning.Clean.PartsTogether, llm.PartsTogether) },
+		Log: func(msg string) {
+			a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityInfo, Message: msg})
+		},
 		Privacy:   func() settings.Privacy { return a.prefs.Privacy },
 		Now:       time.Now,
 		FreeSpace: func(path string) (int64, error) { return diskFree(path), nil },
@@ -59,6 +66,8 @@ func (a *app) openMeetings() {
 		},
 		Diarizer: a.meetingDiarizer,
 		VAD:      a.meetingVAD(),
+		Compress: macx.EncodeAAC,
+		Decode:   macx.ReadAudioFile,
 		LLM: func(ctx context.Context, id string) (meeting.SummaryChat, error) {
 			chat, _, err := a.local.LLM(ctx, id)
 			return chat, err
@@ -76,6 +85,7 @@ func (a *app) openMeetings() {
 		},
 		Updated: func(id string) { a.post(func() { a.meetingUpdated(id) }) },
 	})
+	a.meetSummarizing = a.meetMgr.Summarizing
 	a.meetMgr.Subscribe(func(s meeting.Snapshot) {
 		a.post(func() { a.meetingChanged(s) })
 	})

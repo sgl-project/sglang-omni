@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/hehehai/actnowkit/shortcuts"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
@@ -67,7 +68,7 @@ func TestOnboardingFixtureCoverage(t *testing.T) {
 		assertMeetingFixtureSet(t, locale+" onboarding session states", meetingTypedConstants(t, "internal/session/session.go", "State"), states)
 		assertMeetingFixtureSet(t, locale+" onboarding problem codes", meetingNamedConstants(t, "internal/session/session.go", "Problem"), problems)
 		assertMeetingFixtureSet(t, locale+" onboarding permission states", onboardingPermissionStateCodes(t), permissions)
-		assertMeetingFixtureSet(t, locale+" onboarding system audio states", map[string]bool{"unknown": true, "asked": true}, systemAudio)
+		assertMeetingFixtureSet(t, locale+" onboarding system audio states", map[string]bool{proto.PermNotDetermined: true, proto.PermGranted: true, proto.PermDenied: true, systemAudioAsked: true}, systemAudio)
 		for _, preset := range append(append([]string{}, settings.Presets...), "") {
 			name := preset
 			if name == "" {

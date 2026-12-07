@@ -103,7 +103,7 @@ func TestKeepLoadedLive(t *testing.T) {
 	} {
 		a.updateSettings(func(s *settings.Settings) { s.Models.KeepLoaded = c.keep })
 		if got := a.omniRT.IdleTimeout(); got != c.idle {
-			t.Errorf("%s: %v, want %v", keepLabel(c.keep), got, c.idle)
+			t.Errorf("%s: %v, want %v", keepLabelFor(i18n.CurrentTranslator(), c.keep), got, c.idle)
 		}
 	}
 	// Still loaded, and idle: at once, or at the end of a warm's lease

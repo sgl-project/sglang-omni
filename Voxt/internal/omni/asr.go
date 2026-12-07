@@ -1,6 +1,7 @@
 package omni
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -104,6 +105,30 @@ func (a *ASR) WithPieces(p Pieces) *ASR {
 		t.PiecesAfter = 0
 	}
 	return &c
+}
+
+// tuned is a with the user's pieces policy (asr.PieceTuning's After, Min,
+// Max and PauseMin; zero keeps the model's, and a range upside down the
+// model's range).
+func (a *ASR) tuned(p asr.PieceTuning) *ASR {
+	if p == (asr.PieceTuning{}) {
+		return a
+	}
+	c := a.WithPieces(Pieces{After: p.After, Min: p.Min, Max: p.Max})
+	if t := c.spec.ASR; t.PieceMin >= t.PieceMax {
+		t.PieceMin, t.PieceMax = a.spec.ASR.PieceMin, a.spec.ASR.PieceMax
+	}
+	if p.PauseMin > 0 {
+		c.spec.ASR.PauseMin = p.PauseMin
+	}
+	return c
+}
+
+// Pieces is the policy a live session longer than PiecesAfter is cut
+// with, p applied as a stream's PieceTuning is (asr.PieceCutter).
+func (a *ASR) Pieces(p asr.PieceTuning) (asr.Pieces, bool) {
+	t := a.tuned(p).spec.ASR
+	return asr.Pieces{Min: t.PieceMin, Max: t.PieceMax, PauseMin: t.PauseMin}, t.PiecesAfter > 0
 }
 
 // VAD is the voice activity model that comes with it, nil for none.
@@ -243,9 +268,12 @@ func (a *ASR) finalBias(b bias) bias {
 }
 
 // final transcribes quiet-cut chunks in order, with a shared token budget
-// for Qwen3-ASR and one budget per Whisper window. The first detected
-// language, when available, is passed to subsequent requests. known is of
-// the recording's start: the chunks after the first have no part of it.
+// for Qwen3-ASR and one budget per Whisper window. Every chunk gets the
+// hint language; without one Qwen3-ASR detects each chunk's own (a
+// detected language as its next hint makes it translate speech in another
+// language, wall 179), and Whisper keeps the first detected one
+// (pinsDetected). It returns the hint, else the first detected language. known is of the recording's start: the chunks after
+// the first have no part of it.
 func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, b bias, known prior) (string, string, error) {
 	t := a.spec.ASR
 	budget := t.tokenBudget(asr.Duration(pcm, sampleRate))
@@ -272,6 +300,7 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		known.guessAutoLanguage = false
 	}
 	var parts []string
+	firstDetected := ""
 	for len(chunks) > 0 {
 		if shared && budget <= 0 {
 			break
@@ -286,8 +315,9 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 				}
 				if texts != nil {
 					parts = append(parts, texts...)
-					if language == "" {
-						language = detected
+					firstDetected = cmp.Or(firstDetected, detected)
+					if a.pinsDetected() {
+						language = cmp.Or(language, detected)
 					}
 					chunks = chunks[len(chunkWindows):]
 					continue
@@ -319,13 +349,20 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		if shared {
 			budget -= r.tokens
 		}
-		if language == "" {
-			language = r.language
+		firstDetected = cmp.Or(firstDetected, r.language)
+		if a.pinsDetected() {
+			language = cmp.Or(language, r.language)
 		}
 		parts = append(parts, r.text)
 	}
-	return joinParts(parts), language, nil
+	return joinParts(parts), cmp.Or(language, firstDetected), nil
 }
+
+// pinsDetected: without a hint, the first detected language is the hint of
+// the recording's later requests. Not for Qwen3-ASR, which translates
+// speech in another language into a hint (wall 179); Whisper keeps the
+// pin, which steadies its per-window detection.
+func (a *ASR) pinsDetected() bool { return a.spec.Kind != kindQwen3ASR }
 
 // filterSpeechChunks runs Silero speech gating on each chunk before Whisper
 // batching packs them, dropping non-speech chunks and compacting long pauses.

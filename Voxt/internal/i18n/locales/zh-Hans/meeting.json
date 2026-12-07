@@ -36,14 +36,13 @@
   "Speaker %s": "说话人 %s",
   "Previous 7 days": "过去 7 天",
   "Yesterday": "昨天",
-  "Untitled meeting": "未命名会议",
+  "Meeting at %s": "%s 的会议",
   "Under a minute": "不到 1 分钟",
   "%d min": "%d 分钟",
   "%d h %d min": "%d 小时 %d 分钟",
   "Its transcript, summary and audio are deleted. This cannot be undone.": "转录稿、摘要和录音都会删除，无法撤销。",
   "Could not read the meetings.": "无法读取会议列表。",
   "Could not read the meeting.": "无法读取这场会议。",
-  "Summary": "摘要",
   "No transcript yet.": "还没有转录稿。",
   "Ask about this meeting": "就这场会议提问",
   "Follow-up question": "追问内容",
@@ -108,5 +107,6 @@
   "Started by mistake?": "是误开的吗？",
   "Only a few words were captured.": "只录到几个字。",
   "Keep": "保留",
-  "End": "结束"
+  "End": "结束",
+  "Writing the summary…": "正在写总结…"
 }

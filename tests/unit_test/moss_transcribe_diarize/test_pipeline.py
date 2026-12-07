@@ -14,6 +14,7 @@ import torch
 from huggingface_hub.errors import RepositoryNotFoundError
 from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
 
+from sglang_omni import platforms
 from sglang_omni.models.moss_transcribe_diarize import (
     engine_builder,
     sglang_model,
@@ -29,6 +30,7 @@ from sglang_omni.models.moss_transcribe_diarize.stages import (
     create_sglang_moss_transcribe_diarize_executor,
     missing_additional_chat_templates_compat,
 )
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.preprocessing.audio import decode_audio_bytes
 from sglang_omni.scheduling import bootstrap, engine_factory, sglang_backend
 from sglang_omni.scheduling.generation_batch_policy import (
@@ -43,6 +45,16 @@ from sglang_omni.speculative.dflash_draft import (
     ReducedVocabularyDFlashWorker,
 )
 from sglang_omni.utils.imports import import_string
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
+
+
+@pytest.fixture(autouse=True)
+def isolate_platform_attention_defaults_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        platforms.current_platform, "get_attention_defaults", lambda gpu_id: {}
+    )
 
 
 def make_moss_engine_builder(
@@ -111,6 +123,41 @@ def test_moss_transcribe_diarize_prefill_backend_policy(
         == defaults["chunked_prefill_size"]
         == 4096
     )
+
+
+def test_moss_transcribe_diarize_applies_platform_attention_defaults_on_consumer_rdna(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MOSS-Transcribe-Diarize delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1100")
+    builder = make_moss_engine_builder()
+    builder.gpu_id = 1
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={
+            "attention_backend": "aiter",
+            "enable_lean_attention": True,
+        },
+    )
+
+    assert overrides["attention_backend"] == "triton"
+    assert overrides["enable_lean_attention"] is False
+    assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["enable_lean_attention"] is True
+    assert queried_gpu_ids == [1, 1]
+
+    builder.device = "cpu"
+    cpu_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    assert cpu_overrides.get("attention_backend") is None
+    assert cpu_overrides.get("enable_lean_attention") is None
+    assert queried_gpu_ids == [1, 1]
 
 
 def test_moss_transcribe_diarize_compile_cap_survives_batch_overrides() -> None:
@@ -556,10 +603,14 @@ def write_speculators_config(
         ),
     ],
 )
-@pytest.mark.parametrize("enable_plain_fallback", [False, True])
+@pytest.mark.parametrize(
+    ("platform", "enable_plain_fallback"),
+    [("cuda", False), ("cuda", True), ("xpu", False)],
+)
 def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    platform: str,
     enable_plain_fallback: bool,
     draft_fields: dict[str, str | int] | None,
     draft_architecture: str,
@@ -570,7 +621,12 @@ def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     SGLang cannot read the speculators config, so the worker class and the flat copy must both reach the build, and the copy must not outlive it.
     """
     calls = stub_factory_env(monkeypatch, want_cuda_graph=False)
-    monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        engine_builder.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
     monkeypatch.setattr(engine_builder, "get_alloc_reserve_per_decode", lambda: 16)
     monkeypatch.setattr(
         engine_factory,
@@ -717,6 +773,7 @@ def test_unservable_speculative_settings_are_refused_before_the_engine_starts(
 ) -> None:
     """Each of these otherwise fails deep in startup or silently serves no draft."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: False)
 
     with pytest.raises(ValueError, match=message):
         make_moss_engine_builder().adjust_overrides(dict(overrides))
