@@ -6,7 +6,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
 func (a *app) copyOverlayText(text string) {
@@ -37,19 +38,6 @@ func (a *app) copyAnswer() {
 	})
 }
 
-func (a *app) cycleOverlayCardSize() {
-	card := a.ov.projection.view.Card
-	if card == nil {
-		return
-	}
-	a.closeLangMenu()
-	next := a.prefs.Features.CardSize(card.Kind) + 1
-	if next == settings.CardSizeSteps {
-		next = 0
-	}
-	a.setCardSize(card.Kind, next)
-}
-
 func (a *app) toggleQuote(turn int) {
 	if a.answer.ui.quotesOpen == nil {
 		a.answer.ui.quotesOpen = map[int]bool{}
@@ -60,6 +48,58 @@ func (a *app) toggleQuote(turn int) {
 }
 
 const bubbleMark = 1200 * time.Millisecond
+
+// cardHovered binds the card's letter keys while the pointer is over the
+// card and unbinds them when it leaves (wall 146: bound whenever the card
+// showed, c and r could not be typed in other apps).
+func (a *app) cardHovered(on bool) {
+	// A card that shows or grows under a pointer that stays still gets no
+	// pointer event, and c did nothing until the pointer moved: ask where
+	// the pointer is. Nor does the pointer leaving it then, so look again
+	// until the pointer is off the card.
+	if !on && a.pointerOnCard() {
+		on = true
+		a.watchCardPointer()
+	}
+	if on == a.ov.cardHover {
+		return
+	}
+	a.ov.cardHover = on
+	a.post(a.syncHotkeys)
+}
+
+// cardPointerPoll is how often a card bound under a still pointer looks
+// where the pointer is.
+const cardPointerPoll = 250 * time.Millisecond
+
+func (a *app) watchCardPointer() {
+	if a.ov.pointerWatch {
+		return
+	}
+	a.ov.pointerWatch = true
+	a.later(cardPointerPoll, func() {
+		a.ov.pointerWatch = false
+		if a.ov.cardHover {
+			a.cardHovered(false)
+		}
+	})
+}
+
+// pointerOnCard says the pointer is on the shown card's face (the window
+// less its margin), and the card is the window there: another app's window
+// over the card takes the pointer, as it takes hover.
+func (a *app) pointerOnCard() bool {
+	if !a.overlayNative() || !a.ov.shown || a.ov.mode != ovAnswer {
+		return false
+	}
+	p, f := overlayCursor(), a.ov.frame
+	return p.X >= f.X+layout.Pad && p.X < f.X+f.Width-layout.Pad && p.Y >= f.Y+layout.Pad && p.Y < f.Y+f.Height-layout.Pad && cardOnTop(a, p)
+}
+
+// cardOnTop says the card's window is the frontmost one at p.
+var cardOnTop = func(a *app, p mygo.Point) bool {
+	return a.ov.win != nil && macx.WindowAt(p.X, p.Y) == macx.WindowNumber(a.ov.win.NativeHandle())
+}
 
 // copyBubble copies the displayed block bytes, including their trimming and
 // empty-text ellipsis, rather than reconstructing a raw conversation turn.

@@ -1,6 +1,7 @@
 package omni
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"time"
@@ -40,12 +41,15 @@ func (s *live) finalPass(pcm []byte) {
 	}
 	text := ""
 	var err error
-	if tail := pcm[done:]; len(tail) > 0 {
-		hint := language
+	if tail := pcm[done:]; len(tail) > 0 && (done == 0 || !s.silentTail(tail)) {
+		hint := s.language // a piece's detected language is no hint for Qwen3-ASR (pinsDetected)
+		if s.a.pinsDetected() {
+			hint = language
+		}
 		var known prior
 		if s.a.spec.Kind == kindQwen3ASR {
 			// The server has prefilled the Final's audio, from the last piece
-			// on, and its dictionary (startFinalAt).
+			// on, and its dictionary (recognisePieces).
 			known.session = s.session
 			if done == 0 {
 				if hint != "" {
@@ -59,15 +63,17 @@ func (s *live) finalPass(pcm []byte) {
 				}
 			}
 		}
-		text, language, err = s.a.final(s.ctx, s.l, tail, hint, finalBias, known)
+		var tailLanguage string
+		text, tailLanguage, err = s.a.final(s.ctx, s.l, tail, hint, finalBias, known)
 		if err != nil && s.ctx.Err() == nil && !s.l.p.alive() {
 			// The server died under the recording (a crash, memory pressure): the audio is all here, so once more on a new one.
 			if l, aerr := s.a.rt.acquire(s.ctx, s.a.spec, s.a.dir, s.a.draft); aerr == nil {
 				s.a.rt.logf("warning", "%s: its server died during the session (%v): the Final runs again on a new one", s.a.spec.ID, err)
-				text, language, err = s.a.final(s.ctx, l, tail, hint, finalBias, known)
+				text, tailLanguage, err = s.a.final(s.ctx, l, tail, hint, finalBias, known)
 				l.release()
 			}
 		}
+		language = cmp.Or(language, tailLanguage)
 	}
 	took := time.Since(start)
 	if err != nil {
@@ -91,6 +97,21 @@ func (s *live) finalPass(pcm []byte) {
 	text = joinParts(append(texts, text))
 	res := asr.Result{Text: text, Lang: language, Duration: asr.Duration(pcm, sampleRate), Model: s.a.spec.ID, Latency: took}
 	s.end(asr.Event{Kind: asr.EventFinal, Text: text, Result: res})
+}
+
+// maxSilentTail is the longest tail after the pieces that is left out when it
+// holds no speech.
+const maxSilentTail = time.Second
+
+// silentTail says whether the tail the pieces left is short and without speech
+// (Silero's): the pieces hold the text, and a model with a dictionary in its
+// context reads the dictionary out of the silence.
+func (s *live) silentTail(tail []byte) bool {
+	if s.a.vad == nil || asr.Duration(tail, sampleRate) > maxSilentTail {
+		return false
+	}
+	segments, err := s.a.vad.Speech(s.ctx, tail, sampleRate)
+	return err == nil && len(segments) == 0
 }
 
 // slowFinal: a Final after Stop this long gets the Mac's memory in its

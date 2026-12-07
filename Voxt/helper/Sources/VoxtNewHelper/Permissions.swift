@@ -46,10 +46,11 @@ enum Permissions {
                           screenRecording: CGPreflightScreenCaptureAccess())
     }
 
-    /// Shows macOS's prompt, then reports: the microphone's and Speech
-    /// Recognition's wait for the user's answer; Accessibility's and
-    /// System Audio Recording's add VoxtNew to the list in System Settings
-    /// and answer at once (the user grants it there).
+    /// Shows macOS's prompt, then reports: the microphone's, Speech
+    /// Recognition's and System Audio Recording's wait for the user's answer;
+    /// Accessibility's adds VoxtNew to the list in System Settings and
+    /// answers at once (the user grants it there). System Audio Recording's
+    /// is the self-test (systemAudioAllowed), which also runs once asked.
     static func request(_ permission: String) async throws -> PermissionsResult {
         switch permission {
         case PermissionName.microphone:
@@ -66,12 +67,9 @@ enum Permissions {
             // user grants it there.
             _ = CGRequestScreenCaptureAccess()
         case PermissionName.systemAudio:
-            // macOS asks (and lists Voxt in System Settings) when a tap
-            // starts; there is no call that asks or reads it.
-            let tap = try SystemTap(ownPIDs: [getpid(), getppid()]) {}
-            defer { tap.stop() }
-            try tap.start { _ in }
-            try? await Task.sleep(for: .milliseconds(500))
+            var result = status()
+            result.systemAudio = try await systemAudioAllowed() ? "granted" : "denied"
+            return result
         default:
             throw RPCError(Code.badRequest, "Unknown permission \(permission)")
         }

@@ -46,9 +46,14 @@ type sessionOverlayActions interface {
 	toggleThinkMenu()
 	togglePillThinkMenu()
 	chooseThinking(value sessionThinkingValue)
-	cycleOverlayCardSize()
+	// resizeCard follows a press on the answer card's edges, and
+	// endCardResize saves the size when it lets go (wall 145).
+	resizeCard(edges uint8, dx, dy float32)
+	endCardResize()
 	toggleQuote(turn int)
 	copyBubble(block sessionCardBlock)
+	// cardHovered says whether the pointer is over the answer card.
+	cardHovered(on bool)
 	// overlayTranscriptResult shows formatted text in the overlay's WebView
 	// and says whether it did; the view uses its native renderer when not.
 	overlayTranscriptResult(context *uiContext, request sessionOverlayPreviewRequest) bool
@@ -216,11 +221,6 @@ func pillSessionFor(snapshot session.Snapshot, hideLiveText bool, noteID, noteTe
 // SkipLLM, #3821).
 func canSkip(snapshot session.Snapshot, mode overlayMode) bool {
 	return mode == ovWorking && snapshot.State == session.Composing && snapshot.CanSkip
-}
-
-// pillLine is the compatibility form used by unmigrated session callers.
-func pillLine(snapshot session.Snapshot) (text string, hint bool) {
-	return pillLineFor(i18n.CurrentTranslator(), snapshot, time.Now())
 }
 
 // pillLineFor is the line under the pill's row: the live text, else (hint)

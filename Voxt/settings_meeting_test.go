@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
@@ -14,8 +15,12 @@ import (
 func TestMeetingSettingsModeKey(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.prefs.Features.Meeting.Mode = "subtitles"
-	if a.meetingSettingsKey() != "subtitles|0" {
+	if a.meetingSettingsKey() != "subtitles|0|0|0" {
 		t.Fatalf("mode key %q", a.meetingSettingsKey())
+	}
+	a.prefs.Features.Meeting.NoDetect, a.prefs.Features.Meeting.AutoStart = true, true
+	if a.meetingSettingsKey() != "subtitles|0|1|1" {
+		t.Fatalf("the key does not follow the detection's switches: %q", a.meetingSettingsKey())
 	}
 }
 
@@ -23,7 +28,7 @@ func TestMeetingFeatureLabels(t *testing.T) {
 	if uitext.FeaturePrefix(hotkey.Meeting) != "mt" {
 		t.Fatal("prefix")
 	}
-	if uitext.FeatureTitle(hotkey.Meeting) == "" {
+	if uitext.FeatureTitleFor(i18n.CurrentTranslator(), hotkey.Meeting) == "" {
 		t.Fatal("title")
 	}
 }

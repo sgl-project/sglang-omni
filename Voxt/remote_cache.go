@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -43,6 +44,8 @@ type remoteViewCacheKey struct {
 	remoteInputsCacheKey
 	wait, awayTo   string
 	llmSwitch      bool
+	llmOrder       string
+	translateFirst string
 	onboardingOpen bool
 	onboardingStep int
 }
@@ -103,7 +106,7 @@ func (a *app) remoteInputsCacheKey(kind local.Kind) remoteInputsCacheKey {
 func (a *app) remotePageCacheKey() remoteViewCacheKey {
 	return remoteViewCacheKey{
 		remoteInputsCacheKey: a.remoteInputsCacheKey(local.LLM), wait: a.prefs.Models.LLMWait,
-		llmSwitch: a.prefs.Models.LLMSwitch, awayTo: a.ob.awayTo, onboardingOpen: a.ob.open, onboardingStep: a.ob.step,
+		llmSwitch: a.prefs.Models.LLMSwitch, llmOrder: strings.Join(a.prefs.Models.LLMOrder, "\n"), translateFirst: a.prefs.Features.Translate.Fallback, awayTo: a.ob.awayTo, onboardingOpen: a.ob.open, onboardingStep: a.ob.step,
 	}
 }
 
@@ -148,8 +151,8 @@ func (a *app) remotePageModel() remoteViewState {
 	}
 	input := remotePageStateInput{
 		Wait:   remoteWaitStateInput{Value: a.prefs.Models.LLMWait, Locale: i18n.Locale(), CurrentMinutes: a.prefs.Models.LLMWaitFor().Minutes()},
-		Switch: a.prefs.Models.LLMSwitch,
-		Cards:  a.remoteCardsStateInput(local.LLM), Dialog: a.remoteDialogStateInput(),
+		Switch: a.prefs.Models.LLMSwitch, Models: a.installed(local.LLM), Order: a.prefs.Models.LLMOrder, TranslateFirst: a.prefs.Features.Translate.Fallback,
+		Cards: a.remoteCardsStateInput(local.LLM), Dialog: a.remoteDialogStateInput(),
 	}
 	if a.ob.awayTo == remotePath && !a.ob.open {
 		input.BackBarText = i18n.T("The setup guide is paused at the %s step.", obStepTitles()[a.ob.step])

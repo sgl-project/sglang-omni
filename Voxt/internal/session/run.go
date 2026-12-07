@@ -52,6 +52,7 @@ type run struct {
 	cleanupAttempt          uint64
 	cleanupWorkerRunning    bool
 	cleanupCandidate        *cleanupOutput
+	cleanupFallback         *cleanupOutput // delivered at the deadline when no candidate came
 	cleanupOutput           cleanupOutput
 	// think is the level the requests ask with: StartRequest.Thinking,
 	// then Rethink's (guarded by m.mu).
@@ -211,13 +212,21 @@ func (r *run) firstState() State {
 	return Recording
 }
 
+// Continue keeps the card's answer target but reads where the user continued.
+func (r *run) selectionSource() proto.App {
+	if r.req.SelectionSource.PID != 0 {
+		return r.req.SelectionSource
+	}
+	return r.req.Target
+}
+
 // canSelect says whether the session reads the selection: Translate and
 // Rewrite with a selector (a Rewrite follow-up too: the user may have
 // selected more text since, #3816), not a try, in an app that is not
 // VoxtNew.
 func (r *run) canSelect() bool {
 	cfg := r.m.cfg
-	t := r.req.Target
+	t := r.selectionSource()
 	return cfg.Select != nil && !r.req.Try && t.PID != 0 && (cfg.Self == 0 || t.PID != cfg.Self) &&
 		(r.req.Kind == store.KindTranslate || r.req.Kind == store.KindRewrite)
 }
@@ -577,17 +586,6 @@ func (r *run) inHistory(status store.Status) bool {
 		return false
 	}
 	return !(r.req.Note && status == store.StatusDone && !r.recognitionFailed)
-}
-
-// keepsRecording reports whether the session's history entry keeps the
-// recording: the settings keep recordings, recognition failed, or the
-// user cancelled (for a while: Config.AudioRetention), so Retry can
-// recover it.
-func (r *run) keepsRecording(status store.Status) bool {
-	if !r.inHistory(status) || r.req.Text != nil || r.pcm.size() == 0 {
-		return false
-	}
-	return r.settings.Privacy.KeepAudio || r.recognitionFailed || r.cancelled.Load()
 }
 
 func isHelperErr(err error) bool { return errors.Is(err, core.ErrHelper) }

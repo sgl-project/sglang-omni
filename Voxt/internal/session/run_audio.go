@@ -379,6 +379,17 @@ func (r *run) stopStreamReader(stream asr.Stream) bool {
 	}
 }
 
+// salvage is the text a stream whose Final failed had (asr.Salvager:
+// its pieces or its preview), else the preview the snapshot shows.
+func (r *run) salvage(st asr.Stream) string {
+	if sv, ok := st.(asr.Salvager); ok {
+		if text := strings.TrimSpace(sv.Salvage()); text != "" {
+			return text
+		}
+	}
+	return strings.TrimSpace(r.m.snapshot(r).Partial)
+}
+
 // vadParams are the local voice activity detection's parameters, and
 // false when the settings turn it off (settings.VAD).
 func (r *run) vadParams() (vad.Params, bool) {

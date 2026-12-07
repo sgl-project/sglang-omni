@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 const (
@@ -246,6 +247,17 @@ func (b *pcmBuffer) saveWAV(dir, name string) error {
 		return errors.Join(err, os.Remove(f.Name()))
 	}
 	return nil
+}
+
+// keepsRecording reports whether the session's history entry keeps the
+// recording: the settings keep recordings, recognition failed, or the
+// user cancelled (for a while: Config.AudioRetention), so Retry can
+// recover it.
+func (r *run) keepsRecording(status store.Status) bool {
+	if !r.inHistory(status) || r.req.Text != nil || r.pcm.size() == 0 {
+		return false
+	}
+	return r.settings.Privacy.KeepAudio || r.recognitionFailed || r.cancelled.Load()
 }
 
 func (r *run) discardPCM() {

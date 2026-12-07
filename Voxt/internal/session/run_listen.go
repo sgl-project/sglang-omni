@@ -12,6 +12,12 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
+// bluetoothHold is how long the helper keeps a Bluetooth headset's input
+// running after a recording (proto.CaptureParams.HoldSeconds): a recording
+// within that time does not begin with the headset's silence. Meetings
+// record without it.
+const bluetoothHold = 20 * time.Second
+
 // listen records and recognises: the recognised text, or false when the
 // session ended (cancelled, failed, too short, nothing heard).
 func (r *run) listen() (string, bool) {
@@ -26,7 +32,8 @@ func (r *run) listen() (string, bool) {
 	capDone := make(chan capResult, 1)
 	go func() {
 		// MaxSeconds: the user's length limit only (0: a podcast runs until Stop; StopGrace covers a lost stop).
-		params := proto.CaptureParams{Devices: r.settings.Audio.Devices, SampleRate: asr.SampleRate, MaxSeconds: float64(r.settings.Audio.MaxSeconds)}
+		params := proto.CaptureParams{Devices: r.settings.Audio.Devices, SampleRate: asr.SampleRate, MaxSeconds: float64(r.settings.Audio.MaxSeconds),
+			HoldSeconds: bluetoothHold.Seconds()}
 		res, err := cfg.Audio.Record(capCtx, r.id, params, r.onAudio)
 		r.pcm.close()
 		capDone <- capResult{res, err}
@@ -113,6 +120,8 @@ func (r *run) listen() (string, bool) {
 			LiveResult:   r.settings.Audio.LiveResult,
 			EarlyPieces:  r.earlyPieces(),
 			LatePartials: latePartials,
+			KeepSilence:  r.settings.Audio.VAD.Off,
+			PieceTuning:  PieceTuning(r.settings.Tuning.ASR),
 		}
 		go func() {
 			s, err := st.Open(r.ctx, request)
@@ -513,7 +522,7 @@ func (r *run) listen() (string, bool) {
 		}
 		sent := asr.Duration(upload, asr.SampleRate)
 		r.m.update(r, func(s *Snapshot) { s.Timings.Sent = sent })
-		request := asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20}
+		request := asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20, KeepSilence: r.settings.Audio.VAD.Off}
 		var ok bool
 		res, err, ok = r.transcribeFile(actx, ft, request, &sceneDone, maybeWarm)
 		if !ok {
@@ -555,17 +564,6 @@ func (r *run) listen() (string, bool) {
 		return "", false
 	}
 	return raw, true
-}
-
-// salvage is the text a stream whose Final failed had (asr.Salvager:
-// its pieces or its preview), else the preview the snapshot shows.
-func (r *run) salvage(st asr.Stream) string {
-	if sv, ok := st.(asr.Salvager); ok {
-		if text := strings.TrimSpace(sv.Salvage()); text != "" {
-			return text
-		}
-	}
-	return strings.TrimSpace(r.m.snapshot(r).Partial)
 }
 
 // isCancelled reports whether a capture error is the end of a job that
