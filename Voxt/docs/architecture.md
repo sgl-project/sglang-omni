@@ -119,10 +119,15 @@ github.com/sgl-project/sglang-omni/Voxt
 │   ├── appbundle/        the version of the app bundle on disk (Info.plist), to tell an update      (leaf)
 │   │                     installed while the app runs (updates.go, helper.Config.Stale)
 │   ├── updates/          the update backend of a build: its signed feed, GitHub, or none             (leaf)
+│   ├── pages/            the pages' logic without their views (docs/root-package-migration.md); a page
+│   │                     reaches another only through package main
+│   │   └── home/         the Home page's: the outfit the mascot wears on a day, the hat studio's strokes (leaf)
 │   ├── overlay/
 │   │   ├── layout/       the overlay's geometry as numbers: the pill's, the live text's, a notice's and
 │   │   │                 the answer card's sizes (Voxt's), the shadow's margin, the frame anchored to an
 │   │   │                 edge of the display, the waveform's bars, the loader's dots (mygo.Rectangle only)
+│   │   ├── reveal/       the pace of an answer streaming into the card: a steady number of runes a
+│   │   │                 second, a little behind the model, the rest within a second once it ends  (leaf)
 │   │   └── ink/          the overlay's ink check: the face and its strokes measured from a picture, against
 │   │                     the layout (Tester renders on Linux, the window's captures on the Mac)
 │   ├── uitext/           the words the UI shows from the domain's values (shortcuts, models' errors,

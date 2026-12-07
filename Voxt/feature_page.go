@@ -16,7 +16,6 @@ type featureUI struct {
 
 	asr, llm string
 	svcSeen  string
-	fallback string
 	lang     string
 
 	prompt      string

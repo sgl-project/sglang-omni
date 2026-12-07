@@ -15,7 +15,7 @@ import (
 )
 
 // mdReveal shows a streaming answer as it comes, without pacing or
-// fades: the card paces it itself (overlay_stream.go).
+// fades: the card paces it itself (internal/overlay/reveal).
 var mdReveal = markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 
 // cardMarkdown renders a card block's Markdown: Stream while the model
