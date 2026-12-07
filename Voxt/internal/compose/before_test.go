@@ -60,16 +60,22 @@ func TestBefore(t *testing.T) {
 	}
 }
 
-// TestTurnsNoteFitsEveryTask: the note closes the system prompt of a
-// dictation's clean-up and of a meeting's correction (JSON, recognition
-// errors only), so it asks for the newest message in the form the
-// instructions above ask, never for cleaned-up dictation text.
+// TestTurnsNoteFitsEveryTask: a dictation's clean-up keeps its note for
+// cleaned text; a meeting's correction (a JSON array, recognition errors
+// only) gets one that asks for the JSON about the newest lines and never
+// for cleaned-up dictation text.
 func TestTurnsNoteFitsEveryTask(t *testing.T) {
 	for _, set := range []string{English, Chinese} {
-		note := strings.ToLower(TurnsNote(set))
+		if d := TurnsNote(set, false); !strings.Contains(d, "dictation") && !strings.Contains(d, "口述") {
+			t.Errorf("%s dictation note lost its words: %s", set, d)
+		}
+		lines := strings.ToLower(TurnsNote(set, true))
+		if !strings.Contains(lines, "json") {
+			t.Errorf("%s lines note does not ask for the JSON: %s", set, lines)
+		}
 		for _, w := range []string{"dictation", "cleaned", "口述", "整理"} {
-			if strings.Contains(note, w) {
-				t.Errorf("%s note says %q, which a meeting's correction does not do: %s", set, w, note)
+			if strings.Contains(lines, w) {
+				t.Errorf("%s lines note says %q, which a meeting's correction does not do: %s", set, w, lines)
 			}
 		}
 	}

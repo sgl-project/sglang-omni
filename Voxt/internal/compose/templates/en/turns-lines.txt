@@ -1,0 +1,1 @@
+Pieces: the transcript comes in several messages, in the order it was said, each going on from the one before. Answer only for the lines of the newest message, in the JSON form above, never for the ones before; use those to understand references, names and terms.

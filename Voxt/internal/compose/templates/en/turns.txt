@@ -1,1 +1,1 @@
-Pieces: this text comes in several messages, each going on from the one before. Answer only for the newest message, as the instructions above ask, never for the ones before; use those to understand references, terms, list numbers and tone.
+Pieces: this dictation comes in several messages, each going on from the one before. Output only the newest message, cleaned up, never the ones before; use those to understand references, terms, list numbers and tone.
