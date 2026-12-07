@@ -196,4 +196,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.label.outputs.pr_number }}
         run: |
-          gh workflow run pr-ci-stage-suggestion.yml -f pr_number="${PR_NUMBER}"
+          gh workflow run pr-ci-stage-suggestion.yml --repo "${GITHUB_REPOSITORY}" -f pr_number="${PR_NUMBER}"
