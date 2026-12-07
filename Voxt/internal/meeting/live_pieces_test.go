@@ -219,8 +219,9 @@ func TestPieceWithSpeechButNoWordsAgain(t *testing.T) {
 	}
 }
 
-// TestPieceEchoDropped: a piece that only repeats the dictionary, as a
-// model may over silence, is no words, as the final pass's lines are.
+// TestPieceEchoDropped: a piece that only repeats the dictionary or the
+// prompt, as a model may over silence, is no words, as the final pass's
+// lines are.
 func TestPieceEchoDropped(t *testing.T) {
 	m, _, streamer := liveFixture(t, settings.MeetingTuning{})
 	m.timeline = newTimeline(time.Now, time.Now())
@@ -233,7 +234,9 @@ func TestPieceEchoDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr.fileReq.Hints = []string{"Kubernetes", "FlashAttention"}
-	streamer.streams[0].events <- piece("Kubernetes FlashAttention", 20*time.Second)
+	tr.fileReq.Prompt = "This meeting is about the release of the new speech model and its training data."
+	streamer.streams[0].events <- piece("Kubernetes FlashAttention", 10*time.Second)
+	streamer.streams[0].events <- piece("Kubernetes FlashAttention "+tr.fileReq.Prompt, 20*time.Second)
 	if err := tr.onPCM(ctx, silencePCM(25*time.Second, asr.SampleRate)); err != nil {
 		t.Fatal(err)
 	}

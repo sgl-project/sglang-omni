@@ -91,6 +91,8 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	m.mu.Lock()
 	if m.id != mt.ID {
 		m.mu.Unlock()
+		m.dropLivePieces(mt.ID) // no summary follows: nothing uses its work
+		m.dropCorrectOverlap(mt.ID)
 		if err == nil {
 			m.compressLater(mt) // done, though no longer the live meeting
 		}

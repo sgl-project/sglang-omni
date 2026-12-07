@@ -225,7 +225,7 @@ func (tr *trackTranscriber) piece(seg Segment) {
 	}
 	// The final pass's filter: a line that only repeats the prompt or the
 	// dictionary is no words.
-	seg.Text = sanitizeSegmentText(collapseLoops(seg.Text), tr.fileReq, false)
+	seg.Text = sanitizeSegmentText(collapseLoops(seg.Text), tr.fileReq, true)
 	tr.mgr.addPiece(seg, tr.owner)
 }
 

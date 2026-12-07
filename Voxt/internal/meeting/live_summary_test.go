@@ -129,7 +129,7 @@ func (c *turnsChat) Chat(_ context.Context, req llm.Request) (llm.Response, erro
 	defer c.mu.Unlock()
 	c.reqs = append(c.reqs, req)
 	if c.fail != nil && c.fail(req) {
-		return llm.Response{}, fmt.Errorf("context too long")
+		return llm.Response{}, llm.HTTPError("p", "m", 400, "maximum context length exceeded", 0)
 	}
 	return llm.Response{Text: fmt.Sprintf(`{"transcript_summary":{"title":"T","content":"so far %d"},"todo_list":[]}`, len(c.reqs))}, nil
 }
@@ -318,11 +318,18 @@ func TestSummaryTurnsCarryOnlyTheLast(t *testing.T) {
 	if fmt.Sprint(got) != "[1 3 3 3]" {
 		t.Errorf("messages per request %v, want [1 3 3 3]", got)
 	}
+	// Every window's ask carries the template's rules, not only the first.
+	for i, req := range chat.reqs {
+		if ask := req.Messages[len(req.Messages)-1].Content; !strings.Contains(ask, summarySpeakers) {
+			t.Errorf("request %d asks without the instructions: %q", i, ask)
+		}
+	}
 }
 
-// TestSummaryFallsBackToWindows: when a window's turn fails (a model whose
-// context it does not fit), the meeting is still summarised, one window
-// at a time and then joined, as it was before the turns.
+// TestSummaryFallsBackToWindows: when a window's turn does not fit the
+// model's context, the meeting is still summarised, one window at a time
+// and then joined, as it was before the turns. Another failure (TestCorrectAndSummarizeWarns:
+// rate limited) is not asked again.
 func TestSummaryFallsBackToWindows(t *testing.T) {
 	m, repo, chat := summaryFixture(t, 6)
 	chat.fail = func(req llm.Request) bool { return len(req.Messages) > 1 }

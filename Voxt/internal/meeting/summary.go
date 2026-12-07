@@ -411,17 +411,18 @@ func summaryAfter(ctx context.Context, chat SummaryChat, template, mainLanguage 
 // windows go as turns of one conversation, as a dictation's pieces do
 // (settings.MeetingTuning.SummarySeparate off): each answer is the summary
 // of the meeting so far, so the last one is the summary.
-const summaryNext = "Here is the next part of the same meeting's transcript. Write the summary of the whole meeting so far, the parts before included, in the same format and language as your last answer.\n\nTranscript:\n"
+const summaryNext = "Here is the next part of the same meeting's transcript. Your last answer summed up the parts before: write the summary of the whole meeting so far, the parts before included, following these instructions.\n\n"
 
 // summaryTurn asks for the summary of a window as the next turn after
-// turns: the whole prompt for the first, so a meeting of one window asks
-// as before, then summaryNext. Only the last turn goes along: its answer
+// turns: the whole prompt, after summaryNext for a window after the
+// first, so every request has the template's rules (language, format,
+// who Me and Them are). Only the last turn goes along: its answer
 // already sums up the windows before, and a request stays within two
 // windows however long the meeting.
 func summaryTurn(ctx context.Context, chat SummaryChat, template, mainLanguage string, turns []llm.Message, text string) (llm.Message, string, error) {
 	ask := llm.Message{Role: llm.User, Content: RenderSummaryPrompt(template, mainLanguage, text)}
 	if len(turns) > 0 {
-		ask.Content = summaryNext + text
+		ask.Content = summaryNext + ask.Content
 	}
 	if len(turns) > 2 {
 		turns = turns[len(turns)-2:]
