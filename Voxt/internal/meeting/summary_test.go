@@ -32,7 +32,7 @@ func TestRenderSummaryPromptReplacesTranscriptAndSpeakerNames(t *testing.T) {
 	}
 	names := map[string]string{"s1": "Alex"}
 	record := meeting.TranscriptRecord(segs, names)
-	prompt := meeting.RenderSummaryPrompt("x {{USER_MAIN_LANGUAGE}} {{TRANSCRIPT_RECORD}}", "English", record)
+	prompt := meeting.RenderSummaryPrompt("x {{USER_MAIN_LANGUAGE}} {{TRANSCRIPT_RECORD}}", "English", record, 0)
 	if !strings.Contains(prompt, "Alex：hello") {
 		t.Fatalf("speaker name missing: %q", prompt)
 	}
@@ -49,8 +49,8 @@ func TestRenderSummaryPromptReplacesTranscriptAndSpeakerNames(t *testing.T) {
 // for the instructions' words in the answer's language.
 func TestPromptsAskForOwnWords(t *testing.T) {
 	for name, p := range map[string]string{
-		"default":   meeting.RenderSummaryPrompt("", "Chinese", "我: 你好"),
-		"own":       meeting.RenderSummaryPrompt("Sum up {{TRANSCRIPT_RECORD}}", "Chinese", "我: 你好"),
+		"default":   meeting.RenderSummaryPrompt("", "Chinese", "我: 你好", 0),
+		"own":       meeting.RenderSummaryPrompt("Sum up {{TRANSCRIPT_RECORD}}", "Chinese", "我: 你好", 0),
 		"follow-up": meeting.RenderFollowUpSystem("Chinese", nil, "我: 你好"),
 	} {
 		if !strings.Contains(p, `write 会议记录 for "transcript", never the English word`) {

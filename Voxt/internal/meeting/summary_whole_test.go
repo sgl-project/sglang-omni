@@ -170,6 +170,39 @@ func TestSummaryLengthFollowsTheMeeting(t *testing.T) {
 	}
 }
 
+// TestSummaryWindowsWriteShort: by windows (a local model here), each
+// window's summary keeps the shortest limit and only the last round gets
+// the meeting's: four windows of a 60-minute meeting each allowed 3600
+// characters would take a local model minutes.
+func TestSummaryWindowsWriteShort(t *testing.T) {
+	var rows []store.MeetingSegment
+	for i := range 9 {
+		at := int64(i) * 450000 // 7.5 minutes apart, the last ending at 60
+		rows = append(rows, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Speaker: "me", StartMS: at, EndMS: at + 450000, Text: fmt.Sprintf("line%d word word word", i), Final: true})
+	}
+	m, _, _ := correctFixture(t, rows...)
+	chat := &summaryChat{}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{SummaryWindowWords: 15} }
+	m.cfg.LLMIsLocal = func(string) bool { return true }
+	if err := m.GenerateMeetingSummary(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	last := len(chat.prompts) - 1
+	if last < 2 {
+		t.Fatalf("%d requests, want windows and a join", len(chat.prompts))
+	}
+	for i, q := range chat.prompts {
+		want := "within 1200 characters"
+		if i == last {
+			want = "within 3600 characters"
+		}
+		if !strings.Contains(q, want) {
+			t.Errorf("request %d of %d does not say %q", i+1, last+1, want)
+		}
+	}
+}
+
 // TestSummaryReadsTheMeetingInOrder: the summary reads both tracks' lines
 // in the order they were said, not one track after the other as the
 // store keeps them.
@@ -196,7 +229,7 @@ func TestSummaryReadsTheMeetingInOrder(t *testing.T) {
 func TestSummaryJoinReadsPartsAsText(t *testing.T) {
 	chat := &summaryChat{}
 	record := strings.Repeat("Box ships today and the team agrees. ", 40)
-	if _, err := generateSummary(context.Background(), chat, "", "en", record, 100, 1, nil); err != nil {
+	if _, err := generateSummary(context.Background(), chat, "", "en", record, 100, 1, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	join := chat.prompts[len(chat.prompts)-1]

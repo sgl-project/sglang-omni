@@ -250,7 +250,7 @@ And their own fields:
 
 ### Meetings (Meetings → settings)
 
-`features.meeting` has `hotkeys`, `asr`, `llm` and `prompt` as above, and:
+`features.meeting` has `hotkeys`, `asr`, `llm` and `prompt` as above. The meeting `prompt` is the summary template; besides `{{USER_MAIN_LANGUAGE}}` and `{{TRANSCRIPT_RECORD}}` it takes `{{SUMMARY_CHARS}}`, the summary’s length limit: 1200 characters per 20 minutes of meeting, from 1200 to 3600 (a window’s summary, when the meeting goes window by window, 1200). The table lists the rest:
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|

@@ -193,3 +193,4 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryL
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryTakesTheLastWord	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryDropsRepeatedTodos	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLengthFollowsTheMeeting	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsWriteShort	none

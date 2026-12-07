@@ -33,7 +33,6 @@ type correctionOverlap struct {
 	mu      sync.Mutex
 	fixed   map[string]string // recognised line text -> corrected text
 	asked   map[string]bool   // line texts already asked, or being asked
-	missed  map[string]bool   // line texts asked whose answer never came
 	round   sync.Mutex        // held by each round of batches: corrector.at requests at once
 }
 
@@ -120,7 +119,6 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 		defer o.wg.Done()
 		chat, err := cfg.LLM(ctx, cfg.Settings().LLM)
 		if err != nil || chat == nil {
-			o.miss(batches...)
 			return
 		}
 		var tc TranscriptContext
@@ -137,31 +135,10 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 			for _, s := range batches[i] {
 				if t, ok := got[s.Idx]; ok && err == nil {
 					o.fixed[s.Text] = t
-				} else {
-					o.markMissed(s.Text)
 				}
 			}
 		})
 	}()
-}
-
-// miss notes every line of batches as asked with no answer.
-func (o *correctionOverlap) miss(batches ...[]store.MeetingSegment) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	for _, b := range batches {
-		for _, s := range b {
-			o.markMissed(s.Text)
-		}
-	}
-}
-
-// markMissed notes a line asked with no answer; o.mu is held.
-func (o *correctionOverlap) markMissed(text string) {
-	if o.missed == nil {
-		o.missed = map[string]bool{}
-	}
-	o.missed[text] = true
 }
 
 // take waits for the speculative correction and returns its results by

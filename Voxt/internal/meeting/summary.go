@@ -179,8 +179,8 @@ func SummaryChars(length time.Duration) int {
 }
 
 // RenderSummaryPrompt fills template variables for a summary request;
-// a {{SUMMARY_CHARS}} the caller left is the shortest limit.
-func RenderSummaryPrompt(template, mainLanguage, transcriptRecord string) string {
+// chars is the length limit for {{SUMMARY_CHARS}} (0: the shortest).
+func RenderSummaryPrompt(template, mainLanguage, transcriptRecord string, chars int) string {
 	if strings.TrimSpace(template) == "" {
 		template = DefaultSummaryPrompt
 	}
@@ -190,7 +190,7 @@ func RenderSummaryPrompt(template, mainLanguage, transcriptRecord string) string
 	} else {
 		out = strings.ReplaceAll(out, asr.VarUserMainLanguage, strings.TrimSpace(mainLanguage))
 	}
-	out = strings.ReplaceAll(out, VarSummaryChars, strconv.Itoa(SummaryChars(0)))
+	out = strings.ReplaceAll(out, VarSummaryChars, strconv.Itoa(max(chars, SummaryChars(0))))
 	if strings.Contains(out, VarTranscriptRecord) {
 		out = strings.ReplaceAll(out, VarTranscriptRecord, transcriptRecord)
 	} else {
@@ -377,7 +377,7 @@ type SummaryChat interface {
 
 // GenerateSummary runs a hierarchical summary over transcriptRecord (Voxt 1.x flow).
 func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string) (Summary, error) {
-	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowWords, 1, nil)
+	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowWords, 1, 0, nil)
 }
 
 // generateSummary is GenerateSummary with windows of at most window words
@@ -385,8 +385,9 @@ func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 // requests at once (Config.together): each window is summarised on its
 // own, then the summaries are joined, round after round, into one.
 // draft, when set, gets the answer so far of a round of one request: the
-// summary itself.
-func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window, together int, draft func(text string)) (Summary, error) {
+// summary itself. chars is the summary's length limit (SummaryChars); the
+// windows and the joining rounds before the last write the shortest.
+func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window, together, chars int, draft func(text string)) (Summary, error) {
 	if chat == nil {
 		return Summary{}, fmt.Errorf("meeting: no language model")
 	}
@@ -395,7 +396,7 @@ func generateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
 	for joining := false; ; joining = true {
-		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together, joining, draft)
+		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together, chars, joining, draft)
 		if err != nil {
 			return Summary{}, err
 		}
@@ -432,12 +433,15 @@ func summaryPart(i int, output string) string {
 	return text
 }
 
-func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window, together int, joining bool, draft func(string)) ([]string, error) {
+func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window, together, chars int, joining bool, draft func(string)) ([]string, error) {
 	groups := groupSummaryUnits(units, window)
+	if len(groups) > 1 {
+		chars = 0 // a window's summary: the meeting's length is for the last round
+	}
 	out := make([]string, len(groups))
 	errs := make([]error, len(groups))
 	llm.Together(len(groups), together, func(i int) {
-		prompt := RenderSummaryPrompt(template, mainLanguage, strings.Join(groups[i], "\n\n"))
+		prompt := RenderSummaryPrompt(template, mainLanguage, strings.Join(groups[i], "\n\n"), chars)
 		if joining {
 			prompt = summaryJoin + prompt
 		}

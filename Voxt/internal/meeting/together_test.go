@@ -85,7 +85,7 @@ func TestSummaryWindowsTogether(t *testing.T) {
 	transcript := strings.TrimSpace(strings.Repeat("Box ships today and the team agrees on it.\n", 200)) // 1800 words
 	for _, together := range []int{1, 3} {
 		chat := newPeakChat(together)
-		if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 500, together, nil); err != nil {
+		if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 500, together, 0, nil); err != nil {
 			t.Fatal(err)
 		}
 		if chat.peak != together {

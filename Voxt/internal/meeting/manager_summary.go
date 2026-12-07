@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -61,14 +60,11 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	slices.SortStableFunc(live, func(a, b Segment) int { return int(a.Start - b.Start) })
 	record := TranscriptRecord(live, names)
 	tpl := m.cfg.Settings().Prompt
-	if strings.TrimSpace(tpl) == "" {
-		tpl = DefaultSummaryPrompt
-	}
 	var length time.Duration
 	for _, s := range live {
 		length = max(length, s.End)
 	}
-	tpl = strings.ReplaceAll(tpl, VarSummaryChars, strconv.Itoa(SummaryChars(length)))
+	chars := SummaryChars(length)
 	mainLang := m.mainLanguage()
 	if activeID == meetingID {
 		m.mu.Lock()
@@ -95,9 +91,9 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	if local {
 		first = window
 	}
-	sum, err := generateSummary(ctx, chat, tpl, mainLang, record, first, m.cfg.together(), draft)
+	sum, err := generateSummary(ctx, chat, tpl, mainLang, record, first, m.cfg.together(), chars, draft)
 	if c := llm.Code(err); !local && (c == llm.CodeContextLength || c == llm.CodeBadRequest) {
-		sum, err = generateSummary(ctx, chat, tpl, mainLang, record, window, m.cfg.together(), draft)
+		sum, err = generateSummary(ctx, chat, tpl, mainLang, record, window, m.cfg.together(), chars, draft)
 	}
 	if err != nil {
 		if activeID == meetingID {
