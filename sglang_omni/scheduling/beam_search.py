@@ -693,7 +693,7 @@ class OmniBeamCoordinator(BeamCoordinator):
             orphan_slots = sorted(set(old_slots).difference(new_slots))
             if orphan_slots:
                 group.slots_freed += len(orphan_slots)
-                self.token_to_kv_pool_allocator.free(
+                self._storage().free_tokens(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
                     async_h2d(
                         orphan_slots,
                         dtype=remap.old_mapping.dtype,
