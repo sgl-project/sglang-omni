@@ -91,4 +91,3 @@ Omni's greedy path does not apply `begin_suppress_tokens` today, while HF and op
 
 - CPU unit tests: the N-best against HF `generate` on a tiny GPT-2 (early stopping, the length limit, and timestamp rules that allow fewer first tokens than beams), the diversity bonus, the top-`k` finish rule, per-beam timestamp state, encoder-aware tail append and strip, request rows at admission, aborts, retracting pauses and priority preemption, parameter validation, and the response schema.
 - GPU parity on one RTX 4090 D: whisper-large-v3 against HF `generate(num_beams=5, num_return_sequences=5)` with the same processors and `max_new_tokens`, on a few clips, with and without timestamps. Compare token sequences and order of all 5 hypotheses, and cumulative log-probs within a tolerance. Also run greedy and beam requests together on one server.
-- Performance numbers for Baseten are a later step on B200.
