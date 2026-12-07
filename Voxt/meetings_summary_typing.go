@@ -39,6 +39,11 @@ func (a *app) applySummaryTyping(view *meetingDetailViewState, stored store.Meet
 	}
 	now := a.now()
 	key := ""
+	var since time.Time
+	summarizing := false
+	if a.meetSummarizing != nil {
+		since, summarizing = a.meetSummarizing(stored.ID)
+	}
 	switch {
 	case view.Summary.Present:
 		summary, _ := meeting.ParseStoredSummary(stored.Summary)
@@ -48,9 +53,9 @@ func (a *app) applySummaryTyping(view *meetingDetailViewState, stored store.Meet
 		if key == "" {
 			t.done[stored.ID] = true
 		}
-	case view.CanUseLLM && a.meetSummarizing != nil && a.meetSummarizing(stored.ID):
+	case view.CanUseLLM && summarizing:
 		view.Summary.Pending = true
-		view.Working = &meetingWork{Doing: "summary", Since: stored.EndedAt}
+		view.Working = &meetingWork{Doing: "summary", Since: since}
 		key = "pending:" + stored.ID
 	}
 	if key == "" {

@@ -66,16 +66,17 @@ func TestMeetingSummaryTypesOutOnce(t *testing.T) {
 	}
 
 	summarizing := true
-	a.meetSummarizing = func(id string) bool { return id == "m3" && summarizing }
+	began := f.clock().Add(-2 * time.Second) // the meeting ended a day before: the timer counts from this summary's start
+	a.meetSummarizing = func(id string) (time.Time, bool) { return began, id == "m3" && summarizing }
 	pending := &meetingDetailViewState{ID: "m3", Title: "周会", Meta: "今天 10:00", CanUseLLM: true}
-	a.mv.detail = &meetingDetail{id: "m3", meeting: store.Meeting{ID: "m3", Status: store.MeetingDone, EndedAt: f.clock()}}
+	a.mv.detail = &meetingDetail{id: "m3", meeting: store.Meeting{ID: "m3", Status: store.MeetingDone, EndedAt: f.clock().Add(-24 * time.Hour)}}
 	a.mv.detailView = pending
 	a.applySummaryTyping(pending, a.mv.detail.meeting)
 	if !pending.Summary.Pending || !pending.Summary.Typing {
 		t.Fatalf("a meeting being summarized shows no pending summary: %+v", pending.Summary)
 	}
-	if w := pending.Working; w == nil || w.Doing != "summary" || !w.Since.Equal(f.clock()) {
-		t.Fatalf("a summary being written shows no timer from the meeting's end: %+v", w)
+	if w := pending.Working; w == nil || w.Doing != "summary" || !w.Since.Equal(began) {
+		t.Fatalf("a summary being written shows no timer from its start: %+v", w)
 	}
 	f.advance(5 * time.Second)
 	if got := a.mv.detailView.Summary.Shown; got != summaryTypeTotal(*pending) {

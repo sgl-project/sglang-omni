@@ -131,9 +131,11 @@ type meetingDetailStateInput struct {
 	Error         string
 	CanUseLLM     bool
 	MeetingActive bool
-	AudioReady    bool
-	MTDInstalled  bool // the diarizer that labels the other side as Speaker 1–4
-	Playback      meetingPlaybackStateInput
+	// FinishingSince: when this meeting began finishing, while it does.
+	FinishingSince time.Time
+	AudioReady     bool
+	MTDInstalled   bool // the diarizer that labels the other side as Speaker 1–4
+	Playback       meetingPlaybackStateInput
 }
 
 type meetingsViewStateInput struct {
@@ -212,8 +214,8 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 	}
 	// The menu shows only with something in it.
 	state.ShowMore = state.CanReprocess || state.CanCorrect || state.CanRevealAudio
-	if input.MeetingActive && stored.Status == store.MeetingFinishing {
-		state.Working = &meetingWork{Doing: "finishing", Since: stored.EndedAt}
+	if !input.FinishingSince.IsZero() {
+		state.Working = &meetingWork{Doing: "finishing", Since: input.FinishingSince}
 	}
 	if input.Playback.Position > 0 || input.Playback.Playing {
 		state.Playback.PositionText = meeting.FormatPlaybackTime(input.Playback.Position)

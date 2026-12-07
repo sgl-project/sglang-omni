@@ -88,6 +88,8 @@ type Snapshot struct {
 	Progress float64
 	Started  time.Time
 	Elapsed  time.Duration
+	// Since is when the meeting began finishing (StateFinishing).
+	Since time.Time
 	// Quiet is how long the meeting has recorded since a track last heard
 	// someone speak, pauses not counted: 0 while someone speaks. Silero
 	// decides when the live recognition has it; else the level against

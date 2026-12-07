@@ -185,5 +185,6 @@ Meeting detection	L	TestMeetingsHintWithPendingCard	none
 Meeting detection	L	TestMeetingDetectOff	none
 Meeting summary types out	L	TestMeetingSummaryTypesOutOnce	The pace is checked on screenshots only
 Meeting summary types out	L	TestSummaryReadsTheMeetingInOrder	none
-Meeting detail shows the work left and the time since the meeting ended	L	TestMeetingSummaryTypesOutOnce	The spinner and the ticking are checked on screenshots only
-Meeting detail shows the work left and the time since the meeting ended	L	TestMeetingViewStateGolden	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryTypesOutOnce	The spinner and the ticking are checked on screenshots only
+Meeting detail shows the work left and how long it has taken	L	TestMeetingViewStateGolden	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingFinishingTimerStart	none

@@ -239,7 +239,7 @@ func meetingWorkRow(c *ui.Context, label string, work *meetingWork) {
 		ui.Text(c, label).TextColor(colors.Text3)
 		if work != nil && !work.Since.IsZero() {
 			took := c.Now().Sub(work.Since)
-			ui.Text(c, formatMeetingOverlayElapsed(took)).TextColor(colors.Text3).FontFeatures("tnum")
+			ui.Text(c, fmt.Sprintf("%d:%02d", int(took.Minutes()), int(took.Seconds())%60)).TextColor(colors.Text3).FontFeatures("tnum")
 			c.After(time.Second - took%time.Second)
 		}
 	})

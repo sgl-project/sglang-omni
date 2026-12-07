@@ -50,7 +50,7 @@ type Manager struct {
 	problems      problemState
 	// summarizing holds the meetings whose transcript is being corrected
 	// and summarized after they ended (Summarizing).
-	summarizing map[string]bool
+	summarizing map[string]time.Time
 	// ended holds the work a meeting did while it recorded once the next
 	// meeting took cfg's livePieces and correctOverlap: its final pass,
 	// correction and summary still use it (piecesFor, overlapFor).
@@ -285,7 +285,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 	// The tracks recognise what they still hold before they stop, a few
 	// seconds: meanwhile the meeting shows as ending, not as recording.
 	m.state = StateFinishing // claim End before notifying subscribers or stopping tracks without mu
-	m.snap.State, m.snap.Stage, m.snap.Progress = StateFinishing, StageSaving, 0
+	m.snap.State, m.snap.Stage, m.snap.Progress, m.snap.Since = StateFinishing, StageSaving, 0, m.cfg.Now()
 	ending := m.snap
 	m.mu.Unlock()
 	m.notify(ending)

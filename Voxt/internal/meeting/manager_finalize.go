@@ -35,6 +35,7 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 		m.snap.State = StateFinishing
 		m.snap.Stage = StageTranscribing
 		m.snap.Progress = 0
+		m.snap.Since = m.cfg.Now()
 		m.mu.Unlock()
 		m.notify(m.Current())
 	}
@@ -113,9 +114,9 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	if auto {
 		// Set with Done, so the view that Done rebuilds already sees it.
 		if m.summarizing == nil {
-			m.summarizing = map[string]bool{}
+			m.summarizing = map[string]time.Time{}
 		}
-		m.summarizing[meetingID] = true
+		m.summarizing[meetingID] = m.cfg.Now()
 	}
 	s := m.snap
 	m.mu.Unlock()
@@ -160,11 +161,13 @@ func (m *Manager) finalizeProgress(id string) func(float64) {
 
 // Summarizing reports whether the meeting that just ended is still having
 // its transcript corrected and its summary written; it turns false, whether
-// the summary came or failed, before Config.Updated runs.
-func (m *Manager) Summarizing(id string) bool {
+// the summary came or failed, before Config.Updated runs. since: when it
+// began.
+func (m *Manager) Summarizing(id string) (since time.Time, ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.summarizing[id]
+	since, ok = m.summarizing[id]
+	return since, ok
 }
 
 // correctAndSummarize corrects the transcript, then summarizes it; a

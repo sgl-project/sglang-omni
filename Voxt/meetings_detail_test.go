@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -369,5 +370,23 @@ func TestMeetingDetailClosesWithAskShown(t *testing.T) {
 	frames(tt)
 	if a.mv.detail != nil {
 		t.Fatal("the detail is still open")
+	}
+}
+
+// TestMeetingFinishingTimerStart: the finishing timer counts from when this
+// meeting began finishing, never from an older meeting's end.
+func TestMeetingFinishingTimerStart(t *testing.T) {
+	a := &app{}
+	began := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	a.meetSnap = meeting.Snapshot{ID: "m1", State: meeting.StateFinishing, Since: began}
+	if got := a.meetingFinishingSince("m1"); !got.Equal(began) {
+		t.Fatalf("finishing meeting: %v, want %v", got, began)
+	}
+	if got := a.meetingFinishingSince("old"); !got.IsZero() {
+		t.Fatalf("another meeting left finishing by a crash shows a timer from %v", got)
+	}
+	a.meetSnap.State = meeting.StateRecording
+	if got := a.meetingFinishingSince("m1"); !got.IsZero() {
+		t.Fatalf("a recording meeting shows a finishing timer from %v", got)
 	}
 }

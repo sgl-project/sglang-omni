@@ -155,12 +155,12 @@ func (a *app) rebuildMeetingDetail() {
 	if a.mv.translator == nil || a.mv.locale != i18n.Locale() {
 		a.mv.translator = i18n.NewTranslator(i18n.Locale())
 	}
-	a.mv.detailMTD, a.mv.detailActive = a.meetingMTDInstalled(), a.meetingActive()
+	a.mv.detailMTD, a.mv.detailActive, a.mv.detailFinishing = a.meetingMTDInstalled(), a.meetingActive(), a.meetingFinishingSince(detail.id)
 	a.mv.detailView = buildMeetingDetailViewState(a.mv.translator, meetingDetailStateInput{
 		Meeting: detail.meeting, Segments: detail.segments, Chat: detail.chat,
 		Loading: detail.loading, Answering: detail.busy, Correcting: detail.correcting,
 		Error: detail.err, CanUseLLM: len(a.installed(local.LLM)) > 0,
-		MeetingActive: a.mv.detailActive, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
+		MeetingActive: a.mv.detailActive, FinishingSince: a.mv.detailFinishing, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
 		Playback: meetingPlaybackStateInput{
 			Position: detail.playback.pos, Playing: detail.playback.playing, Highlight: detail.playback.highlight,
 		},
@@ -295,4 +295,13 @@ func storeSegmentsToExport(rows []store.MeetingSegment) []meeting.ExportSegment 
 		})
 	}
 	return segments
+}
+
+// meetingFinishingSince: when the meeting id began finishing, while the
+// live meeting is that one and finishing; zero otherwise.
+func (a *app) meetingFinishingSince(id string) time.Time {
+	if a.meetSnap.ID != id || a.meetSnap.State != meeting.StateFinishing {
+		return time.Time{}
+	}
+	return a.meetSnap.Since
 }
