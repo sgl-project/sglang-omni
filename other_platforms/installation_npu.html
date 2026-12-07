@@ -619,6 +619,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#docker-recommended">Docker (recommended)</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#a3-image-installation">A3 image installation</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#a2-910b-image-installation">A2 / 910B image installation</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#a5-image-installation">950 / A5 image installation</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#manual-install">Manual install</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -650,7 +651,7 @@
                   
   <section class="tex2jax_ignore mathjax_ignore" id="installation-npu">
 <span id="installation--npu"></span><h1>Installation — NPU<a class="headerlink" href="#installation-npu" title="Link to this heading">#</a></h1>
-<p>Install SGLang-Omni on ARM64 Linux with Ascend A3 or A2 / 910B devices.
+<p>Install SGLang-Omni on ARM64 Linux with Ascend A3, A2 / 910B, or 950 / A5 devices.
 Choose the Docker image for your device or install into an existing Ascend environment.</p>
 <section id="prerequisites">
 <h2>Prerequisites<a class="headerlink" href="#prerequisites" title="Link to this heading">#</a></h2>
@@ -678,16 +679,16 @@ Model support on NPU and optional dependencies must be checked separately.</p>
 <p><strong>1. Pull the image</strong></p>
 <p>Pull the image matching your hardware from Huawei Cloud SWR:</p>
 <ul class="simple">
-<li><p><strong>Release:</strong> use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.0.0-a3</span></code> for deployments, replacing
+<li><p><strong>Release:</strong> use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.1.0-a3</span></code> for deployments, replacing
 <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;</span></code> with a published version tag.</p></li>
-<li><p><strong>Development:</strong> use <code class="docutils literal notranslate"><span class="pre">main-cann9.0.0-a3</span></code> for the latest published development
+<li><p><strong>Development:</strong> use <code class="docutils literal notranslate"><span class="pre">main-cann9.1.0-a3</span></code> for the latest published development
 build. Scheduled or manual publications update this rolling tag.</p></li>
 </ul>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release (replace v&lt;version&gt; with a published version):</span>
-<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.0.0-a3</span>
+<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.1.0-a3</span>
 
 <span class="c1"># Development (A3):</span>
-<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.0.0-a3
+<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-a3
 
 docker<span class="w"> </span>pull<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span>
 </pre></div>
@@ -727,15 +728,17 @@ relative to the visible devices (<code class="docutils literal notranslate"><spa
 </section>
 <section id="a2-910b-image-installation">
 <span id="a2--910b-image-installation"></span><h3>A2 / 910B image installation<a class="headerlink" href="#a2-910b-image-installation" title="Link to this heading">#</a></h3>
+<details>
+<summary>Show installation instructions</summary>
 <p>Use an ARM64 Linux host with Docker and Ascend A2 / 910B devices.</p>
 <p><strong>1. Pull the image</strong></p>
-<p>Use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.0.0-910b</span></code> for a release, or
-<code class="docutils literal notranslate"><span class="pre">main-cann9.0.0-910b</span></code> for the latest published development build.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.1.0-910b</span></code> for a release, or
+<code class="docutils literal notranslate"><span class="pre">main-cann9.1.0-910b</span></code> for the latest published development build.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release (replace v&lt;version&gt; with a published version):</span>
-<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.0.0-910b</span>
+<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.1.0-910b</span>
 
 <span class="c1"># Development (A2 / 910B):</span>
-<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.0.0-910b
+<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-910b
 
 docker<span class="w"> </span>pull<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span>
 </pre></div>
@@ -768,6 +771,48 @@ docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </
 <p>When selecting another device, update both <code class="docutils literal notranslate"><span class="pre">/dev/davinci0</span></code> and
 <code class="docutils literal notranslate"><span class="pre">ASCEND_RT_VISIBLE_DEVICES</span></code>. Pipeline device indices are relative to the
 visible devices (<code class="docutils literal notranslate"><span class="pre">gpu:</span> <span class="pre">0</span></code> selects the first visible device).</p>
+</details>
+</section>
+<section id="a5-image-installation">
+<span id="950--a5-image-installation"></span><h3>950 / A5 image installation<a class="headerlink" href="#a5-image-installation" title="Link to this heading">#</a></h3>
+<details>
+<summary>Show installation instructions</summary>
+<p>Use an ARM64 Linux host with Docker and Ascend 950 / A5 devices.</p>
+<p><strong>1. Pull the image</strong></p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.1.0-950</span></code> for a release, or <code class="docutils literal notranslate"><span class="pre">main-cann9.1.0-950</span></code> for the latest published development build.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release (replace v&lt;version&gt; with a published version):</span>
+<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.1.0-950</span>
+
+<span class="c1"># Development (950 / A5):</span>
+<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-950
+
+docker<span class="w"> </span>pull<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span>
+</pre></div>
+</div>
+<p>For reproducible deployments, set <code class="docutils literal notranslate"><span class="pre">IMAGE</span></code> to <code class="docutils literal notranslate"><span class="pre">swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni&#64;sha256:&lt;digest&gt;</span></code>.</p>
+<p><strong>2. Start the container</strong></p>
+<p>Set <code class="docutils literal notranslate"><span class="pre">MODEL_DIR</span></code> to your model directory. The example exposes device 0; adjust device IDs and driver paths for your host. Use <code class="docutils literal notranslate"><span class="pre">--privileged</span></code> only on a trusted host; production deployments should use restricted device access.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">MODEL_DIR</span><span class="o">=</span>&lt;your_own_path&gt;
+docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-it<span class="w"> </span>--name<span class="w"> </span>omni-npu<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--privileged<span class="w"> </span>--network<span class="w"> </span>host<span class="w"> </span>--shm-size<span class="w"> </span>8g<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--device<span class="w"> </span>/dev/davinci0<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--device<span class="w"> </span>/dev/davinci_manager<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--device<span class="w"> </span>/dev/devmm_svm<span class="w"> </span>--device<span class="w"> </span>/dev/hisi_hdc<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-v<span class="w"> </span>/usr/local/Ascend/driver:/usr/local/Ascend/driver:ro<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-v<span class="w"> </span>/usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-v<span class="w"> </span>/usr/local/sbin:/usr/local/sbin:ro<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-v<span class="w"> </span>/etc/ascend_install.info:/etc/ascend_install.info:ro<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$MODEL_DIR</span><span class="s2">:/models:ro"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-e<span class="w"> </span><span class="nv">ASCEND_RT_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-e<span class="w"> </span><span class="nv">OMP_NUM_THREADS</span><span class="o">=</span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span><span class="w"> </span>bash
+
+<span class="c1"># Inside the container:</span>
+<span class="nb">source</span><span class="w"> </span>/usr/local/Ascend/ascend-toolkit/set_env.sh
+</pre></div>
+</div>
+<p>When selecting another device, update both <code class="docutils literal notranslate"><span class="pre">/dev/davinci0</span></code> and <code class="docutils literal notranslate"><span class="pre">ASCEND_RT_VISIBLE_DEVICES</span></code>. Pipeline device indices are relative to the visible devices (<code class="docutils literal notranslate"><span class="pre">gpu:</span> <span class="pre">0</span></code> selects the first visible device).</p>
+</details>
 <p><a id="option-b-manual-install"></a></p>
 </section>
 </section>
@@ -977,6 +1022,7 @@ fallback because torchcodec is not usable in NPU images. Validated on Ascend
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#docker-recommended">Docker (recommended)</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#a3-image-installation">A3 image installation</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#a2-910b-image-installation">A2 / 910B image installation</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#a5-image-installation">950 / A5 image installation</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#manual-install">Manual install</a><ul class="pst-show_toc_level nav section-nav flex-column">
