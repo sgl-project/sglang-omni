@@ -30,7 +30,12 @@ func TestCorrectionTuning(t *testing.T) {
 	}
 	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 2} } // a request a line
 	var logs []string
-	m.cfg.Log = func(msg string) { logs = append(logs, msg) }
+	var logMu sync.Mutex // the batches go out together, each logs as it lands
+	m.cfg.Log = func(msg string) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		logs = append(logs, msg)
+	}
 	if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
 		t.Fatal(err)
 	}
