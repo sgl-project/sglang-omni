@@ -522,9 +522,9 @@ def run_parallel_shard(configuration: ParallelRunnerConfiguration) -> int:
             if attempt >= 2 and full_serial_returncode == 0:
                 append_step_summary_note(
                     base_environment,
-                    f"- Warning: partition {configuration.partition_id} passed via full "
-                    f"serial fallback on attempt {attempt} after parallel -n "
-                    f"{configuration.workers} failed on attempt 1.",
+                    f"- Note: partition {configuration.partition_id} passed via full "
+                    f"serial fallback on retry attempt {attempt} (attempt 1 uses "
+                    f"parallel -n {configuration.workers}).",
                 )
             else:
                 pass

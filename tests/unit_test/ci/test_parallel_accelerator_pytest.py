@@ -679,9 +679,9 @@ def test_runner_orchestration_matrix(
         assert "skipping in-process retry" not in captured.out
     if scenario.expect_step_summary:
         assert step_summary_path.exists()
-        assert "passed via full serial fallback" in step_summary_path.read_text(
-            encoding="utf-8"
-        )
+        summary_text = step_summary_path.read_text(encoding="utf-8")
+        assert "passed via full serial fallback on retry attempt" in summary_text
+        assert "failed on attempt 1" not in summary_text
     else:
         assert not step_summary_path.exists()
     if scenario.expected_report_tests is not None:
@@ -895,9 +895,9 @@ def test_real_xdist_pass_fail_and_attempt_fallback(
         assert "skipping in-process retry" not in captured.out
     if expect_step_summary:
         assert step_summary_path.exists()
-        assert "passed via full serial fallback" in step_summary_path.read_text(
-            encoding="utf-8"
-        )
+        summary_text = step_summary_path.read_text(encoding="utf-8")
+        assert "passed via full serial fallback on retry attempt" in summary_text
+        assert "failed on attempt 1" not in summary_text
     else:
         assert not step_summary_path.exists()
     if expected_tests is not None:
