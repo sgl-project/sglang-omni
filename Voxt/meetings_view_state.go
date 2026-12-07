@@ -44,6 +44,13 @@ type meetingSummaryViewState struct {
 	PendingDone bool     `json:"pending_done,omitempty"`
 }
 
+// meetingWork is what the app is still doing with a meeting that ended: the
+// detail shows a spinner and the time since the meeting ended.
+type meetingWork struct {
+	Doing string    `json:"doing"` // "finishing" the recording or writing its "summary"
+	Since time.Time `json:"since,omitzero"`
+}
+
 type meetingChatViewState struct {
 	User bool   `json:"user"`
 	Text string `json:"text"`
@@ -77,6 +84,7 @@ type meetingDetailViewState struct {
 	Loading        bool                      `json:"loading"`
 	Error          string                    `json:"error"`
 	Correcting     bool                      `json:"correcting"`
+	Working        *meetingWork              `json:"working,omitempty"`
 	Answering      bool                      `json:"answering"`
 	CanUseLLM      bool                      `json:"can_use_llm"`
 	ShowMore       bool                      `json:"show_more"`
@@ -204,6 +212,9 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 	}
 	// The menu shows only with something in it.
 	state.ShowMore = state.CanReprocess || state.CanCorrect || state.CanRevealAudio
+	if input.MeetingActive && stored.Status == store.MeetingFinishing {
+		state.Working = &meetingWork{Doing: "finishing", Since: stored.EndedAt}
+	}
 	if input.Playback.Position > 0 || input.Playback.Playing {
 		state.Playback.PositionText = meeting.FormatPlaybackTime(input.Playback.Position)
 	}

@@ -74,6 +74,9 @@ func TestMeetingSummaryTypesOutOnce(t *testing.T) {
 	if !pending.Summary.Pending || !pending.Summary.Typing {
 		t.Fatalf("a meeting being summarized shows no pending summary: %+v", pending.Summary)
 	}
+	if w := pending.Working; w == nil || w.Doing != "summary" || !w.Since.Equal(f.clock()) {
+		t.Fatalf("a summary being written shows no timer from the meeting's end: %+v", w)
+	}
 	f.advance(5 * time.Second)
 	if got := a.mv.detailView.Summary.Shown; got != summaryTypeTotal(*pending) {
 		t.Fatalf("pending title typed %d of %d", got, summaryTypeTotal(*pending))
@@ -85,7 +88,7 @@ func TestMeetingSummaryTypesOutOnce(t *testing.T) {
 	failed := &meetingDetailViewState{ID: "m3", Title: "周会", Meta: "今天 10:00", CanUseLLM: true}
 	a.mv.detailView = failed
 	a.applySummaryTyping(failed, a.mv.detail.meeting)
-	if failed.Summary.Pending || failed.Summary.Typing {
+	if failed.Summary.Pending || failed.Summary.Typing || failed.Working != nil {
 		t.Fatalf("a failed summary still shows as being written: %+v", failed.Summary)
 	}
 }

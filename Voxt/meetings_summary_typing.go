@@ -50,6 +50,7 @@ func (a *app) applySummaryTyping(view *meetingDetailViewState, stored store.Meet
 		}
 	case view.CanUseLLM && a.meetSummarizing != nil && a.meetSummarizing(stored.ID):
 		view.Summary.Pending = true
+		view.Working = &meetingWork{Doing: "summary", Since: stored.EndedAt}
 		key = "pending:" + stored.ID
 	}
 	if key == "" {

@@ -124,7 +124,7 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 					ui.Text(c, state.Summary.Typed[1]).TextColor(colors.Text3)
 				}
 				if state.Summary.PendingDone {
-					ui.Text(c, i18n.T("Writing the summary…")).TextColor(colors.Text3)
+					meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
 				}
 			case state.CanUseLLM:
 				ui.Text(c, i18n.T("No summary yet.")).TextColor(colors.Text3)
@@ -216,12 +216,31 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 		if state.Correcting {
 			caption(c, i18n.T("Correcting the transcript with the language model…"))
 		}
+		if state.Working != nil && state.Working.Doing == "finishing" {
+			meetingWorkRow(c, i18n.T("Finishing the meeting…"), state.Working)
+		}
 		if state.CanContinue {
 			ui.Row(c).Margin(px(t, sp2), 0, 0, 0).Children(func() {
 				if ui.Button(c.Key("mt-continue"), i18n.T("Continue processing")).Clicked() {
 					actions.meetingReprocess(state.ID)
 				}
 			})
+		}
+	})
+}
+
+// meetingWorkRow: a spinner, what the app is doing, and the time since the
+// meeting ended, ticking each second.
+func meetingWorkRow(c *ui.Context, label string, work *meetingWork) {
+	t := c.Theme()
+	colors := tok(t)
+	ui.Row(c.Key("mt-working")).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+		ui.Spinner(c).Size(px(t, 16), px(t, 16))
+		ui.Text(c, label).TextColor(colors.Text3)
+		if work != nil && !work.Since.IsZero() {
+			took := c.Now().Sub(work.Since)
+			ui.Text(c, formatMeetingOverlayElapsed(took)).TextColor(colors.Text3).FontFeatures("tnum")
+			c.After(time.Second - took%time.Second)
 		}
 	})
 }
