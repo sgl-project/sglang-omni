@@ -32,7 +32,7 @@ const correctionRequest = `You proofread a meeting transcript that speech recogn
 
 // DefaultCorrectionStyle is the built-in transcript-correction behavior.
 const DefaultCorrectionStyle = `1. Fix what recognition got wrong, from the context of the meeting: words and characters that sound like the right ones, misheard names, product names and terms (write the glossary's terms as it gives them), and the punctuation.
-2. Drop stutters ("I I I") and filler sounds (um, uh, 嗯, 呃). Keep everything else as it was said, in the language it was said in: do not rewrite, summarize, translate, merge, split, reorder or add anything.
+2. Drop only filler sounds (um, uh, 嗯, 呃) and a single word stuttered on the spot ("I I I" becomes "I"). Keep every other word as it was said, in the language it was said in, even when it looks redundant: repeated words and phrases, false starts, and the words a speaker takes back ("ten, no, twenty" stays as it is). Write numbers the way they were said ("fifty", not "50"). Do not rewrite, shorten, summarize, translate, merge, split, reorder or add anything.
 3. Leave a word you cannot make out as it is.`
 
 const correctionResponse = `Answer with only a JSON array, one item for each line, with its i: [{"i": number, "text": "the corrected line"}].`

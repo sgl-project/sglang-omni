@@ -115,6 +115,19 @@ func TestCorrectSystemBlankStyleUsesDefault(t *testing.T) {
 	}
 }
 
+// The default style keeps what a speaker said even where it looks
+// redundant: in batches of a few lines a model without thinking deleted
+// repeats, false starts and taken-back words, and wrote spoken numbers as
+// digits (decisions.md, 2026-12-07: WER 0.143 to 0.114 on a replay).
+func TestCorrectionKeepsWhatWasSaid(t *testing.T) {
+	sys, _ := correctSystem(TranscriptContext{}, "Box", "")
+	for _, want := range []string{"repeated words and phrases", "false starts", `"ten, no, twenty" stays as it is`, `"fifty", not "50"`} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("the default correction prompt lacks %q:\n%s", want, sys)
+		}
+	}
+}
+
 // #4134: every correction batch uses the chosen style, while the summary
 // keeps its own prompt and the JSON correction contract stays intact.
 func TestCorrectTranscriptCustomStyle(t *testing.T) {
@@ -139,7 +152,7 @@ func TestCorrectTranscriptCustomStyle(t *testing.T) {
 				t.Fatalf("batch %d system prompt lacks %q:\n%s", i, want, sys)
 			}
 		}
-		for _, unwanted := range []string{"Drop stutters", "SUMMARY STYLE ONLY"} {
+		for _, unwanted := range []string{"Drop only filler sounds", "SUMMARY STYLE ONLY"} {
 			if strings.Contains(sys, unwanted) {
 				t.Fatalf("batch %d system prompt contains %q:\n%s", i, unwanted, sys)
 			}
