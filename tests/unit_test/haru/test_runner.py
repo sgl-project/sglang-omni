@@ -13,6 +13,7 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.haru import runner as haru_runner
+from sglang_omni.models.haru.config import HaruSampling
 from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -221,3 +222,140 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
         assert len(session_adapter.codec_streams) == 1
     finally:
         session_adapter.prompt_builder.shutdown()
+
+
+VOCAB_SIZE = 128
+HIDDEN_SIZE = 8
+LATENT_DIM = 4
+GREEDY = HaruSampling(temperature=0)
+DEFAULT = HaruSampling()
+WIDE = HaruSampling(top_k=1000)
+NARROW = HaruSampling(temperature=1.0, top_k=3)
+NUCLEUS = HaruSampling(top_p=0.8)
+MIXED = [GREEDY, DEFAULT, WIDE, GREEDY, NARROW, NUCLEUS, DEFAULT, WIDE]
+
+
+def sampling_step(
+    samplings: list[HaruSampling], logits: torch.Tensor, seeds: list[int]
+) -> tuple[list[int], torch.Tensor, list[torch.Generator]]:
+    drawn_noise = []
+
+    def sample_latents(hidden_rows, noise, guidance_scales):
+        drawn_noise.append(noise)
+        return noise
+
+    runner = object.__new__(HaruModelRunner)
+    runner.model = SimpleNamespace(
+        config=SimpleNamespace(
+            frame_samples=8,
+            sample_rate=24_000,
+            pad_token_id=0,
+            eop_token_id=1,
+            eos_token_id=None,
+            latent_dim=LATENT_DIM,
+        ),
+        stream_logits=lambda hidden_rows: hidden_rows[:, :2].float(),
+        dtype=torch.float32,
+        head=SimpleNamespace(sample=sample_latents),
+        unscale_latents=lambda latents: latents,
+    )
+    generators = [torch.Generator().manual_seed(seed) for seed in seeds]
+    requests = [
+        SimpleNamespace(
+            data=SimpleNamespace(
+                state=SimpleNamespace(
+                    sampling=sampling,
+                    generator=generator,
+                    dry_state=None,
+                    previous_token=None,
+                    codec=None,
+                    detokenizer=Mock(push=Mock(return_value="")),
+                    frame_index=0,
+                ),
+                stage_payload=SimpleNamespace(data=None),
+            )
+        )
+        for sampling, generator in zip(samplings, generators, strict=True)
+    ]
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(
+            next_token_logits=logits.clone(),
+            hidden_states=torch.zeros(len(samplings), HIDDEN_SIZE),
+        )
+    )
+    runner.post_prefill(result, None, Mock(), requests)
+    return result.next_token_ids.tolist(), drawn_noise[0], generators
+
+
+def random_logits(rows: int) -> torch.Tensor:
+    return torch.randn(rows, VOCAB_SIZE, generator=torch.Generator().manual_seed(7))
+
+
+def tied_logits(rows: int) -> torch.Tensor:
+    return torch.randint(
+        0, 3, (rows, VOCAB_SIZE), generator=torch.Generator().manual_seed(7)
+    ).float()
+
+
+@pytest.mark.parametrize("logits", [random_logits, tied_logits])
+def test_a_mixed_step_samples_each_conversation_as_it_would_alone(logits) -> None:
+    batch_logits = logits(len(MIXED))
+    seeds = list(range(len(MIXED)))
+
+    tokens, noise, generators = sampling_step(MIXED, batch_logits, seeds)
+
+    for row, sampling in enumerate(MIXED):
+        alone_tokens, alone_noise, (alone_generator,) = sampling_step(
+            [sampling], batch_logits[row : row + 1], [seeds[row]]
+        )
+        assert tokens[row] == alone_tokens[0]
+        assert torch.equal(noise[row], alone_noise[0])
+        assert torch.equal(generators[row].get_state(), alone_generator.get_state())
+
+
+def test_each_generator_draws_the_token_then_the_noise() -> None:
+    _, noise, _ = sampling_step(MIXED, random_logits(len(MIXED)), [3] * len(MIXED))
+
+    for row, sampling in enumerate(MIXED):
+        generator = torch.Generator().manual_seed(3)
+        if sampling.temperature > 0:
+            torch.rand((1, 1), generator=generator)
+        else:
+            pass
+        assert torch.equal(noise[row], torch.randn(LATENT_DIM, generator=generator))
+
+
+def test_greedy_conversations_take_the_argmax() -> None:
+    logits = random_logits(3)
+
+    tokens, _, _ = sampling_step([GREEDY] * 3, logits, [0, 1, 2])
+
+    logits[:, :2] = 0
+    assert tokens == logits.argmax(dim=-1).tolist()
+
+
+@pytest.mark.parametrize(
+    "samplings, top_ks",
+    [
+        pytest.param([DEFAULT] * 4, [25], id="one-top-k"),
+        pytest.param(MIXED, [25, VOCAB_SIZE, 3], id="mixed"),
+        pytest.param([GREEDY] * 4, [], id="greedy"),
+    ],
+)
+def test_conversations_that_share_a_top_k_share_one_topk(
+    samplings: list[HaruSampling],
+    top_ks: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    topk = torch.topk
+    calls = []
+
+    def counted_topk(values, k, *args, **kwargs):
+        calls.append(k)
+        return topk(values, k, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "topk", counted_topk)
+
+    sampling_step(samplings, random_logits(len(samplings)), [0] * len(samplings))
+
+    assert calls == top_ks
