@@ -13,6 +13,7 @@ import pytest
 import torch
 
 from sglang_omni.models.fishaudio_drama3.sampling import (
+    MINIMUM_TEMPERATURE,
     RAS_TEMPERATURE,
     RAS_TOP_K,
     RAS_TOP_P,
@@ -653,6 +654,38 @@ def test_pytorch_fallback_calls_softmax_once_and_ras_sorts_once(
     assert softmax_calls == 2
 
 
+def reference_two_softmax_sample(
+    logits: torch.Tensor,
+    temperature: torch.Tensor,
+    top_k: torch.Tensor,
+    top_p: torch.Tensor,
+    noise: torch.Tensor,
+    *,
+    keep_top_p_crossing_token: bool,
+) -> torch.Tensor:
+    """Independent reference matching the original two-softmax un-sliced fallback."""
+    scaled_logits = logits.float() / temperature.float().clamp(
+        min=MINIMUM_TEMPERATURE
+    ).unsqueeze(-1)
+    sorted_logits, sorted_token_ids = torch.sort(
+        scaled_logits, dim=-1, descending=True, stable=True
+    )
+    cumulative_probabilities = torch.cumsum(
+        torch.softmax(sorted_logits, dim=-1), dim=-1
+    )
+    ranks = torch.arange(sorted_logits.shape[-1], device=logits.device).unsqueeze(0)
+    is_dropped = cumulative_probabilities > top_p.float().unsqueeze(-1)
+    if keep_top_p_crossing_token:
+        is_dropped[:, 1:] = is_dropped[:, :-1].clone()
+    is_dropped |= ranks >= top_k.unsqueeze(-1)
+    is_dropped[:, 0] = False
+    probabilities = torch.softmax(
+        sorted_logits.masked_fill(is_dropped, float("-inf")), dim=-1
+    )
+    sorted_choice = torch.argmax(probabilities / noise, dim=-1, keepdim=True)
+    return torch.gather(sorted_token_ids, -1, sorted_choice).squeeze(-1)
+
+
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("keep_top_p_crossing_token", [False, True])
 def test_bounded_max_top_k_matches_full_vocab_with_paired_noise_and_ties(
@@ -687,6 +720,12 @@ def test_bounded_max_top_k_matches_full_vocab_with_paired_noise_and_ties(
     for top_k_value in (1, 10, 30):
         for top_p_value in (0.8, 0.9, 1.0):
             parameters = request_parameters(rows, 0.8, top_k_value, top_p_value)
+            oracle_draw = reference_two_softmax_sample(
+                logits,
+                *parameters,
+                shared_noise,
+                keep_top_p_crossing_token=keep_top_p_crossing_token,
+            )
             full_draw = sample_top_k_top_p(
                 logits,
                 *parameters,
@@ -702,10 +741,34 @@ def test_bounded_max_top_k_matches_full_vocab_with_paired_noise_and_ties(
                 keep_top_p_crossing_token=keep_top_p_crossing_token,
                 max_top_k=30,
             )
-            assert torch.equal(bounded_draw, full_draw)
+            assert torch.equal(full_draw, oracle_draw)
+            assert torch.equal(bounded_draw, oracle_draw)
             if top_k_value == 1:
                 assert int(bounded_draw[0]) == 3
                 assert int(bounded_draw[1]) == 0
+
+
+def test_presorted_temperature_scaling_preserves_unrounded_order_and_raw_ties() -> None:
+    # Distinct raw logits at cols 5 (smaller) and 10 (larger) that stay strictly
+    # ordered when sorted before dividing by a very small temperature, plus an
+    # exact raw tie at cols 2 and 8 that must break to the smaller index (2).
+    logits = torch.full((2, 32), -10.0, dtype=torch.float32)
+    logits[0, 5] = 1.0
+    logits[0, 10] = 1.0 + 1e-6
+    logits[1, 2] = 3.0
+    logits[1, 8] = 3.0
+    sorted_logits, sorted_ids = torch.sort(
+        logits, dim=-1, descending=True, stable=True
+    )
+    sampled = sample_top_k_top_p(
+        logits,
+        *request_parameters(2, 1e-5, 1, 1.0),
+        None,
+        FIRST_DRAW_STREAM,
+        presorted_logits=sorted_logits,
+        presorted_token_ids=sorted_ids,
+    )
+    assert sampled.tolist() == [10, 2]
 
 
 def test_bounded_max_top_k_preserves_sampling_distribution() -> None:

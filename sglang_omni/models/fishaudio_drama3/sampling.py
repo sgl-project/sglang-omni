@@ -41,7 +41,12 @@ def sample_top_k_top_p(
     """Sample one token per row in fp32.
 
     Acoustic heads exclude the top-p crossing token. Semantic draws retain it;
-    both policies respect top-k and always keep rank 0.
+    both policies respect top-k and always keep rank 0. When provided,
+    ``max_top_k`` must be a static upper bound ``>= top_k.max()`` so slicing
+    after the full-vocabulary softmax never truncates active candidates and
+    avoids host synchronization inside CUDA graphs. ``presorted_logits`` and
+    ``presorted_token_ids`` must come from a descending ``stable=True`` sort of
+    unscaled logits.
     """
     if sampler is not None:
         return sample_codebook_head(
