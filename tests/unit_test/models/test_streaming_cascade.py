@@ -2050,10 +2050,7 @@ async def test_openai_speech_fence_waits_for_canonical_interrupt(
         assert spoken == ["Next."]
         pcm_outputs = [output for output in outputs if output.format == PCM_F32]
         assert all(output.turn == 2 for output in pcm_outputs)
-        samples = [
-            np.frombuffer(output.payload, dtype="<f4")
-            for output in pcm_outputs
-        ]
+        samples = [np.frombuffer(output.payload, dtype="<f4") for output in pcm_outputs]
         assert np.concatenate(samples).tolist() == [0.0, 0.5, -0.5]
     finally:
         tentative_tts_events.first_release.set()
