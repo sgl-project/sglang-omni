@@ -692,16 +692,18 @@ def test_arkasr_early_request_builds_default_on_only_with_the_draft(
         "enable_async_decode",
         "requested_wait_ms",
         "requested_workers",
+        "decodes_draft_synchronously",
         "expected_wait_ms",
         "expected_workers",
         "expected_coalesce_requests",
     ),
     [
-        (False, None, None, None, 32.0, 2, 16),
-        (True, None, None, None, 32.0, 4, 0),
-        (True, True, None, None, 32.0, 2, 16),
-        (False, None, 24.0, 3, 24.0, 3, 16),
-        (True, None, 24.0, 2, 24.0, 2, 16),
+        (False, None, None, None, False, 32.0, 2, 16),
+        (True, None, None, None, False, 32.0, 4, 0),
+        (True, True, None, None, False, 32.0, 2, 16),
+        (True, True, None, None, True, 32.0, 4, 0),
+        (False, None, 24.0, 3, False, 24.0, 3, 16),
+        (True, None, 24.0, 2, False, 24.0, 2, 16),
     ],
 )
 def test_arkasr_admission_defaults_reach_scheduler(
@@ -711,17 +713,23 @@ def test_arkasr_admission_defaults_reach_scheduler(
     enable_async_decode: bool | None,
     requested_wait_ms: float | None,
     requested_workers: int | None,
+    decodes_draft_synchronously: bool,
     expected_wait_ms: float,
     expected_workers: int,
     expected_coalesce_requests: int,
 ) -> None:
-    """Resolve admission defaults after selecting the draft; preserve explicit settings and ordinary decode defaults."""
+    """Resolve admission defaults after selecting the draft and the platform's decode mode; preserve explicit settings and ordinary decode defaults."""
     stub_arkasr_engine_build(
         monkeypatch,
         want_cuda_graph=False,
         encoder_service=SimpleNamespace(close=lambda: None),
     )
     monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        platforms.current_platform,
+        "decodes_draft_synchronously",
+        lambda: decodes_draft_synchronously,
+    )
     write_ark_dflash_checkpoint(tmp_path)
     overrides = (
         {

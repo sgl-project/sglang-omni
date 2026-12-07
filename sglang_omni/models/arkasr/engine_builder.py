@@ -32,7 +32,10 @@ from sglang_omni.models.arkasr.request_builders import ArkASRRequestData
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.proto.request import StagePayload
-from sglang_omni.scheduling.bootstrap import InfrastructureOptions
+from sglang_omni.scheduling.bootstrap import (
+    InfrastructureOptions,
+    resolve_speculative_async_decode,
+)
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
     GenerationDefaults,
@@ -382,7 +385,8 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[ArkASRRequestData]:
         is_synchronous_dflash = (
-            self.speculative_worker_class is not None and not self.enable_async_decode
+            self.speculative_worker_class is not None
+            and not resolve_speculative_async_decode(bool(self.enable_async_decode))
         )
         # note (Ruilin Gao): H200 c16 traces show DFlash waiting in the build pool and the prefill hold.
         request_build_max_workers = self.request_build_max_workers
