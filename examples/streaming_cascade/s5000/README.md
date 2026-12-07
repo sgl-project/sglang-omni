@@ -12,3 +12,14 @@ sgl-omni serve --config speech.yaml --enable-realtime
 The default profile uses ASR-backed alignment. To use a running forced aligner, pass `--alignment-url`. The optional `--prefill-history`, `--prefetch-next` and `--min-cjk-clause-chars` switches generate configuration for runtimes that implement those options; leave them unset on a runtime without them.
 
 The [paired TTS sampler](../../../benchmarks/tts_serving/README.md) compares two running speech services using the same inputs.
+
+To check a running service, replay two 16 kHz mono PCM16 recordings. The first should ask for a long reply; the second interrupts it. The replay fails unless both inputs have final transcripts, the first audible reply is cancelled and the second completes with non-silent PCM:
+
+```bash
+python examples/streaming_cascade/s5000/smoke_realtime.py long-request.wav follow-up.wav \
+  --require-heard --trace-timing --output-dir replies
+```
+
+Add `--require-word-timing` to the replay when testing a runtime that publishes word timing. For a speech runtime with incremental alignment, render with `--alignment-url`, `--timed-speech`, `--whole-sentences` and `--incremental-alignment`. `probe_prefix_alignment.py` compares Chinese word boundaries on growing PCM prefixes against the full recording. Client-side cancellation does not itself prove that the LLM scheduler stopped decoding.
+
+For a separately provisioned Inkling service, `inkling_musa/check_service.py --base-url <URL>` checks generated tokens, streamed tool arguments and nonzero speculation counters. It does not install a MUSA runtime.

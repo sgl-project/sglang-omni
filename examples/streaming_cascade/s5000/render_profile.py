@@ -28,19 +28,56 @@ def main():
     parser.add_argument(
         "--prefill-history",
         action="store_true",
-        help="Enable history warming on a cascade runtime with prefill_history support",
+        help="Warm the chat prefix cache while the final transcript is pending",
+    )
+    parser.add_argument(
+        "--timed-speech",
+        action="store_true",
+        help="Align each synthesized span before sending its audio (requires --alignment-url)",
+    )
+    parser.add_argument(
+        "--incremental-alignment",
+        action="store_true",
+        help="Send stable word timing and PCM before synthesis finishes for each sentence",
     )
     parser.add_argument("--min-cjk-clause-chars", type=int, default=0)
+    parser.add_argument("--first-cjk-clause-chars", type=int)
+    parser.add_argument("--first-cjk-span-max-chars", type=int, default=0)
+    parser.add_argument("--max-cjk-span-chars", type=int, default=0)
+    parser.add_argument(
+        "--whole-sentences",
+        action="store_true",
+        help="Send each complete sentence to TTS without splitting at clauses or lengths",
+    )
+    parser.add_argument(
+        "--drop-quiet-start",
+        action="store_true",
+        help="Trim the low-amplitude start of each TTS request before alignment",
+    )
     parser.add_argument(
         "--prefetch-next",
         action="store_true",
-        help="Start the next speech request after the current one emits PCM",
+        help="Start preparing the next speech span after TTS returns the first PCM",
+    )
+    parser.add_argument(
+        "--timing-startup-reserve-ms",
+        type=int,
+        default=0,
+        help="For short timed openings, allow this long for the prefetched span to finish",
     )
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
 
     if args.thinking and (args.mode != "speech" or not args.chat_model_name):
         parser.error("--thinking requires speech mode and --chat-model-name")
+    if args.timed_speech and not args.alignment_url:
+        parser.error("--timed-speech requires --alignment-url")
+    if args.incremental_alignment and not (
+        args.mode == "speech" and args.timed_speech and args.whole_sentences
+    ):
+        parser.error(
+            "--incremental-alignment requires speech mode, --timed-speech, and --whole-sentences"
+        )
 
     profile_path = PROFILE_ROOT / PROFILES[args.mode] / "launch.yaml"
     config = yaml.safe_load(profile_path.read_text())
@@ -71,8 +108,6 @@ def main():
                     "These S5000 profiles configure Qwen chat, not Inkling. "
                     "Use inkling_chat_service.sh with the S5000 README's MUSA settings."
                 )
-            else:
-                pass
             command.extend(["--context-length", "4096", "--max-running-requests", "4"])
             llm = config["session_nodes"]["llm"]
             if args.chat_port:
@@ -163,11 +198,40 @@ def main():
     if args.mode == "speech":
         config["session_nodes"]["tts"]["max_sentence_words"] = 10
 
-    if args.prefill_history:
-        config["session_nodes"]["dialog"]["prefill_history"] = True
-
     if args.prefetch_next:
         config["session_nodes"]["tts"]["prefetch_next"] = True
+    if args.drop_quiet_start:
+        if args.mode != "speech":
+            parser.error("--drop-quiet-start requires speech mode")
+        config["session_nodes"]["tts"]["drop_quiet_start"] = True
+    if args.whole_sentences:
+        if args.mode != "speech":
+            parser.error("--whole-sentences requires speech mode")
+        config["session_nodes"]["tts"]["whole_sentences"] = True
+        dialog = config["session_nodes"]["dialog"]
+        dialog["system_prompt"] = (
+            "You are a conversational voice assistant. Speak in the user's language, "
+            "using plain prose and clear sentence-ending punctuation. Start directly "
+            "with a complete sentence of at most 12 Chinese characters or 8 words. "
+            "For example, a story may begin with 森林里住着一只小兔子。 "
+            "For an explanation or a story, continue "
+            "with as much detail as requested, in complete sentences. For stories, "
+            "start the story immediately and develop it over successive sentences. "
+            "Do not announce what you are going to say."
+        )
+    if args.timing_startup_reserve_ms:
+        if args.timing_startup_reserve_ms < 0 or not (
+            args.prefetch_next and args.timed_speech
+        ):
+            parser.error(
+                "--timing-startup-reserve-ms requires timed speech and prefetch"
+            )
+        config["session_nodes"]["tts"][
+            "timing_startup_reserve_ms"
+        ] = args.timing_startup_reserve_ms
+
+    if args.prefill_history:
+        config["session_nodes"]["dialog"]["prefill_history"] = True
 
     if args.min_cjk_clause_chars < 0:
         parser.error("--min-cjk-clause-chars must be nonnegative")
@@ -175,9 +239,29 @@ def main():
         config["session_nodes"]["tts"][
             "min_cjk_clause_chars"
         ] = args.min_cjk_clause_chars
+    if args.first_cjk_clause_chars is not None:
+        if args.first_cjk_clause_chars < 0:
+            parser.error("--first-cjk-clause-chars must be nonnegative")
+        config["session_nodes"]["tts"][
+            "first_cjk_clause_chars"
+        ] = args.first_cjk_clause_chars
+    if args.first_cjk_span_max_chars < 0:
+        parser.error("--first-cjk-span-max-chars must be nonnegative")
+    if args.first_cjk_span_max_chars:
+        config["session_nodes"]["tts"][
+            "first_cjk_span_max_chars"
+        ] = args.first_cjk_span_max_chars
+    if args.max_cjk_span_chars < 0:
+        parser.error("--max-cjk-span-chars must be nonnegative")
+    if args.max_cjk_span_chars:
+        config["session_nodes"]["tts"]["max_cjk_span_chars"] = args.max_cjk_span_chars
 
     aligner = config["session_nodes"]["aligner"]
-    if args.alignment_url:
+    if args.timed_speech:
+        config["session_nodes"]["tts"]["timing_alignment_url"] = args.alignment_url
+    if args.incremental_alignment:
+        config["session_nodes"]["tts"]["timing_incremental_alignment"] = True
+    if args.alignment_url and not args.timed_speech:
         aligner["method"] = "forced"
         aligner["alignment_url"] = args.alignment_url
     else:
