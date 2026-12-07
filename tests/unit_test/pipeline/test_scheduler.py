@@ -1187,6 +1187,45 @@ def test_enqueue_built_request_admits_an_empty_session_append_with_history(
     ]
 
 
+def test_batch_selection_ends_the_session_unit_the_prefill_budget_refused(
+    monkeypatch,
+) -> None:
+    scheduler, _, aborts = enqueue_limit_scheduler(monkeypatch)
+    scheduler.enable_plain_fallback = False
+    scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
+    scheduler.last_batch = None
+    scheduler.session_bridge = SimpleNamespace()
+    scheduler.waiting_queue = [
+        SimpleNamespace(
+            rid=request_id,
+            omni_data=SimpleNamespace(kv_admission_refused=kv_admission_refused),
+        )
+        for request_id, kv_admission_refused in [
+            ("unit-waiting", False),
+            ("unit-refused", True),
+        ]
+    ]
+    monkeypatch.setattr(
+        sglang_scheduler_module.Scheduler,
+        "get_next_batch_to_run",
+        lambda current_scheduler, running_batch, last_batch: NextBatchPlan(
+            batch_to_run=None, running_batch=running_batch
+        ),
+    )
+
+    assert scheduler.get_next_batch_to_run() is None
+
+    reject = scheduler.outbox.get_nowait()
+    assert reject.request_id == "unit-refused"
+    assert reject.type == "error"
+    assert isinstance(reject.data, SessionCapacityExhaustedError)
+    assert (
+        str(reject.data) == "session_capacity_exhausted: session KV capacity exhausted"
+    )
+    assert scheduler.outbox.empty(), "the unit still waiting for room is left alone"
+    assert aborts == ["unit-refused"]
+
+
 @pytest.mark.parametrize(
     "capacity_message",
     [
