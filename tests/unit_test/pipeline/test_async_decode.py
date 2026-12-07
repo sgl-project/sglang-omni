@@ -719,6 +719,7 @@ class FakeBatch:
             for _ in range(n)
         ]
         self.out_cache_loc = torch.arange(n)
+        self.beam_tail = None
 
     def copy(self):
         return self
@@ -1121,6 +1122,51 @@ def scaffold_async_loop(*, async_pending=None):
     s.self_check_during_busy = lambda: None
     s.resolve_pending_async = OmniScheduler.resolve_pending_async.__get__(s)
     return s
+
+
+def test_a_small_beam_batch_launches_behind_the_pending_step():
+    """Draining first could finish a row of the prepared batch, and a batch with beam member rows cannot drop one."""
+    greedy = DFReq("greedy")
+    beam_leader = DFReq("beam_leader")
+    running = [greedy, beam_leader]
+    # The greedy request finishes first and leaves the batch under the minimum; the beam leader then finishes in the step still pending.
+    finish_order = [greedy, beam_leader]
+    launched = []
+
+    def get_next_batch_to_run():
+        if not running:
+            s.running = False
+            return None
+        else:
+            batch = DFBatch(running)
+            batch.beam_tail = object()
+            return batch
+
+    def run_batch_launch(batch):
+        launched.append([request.name for request in batch.reqs])
+        return ("sched_output", "pending_step")
+
+    def resolve_and_process(batch, scheduler_output, device_step):
+        if finish_order:
+            request = finish_order.pop(0)
+            request.done = True
+            running.remove(request)
+        else:
+            pass
+
+    s = scaffold_async_loop()
+    s.get_next_batch_to_run = get_next_batch_to_run
+    s.run_batch_launch = run_batch_launch
+    s.resolve_and_process = resolve_and_process
+
+    s.event_loop_async_decode()
+
+    assert launched == [
+        ["greedy", "beam_leader"],
+        ["greedy", "beam_leader"],
+        ["beam_leader"],
+    ]
+    assert s.async_pending is None
 
 
 def test_async_path_launch_failure_calls_handle_batch_failure():

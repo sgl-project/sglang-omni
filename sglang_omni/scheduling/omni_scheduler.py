@@ -5351,7 +5351,7 @@ class OmniScheduler(Generic[RequestDataT]):
         if not any(drop):
             return batch
         elif batch.beam_tail is not None:
-            # note (zhumengzhiren): only a prefill makes a decode batch stale, and it drains the lookahead first; filtering would strip the member rows this step was prepared with.
+            # note (zhumengzhiren): the event loop launches a beam batch behind a pending step instead of draining first; filtering here would strip the member rows this step was prepared with.
             raise RuntimeError(
                 "a stale decode batch with beam member rows cannot drop finished requests"
             )
@@ -5489,12 +5489,19 @@ class OmniScheduler(Generic[RequestDataT]):
             # Route through sync when the runner's collect has a sync-only
             # fallback (default True for runners not overriding lookahead_eligible).
             runner = self.model_runner
+            # note (zhumengzhiren): draining first could finish a row of the prepared batch, and a batch with beam member rows cannot drop one, so it launches behind a pending step whatever its size.
             use_lookahead = (
                 batch is not None
                 and (
                     (
-                        len(batch.reqs) >= self.async_decode_min_batch_size
-                        and self.batch_is_decode(batch)
+                        self.batch_is_decode(batch)
+                        and (
+                            len(batch.reqs) >= self.async_decode_min_batch_size
+                            or (
+                                self.async_pending is not None
+                                and batch.beam_tail is not None
+                            )
+                        )
                     )
                     or self.is_async_prefill_batch(batch)
                 )
