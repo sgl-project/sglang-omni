@@ -2,6 +2,7 @@ package meeting_test
 
 import (
 	"context"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"strings"
 	"testing"
 
@@ -32,8 +33,8 @@ func TestRelevantFollowUpContextWithinLimit(t *testing.T) {
 	if ctx == "" {
 		t.Fatal("expected context")
 	}
-	if len([]rune(ctx)) > meeting.FollowUpWindowMax {
-		t.Fatalf("context %d runes > %d", len([]rune(ctx)), meeting.FollowUpWindowMax)
+	if n := compose.Words(ctx); n > meeting.FollowUpWindowWords {
+		t.Fatalf("context %d words > %d", n, meeting.FollowUpWindowWords)
 	}
 }
 
@@ -45,8 +46,8 @@ func TestRelevantFollowUpContextSelectsRelevantWindow(t *testing.T) {
 	if !strings.Contains(ctx, "budget approval") {
 		t.Fatalf("missing relevant window: %q", ctx)
 	}
-	if len([]rune(ctx)) > meeting.FollowUpWindowMax {
-		t.Fatalf("context too long: %d", len([]rune(ctx)))
+	if n := compose.Words(ctx); n > meeting.FollowUpWindowWords {
+		t.Fatalf("context too long: %d words", n)
 	}
 }
 

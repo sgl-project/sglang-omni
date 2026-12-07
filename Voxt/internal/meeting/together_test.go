@@ -82,10 +82,10 @@ func TestCorrectionBatchesTogether(t *testing.T) {
 // TestSummaryWindowsTogether: a long transcript's summary windows are
 // asked together at a time; one at a time without the setting.
 func TestSummaryWindowsTogether(t *testing.T) {
-	transcript := strings.TrimSpace(strings.Repeat("Box ships today and the team agrees on it.\n", 200)) // 8600 characters
+	transcript := strings.TrimSpace(strings.Repeat("Box ships today and the team agrees on it.\n", 200)) // 1800 words
 	for _, together := range []int{1, 3} {
 		chat := newPeakChat(together)
-		if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 2000, together); err != nil {
+		if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 500, together); err != nil {
 			t.Fatal(err)
 		}
 		if chat.peak != together {

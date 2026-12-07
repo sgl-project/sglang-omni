@@ -122,6 +122,7 @@ func TestCorrectTranscriptCustomStyle(t *testing.T) {
 		segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Text: "Box"})
 	}
 	m, _, chat := correctFixture(t, segs...)
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 130} } // two parts of 130 lines
 	style := strings.TrimSpace(strings.Repeat("保持原语气，句子简洁。Keep English product names. ", 20))
 	m.cfg.Settings = func() settings.Meeting {
 		return settings.Meeting{CorrectionStyle: style, Feature: settings.Feature{Prompt: "SUMMARY STYLE ONLY"}}
