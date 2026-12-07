@@ -4,7 +4,9 @@
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing, nullcontext
+from dataclasses import dataclass
 from typing import Literal
 
 import httpx
@@ -127,7 +129,12 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     the language model names a style with a tag such as [calm].
     skip_screen_blocks leaves out of every request what the reply writes
     between <screen> and </screen>, a block still open included, and a
-    stray </screen>.
+    stray </screen>. min_cjk_clause_chars delays a Chinese cut until that
+    many Han characters precede a stable clause boundary.
+    first_cjk_clause_chars overrides that minimum for the opening span only.
+    prefetch_next starts the next speech request while the
+    current span's PCM is playing and retains only that request's first PCM
+    chunk until the current span finishes.
     """
 
     kind: Literal["openai_speech"] = "openai_speech"
@@ -140,6 +147,9 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     language: str = ""
     supported_languages: tuple[str, ...] = QWEN3_TTS_LANGUAGES
     max_sentence_words: int = Field(default=24, gt=0)
+    min_cjk_clause_chars: int = Field(default=0, ge=0)
+    first_cjk_clause_chars: int | None = Field(default=None, ge=0)
+    prefetch_next: bool = False
     drop_quiet_start: bool = False
     sentence_pause_ms: float = Field(default=0, ge=0)
     skip_screen_blocks: bool = False
@@ -295,6 +305,42 @@ class TurnSpeaker(Replier):
         await replying(inputs, handle, self.replies)
 
 
+@dataclass(slots=True)
+class SpeechSpan:
+    text_end: int
+    language: str | None
+    ends_sentence: bool
+    audio: AsyncGenerator[np.ndarray, None] | None
+    first_samples: np.ndarray | None = None
+
+    async def samples(self) -> AsyncGenerator[np.ndarray, None]:
+        if self.first_samples is not None:
+            yield self.first_samples
+        else:
+            pass
+        if self.audio is not None:
+            async for samples in self.audio:
+                yield samples
+        else:
+            pass
+
+
+async def prefetch_span(
+    spans: AsyncIterator[SpeechSpan],
+) -> SpeechSpan | None:
+    """Warm the next request and keep at most its first PCM chunk in memory."""
+    span = await anext(spans, None)
+    if span is not None and span.audio is not None:
+        try:
+            span.first_samples = await anext(span.audio, None)
+        except BaseException:
+            await span.audio.aclose()
+            raise
+    else:
+        pass
+    return span
+
+
 class OpenAISpeechSynthesizer(TurnSpeaker):
     """Speaks each reply sentence by sentence; turn.done follows the reply's audio."""
 
@@ -446,26 +492,25 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                     else:
                         held_preroll = audio[-preroll_samples:]
 
-    async def speak_reply(
-        self, deltas: AsyncIterator[TimedChunk], turn: int, emit: ChunkEmitter
-    ) -> None:
+    async def speech_spans(
+        self, deltas: AsyncIterator[TimedChunk]
+    ) -> AsyncGenerator[SpeechSpan, None]:
         reply_text = ""
-        text_end = 0
-        audio_ms = 0.0
-        pause_samples = round(
-            self.config.sentence_pause_ms * self.sample_rate_hz / 1000
-        )
-        follows_sentence_end = True
         delta_styles: list[tuple[int, str | None]] = []
         async for span, ends_sentence in sentences(
-            self.follow_deltas(deltas, delta_styles), self.config.max_sentence_words
+            self.follow_deltas(deltas, delta_styles),
+            self.config.max_sentence_words,
+            min_cjk_clause_chars=self.config.min_cjk_clause_chars,
+            first_cjk_clause_chars=self.config.first_cjk_clause_chars,
         ):
+            text_start = len(reply_text)
             reply_text += span
-            if self.config.skip_screen_blocks:
-                # note (Haoling Pu): a span can start inside a block an earlier span opened, so the reply so far is blanked before the span is cut from it.
-                spoken = blank_screen_blocks(reply_text)[text_end:]
-            else:
-                spoken = span
+            # note (Haoling Pu): a span can start inside a block an earlier span opened, so the reply so far is blanked before the span is cut from it.
+            spoken = (
+                blank_screen_blocks(reply_text)[text_start:]
+                if self.config.skip_screen_blocks
+                else span
+            )
             text = UNSPOKEN_SYMBOLS.sub("", MARKDOWN_LINK.sub(r"\1", spoken))
             text = TABLE_PIPE.sub(
                 ", ",
@@ -475,54 +520,97 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             language = (
                 self.sentence_language(sentence) if self.config.language else None
             )
-            emit(
-                control_chunk(REPLY_SENTENCE, turn=turn, **with_language({}, language))
+            # note (Haoling Pu): use the style at the first non-space character of the original span.
+            spoken_start = text_start + len(span) - len(span.lstrip())
+            style = next(
+                delta_style
+                for delta_start, delta_style in reversed(delta_styles)
+                if delta_start <= spoken_start
             )
-            # note (Haoling Pu): each request ends at its last word, so back-to-back requests leave about 0.12 s between sentences, against about 0.35 s when one request reads the whole reply; a cut inside a sentence gets no pause.
-            is_pause_due = bool(audio_ms and pause_samples and follows_sentence_end)
-            plays_audio = False
-            # Note (ruoyu): Qwen3-TTS answers 500 to a sentence with no word in it, which would close the session.
-            if re.search(r"\w", sentence):
-                # note (Haoling Pu): a span starts with the spacing after the sentence before it, which the model wrote before the tag of this one.
-                spoken_start = text_end + len(span) - len(span.lstrip())
-                style = next(
-                    delta_style
-                    for text_start, delta_style in reversed(delta_styles)
-                    if text_start <= spoken_start
-                )
-                async for samples in self.speak(sentence, language, style):
-                    if is_pause_due:
-                        audio_ms += pause_samples * 1000 / self.sample_rate_hz
-                        emit(
-                            audio_chunk(
-                                np.zeros(pause_samples, dtype="<f4"),
-                                self.sample_rate_hz,
-                                turn,
-                            )
-                        )
-                        is_pause_due = False
-                    else:
-                        pass
-                    plays_audio = True
-                    audio_ms += len(samples) * 1000 / self.sample_rate_hz
-                    emit(audio_chunk(samples, self.sample_rate_hz, turn))
-            else:
-                pass
             heard = spoken.rstrip()
             if TITLE_BEFORE_NAME.search(heard):
                 ends_heard_sentence = False
             elif len(heard) < len(span.rstrip()):
-                # note (Haoling Pu): a span that ends inside a screen block ends a sentence for the pause only where the words heard before the block do, so a period on the screen adds no silence.
                 ends_heard_sentence = bool(SENTENCE_END.search(heard))
             else:
                 ends_heard_sentence = ends_sentence
-            if plays_audio:
-                follows_sentence_end = ends_heard_sentence
-            else:
-                # note (Haoling Pu): a span that plays nothing, with no word in it or dropped whole by drop_quiet_start, sends no pause, so a sentence end before it or at its end still puts one pause before the next audio.
-                follows_sentence_end = follows_sentence_end or ends_heard_sentence
-            text_end += len(span)
-            self.progress(emit, turn, text_end, audio_ms)
+            # note (Haoling Pu): Qwen3-TTS answers 500 to a sentence with no word in it.
+            audio = (
+                self.speak(sentence, language, style)
+                if re.search(r"\w", sentence)
+                else None
+            )
+            yield SpeechSpan(len(reply_text), language, ends_heard_sentence, audio)
+
+    async def speak_reply(
+        self, deltas: AsyncIterator[TimedChunk], turn: int, emit: ChunkEmitter
+    ) -> None:
+        audio_ms = 0.0
+        pause_samples = round(
+            self.config.sentence_pause_ms * self.sample_rate_hz / 1000
+        )
+        follows_sentence_end = True
+        prefetch: asyncio.Task[SpeechSpan | None] | None = None
+        async with aclosing(self.speech_spans(deltas)) as spans:
+            try:
+                span = await anext(spans, None)
+                while span is not None:
+                    plays_audio = False
+                    is_pause_due = bool(
+                        audio_ms and pause_samples and follows_sentence_end
+                    )
+                    async with (
+                        aclosing(span.audio)
+                        if span.audio is not None
+                        else nullcontext()
+                    ):
+                        emit(
+                            control_chunk(
+                                REPLY_SENTENCE,
+                                turn=turn,
+                                **with_language({}, span.language),
+                            )
+                        )
+                        async for samples in span.samples():
+                            if is_pause_due:
+                                audio_ms += pause_samples * 1000 / self.sample_rate_hz
+                                emit(
+                                    audio_chunk(
+                                        np.zeros(pause_samples, dtype="<f4"),
+                                        self.sample_rate_hz,
+                                        turn,
+                                    )
+                                )
+                                is_pause_due = False
+                            else:
+                                pass
+                            plays_audio = True
+                            audio_ms += len(samples) * 1000 / self.sample_rate_hz
+                            emit(audio_chunk(samples, self.sample_rate_hz, turn))
+                            if self.config.prefetch_next and prefetch is None:
+                                prefetch = asyncio.create_task(prefetch_span(spans))
+                            else:
+                                pass
+                    # A silent span retains a pause already due from a prior sentence.
+                    follows_sentence_end = span.ends_sentence or (
+                        not plays_audio and follows_sentence_end
+                    )
+                    self.progress(emit, turn, span.text_end, audio_ms)
+                    if prefetch is None:
+                        span = await anext(spans, None)
+                    else:
+                        span = await prefetch
+                        prefetch = None
+            finally:
+                if prefetch is not None:
+                    prefetch.cancel()
+                    (result,) = await asyncio.gather(prefetch, return_exceptions=True)
+                    if isinstance(result, SpeechSpan) and result.audio is not None:
+                        await result.audio.aclose()
+                    else:
+                        pass
+                else:
+                    pass
 
     async def close(self) -> None:
         await self.client.aclose()

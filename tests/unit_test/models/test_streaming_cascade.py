@@ -33,6 +33,7 @@ from sglang_omni.models.streaming_cascade.base import (
     messages_of,
     sentence_end,
     sentences,
+    speech_span_end,
     text_chunk,
     transcript_chunk,
 )
@@ -70,6 +71,7 @@ from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
     CONFIGURE,
+    HISTORY_PREFIX,
     INTERRUPT,
     MESSAGES,
     PCM16,
@@ -229,6 +231,51 @@ async def test_sentences_keep_the_reply_spacing_and_split_cjk_without_spaces():
     spans = [span async for span, _ in sentences(stream(), max_words=24)]
     assert spans == ["One two.", "\nThree four.", " 五六。", "七八。"]
     assert "".join(spans) == REPLY
+
+
+def test_cjk_speech_prefers_a_stable_clause_boundary_after_enough_han_characters():
+    clause = "从前有一只小兔子，"
+    assert speech_span_end(clause, 10, min_cjk_clause_chars=6) is None
+    assert speech_span_end(clause + "住在森林里。", 10, min_cjk_clause_chars=6) == len(
+        clause
+    )
+    assert (
+        speech_span_end("从前，后来才有一只小兔子", 10, min_cjk_clause_chars=6) is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_shorter_cjk_clause_applies_to_the_opening_span_only():
+    async def stream():
+        yield text_chunk("从前啊，有只兔子，在森林里遇见小狗。", 1)
+
+    spans = [
+        span
+        async for span, _ in sentences(
+            stream(),
+            max_words=24,
+            min_cjk_clause_chars=6,
+            first_cjk_clause_chars=3,
+        )
+    ]
+    assert spans == ["从前啊，", "有只兔子，在森林里遇见小狗。"]
+
+
+@pytest.mark.asyncio
+async def test_completed_text_releases_the_short_cjk_opening_and_tail():
+    async def stream():
+        yield text_chunk("从前啊，有只兔子", 1)
+
+    spans = [
+        span
+        async for span, _ in sentences(
+            stream(),
+            max_words=24,
+            min_cjk_clause_chars=6,
+            first_cjk_clause_chars=3,
+        )
+    ]
+    assert spans == ["从前啊，", "有只兔子"]
 
 
 @pytest.mark.asyncio
@@ -1388,11 +1435,34 @@ def test_profile_graph_turns_formats_and_ports():
     assert (text_only.output, text_only.hot_settings) == (None, hot_settings)
     chat = settings.node("llm")
     assert (chat.consumes, chat.required) == (
-        {MESSAGES, SESSION_CONTROL, SESSION_CONTROL_INTERNAL},
+        {MESSAGES, HISTORY_PREFIX, SESSION_CONTROL, SESSION_CONTROL_INTERNAL},
         {MESSAGES},
     )
     dialog_formats = {TRANSCRIPT_FORMAT, TEXT_DELTA, SESSION_CONTROL}
     assert settings.node("dialog").required == dialog_formats
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "qwen3-asr-qwen3.8-27b-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
+    ],
+)
+def test_speech_tool_profiles_use_a_shorter_opening_cjk_clause(profile):
+    tts = profile_config(profile).component_graph().node("tts").component
+    assert (tts.min_cjk_clause_chars, tts.first_cjk_clause_chars) == (6, 3)
+
+
+def test_the_one_gpu_speech_tool_profile_prefetches_the_next_span():
+    tts = (
+        profile_config("qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu")
+        .component_graph()
+        .node("tts")
+        .component
+    )
+    assert tts.prefetch_next is True
 
 
 def test_a_stage_group_s_plugin_ports_join_the_graph_and_the_session_once_published(
@@ -3640,6 +3710,176 @@ def test_profiles_cloning_vivian_send_its_transcript_and_drop_the_quiet_start(pr
         clones_vivian,
         clones_vivian,
     )
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "qwen3-asr-qwen3.8-27b-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu",
+    ],
+)
+def test_speech_tool_profiles_prefill_history(profile):
+    dialog = profile_config(profile).component_graph().node("dialog").component
+    assert dialog.prefill_history is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slow_prefill", [False, True])
+async def test_history_prefill_overlaps_transcription_and_never_owns_the_reply(
+    slow_prefill,
+):
+    """ASR must progress beside prefill, and the reply must read current instructions even if that prefill has not finished."""
+    asr_started = asyncio.Event()
+    prefill_started = asyncio.Event()
+    prefill_closed = asyncio.Event()
+    prompts = []
+    order = []
+
+    async def transcribe(request):
+        asr_started.set()
+        await asyncio.wait_for(prefill_started.wait(), timeout=2)
+        return httpx.Response(200, json={"text": "New question."})
+
+    async def chat(request):
+        body = json.loads(request.content)
+        prompts.append(body)
+        if not body["stream"]:
+            await asyncio.wait_for(asr_started.wait(), timeout=2)
+            prefill_started.set()
+            try:
+                if slow_prefill:
+                    await asyncio.Future()
+                else:
+                    return httpx.Response(200, json={"choices": []})
+            finally:
+                prefill_closed.set()
+                order.append("prefill")
+        else:
+            order.append("reply")
+            return httpx.Response(
+                200,
+                text='data: {"choices":[{"delta":{"content":"New answer."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            )
+
+    dialog = Dialog(DialogConfig(system_prompt="Before", prefill_history=True))
+    dialog.messages.extend(
+        [
+            ChatMessage(role="user", content="Earlier"),
+            ChatMessage(role="assistant", content="Heard."),
+        ]
+    )
+    generator = build({"kind": "openai_chat", **HTTP_SERVICE})
+    asr = build({"kind": "openai_transcription", **HTTP_SERVICE})
+    asr.client = httpx.AsyncClient(transport=httpx.MockTransport(transcribe))
+    generator.client = httpx.AsyncClient(transport=httpx.MockTransport(chat))
+    end = control_chunk(COMMIT)
+
+    async def inputs():
+        async with asyncio.TaskGroup() as group:
+            audio = TimedChunk(AUDIO, 0, 100, 0, QUIET, format=PCM16)
+            transcription = group.create_task(drain(asr, [audio, end]))
+            [prefix] = await drain(dialog, [end])
+            assert prefix.format == HISTORY_PREFIX and prefix.turn is None
+            yield prefix
+            [final] = await transcription
+            updated = Dialog(DialogConfig(system_prompt="After", prefill_history=True))
+            updated.adopt(dialog)
+            for chunk in await drain(updated, [final]):
+                yield chunk
+
+    try:
+        outputs = [chunk async for chunk in generator.run(inputs())]
+    finally:
+        await generator.close()
+    assert prefill_closed.is_set()
+    prefill, reply = prompts
+    assert prefill["max_tokens"] == prefill["min_tokens"] == 0
+    assert prefill["messages"][0] == {"role": "system", "content": "Before"}
+    assert prefill["messages"][-1] == {"role": "user", "content": ""}
+    assert reply["messages"][0] == {"role": "system", "content": "After"}
+    assert reply["messages"][1:-1] == prefill["messages"][1:-1]
+    assert reply["messages"][-1] == {"role": "user", "content": "New question."}
+    assert [
+        chunk.payload["text"] for chunk in outputs if chunk.format == TEXT_DELTA
+    ] == ["New answer."]
+    assert [chunk.turn for chunk in outputs if control_type(chunk) == TURN_DONE] == [1]
+    assert order.index("prefill") < order.index("reply")
+
+
+@pytest.mark.asyncio
+async def test_history_prefill_does_not_continue_a_tool_call():
+    sent = []
+
+    async def chat(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": []})
+
+    opening = '{"name":"tts_start","args":{"text":"'
+    generator = build(
+        {
+            "kind": "openai_chat",
+            **HTTP_SERVICE,
+            "tools": [{"name": "tts_start"}],
+            "required_call_opening": opening,
+        }
+    )
+    history = [ChatMessage(role="system", content="Only speak the answer.")]
+    generator.client = httpx.AsyncClient(transport=httpx.MockTransport(chat))
+    try:
+        await generator.prefill_history(history, "required")
+        reply = generator.request_body(
+            [*history, ChatMessage(role="user", content="What time is it?")],
+            "required",
+        )
+    finally:
+        await generator.close()
+    [warm] = sent
+    assert warm["messages"][-1] == {"role": "user", "content": ""}
+    assert "continue_final_message" not in warm
+    assert warm["max_tokens"] == 0 and not warm["stream"]
+    assert warm["tools"] == reply["tools"]
+    assert warm["tool_choice"] == reply["tool_choice"] == "auto"
+    assert reply["continue_final_message"]
+    assert reply["messages"][-1] == {"role": "assistant", "content": opening}
+
+
+@pytest.mark.asyncio
+async def test_history_prefill_failure_does_not_block_the_real_reply():
+    prefill_finished = asyncio.Event()
+
+    async def chat(request):
+        body = json.loads(request.content)
+        if not body["stream"]:
+            prefill_finished.set()
+            return httpx.Response(503, json={"error": "cache unavailable"})
+        return httpx.Response(
+            200,
+            text='data: {"choices":[{"delta":{"content":"Still answered."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        )
+
+    generator = build({"kind": "openai_chat", **HTTP_SERVICE})
+    generator.client = httpx.AsyncClient(transport=httpx.MockTransport(chat))
+    history = [ChatMessage(role="system", content="Prompt")]
+
+    async def inputs():
+        yield messages_chunk(history, None)
+        await prefill_finished.wait()
+        yield messages_chunk(
+            [*history, ChatMessage(role="user", content="Question")], 1
+        )
+
+    try:
+        outputs = [chunk async for chunk in generator.run(inputs())]
+    finally:
+        await generator.close()
+    assert [
+        chunk.payload["text"] for chunk in outputs if chunk.format == TEXT_DELTA
+    ] == ["Still answered."]
+    assert [chunk.turn for chunk in outputs if control_type(chunk) == TURN_DONE] == [1]
 
 
 @pytest.mark.parametrize(

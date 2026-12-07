@@ -28,6 +28,7 @@ session_nodes:
     model: Qwen/Qwen3-ASR-1.7B
   dialog:
     kind: dialog
+    prefill_history: true
     inputs:
       - asr
       - {source: "llm:text_delta", feedback: true, overflow: drop_oldest, capacity: 1024}
@@ -77,6 +78,8 @@ session_nodes:
     reference_text: Hi there, it is nice to meet you, and I am happy to help with whatever you need today.
     drop_quiet_start: true
     language: auto
+    min_cjk_clause_chars: 6
+    first_cjk_clause_chars: 3
     sentence_pause_ms: 200
     # A speech service that sends nothing for this long has failed: the model is told and may speak again, where the default of 120 s would leave the user in silence.
     timeout_s: 10

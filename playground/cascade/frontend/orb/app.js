@@ -6,7 +6,18 @@ import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js"
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
 
-const JITTER_MS = 300;
+const DEFAULT_JITTER_MS = 300;
+const MAX_JITTER_MS = 2000;
+
+function playbackJitterMs(search) {
+  const raw = new URLSearchParams(search).get("jitter_ms");
+  if (raw === null || raw === "") return DEFAULT_JITTER_MS;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || value > MAX_JITTER_MS) return DEFAULT_JITTER_MS;
+  return value;
+}
+
+const JITTER_MS = playbackJitterMs(location.search);
 const STATUS_POLL_MS = 5000;
 const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || 600;
 // RMS below the floor reads as silence; above it the level rises to 1 at about -14 dBFS.
@@ -331,6 +342,7 @@ async function ensurePlayback(rate) {
   });
   playbackNode.port.onmessage = ({ data }) => {
     if (data.type === "played" && session) session.played(data.responseId, (data.samples * 1000) / playbackContext.sampleRate, data.cut);
+    if (data.type === "underrun" && session) session.underrun(data.responseId, (data.samples * 1000) / playbackContext.sampleRate);
   };
   playbackNode.connect(playbackContext.destination);
   // A side tap for the orb; it measures exactly what reaches the speaker.

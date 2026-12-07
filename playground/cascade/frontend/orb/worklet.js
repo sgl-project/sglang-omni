@@ -49,7 +49,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
     const config = options.processorOptions || {};
-    this.initialSamples = config.initialSamples || Math.round(sampleRate * 0.3);
+    this.initialSamples = config.initialSamples ?? Math.round(sampleRate * 0.3);
     this.queue = [];
     this.headOffset = 0;
     this.queuedSamples = 0;
@@ -60,6 +60,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     // Samples played of the response now playing, reported about ten times a second.
     this.playingId = null;
     this.playingSamples = 0;
+    this.ended = false;
     this.reportEvery = Math.round(sampleRate / 10);
     this.sinceReport = 0;
     this.port.onmessage = ({ data }) => {
@@ -68,8 +69,10 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         data.samples.responseId = data.responseId;
         this.queue.push(data.samples);
         this.queuedSamples += data.samples.length;
+        this.ended = false;
       } else if (data.type === "flush") {
         // The reply has ended: play what is left even if it is shorter than the buffer target.
+        this.ended = true;
         if (this.queuedSamples > 0) this.started = true;
       } else if (data.type === "cancel") {
         this.cancel(data.responseId);
@@ -88,6 +91,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.headOffset = 0;
     this.queuedSamples = 0;
     this.started = false;
+    this.ended = true;
     this.fadeRemaining = this.fadeLength;
   }
 
@@ -107,6 +111,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.queue = this.queue.filter((chunk) => chunk.responseId !== responseId);
     this.queuedSamples = this.queue.reduce((total, chunk) => total + chunk.length, 0) - this.headOffset;
     if (this.queuedSamples === 0) this.started = false;
+    this.ended = true;
   }
 
   takeSample() {
@@ -140,6 +145,9 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         if (next === null) {
           this.started = false;
           this.report(false);
+          if (!this.ended && this.playingId !== null) {
+            this.port.postMessage({ type: "underrun", responseId: this.playingId, samples: this.playingSamples });
+          }
         } else value = next;
       }
       output[index] = value;

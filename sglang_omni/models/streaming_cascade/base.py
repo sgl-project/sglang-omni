@@ -17,6 +17,7 @@ from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
     CONTROL,
+    HISTORY_PREFIX,
     INTERRUPT,
     MESSAGES,
     PCM16,
@@ -43,6 +44,8 @@ SENTENCE_END = re.compile(r"[.!?;。！？；…]+[\"')\]”’」』）]*$")
 CJK_SENTENCE_END = re.compile(r"[。！？；…]+[\"')\]”’」』）]*(?=\S)")
 # note (luojiaxuan): A word ending in a comma, colon or dash ends a clause, where a sentence too long for one speech request is cut when the cut may fall there.
 CLAUSE_END = re.compile(r"[,:，、：—–]+[\"')\]”’」』）]*$")
+CJK_CLAUSE_END = re.compile(r"[，、：]+[\"')\]”’」』）]*(?=\S)")
+HAN_CHARACTER = re.compile(r"[\u3400-\u9fff]")
 # note (Haoling Pu): a reply puts what the user should read, not hear, between <screen> and </screen>; a block still being written runs to the end of the text.
 SCREEN_BLOCK = re.compile(
     r"<screen>.*?(?:</screen>|\Z)|</screen>", re.DOTALL | re.IGNORECASE
@@ -159,7 +162,7 @@ def text_chunk(
 
 def messages_chunk(
     messages: list[ChatMessage],
-    turn: int,
+    turn: int | None,
     language: str | None = None,
     tool_choice: str | None = None,
 ) -> TimedChunk:
@@ -176,7 +179,7 @@ def messages_chunk(
         0,
         0,
         payload,
-        format=MESSAGES,
+        format=HISTORY_PREFIX if turn is None else MESSAGES,
         turn=turn,
     )
 
@@ -209,7 +212,9 @@ def audio_bytes(chunk: TimedChunk) -> bytes:
 
 
 def messages_of(chunk: TimedChunk) -> list[ChatMessage]:
-    if chunk.format != MESSAGES or not isinstance(chunk.payload, dict):
+    if chunk.format not in (MESSAGES, HISTORY_PREFIX) or not isinstance(
+        chunk.payload, dict
+    ):
         raise ValueError("generator input must be messages chunks")
     else:
         return [ChatMessage.model_validate(item) for item in chunk.payload["messages"]]
@@ -446,20 +451,69 @@ def sentence_end(text: str, max_words: int, *, is_complete: bool = False) -> int
     return words[count - 1].end()
 
 
+def speech_span_end(
+    text: str,
+    max_words: int,
+    *,
+    min_cjk_clause_chars: int = 0,
+    is_complete: bool = False,
+) -> int | None:
+    """Prefer a stable CJK clause boundary when incremental speech is enabled."""
+    end = sentence_end(text, max_words, is_complete=is_complete)
+    if min_cjk_clause_chars:
+        for boundary in CJK_CLAUSE_END.finditer(text[:end]):
+            if (
+                len(HAN_CHARACTER.findall(text[: boundary.start()]))
+                >= min_cjk_clause_chars
+            ):
+                return boundary.end()
+            else:
+                pass
+    else:
+        pass
+    return end
+
+
 async def sentences(
-    inputs: AsyncIterator[TimedChunk], max_words: int
+    inputs: AsyncIterator[TimedChunk],
+    max_words: int,
+    *,
+    min_cjk_clause_chars: int = 0,
+    first_cjk_clause_chars: int | None = None,
 ) -> AsyncIterator[tuple[str, bool]]:
     """The reply text cut into the spans sent to speech, each with its own spacing so the spans join back to the text, and whether the span ends its sentence rather than at a cut by max_words."""
     pending = ""
+    clause_chars = (
+        min_cjk_clause_chars
+        if first_cjk_clause_chars is None
+        else first_cjk_clause_chars
+    )
     async for text in texts(inputs):
         pending += text
-        while (end := sentence_end(pending, max_words)) is not None:
+        while (
+            pending
+            and (
+                end := speech_span_end(
+                    pending,
+                    max_words,
+                    min_cjk_clause_chars=clause_chars,
+                )
+            )
+            is not None
+        ):
             yield pending[:end], end == first_sentence_end(pending, False)
             pending = pending[end:]
+            clause_chars = min_cjk_clause_chars
     while pending:
-        end = sentence_end(pending, max_words, is_complete=True)
+        end = speech_span_end(
+            pending,
+            max_words,
+            min_cjk_clause_chars=clause_chars,
+            is_complete=True,
+        )
         yield pending[:end], end == first_sentence_end(pending, True)
         pending = pending[end:]
+        clause_chars = min_cjk_clause_chars
 
 
 def blank_screen_blocks(text: str) -> str:
