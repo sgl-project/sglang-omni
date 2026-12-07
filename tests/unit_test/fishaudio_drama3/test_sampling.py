@@ -757,9 +757,7 @@ def test_presorted_temperature_scaling_preserves_unrounded_order_and_raw_ties() 
     logits[0, 10] = 1.0 + 1e-6
     logits[1, 2] = 3.0
     logits[1, 8] = 3.0
-    sorted_logits, sorted_ids = torch.sort(
-        logits, dim=-1, descending=True, stable=True
-    )
+    sorted_logits, sorted_ids = torch.sort(logits, dim=-1, descending=True, stable=True)
     sampled = sample_top_k_top_p(
         logits,
         *request_parameters(2, 1e-5, 1, 1.0),
