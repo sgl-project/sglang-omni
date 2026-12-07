@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +16,8 @@ import (
 
 const (
 	VarTranscriptRecord = "{{TRANSCRIPT_RECORD}}"
-	summaryWindowWords  = 3000 // a summary window's most words (compose.Words)
+	summaryWindowWords  = 3000 // a summary window's most words (compose.Words), when the whole meeting does not fit
+	wholeMeeting        = 1 << 30
 )
 
 // DefaultSummaryPrompt is the built-in meeting summary template (Voxt 1.x en-transcript-summary.txt).
@@ -363,35 +363,22 @@ func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowWords, 1)
 }
 
-// generateSummary is GenerateSummary with windows of at most window runes
+// generateSummary is GenerateSummary with windows of at most window words
 // (settings.MeetingTuning.SummaryWindowWords), together of a round's
-// requests at once (Config.together).
+// requests at once (Config.together): each window is summarised on its
+// own, then the summaries are joined, round after round, into one.
 func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window, together int) (Summary, error) {
-	return summaryAfter(ctx, chat, template, mainLanguage, nil, transcriptRecord, window, together)
-}
-
-// summaryAfter is generateSummary of a transcript whose first windows
-// were summarised while the meeting recorded (done, in order): only the
-// rest, transcriptRecord, is summarised now, then all are joined.
-func summaryAfter(ctx context.Context, chat SummaryChat, template, mainLanguage string, done []string, transcriptRecord string, window, together int) (Summary, error) {
 	if chat == nil {
 		return Summary{}, fmt.Errorf("meeting: no language model")
 	}
 	units := SummaryWindows(strings.TrimSpace(transcriptRecord), window)
-	if len(units) == 0 && len(done) == 0 {
+	if len(units) == 0 {
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
-	for first := true; ; first = false {
-		var outputs []string
-		if first {
-			outputs = done
-		}
-		if len(units) > 0 {
-			got, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together)
-			if err != nil {
-				return Summary{}, err
-			}
-			outputs = append(slices.Clone(outputs), got...)
+	for {
+		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together)
+		if err != nil {
+			return Summary{}, err
 		}
 		if len(outputs) == 1 {
 			return ParseSummary(outputs[0])
@@ -405,56 +392,6 @@ func summaryAfter(ctx context.Context, chat SummaryChat, template, mainLanguage 
 			units[i] = compose.Head(o, most)
 		}
 	}
-}
-
-// summaryNext is the user message of a window after the first when the
-// windows go as turns of one conversation, as a dictation's pieces do
-// (settings.MeetingTuning.SummarySeparate off): each answer is the summary
-// of the meeting so far, so the last one is the summary.
-const summaryNext = "Here is the next part of the same meeting's transcript. Your last answer summed up the parts before: write the summary of the whole meeting so far, the parts before included, following these instructions.\n\n"
-
-// summaryTurn asks for the summary of a window as the next turn after
-// turns: the whole prompt, after summaryNext for a window after the
-// first, so every request has the template's rules (language, format,
-// who Me and Them are). Only the last turn goes along: its answer
-// already sums up the windows before, and a request stays within two
-// windows however long the meeting.
-func summaryTurn(ctx context.Context, chat SummaryChat, template, mainLanguage string, turns []llm.Message, text string) (llm.Message, string, llm.Usage, error) {
-	ask := llm.Message{Role: llm.User, Content: RenderSummaryPrompt(template, mainLanguage, text)}
-	if len(turns) > 0 {
-		ask.Content = summaryNext + ask.Content
-	}
-	resp, err := chat.Chat(ctx, llm.Request{Messages: append(slices.Clone(llm.Recent(turns, 1)), ask)})
-	if err != nil {
-		return ask, "", resp.Usage, err
-	}
-	out := strings.TrimSpace(resp.Text)
-	if out == "" { // no turn: the Messages API refuses an empty assistant message
-		return ask, "", resp.Usage, fmt.Errorf("meeting: empty summary")
-	}
-	return ask, out, resp.Usage, nil
-}
-
-// summaryInTurns summarises transcriptRecord's windows one after another,
-// each as the next turn after turns (the windows summarised while the
-// meeting recorded); the summary is the last answer.
-func summaryInTurns(ctx context.Context, chat SummaryChat, template, mainLanguage string, turns []llm.Message, transcriptRecord string, window int) (Summary, error) {
-	if chat == nil {
-		return Summary{}, fmt.Errorf("meeting: no language model")
-	}
-	units := SummaryWindows(strings.TrimSpace(transcriptRecord), window)
-	if len(units) == 0 && len(turns) == 0 {
-		return Summary{}, fmt.Errorf("meeting: empty transcript")
-	}
-	turns = slices.Clone(turns)
-	for _, u := range units {
-		ask, out, _, err := summaryTurn(ctx, chat, template, mainLanguage, turns, u)
-		if err != nil {
-			return Summary{}, err
-		}
-		turns = append(turns, ask, llm.Message{Role: llm.Assistant, Content: out})
-	}
-	return ParseSummary(turns[len(turns)-1].Content)
 }
 
 func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window, together int) ([]string, error) {

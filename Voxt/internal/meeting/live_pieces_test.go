@@ -2,7 +2,6 @@ package meeting
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -152,32 +151,6 @@ func TestLivePiecesOff(t *testing.T) {
 	}
 }
 
-// TestCorrectionLandedLooksAtTheSummary: once a batch corrected while
-// recording lands, the summary looks at the lines that settled, without
-// waiting for another piece (the meeting may have gone quiet).
-func TestCorrectionLandedLooksAtTheSummary(t *testing.T) {
-	m, _, _ := correctFixture(t)
-	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
-	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 4} }
-	o := m.startCorrectOverlap("m")
-	looked := make(chan bool, 1)
-	o.landed = func() {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		looked <- o.fixed["Box one"] != ""
-	}
-	m.cfg.correctOverlap = o
-	m.feedCorrection("m", []Segment{{Text: "Box one"}, {Text: "Box two"}, {Text: "Box three"}})
-	select {
-	case fixed := <-looked:
-		if !fixed {
-			t.Error("the summary looked before the batch's lines were corrected")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the summary never looked after the correction landed")
-	}
-}
-
 // TestFeedCorrection: the lines of a piece recognised while recording
 // are corrected as the piece comes, another meeting's are not, and the
 // final pass's speculation skips the lines asked.
@@ -259,11 +232,11 @@ func TestSystemTrackLiveWithoutMTD(t *testing.T) {
 	}
 	m.cfg.DiarizerReady = func() bool { return ready }
 	l := m.startLivePieces("m1", ModeMeeting)
-	if l == nil || !l.has(SourceSystem) || !l.all {
+	if l == nil || !l.has(SourceSystem) || !l.has(SourceMic) {
 		t.Fatalf("pieces %+v, want both tracks while recording without MTD", l)
 	}
 	ready = true
-	if l := m.startLivePieces("m1", ModeMeeting); l == nil || l.has(SourceSystem) || l.all {
+	if l := m.startLivePieces("m1", ModeMeeting); l == nil || l.has(SourceSystem) {
 		t.Errorf("pieces %+v, want the system track left to MTD", l)
 	}
 }
@@ -278,23 +251,5 @@ func TestPiecePunctuationOnlyDropped(t *testing.T) {
 	}
 	if got := sanitizeSegmentText("好。", asr.FileRequest{}, true); got != "好。" {
 		t.Errorf("a word with its full stop: %q", got)
-	}
-}
-
-// TestQuietTrackKeepsTheWindowsMoving: while the other side says nothing,
-// its stream still cuts pieces, empty ones, so its track moves on and the
-// microphone's lines settle for the summary instead of waiting for the end.
-func TestQuietTrackKeepsTheWindowsMoving(t *testing.T) {
-	l := &livePieces{meeting: "m", all: true, tracks: map[Source]*pieceTrack{SourceMic: {}, SourceSystem: {}}}
-	o := &correctionOverlap{meeting: "m", fixed: map[string]string{}}
-	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
-	for i := 0; i < 12; i++ { // two minutes of both tracks: the mic talks, the system track is silent
-		text := fmt.Sprintf("mic line %d", i)
-		l.add(Segment{Source: SourceMic, Start: sec(10 * i), End: sec(10 * (i + 1)), Text: text})
-		o.fixed[text] = text
-		l.add(Segment{Source: SourceSystem, Start: sec(10 * i), End: sec(10 * (i + 1))})
-	}
-	if got := len(l.settled(o)); got < 11 {
-		t.Errorf("%d mic lines settled while the other side was quiet, want all but the last", got)
 	}
 }

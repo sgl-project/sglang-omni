@@ -31,11 +31,6 @@ type livePieces struct {
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	tracks  map[Source]*pieceTrack
-	all     bool // every track is recognised in pieces: the meeting can be summarised while it records
-
-	sumMu       sync.Mutex
-	windows     []summaryWindow
-	summarising bool
 }
 
 // pieceTrack is one track's lines recognised so far, the sample they end
@@ -72,7 +67,6 @@ func (m *Manager) startLivePieces(id string, mode Mode) *livePieces {
 		cancel()
 		return nil
 	}
-	l.all = len(l.tracks) == len(mode.Sources())
 	return l
 }
 
@@ -86,9 +80,7 @@ func (m *Manager) armWhileRecording(id string, mode Mode) {
 	}
 	var o *correctionOverlap
 	if !m.cfg.Settings().NoAutoSummary {
-		if o = m.startCorrectOverlap(id); o != nil {
-			o.landed = func() { m.summariseSettled(l.ctx, l) }
-		}
+		o = m.startCorrectOverlap(id)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -154,7 +146,7 @@ func (m *Manager) overlapFor(id string) *correctionOverlap {
 }
 
 // addPiece adds a piece of a track's stream to the meeting's pieces, then
-// corrects its lines and summarises what has settled.
+// corrects its lines.
 func (m *Manager) addPiece(seg Segment, expected *track) {
 	m.mu.Lock()
 	l := m.cfg.livePieces
@@ -164,7 +156,6 @@ func (m *Manager) addPiece(seg Segment, expected *track) {
 		return
 	}
 	m.feedCorrection(l.meeting, []Segment{seg})
-	m.summariseSettled(l.ctx, l) // the other track may have held lines back
 }
 
 // add appends seg to its track's lines while they carry on without a gap;
@@ -269,7 +260,7 @@ func (l *livePieces) has(src Source) bool {
 	return l.tracks[src] != nil
 }
 
-// discard stops the summary windows in flight: the meeting is over.
+// discard stops the pieces' work in flight: the meeting is over.
 func (l *livePieces) discard() {
 	if l != nil {
 		l.cancel()

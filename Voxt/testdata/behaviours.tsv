@@ -14,8 +14,6 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySen
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionBatchesAlone	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionKeepsWhatWasSaid	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionLargeGlossaryInUserMessage	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsAsTurns	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestNoSummaryAheadOfTheEnd	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEveryTuningRowTested	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPieceTuningTakesEffect	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEarlyPieceTuningTakesEffect	none
@@ -38,7 +36,6 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalize
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSystemTrackLiveWithoutMTD	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecePunctuationOnlyDropped	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalPassLogsItsSteps	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestQuietTrackKeepsTheWindowsMoving	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveSystemTrackSkipsMTD	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesForMeetings	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesLeaveTheRestToTheFinalPass	none
@@ -48,8 +45,6 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesPl
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesStopAtAGap	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesOff	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestFeedCorrection	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionLandedLooksAtTheSummary	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWhileRecording	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningTextInTips	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanWhenShortNames	none
 Language model output limit and warm-up	L	TestOutputPerInput	none
@@ -188,3 +183,5 @@ Meeting summary types out	L	TestSummaryReadsTheMeetingInOrder	none
 Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryTypesOutOnce	The spinner and the ticking are checked on screenshots only
 Meeting detail shows the work left and how long it has taken	L	TestMeetingViewStateGolden	none
 Meeting detail shows the work left and how long it has taken	L	TestMeetingFinishingTimerStart	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWholeMeetingInOneRequest	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryFallsBackToWindows	none

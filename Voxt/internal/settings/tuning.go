@@ -48,7 +48,6 @@ type CleanTuning struct {
 type MeetingTuning struct {
 	CorrectThinking    string `json:"correctThinking,omitempty"`    // "" = "low"
 	SummaryWindowWords int    `json:"summaryWindowWords,omitempty"` // 3,000 words
-	SummarySeparate    bool   `json:"summarySeparate,omitempty"`    // each window alone, then joined, not as turns
 	OverlapOnLocalLLM  bool   `json:"overlapOnLocalLLM,omitempty"`  // correct during the final pass with a model on this Mac
 	AfterStop          bool   `json:"afterStop,omitempty"`          // recognise, correct and summarise only once the meeting ends
 }

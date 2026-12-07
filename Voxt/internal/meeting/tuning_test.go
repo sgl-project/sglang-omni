@@ -137,28 +137,19 @@ func TestCorrectionBatchesAlone(t *testing.T) {
 	}
 }
 
-// TestSummaryWindowTuned: a transcript longer than the summary window the
-// user set is summarised in several requests; by default in one.
+// TestSummaryWindowTuned: the window setting is the chunk size for a
+// meeting the model refuses whole; with Voxt's own (3,000 words) this
+// short meeting is one chunk, the whole again, and stays refused.
 func TestSummaryWindowTuned(t *testing.T) {
-	line := strings.Repeat("Box ships today. ", 10)
 	for _, c := range []struct {
-		window, atLeast int
-	}{{0, 1}, {40, 2}} {
-		m, _, chat := correctFixture(t,
-			store.MeetingSegment{Idx: -1, Source: store.SegmentMic, Speaker: "me", Text: line},
-			store.MeetingSegment{Idx: -1, Source: store.SegmentMic, Speaker: "me", Text: line},
-			store.MeetingSegment{Idx: -1, Source: store.SegmentMic, Speaker: "me", Text: line},
-		)
+		window int
+		ok     bool
+	}{{0, false}, {15, true}} {
+		m, _, chat := summaryFixture(t, 9)
 		m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{SummaryWindowWords: c.window} }
-		m.correctAndSummarize(context.Background(), "m")
-		summaries := 0
-		for _, req := range chat.reqs {
-			if req.Messages[0].Role != llm.System {
-				summaries++
-			}
-		}
-		if c.window == 0 && summaries != 1 || summaries < c.atLeast {
-			t.Errorf("window %d: %d summary requests", c.window, summaries)
+		chat.fail = func(q string) bool { return strings.Contains(q, "line0 ") && strings.Contains(q, "line8 ") }
+		if err := m.GenerateMeetingSummary(context.Background(), "m"); (err == nil) != c.ok {
+			t.Errorf("window %d: err %v after %d requests", c.window, err, len(chat.prompts))
 		}
 	}
 }

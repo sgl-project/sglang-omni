@@ -689,7 +689,7 @@
             {
               "key": "meeting.window",
               "title": "Summary chunk size",
-              "help": "A longer transcript is summarised in chunks of this size, each reading the summary of the one before; summarised on its own, the chunks are joined in a last step.",
+              "help": "The summary reads the whole meeting in one request. Only when the model cannot take it all, the transcript is summarised in chunks of this size, each on its own, then joined.",
               "kind": "number",
               "value": 3000,
               "lo": 500,
@@ -700,29 +700,11 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Fewer chunks: the summary sees more at once, which needs a model with a larger context."
+                  "text": "Fewer chunks when the meeting does not fit: the summary sees more at once."
                 },
                 {
                   "label": "Lower",
-                  "text": "More chunks and requests; points far apart meet only through the summary so far."
-                }
-              ],
-              "stage": "Affects reading the input (prefill)"
-            },
-            {
-              "key": "meeting.summarySeparate",
-              "title": "Summarise each chunk on its own",
-              "help": "How the chunks of a long meeting go to the language model for its summary.",
-              "kind": "switch",
-              "default": "Default: off",
-              "effects": [
-                {
-                  "label": "Turned on",
-                  "text": "Each chunk is summarised alone, several at once, and the summaries are joined in a last step."
-                },
-                {
-                  "label": "Turned off",
-                  "text": "The chunks go as turns of one conversation: each answer is the summary so far, and the last one is the summary, with no joining step."
+                  "text": "More chunks and requests when the meeting does not fit; points far apart meet only in the joining step."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
@@ -770,23 +752,11 @@
               "blocks": [
                 {
                   "from": 0,
-                  "size": 0.25
-                },
-                {
-                  "from": 0.25,
-                  "size": 0.25
-                },
-                {
-                  "from": 0.5,
-                  "size": 0.25
-                },
-                {
-                  "from": 0.75,
-                  "size": 0.25,
+                  "size": 1,
                   "dark": true
                 }
               ],
-              "note": "The summary is written in 4 windows, each reading the summary of the one before."
+              "note": "The summary is written in one request; a model that cannot take the whole meeting gets it in 4 windows, then joined."
             }
           ]
         }

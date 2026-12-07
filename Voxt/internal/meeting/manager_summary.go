@@ -37,16 +37,9 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	for _, row := range segs {
 		live = append(live, storeSegmentToMeeting(row))
 	}
-	byStart := slices.Clone(live)
-	slices.SortStableFunc(byStart, func(a, b Segment) int { return int(a.Start - b.Start) })
-	done, used := m.liveWindows(meetingID, byStart)
-	rest := live[:0:0] // in the order it was said: the store keeps each track's lines together
-	for _, s := range byStart {
-		if !used[keyOf(s)] {
-			rest = append(rest, s)
-		}
-	}
-	record := TranscriptRecord(rest, names)
+	// in the order it was said: the store keeps each track's lines together
+	slices.SortStableFunc(live, func(a, b Segment) int { return int(a.Start - b.Start) })
+	record := TranscriptRecord(live, names)
 	tpl := m.cfg.Settings().Prompt
 	mainLang := m.mainLanguage()
 	if activeID == meetingID {
@@ -58,16 +51,13 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 		m.mu.Unlock()
 		m.notify(s)
 	}
-	window := settings.Or(m.cfg.tuning().SummaryWindowWords, summaryWindowWords)
-	var sum Summary
-	if m.cfg.tuning().SummarySeparate {
-		sum, err = summaryAfter(ctx, chat, tpl, mainLang, windowOutputs(done), record, window, m.cfg.together())
-	} else {
-		sum, err = summaryInTurns(ctx, chat, tpl, mainLang, windowTurns(done), record, window)
-		if c := llm.Code(err); c == llm.CodeContextLength || c == llm.CodeBadRequest {
-			// One window at a time, then joined: no request holds more than a window.
-			sum, err = summaryAfter(ctx, chat, tpl, mainLang, windowOutputs(done), record, window, m.cfg.together())
-		}
+	// The whole meeting in one request: windows summarised on their own and
+	// joined, or as turns, lose its start (behavior.md 5.31c). Only a
+	// transcript the model cannot take goes window by window.
+	sum, err := generateSummary(ctx, chat, tpl, mainLang, record, wholeMeeting, 1)
+	if c := llm.Code(err); c == llm.CodeContextLength || c == llm.CodeBadRequest {
+		window := settings.Or(m.cfg.tuning().SummaryWindowWords, summaryWindowWords)
+		sum, err = generateSummary(ctx, chat, tpl, mainLang, record, window, m.cfg.together())
 	}
 	if err != nil {
 		if activeID == meetingID {

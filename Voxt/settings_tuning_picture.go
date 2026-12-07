@@ -56,7 +56,7 @@ func tuningPicture(translator *i18n.Translator, group int, rows []tuningRowViewS
 	case 1:
 		return []tuningBarViewState{partsBar(translator, num["clean.partWords"], num["clean.together"]), turnsBar(translator, on["clean.separate"])}
 	case 2:
-		return meetingBars(translator, num["meeting.window"], on["meeting.summarySeparate"])
+		return meetingBars(translator, num["meeting.window"])
 	}
 	return nil
 }
@@ -110,29 +110,14 @@ func turnsBar(translator *i18n.Translator, separate bool) tuningBarViewState {
 	return bar
 }
 
-// meetingBars is the one-hour meeting: its correction requests, each as
-// tall as what it reads (with turns, every request before it), and its
-// summary windows, joined by a last step.
-func meetingBars(translator *i18n.Translator, window float64, summarySeparate bool) []tuningBarViewState {
+// meetingBars is the one-hour meeting's summary: one request; the
+// windows only for a model that cannot take the whole meeting.
+func meetingBars(translator *i18n.Translator, window float64) []tuningBarViewState {
 	windows := int(math.Ceil(pictureMeetingLines * pictureLineWords / max(window, 1)))
-	summary := tuningBarViewState{Label: translator.T("Summary"), Note: translator.T("The summary is written in one request.")}
-	if windows == 1 {
-		summary.Blocks = []tuningBlockViewState{{Size: 1, Dark: true}}
-		return []tuningBarViewState{summary}
+	summary := tuningBarViewState{Label: translator.T("Summary"), Note: translator.T("The summary is written in one request."),
+		Blocks: []tuningBlockViewState{{Size: 1, Dark: true}}}
+	if windows > 1 {
+		summary.Note = translator.T("The summary is written in one request; a model that cannot take the whole meeting gets it in %d windows, then joined.", windows)
 	}
-	if !summarySeparate {
-		// As turns: each window reads the summary of the one before, and its answer is the summary so far.
-		for i := range windows {
-			summary.Blocks = append(summary.Blocks, tuningBlockViewState{From: float64(i) / float64(windows), Size: 1 / float64(windows), Dark: i == windows-1})
-		}
-		summary.Note = translator.T("The summary is written in %d windows, each reading the summary of the one before.", windows)
-		return []tuningBarViewState{summary}
-	}
-	share := 0.8 / float64(windows)
-	for i := range windows {
-		summary.Blocks = append(summary.Blocks, tuningBlockViewState{From: float64(i) * share, Size: share})
-	}
-	summary.Blocks = append(summary.Blocks, tuningBlockViewState{From: 0.8, Size: 0.2, Dark: true})
-	summary.Note = translator.T("The summary is written in %d windows, then joined.", windows)
 	return []tuningBarViewState{summary}
 }

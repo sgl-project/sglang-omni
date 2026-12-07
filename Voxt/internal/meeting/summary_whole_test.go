@@ -1,0 +1,107 @@
+package meeting
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+)
+
+// summaryChat answers each summary request with a summary and keeps the
+// prompts; fail refuses a request with a 400 (why, or a context-length
+// one when empty).
+type summaryChat struct {
+	mu      sync.Mutex
+	prompts []string
+	fail    func(prompt string) bool
+	why     string
+}
+
+func (c *summaryChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	q := req.Messages[len(req.Messages)-1].Content
+	c.prompts = append(c.prompts, q)
+	if c.fail != nil && c.fail(q) {
+		return llm.Response{}, llm.HTTPError("p", "m", 400, cmp.Or(c.why, "maximum context length exceeded"), 0)
+	}
+	return llm.Response{Text: fmt.Sprintf(`{"transcript_summary":{"title":"T","content":"summary %d"},"todo_list":[]}`, len(c.prompts))}, nil
+}
+
+// summaryFixture is a meeting of n lines, with summary windows of three
+// lines should the whole meeting not fit.
+func summaryFixture(t *testing.T, n int) (*Manager, store.Meetings, *summaryChat) {
+	var rows []store.MeetingSegment
+	for i := range n {
+		rows = append(rows, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Speaker: "me", StartMS: int64(i) * 1000, EndMS: int64(i)*1000 + 500, Text: fmt.Sprintf("line%d word word word", i), Final: true})
+	}
+	m, repo, _ := correctFixture(t, rows...)
+	chat := &summaryChat{}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{SummaryWindowWords: 15} }
+	return m, repo, chat
+}
+
+// TestSummaryWholeMeetingInOneRequest: the summary asks once, with the
+// whole meeting, however small the window setting: windows summarised on
+// their own and joined, or as turns, lost the meeting's start
+// (behavior.md 5.31c).
+func TestSummaryWholeMeetingInOneRequest(t *testing.T) {
+	m, repo, chat := summaryFixture(t, 9)
+	ctx := context.Background()
+	if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.prompts) != 1 || !strings.Contains(chat.prompts[0], "line0 ") || !strings.Contains(chat.prompts[0], "line8 ") {
+		t.Fatalf("%d requests, want one with the whole meeting: %q", len(chat.prompts), chat.prompts)
+	}
+	if mt, _, _ := repo.Meeting(ctx, "m"); !strings.Contains(mt.Summary, "summary 1") {
+		t.Errorf("summary %q", mt.Summary)
+	}
+}
+
+// TestSummaryFallsBackToWindows: a model that refuses the whole meeting
+// as too long (in words Voxt knows as a context limit, or a plain 400)
+// gets it window by window, then the summaries joined.
+func TestSummaryFallsBackToWindows(t *testing.T) {
+	for _, why := range []string{"", "prompt has 210000 tokens, over the 131072 allowed"} {
+		m, repo, chat := summaryFixture(t, 9)
+		chat.fail = func(q string) bool { return strings.Contains(q, "line0 ") && strings.Contains(q, "line8 ") }
+		chat.why = why
+		ctx := context.Background()
+		if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
+			t.Fatalf("refused with %q: %v", why, err)
+		}
+		if len(chat.prompts) < 3 {
+			t.Errorf("refused with %q: %d requests, want the whole, then windows", why, len(chat.prompts))
+		}
+		if mt, _, _ := repo.Meeting(ctx, "m"); !strings.Contains(mt.Summary, "summary") {
+			t.Errorf("refused with %q, no summary: %q", why, mt.Summary)
+		}
+	}
+}
+
+// TestSummaryReadsTheMeetingInOrder: the summary reads both tracks' lines
+// in the order they were said, not one track after the other as the
+// store keeps them.
+func TestSummaryReadsTheMeetingInOrder(t *testing.T) {
+	m, _, _ := correctFixture(t,
+		store.MeetingSegment{Idx: 0, Source: store.SegmentMic, Speaker: "me", StartMS: 0, EndMS: 900, Text: "first question", Final: true},
+		store.MeetingSegment{Idx: 1, Source: store.SegmentMic, Speaker: "me", StartMS: 2000, EndMS: 2900, Text: "second question", Final: true},
+		store.MeetingSegment{Idx: 2, Source: store.SegmentSystem, StartMS: 1000, EndMS: 1900, Text: "first answer", Final: true})
+	chat := &summaryChat{}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	if err := m.GenerateMeetingSummary(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	q := chat.prompts[0]
+	if a, b, c := strings.Index(q, "first question"), strings.Index(q, "first answer"), strings.Index(q, "second question"); a < 0 || !(a < b && b < c) {
+		t.Errorf("the summary read the lines out of order:\n%s", q)
+	}
+}
