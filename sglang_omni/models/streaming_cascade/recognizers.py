@@ -258,7 +258,8 @@ class OpenAITranscriptionRecognizerConfig(ComponentConfig):
     reports for the utterance; `json` suits a service without it.
     turn_end_judge asks a chat service at each speech.paused whether the
     transcript so far is the user's whole turn and marks the pause for the
-    VAD when it is; None sends no mark.
+    VAD when it is; None sends no mark, and a session that stops no later
+    than the judge's silence is not judged.
     """
 
     kind: Literal["openai_transcription"] = "openai_transcription"
@@ -385,11 +386,15 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                     transcript = asyncio.ensure_future(
                         self.send_early_transcript(bytes(pcm))
                     )
+                    judge = self.config.turn_end_judge
                     early = PauseWork(
                         transcript=transcript,
+                        # note (wenyao): A mark only shortens the VAD's stop, so a pause the VAD ends no later than the judge's silence gets no request.
                         verdict=(
                             None
-                            if self.config.turn_end_judge is None
+                            if judge is None
+                            or judge.silence_duration_ms
+                            >= chunk.payload["silence_duration_ms"]
                             else asyncio.ensure_future(
                                 self.send_pause_verdict(
                                     transcript, float(chunk.payload["t_ms"])

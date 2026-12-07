@@ -54,7 +54,7 @@ REPLY_RETIRED = "reply.retired"
 TRUNCATE = "truncate"
 SPEECH_STARTED = "speech.started"  # {"t_ms": float}
 SPEECH_STOPPED = "speech.stopped"  # {"t_ms": float}
-# {"t_ms": float}, internal: the speech fell silent for the VAD's pause_duration_ms, short of its speech.stopped
+# {"t_ms": float, "silence_duration_ms": int}, internal: the speech fell silent for the VAD's pause_duration_ms, short of its speech.stopped, which follows after silence_duration_ms of silence unless a mark shortens it
 SPEECH_PAUSED = "speech.paused"
 # {"t_ms": float}, internal: the speech went on after a speech.paused
 SPEECH_RESUMED = "speech.resumed"

@@ -96,13 +96,21 @@ def turn_detection_config(
         )
 
 
-def boundary_chunk(event: str, t_ms: float) -> TimedChunk:
+def boundary_chunk(
+    event: str, t_ms: float, silence_duration_ms: int | None = None
+) -> TimedChunk:
+    """A speech boundary at t_ms; a speech.paused also carries the silence_duration_ms after which its detector stops the utterance there."""
     return TimedChunk(
         CONTROL,
         t_ms,
         0,
         0,
-        {"type": event, "t_ms": t_ms},
+        {"type": event, "t_ms": t_ms}
+        | (
+            {}
+            if silence_duration_ms is None
+            else {"silence_duration_ms": silence_duration_ms}
+        ),
         format=(
             SESSION_CONTROL_INTERNAL
             if event in (SPEECH_PAUSED, SPEECH_RESUMED)
@@ -259,7 +267,17 @@ class VADHooks(SessionHooks):
         chunk_control_type = control_type(chunk)
         if chunk.modality == AUDIO:
             for event, boundary_time_ms in session.process_audio(chunk):
-                context.emit(boundary_chunk(event, boundary_time_ms))
+                context.emit(
+                    boundary_chunk(
+                        event,
+                        boundary_time_ms,
+                        (
+                            session.detector.config.silence_duration_ms
+                            if event == SPEECH_PAUSED
+                            else None
+                        ),
+                    )
+                )
         elif chunk_control_type == COMMIT:
             session.reset()
         elif chunk_control_type == CONFIGURE:

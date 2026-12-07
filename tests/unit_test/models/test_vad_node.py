@@ -310,25 +310,28 @@ def test_a_voice_much_quieter_than_the_last_utterance_starts_no_speech(
 
 
 def test_a_short_silence_pauses_the_speech_inside_the_graph_and_the_stop_ends_at_its_last_pause():
+    """A speech.paused carries the stop of its own session, here a client's 500 ms and not the stage's 800 ms, so a recognizer can tell whether a mark could still shorten it."""
     stage = VADStageConfig.model_validate(
         {**vad_stage().model_dump(), "factory": {"pause_duration_ms": 300}}
     )
     config = create_scheduler(**resolve_stage_typed_kwargs(stage)).session_hooks.config
-    node = Node(VADHooks(config, AnySoundIsSpeech), "a")
+    node = Node(
+        VADHooks(config, AnySoundIsSpeech),
+        "a",
+        params={"turn_detection": {"type": "server_vad", "silence_duration_ms": 500}},
+    )
     amplitude_per_100_ms = [5000] * 5 + [0] * 4 + [5000] * 3 + [0] * 10
     for unit, amplitude in enumerate(amplitude_per_100_ms):
         node.append(
             TimedChunk(AUDIO, unit * 100, 100, unit, tone(amplitude), format=PCM16)
         )
-    assert [
-        (output.payload["type"], output.payload["t_ms"], output.format)
-        for output in node.outputs
-    ] == [
-        (SPEECH_STARTED, 0, SESSION_CONTROL),
-        (SPEECH_PAUSED, 512, SESSION_CONTROL_INTERNAL),
-        (SPEECH_RESUMED, 896, SESSION_CONTROL_INTERNAL),
-        (SPEECH_PAUSED, 1216, SESSION_CONTROL_INTERNAL),
-        (SPEECH_STOPPED, 1216, SESSION_CONTROL),
+    paused = {"type": SPEECH_PAUSED, "silence_duration_ms": 500}
+    assert [(output.payload, output.format) for output in node.outputs] == [
+        ({"type": SPEECH_STARTED, "t_ms": 0}, SESSION_CONTROL),
+        ({**paused, "t_ms": 512}, SESSION_CONTROL_INTERNAL),
+        ({"type": SPEECH_RESUMED, "t_ms": 896}, SESSION_CONTROL_INTERNAL),
+        ({**paused, "t_ms": 1216}, SESSION_CONTROL_INTERNAL),
+        ({"type": SPEECH_STOPPED, "t_ms": 1216}, SESSION_CONTROL),
     ]
 
 
