@@ -3,10 +3,13 @@ package meeting
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -89,7 +92,9 @@ func (e *emptyOnceChat) Chat(ctx context.Context, req llm.Request) (llm.Response
 // meeting records are turns of one conversation, as a dictation's pieces
 // are cleaned up: each carries the ones before it, an empty answer is no
 // turn (the Messages API refuses an empty assistant message), and the
-// system prompt says that the transcript comes as several messages. After
+// system prompt says that the transcript comes as several messages, from
+// the first turn, so it is the same for every request and the service's
+// prompt cache keeps the turns before. After
 // it, every line not yet corrected joins that conversation; the lines
 // corrected while it recorded are not asked again. Cleaning up each piece
 // on its own sends no turns.
@@ -120,8 +125,11 @@ func TestCorrectionTurnsLikeDictation(t *testing.T) {
 					t.Errorf("an empty answer went along as a turn")
 				}
 			}
-			if turns := len(req.Messages) > 2; turns != strings.Contains(req.Messages[0].Content, correctionTurns) {
-				t.Errorf("separate %t: %d messages, the system prompt says otherwise", separate, len(req.Messages))
+			if req.Messages[0].Content != chat.reqs[0].Messages[0].Content {
+				t.Errorf("separate %t: the system prompt changed from request to request", separate)
+			}
+			if strings.Contains(req.Messages[0].Content, correctionTurns) == separate {
+				t.Errorf("separate %t: the system prompt says otherwise about turns", separate)
 			}
 		}
 		// Three pieces: a's answer is empty, so b has no turn and c has b's.
@@ -215,4 +223,48 @@ func TestSummarySmallWindowEnds(t *testing.T) {
 	if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 2000, 1); err != nil {
 		t.Fatalf("after %d requests: %v", chat.n, err)
 	}
+}
+
+// TestCorrectionLargeGlossaryInUserMessage: a dictionary too large to send
+// whole sends each batch's terms in its user message, as dictation does,
+// so the system prompt is the same for every batch.
+func TestCorrectionLargeGlossaryInUserMessage(t *testing.T) {
+	m, _, _ := correctFixture(t,
+		store.MeetingSegment{Idx: 0, Source: store.SegmentMic, Text: "Term1 is here"},
+		store.MeetingSegment{Idx: 1, Source: store.SegmentMic, Text: "Term2 is here"},
+	)
+	var terms []compose.Term
+	for i := range compose.GlossaryAllUpTo + 5 {
+		terms = append(terms, compose.Term{Term: fmt.Sprintf("Term%d", i)})
+	}
+	m.cfg.Context = func(context.Context) TranscriptContext { return TranscriptContext{Terms: terms} }
+	chat := &recordChat{}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{CorrectBatchLines: 1, Together: 1} }
+	if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.reqs) != 2 {
+		t.Fatalf("%d requests, want 2", len(chat.reqs))
+	}
+	a, b := chat.reqs[0].Messages, chat.reqs[1].Messages
+	if a[0].Content != b[0].Content || strings.Contains(a[0].Content, "Term1") {
+		t.Errorf("the system prompt carries the batch's terms:\n%s\n---\n%s", a[0].Content, b[0].Content)
+	}
+	if user := a[len(a)-1].Content; !strings.Contains(user, "- Term1") || strings.Contains(user, "- Term2") {
+		t.Errorf("first batch's user message: %s", user)
+	}
+}
+
+// recordChat keeps the requests and corrects nothing.
+type recordChat struct {
+	mu   sync.Mutex
+	reqs []llm.Request
+}
+
+func (r *recordChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reqs = append(r.reqs, req)
+	return llm.Response{Text: "[]"}, nil
 }

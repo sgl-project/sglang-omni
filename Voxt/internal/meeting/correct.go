@@ -49,6 +49,10 @@ const correctionResponse = `Answer with only a JSON array, one item for each lin
 // messages, as compose.TurnsNote does for a dictation's pieces.
 const correctionTurns = `The transcript comes as several user messages, in the order it was said, and your answers to the earlier ones are already in the conversation. Answer only for the lines of the last message.`
 
+// correctionGlossaryUser is the system prompt's line for a dictionary
+// whose terms come in the user message.
+const correctionGlossaryUser = `The user message may start with a glossary of the terms its lines mention, before the JSON array: write those terms as it gives them.`
+
 const correctPrompt = correctionRequest + "\n\n" + DefaultCorrectionStyle + "\n\n" + correctionResponse
 
 // correctionThinking bounds the reasoning a reasoning model does before
@@ -220,15 +224,18 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	if effort := c.tuning.CorrectThinking; effort != "" {
 		thinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: effort, Cap: true}
 	}
-	ask := llm.Message{Role: llm.User, Content: string(user)}
 	var turns []llm.Message
 	if c.turns != nil {
 		turns = c.turns()
 	}
-	system := correctSystem(tc, text.String(), style)
-	if len(turns) > 0 {
+	// The system prompt stays the same from batch to batch, so the service's
+	// prompt cache keeps the turns before: the pieces' conversation says so
+	// from its first turn, as a dictation's does (compose.TurnsNote).
+	system, glossary := correctSystem(tc, text.String(), style)
+	if c.keep != nil || len(turns) > 0 {
 		system += "\n\n" + correctionTurns
 	}
+	ask := llm.Message{Role: llm.User, Content: glossary + string(user)}
 	msgs := append([]llm.Message{{Role: llm.System, Content: system}}, turns...)
 	start := c.now()
 	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: append(msgs, ask)})
@@ -247,8 +254,11 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	return got, nil
 }
 
-// correctSystem is the system prompt: the rules, then the user's context.
-func correctSystem(tc TranscriptContext, text, style string) string {
+// correctSystem is the system prompt: the rules, then the user's context;
+// and what opens a batch's user message. A dictionary too large to send
+// whole sends the terms text mentions there, as dictation does, so the
+// system prompt is the same for every batch.
+func correctSystem(tc TranscriptContext, text, style string) (string, string) {
 	prompt := correctPrompt
 	if style = strings.TrimSpace(style); style != "" {
 		prompt = correctionRequest + "\n\n" + style + "\n\n" + correctionResponse
@@ -257,13 +267,17 @@ func correctSystem(tc TranscriptContext, text, style string) string {
 	if s := strings.TrimSpace(tc.Speech); s != "" {
 		parts = append(parts, "What the meeting is about, in the user's words:\n"+s)
 	}
-	if g := compose.Glossary(tc.Terms, text, compose.English); g != "" {
+	var user string
+	if g := compose.Glossary(tc.Terms, "", compose.English); g != "" { // the whole dictionary: it is small
 		parts = append(parts, "Glossary:\n"+g)
+	} else if g := compose.Glossary(tc.Terms, text, compose.English); g != "" {
+		parts = append(parts, correctionGlossaryUser)
+		user = "Glossary of the terms in these lines:\n" + g + "\n\n"
 	}
 	if n := strings.TrimSpace(tc.Notes); n != "" {
 		parts = append(parts, "The user's dictionary notes:\n"+n)
 	}
-	return strings.Join(parts, "\n\n")
+	return strings.Join(parts, "\n\n"), user
 }
 
 // parseCorrection reads the answer's array (bare or in a code fence);

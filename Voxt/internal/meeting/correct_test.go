@@ -106,7 +106,7 @@ func TestCorrectTranscript(t *testing.T) {
 
 func TestCorrectSystemBlankStyleUsesDefault(t *testing.T) {
 	for _, style := range []string{"", " \n\t"} {
-		if got := correctSystem(TranscriptContext{}, "Box", style); got != correctPrompt {
+		if got, _ := correctSystem(TranscriptContext{}, "Box", style); got != correctPrompt {
 			t.Fatalf("blank style %q changed the prompt:\n%s", style, got)
 		}
 	}
