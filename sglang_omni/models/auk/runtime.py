@@ -150,7 +150,7 @@ def warmup_flow(
     flow: AuKFlowMatching,
     device: torch.device,
     dtype: torch.dtype,
-    sampling: Mapping[str, int | float | tuple[float, ...] | None],
+    sampling: Mapping[str, int | float | str | tuple[float, ...] | None],
     step_graph: AuKStepCudaGraphRunner | None = None,
 ) -> None:
     """Pay the block compile, and every declared graph capture, at startup.

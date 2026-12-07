@@ -177,7 +177,13 @@ def build_auk_state(payload: StagePayload, config: AuKRuntimeConfig) -> AuKState
     stage_params = params.get("stage_params") or {}
     engine_params = stage_params.get("auk_engine") or {}
     for source in (tts_params, params, engine_params):
-        for name in ("nfe", "cfg_strength", "sway_sampling_coef", "max_seconds"):
+        for name in (
+            "nfe",
+            "cfg_strength",
+            "sway_sampling_coef",
+            "ode_method",
+            "max_seconds",
+        ):
             if source.get(name) is not None:
                 raise ValueError(f"AuK {name} is a server-level setting")
             else:

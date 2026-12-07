@@ -50,6 +50,7 @@ def models():
         )
     if not torch.cuda.is_available():
         pytest.skip("AuK checkpoint parity requires CUDA")
+    from sglang_omni.models.auk import constants as C
     from sglang_omni.models.auk.stages import (
         create_auk_engine_executor,
         create_conditioning_executor,
@@ -78,6 +79,9 @@ def models():
         checkpoint,
         device="cuda",
         gpu_id=0,
+        nfe=C.RELEASED_NFE,
+        sway_sampling_coef=C.RELEASED_SWAY_SAMPLING_COEF,
+        ode_method=C.RELEASED_ODE_METHOD,
         enable_dit_fused_qk_norm_rope=False,
     )
     decode = create_decode_executor(checkpoint, device="cuda", gpu_id=0)

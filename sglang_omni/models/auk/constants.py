@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from sglang_omni.sampling.flow_ode import FlowMethod
+
 SAMPLE_RATE: int = 24000
 VAE_DOWNSAMPLE_RATE: int = 480
 LATENT_FRAME_RATE: int = SAMPLE_RATE // VAE_DOWNSAMPLE_RATE
@@ -14,9 +16,17 @@ DEFAULT_VOICE_DESCRIPTION: str = "A clear, natural voice."
 QWEN_AUDIO_SAMPLE_RATE: int = 16000
 NO_PROMPT_AUDIO_MARKER: str = "|<no_prompt_audio>|"
 
-DEFAULT_NFE: int = 32
+# note (Zhendong Li): AB2 at 16 NFE passed the seed-tts EN and ZH quality gates
+# against the released Euler-32 recipe (sway -1) at about 40% lower latency.
+DEFAULT_NFE: int = 16
 DEFAULT_CFG_STRENGTH: float = 2.0
-DEFAULT_SWAY_SAMPLING_COEF: float = -1.0
+DEFAULT_SWAY_SAMPLING_COEF: float = -0.5
+DEFAULT_ODE_METHOD: FlowMethod = "adams_bashforth_2"
+
+# The released recipe, which the upstream parity test reproduces.
+RELEASED_NFE: int = 32
+RELEASED_SWAY_SAMPLING_COEF: float = -1.0
+RELEASED_ODE_METHOD: FlowMethod = "euler"
 
 FLASH_NFE: int = 4
 FLASH_CFG_STRENGTH: float = 0.0

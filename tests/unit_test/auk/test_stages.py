@@ -111,7 +111,14 @@ def test_engine_uses_checkpoint_sampling_recipe(monkeypatch, flash):
     flow = Mock()
     flow.sample_batch.return_value = [torch.zeros(10, 64)]
     monkeypatch.setattr(stages, "load_flow", lambda *args: flow)
-    scheduler = create_auk_engine_executor("stub", device="cpu", nfe=8, cfg_strength=3)
+    # The non-default method for base AuK, and one Flash must override.
+    scheduler = create_auk_engine_executor(
+        "stub",
+        device="cpu",
+        nfe=8,
+        cfg_strength=3,
+        ode_method="adams_bashforth_2" if flash else "euler",
+    )
     state = AuKState(
         gen_frames=10,
         conditioning=torch.zeros(6, 16),
@@ -126,8 +133,9 @@ def test_engine_uses_checkpoint_sampling_recipe(monkeypatch, flash):
     assert recipe == dict(
         steps=4 if flash else 8,
         cfg_strength=0 if flash else 3,
-        sway_sampling_coef=None if flash else -1,
+        sway_sampling_coef=None if flash else C.DEFAULT_SWAY_SAMPLING_COEF,
         t_grid=C.FLASH_T_GRID if flash else None,
+        method="euler",
     )
 
 
@@ -192,6 +200,15 @@ def test_unknown_dtype_names_are_rejected_before_the_checkpoint_is_resolved(fiel
         match=rf"AuK {field} must be one of float32, float16, bfloat16, got 'bf16'",
     ):
         create_auk_engine_executor("stub", device="cpu", **{field: "bf16"})
+
+
+def test_unknown_ode_method_is_rejected_before_the_checkpoint_is_resolved():
+    """Without warmup a misspelt method would otherwise start and fail every request."""
+    with pytest.raises(
+        ValueError,
+        match="AuK ode_method must be one of euler, adams_bashforth_2, got 'ab2'",
+    ):
+        create_auk_engine_executor("stub", device="cpu", ode_method="ab2")
 
 
 def test_backbone_dtype_is_chosen_when_the_flow_is_loaded(stages, monkeypatch):

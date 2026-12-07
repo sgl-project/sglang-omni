@@ -542,7 +542,7 @@ curl -s -X POST http://localhost:8000/v1/audio/speech \
        "seed":1234,"response_format":"wav"}' -o out.wav
 ```
 
-AuK uses 32 sampling steps by default; AuK-Flash uses its fixed four-step recipe. See the [AuK cookbook](../cookbook/auk.md) for voice cloning and speech editing through `/generate`.
+AuK uses second-order Adams-Bashforth at 16 sampling steps by default, and the released recipe is Euler at 32 steps; AuK-Flash uses its fixed four-step recipe. See the [AuK cookbook](../cookbook/auk.md) for voice cloning and speech editing through `/generate`.
 
 **Expected result:** Play `out.wav` to hear a 24 kHz recording of the input text.
 

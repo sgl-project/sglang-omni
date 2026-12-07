@@ -15,7 +15,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from sglang_omni.models.auk.dit import AuKDit
 from sglang_omni.models.auk.step_cuda_graph import AuKStepCudaGraphRunner
-from sglang_omni.sampling.flow_ode import integrate_flow
+from sglang_omni.sampling.flow_ode import FlowMethod, integrate_flow
 
 
 def request_generator(
@@ -126,6 +126,7 @@ class AuKFlowMatching(nn.Module):
         t_grid: Sequence[float] | None = None,
         step_graph: AuKStepCudaGraphRunner | None = None,
         abort_event: Event | None = None,
+        method: FlowMethod = "euler",
     ) -> list[torch.Tensor]:
         """Integrate the velocity field for a batch of requests.
 
@@ -271,7 +272,7 @@ class AuKFlowMatching(nn.Module):
                 return step(inputs, time, x)
 
         try:
-            result = integrate_flow(velocity, y0, t)
+            result = integrate_flow(velocity, y0, t, method)
             return [latent[: item.target_frames] for item, latent in zip(items, result)]
         finally:
             self.transformer.clear_cache()
