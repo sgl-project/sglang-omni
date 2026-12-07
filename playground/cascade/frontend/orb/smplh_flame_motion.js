@@ -95,19 +95,22 @@ export class MotionView {
     this.reset();
   }
 
+  loadBody() {
+    if (this.renderer !== undefined) return;
+    this.renderer = this.fetchBody()
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await response.text());
+        return MeshRenderer.create(this.canvas, parseBody(await response.arrayBuffer())) || Promise.reject(new Error("this browser has no WebGL2"));
+      })
+      .then((renderer) => (this.renderer = renderer))
+      .catch((error) => {
+        console.info(`ELLSA 2 motion is drawn as a stick figure: ${error.message}`);
+        this.renderer = null;
+      });
+  }
+
   push(event) {
-    if (this.renderer === undefined) {
-      this.renderer = this.fetchBody()
-        .then(async (response) => {
-          if (!response.ok) throw new Error(await response.text());
-          return MeshRenderer.create(this.canvas, parseBody(await response.arrayBuffer())) || Promise.reject(new Error("this browser has no WebGL2"));
-        })
-        .then((renderer) => (this.renderer = renderer))
-        .catch((error) => {
-          console.info(`ELLSA 2 motion is drawn as a stick figure: ${error.message}`);
-          this.renderer = null;
-        });
-    }
+    this.loadBody();
     if (event.response_id && this.dropped.has(event.response_id)) return;
     const responseId = event.response_id || null;
     const now = this.now();

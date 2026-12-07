@@ -15,7 +15,7 @@ const pageSource = readFileSync(new URL("./index.html", import.meta.url), "utf8"
 
 // The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock
 // and panelOptions what it constructed the panel with.
-function createApp(sessionOptions) {
+function createApp(sessionOptions, capabilities = null) {
   const sockets = [];
   const posted = [];
   const locks = [];
@@ -58,8 +58,11 @@ function createApp(sessionOptions) {
     ResizeObserver: class { observe() {} },
     Orb: class {},
     Settings: class {
-      constructor(ui, options) { panelOptions.push(options); }
-      async init() {}
+      constructor(ui, options) {
+        panelOptions.push(options);
+        this.capabilities = null;
+      }
+      async init() { this.capabilities = capabilities; }
       lock(locked) { locks.push(locked); }
       sessionOptions() { return sessionOptions; }
       micConstraint() { return {}; }
@@ -163,6 +166,22 @@ test("the page sends only output_modalities while the panel is empty and the cho
     audio: { input: { turn_detection: { type: "semantic_vad", eagerness: "high" } } },
     sglang: { sampling: { temperature: 0.2, max_new_tokens_per_unit: 128 } },
   });
+});
+
+test("a page whose server offers the ELLSA 2 motion port requests the body when it opens, and a page without the port requests none", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const requested = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    requested.push(url);
+    return { ok: false, text: async () => "no SMPL-X model" };
+  });
+  const options = { instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null };
+  createApp(options, { plugin_output_ports: [{ modality: "video", format: "jpeg_frame", params: {} }] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requested, []);
+  createApp(options, { plugin_output_ports: [{ modality: "motion", format: "smplh_flame_motion", params: { fps: 30 } }] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requested, ["/api/smplx_body"]);
 });
 
 test("with the ELLSA 2 motion port, the page queues a reply's motion frames and an interrupt drops the reply's motion", async () => {

@@ -174,6 +174,21 @@ function canvas() {
   return { calls, hidden: true, width: 640, height: 640, getContext: (type) => (type === "2d" ? context : null) };
 }
 
+test("a body that began loading before the first motion is not requested again by the motion", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const requests = [];
+  const fetchBody = () => {
+    requests.push("body");
+    return noBody();
+  };
+  const view = new MotionView(canvas(), { fetchBody, now: () => 0 });
+  view.loadBody();
+  view.push(chunk(0, 24));
+  await new Promise((resolve) => setImmediate(resolve));
+  view.push(chunk(800, 24));
+  assert.deepEqual(requests, ["body"]);
+});
+
 test("without the SMPL-X model, or with a body it cannot draw, the motion is drawn as a stick figure after one console line, and a reply's first frame still releases its audio", async (t) => {
   const info = t.mock.method(console, "info", () => {});
   const body = () => Promise.resolve({ ok: true, arrayBuffer: async () => { throw new Error("unreadable body"); } });
