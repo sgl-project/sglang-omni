@@ -180,6 +180,21 @@ func TestCardlessTranslateCardIsNotKept(t *testing.T) {
 	}
 }
 
+// TestCardlessTranslateCardDoesNotPark: a Translate card shown with its
+// card switch off stays behind on a switch; back in the session, its own
+// card shows, not the translation (VX-177).
+func TestCardlessTranslateCardDoesNotPark(t *testing.T) {
+	a := twoSessions(t, t.TempDir())
+	own := a.answer
+	a.under = own
+	a.answer = answerCard{open: true, id: "tr-1", conv: "tr-1", kind: store.KindTranslate, text: "早上好"}
+	a.switchSession(1)
+	a.switchSession(0)
+	if !a.answer.open || a.answer.conv != own.conv || a.under.open {
+		t.Errorf("back in the session it shows %s over %s, want its own card %q", cardLog(a.answer), cardLog(a.under), own.conv)
+	}
+}
+
 // TestSessionsEndWithHistoryOff: with Keep a history off nothing is
 // restored and the saved sessions are deleted, at start and at once
 // when the switch goes off; the empty card says so.

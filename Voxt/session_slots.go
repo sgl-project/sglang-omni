@@ -104,6 +104,9 @@ func (a *app) switchSlot(id int) {
 	}
 	if a.answer.open || !from.answer.open {
 		from.answer, from.under, from.followUp = a.answer, a.under, a.followUp
+		if from.answer.open && !a.inSession(from.answer.kind) {
+			from.answer, from.under = a.under, answerCard{} // a card outside the sessions stays behind: the one under it is the session's
+		}
 	}
 	to := &a.slots[n]
 	a.slot = id
