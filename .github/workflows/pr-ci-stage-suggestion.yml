@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      issues: read
       pull-requests: write
     steps:
       # SECURITY: pull_request_target runs with a write token. The default checkout is
