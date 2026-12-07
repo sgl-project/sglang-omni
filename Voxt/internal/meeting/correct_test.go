@@ -117,11 +117,11 @@ func TestCorrectSystemBlankStyleUsesDefault(t *testing.T) {
 
 // The default style keeps what a speaker said even where it looks
 // redundant: in batches of a few lines a model without thinking deleted
-// repeats, false starts and taken-back words, and wrote spoken numbers as
-// digits (behavior.md 5.31c: WER 0.143 to 0.114 on a replay).
+// repeats, false starts and taken-back words, and turned numbers from
+// words to digits or back (behavior.md 5.31c: WER 0.143 to 0.114 on a replay).
 func TestCorrectionKeepsWhatWasSaid(t *testing.T) {
 	sys, _ := correctSystem(TranscriptContext{}, "Box", "")
-	for _, want := range []string{"repeated words and phrases", "false starts", `"ten, no, twenty" stays as it is`, `"fifty", not "50"`} {
+	for _, want := range []string{"repeated words and phrases", "false starts", `"ten, no, twenty" stays as it is`, "Leave numbers in the form recognition wrote them"} {
 		if !strings.Contains(sys, want) {
 			t.Errorf("the default correction prompt lacks %q:\n%s", want, sys)
 		}

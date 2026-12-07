@@ -198,7 +198,7 @@
     ],
     "translate_selected": "Automatic (now: Simplified Chinese)",
     "no_llm": true,
-    "correction_style": "1. Fix what recognition got wrong, from the context of the meeting: words and characters that sound like the right ones, misheard names, product names and terms (write the glossary's terms as it gives them), and the punctuation.\n2. Drop only filler sounds (um, uh, 嗯, 呃) and a single word stuttered on the spot (\"I I I\" becomes \"I\"). Keep every other word as it was said, in the language it was said in, even when it looks redundant: repeated words and phrases, false starts, and the words a speaker takes back (\"ten, no, twenty\" stays as it is). Write numbers the way they were said (\"fifty\", not \"50\"). Do not rewrite, shorten, summarize, translate, merge, split, reorder or add anything.\n3. Leave a word you cannot make out as it is.",
+    "correction_style": "1. Fix what recognition got wrong, from the context of the meeting: words and characters that sound like the right ones, misheard names, product names and terms (write the glossary's terms as it gives them), and the punctuation.\n2. Drop only filler sounds (um, uh, 嗯, 呃) and a single word stuttered on the spot (\"I I I\" becomes \"I\"). Keep every other word as it was said, in the language it was said in, even when it looks redundant: repeated words and phrases, false starts, and the words a speaker takes back (\"ten, no, twenty\" stays as it is). Leave numbers in the form recognition wrote them, words or digits. Do not rewrite, shorten, summarize, translate, merge, split, reorder or add anything.\n3. Leave a word you cannot make out as it is.",
     "correction_style_reset_disabled": true
   }
 }
