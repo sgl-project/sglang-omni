@@ -250,6 +250,10 @@ def project_output(
                 and event.span_text_end >= event.text_end
             ):
                 server_event["span_text_end"] = event.span_text_end
+            else:
+                pass
+        else:
+            pass
         return server_event
     elif isinstance(event, ResponseTrace):
         server_event = dict(
