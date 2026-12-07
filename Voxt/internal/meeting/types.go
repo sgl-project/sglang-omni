@@ -136,6 +136,9 @@ type Config struct {
 	// Diarizer resolves MOSS-Transcribe-Diarize for the system track's final
 	// pass; a nil diarizer keeps the selected model's plain transcription.
 	Diarizer func(ctx context.Context) (asr.Diarizer, error)
+	// DiarizerReady says, without loading MOSS, whether Diarizer would
+	// give a diarizer; nil means it would.
+	DiarizerReady func() bool
 	// VAD finds speech regions for the final pass; nil uses energy analysis.
 	VAD vad.Model
 	// Compress writes a kept recording's WAV as AAC at out once the meeting

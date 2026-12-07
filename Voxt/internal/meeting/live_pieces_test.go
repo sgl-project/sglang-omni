@@ -244,3 +244,25 @@ func TestPieceEchoDropped(t *testing.T) {
 		t.Errorf("lines %+v, want the echo dropped", head)
 	}
 }
+
+// TestSystemTrackLiveWithoutMTD: a meeting whose MTD is not ready (not
+// installed, or a language it does not know) recognises the system track
+// while it records, like the microphone's; with MTD ready the system track
+// waits for it at the end.
+func TestSystemTrackLiveWithoutMTD(t *testing.T) {
+	m, _, _ := liveFixture(t, settings.MeetingTuning{})
+	ready := false
+	m.cfg.Diarizer = func(context.Context) (asr.Diarizer, error) {
+		t.Error("MTD loaded when the recording started")
+		return nil, nil
+	}
+	m.cfg.DiarizerReady = func() bool { return ready }
+	l := m.startLivePieces("m1", ModeMeeting)
+	if l == nil || !l.has(SourceSystem) || !l.all {
+		t.Fatalf("pieces %+v, want both tracks while recording without MTD", l)
+	}
+	ready = true
+	if l := m.startLivePieces("m1", ModeMeeting); l == nil || l.has(SourceSystem) || l.all {
+		t.Errorf("pieces %+v, want the system track left to MTD", l)
+	}
+}

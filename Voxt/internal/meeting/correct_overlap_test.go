@@ -358,3 +358,18 @@ func TestStartCorrectOverlapGates(t *testing.T) {
 		t.Fatal("no language model, no overlap")
 	}
 }
+
+// A system track recognised while the meeting recorded is finished
+// without MTD, even when MTD became ready during the meeting.
+func TestLiveSystemTrackSkipsMTD(t *testing.T) {
+	ctx, cfg, _, mt, _ := overlapFixture(t, 3, 3, []string{"mic one", "mic two"}, []string{"system one", "system two"})
+	d := &seqDiarizer{}
+	cfg.Diarizer = func(context.Context) (asr.Diarizer, error) { return d, nil }
+	cfg.livePieces = &livePieces{meeting: mt.ID, tracks: map[Source]*pieceTrack{SourceMic: {}, SourceSystem: {}}}
+	if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.requests) != 0 {
+		t.Errorf("%d MTD requests for a track recognised while recording", len(d.requests))
+	}
+}

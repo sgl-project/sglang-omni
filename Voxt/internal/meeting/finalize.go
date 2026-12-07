@@ -74,7 +74,8 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		if !ok {
 			continue // its error is first's
 		}
-		if src == SourceSystem && mode.Diarize() && holdRelease != nil {
+		diarize := mode.Diarize() && !live.has(src)
+		if src == SourceSystem && diarize && holdRelease != nil {
 			// MTD cannot start until the selected speech model's hold lets its server stop.
 			holdRelease()
 			holdRelease = nil
@@ -93,7 +94,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 			speech = ts.speech
 		}
 		head, after := live.take(src, speech)
-		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, mode.Diarize(), head, after, func(p float64) {
+		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, diarize, head, after, func(p float64) {
 			if onProgress != nil {
 				onProgress(from + p*share)
 			}

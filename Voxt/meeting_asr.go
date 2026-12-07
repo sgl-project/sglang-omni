@@ -47,21 +47,30 @@ func (a *app) meetingMTDInstalled() bool {
 	return false
 }
 
-func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
+// meetingMTDReady says whether meetingDiarizer would give MOSS, without
+// loading it: installed, and the meeting's language one MTD knows.
+func (a *app) meetingMTDReady() bool {
 	if !a.meetingMTDInstalled() {
-		return nil, nil
+		return false
 	}
 	// MTD knows only zh and en: a meeting in another language keeps the
 	// selected model's transcription instead of a wrong-language one. An
 	// empty hint means the language is unknown (SpeechLang stays empty on
 	// purpose, #3398), so the same call.
-	if l := cmp.Or(a.prefs.Features.Meeting.Lang, session.SpeechLang(a.prefs, i18n.Locale())); l != "" {
-		if spec, ok := omni.Lookup(models.ASRMoss); ok {
-			if _, fit := lang.Match(spec.Languages, l); !fit {
-				return nil, nil
-			}
+	l := cmp.Or(a.prefs.Features.Meeting.Lang, session.SpeechLang(a.prefs, i18n.Locale()))
+	if l == "" {
+		return false
+	}
+	if spec, ok := omni.Lookup(models.ASRMoss); ok {
+		if _, fit := lang.Match(spec.Languages, l); !fit {
+			return false
 		}
-	} else {
+	}
+	return true
+}
+
+func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
+	if !a.meetingMTDReady() {
 		return nil, nil
 	}
 	p, opened, err := a.local.ASR(ctx, models.ASRMoss)

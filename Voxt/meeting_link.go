@@ -64,10 +64,11 @@ func (a *app) openMeetings() {
 		ASR: func(ctx context.Context, src meeting.Source) (meeting.TrackASR, error) {
 			return a.meetingTrackASR(ctx, src)
 		},
-		Diarizer: a.meetingDiarizer,
-		VAD:      a.meetingVAD(),
-		Compress: macx.EncodeAAC,
-		Decode:   macx.ReadAudioFile,
+		Diarizer:      a.meetingDiarizer,
+		DiarizerReady: a.meetingMTDReady,
+		VAD:           a.meetingVAD(),
+		Compress:      macx.EncodeAAC,
+		Decode:        macx.ReadAudioFile,
 		LLM: func(ctx context.Context, id string) (meeting.SummaryChat, error) {
 			chat, _, err := a.local.LLM(ctx, id)
 			return chat, err

@@ -49,7 +49,8 @@ type pieceTrack struct {
 
 // startLivePieces collects the lines of the tracks of the meeting id
 // whose stream cuts pieces (TrackASR.Pieces) while it records; the
-// system track of a diarised meeting waits for MTD at the end, and nil
+// system track of a diarised meeting waits for MTD at the end when MTD is
+// ready (installed, in the meeting's language), and nil
 // means no track qualifies or the meeting works only after it stops.
 func (m *Manager) startLivePieces(id string, mode Mode) *livePieces {
 	if !m.cfg.whileRecording() || m.cfg.ASR == nil {
@@ -58,7 +59,7 @@ func (m *Manager) startLivePieces(id string, mode Mode) *livePieces {
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &livePieces{meeting: id, ctx: ctx, cancel: cancel, tracks: map[Source]*pieceTrack{}}
 	for _, src := range mode.Sources() {
-		if src == SourceSystem && mode.Diarize() && m.cfg.Diarizer != nil {
+		if src == SourceSystem && mode.Diarize() && m.cfg.Diarizer != nil && (m.cfg.DiarizerReady == nil || m.cfg.DiarizerReady()) {
 			continue
 		}
 		ta, err := m.cfg.ASR(ctx, src)
@@ -258,6 +259,17 @@ func (l *livePieces) take(src Source, speech []vad.Segment) ([]Segment, int) {
 }
 
 // discard stops the summary windows in flight: the meeting is over.
+// has says whether the track's lines came in while it recorded; the
+// final pass then only finishes them, without MTD.
+func (l *livePieces) has(src Source) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.tracks[src] != nil
+}
+
 func (l *livePieces) discard() {
 	if l != nil {
 		l.cancel()
