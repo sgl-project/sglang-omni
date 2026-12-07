@@ -13,6 +13,24 @@ Startup uses one GPU. Preprocessing runs on the CPU. The audio encoder and the l
 sgl-omni serve --model-path inclusionAI/Ming-3.0-asr-tiny
 ```
 
+### Ascend NPU
+
+Start the server with the NPU pipeline configuration, selecting the checkpoint with `--model-path`:
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0 sgl-omni serve \
+  --model-path inclusionAI/Ming-3.0-asr-tiny \
+  --config examples/configs/ming3_asr_npu.yaml \
+  --port 8000
+```
+
+- Preprocessing stays on the CPU; the Whisper encoder and the language model share one NPU device.
+- The language model uses SGLang's `ascend` attention backend and PyTorch sampling. Decode graphs stay enabled; prefill graph capture is disabled because a multi-request prefill replay reuses one request's batch metadata on Ascend. `torch.compile` stays off.
+- The DSpark draft is CUDA-only, so the NPU stage runs without speculative decoding.
+- The Ascend fused MoE runner does not apply `routed_scaling_factor`, and the model layer applies it only on A2A paths. The model scales the expert output in fp32 instead of folding the factor into the bf16 top-k weights, which rounds the factor at every layer and drifts from the CUDA reference.
+- The audio encoder uses `torch_npu.npu_gelu` in fp32, which implements the erf definition. Ascend maps `GELU(approximate="none")` to the tanh variant, which drifts from the CUDA reference.
+- Validated on Ascend 910.
+
 Send one audio file to `POST /v1/audio/transcriptions`. The examples below use `tests/data/query_to_cars.wav` and return `how many cars are there in the picture`.
 
 ## DSpark decoding
