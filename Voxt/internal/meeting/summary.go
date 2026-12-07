@@ -414,14 +414,14 @@ func summaryAfter(ctx context.Context, chat SummaryChat, template, mainLanguage 
 const summaryNext = "Here is the next part of the same meeting's transcript. Write the summary of the whole meeting so far, the parts before included, in the same format and language as your last answer.\n\nTranscript:\n"
 
 // summaryTurn asks for the summary of a window as the next turn after
-// turns: the whole prompt for the first, so a meeting of one window asks
-// as before, then summaryNext.
+// turns (the Recent ones): the whole prompt for the first, so a meeting
+// of one window asks as before, then summaryNext.
 func summaryTurn(ctx context.Context, chat SummaryChat, template, mainLanguage string, turns []llm.Message, text string) (llm.Message, string, error) {
 	ask := llm.Message{Role: llm.User, Content: RenderSummaryPrompt(template, mainLanguage, text)}
 	if len(turns) > 0 {
 		ask.Content = summaryNext + text
 	}
-	resp, err := chat.Chat(ctx, llm.Request{Messages: append(slices.Clone(turns), ask)})
+	resp, err := chat.Chat(ctx, llm.Request{Messages: append(slices.Clone(llm.Recent(turns)), ask)})
 	if err != nil {
 		return ask, "", err
 	}
