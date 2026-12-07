@@ -62,8 +62,7 @@ class ExpertFp8Config(QuantizationConfig):
 
     @classmethod
     def get_min_capability(cls) -> int:
-        # Same floor as Fp8Config, which the experts run under.
-        return 80
+        return cls().expert_fp8_config.get_min_capability()
 
     @staticmethod
     def get_config_filenames() -> list[str]:

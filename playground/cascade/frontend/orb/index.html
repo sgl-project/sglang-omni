@@ -76,16 +76,30 @@
     .orb.has-gl::before { display: none; }
     .status-line { min-height: 1.3em; color: var(--muted); font-size: .9rem; text-align: center; }
     .caption {
-      --above: 0em; --below: 0em;
+      --above: 0em;
       width: min(560px, 100%); min-height: 3.3em; margin: -12px 0 0; color: var(--text); font-size: 1.05rem; line-height: 1.65; text-align: center;
       overflow: hidden; transition: opacity 500ms ease;
-      -webkit-mask-image: linear-gradient(transparent, #000 var(--above), #000 calc(100% - var(--below)), transparent);
-      mask-image: linear-gradient(transparent, #000 var(--above), #000 calc(100% - var(--below)), transparent);
+      -webkit-mask-image: linear-gradient(transparent, #000 var(--above), #000);
+      mask-image: linear-gradient(transparent, #000 var(--above), #000);
+    }
+    .caption-pending { color: var(--muted); }
+    .caption-active { color: var(--text); }
+    @supports (background-clip: text) {
+      .caption-active {
+        --caption-fill: 0%;
+        --caption-feather: min(14%, var(--caption-fill), calc(100% - var(--caption-fill)));
+        background: linear-gradient(90deg,
+          var(--text) calc(var(--caption-fill) - var(--caption-feather)),
+          var(--muted) calc(var(--caption-fill) + var(--caption-feather)));
+        background-clip: text;
+        color: transparent;
+      }
+    }
+    @media (forced-colors: active) {
+      .caption-active { background: none; color: CanvasText; }
     }
     .caption[data-above="true"] { --above: 1.2em; }
-    .caption[data-below="true"] { --below: 1.2em; }
     .caption[data-fade="true"] { opacity: .3; }
-    .caption .pending { color: var(--faint); }
     .screen {
       width: min(560px, 100%); max-height: 30dvh; margin: -12px 0 0; padding: 12px 16px; overflow-y: auto;
       border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text);
@@ -152,6 +166,16 @@
     .sheet .transcript { overflow-y: auto; padding: 0 22px max(22px, env(safe-area-inset-bottom)); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
     .transcript .empty { color: var(--faint); }
     .transcript p { margin: 0 0 12px; }
+    .timeline { width: min(960px, 100%); max-height: 68dvh; }
+    .timeline-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 0 22px 8px; font-size: .85rem; }
+    .timeline-controls label { display: flex; align-items: center; gap: 6px; }
+    .timeline-controls select { max-width: 12rem; }
+    .timeline-scroll { overflow: auto; padding: 0 22px max(14px, env(safe-area-inset-bottom)); }
+    .timeline-scroll p { margin: 8px 0; color: var(--muted); font-size: .82rem; }
+    .timeline table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: .8rem; font-variant-numeric: tabular-nums; }
+    .timeline th, .timeline td { padding: 6px 10px 6px 0; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    .timeline th { color: var(--muted); font-weight: 600; }
+    .timeline tr[data-stall] { color: var(--warning); }
     @media (max-width: 480px) {
       .topbar { padding-left: 16px; padding-right: 12px; }
       .brand span:not(.brand-name) { display: none; }
@@ -170,8 +194,8 @@
       <button id="transcriptBtn" class="icon-btn" type="button" title="Transcript" aria-label="Show transcript" aria-controls="sheet" aria-expanded="false" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
       </button>
-      <button id="traceBtn" class="icon-btn" type="button" title="Download trace" aria-label="Download the last session's trace" hidden>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg>
+      <button id="timelineBtn" class="icon-btn" type="button" title="Timeline" aria-label="Show debug timeline" aria-controls="timelinePanel" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5v14h16M7 10h4m1 3h5m-3 3h6"/></svg>
       </button>
       <button id="themeBtn" class="icon-btn" type="button" title="Toggle theme" aria-label="Toggle light or dark theme">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg>
@@ -256,6 +280,42 @@
       </button>
     </header>
     <div id="transcript" class="transcript"><p class="empty">What the model says will appear here.</p></div>
+  </section>
+
+  <section id="timelinePanel" class="sheet timeline" data-open="false" aria-label="Debug timeline">
+    <header>
+      <span>Debug timeline</span>
+      <button id="timelineClose" class="icon-btn" type="button" aria-label="Close timeline">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div class="timeline-controls">
+      <label><input id="timelineRecord" type="checkbox"> Record timings</label>
+      <label title="Approximate length of the audio tail after an interruption">
+        Interrupt fade
+        <select id="interruptFadeChars">
+          <option value="0">Off</option>
+          <option value="0.5">½ character</option>
+          <option value="1" selected>1 character</option>
+          <option value="1.5">1½ characters</option>
+          <option value="2">2 characters</option>
+        </select>
+      </label>
+      <select id="timelineReply" aria-label="Reply to inspect" disabled><option value="">Latest reply</option></select>
+      <button id="timelineExport" class="text-btn" type="button" disabled>Export timeline JSON</button>
+      <button id="traceBtn" class="text-btn" type="button" hidden>Download replay (includes audio)</button>
+    </div>
+    <div class="timeline-scroll">
+      <p id="timelineStatus">Enable recording before the next turn.</p>
+      <table id="timelineSpans" aria-label="Speech spans (milliseconds)" hidden>
+        <thead><tr><th>Span</th><th title="Elapsed from the server cutting a speakable span to requesting TTS">Ready to TTS</th><th>TTS first PCM</th><th>TTS total</th><th>Qwen aligner</th><th>Emit interval</th><th>PCM arrival interval</th><th title="Audio already queued ahead of the span when it reached the playback Worklet">Worklet buffer</th><th>Between aligned words</th><th>Inserted pause</th><th title="Estimated quiet at the start and end of the span's raw PCM">Quiet start / end</th></tr></thead>
+        <tbody id="timelineSpanRows"></tbody>
+      </table>
+      <table id="timelineEvents" aria-label="Timeline events (milliseconds)" hidden>
+        <thead><tr><th title="Elapsed from the first recorded browser event in the reply">Client ms</th><th title="Elapsed from the first server event in the reply">Server ms</th><th>Event</th><th>Span</th><th>Audio ms</th><th>Buffer ms</th><th>Stall ms</th><th>Fade ms</th></tr></thead>
+        <tbody id="timelineEventRows"></tbody>
+      </table>
+    </div>
   </section>
 
   <script src="config.js"></script>

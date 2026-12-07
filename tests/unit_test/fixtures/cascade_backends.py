@@ -3,8 +3,10 @@
 
 import base64
 import json
+import select
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -25,12 +27,17 @@ def backend_requests():
 
 @pytest.fixture(params=["streaming"])
 def backends(request, backend_requests):
+    with loopback_backends(request.param, backend_requests) as services:
+        yield services
+
+
+@contextmanager
+def loopback_backends(scenario, backend_requests, *, first_chat_closed=None):
     """Loopback transcription, chat SSE, streaming speech and forced alignment on one HTTP server.
 
     In the streaming scenario the chat holds its reply until the
     speech service has sent audio, so a cascade that waits for the whole reply fails.
     """
-    scenario = request.param
     audio_sent = threading.Event()
     received_audio, received_words, received_messages = [], [], []
 
@@ -123,6 +130,17 @@ def backends(request, backend_requests):
                 return
             else:
                 received_messages.append(request["messages"])
+            if first_chat_closed is not None and len(received_messages) == 1:
+                self.event({"delta": {"content": "Hello. More "}})
+                # Hold the SSE response open without finish_reason or [DONE].
+                try:
+                    while not select.select([self.connection], [], [], 0.25)[0]:
+                        self.event({"delta": {"content": " more"}})
+                    assert self.connection.recv(1) == b""
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                first_chat_closed.set()
+                return
             if scenario.startswith("speech_tool"):
                 self.call_speech_tool(request["messages"])
                 return
@@ -148,7 +166,10 @@ def backends(request, backend_requests):
             self.wfile.write(b"data: [DONE]\n\n")
 
         def call_speech_tool(self, messages: list[dict]) -> None:
-            """Speak through tts_start in two fragments."""
+            """Withhold display details until the speech service has produced PCM."""
+            audio_sent.clear()
+            self.event({"delta": {"reasoning_content": "Private thought."}})
+            self.event({"delta": {"content": "Not spoken."}})
             for fragment in (
                 {
                     "index": 0,
@@ -158,9 +179,30 @@ def backends(request, backend_requests):
                         "arguments": '{"text": "Hel',
                     },
                 },
-                {"index": 0, "function": {"arguments": 'lo world."}'}},
+                {
+                    "index": 0,
+                    "function": {"arguments": 'lo world."'},
+                },
             ):
                 self.event({"delta": {"tool_calls": [fragment]}, "finish_reason": None})
+            if scenario == "speech_tool":
+                assert audio_sent.wait(3), "TTS waited for the display-only argument"
+            else:
+                pass
+            self.event(
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "function": {
+                                    "arguments": ', "screen": "Full details."}'
+                                },
+                            }
+                        ]
+                    }
+                }
+            )
             self.event({"delta": {}, "finish_reason": "tool_calls"})
             self.wfile.write(b"data: [DONE]\n\n")
 

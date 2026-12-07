@@ -32,7 +32,10 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_SCREEN,
+    REPLY_TRACE,
     REPLY_TRUNCATED,
+    REPLY_WORD_TIMING,
     SESSION_CONTROL,
     SPEECH_ERROR,
     SPEECH_STARTED,
@@ -61,7 +64,9 @@ from sglang_omni.serve.realtime.output import (
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
+    ResponseTrace,
     SpeechStarted,
     SpeechStopped,
     TextDelta,
@@ -201,7 +206,10 @@ class SessionBridge(InteractionAdapter):
             TURN_INTERRUPTED: partial(self.finish_response, "cancelled", "interrupted"),
             CONFIGURED: self.on_configured,
             REPLY_PROGRESS: self.on_progress,
+            REPLY_WORD_TIMING: self.on_progress,
             REPLY_HEARD: self.on_heard,
+            REPLY_TRACE: self.on_trace,
+            REPLY_SCREEN: self.on_screen,
         }
         self.session_identity: SessionIdentity | None = None
         self.output_sink: OutputSink | None = None
@@ -487,6 +495,10 @@ class SessionBridge(InteractionAdapter):
                     self.response_item_id,
                     output.payload["text_end"],
                     output.payload["audio_ms"],
+                    aligned=output.payload.get("aligned", False),
+                    text_start=output.payload.get("text_start"),
+                    audio_start_ms=output.payload.get("audio_start_ms"),
+                    span_text_end=output.payload.get("span_text_end"),
                 )
             ]
         else:
@@ -496,6 +508,35 @@ class SessionBridge(InteractionAdapter):
         if self.ended_response is not None and output.turn == self.ended_response[0]:
             _, response_id, item_id = self.ended_response
             return [ResponseHeard(response_id, item_id, output.payload["text_end"])]
+        else:
+            return []
+
+    def on_trace(self, output: OutputChunk) -> list[OutputEvent]:
+        if self.response_id is None or output.turn != self.response_turn:
+            return []
+        else:
+            return [
+                ResponseTrace(
+                    response_id=self.response_id,
+                    stage=output.payload["stage"],
+                    server_ms=output.payload["server_ms"],
+                    span_text_end=output.payload.get("span_text_end"),
+                    audio_ms=output.payload.get("audio_ms"),
+                    audible_start_ms=output.payload.get("audible_start_ms"),
+                    audible_end_ms=output.payload.get("audible_end_ms"),
+                    leading_quiet_ms=output.payload.get("leading_quiet_ms"),
+                    trailing_quiet_ms=output.payload.get("trailing_quiet_ms"),
+                    inserted_pause_ms=output.payload.get("inserted_pause_ms"),
+                )
+            ]
+
+    def on_screen(self, output: OutputChunk) -> list[OutputEvent]:
+        if self.response_id is not None and output.turn == self.response_turn:
+            return [
+                ResponseScreen(
+                    self.response_id, self.response_item_id, output.payload["text"]
+                )
+            ]
         else:
             return []
 
