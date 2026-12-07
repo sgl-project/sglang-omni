@@ -52,6 +52,9 @@ class RotaryCache:
     """fp32 [length, dim] rows: the cosines, then the sines, of each token's pairs."""
 
     cos_sin_cache: torch.Tensor
+    # note (guomangmang): Ascend reads BSND; expand once, outside the hot loop.
+    cos: torch.Tensor | None = None
+    sin: torch.Tensor | None = None
 
 
 @dataclass(kw_only=True)
@@ -136,23 +139,43 @@ def pack_projections(module: DiT | Aggregator) -> list[PackedProjection]:
     return packed
 
 
+def bsnd_rotary_cache(
+    cos_sin_cache: torch.Tensor, sequence_length: int, dtype: torch.dtype
+) -> RotaryCache:
+    """Expand the gathered angles into BSND coefficients the Ascend op broadcasts."""
+    cos_half, sin_half = cos_sin_cache.chunk(2, dim=-1)
+    shape = (1, sequence_length, 1, -1)
+    return RotaryCache(
+        cos_sin_cache=cos_sin_cache,
+        cos=cos_half.repeat_interleave(2, dim=-1).to(dtype).view(shape),
+        sin=sin_half.repeat_interleave(2, dim=-1).to(dtype).view(shape),
+    )
+
+
 def build_rotary_cache(
-    rotary_embedding: RotaryEmbedding, sequence_length: int
+    rotary_embedding: RotaryEmbedding,
+    sequence_length: int,
+    dtype: torch.dtype | None = None,
 ) -> RotaryCache:
     """The rotary angles of rotate_half's interleaved pairs, laid out for the kernel."""
     frequencies, _scale = rotary_embedding.forward_from_seq_len(sequence_length)
     phase = frequencies[0, :, 0::2]
-    return RotaryCache(
-        cos_sin_cache=torch.cat([phase.cos(), phase.sin()], dim=-1).contiguous()
-    )
+    cos_sin_cache = torch.cat([phase.cos(), phase.sin()], dim=-1).contiguous()
+    if current_platform.is_npu() and dtype is not None:
+        return bsnd_rotary_cache(cos_sin_cache, sequence_length, dtype)
+    else:
+        return RotaryCache(cos_sin_cache=cos_sin_cache)
 
 
 def normalize(norm: RMSNorm, states: torch.Tensor) -> torch.Tensor:
     """RMSNorm that casts before its weight multiply, as Ming's RMSNorm does here."""
-    flat = states.contiguous().reshape(-1, states.shape[-1])
-    out = torch.empty_like(flat)
-    rmsnorm(flat, norm.weight.data, out, norm.eps, cast_x_before_out_mul=True)
-    return out.reshape(states.shape)
+    if current_platform.is_npu():
+        return current_platform.get_rmsnorm()(states, norm.weight, norm.eps)
+    else:
+        flat = states.contiguous().reshape(-1, states.shape[-1])
+        out = torch.empty_like(flat)
+        rmsnorm(flat, norm.weight.data, out, norm.eps, cast_x_before_out_mul=True)
+        return out.reshape(states.shape)
 
 
 def run_block(
@@ -169,6 +192,8 @@ def run_block(
         F.linear(normed, projection.weight, projection.bias),
         rotary.cos_sin_cache,
         attention.heads,
+        cos=rotary.cos,
+        sin=rotary.sin,
     )
     states, normed = add_rmsnorm(
         states, attention.to_out[0](attended), block.norm2.weight, block.norm2.eps
@@ -214,6 +239,8 @@ def build_flow_constants(
 ) -> FlowConstants:
     dit = flowloss.cfm.model
     device = flow_timesteps.device
+    # note (guomangmang): q/k run in the weight dtype, so the Ascend angles match it.
+    flow_dtype = next(dit.parameters()).dtype
     with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
         timesteps = flow_timesteps + SWAY_SAMPLING_COEFFICIENT * (
             torch.cos(torch.pi / 2 * flow_timesteps) - 1 + flow_timesteps
@@ -228,8 +255,10 @@ def build_flow_constants(
             ),
             step_sizes=step_sizes,
             noise_step_scales=abs(step_sizes) ** 0.5,
-            flow_rotary=build_rotary_cache(dit.rotary_embed, 3),
-            aggregator_rotary=build_rotary_cache(aggregator.rotary_embed, 2),
+            flow_rotary=build_rotary_cache(dit.rotary_embed, 3, flow_dtype),
+            aggregator_rotary=build_rotary_cache(
+                aggregator.rotary_embed, 2, flow_dtype
+            ),
             aggregator_class_rows=aggregator.word_embedder(
                 torch.zeros((batch_size, 1), dtype=torch.long, device=device)
             ),
@@ -240,10 +269,14 @@ def build_flow_constants(
 
 def can_fuse_flow_head(flowloss: FlowLoss, aggregator: Aggregator) -> bool:
     """Whether the fused loop reproduces both modules; otherwise they run themselves."""
+    if not (current_platform.is_cuda() or current_platform.is_npu()):
+        return False
+    elif not HAS_TRITON and not current_platform.is_npu():
+        return False
+    else:
+        pass
     return (
-        HAS_TRITON
-        and current_platform.is_cuda()
-        and is_power_of_two(flowloss.cfm.model.x_embedder.in_features)
+        is_power_of_two(flowloss.cfm.model.x_embedder.in_features)
         and is_plain_rotary_transformer(flowloss.cfm.model)
         and is_plain_rotary_transformer(aggregator)
     )
