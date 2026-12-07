@@ -27,8 +27,6 @@ MAX_HISTORY_CHARS = 64 * 1024
 TEXT_DELTA = "text_delta"
 # {"messages": [{"role", "content"}, ...], "language"?: str, "tool_choice"?: str}
 MESSAGES = "messages"
-# {"messages": [{"role", "content"}, ...], "language"?: str, "tool_choice"?: str}; history to prefill without opening a turn
-HISTORY_PREFIX = "history_prefix"
 # {"text": str, "full_text": str, "is_first_output": bool}; an ASR stage's one running text
 RUNNING_TEXT = "text"
 # {"text": str, "is_final": bool, "language"?: str}

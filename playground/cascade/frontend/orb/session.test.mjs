@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DuplexSession, heardTextEnd, playingTextEnd, registerPluginRenderer } from "./session.js";
+import { currentCaptionWord, DuplexSession, heardTextEnd, playingTextEnd, registerPluginRenderer } from "./session.js";
 
 const PROGRESS = [
   { textEnd: 2, audioMs: 400 },
@@ -22,47 +22,32 @@ test("the heard text is the largest text_end whose audio has played, stepwise", 
   }
 });
 
-test("a playing caption moves word by word through the stretch being played", () => {
-  const text = "One, two, three. Four five.";
-  const progress = [
-    { textEnd: 16, audioMs: 1600 },
-    { textEnd: 27, audioMs: 2600 },
-  ];
-  assert.deepEqual(
-    [0, 300, 500, 900, 1600, 2000, 2300, 2600].map((playedMs) => text.slice(0, playingTextEnd(text, progress, playedMs))),
-    ["", "One", "One", "One, two", "One, two, three.", "One, two, three.", "One, two, three. Four", "One, two, three. Four five."],
-  );
-  assert.equal(playingTextEnd(text, progress.slice(0, 1), 2000), 16);
-});
-
-test("a playing caption advances through Chinese without spaces", () => {
-  const text = "今天天气很好。我们走吧。";
-  const end = playingTextEnd(text, [{ textEnd: 7, audioMs: 1400 }], 700);
-  assert.ok(end > 0 && end < 7, `heard ${text.slice(0, end)}`);
-});
-
-test("audio underruns retain their reply and playback position", () => {
-  const { session } = openSession();
-  session.underrun("resp_0", 450);
-  session.underrun("resp_0", 900);
-  assert.deepEqual(session.playbackUnderruns, [
-    { responseId: "resp_0", playedMs: 450 },
-    { responseId: "resp_0", playedMs: 900 },
+test("an endpoint-only caption advances only at the reported endpoint", () => {
+  const { session } = openSession("One, two, three. Four five.", [
+    { textEnd: 16, audioMs: 1000 }, { textEnd: 27, audioMs: 2000 },
   ]);
-  assert.equal(session.playbackUnderrunCount, 2);
+  assert.deepEqual([0, 500, 999, 1000, 1500, 2000].map(ms => {
+    session.played("resp_0", ms, false);
+    return session.captionParts("resp_0").heard;
+  }), ["", "", "", "One, two, three.", "One, two, three.", "One, two, three. Four five."]);
 });
 
-test("underrun metrics keep a bounded recent history", () => {
-  const { session } = openSession();
-  for (let playedMs = 0; playedMs < 101; playedMs++) session.underrun("resp_0", playedMs);
-  assert.equal(session.playbackUnderrunCount, 101);
-  assert.equal(session.playbackUnderruns.length, 100);
-  assert.equal(session.playbackUnderruns[0].playedMs, 1);
-  assert.equal(session.playbackUnderruns.at(-1).playedMs, 100);
+test("the last played sample highlights a word even when chunk durations round up", () => {
+  const rate = 24000;
+  const chunks = Array(15).fill(320);
+  const audioMs = chunks.reduce((ms, samples) => ms + samples * 1000 / rate, 0);
+  const frames = chunks.reduce((total, samples) => total + samples, 0);
+  const { session } = openSession("Hello", [{ textEnd: 5, audioMs }]);
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  session.played("resp_0", (frames - 1) * 1000 / rate, false);
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "", pending: "Hello" });
+  session.played("resp_0", frames * 1000 / rate, false);
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "Hello", pending: "" });
+  assert.equal(session.heardEnd("resp_0"), 5);
 });
 
 test("a cut reply's caption stays where it stopped until the server reports what it kept", () => {
-  const { session } = openSession("One, two, three.", [{ textEnd: 16, audioMs: 1600 }]);
+  const { session } = openSession("One, two, three.", [{ textEnd: 8, audioMs: 900 }]);
   session.played("resp_0", 900, false);
   assert.deepEqual(session.captionParts("resp_0"), { heard: "One, two", pending: ", three." });
   session.played("resp_0", 950, true);
@@ -182,7 +167,7 @@ test("a completed reply the player stops keeps the prefix the history kept", () 
   const { session } = openSession(MODEL_REPLY, [{ textEnd: 87, audioMs: 6560 }]);
   session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
   session.played("resp_0", 2352, true);
-  assert.deepEqual(session.captionParts("resp_0"), { heard: "I’m Qwen, a large language", pending: "" });
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "", pending: "" });
   heard(session, 3);
   assert.deepEqual(session.captionParts("resp_0"), { heard: "I’m", pending: "" });
 });
@@ -205,13 +190,36 @@ test("late updates after a cut neither erase the heard text nor restore cancelle
   assert.deepEqual(session.captionParts("resp_0"), { heard: "I’m", pending: "" });
 });
 
-test("a completed reply keeps the heard part and the rest", () => {
-  const { session } = openSession();
-  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+test("an audio caption waits for timing and reveals only what has played", () => {
+  const { session } = openSession("One, two, three.", []);
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "", pending: "One, two, three." });
+  session.queued("resp_0", 2000);
   session.played("resp_0", 600, false);
-  assert.deepEqual(session.captionParts("resp_0"), { heard: "One", pending: ", two, three." });
+  assert.equal(session.captionParts("resp_0").heard, "");
+  session.handle({ type: "sglang.response.progress", response_id: "resp_0", text_end: 9, audio_ms: 500 });
+  assert.equal(session.captionParts("resp_0").heard, "One, two,");
+  session.handle({ type: "sglang.response.progress", response_id: "resp_0", text_end: 1, audio_ms: 800 });
+  assert.equal(session.captionParts("resp_0").heard, "One, two,");
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  assert.equal(session.captionParts("resp_0").heard, "One, two,");
   session.played("resp_0", 2000, false);
-  assert.deepEqual(session.captionParts("resp_0"), { heard: "One, two,", pending: " three." });
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "One, two, three.", pending: "" });
+});
+
+test("completion after audio drains still reveals the untimed tail", () => {
+  const { session } = openSession();
+  session.queued("resp_0", 2000);
+  session.played("resp_0", 2000, false);
+  assert.equal(session.captionParts("resp_0").heard, "One, two,");
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  assert.equal(session.captionParts("resp_0").heard, "One, two, three.");
+});
+
+test("a text-only reply remains visible before any audio or timing", () => {
+  const session = new DuplexSession({ outputModalities: ["text"], now: () => 0 });
+  session.handle({ type: "response.created", response: { id: "resp_0" } });
+  session.handle({ type: "response.output_text.delta", response_id: "resp_0", delta: "Text only." });
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "Text only.", pending: "" });
 });
 
 test("a reply played to its end is heard to its last word, though its last point sits a rounding error past the played ms", () => {
@@ -232,6 +240,18 @@ function captionWords(session, responseId) {
   return { heard: heard.replace(/\s+/g, " ").trim(), pending: pending.replace(/\s+/g, " ").trim() };
 }
 
+test("a speech tool card is independent of its audio caption and playback offsets", () => {
+  const { session } = openSession("Hello.", [{ textEnd: 6, audioMs: 500 }]);
+  session.handle({ type: "sglang.response.screen", response_id: "resp_0", text: "Full details." });
+  assert.equal(session.screen, "Full details.");
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "", pending: "Hello." });
+  session.played("resp_0", 500, false);
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "Hello.", pending: "" });
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  session.handle({ type: "sglang.response.screen", response_id: "resp_0", text: "Late." });
+  assert.equal(session.screen, "Full details.");
+});
+
 test("a screen block stays out of the caption, heard or still to play, and the server's offsets still fit", () => {
   const text = "On screen. <screen>\nbrew install python\n</screen>\nThen run it.";
   const blockEnd = text.indexOf("Then");
@@ -248,14 +268,14 @@ test("a screen block stays out of the caption, heard or still to play, and the s
 
 test("the caption waits for a tag still arriving instead of showing it", () => {
   const { session } = openSession("Look here <scr", [], { skipsScreenBlocks: true });
-  assert.deepEqual(captionWords(session, "resp_0"), { heard: "Look here", pending: "" });
+  assert.deepEqual(captionWords(session, "resp_0"), { heard: "", pending: "Look here" });
 });
 
 test("the screen shows a reply's blocks once a progress point past them has played, so it never runs ahead of the audio", () => {
   const { session } = openSession("Here. <screen>a</screen>", [{ textEnd: 24, audioMs: 400 }], { skipsScreenBlocks: true });
   session.played("resp_0", 400, false);
   assert.equal(session.screen, "a");
-  // The text arrives before the first progress event, and the caption shows it whole until then.
+  // The text arrives before the first progress event and stays hidden until playback.
   const text = "Run this. <screen>lsof -i :8080</screen> Then check.";
   session.handle({ type: "response.created", response: { id: "resp_1" } });
   session.handle({ type: "response.output_audio_transcript.delta", response_id: "resp_1", delta: text });
@@ -265,9 +285,9 @@ test("the screen shows a reply's blocks once a progress point past them has play
   for (const [textEnd, audioMs] of [[9, 500], [text.length, 1500.0000000000002]]) {
     session.handle({ type: "sglang.response.progress", response_id: "resp_1", item_id: "item_1", output_index: 0, content_index: 0, text_end: textEnd, audio_ms: audioMs });
   }
-  // Late in "Then check." the caption has passed the block, but no progress point past it has played.
+  // The next span and screen block become visible at the confirmed endpoint.
   session.played("resp_1", 1400, false);
-  assert.ok(session.captionParts("resp_1").heard.includes("Then"));
+  assert.equal(session.captionParts("resp_1").heard, "Run this.");
   assert.equal(session.screen, "a");
   session.played("resp_1", 1500, false);
   assert.equal(session.screen, "lsof -i :8080");
@@ -340,4 +360,83 @@ test("a local interrupt cancels the open reply of a turn-based server only", () 
   native.session.handle({ type: "response.created", response: { id: "resp_0" } });
   native.session.cancelReply();
   assert.equal(native.cancels(), 0);
+});
+
+test("forced alignment waits for actual word boundaries after the span estimate", () => {
+  const progress = [
+    { textEnd: 10, audioMs: 720 },
+    { textEnd: 3, audioMs: 510, aligned: true },
+    { textEnd: 7, audioMs: 610, aligned: true },
+    { textEnd: 10, audioMs: 710, aligned: true },
+  ];
+  assert.equal(playingTextEnd("One two go", progress, 500), 0);
+  assert.equal(playingTextEnd("One two go", progress, 550), 3);
+  assert.equal(playingTextEnd("One two go", progress, 609), 3);
+  assert.equal(playingTextEnd("One two go", progress, 710), 10);
+});
+
+
+test("highlight sweeps through a Chinese word and holds across its short gap", () => {
+  const { session } = openSession("😀今天开心。", []);
+  const reply = session.reply("resp_0");
+  for (const [text_start, text_end, audio_start_ms, audio_ms] of [
+    [1, 2, 150, 250], [2, 3, 260, 360],
+    [3, 4, 500, 550], [4, 5, 690, 800],
+  ]) {
+    session.handle({ type: "sglang.response.progress", response_id: "resp_0", aligned: true,
+      text_start, text_end, audio_start_ms, audio_ms, span_text_end: 6 });
+  }
+  for (const [ms, expected] of [
+    [1, null], [149, null], [150, { start: 2, end: 4, fill: 0 }],
+    [200, { start: 2, end: 4, fill: 0.25 }],
+    [250, { start: 2, end: 4, fill: 0.5 }],
+    [255, { start: 2, end: 4, fill: 0.5 }],
+    [260, { start: 2, end: 4, fill: 0.5 }],
+    [310, { start: 2, end: 4, fill: 0.75 }], [360, null],
+    [525, { start: 4, end: 5, fill: 0.5 }],
+    [600, null], [690, { start: 5, end: 6, fill: 0 }],
+  ]) {
+    session.played("resp_0", ms, false);
+    assert.deepEqual(currentCaptionWord(reply), expected);
+    if (ms === 250) assert.equal(session.captionParts("resp_0").heard, "😀");
+    if (ms === 360) assert.equal(session.captionParts("resp_0").heard, "😀今天");
+  }
+  session.played("resp_0", 730, true);
+  assert.equal(currentCaptionWord(reply), null);
+});
+
+test("legacy or future anchors cannot guess a current word", () => {
+  const reply = {
+    text: "First. Later.", playedMs: 100,
+    progress: [
+      { textEnd: 6, audioMs: 500 },
+      { textEnd: 6, audioMs: 400, aligned: true },
+      { textStart: 7, textEnd: 12, audioStartMs: 700, audioMs: 900, aligned: true },
+    ],
+  };
+  assert.equal(currentCaptionWord(reply), null);
+  reply.playedMs = 700;
+  assert.deepEqual(currentCaptionWord(reply), { start: 7, end: 12, fill: 0 });
+});
+
+test("an opening single character sweeps without flashing the next word", () => {
+  const { session } = openSession("小兔子灰灰。", []);
+  const reply = session.reply("resp_0");
+  for (const [index, start, end] of [
+    [0, 560, 800], [1, 800, 960], [2, 960, 1120], [3, 1120, 1280], [4, 1280, 1440],
+  ]) {
+    session.handle({ type: "sglang.response.progress", response_id: "resp_0", aligned: true,
+      text_start: index, text_end: index + 1, audio_start_ms: start,
+      audio_ms: end, span_text_end: 6 });
+  }
+  for (const [ms, expected] of [
+    [559, null], [560, { start: 0, end: 1, fill: 0 }],
+    [680, { start: 0, end: 1, fill: 0.5 }],
+    [800, { start: 1, end: 3, fill: 0 }], [880, { start: 1, end: 3, fill: 0.25 }],
+    [960, { start: 1, end: 3, fill: 0.5 }], [1040, { start: 1, end: 3, fill: 0.75 }],
+    [1120, { start: 3, end: 5, fill: 0 }],
+  ]) {
+    session.played("resp_0", ms, false);
+    assert.deepEqual(currentCaptionWord(reply), expected);
+  }
 });

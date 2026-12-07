@@ -18,6 +18,7 @@ function loadProcessor() {
   }
   vm.runInNewContext(source, {
     AudioWorkletProcessor,
+    currentFrame: 0,
     sampleRate: 10,
     registerProcessor: (_name, processor) => {
       Processor = processor;

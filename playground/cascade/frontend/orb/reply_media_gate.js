@@ -20,7 +20,7 @@ export class ReplyMediaGate {
   }
 
   open(responseId) {
-    this.replies.set(responseId, { isHeld: this.isGating && !this.isPageHidden(), timer: null, samples: [], isEnded: false });
+    this.replies.set(responseId, { isHeld: this.isGating && !this.isPageHidden(), timer: null, packets: [], isEnded: false });
   }
 
   // note (ratish): A hidden page draws no frame, so no reply waits for one: the held replies play, and none that opens is held until the page shows again.
@@ -28,21 +28,23 @@ export class ReplyMediaGate {
     for (const responseId of this.replies.keys()) this.release(responseId, "hidden");
   }
 
-  audio(samples, responseId) {
+  audio(samples, responseId, spanStarts) {
+    const packet = { type: "push", samples, responseId };
+    if (spanStarts) packet.spanStarts = spanStarts;
     const reply = this.replies.get(responseId);
     if (reply && reply.isHeld) {
       reply.timer ??= setTimeout(() => this.release(responseId, "wait"), this.waitMs);
-      reply.samples.push(samples);
-    } else this.post({ type: "push", samples, responseId }, [samples.buffer]);
+      reply.packets.push(packet);
+    } else this.post(packet, [samples.buffer]);
   }
 
-  end(responseId, status) {
+  end(responseId, status, fadeMs) {
     const reply = this.replies.get(responseId);
     if (status === "cancelled") {
       clearTimeout(reply?.timer);
       this.replies.delete(responseId);
-      this.post({ type: "cancel", responseId });
-    } else if (reply && reply.isHeld && reply.samples.length > 0) reply.isEnded = true;
+      this.post({ type: "cancel", responseId, ...(fadeMs !== undefined && { fadeMs }) });
+    } else if (reply && reply.isHeld && reply.packets.length > 0) reply.isEnded = true;
     else {
       this.replies.delete(responseId);
       this.post({ type: "flush", responseId });
@@ -60,8 +62,8 @@ export class ReplyMediaGate {
     clearTimeout(reply.timer);
     reply.isHeld = false;
     this.record({ type: "reply_media.release", responseId, cause });
-    for (const samples of reply.samples) this.post({ type: "push", samples, responseId }, [samples.buffer]);
-    reply.samples = [];
+    for (const packet of reply.packets) this.post(packet, [packet.samples.buffer]);
+    reply.packets = [];
     if (reply.isEnded) {
       this.replies.delete(responseId);
       this.post({ type: "flush", responseId });
