@@ -192,3 +192,4 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryJ
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLocalModelGoesByWindows	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryTakesTheLastWord	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryDropsRepeatedTodos	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLengthFollowsTheMeeting	none

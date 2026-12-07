@@ -16,8 +16,11 @@ import (
 
 const (
 	VarTranscriptRecord = "{{TRANSCRIPT_RECORD}}"
-	summaryWindowWords  = 3000 // a summary window's most words (compose.Words), when the whole meeting does not fit
-	wholeMeeting        = 1 << 30
+	// VarSummaryChars is the summary's length limit in characters, set by
+	// how long the meeting ran (SummaryChars).
+	VarSummaryChars    = "{{SUMMARY_CHARS}}"
+	summaryWindowWords = 3000 // a summary window's most words (compose.Words), when the whole meeting does not fit
+	wholeMeeting       = 1 << 30
 )
 
 // DefaultSummaryPrompt is the built-in meeting summary template (Voxt 1.x en-transcript-summary.txt).
@@ -31,7 +34,7 @@ Transcript:
 
 When generating the summary, please adhere to the following specifications:
 1. Regardless of the language used in the transcript, the final summary must be output in the user's main language.
-2. The main body of the summary should be within 1200 characters (for Chinese) or maintain equivalent conciseness (for non-Chinese languages), prioritizing efficiency over mere character count.
+2. The main body of the summary should be within {{SUMMARY_CHARS}} characters (for Chinese) or maintain equivalent conciseness (for non-Chinese languages), prioritizing efficiency over mere character count.
 3. Prioritize extracting the following content:
    - Context and background
    - Key discussion points and notable viewpoints
@@ -167,7 +170,16 @@ func TranscriptRecord(segs []Segment, names map[string]string) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
-// RenderSummaryPrompt fills template variables for a summary request.
+// SummaryChars is the summary's length limit for a meeting that ran
+// length: 1200 characters per 20 minutes, from 1200 to 3600. Offline, a
+// 60-minute meeting held to 1200 kept 68 of 120 key points, at 3600 it
+// kept 89, with the first words as soon (behavior.md 5.31c).
+func SummaryChars(length time.Duration) int {
+	return min(max(int(length.Minutes()/20*12)*100, 1200), 3600)
+}
+
+// RenderSummaryPrompt fills template variables for a summary request;
+// a {{SUMMARY_CHARS}} the caller left is the shortest limit.
 func RenderSummaryPrompt(template, mainLanguage, transcriptRecord string) string {
 	if strings.TrimSpace(template) == "" {
 		template = DefaultSummaryPrompt
@@ -178,6 +190,7 @@ func RenderSummaryPrompt(template, mainLanguage, transcriptRecord string) string
 	} else {
 		out = strings.ReplaceAll(out, asr.VarUserMainLanguage, strings.TrimSpace(mainLanguage))
 	}
+	out = strings.ReplaceAll(out, VarSummaryChars, strconv.Itoa(SummaryChars(0)))
 	if strings.Contains(out, VarTranscriptRecord) {
 		out = strings.ReplaceAll(out, VarTranscriptRecord, transcriptRecord)
 	} else {

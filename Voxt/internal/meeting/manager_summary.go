@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,6 +61,14 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	slices.SortStableFunc(live, func(a, b Segment) int { return int(a.Start - b.Start) })
 	record := TranscriptRecord(live, names)
 	tpl := m.cfg.Settings().Prompt
+	if strings.TrimSpace(tpl) == "" {
+		tpl = DefaultSummaryPrompt
+	}
+	var length time.Duration
+	for _, s := range live {
+		length = max(length, s.End)
+	}
+	tpl = strings.ReplaceAll(tpl, VarSummaryChars, strconv.Itoa(SummaryChars(length)))
 	mainLang := m.mainLanguage()
 	if activeID == meetingID {
 		m.mu.Lock()

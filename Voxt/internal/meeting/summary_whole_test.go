@@ -134,6 +134,42 @@ func TestSummaryDropsRepeatedTodos(t *testing.T) {
 	}
 }
 
+// TestSummaryLengthFollowsTheMeeting: the summary may run 1200 characters
+// per 20 minutes of meeting, 1200 to 3600; a 60-minute meeting held to
+// 1200 kept 68 of 120 key points offline, at 3600 it kept 89. A user's own
+// template without the variable is sent as written.
+func TestSummaryLengthFollowsTheMeeting(t *testing.T) {
+	for _, c := range []struct {
+		minutes int
+		own     string
+		want    string
+	}{
+		{5, "", "within 1200 characters"},
+		{30, "", "within 1800 characters"},
+		{60, "", "within 3600 characters"},
+		{120, "", "within 3600 characters"},
+		{60, "Sum up in 500 characters: {{TRANSCRIPT_RECORD}}", "in 500 characters"},
+	} {
+		end := int64(c.minutes) * 60000
+		m, _, _ := correctFixture(t,
+			store.MeetingSegment{Idx: 0, Source: store.SegmentMic, Speaker: "me", StartMS: 0, EndMS: 900, Text: "hello", Final: true},
+			store.MeetingSegment{Idx: 1, Source: store.SegmentMic, Speaker: "me", StartMS: end - 900, EndMS: end, Text: "bye", Final: true})
+		chat := &summaryChat{}
+		m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+		if c.own != "" {
+			s := m.cfg.Settings()
+			s.Prompt = c.own
+			m.cfg.Settings = func() settings.Meeting { return s }
+		}
+		if err := m.GenerateMeetingSummary(context.Background(), "m"); err != nil {
+			t.Fatal(err)
+		}
+		if q := chat.prompts[0]; !strings.Contains(q, c.want) || strings.Contains(q, VarSummaryChars) {
+			t.Errorf("%d minutes, template %q: the prompt does not say %q:\n%s", c.minutes, c.own, c.want, q)
+		}
+	}
+}
+
 // TestSummaryReadsTheMeetingInOrder: the summary reads both tracks' lines
 // in the order they were said, not one track after the other as the
 // store keeps them.
