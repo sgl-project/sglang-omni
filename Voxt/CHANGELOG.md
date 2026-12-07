@@ -16,6 +16,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Several custom servers at once** (Wall 132, Language models → Add another custom service): after the first Custom (OpenAI-compatible) server, you can add more, each with its own address, model and API key. They show as Custom 2, Custom 3 and so on, can be chosen for features, and take part in Switch models when one fails.
 
 ### Changed
+- **Long dictations hold less memory** (#4742): after 4 MiB, Voxt moves the original PCM to a private temporary file on this Mac, including when Keep recordings is off. History and Retry still use the original audio.
 - **Translate's fallback model moved to Language models** (Language models → Translate asks first, beside Switch models when one fails): the models a failure switches to are set in one place; your choice is kept.
 - **The overlays follow the app's theme, and their light face is new** (Wall 181, Settings → Appearance → Overlay style → Colours): As Appearance, the default, gives the recording bar, the answer and Rewrite cards and the meeting window a white face while Voxt is light and the dark face while it is dark; Light and Dark keep one face. Voxt's blue marks the icons (on a soft blue disc), the waveforms, what you said and the main button (Continue, Use transcript, Send); answers sit on white cards under a bold title.
 - **Overlay style is part of Appearance** (Wall 181): its colours, alignment and the other overlay settings moved from their own page into Settings → Appearance.
@@ -78,6 +79,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **可以同时配置多个自定义服务**（许愿墙 132，语言模型 →「再添加一个自定义服务」）：配好第一个自定义（OpenAI 兼容）服务后，可以再加，每个有自己的地址、模型和 API Key。它们显示为「自定义 2」「自定义 3」等，可以给功能选用，也会参与「模型出错时依次换用其他模型」。
 
 #### 变更
+- **长时间听写减少内存占用**（#4742）：原始 PCM 达到 4 MiB 后写入本机的私有临时文件，关闭「保存录音」时也一样。历史记录和重试仍使用原始音频。
 - **翻译的备用模型移到语言模型页**（语言模型 →“翻译先问”，在“模型出错时换一个”旁边）：备用模型的设置都在一处了，原来的选择保留。
 - **浮窗跟随应用的主题，并新增浅色样式**（许愿墙 181，设置 → 外观 → 浮窗样式 → 颜色）：默认的“跟随外观”下，Voxt 是浅色时录音条、回答和改写卡片、会议浮窗都是白底，深色时是深色浮窗；选“浅色”或“深色”就固定一种。图标（衬一个浅蓝圆底）、波形、你说的话和主按钮（继续、使用转写、发送）用 Voxt 的蓝色，回答放在白色卡片里、标题加粗。
 - **浮窗样式并入外观**（许愿墙 181）：颜色、对齐和其他浮窗设置从单独的一页移到了设置 → 外观。

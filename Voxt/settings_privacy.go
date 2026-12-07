@@ -67,7 +67,7 @@ func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions sett
 			actions.setKeepHistory(local.keepHistory)
 		}
 	})
-	settingRow(c, "priv-audio", i18n.T("Keep recordings"), i18n.T("When off, failed or cancelled recordings are still kept for 7 days so you can retry them."), func() {
+	settingRow(c, "priv-audio", i18n.T("Keep recordings"), i18n.T("Long dictations use a temporary file on this Mac even when Keep recordings is off. With history on, failed or cancelled recordings are still kept for 7 days so you can retry them."), func() {
 		if ui.Switch(c.Key("priv-audio"), &local.keepAudio).Label(i18n.T("Save each recording")).Disabled(!state.KeepAudioEnabled).Changed() {
 			actions.setKeepAudio(local.keepAudio)
 		}

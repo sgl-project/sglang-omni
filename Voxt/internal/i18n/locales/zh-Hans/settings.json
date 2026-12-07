@@ -149,7 +149,7 @@
   "Save each recording": "保存每段录音",
   "Save each result": "保存每次结果",
   "Saved %s": "已保存 %s",
-  "When off, failed or cancelled recordings are still kept for 7 days so you can retry them.": "关闭时，识别失败或取消的录音仍会保留 7 天，方便重试。",
+  "Long dictations use a temporary file on this Mac even when Keep recordings is off. With history on, failed or cancelled recordings are still kept for 7 days so you can retry them.": "即使关闭「保存录音」，长时间听写也会在本机使用临时文件。开启「保留历史记录」时，识别失败或取消的录音仍会保留 7 天，方便重试。",
   "Save…": "保存…",
   "Scales text and spacing.": "缩放文字和间距。",
   "Self-check": "自检",

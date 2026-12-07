@@ -437,7 +437,7 @@ func (m *Manager) end(r *run, st State, fn func(*Snapshot), kept func(Snapshot))
 	}
 	snap.State = st
 	r.ended = true
-	if st == Done && snap.Result != "" && !r.req.Try && !r.req.Note {
+	if st == Done && snap.Result != "" && !snap.Try && !snap.Note {
 		m.last = snap.Result
 	}
 	m.rev++

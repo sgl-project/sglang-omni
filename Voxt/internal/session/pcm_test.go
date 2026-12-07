@@ -192,7 +192,15 @@ func TestLongRecordingSpoolsAndCanRetry(t *testing.T) {
 	if len(entries) != 1 || entries[0].Audio == "" || entries[0].AudioUntil.IsZero() {
 		t.Fatalf("history did not keep the failed recording for Retry: %+v", entries)
 	}
-	wav, err := os.ReadFile(h.hist.AudioPath(entries[0].Audio))
+	wavPath := h.hist.AudioPath(entries[0].Audio)
+	info, err := os.Stat(wavPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Errorf("saved WAV is accessible to other users: %v", info.Mode().Perm())
+	}
+	wav, err := os.ReadFile(wavPath)
 	if err != nil || !bytes.Equal(wav, asr.WAV(recording, asr.SampleRate)) {
 		t.Fatalf("saved WAV differs from the original recording: %v", err)
 	}
@@ -208,5 +216,55 @@ func TestLongRecordingSpoolsAndCanRetry(t *testing.T) {
 	}
 	if !bytes.Equal(provider.audio, recording) {
 		t.Fatalf("retry received %d bytes of %d", len(provider.audio), len(recording))
+	}
+}
+
+type unreadablePCMSpool struct {
+	pcmSpool
+	err error
+}
+
+func (f unreadablePCMSpool) ReadAt([]byte, int64) (int, error) { return 0, f.err }
+
+func TestLongRecordingSpoolReadFailureLeavesNoWAV(t *testing.T) {
+	readErr := errors.New("spool read failed")
+	h := newHarness(t, &fakeFile{text: "unexpected transcript"}, nil, func(_ *Config, s *settings.Settings) {
+		s.Privacy.KeepHistory = true
+		s.Privacy.KeepAudio = false
+	})
+	h.audio.file, h.audio.drained = tone(pcmSpillAt, 215, 0.3), make(chan struct{})
+	id := h.start()
+	t.Cleanup(func() { h.m.Cancel(id) })
+	select {
+	case <-h.audio.drained:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the microphone did not deliver the recording")
+	}
+	h.m.mu.Lock()
+	buffer := h.m.cur.pcm
+	h.m.mu.Unlock()
+	waitForPCMSpill(t, buffer)
+	buffer.mu.Lock()
+	file := buffer.file
+	if file != nil {
+		buffer.file = unreadablePCMSpool{file, readErr}
+	}
+	buffer.mu.Unlock()
+	if file == nil {
+		t.Fatal("the recording was not spooled before Stop")
+	}
+
+	h.m.Stop(id)
+	end := h.rec.wait(t)
+	if end.State != Failed || end.Problem == nil || end.Problem.Code != ProblemInternal || !errors.Is(end.Problem.Err, readErr) {
+		t.Fatalf("spool read error did not reach the session: %+v", end)
+	}
+	entries := h.hist.all()
+	if len(entries) != 1 || entries[0].Audio != "" {
+		t.Fatalf("history published unreadable retry audio: %+v", entries)
+	}
+	files, err := os.ReadDir(h.hist.AudioDir())
+	if err != nil || len(files) != 0 {
+		t.Fatalf("history left a file after the failed read: %v, %v", files, err)
 	}
 }
