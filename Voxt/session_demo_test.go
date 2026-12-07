@@ -365,7 +365,7 @@ func clickSessionDemoBubbleCopy(t *testing.T, host *meetingDemoHost, tester *ui.
 	}
 	tester.Move(textBounds.X+textBounds.W/2, textBounds.Y+textBounds.H/2)
 	frames(tester)
-	text, _, _ := sessionCardBlockText(block, layout.CardSizes[card.SizeStep].Width(ovTestArea, host.sessionSeed.Overlay.Margin))
+	text, _, _ := sessionCardBlockText(block, layout.CardSizes[card.SizeStep].Width(ovTestArea, host.sessionSeed.Overlay.Margin), host.sessionSeed.Overlay.Dark)
 	// The Copy icon (24) right of the bubble, level with its top.
 	tester.ClickAt(textBounds.X+text.wrap+layout.BubblePadX+bubbleCopyGap+12, titleBounds.Y-layout.BubblePadY+12)
 	frames(tester)
@@ -456,5 +456,90 @@ func TestSessionDemoActionCoverage(t *testing.T) {
 		if !required[method] {
 			t.Errorf("session demo coverage names unknown method %s", method)
 		}
+	}
+}
+
+// TestAnswerCardShowsScrollThumb: a body longer than the card shows a
+// thumb with the pointer away from it, which moves as the body scrolls.
+// MyGo draws its scroll bar only under the pointer, so a long translation
+// looked cut off (#4930).
+func TestAnswerCardShowsScrollThumb(t *testing.T) {
+	host, err := loadMeetingDemoHost("testdata/meeting")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectMeetingDemoFixture(t, host, "en/overlay-translate-card-long")
+	block := &host.sessionState.Card.Blocks[0]
+	block.Text = strings.Repeat(block.Text+"\n", 20)
+	host.sessionState.Card.Frame.H = 300 // a size the user dragged: the body scrolls inside it
+	tester := newSessionDemoActionTester(t, host)
+	tester.Move(1, 1) // off the card: MyGo's own bar hides
+	frames(tester)
+	top := slices.Clone(tester.Image().Pix)
+	bounds := tester.Image().Bounds()
+	// The card's middle: the tester is wider than the card.
+	card := host.sessionDemoPlacement().overlay
+	tester.Scroll(float32(card.X+card.Width/2), float32(card.Y+card.Height/2), 0, 400) // down
+	tester.Move(1, 1)
+	frames(tester)
+	scrolled := tester.Image().Pix
+	// The columns the scroll changed, from the right: the thumb is a narrow
+	// band right of the text, apart from it.
+	stride, width := tester.Image().Stride, bounds.Dx()
+	changed := func(x int) bool {
+		for y := range bounds.Dy() {
+			at := y*stride + x*4
+			if !slices.Equal(top[at:at+4], scrolled[at:at+4]) {
+				return true
+			}
+		}
+		return false
+	}
+	right := width - 1
+	for right >= 0 && !changed(right) {
+		right--
+	}
+	if right < 0 {
+		t.Fatal("the scroll changed nothing: the body did not scroll")
+	}
+	left := right
+	for left > 0 && changed(left-1) {
+		left--
+	}
+	gap := 0
+	for x := left - 1; x >= 0 && !changed(x); x-- {
+		gap++
+	}
+	if band := right - left + 1; band > 16 || gap < 1 {
+		t.Fatalf("no thumb right of the text: the rightmost changed band is %dpx wide, %dpx from the next", band, gap)
+	}
+}
+
+// TestAnswerCardThumbFollowsStreamingText: a scrolling answer that grows
+// draws its thumb for the new text in the frame after the text arrives,
+// not one change late (#4927 review).
+func TestAnswerCardThumbFollowsStreamingText(t *testing.T) {
+	answer := func(lines int) *meetingDemoHost {
+		host, err := loadMeetingDemoHost("testdata/meeting")
+		if err != nil {
+			t.Fatal(err)
+		}
+		selectMeetingDemoFixture(t, host, "en/overlay-translate-card-long")
+		card := host.sessionState.Card
+		card.Blocks[0].Text = strings.Repeat(card.Blocks[0].Text+"\n", lines)
+		card.Frame.H = 300 // the body scrolls inside it
+		return host
+	}
+	host := answer(20)
+	tester := newSessionDemoActionTester(t, host)
+	tester.Move(1, 1)
+	frames(tester)
+	host.sessionState.Card.Blocks[0].Text = answer(60).sessionState.Card.Blocks[0].Text
+	tester.Frame() // the frame the new text arrives in, and any it asks for
+	fresh := newSessionDemoActionTester(t, answer(60))
+	fresh.Move(1, 1)
+	frames(fresh)
+	if !slices.Equal(tester.Image().Pix, fresh.Image().Pix) {
+		t.Fatal("the grown answer's thumb is not where a card built with that text puts it")
 	}
 }

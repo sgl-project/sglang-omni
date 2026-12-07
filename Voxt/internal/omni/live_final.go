@@ -1,6 +1,7 @@
 package omni
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"time"
@@ -43,7 +44,10 @@ func (s *live) finalPass() {
 	text := ""
 	var err error
 	if len(tail) > 0 && (done == 0 || !s.silentTail(tail)) {
-		hint := language
+		hint := s.language // a piece's detected language is no hint for Qwen3-ASR (pinsDetected)
+		if s.a.pinsDetected() {
+			hint = language
+		}
 		var known prior
 		if s.a.spec.Kind == kindQwen3ASR {
 			// The server has prefilled the Final's audio, from the last piece
@@ -61,15 +65,17 @@ func (s *live) finalPass() {
 				}
 			}
 		}
-		text, language, err = s.a.final(s.ctx, s.l, tail, hint, finalBias, known)
+		var tailLanguage string
+		text, tailLanguage, err = s.a.final(s.ctx, s.l, tail, hint, finalBias, known)
 		if err != nil && s.ctx.Err() == nil && !s.l.p.alive() {
 			// The server died under the recording (a crash, memory pressure): the remaining audio can run again on a new one.
 			if l, aerr := s.a.rt.acquire(s.ctx, s.a.spec, s.a.dir, s.a.draft); aerr == nil {
 				s.a.rt.logf("warning", "%s: its server died during the session (%v): the Final runs again on a new one", s.a.spec.ID, err)
-				text, language, err = s.a.final(s.ctx, l, tail, hint, finalBias, known)
+				text, tailLanguage, err = s.a.final(s.ctx, l, tail, hint, finalBias, known)
 				l.release()
 			}
 		}
+		language = cmp.Or(language, tailLanguage)
 	}
 	took := time.Since(start)
 	if err != nil {

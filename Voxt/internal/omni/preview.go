@@ -176,7 +176,7 @@ func (s *live) previewBatch(ctx context.Context) {
 		var texts []string
 		if pc := s.pc; pc != nil {
 			done, texts = pc.done, slices.Clone(pc.texts)
-			if pc.language != "" {
+			if pc.language != "" && s.a.pinsDetected() {
 				language = pc.language
 			}
 		}
