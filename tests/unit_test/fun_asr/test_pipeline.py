@@ -621,13 +621,19 @@ def test_prefill_hold_during_decode_defaults_off_with_a_draft(
         pass
 
 
+@pytest.mark.parametrize("platform", ["cuda", "xpu"])
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_stage_releases_the_draft_copy_after_the_build(
-    monkeypatch, tmp_path: Path, fails: bool
+    monkeypatch, tmp_path: Path, fails: bool, platform: str
 ) -> None:
     """Every start, and every failed start, would otherwise leave a copy in the temp
     directory."""
-    monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        fun_asr_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        fun_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
     write_speculators_config(tmp_path)
     draft_paths: list[Path] = []
 
@@ -696,6 +702,7 @@ def test_unservable_speculative_settings_are_refused_before_the_engine_starts(
 ) -> None:
     """Each of these otherwise fails deep in startup or silently serves no draft."""
     monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(fun_asr_builder.current_platform, "is_xpu", lambda: False)
     builder = capture_builder(monkeypatch)
 
     with pytest.raises(ValueError, match=message):
@@ -723,12 +730,17 @@ def test_dflash_worker_reaches_the_decoder_through_the_outer_model() -> None:
     assert captured_layer_ids == [[1, 13, 24]]
 
 
-@pytest.mark.parametrize("is_cuda", [False, True])
+@pytest.mark.parametrize("platform", ["cpu", "cuda", "xpu"])
 def test_verify_applies_repetition_penalty_where_the_draft_runs(
-    monkeypatch, is_cuda: bool
+    monkeypatch, platform: str
 ) -> None:
-    """Realtime requests set repetition_penalty once a session carries a transcript prefix, so the draft must not refuse it on CUDA."""
-    monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: is_cuda)
+    """Realtime requests set repetition_penalty once a session carries a transcript prefix, so the draft must not refuse it on CUDA or XPU."""
+    monkeypatch.setattr(
+        fun_asr_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        fun_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
     monkeypatch.setattr(
         platforms.current_platform, "get_device", lambda index: "cpu", raising=False
     )
@@ -740,5 +752,5 @@ def test_verify_applies_repetition_penalty_where_the_draft_runs(
     )
 
     assert model_runner.speculative_repetition_penalty_owner == (
-        "verify_logits" if is_cuda else None
+        "verify_logits" if platform in ("cuda", "xpu") else None
     )

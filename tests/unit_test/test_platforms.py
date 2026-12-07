@@ -394,6 +394,23 @@ def test_npu_platform_serves_zonos2_bf16_without_torch_compile() -> None:
     assert platform.enable_zonos2_torch_compile() is False
 
 
+@pytest.mark.parametrize(
+    ("platform", "decodes_draft_synchronously"),
+    [
+        (XPUOmniPlatform(), True),
+        (CUDAOmniPlatform(), False),
+        (NPUOmniPlatform(), False),
+        (ROCMOmniPlatform(), False),
+        (CPUOmniPlatform(), False),
+    ],
+)
+def test_only_xpu_decodes_a_draft_synchronously_instead_of_overlapping_it(
+    platform: OmniPlatform, decodes_draft_synchronously: bool
+) -> None:
+    """Speculative overlap needs CUDA; XPU serves a draft stage that asks for it synchronously, and every other platform keeps refusing the request."""
+    assert platform.decodes_draft_synchronously() is decodes_draft_synchronously
+
+
 def test_a_platform_declines_a_device_that_is_not_its_own() -> None:
     """A caller holding a tensor's device does not have to check that first."""
     platform = CUDAOmniPlatform()
