@@ -69,6 +69,8 @@ sgl-omni serve \
   --port 8000
 ```
 
+On one Intel XPU card the draft is opt-in: serve it with the explicit form below. On Arc Pro B60 it is about twice as fast as plain decoding at one concurrent request and slower from 32. It decodes synchronously there and verifies greedily, so a request with `temperature` above 0 returns HTTP 400 while the draft is on; see [speculative decoding on XPU](../other_platforms/installation_xpu.md#speculative-decoding-dflash-and-dspark-drafts).
+
 The explicit form is below; use the same draft flags when serving a local checkpoint outside the Hugging Face cache:
 
 ```bash

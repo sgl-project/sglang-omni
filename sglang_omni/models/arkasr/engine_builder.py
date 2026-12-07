@@ -248,8 +248,8 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             raise ValueError(
                 "speculative_algorithm=DFLASH needs speculative_draft_model_path"
             )
-        elif not current_platform.is_cuda():
-            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU")
+        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
+            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
             self.draft_checkpoint = materialize_draft_checkpoint(
                 str(draft_model_path), overrides.get("speculative_draft_model_revision")

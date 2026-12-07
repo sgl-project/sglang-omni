@@ -496,6 +496,7 @@ def write_ark_dflash_checkpoint(directory: Path) -> None:
         (None, None, True, 1280),
     ],
 )
+@pytest.mark.parametrize("platform", ["cuda", "xpu"])
 def test_arkasr_dflash_build(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -503,14 +504,18 @@ def test_arkasr_dflash_build(
     context_length: int | None,
     fail_build: bool,
     expected_context_length: int,
+    platform: str,
 ) -> None:
-    """The draft must reach synchronous verification with enough KV space and no leaked config."""
+    """The draft must reach synchronous verification with enough KV space and no leaked config, on CUDA and on Intel XPU."""
     stub = stub_arkasr_engine_build(
         monkeypatch,
         want_cuda_graph=False,
         encoder_service=SimpleNamespace(close=lambda: None),
     )
-    monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        platforms.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: platform == "xpu")
     write_ark_dflash_checkpoint(tmp_path)
     overrides = {
         "speculative_algorithm": "DFLASH",
@@ -573,7 +578,7 @@ def test_arkasr_dflash_build(
                 "speculative_draft_model_path": "draft",
             },
             False,
-            "needs a CUDA GPU",
+            "needs a CUDA GPU or Intel XPU",
         ),
     ],
 )
@@ -589,6 +594,7 @@ def test_arkasr_rejects_unsupported_speculative_settings(
         encoder_service=SimpleNamespace(close=lambda: None),
     )
     monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: False)
     with pytest.raises(ValueError, match=message):
         create_sglang_arkasr_executor("target", server_args_overrides=overrides)
 
