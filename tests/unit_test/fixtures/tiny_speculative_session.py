@@ -49,6 +49,8 @@ SPECULATIVE_SERVER_ARGS: dict[str, dict[str, int]] = {
         "speculative_num_draft_tokens": 4,
     },
 }
+# Enough KV slots for one two-token turn of eight new tokens and too few for two.
+ONE_TURN_KV_SLOTS = 14
 
 
 class TinyTextAdapter(ARSessionAdapter):
@@ -661,18 +663,19 @@ def run_tiny_session_cancel(target_path: str, placement: str) -> dict[str, bool]
             for request_id in ("a1", "b1")
         ]
         if placement == "queued":
+            # The free slots fit one turn: the first is admitted, and the second, refused behind it, stays queued. A turn refused with nothing admitted or running is ended instead.
             held_slots = token_to_kv_pool_allocator.alloc(
-                token_to_kv_pool_allocator.available_size()
+                token_to_kv_pool_allocator.available_size() - ONE_TURN_KV_SLOTS
             )
             run_step()
             token_to_kv_pool_allocator.free(held_slots)
-            cancelled_request = requests[0]
+            cancelled_request = requests[1]
             observations["was_queued"] = cancelled_request in scheduler.waiting_queue
-            session_row = tree_cache.session_records()["a"].req_pool_idx
+            session_row = tree_cache.session_records()["b"].req_pool_idx
             free_request_rows = list(req_to_token_pool.free_slots)
             scheduler.abort(cancelled_request.rid)
             observations["slot_keeps_its_row"] = (
-                tree_cache.session_records()["a"].req_pool_idx == session_row
+                tree_cache.session_records()["b"].req_pool_idx == session_row
             )
             observations["free_rows_unchanged"] = (
                 list(req_to_token_pool.free_slots) == free_request_rows
