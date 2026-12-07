@@ -43,6 +43,9 @@ func (a *app) openAnswer(s session.Snapshot) {
 		// Pasted, but it did not show: say so where the user looks.
 		card.msg = uitext.DeliveryText(deliver.Result{Reason: s.Delivery}, s.Target)
 	}
+	if s.PolishFailed && card.msg == "" {
+		card.msg = i18n.T("The instruction could not be polished, so it was sent as heard.")
+	}
 	if p := s.Problem; p != nil && p.Code == session.ProblemTruncated {
 		card.msg, _, _ = sessionProblemText(p) // read it before inserting it
 	}

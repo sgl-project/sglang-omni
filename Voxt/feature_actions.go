@@ -24,11 +24,10 @@ type featureActions interface {
 	downloadModelPack(id string) // a model and, for the recommended one, its draft
 	openFeatureLanguageModels()
 	selectFeatureModel(feature, kind, id string)
-	selectFeatureFallback(id string)
 	setFeatureEnhance(on bool)
 	setFeatureCleanup(on bool)
 	setFeatureStructure(on bool)
-	setFeatureCleanWhileSpeaking(on bool)
+	setFeatureCleanWhen(when string) // a settings.Clean* value
 	selectFeatureTarget(code string)
 	setFeatureTranslateCleanup(on bool)
 	setFeatureRewriteCleanup(on bool)

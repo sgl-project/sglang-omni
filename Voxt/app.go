@@ -57,8 +57,11 @@ type app struct {
 	postQueue func(func())
 	// now is the clock of the view build and the sound previews; tests
 	// replace it with a fake one (production keeps time.Now).
-	now    func() time.Time
-	events // events.go: the observers of sessions and the history
+	now func() time.Time
+	// systemDark is the system's dark appearance, for overlays that follow
+	// a system or transparent theme (systemThemeChanged).
+	systemDark bool
+	events     // events.go: the observers of sessions and the history
 
 	shellState
 	settingsState

@@ -82,6 +82,9 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
     def enable_zonos2_torch_compile(self) -> bool:
         return False
 
+    def decodes_draft_synchronously(self) -> bool:
+        return True
+
     def supports_fp8_moe(self) -> bool:
         return False
 
