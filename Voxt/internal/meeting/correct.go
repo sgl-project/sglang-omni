@@ -250,6 +250,9 @@ func parseCorrection(raw string, batch []store.MeetingSegment) map[int]string {
 	}
 	for _, l := range lines {
 		if t := strings.TrimSpace(l.Text); t != "" && asked[l.I] {
+			if !hasWords(t) {
+				t = "" // every word was a filler ("嗯" → "。"): the line goes
+			}
 			out[l.I] = t
 		}
 	}

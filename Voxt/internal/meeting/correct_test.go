@@ -19,8 +19,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
-// fixingChat corrects "Box" to "Voxt" in each line it is asked about,
-// leaving out the line "skip me", and answers a summary request with a
+// fixingChat corrects "Box" to "Voxt" and drops the filler "嗯" in each
+// line it is asked about, leaving out the line "skip me", and answers a summary request with a
 // summary of what it was given.
 type fixingChat struct {
 	mu     sync.Mutex
@@ -42,7 +42,7 @@ func (f *fixingChat) Chat(_ context.Context, req llm.Request) (llm.Response, err
 	var out []correctLine
 	for _, l := range lines {
 		if l.Text != "skip me" {
-			out = append(out, correctLine{I: l.I, Text: strings.ReplaceAll(l.Text, "Box", "Voxt")})
+			out = append(out, correctLine{I: l.I, Text: strings.ReplaceAll(strings.ReplaceAll(l.Text, "Box", "Voxt"), "嗯", "")})
 		}
 	}
 	b, _ := json.Marshal(out)
@@ -218,6 +218,23 @@ func TestParseCorrectionIgnoresOtherLines(t *testing.T) {
 	}
 	if got := parseCorrection("sorry, I cannot", batch); len(got) != 0 {
 		t.Fatalf("%v", got)
+	}
+}
+
+// A line the correction leaves without a word ("嗯" → "。") goes from the
+// transcript, as a recognised line of only punctuation never comes in.
+func TestCorrectionDropsALineLeftWithoutWords(t *testing.T) {
+	m, repo, _ := correctFixture(t,
+		store.MeetingSegment{Idx: -1, Source: store.SegmentSystem, StartMS: 0, EndMS: 900, Text: "Box is free"},
+		store.MeetingSegment{Idx: -1, Source: store.SegmentSystem, StartMS: 1000, EndMS: 1900, Text: "嗯。"},
+	)
+	ctx := context.Background()
+	if err := m.CorrectTranscript(ctx, "m"); err != nil {
+		t.Fatal(err)
+	}
+	_, segs, _ := repo.Meeting(ctx, "m")
+	if len(segs) != 1 || segs[0].Text != "Voxt is free" {
+		t.Fatalf("lines after the correction: %+v", segs)
 	}
 }
 
