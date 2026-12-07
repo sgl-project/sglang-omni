@@ -15,11 +15,30 @@ import (
 
 // GenerateMeetingSummary loads segments and writes a summary on the meeting row.
 func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) error {
-	m.mu.Lock()
-	activeID := m.id
-	m.mu.Unlock()
 	if meetingID == "" {
 		return fmt.Errorf("meeting: missing id")
+	}
+	m.mu.Lock()
+	activeID := m.id
+	// A summary asked again (not the one after a meeting, already marked)
+	// shows as being written too, until it comes or fails.
+	_, marked := m.summarizing[meetingID]
+	if !marked {
+		if m.summarizing == nil {
+			m.summarizing = map[string]time.Time{}
+		}
+		m.summarizing[meetingID] = m.cfg.Now()
+	}
+	m.mu.Unlock()
+	if !marked {
+		defer func() {
+			m.mu.Lock()
+			delete(m.summarizing, meetingID)
+			m.mu.Unlock()
+		}()
+		if m.cfg.Updated != nil {
+			m.cfg.Updated(meetingID)
+		}
 	}
 	mt, segs, err := m.cfg.Store.Meeting(ctx, meetingID)
 	if err != nil {

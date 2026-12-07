@@ -116,6 +116,9 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 						ui.Text(c, todo).Grow(1).MinWidth(0).Selectable()
 					})
 				}
+				if state.Working != nil && state.Working.Doing == "summary" {
+					meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
+				}
 			case state.Summary.Pending && state.Summary.Draft != nil:
 				if state.Summary.Draft.Title != "" {
 					ui.Text(c, state.Summary.Draft.Title).FontWeight(600)

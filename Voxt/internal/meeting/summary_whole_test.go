@@ -133,17 +133,24 @@ func TestSummaryJoinReadsPartsAsText(t *testing.T) {
 }
 
 // TestSummaryStreamsItsDraft: the summary request streams, and the
-// meeting shows its title and text as they come.
+// meeting shows its title and text as they come; a summary asked again
+// shows as being written meanwhile.
 func TestSummaryStreamsItsDraft(t *testing.T) {
 	m, _, _ := summaryFixture(t, 3)
 	var drafts []Summary
+	writing := true
 	m.cfg.SummaryDraft = func(id string, d Summary) {
 		if id == "m" {
 			drafts = append(drafts, d)
+			_, ok := m.Summarizing(id)
+			writing = writing && ok
 		}
 	}
 	if err := m.GenerateMeetingSummary(context.Background(), "m"); err != nil {
 		t.Fatal(err)
+	}
+	if _, still := m.Summarizing("m"); !writing || still {
+		t.Errorf("summarizing while written %v, after %v; want true, false", writing, still)
 	}
 	if len(drafts) != 3 || drafts[0].Body == "summary 1" || drafts[2].Title != "T" || drafts[2].Body != "summary 1" {
 		t.Errorf("drafts %+v, want three growing to the summary", drafts)

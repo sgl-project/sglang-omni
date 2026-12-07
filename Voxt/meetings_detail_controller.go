@@ -220,6 +220,7 @@ func (a *app) regenerateMeetingSummary(id string) {
 		if err := a.meetMgr.GenerateMeetingSummary(context.Background(), id); err != nil {
 			a.post(func() {
 				a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: "summary: " + err.Error()})
+				a.meetingUpdated(id) // no longer being written
 			})
 			return
 		}

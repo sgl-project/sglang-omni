@@ -119,4 +119,16 @@ func TestMeetingSummaryDraftShows(t *testing.T) {
 	if s := a.mv.detailView.Summary; !s.Present || s.Typing || s.Draft != nil {
 		t.Errorf("the streamed summary typed out again or kept its draft: %+v", s)
 	}
+
+	// Asked again: the summary before shows, with the timer, until the
+	// new one's first words replace it.
+	summarizing = true
+	a.rebuildMeetingDetail()
+	if v := a.mv.detailView; !v.Summary.Present || v.Working == nil || v.Working.Doing != "summary" {
+		t.Fatalf("a summary asked again shows no timer under the old one: %+v %+v", v.Summary, v.Working)
+	}
+	a.meetingDraft("m4", meeting.Summary{Title: "新的"})
+	if s := a.mv.detailView.Summary; s.Present || s.Draft == nil || s.Draft.Title != "新的" {
+		t.Errorf("the new summary's first words do not replace the old one: %+v", s)
+	}
 }
