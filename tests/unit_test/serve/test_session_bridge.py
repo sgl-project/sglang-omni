@@ -26,6 +26,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_SCREEN,
     SESSION_CONTROL,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -50,6 +51,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     SpeechStarted,
     SpeechStopped,
@@ -290,13 +292,27 @@ async def test_reply_progress_maps_to_the_open_response_of_its_turn():
     await h.open()
     h.client.control(TURN_STARTED, turn=3)
     h.client.emit(TEXT, TEXT_DELTA, {"text": "One, two."}, turn=3)
-    h.client.control(REPLY_PROGRESS, turn=3, text_end=4, audio_ms=500.0)
+    h.client.control(REPLY_PROGRESS, turn=3, text_end=4, audio_ms=500.0, aligned=True)
     h.client.control(REPLY_PROGRESS, turn=2, text_end=9, audio_ms=900.0)
     h.client.control(TURN_DONE, turn=3)
     h.client.control(REPLY_PROGRESS, turn=3, text_end=9, audio_ms=1000.0)
     await settle()
     assert [event for event in h.published if isinstance(event, ResponseProgress)] == [
-        ResponseProgress("resp_0", "item_0", 4, 500.0)
+        ResponseProgress("resp_0", "item_0", 4, 500.0, aligned=True)
+    ]
+    await h.bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_reply_screen_maps_to_the_open_response_of_its_turn():
+    h = Harness()
+    await h.open()
+    h.client.control(TURN_STARTED, turn=3)
+    h.client.control(REPLY_SCREEN, turn=3, text="Written details.")
+    h.client.control(REPLY_SCREEN, turn=2, text="Another turn.")
+    await settle()
+    assert [event for event in h.published if isinstance(event, ResponseScreen)] == [
+        ResponseScreen("resp_0", "item_0", "Written details.")
     ]
     await h.bridge.close()
 

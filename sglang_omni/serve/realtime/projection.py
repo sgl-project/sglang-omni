@@ -28,6 +28,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     ResponseStatus,
     SpeechStarted,
@@ -241,6 +242,14 @@ def project_output(
             content_index=0,
             text_end=event.text_end,
             audio_ms=event.audio_ms,
+            **({"aligned": True} if event.aligned else {}),
+        )
+    elif isinstance(event, ResponseScreen):
+        return dict(
+            type="sglang.response.screen",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            text=event.text,
         )
     elif isinstance(event, ResponseHeard):
         return dict(

@@ -62,6 +62,8 @@ REPLY_TRUNCATED = "reply_truncated"
 SPEECH_ERROR = "speech_error"
 # Beside SPEECH_ERROR: the characters of the speech's text whose sentences the synthesizer had spoken before it failed.
 SPOKEN_TEXT_END = "spoken_text_end"
+# The speech tool's text field is complete, but the model may still be writing display-only arguments.
+SPEECH_TEXT_COMPLETE = "speech_text_complete"
 CONFIGURED = "configured"  # {"nodes": {name: kind}}
 # {"text_end": int, "audio_ms": float}; the reply text's first text_end characters have audio, ending audio_ms after the reply's first sample
 REPLY_PROGRESS = "reply.progress"
@@ -69,6 +71,8 @@ REPLY_PROGRESS = "reply.progress"
 REPLY_DELIVERED = "reply.delivered"
 # {"text_end": int}; after the client's truncate, the history keeps the cut reply's first text_end characters, sent again whenever the cut moves
 REPLY_HEARD = "reply.heard"
+# {"text": str}; display-only content from a speech tool call
+REPLY_SCREEN = "reply.screen"
 # {"language"?: str}; the synthesizer starts the audio of the reply's next sentence, spoken in language when it tags one
 REPLY_SENTENCE = "reply.sentence"
 # Controls between nodes; a graph delivers them to readers and control edges, never to the client.
