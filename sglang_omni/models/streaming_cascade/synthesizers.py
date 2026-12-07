@@ -314,7 +314,6 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
         self.held_reply_turn: int | None = None
         self.fenced_reply_through = -1
         self.reply_admission_changed = asyncio.Event()
-        self.reply_admission_changed.set()
 
     def adopt(self, previous: StreamComponent) -> None:
         if isinstance(previous, OpenAISpeechSynthesizer):
@@ -354,10 +353,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             else:
                 pass
         elif command == RESUME_OUTPUT:
-            if (
-                self.held_reply_turn == event.turn
-                and event.turn > self.fenced_reply_through
-            ):
+            if self.held_reply_turn == event.turn:
                 self.held_reply_turn = None
             else:
                 pass

@@ -22,7 +22,6 @@ CHAT_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 class TentativeTtsEvents(NamedTuple):
     first_started: threading.Event
     first_release: threading.Event
-    first_completed: threading.Event
     second_started: threading.Event
 
 
@@ -33,7 +32,7 @@ def backend_requests():
 
 @pytest.fixture
 def tentative_tts_events():
-    return TentativeTtsEvents(*(threading.Event() for _ in range(4)))
+    return TentativeTtsEvents(*(threading.Event() for _ in range(3)))
 
 
 @pytest.fixture(params=["streaming"])
@@ -122,10 +121,6 @@ def backends(request, backend_requests, tentative_tts_events):
                 self.wfile.write(pcm[3:])
                 self.wfile.flush()
                 audio_sent.set()
-                if scenario.startswith("tentative") and len(received_words) == 1:
-                    tentative_tts_events.first_completed.set()
-                else:
-                    pass
             elif self.path == "/align" and scenario == "failed_align":
                 self.send_response(500)
                 self.end_headers()

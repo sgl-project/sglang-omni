@@ -981,6 +981,10 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                 pass
         admission_candidates = []
         for name, node in self.session_nodes.items():
+            if node.kind != "openai_speech":
+                continue
+            else:
+                pass
             speech_inputs = graph.nodes[name].edges()
             dialog_formats = speech_inputs.get(dialog, frozenset())
             tool_call_route = dialog_formats is not None and TOOL_CALL in dialog_formats
@@ -993,15 +997,11 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                 for chat_source in chat_sources
             )
             if (
-                node.kind == "openai_speech"
-                and AUDIO_FORMATS & set(graph.publish.get(name, ()))
+                AUDIO_FORMATS & set(graph.publish.get(name, ()))
                 and len(graph.nodes[name].stages) == 1
                 and (tool_call_route or chat_text_route)
-                and sum(
-                    edge.source == dialog and edge.event == INTERRUPT
-                    for edge in graph.nodes[name].controls
-                )
-                == 1
+                and name in interrupt_targets
+                and sum(target == name for target, _ in interrupt_controls) == 1
             ):
                 admission_candidates.append(name)
             else:

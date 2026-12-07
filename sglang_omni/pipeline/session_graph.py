@@ -326,29 +326,25 @@ class SessionGraphRunner(CoordinatorSessions):
             graph.output_control_sink(event)
         else:
             pass
-        self.queue_reply_admission(
-            graph, self.reply_admission_event(control_type(event), event.turn)
-        )
-
-    def reply_admission_event(self, command: str, turn: int | None) -> TimedChunk:
-        return TimedChunk(
-            CONTROL,
-            0,
-            0,
-            0,
-            {"type": command},
-            format=SESSION_CONTROL,
-            turn=turn,
-        )
+        self.queue_reply_admission(graph, event)
 
     def queue_reply_admission(
-        self, graph: SessionGraphRuntime, event: TimedChunk
+        self, graph: SessionGraphRuntime, accepted_event: TimedChunk
     ) -> None:
         queue = graph.reply_admission_queue
         if queue is None or graph.is_closing:
             return
         else:
             pass
+        event = TimedChunk(
+            CONTROL,
+            0,
+            0,
+            0,
+            {"type": control_type(accepted_event)},
+            format=SESSION_CONTROL,
+            turn=accepted_event.turn,
+        )
         try:
             queue.put_nowait(event)
         except asyncio.QueueFull:

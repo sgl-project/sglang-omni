@@ -1339,7 +1339,6 @@ class Stage:
                 or event.format != SESSION_CONTROL
                 or event.turn is None
                 or not isinstance(event.payload, dict)
-                or event.payload != {"type": event.payload.get("type")}
                 or event.payload.get("type")
                 not in (YIELD_OUTPUT, RESUME_OUTPUT, INTERRUPT)
                 or session_operation.should_preempt

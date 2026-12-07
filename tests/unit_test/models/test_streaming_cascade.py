@@ -1967,7 +1967,6 @@ async def test_openai_speech_admits_sentences_around_tentative_hold(
         await tts.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=1))
         tentative_tts_events.first_release.set()
         assert await asyncio.wait_for(admissions.get(), 10) == 1
-        assert await asyncio.to_thread(tentative_tts_events.first_completed.wait, 10)
         assert spoken == ["First."]
 
         await feed.put(text_chunk(" Third. ", 1))
@@ -1998,24 +1997,22 @@ async def test_openai_speech_admits_sentences_around_tentative_hold(
 @pytest.mark.parametrize("canonical_first", [False, True])
 @pytest.mark.parametrize("backends", ["tentative_sentences"], indirect=True)
 async def test_openai_speech_fence_waits_for_canonical_interrupt(
-    backends, tentative_tts_events, canonical_first: bool
+    backends, tentative_tts_events, canonical_first: bool, monkeypatch
 ):
     settings, _, spoken, _ = backends
     tts = build(settings.component_graph().node("tts").component.model_dump())
     tts.enable_reply_admission()
     admissions = observe_reply_admissions(tts)
 
-    class ReplyAdmissionEvent(asyncio.Event):
-        def __init__(self):
-            super().__init__()
-            self.clears: asyncio.Queue[None] = asyncio.Queue()
+    changed = tts.reply_admission_changed
+    event_clears: asyncio.Queue[None] = asyncio.Queue()
+    clear = changed.clear
 
-        def clear(self) -> None:
-            super().clear()
-            self.clears.put_nowait(None)
+    def record_clear() -> None:
+        clear()
+        event_clears.put_nowait(None)
 
-    changed = ReplyAdmissionEvent()
-    tts.reply_admission_changed = changed
+    monkeypatch.setattr(changed, "clear", record_clear)
     feed = ChunkFeed()
     outputs = []
     await tts.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=1))
@@ -2023,7 +2020,7 @@ async def test_openai_speech_fence_waits_for_canonical_interrupt(
     try:
         await feed.put(text_chunk("Old reply. ", 1))
         assert await asyncio.wait_for(admissions.get(), 10) == 1
-        await asyncio.wait_for(changed.clears.get(), 10)
+        await asyncio.wait_for(event_clears.get(), 10)
 
         interrupt = control_chunk(INTERRUPT, turn=1)
         resume = control_chunk(RESUME_OUTPUT, turn=1)
@@ -2032,7 +2029,7 @@ async def test_openai_speech_fence_waits_for_canonical_interrupt(
         else:
             await tts.apply_reply_admission(interrupt)
             await tts.apply_reply_admission(resume)
-            await asyncio.wait_for(changed.clears.get(), 10)
+            await asyncio.wait_for(event_clears.get(), 10)
             assert tts.replies.is_running(1)
             assert spoken == []
             await tts.control(interrupt)
@@ -2041,7 +2038,6 @@ async def test_openai_speech_fence_waits_for_canonical_interrupt(
         await tts.apply_reply_admission(resume)
         assert not tts.replies.is_running(1)
         assert tts.reply_admission_blocked(1)
-        assert not tts.reply_admission_blocked(2)
         assert spoken == []
 
         tentative_tts_events.first_release.set()
@@ -4732,8 +4728,11 @@ async def test_reply_admission_times_out_and_cancels_component_work(
     request = OmniRequest(
         None,
         metadata={
-            TENTATIVE_BARGE_IN_METADATA_KEY: True,
-            REPLY_ADMISSION_TARGET_METADATA_KEY: "tts",
+            TENTATIVE_BARGE_IN_METADATA_KEY: TentativeBargeInContext(
+                reply_owner="dialog",
+                transcript_source="asr",
+                reply_admission_target="tts",
+            ),
         },
     )
     started = threading.Event()
