@@ -196,7 +196,7 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	}
 	var turns []llm.Message
 	if c.turns != nil {
-		turns = c.turns()
+		turns = llm.Recent(c.turns(), llm.MaxTurns) // as InConversation carries them, so the log counts what is sent
 	}
 	// The system prompt stays the same from batch to batch, so the service's
 	// prompt cache keeps the turns before: the pieces' conversation says so

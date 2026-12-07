@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
@@ -254,4 +255,21 @@ func (r *recordChat) Chat(_ context.Context, req llm.Request) (llm.Response, err
 	defer r.mu.Unlock()
 	r.reqs = append(r.reqs, req)
 	return llm.Response{Text: "[]"}, nil
+}
+
+// TestCorrectionLogCountsTurnsSent: the log says how many earlier turns a
+// batch carries, not how many the meeting has had (llm.MaxTurns at most).
+func TestCorrectionLogCountsTurnsSent(t *testing.T) {
+	var turns []llm.Message
+	for i := range 30 {
+		turns = append(turns, llm.Message{Role: llm.User, Content: fmt.Sprint("ask ", i)}, llm.Message{Role: llm.Assistant, Content: "[]"})
+	}
+	var logged string
+	c := &corrector{chat: &fixingChat{}, turns: func() []llm.Message { return turns }, log: func(msg string) { logged = msg }, now: time.Now}
+	if _, err := c.batch(context.Background(), []store.MeetingSegment{{Idx: 0, Text: "Box one"}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("(%d earlier turns,", len(llm.Recent(turns, llm.MaxTurns))/2); !strings.Contains(logged, want) {
+		t.Errorf("log %q, want %q", logged, want)
+	}
 }
