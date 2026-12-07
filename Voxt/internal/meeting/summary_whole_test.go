@@ -127,7 +127,8 @@ func TestSummaryJoinReadsPartsAsText(t *testing.T) {
 	if !strings.HasPrefix(join, summaryJoin) || !strings.Contains(join, "Part 1: T\nsummary") || !strings.Contains(join, "Part 2: T\nsummary") {
 		t.Errorf("the join round did not read numbered parts:\n%s", join)
 	}
-	if strings.Contains(join, "transcript_summary") {
+	// The template itself names transcript_summary; the parts start at Part 1.
+	if _, parts, _ := strings.Cut(join, "Part 1:"); strings.Contains(parts, "transcript_summary") {
 		t.Errorf("the join round read the parts as JSON:\n%s", join)
 	}
 }

@@ -63,11 +63,11 @@ func (a *app) applySummaryTyping(view *meetingDetailViewState, stored store.Meet
 		delete(t.drafts, stored.ID)
 	}
 	switch {
-	case view.CanUseLLM && summarizing && (draft.Title != "" || draft.Body != ""):
+	case summarizing && (draft.Title != "" || draft.Body != ""):
 		view.Working = &meetingWork{Doing: "summary", Since: since}
 		view.Summary = meetingSummaryViewState{Pending: true, Draft: &meetingSummaryDraft{Title: draft.Title, Body: draft.Body}}
 		return
-	case view.CanUseLLM && summarizing && view.Summary.Present:
+	case summarizing && view.Summary.Present:
 		// Asked again: the summary before shows until the new one's first words.
 		view.Working = &meetingWork{Doing: "summary", Since: since}
 		return
