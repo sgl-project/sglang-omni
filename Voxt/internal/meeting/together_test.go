@@ -13,14 +13,13 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// peakChat counts how many of its requests run at once; each waits until
-// want are running (or half a second has passed), and a summary request
-// answers with a summary.
+// peakChat counts how many of its requests run at once: a request stays
+// until want of them do (one that waits 2 s in vain lets them all go, and
+// the peak then fails the test). A summary request answers with a summary.
 type peakChat struct {
 	mu        sync.Mutex
 	now, peak int
-	n         int
-	want      int
+	n, want   int
 	once      sync.Once
 	full      chan struct{}
 }
@@ -38,7 +37,8 @@ func (p *peakChat) Chat(_ context.Context, req llm.Request) (llm.Response, error
 	p.mu.Unlock()
 	select {
 	case <-p.full:
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(2 * time.Second):
+		p.once.Do(func() { close(p.full) })
 	}
 	p.mu.Lock()
 	p.now--

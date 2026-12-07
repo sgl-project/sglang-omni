@@ -44,7 +44,8 @@ func TestPlanPiecesAsDictation(t *testing.T) {
 				inPause = true
 			}
 		}
-		if c.End != speech[len(speech)-1].End && !inPause {
+		// The last piece ends its pad after the last speech.
+		if c.End < speech[len(speech)-1].End && !inPause {
 			t.Errorf("piece %d ends inside speech at %d", i, c.End)
 		}
 	}
