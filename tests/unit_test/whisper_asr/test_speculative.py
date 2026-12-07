@@ -17,6 +17,7 @@ from sglang.srt.layers.attention.flashinfer_backend import (
     WrapperDispatch,
 )
 from sglang.srt.mem_cache.kv.alloc.id_space import IdSpaceKind
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.sampling.sampling_params import TOP_K_ALL
 from torch import nn
 from transformers import WhisperConfig
@@ -95,6 +96,47 @@ def test_draft_loads_decoder_weights_and_skips_the_encoder(monkeypatch) -> None:
     assert torch.equal(layer.encoder_attn.kv_proj.weight[d_model:], weight)
     with pytest.raises(RuntimeError, match="no encoder of its own"):
         draft.run_encoder(torch.zeros(1))
+
+
+class PassthroughDecoderModel(nn.Module):
+    """Stands in for the decoder layers, which need an attention backend."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.decoder = SimpleNamespace(
+            embed_input_ids=lambda input_ids, positions: input_ids.float()[:, None]
+        )
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: ForwardBatch,
+        input_embeds: torch.Tensor,
+    ) -> torch.Tensor:
+        return input_embeds
+
+
+def test_draft_forward_computes_no_start_of_transcript_scores(monkeypatch) -> None:
+    """The draft runs the target's forward, which reads a scorer only the target is given."""
+    monkeypatch.setattr(
+        speculative,
+        "LogitsProcessor",
+        lambda config: lambda input_ids, hidden_states, lm_head, forward_batch: (
+            hidden_states
+        ),
+    )
+    draft = speculative.WhisperDraftForCausalLM(tiny_config())
+    draft.model = PassthroughDecoderModel()
+    input_ids = torch.arange(3)
+
+    hidden_states = draft(
+        input_ids,
+        input_ids,
+        SimpleNamespace(forward_mode=ForwardMode.EXTEND, encoder_cached=[True]),
+    )
+
+    assert torch.equal(hidden_states, input_ids.float()[:, None])
 
 
 class ReqToTokenRunnerIds:

@@ -8,7 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from sglang.srt.beam_search.beam_group import BeamGroupState, BeamResult
+from sglang.srt.beam_search import batch_tail
+from sglang.srt.beam_search.beam_group import BeamResult
+from sglang.srt.beam_search.fork import collect_orphan_slots
+from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
 from sglang.srt.managers import schedule_policy
 from sglang.srt.managers import scheduler as upstream_scheduler
 from sglang.srt.managers.schedule_batch import ReqKvInfo
@@ -25,11 +28,13 @@ from transformers import (
 
 from sglang_omni.models.whisper_asr.beam_rules import WhisperBeamLogitRules
 from sglang_omni.scheduling import beam_search
+from sglang_omni.scheduling.beam_host_copy import HostCopyQueue
 from sglang_omni.scheduling.beam_search import (
     BeamRepetitionPenalty,
     OmniBeamCoordinator,
     OmniBeamGroup,
     append_encoder_beam_tail,
+    capture_beam_logits,
     select_beam_candidates,
     select_final_beam_candidates,
     strip_encoder_beam_tail,
@@ -94,7 +99,9 @@ def run_beam_search(
     length_penalty: float = 1.0,
     early_stopping: bool | str = False,
     repetition_penalty: float = 1.0,
+    lookahead: bool = False,
 ) -> tuple[OmniBeamGroup, list[BeamResult]]:
+    """lookahead commits each step after the next one launched, as the async lookahead does, so the step a commit finishes on is followed by one more selection."""
     coordinator = make_coordinator()
     group = OmniBeamGroup(
         beam_width=beam_width,
@@ -103,6 +110,7 @@ def run_beam_search(
         diversity_rate=0.0,
         logit_rules=logit_rules,
         device=torch.device("cpu"),
+        host_copies=coordinator.host_copies,
         length_penalty=length_penalty,
         early_stopping=early_stopping,
         repetition_penalty=(
@@ -113,13 +121,19 @@ def run_beam_search(
     )
     frontier = [list(PROMPT)]
     tick = 0
-    while group.state == BeamGroupState.DECODING:
+    is_finished = False
+    while not is_finished:
         with torch.no_grad():
             logits = model(torch.tensor(frontier)).logits[:, -1, :]
         next_token_ids, parent_indices = coordinator.select_group_step(
             group, logits, tick
         )
-        group.commit_pending()
+        if not lookahead:
+            is_finished = group.commit_pending()
+        elif tick > 0:
+            is_finished = group.commit_pending(tick - 1)
+        else:
+            pass
         if parent_indices is not None:
             frontier = [
                 frontier[parent] + [token_id]
@@ -284,6 +298,68 @@ def test_repetition_penalty_matches_hugging_face_generate(
             result.tokens for result in unpenalized
         ]
     assert changed > 0
+
+
+@pytest.mark.parametrize(
+    "length_penalty,early_stopping,repetition_penalty",
+    [(1.0, False, 1.0), (0.0, True, 1.0), (2.0, "never", 1.3)],
+)
+def test_committing_each_step_after_the_next_one_launched_keeps_the_n_best(
+    length_penalty: float, early_stopping: bool | str, repetition_penalty: float
+) -> None:
+    """Under the async lookahead a step commits after the next one launched, and a group that a commit finishes has run one more selection; the N-best, its order and its scores equal the synchronous order's."""
+    for seed, beam_width, max_new_tokens in itertools.product(range(6), (2, 4), (5, 9)):
+        model = make_model(seed)
+        _, expected = run_beam_search(
+            model,
+            beam_width=beam_width,
+            max_new_tokens=max_new_tokens,
+            length_penalty=length_penalty,
+            early_stopping=early_stopping,
+            repetition_penalty=repetition_penalty,
+        )
+        _, results = run_beam_search(
+            model,
+            beam_width=beam_width,
+            max_new_tokens=max_new_tokens,
+            length_penalty=length_penalty,
+            early_stopping=early_stopping,
+            repetition_penalty=repetition_penalty,
+            lookahead=True,
+        )
+        assert (
+            results == expected
+        ), f"seed={seed} beam_width={beam_width} max_new_tokens={max_new_tokens}"
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=[
+                pytest.mark.accelerator,
+                pytest.mark.skipif(
+                    not torch.cuda.is_available(), reason="needs a CUDA device"
+                ),
+            ],
+        ),
+    ],
+)
+def test_a_staged_host_copy_reads_the_values_it_was_staged_with(device: str) -> None:
+    """A step commits after the next one launched; its copy keeps the values from when it was staged, integers exactly though they share a float64 buffer with floats."""
+    queue = HostCopyQueue()
+    num_survivors = torch.tensor(2, device=device)
+    token_ids = torch.tensor([2**53 - 1, 7], device=device)
+    cumulative_logprobs = torch.tensor([-0.1, -math.inf], device=device)
+    expected = [[2], [2**53 - 1, 7], cumulative_logprobs.tolist()]
+
+    staged = queue.stage(num_survivors, token_ids, cumulative_logprobs)
+    token_ids.fill_(0)
+    cumulative_logprobs.fill_(0.0)
+
+    assert queue.read(staged) == expected
 
 
 @pytest.mark.parametrize("max_new_tokens", [1, 6])
@@ -524,6 +600,7 @@ def test_beam_candidates_are_scored_after_the_repetition_penalty() -> None:
         diversity_rate=0.0,
         logit_rules=None,
         device=torch.device("cpu"),
+        host_copies=HostCopyQueue(),
         repetition_penalty=BeamRepetitionPenalty(1.5, [4, 3], torch.device("cpu")),
     )
 
@@ -573,6 +650,181 @@ def test_member_rows_take_their_leaders_encoder_length() -> None:
     assert batch.encoder_lens.tolist() == [1500, 1499]
     assert batch.encoder_lens_cpu == [1500, 1499]
     assert batch.req_pool_indices.tolist() == [1, 2]
+
+
+def test_member_rows_are_appended_as_sglang_appends_them() -> None:
+    """One gather per tensor builds the rows, lengths and tail entries of SGLang's append_beam_tail, skipping retired and unspawned groups."""
+
+    def make_batch() -> SimpleNamespace:
+        groups = [
+            SimpleNamespace(
+                member_rows=torch.tensor(member_rows),
+                member_rows_cpu=torch.tensor(member_rows),
+                retired=retired,
+                num_member_rows=len(member_rows),
+            )
+            for member_rows, retired in (
+                ([10, 11], False),
+                ([12, 13, 14], False),
+                ([15], True),
+            )
+        ]
+        unspawned = SimpleNamespace(
+            member_rows=None, member_rows_cpu=None, retired=False, num_member_rows=0
+        )
+        return SimpleNamespace(
+            reqs=[
+                SimpleNamespace(beam_group=group)
+                for group in (groups[0], None, groups[1], groups[2], unspawned)
+            ],
+            beam_tail=None,
+            device=torch.device("cpu"),
+            model_config=SimpleNamespace(is_encoder_decoder=False),
+            req_pool_indices=torch.tensor([1, 2, 3, 4, 5]),
+            req_pool_indices_cpu=torch.tensor([1, 2, 3, 4, 5]),
+            seq_lens=torch.tensor([5, 6, 7, 8, 9]),
+            seq_lens_cpu=torch.tensor([5, 6, 7, 8, 9]),
+            orig_seq_lens=torch.tensor([6, 7, 8, 9, 10]),
+            seq_lens_sum=35,
+        )
+
+    expected = make_batch()
+    batch_tail.append_beam_tail(expected)
+    batch = make_batch()
+    append_encoder_beam_tail(batch)
+
+    for field_name in (
+        "req_pool_indices",
+        "req_pool_indices_cpu",
+        "seq_lens",
+        "seq_lens_cpu",
+        "orig_seq_lens",
+    ):
+        assert (
+            getattr(batch, field_name).tolist()
+            == getattr(expected, field_name).tolist()
+        ), field_name
+    assert batch.seq_lens_sum is None
+    assert batch.beam_tail.num_base_rows == expected.beam_tail.num_base_rows
+    assert [
+        (entry.leader_idx, entry.start, entry.end) for entry in batch.beam_tail.entries
+    ] == [
+        (entry.leader_idx, entry.start, entry.end)
+        for entry in expected.beam_tail.entries
+    ]
+
+
+@pytest.mark.parametrize("is_decode", [True, False])
+def test_beam_logits_capture_matches_sglang_and_survives_sampling(
+    is_decode: bool,
+) -> None:
+    """The kept rows equal SGLang's capture, and sampling's in-place writes to the request rows leave them unchanged."""
+
+    def make_inputs() -> tuple[SimpleNamespace, SimpleNamespace, SimpleNamespace]:
+        torch.manual_seed(0)
+        groups = [SimpleNamespace(), SimpleNamespace()]
+        # A decode batch holds three request rows, then the member rows of the leaders in rows 0 and 2.
+        beam_tail = (
+            batch_tail.BeamTail(
+                num_base_rows=3,
+                entries=[
+                    batch_tail.BeamTailEntry(groups[0], 0, 0, 2),
+                    batch_tail.BeamTailEntry(groups[1], 2, 2, 4),
+                ],
+            )
+            if is_decode
+            else None
+        )
+        num_rows = 7 if is_decode else 3
+        batch = SimpleNamespace(
+            beam_tail=beam_tail,
+            reqs=[
+                SimpleNamespace(beam_group=groups[0]),
+                SimpleNamespace(beam_group=None),
+                SimpleNamespace(beam_group=groups[1]),
+            ],
+        )
+        forward_batch = SimpleNamespace(
+            positions=torch.arange(num_rows),
+            forward_mode=SimpleNamespace(is_extend=lambda: not is_decode),
+        )
+        logits_output = SimpleNamespace(
+            next_token_logits=torch.randn(num_rows, 16),
+            hidden_states=torch.randn(num_rows, 4),
+            beam=None,
+        )
+        return batch, forward_batch, logits_output
+
+    expected_batch, expected_forward_batch, expected_output = make_inputs()
+    capture_pre_sample_logits(expected_batch, expected_forward_batch, expected_output)
+    batch, forward_batch, logits_output = make_inputs()
+    capture_beam_logits(batch, forward_batch, logits_output)
+
+    assert torch.equal(
+        logits_output.next_token_logits, expected_output.next_token_logits
+    )
+    assert torch.equal(logits_output.hidden_states, expected_output.hidden_states)
+    assert torch.equal(forward_batch.positions, expected_forward_batch.positions)
+    logits_output.next_token_logits.fill_(0.0)
+    assert torch.equal(
+        logits_output.beam.leader_logits, expected_output.beam.leader_logits
+    )
+    assert logits_output.beam.leader_rows == expected_output.beam.leader_rows
+    if is_decode:
+        assert torch.equal(
+            logits_output.beam.tail_logits, expected_output.beam.tail_logits
+        )
+    else:
+        assert logits_output.beam.tail_logits is None
+
+
+def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
+    """Each remap frees the slots no row references after it, the slots SGLang's collect_orphan_slots finds, and only once its tick commits."""
+    freed_slots: list[list[int]] = []
+    coordinator = make_coordinator()
+    coordinator.req_to_token_pool = SimpleNamespace(
+        size=8,
+        device=torch.device("cpu"),
+        req_to_token=torch.arange(8 * 16, dtype=torch.int32).reshape(8, 16),
+    )
+    coordinator.token_to_kv_pool_allocator = SimpleNamespace(
+        free=lambda slots: freed_slots.append(slots.tolist())
+    )
+    coordinator.future_map = SimpleNamespace(stash=lambda rows, payload: None)
+    group = OmniBeamGroup(
+        beam_width=3,
+        stop_token_ids=[EOS_TOKEN_ID],
+        max_new_tokens=8,
+        diversity_rate=0.0,
+        logit_rules=None,
+        device=torch.device("cpu"),
+        host_copies=coordinator.host_copies,
+    )
+    group.prompt_len = 4
+    group.all_rows = torch.tensor([0, 5, 6])
+    group.leader = SimpleNamespace(
+        kv=SimpleNamespace(kv_committed_len=7), output_ids=[]
+    )
+    expected: list[list[int]] = []
+    for tick, parent_rows in enumerate(([0, 0, 1], [2, 2, 2])):
+        coordinator._apply_survivors(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+            group, torch.tensor([1, 2, 3]), torch.tensor(parent_rows), tick
+        )
+        remap = group.pending_orphans[-1]
+        expected.append(
+            collect_orphan_slots(remap.old_mapping, remap.new_mapping).tolist()
+        )
+        group.leader.kv.kv_committed_len += 1
+
+    coordinator._reclaim_orphans(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+        group, 0
+    )
+    assert freed_slots == expected[:1]
+    coordinator._reclaim_orphans(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+        group
+    )
+    assert freed_slots == expected
+    assert group.slots_freed == sum(len(slots) for slots in expected)
 
 
 def make_leader() -> SimpleNamespace:

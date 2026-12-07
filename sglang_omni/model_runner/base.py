@@ -15,7 +15,6 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeAlias
 
 import torch
-from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 from sglang.srt.utils import async_h2d, is_pin_memory_available
 
@@ -31,7 +30,7 @@ from sglang_omni.sampling.seed import (
     derive_sampling_seed,
     resolve_row_seed,
 )
-from sglang_omni.scheduling.beam_search import OmniBeamCoordinator
+from sglang_omni.scheduling.beam_search import OmniBeamCoordinator, capture_beam_logits
 from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
     RequestDataInput,
@@ -501,6 +500,16 @@ class ModelRunner(Generic[RequestDataInput]):
                 schedule_batch,
                 scheduler_output.requests,
             )
+            if (
+                not is_prefill
+                and self.beam_coordinator is not None
+                and self.beam_coordinator.has_live_groups
+                and schedule_batch.beam_tail is not None
+            ):
+                # note (zhumengzhiren): finalize then waits once, after the group's staged copies, where each reader of the device ids would wait for the stream.
+                self.stage_token_ids(batch_result, batch_result.next_token_ids)
+            else:
+                pass
         return self.finalize(
             batch_result,
             forward_batch,
@@ -709,7 +718,7 @@ class ModelRunner(Generic[RequestDataInput]):
                 and self.beam_coordinator.has_live_groups
             ):
                 # Sampling rewrites the logits in place and covers only one row per request.
-                capture_pre_sample_logits(
+                capture_beam_logits(
                     schedule_batch, forward_batch, batch_result.logits_output
                 )
             else:
@@ -1231,6 +1240,8 @@ class ModelRunner(Generic[RequestDataInput]):
         view and diverge from sync — gate those batches to sync. Over-gating only
         costs throughput, under-gating is a silent divergence. Runners override
         for other fallbacks.
+
+        A beam leader is eligible: its own sample is discarded, and the beam step selects on the device when it launches and commits after the step resolves.
         """
 
         def _history_free(req: Req) -> bool:
@@ -1241,7 +1252,6 @@ class ModelRunner(Generic[RequestDataInput]):
                 and sp.presence_penalty == 0.0
                 and sp.min_new_tokens == 0
                 and req.custom_logit_processor is None
-                and req.beam_group is None
             )
 
         return all(_history_free(req) for req in batch.reqs)

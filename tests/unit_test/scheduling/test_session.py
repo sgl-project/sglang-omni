@@ -703,44 +703,10 @@ def test_context_exhaustion_releases_append_unit() -> None:
     scheduler.session_controller.get.return_value.abort_req.assert_called_once()
 
 
-@pytest.mark.parametrize(
-    ("input_length", "requested_new_tokens", "expected_new_tokens"),
-    [
-        (7700, 2048, 476),
-        (8173, 2048, 3),
-        (8174, 2048, None),
-    ],
-)
-def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
-    monkeypatch: pytest.MonkeyPatch,
-    input_length: int,
-    requested_new_tokens: int,
-    expected_new_tokens: int | None,
-) -> None:
-    """Speculative session appends clamp max_new_tokens by the draft reserve and emit ContextExhaustedError once input plus reserve no longer fits."""
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
-    request_id = "append-spec"
-    identity = SessionIdentity("session-spec")
-    sampling_params = SamplingParams(
-        temperature=0.0,
-        max_new_tokens=requested_new_tokens,
-        min_new_tokens=0,
-    )
-    request = Req(
-        rid=request_id,
-        origin_input_text="",
-        origin_input_ids=[1] * input_length,
-        sampling_params=sampling_params,
-        vocab_size=128,
-    )
-    request.tokenizer = None
-    unit = SessionUnit(
-        request_id=request_id,
-        session_identity=identity,
-        stages=("thinker",),
-        chunk=TimedChunk("audio", 0, 1000, 0, b""),
-        session_request=request,
-    )
+def speculative_admission_scheduler(
+    enable_plain_fallback: bool = False,
+) -> OmniScheduler[SGLangARRequestData]:
+    """An AR scheduler with a DFlash draft and an 8191-token request limit."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_overlap = False
     scheduler.scheduler_thread_id = None
@@ -786,7 +752,7 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
     scheduler.model_config = SimpleNamespace(context_len=8192, vocab_size=128)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
-    scheduler.enable_plain_fallback = False
+    scheduler.enable_plain_fallback = enable_plain_fallback
     scheduler.model_runner = SimpleNamespace(
         speculative_verifies_repetition_penalty=False,
         speculative_ignores_request_seed=False,
@@ -804,6 +770,49 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         window_checkpoint_interval=lambda: 0,
     )
     scheduler.session_controller = Mock()
+    scheduler.session_bridge = None
+    return scheduler
+
+
+@pytest.mark.parametrize(
+    ("input_length", "requested_new_tokens", "expected_new_tokens"),
+    [
+        (7700, 2048, 476),
+        (8173, 2048, 3),
+        (8174, 2048, None),
+    ],
+)
+def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
+    monkeypatch: pytest.MonkeyPatch,
+    input_length: int,
+    requested_new_tokens: int,
+    expected_new_tokens: int | None,
+) -> None:
+    """Speculative session appends clamp max_new_tokens by the draft reserve and emit ContextExhaustedError once input plus reserve no longer fits."""
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    request_id = "append-spec"
+    identity = SessionIdentity("session-spec")
+    sampling_params = SamplingParams(
+        temperature=0.0,
+        max_new_tokens=requested_new_tokens,
+        min_new_tokens=0,
+    )
+    request = Req(
+        rid=request_id,
+        origin_input_text="",
+        origin_input_ids=[1] * input_length,
+        sampling_params=sampling_params,
+        vocab_size=128,
+    )
+    request.tokenizer = None
+    unit = SessionUnit(
+        request_id=request_id,
+        session_identity=identity,
+        stages=("thinker",),
+        chunk=TimedChunk("audio", 0, 1000, 0, b""),
+        session_request=request,
+    )
+    scheduler = speculative_admission_scheduler()
     bridge = ARSessionBridge(scheduler, Mock(), speculative_reserve_tokens=16)
     bridge.sessions[identity.id] = BridgeSession(session_identity=identity, unit=unit)
     bridge.units_by_request_id[request_id] = unit
@@ -839,6 +848,51 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         assert request.sampling_params.max_new_tokens == expected_new_tokens
         assert req_data.max_new_tokens == expected_new_tokens
         assert unit.is_enqueued is True
+
+
+@pytest.mark.parametrize(
+    ("enable_plain_fallback", "input_length", "expected_new_tokens"),
+    [(False, 7700, 474), (True, 7700, 490), (False, 8174, None)],
+)
+def test_speculative_request_outside_a_session_leaves_the_draft_reserve(
+    monkeypatch: pytest.MonkeyPatch,
+    enable_plain_fallback: bool,
+    input_length: int,
+    expected_new_tokens: int | None,
+) -> None:
+    """A request outside a session gets a budget that leaves the draft reserve, unless plain fallback takes it."""
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    scheduler = speculative_admission_scheduler(enable_plain_fallback)
+    request = Req(
+        rid="spec-request",
+        origin_input_text="",
+        origin_input_ids=[1] * input_length,
+        sampling_params=SamplingParams(
+            temperature=0.0, max_new_tokens=1_000_000, min_new_tokens=0
+        ),
+        vocab_size=128,
+    )
+    request.tokenizer = None
+    req_data = SGLangARRequestData(
+        req=request, enforce_request_limits=True, max_new_tokens=1_000_000
+    )
+
+    OmniScheduler.enqueue_built_request(
+        scheduler,
+        StagePayload("spec-request", OmniRequest(None), {}),
+        False,
+        req_data,
+    )
+
+    if expected_new_tokens is None:
+        assert not scheduler.waiting_queue
+        output = scheduler.outbox.get_nowait()
+        assert output.type == "error"
+        assert "exceeds the maximum allowed length (8174 tokens)" in str(output.data)
+    else:
+        assert scheduler.outbox.empty()
+        assert scheduler.waiting_queue == [request]
+        assert request.sampling_params.max_new_tokens == expected_new_tokens
 
 
 def test_an_ar_stage_holds_the_read_takes_a_control_and_answers_the_read_at_close():

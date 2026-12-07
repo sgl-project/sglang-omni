@@ -7,6 +7,7 @@ import pytest
 import torch
 from sglang.srt.managers import scheduler as upstream_scheduler
 from sglang.srt.managers.schedule_batch import Req, ReqKvInfo, ScheduleBatch
+from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
@@ -23,6 +24,7 @@ from sglang_omni.scheduling import omni_scheduler
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionBridge,
+    SessionPrefillAdder,
     SessionUnit,
 )
 
@@ -347,3 +349,54 @@ def test_kv_check_reserves_whole_pages_past_the_pages_a_unit_holds(
     assert (
         message == capacity_message
     ), "each unit reserves the pages past those it holds"
+
+
+@pytest.mark.parametrize(
+    ("result", "admitted_requests", "running_requests", "refused"),
+    [
+        (AddReqResult.NO_TOKEN, 0, 0, True),
+        (AddReqResult.NO_TOKEN, 1, 0, False),
+        (AddReqResult.NO_TOKEN, 0, 1, False),
+        (AddReqResult.OTHER, 0, 0, False),
+        (AddReqResult.CONTINUE, 0, 0, False),
+    ],
+    ids=[
+        "no-kv-and-nothing-running",
+        "no-kv-behind-an-admitted-request",
+        "no-kv-behind-a-running-request",
+        "held-back-for-another-reason",
+        "admitted",
+    ],
+)
+def test_session_prefill_adder_marks_a_unit_refused_for_kv_with_nothing_running(
+    monkeypatch: pytest.MonkeyPatch,
+    result: AddReqResult,
+    admitted_requests: int,
+    running_requests: int,
+    refused: bool,
+) -> None:
+    monkeypatch.setattr(
+        PrefillAdder,
+        "add_one_req",
+        lambda self, req, has_chunked_req, truncation_align_size: result,
+    )
+    adder = object.__new__(SessionPrefillAdder)
+    adder.can_run_list = [SimpleNamespace()] * admitted_requests
+    adder.running_batch = ScheduleBatch(
+        reqs=[SimpleNamespace()] * running_requests, batch_is_full=False
+    )
+    session_unit = SimpleNamespace(
+        session=SimpleNamespace(streaming=True),
+        omni_data=SimpleNamespace(kv_admission_refused=not refused),
+    )
+    plain_request = SimpleNamespace(
+        session=None, omni_data=SimpleNamespace(kv_admission_refused=False)
+    )
+
+    assert adder.add_one_req(session_unit, False, None) == result
+    assert adder.add_one_req(plain_request, False, None) == result
+
+    assert (
+        session_unit.omni_data.kv_admission_refused is refused
+    ), "every admission attempt rewrites the mark"
+    assert not plain_request.omni_data.kv_admission_refused

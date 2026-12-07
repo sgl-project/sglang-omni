@@ -24,7 +24,6 @@ type featureActions interface {
 	downloadModelPack(id string) // a model and, for the recommended one, its draft
 	openFeatureLanguageModels()
 	selectFeatureModel(feature, kind, id string)
-	selectFeatureFallback(id string)
 	setFeatureEnhance(on bool)
 	setFeatureCleanup(on bool)
 	setFeatureStructure(on bool)

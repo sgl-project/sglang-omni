@@ -95,8 +95,8 @@ def make_talker_request(
 
 
 @pytest.mark.parametrize("greedy", [False, True])
-def test_talker_speculation_refuses_only_sampled_request_seeds(greedy: bool) -> None:
-    """The rejection sampler has no request-seeded random stream."""
+def test_talker_speculation_admits_request_seeds(greedy: bool) -> None:
+    """Sampled codec requests with a seed can enter speculative verification."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = SpeculativeAlgorithm.DSPARK
@@ -108,11 +108,7 @@ def test_talker_speculation_refuses_only_sampled_request_seeds(greedy: bool) -> 
         return_hidden_states=False,
     )
     request_data = SimpleNamespace(return_logprob=False)
-    error = scheduler.speculative_request_error(request, request_data)
-    if greedy:
-        assert error is None
-    else:
-        assert "seed" in error
+    assert scheduler.speculative_request_error(request, request_data) is None
 
 
 def suppress_one_token(

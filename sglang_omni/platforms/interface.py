@@ -278,6 +278,10 @@ class OmniPlatform(DeviceMixin):
     def enable_thinker_decode_graph(self) -> bool:
         return True
 
+    def decodes_draft_synchronously(self) -> bool:
+        """Whether a draft stage that asks for async decode decodes its draft synchronously, because speculative overlap is unsupported here."""
+        return False
+
     def enable_zonos2_torch_compile(self) -> bool:
         return True
 

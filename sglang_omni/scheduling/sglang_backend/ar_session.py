@@ -17,6 +17,7 @@ from sglang.srt.managers.io_struct import (
     TokenizedGenerateReqInput,
 )
 from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req
+from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.managers.scheduler_components.request_list import IndexedReqList
 from sglang.srt.mem_cache.base_prefix_cache import window_sub_pool_of
 from sglang.srt.session.session_controller import Session, SessionController
@@ -131,6 +132,25 @@ def additional_kv_slots(
         ceil_align(final_token_count, page_size)
         - ceil_align(allocated_token_count, page_size),
     )
+
+
+class SessionPrefillAdder(PrefillAdder):
+    """Mark the session unit that SGLang's prefill KV budget refuses while nothing is running."""
+
+    def add_one_req(
+        self, req: Req, has_chunked_req: bool, truncation_align_size: int | None
+    ) -> AddReqResult:
+        result = super().add_one_req(req, has_chunked_req, truncation_align_size)
+        if req.session is not None and req.session.streaming:
+            # Note (Junnan Li): Sessions keep their KV until they close, so waiting frees nothing for a unit refused with no request running or admitted.
+            req.omni_data.kv_admission_refused = (
+                result == AddReqResult.NO_TOKEN
+                and not self.can_run_list
+                and self.running_batch.is_empty()
+            )
+        else:
+            pass
+        return result
 
 
 def is_close_request(payload: StagePayload) -> bool:

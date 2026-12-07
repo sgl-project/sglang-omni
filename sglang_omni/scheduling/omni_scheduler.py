@@ -48,6 +48,7 @@ from sglang.srt.managers.schedule_batch import (
     ScheduleBatch,
     retract_all,
 )
+from sglang.srt.managers.schedule_policy import PrefillAdder
 from sglang.srt.managers.scheduler import (
     TEST_RETRACT,
     TEST_RETRACT_NO_PREFILL_BS,
@@ -96,6 +97,7 @@ from sglang.srt.server_args import ServerArgs
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.dflash_info import DFlashVerifyInput
+from sglang.srt.speculative.dflash_utils import is_dflash_sampling_verify_available
 from sglang.srt.speculative.ragged_verify import ragged_verify_compact_enabled
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import DynamicGradMode, broadcast_pyobj
@@ -140,6 +142,7 @@ from sglang_omni.scheduling.beam_search import (
     install_encoder_beam_tail,
     strip_encoder_beam_tail,
 )
+from sglang_omni.scheduling.bootstrap import resolve_speculative_async_decode
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
     get_prefill_cuda_graph_backend,
@@ -152,6 +155,7 @@ from sglang_omni.scheduling.message import (
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionBridge,
+    SessionPrefillAdder,
     SessionUnit,
     is_close_request,
 )
@@ -560,6 +564,11 @@ class OmniScheduler(Generic[RequestDataT]):
         self.logical_page_size = self.page_size
         if is_cp_sharded_padded():
             self.logical_page_size *= get_cp_strategy().cp_size
+        else:
+            pass
+        if tp_worker.speculative_worker is not None:
+            enable_async_decode = resolve_speculative_async_decode(enable_async_decode)
+            enable_overlap = resolve_speculative_async_decode(enable_overlap)
         else:
             pass
         self.enable_overlap = enable_overlap or (
@@ -2208,11 +2217,15 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         if req_data.enforce_request_limits:
-            speculative_reserve_tokens = (
-                self.session_bridge.speculative_reserve_tokens
-                if session_unit is not None and self.session_bridge is not None
-                else 0
-            )
+            if session_unit is not None and self.session_bridge is not None:
+                speculative_reserve_tokens = (
+                    self.session_bridge.speculative_reserve_tokens
+                )
+            elif self.draft_worker is not None and not self.enable_plain_fallback:
+                # note (jiaxuan030331): request_kv_capacity_error() adds this reserve to a drafted request, and on a small KV pool max_req_len sits below the context.
+                speculative_reserve_tokens = get_decode_reserve()
+            else:
+                speculative_reserve_tokens = 0
             error_msg = self.prepare_request_limits(
                 req_data,
                 speculative_reserve_tokens=speculative_reserve_tokens,
@@ -2658,6 +2671,25 @@ class OmniScheduler(Generic[RequestDataT]):
             return None
         else:
             pass
+        is_sampled_under_xpu_greedy_verify = (
+            current_platform.is_xpu()
+            and sampling_params.top_k != 1
+            and (
+                (
+                    self.draft_algorithm == SpeculativeAlgorithm.DFLASH
+                    and not is_dflash_sampling_verify_available()
+                    and self.draft_worker.selector is None
+                )
+                or self.draft_algorithm
+                in (
+                    SpeculativeAlgorithm.EAGLE,
+                    SpeculativeAlgorithm.EAGLE3,
+                    SpeculativeAlgorithm.FROZEN_KV_MTP,
+                    SpeculativeAlgorithm.STANDALONE,
+                    SpeculativeAlgorithm.NGRAM,
+                )
+            )
+        )
         # note (wilsonzheng0327): SGLang's draft workers drop min_p and apply each
         # penalty once per verify block, and hidden-state results need the per-request
         # extend lengths run_speculative_batch leaves unset. A greedy request keeps
@@ -2697,6 +2729,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     in (SpeculativeAlgorithm.DFLASH, SpeculativeAlgorithm.DSPARK)
                     and self.model_runner.speculative_ignores_request_seed,
                 ),
+                ("temperature", is_sampled_under_xpu_greedy_verify),
                 ("frequency_penalty", sampling_params.frequency_penalty != 0.0),
                 ("presence_penalty", sampling_params.presence_penalty != 0.0),
                 (
@@ -2707,7 +2740,14 @@ class OmniScheduler(Generic[RequestDataT]):
             )
             if is_set
         ]
-        if unsupported_options:
+        if unsupported_options and is_sampled_under_xpu_greedy_verify:
+            return (
+                f"Speculative decoding does not support "
+                f"{', '.join(unsupported_options)}. Unset them for this request. On "
+                "Intel XPU this draft verifies greedily, so to sample, serve the stage "
+                "without its draft: --<stage>.engine.disable_speculative_decoding true."
+            )
+        elif unsupported_options:
             return (
                 f"Speculative decoding does not support "
                 f"{', '.join(unsupported_options)}. Unset them for this request."
@@ -2769,6 +2809,23 @@ class OmniScheduler(Generic[RequestDataT]):
                 self, running_batch, self.last_batch
             )
             self.running_batch = batch_plan.running_batch
+            if batch_plan.batch_to_run is None and self.session_bridge is not None:
+                # Note (Junnan Li): The bridge's capacity check passes units that SGLang's prefill budget, which keeps headroom past a request's own slots, still refuses.
+                for request in [
+                    queued_request
+                    for queued_request in self.waiting_queue
+                    if queued_request.omni_data.kv_admission_refused
+                ]:
+                    self.emit_request_error(
+                        request.rid,
+                        SessionCapacityExhaustedError(
+                            f"{SessionCapacityExhaustedError.CODE}: "
+                            "session KV capacity exhausted"
+                        ),
+                    )
+                    self.abort(request.rid)
+            else:
+                pass
             if batch_plan.batch_to_run is not None or not self.enable_plain_fallback:
                 return batch_plan.batch_to_run
             else:
@@ -3095,6 +3152,12 @@ class OmniScheduler(Generic[RequestDataT]):
             default=now_s,
         )
         return now_s - oldest_enqueue_s < self.prefill_coalesce_wait_s
+
+    def get_prefill_adder_class(self) -> type[PrefillAdder]:
+        if self.session_bridge is not None:
+            return SessionPrefillAdder
+        else:
+            return _Upstream.get_prefill_adder_class(self)
 
     def get_new_batch_prefill(self, running_batch: ScheduleBatch) -> NextBatchPlan:
         if not self.enable_plain_fallback:
@@ -5384,6 +5447,11 @@ class OmniScheduler(Generic[RequestDataT]):
         drop = [r.finished() or r.is_retracted for r in batch.reqs]
         if not any(drop):
             return batch
+        elif batch.beam_tail is not None:
+            # note (zhumengzhiren): the event loop launches a beam batch behind a pending step instead of draining first; filtering here would strip the member rows this step was prepared with.
+            raise RuntimeError(
+                "a stale decode batch with beam member rows cannot drop finished requests"
+            )
         else:
             pass
         keep = [i for i, d in enumerate(drop) if not d]
@@ -5519,12 +5587,19 @@ class OmniScheduler(Generic[RequestDataT]):
             # Route through sync when the runner's collect has a sync-only
             # fallback (default True for runners not overriding lookahead_eligible).
             runner = self.model_runner
+            # note (zhumengzhiren): draining first could finish a row of the prepared batch, and a batch with beam member rows cannot drop one, so it launches behind a pending step whatever its size.
             use_lookahead = (
                 batch is not None
                 and (
                     (
-                        len(batch.reqs) >= self.async_decode_min_batch_size
-                        and self.batch_is_decode(batch)
+                        self.batch_is_decode(batch)
+                        and (
+                            len(batch.reqs) >= self.async_decode_min_batch_size
+                            or (
+                                self.async_pending is not None
+                                and batch.beam_tail is not None
+                            )
+                        )
                     )
                     or self.is_async_prefill_batch(batch)
                 )

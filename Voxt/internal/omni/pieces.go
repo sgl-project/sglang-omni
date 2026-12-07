@@ -161,6 +161,26 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 // while it records (asr.StreamRequest.EarlyPieces): the first at 20 s.
 var earlyPieces = Pieces{After: 20 * time.Second, Min: 10 * time.Second, Target: 15 * time.Second, Max: 25 * time.Second}
 
+// earlyFor is earlyPieces with the user's Early* fields (zero keeps
+// earlyPieces'; a range upside down keeps its range).
+func earlyFor(p asr.PieceTuning) Pieces {
+	e := earlyPieces
+	if p.EarlyAfter > 0 {
+		e.After = p.EarlyAfter
+	}
+	lo, hi := e.Min, e.Max
+	if p.EarlyMin > 0 {
+		lo = p.EarlyMin
+	}
+	if p.EarlyMax > 0 {
+		hi = p.EarlyMax
+	}
+	if lo < hi {
+		e.Min, e.Max = lo, hi
+	}
+	return e
+}
+
 // padPiece pads a piece shorter than the policy's shortest chunk with
 // silence.
 func padPiece(pcm []byte, t *ASRTuning) []byte {
@@ -187,7 +207,7 @@ func (s *live) findCut(planningContext context.Context, pending []byte, t ASRTun
 		segs, err := s.a.vad.Speech(vadContext, pending[from*2:to*2], sampleRate)
 		cancel()
 		if err == nil {
-			if at, ok := longestPause(segs, to-from, samplesOf(t.PauseMin), to == total); ok {
+			if at, ok := vad.LongestPause(segs, to-from, samplesOf(t.PauseMin), to == total); ok {
 				return from + at, true
 			}
 		} else if planningContext.Err() != nil {
@@ -214,14 +234,15 @@ func (s *live) EnableEarlyPieces() bool {
 	if s.finished || s.ended {
 		return false
 	}
-	if s.pc.tuning.PiecesAfter <= earlyPieces.After {
+	early := earlyFor(s.req.PieceTuning)
+	if s.pc.tuning.PiecesAfter <= early.After {
 		return true
 	}
 	if s.pc.claimed || s.pc.done != 0 || len(s.pc.texts) != 0 {
 		return false
 	}
 	t := s.pc.tuning
-	t.PiecesAfter, t.PieceMin, t.PieceSeconds, t.PieceMax = earlyPieces.After, earlyPieces.Min, earlyPieces.Target, earlyPieces.Max
+	t.PiecesAfter, t.PieceMin, t.PieceSeconds, t.PieceMax = early.After, early.Min, early.Target, early.Max
 	s.pc.tuning = t
 	s.pc.policy++
 	select {
@@ -229,28 +250,4 @@ func (s *live) EnableEarlyPieces() bool {
 	default:
 	}
 	return true
-}
-
-// longestPause is the middle of the longest pause of at least minPause
-// samples around the speech segs in audio of n samples (before the
-// first, between two, after the last; all of it when there is no
-// speech). atEnd: the audio ends at the newest sample, so the pause after
-// the last speech may be the end of the recording, and a cut there would
-// leave a piece of silence that the model fills with words ("Okay.").
-func longestPause(segs []vad.Segment, n, minPause int, atEnd bool) (int, bool) {
-	best, at := 0, 0
-	consider := func(from, to int) {
-		if to-from >= minPause && to-from > best {
-			best, at = to-from, from+(to-from)/2
-		}
-	}
-	prev := 0
-	for _, sg := range segs {
-		consider(prev, min(sg.Start, n))
-		prev = max(prev, sg.End)
-	}
-	if !atEnd {
-		consider(prev, n)
-	}
-	return at, best > 0
 }
