@@ -5,14 +5,18 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Tune how Voxt splits and cleans up a recording** (Settings → Experimental → Speech pieces, Dictation clean-up and Meetings): every threshold of the speech pieces, the clean-up and the meeting correction now has a row with Voxt's value as its default and what raising or lowering it does. A row left at its default sends the same requests as before. Four switches go further: leave an unfinished sentence to the next piece, clean up each piece on its own instead of as one conversation, clean up as you speak with a model on this Mac, and correct a meeting during the last pass with a model on this Mac.
+- **Transcribe draws its clean-up strategies** (Transcribe → When to clean up): a timeline for each choice shows what is sent while you speak and what you wait for after you stop, with what the chosen one costs.
+- **Output limit and warm-up for a language model service** (Language models → a service → Advanced): Output limit caps an answer at a number of times its input, so a runaway answer stops; Warm up when recording starts sends the clean-up's instructions as you start, for the service's prompt cache. Both are off unless you set them; in the evaluation the warm-up did not shorten the wait.
 - **A fresh meeting summary types itself out**: right after a meeting, the summary card types the meeting's title and time with "Writing the summary…", then the summary, its title first and the to-dos last. It types once; an older summary shows at once. Until then the meeting is named by when it started ("Meeting at 06:51"), not "Untitled meeting".
 - **Transcribe points to Meetings during a call**: if another app is using the microphone and the speakers (a call) as you start Transcribe, the recording bar says for a few seconds that Transcribe hears only your microphone and that Meetings records calls. A browser or chat app that is open but silent does not count, and the hint never shows when Meetings is hidden.
 - **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Wall 162, Rewrite → Polish the instruction like Transcribe, on by default, also for settings from before): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request; turn it off on the Rewrite page and it stays off. The polish request carries no picture and waits until you approve the window picture, and retries (from the card or History) follow the polished instruction. While it is polished, the card says "Polishing the instruction…" above the words as heard, instead of "Recognising…"; if the polish fails, the answer card says the instruction was sent as heard.
 - **Anthropic's Messages API** (#4747, Language models → Anthropic → Advanced → API format): Chat Completions stays the default. With Messages, Prompt caching can keep Voxt's instructions on Anthropic's side for a few minutes, so the requests after the first cost less; it is off unless you turn it on, and what you dictate is not cached.
-- **Choose when Transcribe cleans up** (Wall 178, Transcribe → When to clean up): As you speak, ahead of time (the default, as before) gives the fastest result and the most language model requests; As you speak, by sentence sends each finished sentence, with fewer requests and a little more wait after Stop; After you stop sends one request at Stop, the fewest requests and the slowest result. A language model on this Mac, or a clean-up that sends a picture, always waits for Stop.
+- **Choose when Transcribe cleans up** (Wall 178, Transcribe → When to clean up): Fastest: clean up at each pause (the default, as before) gives the fastest result and the most language model requests; Balanced: clean up finished sentences sends each finished sentence, with fewer requests and a little more wait after Stop; Fewest requests: clean up once you stop sends one request at Stop, the fewest requests and the slowest result. A language model on this Mac, or a clean-up that sends a picture, always waits for Stop.
 - **Several custom servers at once** (Wall 132, Language models → Add another custom service): after the first Custom (OpenAI-compatible) server, you can add more, each with its own address, model and API key. They show as Custom 2, Custom 3 and so on, can be chosen for features, and take part in Switch models when one fails.
 
 ### Changed
+- **Translate's fallback model moved to Language models** (Language models → Translate asks first, beside Switch models when one fails): the models a failure switches to are set in one place; your choice is kept.
 - **The overlays follow the app's theme, and their light face is new** (Wall 181, Settings → Appearance → Overlay style → Colours): As Appearance, the default, gives the recording bar, the answer and Rewrite cards and the meeting window a white face while Voxt is light and the dark face while it is dark; Light and Dark keep one face. Voxt's blue marks the icons (on a soft blue disc), the waveforms, what you said and the main button (Continue, Use transcript, Send); answers sit on white cards under a bold title.
 - **Overlay style is part of Appearance** (Wall 181): its colours, alignment and the other overlay settings moved from their own page into Settings → Appearance.
 - **The recording bar's top row is centred, and the live text starts at the left** (Wall 181, Settings → Appearance → Overlay style → Alignment): before, the light face put the icon and the waveform at the left edge whenever text showed under them, and the dark face centred the text. The icon and the waveform now sit in the middle on both faces; Alignment → Left moves them to the left edge. The live text starts at the left either way.
@@ -31,6 +35,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Saved meeting recordings take about a tenth of the space**: once a meeting is saved, its audio is kept as M4A (AAC) instead of WAV; earlier recordings stay WAV until transcribed again.
 
 ### Fixed
+- **Translate no longer takes over a Rewrite card** (VX-177): with sessions on and Translate's card on, a translation replaced the open Rewrite session's card and kept that session's title. It now opens a session of its own, as a Rewrite does, and the Rewrite session keeps its card. With Translate's card off, the Rewrite card stays on screen while you translate, also while its answer is still being written, as it does while you dictate; before, it disappeared until the translation ended.
+- **Rewrite polishes the spoken instruction with the next model when the first one fails**: with Switch models when one fails on, an error from the first model (an empty balance, for example) made the instruction's polish give up at once, and the card said the instruction was sent as heard, while the rewrite itself went on to the next model. The polish now moves to the next model too, and the rewrite uses the model that answered.
 - **Local Qwen3-ASR recognises a dictation that changes language** (Wall 179): with no language set, the language detected in the first stretch was sent as the hint for the later ones, so speech in another language came out translated into the first. Each stretch now detects its own language; Whisper keeps the first one as before.
 - **The live preview stays on its side of a card as it grows** (Wall 180): next to a card high on the screen, a growing preview jumped to the card's other side, because macOS held it under the menu bar and Voxt took that for a drag.
 - **The answer card no longer cuts off its last line** (Wall 176): a translation in plain text with emoji came out a few points taller than Voxt measured, and the card, sized to the measure, cut its last line in half with no scroll bar. The card now grows to its text as drawn, and a finished answer that does not fit scrolls.
@@ -61,14 +67,18 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **可以调 Voxt 怎么分段和整理录音**（设置 → 实验性功能 →“语音分段”“听写整理”“会议”）：语音分段、整理和会议校对的每个阈值都有一行，默认是 Voxt 原来的值，并写明调大调小的后果；不改就和以前发一样的请求。另有四个开关：没说完的句子留给下一段一起整理、每段单独整理（不作为同一段对话）、用这台 Mac 上的模型边说边整理、用这台 Mac 上的模型在最后一遍识别时同时校对会议。
+- **转录页画出整理策略**（转录 → 整理时机）：每种选择一条时间线，画出说话时发了什么、停止后要等什么，并列出所选策略的代价。
+- **语言模型服务的输出上限和预热**（语言模型 → 某个服务 → 高级）：“输出上限”把回答限制在输入的若干倍，失控的回答会停下；“开始录音时预热”在开始录音时先发送整理的指令，放进服务的提示词缓存。两项默认都关；评测里预热没有缩短等待。
 - **刚生成的会议总结会逐字出现**：会议一结束，总结卡片先打出会议标题和时间，并显示“正在写总结…”，总结好了再从标题打到待办。只出现一次；以前的总结直接显示。在那之前，会议按开始时间命名（“06:51 的会议”），不再显示“未命名会议”。
 - **通话时转录会提示改用会议**：开始转录时，如果有其他 App 同时在用麦克风和扬声器（正在通话），录音条会显示几秒“录不到其他 App 的声音，请打开会议模式。”开着但没出声的浏览器、聊天 App 不算；隐藏了会议时不提示。
 - **改写指令可以像转录一样润色**（许愿墙 148、162，改写 →「像转录一样润色指令」，默认开，以前的设置也会打开）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求；在改写页关掉后会一直保持关。润色请求不带图片，要等你确认窗口截图后才发；从卡片或历史记录重试时，也用润色后的指令。润色期间，卡片显示「正在润色指令…」，上方是识别原文，不再显示「识别中…」；润色失败时，答案卡片会说明指令已按识别原文发送。
 - **Anthropic 的 Messages API**（#4747，语言模型 → Anthropic → 高级 → API 格式）：默认仍是 Chat Completions。选 Messages 后可以打开“提示词缓存”，Anthropic 会把 Voxt 的指令保留几分钟，之后的请求费用更低；默认关，你说的内容不会被缓存。
-- **可以选转录什么时候整理**（许愿墙 178，转录 → 整理时机）：“边说边整理，抢先出结果”（默认，和以前一样）停止后出结果最快，语言模型请求最多；“边说边整理，逐句”边说边发送说完的句子，请求更少，停止后稍慢；“停止后整理”停止时只发一次请求，请求最少，出结果最慢。本机的语言模型，或需要发送图片的整理，总是等停止后再整理。
+- **可以选转录什么时候整理**（许愿墙 178，转录 → 整理时机）：“最快：每次停顿都整理全文”（默认，和以前一样）停止后出结果最快，语言模型请求最多；“均衡：边说边整理说完的句子”边说边发送说完的句子，请求更少，停止后稍慢；“最省：停止后整理一次”停止时只发一次请求，请求最少，出结果最慢。本机的语言模型，或需要发送图片的整理，总是等停止后再整理。
 - **可以同时配置多个自定义服务**（许愿墙 132，语言模型 →「再添加一个自定义服务」）：配好第一个自定义（OpenAI 兼容）服务后，可以再加，每个有自己的地址、模型和 API Key。它们显示为「自定义 2」「自定义 3」等，可以给功能选用，也会参与「模型出错时依次换用其他模型」。
 
 #### 变更
+- **翻译的备用模型移到语言模型页**（语言模型 →“翻译先问”，在“模型出错时换一个”旁边）：备用模型的设置都在一处了，原来的选择保留。
 - **浮窗跟随应用的主题，并新增浅色样式**（许愿墙 181，设置 → 外观 → 浮窗样式 → 颜色）：默认的“跟随外观”下，Voxt 是浅色时录音条、回答和改写卡片、会议浮窗都是白底，深色时是深色浮窗；选“浅色”或“深色”就固定一种。图标（衬一个浅蓝圆底）、波形、你说的话和主按钮（继续、使用转写、发送）用 Voxt 的蓝色，回答放在白色卡片里、标题加粗。
 - **浮窗样式并入外观**（许愿墙 181）：颜色、对齐和其他浮窗设置从单独的一页移到了设置 → 外观。
 - **录音条的第一行居中，实时文字从左边开始**（许愿墙 181，设置 → 外观 → 浮窗样式 → 对齐）：以前浅色浮窗下面有文字时，图标和波形靠左，深色浮窗的文字居中。现在两种颜色下图标和波形都在中间，对齐选「靠左」会放到左边。实时文字都从左边开始。
@@ -87,6 +97,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **保存的会议录音只占原来约十分之一的空间**：会议保存后，录音改存为 M4A（AAC）而非 WAV；之前的录音在重新转录后才转换。
 
 #### 修复
+- **翻译不再占用改写卡片**（VX-177）：打开会话、翻译的卡片也开着时，译文会替换当前改写会话的卡片，还沿用那个会话的标题。现在翻译像改写一样开一个自己的会话，改写会话的卡片留着。翻译的卡片关着时，翻译过程中改写卡片留在屏幕上（改写回答还在写时也一样），和转录时一样；以前它会消失，等翻译结束才回来。
+- **第一个模型出错时，Rewrite 的口述指令也换下一个模型来润色**：打开“一个模型失败时换下一个”后，第一个模型报错（比如余额用完）时，指令润色会立刻放弃，卡片显示“指令按听到的发送”，改写本身却换了模型。现在润色也换到下一个模型，改写直接用答上来的那个模型。
 - **本机 Qwen3-ASR 能识别中途换语言的口述**（许愿墙 179）：没设语言时，第一段检测到的语言会作为后面各段的提示，说另一种语言的部分会被译成第一段的语言。现在每段各自检测语言；Whisper 仍沿用第一段的语言。
 - **实时预览变长时留在卡片原来那一侧**（许愿墙 180）：卡片在屏幕上方时，预览一变长就跳到卡片另一侧，因为 macOS 把它挪到菜单栏下面，Voxt 当成了拖动。
 - **答案卡片不再切掉最后一行**（许愿墙 176）：带 emoji 的纯文本翻译，实际画出来比 Voxt 量的高几个点，卡片按量的高度显示，最后一行被切掉一半，也没有滚动条。现在卡片按文字实际画出来的高度长，写完的答案放不下时在卡片里滚动。

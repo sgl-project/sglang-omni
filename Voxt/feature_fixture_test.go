@@ -117,7 +117,7 @@ func checkFeatureFixtureValues(t *testing.T, locale string, fixtures map[string]
 func TestFeatureCleanWhenChoices(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	labels := map[string]string{
-		settings.CleanAhead: "As you speak, ahead of time", settings.CleanTurns: "As you speak, by sentence", settings.CleanAtStop: "After you stop",
+		settings.CleanAhead: "Fastest: clean up at each pause", settings.CleanTurns: "Balanced: clean up finished sentences", settings.CleanAtStop: "Fewest requests: clean up once you stop",
 	}
 	for _, test := range []struct {
 		name string
