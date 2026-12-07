@@ -1020,6 +1020,12 @@ def test_mac_ci_gates_jobs_and_blocks_cache_writes_on_pull_request_target(
             "write",
         }, permission_name
 
+    nightly_triggers = nightly_workflow.get(True) or nightly_workflow.get("on")
+    assert (
+        "pull_request" not in nightly_triggers
+        and "pull_request_target" not in nightly_triggers
+    ), "voxt-nightly.yaml must not invoke Mac CI under pull request events"
+
     for job_name in ("native-runtime", "voxtnew-swift"):
         job = mac_workflow["jobs"][job_name]
         assert "approved == 'true'" in str(job.get("if", "")), job_name
