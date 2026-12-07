@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Public MiniCPM-o vocoder contracts: import, checkpoint decode, speaker ref, placement."""
+"""Public MiniCPM-o vocoder contracts: import, checkpoint decode, speaker ref, placement, seeding."""
 
 from __future__ import annotations
 
@@ -30,7 +30,12 @@ from sglang_omni.models.minicpm_o.components.code2wav import (
     SAMPLES_PER_CODEC_TOKEN,
     MiniCPMOCode2Wav,
 )
-from sglang_omni.models.minicpm_o.components.token2wav.hift import HiFTGenerator
+from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT
+from sglang_omni.models.minicpm_o.components.token2wav.flow import CausalConditionalCFM
+from sglang_omni.models.minicpm_o.components.token2wav.hift import (
+    ConvRNNF0Predictor,
+    HiFTGenerator,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
     HiftBodyCudaGraphRunner,
 )
@@ -940,6 +945,77 @@ def test_speech_pipeline_runs_code2wav_in_its_own_process_on_the_talker_gpu() ->
     assert (
         placement.stages["code2wav"].gpu_ids == placement.stages["talker"].gpu_ids
     ), "code2wav shares the talker's GPU"
+
+
+def test_flow_noise_buffer_repeats_across_global_seeds() -> None:
+    first_global_seed = 11
+    second_global_seed = 29
+    estimator = DiT(
+        in_channels=16,
+        out_channels=4,
+        depth=1,
+        num_heads=2,
+        head_dim=16,
+        hidden_size=32,
+    )
+    saved_rng_state = torch.get_rng_state()
+
+    try:
+        torch.manual_seed(first_global_seed)
+        state_before = torch.get_rng_state()
+        first_decoder = CausalConditionalCFM(estimator)
+        state_after = torch.get_rng_state()
+        torch.manual_seed(second_global_seed)
+        second_decoder = CausalConditionalCFM(estimator)
+    finally:
+        torch.set_rng_state(saved_rng_state)
+
+    assert torch.equal(
+        first_decoder.rand_noise, second_decoder.rand_noise
+    ), "flow noise buffer must match across different global seeds"
+    assert torch.equal(
+        state_before, state_after
+    ), "flow noise setup must leave global RNG state untouched"
+
+
+def test_hift_forward_repeats_across_global_seeds() -> None:
+    first_global_seed = 11
+    second_global_seed = 29
+    base_channels = 32
+    mel_channels = 80
+    mel_frames = 3
+    saved_rng_state = torch.get_rng_state()
+
+    try:
+        torch.manual_seed(first_global_seed)
+        first_hift = HiFTGenerator(
+            base_channels=base_channels,
+            f0_predictor=ConvRNNF0Predictor(cond_channels=base_channels),
+        ).eval()
+        second_hift = HiFTGenerator(
+            base_channels=base_channels,
+            f0_predictor=ConvRNNF0Predictor(cond_channels=base_channels),
+        ).eval()
+        second_hift.load_state_dict(first_hift.state_dict())
+        speech_features = torch.randn(1, mel_channels, mel_frames)
+        torch.manual_seed(first_global_seed)
+        state_before = torch.get_rng_state()
+        first_waveform, first_source = first_hift(speech_features)
+        state_after = torch.get_rng_state()
+        torch.manual_seed(second_global_seed)
+        second_waveform, second_source = second_hift(speech_features)
+    finally:
+        torch.set_rng_state(saved_rng_state)
+
+    assert torch.equal(
+        first_source, second_source
+    ), "HiFT source signal must match across different global seeds"
+    assert torch.equal(
+        first_waveform, second_waveform
+    ), "HiFT waveform must match across different global seeds"
+    assert torch.equal(
+        state_before, state_after
+    ), "HiFT forward must leave global RNG state untouched"
 
 
 def test_cuda_flow_blocks_compile_with_packed_precision(
