@@ -199,12 +199,20 @@ def register_transcriptions(app: FastAPI) -> None:
                 )
             else:
                 pass
+            language = await resolve_transcription_language(
+                request,
+                app,
+                form,
+                plan=None,
+                audio_bytes=audio_bytes,
+                request_id=request_id,
+            )
             gen_req = speech_to_text.build_speech_to_text_generate_request(
                 audio_bytes=audio_bytes,
                 filename=form.file.filename,
                 content_type=form.file.content_type,
                 model=form.model or default_model,
-                language=form.language,
+                language=language,
                 prompt=form.prompt,
                 temperature=form.temperature,
                 repetition_penalty=form.repetition_penalty,
@@ -305,6 +313,49 @@ async def plan_admitted_upload(
     return plan
 
 
+async def resolve_transcription_language(
+    request: Request,
+    app: FastAPI,
+    form: speech_to_text.SpeechToTextForm,
+    *,
+    plan: ChunkPlan | None,
+    audio_bytes: bytes,
+    request_id: str,
+) -> str | None:
+    """The language the request names; when unset, the one detected in its speech."""
+    adapter = speech_to_text.resolve_speech_to_text_adapter(
+        getattr(app.state, "architectures", None)
+    )
+    if form.language or not adapter.supports_language_detection:
+        return form.language
+    elif plan is None:
+        speech_bytes = audio_bytes
+        content_type = form.file.content_type
+    else:
+        speech_spans = [span for span in plan.spans if span.has_speech]
+        if not speech_spans:
+            return None
+        else:
+            pass
+        # note (zhumengzhiren): one detection on the first chunk with speech, as openai-whisper detects once on the opening window, keeps the chunks in one language.
+        speech_bytes = await asyncio.to_thread(plan.encode, speech_spans[0])
+        content_type = "audio/wav"
+    result = await speech_to_text.complete_speech_to_text_request(
+        request,
+        app.state.client,
+        speech_to_text.build_language_detection_request(
+            audio_bytes=speech_bytes,
+            filename=form.file.filename,
+            content_type=content_type,
+            model=form.model or app.state.model_name,
+        ),
+        request_id=f"{request_id}-lang",
+        error_log_message="Error detecting the language for request %s",
+    )
+    # An English-only checkpoint has no language tokens, so it detects none.
+    return result.text.strip() or None
+
+
 async def transcribe_planned_upload(
     request: Request,
     app: FastAPI,
@@ -336,6 +387,14 @@ async def transcribe_planned_upload(
         )
     else:
         pass
+    language = await resolve_transcription_language(
+        request,
+        app,
+        form,
+        plan=plan,
+        audio_bytes=audio_bytes,
+        request_id=request_id,
+    )
 
     if plan is None:
         gen_req = speech_to_text.build_speech_to_text_generate_request(
@@ -343,7 +402,7 @@ async def transcribe_planned_upload(
             filename=form.file.filename,
             content_type=form.file.content_type,
             model=form.model or default_model,
-            language=form.language,
+            language=language,
             prompt=form.prompt,
             temperature=form.temperature,
             repetition_penalty=form.repetition_penalty,
@@ -383,7 +442,7 @@ async def transcribe_planned_upload(
             response_format=form.response_format,
             endpoint_path=TRANSCRIPTIONS_ENDPOINT,
             task="transcribe",
-            language=result.language or form.language,
+            language=result.language or language,
             audio_bytes=audio_bytes,
             architectures=getattr(app.state, "architectures", None),
             duration_s=duration_s,
@@ -419,7 +478,7 @@ async def transcribe_planned_upload(
                     request_id=request_id,
                     model=form.model or default_model,
                     filename=form.file.filename,
-                    language=form.language,
+                    language=language,
                     prompt=form.prompt,
                     temperature=form.temperature,
                     repetition_penalty=form.repetition_penalty,
@@ -447,7 +506,7 @@ async def transcribe_planned_upload(
     return assemble_chunked_response(
         text=text,
         response_format=form.response_format,
-        language=form.language,
+        language=language,
         plan=plan,
         chunk_texts=chunk_texts,
         architectures=getattr(app.state, "architectures", None),

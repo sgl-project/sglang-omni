@@ -36,6 +36,11 @@ class TranscriptionAdapter(ABC):
         return False
 
     @property
+    def supports_language_detection(self) -> bool:
+        """Whether a detect_language request answers with the spoken language's code."""
+        return False
+
+    @property
     def requires_ordered_chunk_decoding(self) -> bool:
         return False
 
