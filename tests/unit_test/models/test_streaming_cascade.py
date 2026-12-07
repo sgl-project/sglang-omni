@@ -25,6 +25,9 @@ from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.config.session_audio import StageGroup
 from sglang_omni.models.fishaudio_drama3.config import Drama3PipelineConfig
 from sglang_omni.models.streaming_cascade.alignment import AlignmentConfig
+from sglang_omni.models.streaming_cascade.alignment import (
+    progress as alignment_progress,
+)
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
     Replies,
@@ -214,6 +217,18 @@ def test_heard_prefix_is_certain_once_the_whole_reply_was_heard():
         False,
     )
     assert heard_prefix([(8, 1000.0)], 1500, "One two.  ") == (8, False)
+
+
+def test_forced_alignment_marks_its_progress_boundaries():
+    outputs: list[TimedChunk] = []
+    alignment_progress(outputs.append, 1, 4, 500.0, aligned=True)
+    assert control_type(outputs[0]) == REPLY_PROGRESS
+    assert outputs[0].payload == {
+        "type": REPLY_PROGRESS,
+        "text_end": 4,
+        "audio_ms": 500.0,
+        "aligned": True,
+    }
 
 
 @pytest.mark.asyncio

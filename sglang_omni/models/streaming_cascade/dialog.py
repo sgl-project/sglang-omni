@@ -29,6 +29,7 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_SCREEN,
     REPLY_TRUNCATED,
     SPEECH_ERROR,
     SPEECH_STARTED,
@@ -205,13 +206,17 @@ class SpokenTextReader:
         self.read_end: int | None = None
         self.is_closed = False
 
-    def feed(self, fragment: str) -> None:
-        """Add the next piece of the arguments; text grows by what it completes."""
+    def feed(self, fragment: str) -> bool:
+        """Append decoded text and return true once, at the closing quote of its JSON value."""
+        if self.is_closed:
+            return False
+        else:
+            pass
         self.raw += fragment
         if self.read_end is None:
             match = TEXT_VALUE_START.match(self.raw)
             if match is None:
-                return
+                return False
             else:
                 self.read_end = match.end()
         else:
@@ -247,7 +252,9 @@ class SpokenTextReader:
             self.text += json.loads(f'"{self.raw[self.read_end:end]}"')
         except json.JSONDecodeError:
             self.is_closed = True
+            return False
         self.read_end = end
+        return self.is_closed
 
 
 class DialogConfig(ComponentConfig):
@@ -474,7 +481,7 @@ class Dialog(StreamComponent):
             if self.speech is not None:
                 self.end_speech(chunk)
             elif self.config.speech_tool is not None:
-                self.end_inference(chunk.payload.get(REPLY_TRUNCATED) is True)
+                self.end_silent_inference()
             else:
                 reply = "".join(self.reply)
                 self.messages.append(
@@ -592,12 +599,28 @@ class Dialog(StreamComponent):
             pass
 
     def speak(self, call: ToolCall, is_truncated: bool) -> None:
-        """Hand the call to the synthesizer, announcing a turn the client has not heard of."""
+        """Publish the call's optional screen card independently of its spoken text."""
         assert self.emit is not None
         self.announce_turn()
+        screen = call.arguments.get("screen")
+        if (
+            isinstance(screen, str)
+            and screen.strip()
+            and len(screen) <= self.config.max_text_chars
+        ):
+            self.emit(control_chunk(REPLY_SCREEN, turn=self.reply_turn, text=screen))
+        else:
+            pass
         self.emit(
             tool_call_chunk(
-                [call], self.reply_turn, self.language, is_truncated=is_truncated
+                [
+                    call.model_copy(
+                        update={"arguments": {"text": call.arguments["text"]}}
+                    )
+                ],
+                self.reply_turn,
+                self.language,
+                is_truncated=is_truncated,
             )
         )
 
@@ -614,7 +637,7 @@ class Dialog(StreamComponent):
             self.text_reader = SpokenTextReader()
         else:
             pass
-        self.text_reader.feed(call.arguments)
+        speech_text_complete = self.text_reader.feed(call.arguments)
         text = self.text_reader.text[: self.config.max_text_chars]
         if self.speech is None and not text.strip():
             return
@@ -634,7 +657,7 @@ class Dialog(StreamComponent):
             pass
         speech = self.speech
         delta = text[len(speech.text) :]
-        if delta:
+        if delta or speech_text_complete:
             speech.text = text
             self.record_streamed_calls(
                 [ToolCall(id=call.id, name=call.name, arguments={"text": text})]
@@ -645,6 +668,7 @@ class Dialog(StreamComponent):
                     self.reply_turn,
                     self.language,
                     is_partial=True,
+                    speech_text_complete=speech_text_complete,
                 )
             )
         else:
@@ -693,11 +717,7 @@ class Dialog(StreamComponent):
             )
         else:
             pass
-        self.emit(
-            tool_call_chunk(
-                [spoken], self.reply_turn, self.language, is_truncated=is_truncated
-            )
-        )
+        self.speak(spoken, is_truncated)
 
     def end_speech(self, chunk: TimedChunk) -> None:
         """The speech's audio reached the client, or its synthesis failed; its call is answered."""
@@ -728,28 +748,6 @@ class Dialog(StreamComponent):
             self.progress = []
             self.reply = None
             self.should_follow_up = True
-
-    def end_inference(self, is_truncated: bool) -> None:
-        """The model ended a completion without calling anything, as a service that ignores tool_choice lets it: what it wrote is spoken as a call of the speech tool, so a failure is answered and followed up as any call's is, and writing nothing leaves the turn silent."""
-        assert self.reply is not None
-        text = "".join(self.reply).strip()
-        if text:
-            logger.warning(
-                f"turn {self.reply_turn}: the model wrote text without calling {self.config.speech_tool}; speaking it as a call"
-            )
-            self.reply = []
-            self.start_speech(
-                [
-                    ToolCall(
-                        id=f"call_{self.reply_turn}_text",
-                        name=str(self.config.speech_tool),
-                        arguments={"text": text},
-                    )
-                ],
-                is_truncated,
-            )
-        else:
-            self.end_silent_inference()
 
     def end_silent_inference(self) -> None:
         """The prompt led to no speech: a turn the client was told about ends empty, and the history shows the unanswered utterance as interrupt_reply does."""

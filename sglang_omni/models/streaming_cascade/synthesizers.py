@@ -36,6 +36,7 @@ from sglang_omni.proto.streams import (
     REPLY_SENTENCE,
     REPLY_TRUNCATED,
     SPEECH_ERROR,
+    SPEECH_TEXT_COMPLETE,
     SPOKEN_TEXT_END,
     TEXT_DELTA,
     TOOL_CALL,
@@ -197,11 +198,18 @@ class TurnSpeaker(Replier):
         streamed_turn: int | None = None
 
         async def published(
-            speech: asyncio.Queue[TimedChunk | None],
+            speech: AsyncIterator[TimedChunk],
         ) -> AsyncIterator[TimedChunk]:
-            async for text in iterate(speech):
-                emit(text)
+            async for text in speech:
+                if text.payload["text"]:
+                    emit(text)
+                else:
+                    pass
                 yield text
+                if text.payload.get(SPEECH_TEXT_COMPLETE) is True:
+                    return
+                else:
+                    pass
 
         async def speak_call_then_end(
             turn: int, speech: asyncio.Queue[TimedChunk | None]
@@ -220,7 +228,11 @@ class TurnSpeaker(Replier):
                 emit(chunk)
 
             try:
-                await self.speak_reply(published(speech), turn, emit_counting)
+                call = iterate(speech)
+                await self.speak_reply(published(call), turn, emit_counting)
+                # The spoken field can finish before the tool call (and its truncation status).
+                async for _ in call:
+                    pass
             except httpx.HTTPError as error:
                 logger.error(f"speech of turn {turn} failed: {error!r}")
                 # note (Jingwen): the dialog reads reply.progress through the aligner, which can deliver it after this turn.done and out of order, so the failure carries where the speech stopped.
@@ -246,6 +258,10 @@ class TurnSpeaker(Replier):
                 text = text_chunk(
                     call.arguments["text"], chunk.turn, chunk_language(chunk)
                 )
+                if chunk.payload.get(SPEECH_TEXT_COMPLETE) is True:
+                    text.payload[SPEECH_TEXT_COMPLETE] = True
+                else:
+                    pass
                 is_streamed = chunk.turn == streamed_turn
                 if not is_streamed:
                     await replies.finish()

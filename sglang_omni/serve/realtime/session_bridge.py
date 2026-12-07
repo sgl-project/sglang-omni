@@ -32,6 +32,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_SCREEN,
     REPLY_TRUNCATED,
     SESSION_CONTROL,
     SPEECH_ERROR,
@@ -61,6 +62,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     SpeechStarted,
     SpeechStopped,
@@ -202,6 +204,7 @@ class SessionBridge(InteractionAdapter):
             CONFIGURED: self.on_configured,
             REPLY_PROGRESS: self.on_progress,
             REPLY_HEARD: self.on_heard,
+            REPLY_SCREEN: self.on_screen,
         }
         self.session_identity: SessionIdentity | None = None
         self.output_sink: OutputSink | None = None
@@ -487,6 +490,7 @@ class SessionBridge(InteractionAdapter):
                     self.response_item_id,
                     output.payload["text_end"],
                     output.payload["audio_ms"],
+                    aligned=output.payload.get("aligned", False),
                 )
             ]
         else:
@@ -496,6 +500,16 @@ class SessionBridge(InteractionAdapter):
         if self.ended_response is not None and output.turn == self.ended_response[0]:
             _, response_id, item_id = self.ended_response
             return [ResponseHeard(response_id, item_id, output.payload["text_end"])]
+        else:
+            return []
+
+    def on_screen(self, output: OutputChunk) -> list[OutputEvent]:
+        if self.response_id is not None and output.turn == self.response_turn:
+            return [
+                ResponseScreen(
+                    self.response_id, self.response_item_id, output.payload["text"]
+                )
+            ]
         else:
             return []
 
