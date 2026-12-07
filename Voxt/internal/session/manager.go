@@ -422,37 +422,61 @@ func (m *Manager) updateIf(r *run, snapshotUpdate func(*Snapshot) bool) bool {
 // entry exists by the time the UI sees the end.
 func (m *Manager) end(r *run, st State, fn func(*Snapshot), kept func(Snapshot)) bool {
 	m.mu.Lock()
-	if (m.cur != r && m.bg != r) || r.ended {
-		m.mu.Unlock()
-		return false
-	}
-	snap, pub := &m.snap, m.foregroundPub
-	if m.bg == r {
-		snap, pub = &r.own, m.backgroundPub
+	if m.cur != r || r.ended {
+		if m.bg != r || r.ended {
+			m.mu.Unlock()
+			return false
+		}
+		r.pcm.close()
+		if fn != nil {
+			fn(&r.own)
+		}
+		r.own.State = st
+		r.ended = true
+		if st == Done && r.own.Result != "" && !r.own.Try && !r.own.Note {
+			m.last = r.own.Result
+		}
+		m.rev++
+		r.own.Rev = m.rev
+		s := r.own.clone()
 		m.bg = nil
+		queued := r.publishEnd(m.backgroundPub, s, kept)
+		m.mu.Unlock()
+		if !queued {
+			r.discardPCM()
+		}
+		return true
 	}
 	r.pcm.close()
 	if fn != nil {
-		fn(snap)
+		fn(&m.snap)
 	}
-	snap.State = st
+	m.snap.State = st
 	r.ended = true
-	if st == Done && snap.Result != "" && !snap.Try && !snap.Note {
-		m.last = snap.Result
+	if st == Done && m.snap.Result != "" && !m.snap.Try && !m.snap.Note {
+		m.last = m.snap.Result
 	}
 	m.rev++
-	snap.Rev = m.rev
-	queued := pub.enqueue(publication{snapshot: snap.clone(), kept: func(s Snapshot) {
-		defer r.discardPCM()
-		if kept != nil {
-			kept(s)
-		}
-	}})
+	m.snap.Rev = m.rev
+	s := m.snap.clone()
+	queued := r.publishEnd(m.foregroundPub, s, kept)
 	m.mu.Unlock()
 	if !queued {
 		r.discardPCM()
 	}
 	return true
+}
+
+// publishEnd queues r's final snapshot. The recording is released once kept
+// has run; it reports false when the publisher is closed and the caller must
+// release it.
+func (r *run) publishEnd(pub *publisher, s Snapshot, kept func(Snapshot)) bool {
+	return pub.enqueue(publication{snapshot: s, kept: func(s Snapshot) {
+		defer r.discardPCM()
+		if kept != nil {
+			kept(s)
+		}
+	}})
 }
 
 // Close drains both publication queues and stops their publishers. Late
