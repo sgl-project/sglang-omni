@@ -145,8 +145,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		return err
 	}
 	if cfg.Log != nil {
-		cfg.Log(fmt.Sprintf("final pass: speech regions %v, recognition %v, echoes and save %v, audio kept or removed %v",
-			tookSpeech.Round(time.Millisecond), tookRecognise.Round(time.Millisecond), tookSave.Round(time.Millisecond), (time.Since(start) - tookSpeech - tookRecognise - tookSave).Round(time.Millisecond)))
+		cfg.Log(fmt.Sprintf("final pass: speech regions %v, recognition %v, echoes and save %v, audio kept or removed %v", tookSpeech.Round(time.Millisecond), tookRecognise.Round(time.Millisecond), tookSave.Round(time.Millisecond), (time.Since(start) - tookSpeech - tookRecognise - tookSave).Round(time.Millisecond)))
 	}
 	// A recording kept after a successful pass no longer expires, whatever
 	// a failed pass set.
