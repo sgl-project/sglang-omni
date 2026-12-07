@@ -89,7 +89,7 @@ func TestSummaryWhileRecording(t *testing.T) {
 				t.Error("the lines after the window were not summarised once")
 			}
 			// The lines after the window are the next turn of its conversation.
-			if !c.extra && chat.asking(summaryNext) != 1 {
+			if last := chat.prompts[len(chat.prompts)-1]; !c.extra && !strings.HasPrefix(last, summaryNext) {
 				t.Error("the summary after the meeting did not follow the window's turn")
 			}
 		})
@@ -171,5 +171,54 @@ func TestSummaryWindowsAsTurns(t *testing.T) {
 		if !strings.Contains(fmt.Sprint(mt.Summary), "so far 2") {
 			t.Errorf("the summary is not the last answer: %s", mt.Summary)
 		}
+	}
+}
+
+// TestSummaryAskedAhead: while the meeting records, the settled lines
+// shorter than a window are summarised ahead of the end, as a dictation's
+// head start; the summary after the meeting takes that answer when
+// nothing was said since, and asks again when a line was.
+func TestSummaryAskedAhead(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		extra bool
+		want  int // summary requests in all
+	}{{"nothing said since", false, 1}, {"a line since", true, 2}} {
+		t.Run(c.name, func(t *testing.T) {
+			text := func(i int) string { return fmt.Sprintf("line %d", i) }
+			var rows []store.MeetingSegment
+			var live []Segment
+			fixed := map[string]string{}
+			for i := range 3 {
+				rows = append(rows, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Speaker: "me", StartMS: int64(i) * 1000, EndMS: int64(i)*1000 + 500, Text: text(i), Final: true})
+				live = append(live, Segment{Source: SourceMic, Speaker: "me", Start: time.Duration(i) * time.Second, End: time.Duration(i)*time.Second + 500*time.Millisecond, Text: text(i)})
+				fixed[text(i)] = text(i)
+			}
+			if c.extra {
+				rows = append(rows, store.MeetingSegment{Idx: 3, Source: store.SegmentMic, Speaker: "me", StartMS: 3000, EndMS: 3500, Text: "said at the end", Final: true})
+			}
+			m, repo, _ := correctFixture(t, rows...)
+			chat := &turnsChat{}
+			m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+			l := &livePieces{meeting: "m", all: true, tracks: map[Source]*pieceTrack{SourceMic: {segs: live, done: rateSamples(10 * time.Second)}}}
+			m.cfg.livePieces = l
+			m.cfg.correctOverlap = &correctionOverlap{meeting: "m", fixed: fixed}
+			ctx := context.Background()
+			m.summariseSettled(ctx, l)
+			l.wg.Wait()
+			if len(chat.reqs) != 1 {
+				t.Fatalf("%d requests while recording, want the one asked ahead", len(chat.reqs))
+			}
+			if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
+				t.Fatal(err)
+			}
+			if len(chat.reqs) != c.want {
+				t.Errorf("%d summary requests, want %d", len(chat.reqs), c.want)
+			}
+			mt, _, _ := repo.Meeting(ctx, "m")
+			if want := fmt.Sprintf("so far %d", c.want); !strings.Contains(mt.Summary, want) {
+				t.Errorf("summary %s, want %q", mt.Summary, want)
+			}
+		})
 	}
 }

@@ -61,6 +61,11 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	var sum Summary
 	if m.cfg.tuning().SummarySeparate {
 		sum, err = summaryAfter(ctx, chat, tpl, mainLang, windowOutputs(done), record, window, m.cfg.together())
+	} else if out, ok := m.aheadSummary(ctx, meetingID, len(done), record); ok {
+		sum, err = ParseSummary(out)
+		if m.cfg.Log != nil {
+			m.cfg.Log("meeting summary taken from the one asked ahead of the end")
+		}
 	} else {
 		sum, err = summaryInTurns(ctx, chat, tpl, mainLang, windowTurns(done), record, window)
 	}

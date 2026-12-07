@@ -13,6 +13,7 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningPi
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentence	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTurnsLikeDictation	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsAsTurns	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryAskedAhead	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEveryTuningRowTested	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPieceTuningTakesEffect	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEarlyPieceTuningTakesEffect	none
