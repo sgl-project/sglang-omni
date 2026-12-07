@@ -44,9 +44,11 @@ class TimestampAligner:
             [
                 SimpleNamespace(
                     text=token,
-                    start_time=(index + 0.25) / 10
-                    if self.start_times is None
-                    else self.start_times[index],
+                    start_time=(
+                        (index + 0.25) / 10
+                        if self.start_times is None
+                        else self.start_times[index]
+                    ),
                     end_time=(index + 1) / 10,
                 )
                 for index, token in enumerate(token_texts)

@@ -102,6 +102,8 @@ class AlignmentBoundary(BaseModel):
         ):
             self.text_start_chars = None
             self.audio_start_samples = None
+        else:
+            pass
         return self
 
 
@@ -445,6 +447,8 @@ class Alignment(StreamComponent):
                     )
                     if self.reply is not None and self.reply.turn == sentence.turn:
                         self.reply.word_ends.append((text_end, audio_ms))
+                    else:
+                        pass
                     text_start = boundary.text_start_chars
                     audio_start = boundary.audio_start_samples
                     progress(
@@ -453,13 +457,17 @@ class Alignment(StreamComponent):
                         text_end,
                         audio_ms,
                         aligned=True,
-                        text_start=sentence.start + text_start
-                        if text_start is not None
-                        else None,
-                        audio_start_ms=sentence.start_ms
-                        + audio_start * 1000 / SPEECH_SAMPLE_RATE_HZ
-                        if audio_start is not None
-                        else None,
+                        text_start=(
+                            sentence.start + text_start
+                            if text_start is not None
+                            else None
+                        ),
+                        audio_start_ms=(
+                            sentence.start_ms
+                            + audio_start * 1000 / SPEECH_SAMPLE_RATE_HZ
+                            if audio_start is not None
+                            else None
+                        ),
                     )
 
     async def hear(self, heard: HeardAudio) -> int:
@@ -542,9 +550,13 @@ async def request_alignment(
     """Find boundaries in 24 kHz PCM and keep end-only results from older workers."""
     if not text or not len(samples):
         return []
+    else:
+        pass
     if samples.size * 2 > MAX_ALIGNMENT_AUDIO_BYTES:
         logger.warning("sentence audio exceeds the alignment worker's limit")
         return []
+    else:
+        pass
     try:
         response = await client.post(
             f"{alignment_url.rstrip('/')}/align",
@@ -556,6 +568,8 @@ async def request_alignment(
     if response.status_code != 200:
         logger.warning("alignment worker answered %s", response.status_code)
         return []
+    else:
+        pass
     try:
         result = AlignmentResult.model_validate_json(response.content)
     except ValidationError as error:
@@ -569,6 +583,8 @@ async def request_alignment(
         ):
             logger.warning("alignment worker sent unordered or out-of-bounds ends")
             return []
+        else:
+            pass
         if (
             boundary.text_start_chars is not None
             and boundary.audio_start_samples is not None
@@ -579,6 +595,8 @@ async def request_alignment(
         ):
             boundary.text_start_chars = None
             boundary.audio_start_samples = None
+        else:
+            pass
         text_end, audio_end = boundary.text_end_chars, boundary.audio_end_samples
     return result.boundaries
 
@@ -602,6 +620,8 @@ def progress(
         and 0 <= audio_start_ms < audio_ms
     ):
         timing.update(text_start=text_start, audio_start_ms=audio_start_ms)
+    else:
+        pass
     emit(
         control_chunk(
             REPLY_PROGRESS, turn=turn, text_end=text_end, audio_ms=audio_ms, **timing
