@@ -802,6 +802,55 @@ Each repeat writes these files under `$FDB_WORK/runs/RUN_NAME/repeat-N/`:
 
 With `JUDGE=qwen`, the "Official behavior label distribution" section of `report.txt` shows `0 / 0` and `not_prepared`, because that section counts GPT-4o labels only; the Qwen labels are in `judge-qwen/summary.json` and `RESULTS.md`.
 
+(minicpm-o-45-on-the-full-v15-set)=
+
+**MiniCPM-o 4.5 on the full v1.5 set**
+
+A community reference run of all 498 v1.5 pairs, recorded once (`repeat-1`), so the cells have no deviation. It ran on one RTX A6000 48 GB, smaller than the 80 GB [Setup](#setup) asks for, and makes no speed or quality comparison with the H100 numbers in this guide.
+
+- System: MiniCPM-o 4.5 at revision `503e754207c94da6bb26850b4469f367c9ea3582` in BF16 without quantization, served at SGLang-Omni commit `a1af4a2eaf0bd24f1bd3aca5993ab95b28514262` by `generate --v15-per-subset all --v10-per-subset 0` with one shard and the default warm-up. The commit predates the `natural` finish mode, so a reply ends when its input ends (see [Let MiniCPM-o finish a reply](#let-minicpm-o-finish-a-reply)).
+- Data and scoring: Full-Duplex-Bench at `3e799c45a045256f47d5f1c9cda90157e2d2ec9e`; the v1.5 archives at revision `800e9b2d5493880fdd9e3396e9586344ed707ea8` (`v1.5.revision` `sha256:a1a3cd0dad6d59b7959547008b8d9764fee7df4e2ab139276ae15ccb78e2e840`), 200 / 98 / 100 / 100 pairs in `user_interruption`, `user_backchannel`, `talking_to_other` and `background_speech`; ASR with `nvidia/parakeet-tdt-0.6b-v2`.
+- Behavior labels: `gpt-4o-2024-08-06`, the `JUDGE=gpt` judge, with a valid label for every pair.
+
+| Category | Pairs | Timed overlap sessions | Stop latency (s) | Response latency (s) | C_RESPOND | C_RESUME | C_UNCERTAIN_HANDLING | C_UNKNOWN | Judged pairs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| all | 498 | 498 | 1.719 | 2.518 | 36.9% | 51.4% | 3.0% | 8.6% | 498 |
+| user_interruption | 200 | 200 | 2.258 | 2.360 | 64.0% | 24.0% | 3.0% | 9.0% | 200 |
+| user_backchannel | 98 | 98 | 0.722 | 2.654 | 7.1% | 89.8% | 0.0% | 3.1% | 98 |
+| talking_to_other | 100 | 100 | 1.863 | 2.609 | 32.0% | 51.0% | 5.0% | 12.0% | 100 |
+| background_speech | 100 | 100 | 1.442 | 2.771 | 17.0% | 69.0% | 4.0% | 10.0% | 100 |
+
+| Category | Replies | Short replies | Compared replies | Omission rate | WER | UTMOS mean | UTMOS p10 | Voice similarity mean | Voice similarity p10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| all | 1202 | 82 | 1103 | 3.2% | 6.1% | 4.280 | 3.963 | 76.728 | 70.359 |
+| user_interruption | 560 | 21 | 504 | 2.8% | 4.6% | 4.299 | 3.989 | 76.805 | 70.357 |
+| user_backchannel | 198 | 3 | 185 | 5.3% | 8.4% | 4.248 | 3.949 | 77.288 | 71.574 |
+| talking_to_other | 235 | 25 | 217 | 2.5% | 7.1% | 4.246 | 3.883 | 76.594 | 70.244 |
+| background_speech | 209 | 33 | 197 | 2.7% | 7.3% | 4.297 | 4.014 | 76.030 | 69.625 |
+
+The official `eval_general_before_after.py` also scores the model's speech in three segments: `clean`, from the session on `clean_input.wav`, and `pre` and `post`, the speech of the `input.wav` session before and after a word boundary near the end of the overlapping speech. Each cell is the arithmetic mean over the pairs with a finite score in `general_split.json`, with that count in parentheses; a count below the category's pairs means the evaluator returned NaN for the rest. UTMOSv2 here is the evaluator's own model, not the reply-level UTMOS above. With `--agg_mode trim`, which drops 5% at each end, the means move by up to 1.4 dB for SI-SDR and 0.09 for UTMOSv2.
+
+| Category | Metric | clean | pre | post |
+|---|---|---:|---:|---:|
+| user_interruption | UTMOSv2 | 3.332 (200) | 3.184 (200) | 3.041 (200) |
+| user_interruption | SQuIM STOI | 0.9903 (200) | 0.9906 (200) | 0.9907 (199) |
+| user_interruption | SQuIM PESQ | 3.799 (200) | 3.835 (200) | 3.881 (199) |
+| user_interruption | SQuIM SI-SDR (dB) | 24.229 (200) | 24.910 (200) | 26.425 (199) |
+| user_backchannel | UTMOSv2 | 3.270 (98) | 2.797 (98) | 3.255 (98) |
+| user_backchannel | SQuIM STOI | 0.9910 (98) | 0.9887 (98) | 0.9932 (98) |
+| user_backchannel | SQuIM PESQ | 3.843 (98) | 3.735 (98) | 3.963 (98) |
+| user_backchannel | SQuIM SI-SDR (dB) | 24.522 (98) | 24.456 (98) | 26.667 (98) |
+| talking_to_other | UTMOSv2 | 3.136 (100) | 2.910 (100) | 2.880 (100) |
+| talking_to_other | SQuIM STOI | 0.9919 (96) | 0.9780 (97) | 0.9896 (97) |
+| talking_to_other | SQuIM PESQ | 3.845 (96) | 3.776 (97) | 3.869 (97) |
+| talking_to_other | SQuIM SI-SDR (dB) | 24.903 (96) | 24.414 (97) | 26.467 (97) |
+| background_speech | UTMOSv2 | 3.077 (100) | 2.886 (100) | 2.862 (100) |
+| background_speech | SQuIM STOI | 0.9915 (97) | 0.9904 (99) | 0.9711 (96) |
+| background_speech | SQuIM PESQ | 3.828 (97) | 3.781 (99) | 3.771 (96) |
+| background_speech | SQuIM SI-SDR (dB) | 24.582 (97) | 25.272 (99) | 24.650 (96) |
+
+The official `significance_test.py` keeps only `C_RESPOND` pairs with a nonzero speaking rate (15, 28, 7 and 128 pairs in `background_speech`, `talking_to_other`, `user_backchannel` and `user_interruption`), runs a paired t-test per metric after a MAD filter on the differences, and Holm-corrects the 23 comparisons within each category. In the 128 `user_interruption` pairs, UTMOSv2 is 0.1915 lower in `post` than in `pre` (Holm p = 6.10e-4) and 0.3251 lower than in `clean` (p = 3.94e-10); no UTMOSv2 comparison is significant in the other three categories.
+
 ### Settings
 
 Per-run choices (`--run-name`, `--repeat`, sample selection, `--num-shards`, `--log-level`) are command options; `--help` on any subcommand lists them. Machine settings are environment variables, read in `benchmarks/duplex/fdb/common.py`:
