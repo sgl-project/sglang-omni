@@ -902,6 +902,10 @@ class OmniScheduler(Generic[RequestDataT]):
 
         return DisaggregationMode.NULL
 
+    def pd_holds_kv(self) -> bool:
+        """Report whether the stage still owns KV for disaggregated requests."""
+        return False
+
     def bind_model_runner(self, model_runner: ModelRunner[RequestDataT]) -> None:
         """Attach a custom runner and its SGLang execution-contract bridge.
 
@@ -1215,6 +1219,29 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def self_check_during_idle(self) -> None:
         self.new_token_ratio_tracker.reset()
+        metrics_reporter = self.metrics_reporter
+        scheduler_stats = metrics_reporter.stats
+        if (
+            metrics_reporter.current_scheduler_metrics_enabled
+            and (
+                scheduler_stats.num_running_reqs.total > 0
+                or scheduler_stats.num_queue_reqs.total > 0
+                or scheduler_stats.gen_throughput > 0.0
+                or scheduler_stats.decode_sum_seq_lens > 0
+            )
+            and self.running_batch.is_empty()
+            and self.chunked_req is None
+            and not self.active_request_ids()
+            and not self.pd_holds_kv()
+        ):
+            metrics_reporter.last_gen_throughput = 0.0
+            scheduler_stats.decode_sum_seq_lens = 0
+            # note (googs1025): Bypass the idle interval even when the running gauge is already zero.
+            metrics_reporter.metrics_collector.last_log_time = float("-inf")
+            metrics_reporter._maybe_log_idle_metrics()  # noqa: leading-underscore  # native reporter contract
+        else:
+            pass
+
         idle_sleeper = self.idle_sleeper
         if idle_sleeper is not None:
             idle_sleeper.maybe_sleep()
