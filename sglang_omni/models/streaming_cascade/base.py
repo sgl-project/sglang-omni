@@ -188,13 +188,13 @@ def early_transcript_withdrawn_chunk() -> TimedChunk:
     )
 
 
-def prefetch_chunk(messages: TimedChunk) -> TimedChunk:
+def prefetch_chunk(messages_chunk: TimedChunk) -> TimedChunk:
     return TimedChunk(
         CONTROL,
         0,
         0,
         0,
-        {**messages.payload, "type": PREFETCH},
+        {**messages_chunk.payload, "type": PREFETCH},
         format=SESSION_CONTROL_INTERNAL,
     )
 
