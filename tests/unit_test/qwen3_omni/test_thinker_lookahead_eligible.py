@@ -14,7 +14,10 @@ import pytest
 import torch
 from sglang.srt.layers.sampler import multinomial_with_seed
 
-from sglang_omni.model_runner.base import rank_shared_unseeded_sampling_seed
+from sglang_omni.model_runner.base import (
+    ModelRunner,
+    rank_shared_unseeded_sampling_seed,
+)
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
 
 
@@ -101,6 +104,40 @@ def test_one_gated_request_disables_whole_batch():
 def test_seeded_batch_is_eligible() -> None:
     seeded_mix = batch(req(sampling_seed=42), req())
     assert runner().lookahead_eligible(seeded_mix) is True
+
+
+def base_req(return_logprob: bool = False, **sp_kw: object) -> types.SimpleNamespace:
+    return types.SimpleNamespace(
+        sampling_params=sp(**sp_kw),
+        omni_data=types.SimpleNamespace(return_logprob=return_logprob),
+        custom_logit_processor=None,
+        beam_group=None,
+    )
+
+
+def test_base_model_runner_lookahead_gates_logprob_logit_bias_and_custom_params() -> (
+    None
+):
+    base_runner = object.__new__(ModelRunner)
+    assert base_runner.lookahead_eligible(batch(base_req(), base_req())) is True
+    assert (
+        base_runner.lookahead_eligible(
+            batch(
+                types.SimpleNamespace(
+                    sampling_params=sp(),
+                    custom_logit_processor=None,
+                    beam_group=None,
+                )
+            )
+        )
+        is True
+    )
+    assert base_runner.lookahead_eligible(batch(base_req(return_logprob=True))) is False
+    assert base_runner.lookahead_eligible(batch(base_req(logit_bias={1: 2.0}))) is False
+    assert (
+        base_runner.lookahead_eligible(batch(base_req(custom_params={"k": "v"})))
+        is False
+    )
 
 
 def scheduler_request(

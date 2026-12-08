@@ -1234,18 +1234,25 @@ class ModelRunner(Generic[RequestDataInput]):
         for other fallbacks.
         """
 
-        def _history_free(req: Req) -> bool:
+        def request_lookahead_eligible(req: Req) -> bool:
+            data = getattr(req, "omni_data", None)
+            if data is not None and bool(getattr(data, "return_logprob", False)):
+                return False
+            else:
+                pass
             sp = req.sampling_params
             return (
                 sp.repetition_penalty == 1.0
                 and sp.frequency_penalty == 0.0
                 and sp.presence_penalty == 0.0
                 and sp.min_new_tokens == 0
+                and sp.logit_bias is None
+                and not sp.custom_params
                 and req.custom_logit_processor is None
                 and req.beam_group is None
             )
 
-        return all(_history_free(req) for req in batch.reqs)
+        return all(request_lookahead_eligible(req) for req in batch.reqs)
 
     def post_process_outputs(
         self,

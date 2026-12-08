@@ -457,6 +457,8 @@ SELF_BUILT_SERVER_ARGS_FACTORIES = [
     "sglang_omni.models.llada2_uni.stages.create_sglang_dllm_thinker_executor_from_config",
     "sglang_omni.models.ming_omni.stages.create_sglang_thinker_executor_from_config",
     "sglang_omni.models.qwen3_omni.stages.create_sglang_thinker_executor_from_config",
+    "sglang_omni.models.qwen3_omni.stages.create_sglang_thinker_prefill_executor_from_config",
+    "sglang_omni.models.qwen3_omni.stages.create_sglang_thinker_decode_executor_from_config",
     "sglang_omni.models.qwen3_omni.stages.create_talker_ar_executor_from_config",
 ]
 REQUIRED_FACTORY_KWARGS = {
