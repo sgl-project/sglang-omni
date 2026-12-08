@@ -6006,11 +6006,11 @@ def test_spec_overlap_pause_consumes_a_middle_chunk_before_resuming(
     scheduler = spec_prefill_scheduler
     scheduler.admin_lock = threading.Lock()
     request = multimodal_prefill_request("paused", [8, 1])
-    request.inflight_middle_chunks = 1
     batch = ScheduleBatch(
         reqs=[request],
         forward_mode=ForwardMode.EXTEND,
         spec_algorithm=SpeculativeAlgorithm.DFLASH,
+        chunked_req=request,
     )
     scheduler.result_queue.append(
         (batch.copy(), GenerationBatchResult(next_token_ids=torch.tensor([7])))
@@ -6019,7 +6019,6 @@ def test_spec_overlap_pause_consumes_a_middle_chunk_before_resuming(
     assert scheduler.admin_pause_generation({"mode": "in_place"})["success"]
     assert scheduler.pause_state.paused
     assert not scheduler.result_queue
-    assert request.inflight_middle_chunks == 0
     assert not request.output_ids
     assert request.omni_model_inputs is not None
 

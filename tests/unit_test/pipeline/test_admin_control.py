@@ -12,12 +12,21 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from sglang.srt.disaggregation.mode import DisaggregationMode
+from sglang.srt.managers.scheduler_components.deferred_responses import (
+    DeferredResponses,
+)
+from sglang.srt.managers.scheduler_components.gc_freezer import GCFreezer
+from sglang.srt.managers.scheduler_components.invariant_checker import (
+    SchedulerInvariantChecker,
+)
 from sglang.srt.managers.scheduler_components.pause_state import PauseState
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     KeyedReqList,
     ListKind,
 )
+from sglang.srt.managers.scheduler_components.state_check import CheckPhase
 
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
 from sglang_omni.pipeline.coordinator import Coordinator
@@ -446,12 +455,19 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
     scheduler.enable_overlap = False
     scheduler.pp_size = 1
     scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    scheduler.deferred_responses = DeferredResponses(
+        disaggregation_mode=DisaggregationMode.NULL,
+        output_streamer=mock.Mock(),
+        request_retirer=mock.Mock(),
+        send_abort=mock.Mock(),
+    )
     scheduler.grammar_manager = SimpleNamespace(
         grammar_queue=[], clear=lambda: reset_calls.append("grammar")
     )
     scheduler.disaggregation_mode = None
     scheduler.enable_hierarchical_cache = False
     scheduler.enable_lmcache = False
+    scheduler.enable_unified_cache_external_linker = False
     scheduler.pause_state = PauseState()
     scheduler.req_to_token_pool = SimpleNamespace(
         clear=lambda: reset_calls.append("req_pool"),
@@ -465,9 +481,12 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
         is_stats_logging_rank=False,
     )
     scheduler.draft_worker = None
+    scheduler.invariant_checker = mock.Mock(spec=SchedulerInvariantChecker)
+    scheduler.gc_freezer = GCFreezer(freeze_on_idle_secs=0)
 
     with get_context().override_server_args():
         assert OmniScheduler.flush_cache_after_update(scheduler) is True
+    scheduler.invariant_checker.run.assert_called_once_with(CheckPhase.FLUSH)
     assert scheduler.device_module is not None
     assert reset_calls == [
         "tree",
