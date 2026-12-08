@@ -955,7 +955,7 @@ Unlike the CUDA path, a fixed `seed` is not bit-exact on XPU. The fp32 GEMMs who
 
 ### MOSS-TTS (text-to-speech, single XPU)
 
-MOSS-TTS needs no extra packages on XPU. Its Qwen3-8B backbone alone holds 17.05 GB of bf16 weights, so the default [`examples/configs/moss_tts.yaml`](../../examples/configs/moss_tts.yaml) does not fit one 24 GB card; use the bounded [`examples/configs/moss_tts_24gb.yaml`](../../examples/configs/moss_tts_24gb.yaml) profile instead. Also lower the codec's streaming slots to one: the default 32 slots preallocate about 5 GB of codec state, and on Arc Pro B60 the first streaming request then runs out of device memory. The profile serves one request at a time, so one slot is enough.
+On a 24 GB card, use the [24 GB configuration](../../examples/configs/moss_tts_24gb.yaml) with one codec streaming slot; the default 32 slots preallocate about 5 GB and the first streaming request runs out of device memory.
 
 **Launch**
 
@@ -970,39 +970,15 @@ sgl-omni serve \
 **Request**
 
 ```bash
-# voice cloning, WAV out
 curl -s -X POST http://localhost:8000/v1/audio/speech \
   -H "Content-Type: application/json" \
-  -d '{"model":"OpenMOSS-Team/MOSS-TTS-v1.5",
-       "voice":"default",
-       "input":"SGLang-Omni is a great project!",
-       "ref_audio":"https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav",
-       "ref_text":"We asked over twenty different people, and they all said it was his.",
-       "seed":42}' \
-  -o out.wav
-
-# the same request streamed as raw 24 kHz 16-bit mono PCM
-curl -s -N -X POST http://localhost:8000/v1/audio/speech \
-  -H "Content-Type: application/json" \
-  -d '{"model":"OpenMOSS-Team/MOSS-TTS-v1.5",
-       "voice":"default",
-       "input":"SGLang-Omni is a great project!",
-       "ref_audio":"https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav",
-       "ref_text":"We asked over twenty different people, and they all said it was his.",
-       "seed":42, "stream":true, "response_format":"pcm"}' \
-  -o out.pcm
+  -d '{"model":"OpenMOSS-Team/MOSS-TTS-v1.5","voice":"default",
+       "input":"SGLang-Omni is a great project!","seed":42}' -o out.wav
 ```
 
-All request options in the [MOSS-TTS cookbook](../cookbook/moss_tts.md#synthesizing-speech) work unchanged. Measured on one Arc Pro B60:
-- startup takes about 45 s;
-- at concurrency 1, decode runs at about 22 tok/s with a per-request RTF of 1.0-1.6 and a streaming time to first audio of 2-3.5 s;
-- the first 100 English SeedTTS samples score 0.82% WER with Whisper-large-v3;
-- streamed and non-streamed audio with the same `seed` match (correlation 1.000);
-- a fixed `seed` reproduces the same audio.
+See the [MOSS-TTS cookbook](../cookbook/moss_tts.md) for voice cloning and streaming.
 
-The default bf16 SDPA kernel in torch 2.14.0+xpu returns NaN for the codec's 16-frame streaming chunks, so streaming codec attention on XPU runs on the efficient and math SDPA backends instead. Nothing needs to be configured.
-
-**Expected result:** `out.wav` speaks the input text in the reference voice; `out.pcm` holds the same speech as raw PCM (play it with `ffplay -f s16le -ar 24000 -ac 1 out.pcm`).
+**Expected result:** Play `out.wav` to hear the input.
 
 ### Qwen3-Omni (30B-A3B MoE, multi-XPU tensor parallel)
 
