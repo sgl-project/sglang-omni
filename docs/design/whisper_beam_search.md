@@ -37,7 +37,7 @@ What does not fit Whisper in omni:
 **4. `segment_timestamps`, `detect_language`, streaming.**
 
 - `segment_timestamps`: supported. Timestamp rules run per beam before selection, from per-beam device state (last token, penultimate token, last timestamp) that is gathered by parent index on every step. The first step, with an empty history, uses the existing host rules, including `max_initial_timestamp_index`.
-- `detect_language`: rejected with `beam_width > 1` (it is a one-token decode).
+- `detect_language`: one greedy step at any `beam_width`, because its argmax is the top language either way, so a beam request detects like a greedy one.
 - Streaming: final transcripts only. `stream=true` with `beam_width > 1` gets 400; internally a beam leader emits no partial chunks, and its terminal payload carries the N-best.
 - Long audio that `/v1/audio/transcriptions` splits into chunks: rejected with `beam_width > 1` in this version, because per-chunk N-best lists do not compose into an N-best for the file.
 
@@ -70,7 +70,7 @@ Omni's greedy path does not apply `begin_suppress_tokens` today, while HF and op
 
 - Whisper stage request params: `beam_width` (int, default 1), `beam_search_diversity_rate` (float, default 0.0), `beam_search_length_penalty` (float, default 1.0) and `beam_search_early_stopping` (`true`, `false` or `"never"`, default `false`). Stage params are untyped, so a `beam_width` that is not an integer (such as `1.5` or `true`), a diversity rate or length penalty that is not a number, or any other early-stopping value gets 400 instead of being converted.
 - `/v1/audio/transcriptions` form fields: the same four names; `beam_search_early_stopping` takes `true`, `false` or `never`.
-- Validation (400): `beam_width` above 16; with `beam_width > 1` also reject models whose transcription adapter has no beam-search capability (every model but Whisper), `temperature > 0`, `stream=true`, `detect_language`, chunked long audio, `/v1/audio/translations`, and speculative servers. A `beam_width` below 1 is a form validation error (422), like the other numeric form fields.
+- Validation (400): `beam_width` above 16; with `beam_width > 1` also reject models whose transcription adapter has no beam-search capability (every model but Whisper), `temperature > 0`, `stream=true`, chunked long audio, `/v1/audio/translations`, and speculative servers. A `beam_width` below 1 is a form validation error (422), like the other numeric form fields.
 - `repetition_penalty`, a shared sampling field, reaches both greedy and beam Whisper requests. Greedy requests go through SGLang's penalizer, which scales logits and counts generated tokens only; beam requests penalize log-probs and also count the decoder prompt, as TensorRT-LLM's beam search and HF do.
 - The HTTP checks run before the audio is decoded. The chunked-audio check uses the probed duration that decides chunking, so a beam request for long audio gets its 400 before it waits for a long-audio admission slot.
 - Response: OpenAI has no N-best field, so it is `sglext.n_best`, a list of `{text, cum_logprob, score, finish_reason}` in score order, present only when `beam_width > 1`. Top-level `text` stays the best hypothesis. `sglext` is the repo's existing home for fields outside the OpenAI schema.
