@@ -572,7 +572,6 @@ async function startMic() {
 
 async function stopInput() {
   micGeneration += 1;
-  camera.dropGrab();
   if (captureStream) captureStream.getTracks().forEach((track) => track.stop());
   captureStream = null;
   captureNode = null;
