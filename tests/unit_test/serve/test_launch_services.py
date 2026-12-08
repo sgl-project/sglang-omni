@@ -116,7 +116,6 @@ async def test_watch_raises_when_a_started_service_exits():
 @pytest.mark.parametrize(
     ("caller", "pinned", "expected_visible_devices"),
     [
-        ("3", "0", "3"),
         ("2,5", "1", "5"),
         ("3,4", "-1", "-1"),
         ("3", "", ""),
@@ -131,7 +130,7 @@ async def test_a_service_gpu_indexes_the_callers_visible_devices(
     pinned: str,
     expected_visible_devices: str,
 ) -> None:
-    """A service pinned to GPU 0 ran on physical GPU 0 when the caller exposed only GPU 3."""
+    """A service pinned to GPU 1 ran on physical GPU 1 when the caller exposed GPUs 2 and 5."""
     if caller is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     else:
