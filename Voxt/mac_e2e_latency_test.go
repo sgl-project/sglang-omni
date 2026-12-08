@@ -44,6 +44,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
@@ -59,6 +60,7 @@ type latencyStages struct {
 	appReady, heard, ready, load, partial, final, insert, done time.Duration
 	minPreviewSamples                                          int
 	decodes                                                    []latencyDecode
+	draft                                                      *asr.DraftStats
 }
 
 type latencyResult struct {
@@ -88,6 +90,7 @@ type latencyResult struct {
 	// queue ahead of each), when the omni decode probe emitted them.
 	DecodeEvents                  []latencyDecode `json:"decode_events,omitempty"`
 	DecodeEventsUnavailableReason string          `json:"decode_events_unavailable_reason,omitempty"`
+	Draft                         *asr.DraftStats `json:"draft,omitempty"`
 	Text                          string          `json:"text"`
 	TextSHA256                    string          `json:"text_sha256"`
 }
@@ -423,6 +426,7 @@ func latencySession(t *testing.T, a *sessionApp, lg *latencyLog, from, readyAt t
 		st.partial.Round(time.Millisecond), updates, speak, gap.Round(time.Millisecond), st.final.Round(time.Millisecond), st.insert.Round(time.Millisecond), st.done.Round(time.Millisecond), len([]rune(a.sess.Raw)), firstRunes(a.sess.Raw, 40))
 	st.minPreviewSamples = lg.minPreview(id)
 	st.decodes = lg.decodesSince(id, t0)
+	st.draft = a.sess.DraftStats
 	writeLatencyResult(t, name, id, round, st, updates, gap, a.sess.Raw)
 	return st
 }
@@ -443,6 +447,7 @@ func writeLatencyResult(t *testing.T, name, id string, round int, st latencyStag
 		FirstPartialMS: milliseconds(st.partial), StopToFinalMS: milliseconds(st.final),
 		StopToInsertMS: milliseconds(st.insert), StopToDoneMS: milliseconds(st.done),
 		LiveUpdates: updates, LongestUpdateGapMS: milliseconds(gap), Text: text,
+		Draft:      st.draft,
 		TextSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(text))),
 	}
 	if result.MinPreviewSamples == nil {
@@ -488,7 +493,7 @@ func TestLatencyResultJSON(t *testing.T) {
 	t.Setenv("VOXTNEW_LATENCY_OUT", path)
 	t.Setenv("VOXTNEW_LATENCY_ARM", "A")
 	t.Setenv("VOXTNEW_MAIN_SHA", "49f60636411e24ce4f7441878c9333d68e649a83")
-	stages := latencyStages{appReady: 1500 * time.Millisecond, final: 1200 * time.Millisecond, insert: 1250 * time.Millisecond, done: 1300 * time.Millisecond, minPreviewSamples: 20000}
+	stages := latencyStages{appReady: 1500 * time.Millisecond, final: 1200 * time.Millisecond, insert: 1250 * time.Millisecond, done: 1300 * time.Millisecond, minPreviewSamples: 20000, draft: &asr.DraftStats{VerifyRounds: 3, Proposed: 12, Accepted: 8}}
 	writeLatencyResult(t, "cold", "asr.test", 2, stages, 4, 275*time.Millisecond, "fixed text")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -506,6 +511,9 @@ func TestLatencyResultJSON(t *testing.T) {
 	}
 	if got.MainSHA != "49f60636411e24ce4f7441878c9333d68e649a83" || got.Attempt != 2 || got.Arm != "A" || got.MinPreviewSamples == nil || *got.MinPreviewSamples != 20000 {
 		t.Fatalf("run identity: %+v", got)
+	}
+	if got.Draft == nil || got.Draft.VerifyRounds != 3 || got.Draft.Proposed != 12 || got.Draft.Accepted != 8 {
+		t.Fatalf("draft counters: %+v", got.Draft)
 	}
 	if got.TextSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte("fixed text"))) {
 		t.Fatalf("text hash: %+v", got)

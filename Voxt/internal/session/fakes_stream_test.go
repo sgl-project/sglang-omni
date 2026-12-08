@@ -11,6 +11,7 @@ import (
 // fakeStreamer streams: a partial per frame, the final on Finish.
 type fakeStreamer struct {
 	final             string
+	draft             *asr.DraftStats
 	openErr           error
 	finalErr          error           // the stream fails instead of answering
 	errAfter          int             // the stream fails after this many sends
@@ -246,7 +247,7 @@ func (s *fakeStream) Finish() error {
 	case s.f.finalErr != nil:
 		s.emit(asr.Event{Kind: asr.EventError, Err: s.f.finalErr})
 	default:
-		s.emit(asr.Event{Kind: asr.EventFinal, Text: s.f.final, Result: asr.Result{Text: s.f.final, Model: "fake-stream"}})
+		s.emit(asr.Event{Kind: asr.EventFinal, Text: s.f.final, Result: asr.Result{Text: s.f.final, Model: "fake-stream", Draft: s.f.draft}})
 	}
 	return nil
 }

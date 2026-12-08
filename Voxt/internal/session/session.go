@@ -193,6 +193,8 @@ type Snapshot struct {
 	// recognised text (Rewrite's spoken instruction); Result what is
 	// delivered.
 	Partial, Raw, Result string
+	// DraftStats are the final speech model's speculative-decoding counters, nil without a draft.
+	DraftStats *asr.DraftStats
 	// Highlights are dictionary term and alias byte ranges in a
 	// Transcribe Result.
 	Highlights []dict.Span
