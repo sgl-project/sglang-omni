@@ -172,7 +172,7 @@ jobs:
       needs.preflight.result == 'success' &&
       needs.preflight.outputs.run_npu == 'true'
     environment: npu-ci
-    runs-on: linux-aarch64-a2-2
+    runs-on: linux-aarch64-a2-sglang-omni-fed-2
     container:
       image: ${{ needs.preflight.outputs.image }}
     defaults:
@@ -194,7 +194,7 @@ jobs:
             timeout_minutes: 60
     # The runner pool shares devices; different PRs must not use them together.
     concurrency:
-      group: omni-npu-model-linux-aarch64-a2-2
+      group: omni-npu-model-linux-aarch64-a2-sglang-omni-fed-2
       queue: max
       cancel-in-progress: false
     env:
