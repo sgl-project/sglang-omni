@@ -3631,7 +3631,6 @@ def audio_unit(unit: int) -> TimedChunk:
 
 
 def paused_utterance() -> list[TimedChunk]:
-    """Speech from 0 ms, its first 100 ms of audio and a speech.paused at 100 ms."""
     return [
         boundary_chunk(SPEECH_STARTED, 0),
         audio_unit(0),

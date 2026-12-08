@@ -1039,7 +1039,7 @@ class Dialog(StreamComponent):
         )
 
     def refusal(self, text: str) -> str | None:
-        """Why respond refuses a transcript of this text, or None: the text is longer than max_text_chars, or the history, the text and a reply of max_text_chars exceed max_history_chars."""
+        """Why respond refuses a transcript of this text, or None."""
         history_chars = sum(message_chars(message) for message in self.messages)
         if len(text) > self.config.max_text_chars:
             return "transcript exceeds max_text_chars"
@@ -1052,7 +1052,6 @@ class Dialog(StreamComponent):
             return None
 
     def prefetch_withdrawal(self, turn: int) -> list[TimedChunk]:
-        """The withdrawal of the completion prefetched for this turn, for a turn whose messages chunk may never claim it."""
         return (
             [early_transcript_withdrawn_chunk()] if self.prefetched_turn == turn else []
         )
