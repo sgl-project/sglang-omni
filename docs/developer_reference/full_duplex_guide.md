@@ -273,6 +273,7 @@ The cascade composes independent speech recognition, language model and speech s
 | Profile | Recognizer | Language model | Speech | GPUs | Start beforehand |
 | --- | --- | --- | --- | --- | --- |
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
+| `qwen3-asr-qwen3-tts-base-clone-motion` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the `qwen3-asr-qwen3-tts-base-clone` directory, with ELLSA 2 body and face motion (`motion`, stage `ellsa2_motion`) | 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` (voice demo) | As above | As above | As above | 1: every model on GPU 0, {ref}`the speech models started before the language model <inkling-2-mini-on-one-gpu>` | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video), MuseTalk 1.5 in process, and publishing `jpeg_frame` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
@@ -473,7 +474,7 @@ Clients connect to `/v1/realtime` over WebSocket. They send 16 kHz mono PCM16 au
 
 1. After `session.created`, send `session.update` and wait for `session.updated`.
 2. Send audio with `input_audio_buffer.append` at the pace it is captured; replies arrive while you send.
-3. When the audio ends, send `sglang.input_audio.end`, wait for `sglang.input_audio.drained`, then send `session.close`.
+3. When the audio ends, send `sglang.input_audio.end`, wait for `sglang.input_audio.drained`, then send `session.close`. With MiniCPM-o natural finish, follow [Let MiniCPM-o finish a reply](#let-minicpm-o-finish-a-reply) before closing.
 
 When the session ends, the server closes the WebSocket with one of these codes:
 
@@ -497,10 +498,34 @@ Session settings go in the `sglang` field of `session.update`, before the first 
 | Voice | `reference_audio` | `{"media_type": "audio/wav", "data": "<base64>"}`, a PCM16 WAV of at most 30 s and 1 MiB; `tts_reference_audio` changes only the output voice |
 | Sampling | `sampling` | For example `temperature`, `top_p` and `listen_prob_scale`; unset fields keep the server's defaults (`sampling` above) |
 | Image detail | `max_slice_nums` | Higher is sharper but accepts fewer frames per second |
+| Reply finish | `finish_mode` | MiniCPM-o accepts `input_end` (default) or `natural`. Natural finish feeds silence on the server after input ends until the reply completes. A reply cut by the default mode reports `incomplete/input_end`. |
+| Reply tail cap | `max_tail_units` | With natural finish, at most this many one-second silence units run after input ends; default 60, maximum 120. A reply stopped by the cap reports `incomplete/max_output_tokens`. |
 
 Send camera frames with `sglang.input_image.append`: a base64 JPEG or PNG in `image`, and its position on the audio timeline in `sglang.t_ms`. By default up to 4 frames per second are accepted; `session.updated` reports the actual limit.
 
 `response.cancel` ends the reply in progress: the turn ends, the server drops the audio of that reply it has not sent yet, and `response.done` arrives with status `cancelled` and reason `interrupted` about one second later, once the unit that was running completes. The unit the client did not receive is dropped from the session history, and the thinker then listens on every unit until the user speaks again, so the model does not resume the stopped answer. A cancel with no reply in progress, or a second cancel of the same reply, does nothing. `conversation.item.truncate` with `audio_end_ms` cuts a reply the client stopped, or one the model ended, at the last unit whose audio fully played, never past what the client received.
+
+### Let MiniCPM-o finish a reply
+
+MiniCPM-o ends a turn when the model signals `end_of_turn` or receives an input unit marked `eos`. In the default mode, ending the client's audio sends that final unit, which can cut off a reply mid-sentence. Simply withholding `eos` would leave the pipeline waiting for its next input unit. In `natural` mode, the server feeds one second of silence at a time. Each unit represents a quiet caller and lets the reply advance. The server can see which unit closes the reply and stop there, while a client padding its recording would have to guess how much silence to send. If the reply stays open for `max_tail_units`, the server ends it and reports `incomplete/max_output_tokens`.
+
+Suppose a client streams a recording that asks “Name three planets.” The recording ends while MiniCPM-o is still listing them. With the default `input_end` mode, ending input can cut the list short. Choose `natural` when the caller should hear the rest of the answer. Deployments that support this option advertise `supports_natural_finish: true`.
+
+1. After `session.created`, send this first WebSocket message. Wait for `session.updated` and check that `session.sglang.finish_mode` is `natural` before streaming audio.
+
+   ```json
+   {
+     "type": "session.update",
+     "event_id": "cfg-1",
+     "session": {
+       "sglang": {"finish_mode": "natural", "max_tail_units": 12}
+     }
+   }
+   ```
+
+2. Stream the recording as usual. Immediately after the last audio packet, send `sglang.input_audio.end`. The server acknowledges consumed input with `sglang.input_audio.drained`. Keep the WebSocket open and continue playing incoming audio.
+3. The server supplies silence one unit at a time so the model can finish speaking. In this example it processes up to 12 one-second units and stops early if the reply finishes. The client can omit padding entirely.
+4. For an active reply, read `response.status` and `response.status_details.reason` in its `response.done` event. A natural stop reports `completed` / `stop`. Reaching the tail cap or output token budget reports `incomplete` / `max_output_tokens`. Once input has drained and the reply has ended, send `session.close`.
 
 ## Full-Duplex-Bench runbook
 
@@ -1823,6 +1848,23 @@ Declared as `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", 
 
 
 Declared as `asr: {stages: [asr], inputs: ["input:pcm16"]}`; runs Nemotron 3.5 streaming ASR on the GPU set by `stages.asr.gpu` (default 0) and produces the running `text` a `running_transcript` node reads.
+
+(stage-ellsa2_motion)=
+
+**Stage `ellsa2_motion`**
+
+
+Declared as `motion: {stages: [ellsa2_motion], inputs: ["input:pcm16", "tts:pcm_f32le", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {motion: [smplh_flame_motion]}`; runs the ELLSA 2 Standalone generator (`tsinghua-ee/ELLSA2`, Apache-2.0) on the GPU set by `stages.ellsa2_motion.gpu` (default 0) and publishes the agent's upper-body, hand and face motion, listening included, on the port `("motion", "smplh_flame_motion", {"fps": 30, "follows_replies": true, "reply_media_wait_ms": 1000})`: one chunk of 24 frames per 0.8 s block, stamped with the block's start on the Session input timeline, each frame 264 float32 values (SMPL-H axis-angle pose in joint order, root and legs at rest, then the 108-D FLAME motion code), with the turn of the reply audio it shows. The user's audio is the model's partner stream and the reply audio its target stream; a reply starts on a block boundary, and an interrupt cuts it at the next block. The blocks from the cut on carry no turn, so the motion that closes the reply reaches the client, while the interrupted turn's block still generating is dropped and the client keeps the last pose until the next block. A block needs the user's audio up to its end, so while that audio streams the node never generates ahead of it, and a block's motion arrives one block plus the generation time (about 0.1 s on an H100) after the audio it belongs to starts; a client that plays both holds a reply's audio until the reply's first motion frame is due, at most `reply_media_wait_ms`. The cascade playground poses an SMPL-X body in the browser from each frame, mapping it as the reference's SMPL-X rendering does, and times a reply's motion from the start of its voice; without the SMPL-X model, which has its own non-commercial license, it draws a stick figure. `qwen3-asr-qwen3-tts-base-clone-motion` is the bundled profile, and [ELLSA 2](../cookbook/ellsa2.md) covers launching it.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `model_path` | string | `tsinghua-ee/ELLSA2` | The checkpoint, a Hub repository or a local copy with `standalone_generator/` and `tokenizers/`. |
+| `data_path` | string | `tsinghua-ee/ELLSA2_data` | Where the style clip is read: the Hub dataset or a local directory with `testset/style/` and `testset/style_flame/`. The dataset's clips come from Seamless Interaction (CC BY-NC 4.0) and are downloaded at startup, not shipped. |
+| `style` | string | `r2d_00073` | The style clip whose first 612 frames every session of the stage moves like. |
+| `speech_sample_rate_hz` | integer > 0 | required | The rate of the speech node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `max_open_sessions` | integer ≥ 1 | `1` | Sessions the node holds at once; every block of every session runs, in order, on one worker. The bundled profile sets 6, what one H100 80GB keeps up with beside the profile's services; the stage alone holds 8 at 90 ms a block. |
+
+The node runs the audio encoder and the backbone with SDPA and without cuDNN attention, so the same audio gives the same motion in every server process. With the reference's kernels and pinned libraries the node's codes equal the reference's on all 138 test clips; with the node's own kernels the greedy codes differ from the first block, because the two best logits of a step are often near a tie. To verify, run `python -m benchmarks.eval.ellsa2_parity` against the reference implementation's outputs (by default with the reference's kernels, FlashAttention 2 in the encoder and cuDNN attention in the backbone; `--encoder-attn-implementation sdpa --no-cudnn-attention` checks the node's own), `python -m benchmarks.eval.ellsa2_streaming` for the per-block latency and the session capacity of a GPU, and `python -m benchmarks.eval.ellsa2_motion_e2e` against a running profile for one conversation over `/v1/realtime` or `/v1/session`.
 
 (stage-speech_video)=
 

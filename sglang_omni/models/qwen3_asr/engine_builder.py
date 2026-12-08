@@ -72,16 +72,12 @@ QWEN3_ASR_FULL_PREFILL_MAX_REQUESTS = 32
 
 
 class Qwen3ASRModelRunner(ModelRunner[Qwen3ASRRequestData]):
-    """The shared AR runner, opted into speculative overlap and, on CUDA, the shared verify repetition_penalty.
+    """The shared AR runner, opted into speculative overlap.
 
     Audio embeddings enter only at prefill, so a decode round reads nothing but the tokens the previous round left on the device.
     """
 
     supports_speculative_async_decode: bool = True
-    # note (wilsonzheng0327): the verify penalty is validated on CUDA only, so other platforms keep refusing repetition_penalty under the draft.
-    speculative_repetition_penalty_owner = (
-        "verify_logits" if current_platform.is_cuda() else None
-    )
 
 
 class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
@@ -283,7 +279,14 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             return self.torch_mps_model_runner
         else:
             pass
-        return Qwen3ASRModelRunner(model_worker, output_proc)
+        model_runner = Qwen3ASRModelRunner(model_worker, output_proc)
+        # note (wilsonzheng0327, siju-samuel): the verify penalty is validated on CUDA and Intel XPU only, so other platforms keep refusing repetition_penalty under the draft.
+        model_runner.speculative_repetition_penalty_owner = (
+            "verify_logits"
+            if current_platform.is_cuda() or current_platform.is_xpu()
+            else None
+        )
+        return model_runner
 
     def setup_model(
         self,
@@ -409,11 +412,16 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
                 "Qwen3-ASR speculative decoding currently supports DFLASH only"
             )
         elif (
-            not (current_platform.is_cuda() or current_platform.is_npu())
+            not (
+                current_platform.is_cuda()
+                or current_platform.is_npu()
+                or current_platform.is_xpu()
+            )
             or overrides.get("tp_size", 1) != 1
         ):
             raise ValueError(
-                "Qwen3-ASR DFlash currently requires one CUDA GPU or Ascend NPU"
+                "Qwen3-ASR DFlash currently requires one CUDA GPU, Ascend NPU "
+                "or Intel XPU"
             )
         else:
             # note (WilsonZheng0327): Draft modules import Triton kernels unavailable on Torch MPS hosts.

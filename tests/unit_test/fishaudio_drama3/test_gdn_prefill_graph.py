@@ -21,14 +21,17 @@ from sglang.srt.arg_groups.cuda_graph_hook import (
     generate_prefill_cuda_graph_batch_sizes,
 )
 
+from sglang_omni.models.fishaudio_drama3 import gdn_prefill_graph
 from sglang_omni.models.fishaudio_drama3.engine_builder import (
     PREFILL_CUDA_GRAPH_MAX_TOKENS,
 )
 from sglang_omni.models.fishaudio_drama3.gdn_prefill_graph import (
+    GDNPrefillGraphAttnBackend,
     GDNPrefillGraphMetadata,
     buckets_keep_chunk_o_block_size,
     gdn_extend_in_graph,
 )
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 from tests.unit_test.fishaudio_drama3.graph_checks import (
     EnginePair,
     bit_problems,
@@ -222,6 +225,23 @@ def test_buckets_that_resize_a_short_batchs_chunk_fwd_o_block_are_refused(
     """A batch of up to 16 tokens tiles chunk_fwd_o at 16 rows and one of 17 to 32
     at 32, so without a bucket at each size the graph replays it at another."""
     assert buckets_keep_chunk_o_block_size(bucket_token_counts) is keeps_block_size
+
+
+def test_xpu_keeps_the_gdn_extend_out_of_the_prefill_graphs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Drama 3 lost the device on XPU while capturing the 512-token prefill graph with the GDN extend, so the server never started."""
+    monkeypatch.setattr(gdn_prefill_graph, "current_platform", XPUOmniPlatform())
+    backend = GDNPrefillGraphAttnBackend.__new__(GDNPrefillGraphAttnBackend)
+    backend.prefill_graph_max_seqs = 16
+    backend.kernel_dispatcher = SimpleNamespace(extend_kernel=None)
+    backend.req_to_token_pool = SimpleNamespace(
+        mamba_pool=SimpleNamespace(mamba_cache=None)
+    )
+    assert (
+        backend.prefill_graph_unsupported_reason() == "xpu does not capture the extend"
+    )
+    assert backend.supports_prefill_graph_extend() is False
 
 
 @accelerator

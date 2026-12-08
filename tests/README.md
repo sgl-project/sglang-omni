@@ -155,6 +155,7 @@ tests/
     ├── miburi/
     │   ├── test_gesture_stage.py
     │   ├── test_miburi_config.py
+    │   ├── test_miburi_gesture_xpu.py
     │   ├── test_miburi_loading.py
     │   └── test_miburi_motion.py
     ├── minimax_music3/
@@ -610,6 +611,16 @@ that happened to contain an older version of the test.
     builder resolved once, the CUDA Graph config it declared reads back through
     `resolution_result` and the generation batch policy accessors, and the
     encoder memory reserve is applied to the declared fraction.
+  - session unit KV admission (`test_session_row_admission.py`): a unit SGLang's
+    prefill budget refuses for KV while nothing is running or admitted is marked
+    for a `session_capacity_exhausted` end; a unit held behind other work, or
+    held back for another reason, keeps waiting.
+  - session unit KV refusal through the real scheduler, bridge, streaming
+    session and a four-page CPU KV pool (`test_session_kv_refusal.py`): the
+    refused unit leaves the waiting queue and the bridge with a
+    `session_capacity_exhausted` error, its session keeps its KV until it
+    closes, the unit queued behind it is admitted on the next pass, and the
+    session's next unit is admitted once capacity returns.
 - `unit_test/qwen3_asr/`: Qwen3-ASR unit tests:
   - pipeline config and stage factory `max_running_requests=64` default,
     async-decode default,
@@ -986,7 +997,9 @@ that happened to contain an older version of the test.
   `smplx_motion` rows, the gesture stage's session contract (one 80 ms motion
   chunk per agent frame, idle slices in silence, batched sessions keeping the
   codes and, up to batched rounding, the motion they have alone), and the
-  speech and gesture Session graph config. CPU only, no weights.
+  speech and gesture Session graph config. No weights; the `accelerator` cases
+  put the same tiny runtime on the device for the gesture frame's device graph
+  and its replay, a session, and the loader's weight placement.
 
 - `unit_test/llada2_uni/`: LLaDA2-Uni request lowering to the upstream
   diffusion-language-model token-array contract.

@@ -632,7 +632,7 @@ def patch_engine_dependencies(
     monkeypatch.setattr(
         qwen3_asr_builder,
         "Qwen3ASRModelRunner",
-        lambda *args, **kwargs: object(),
+        lambda *args, **kwargs: SimpleNamespace(),
     )
     monkeypatch.setattr(
         omni_scheduler,
@@ -783,10 +783,11 @@ def test_qwen3_asr_stage_import_without_dflash() -> None:
 @pytest.mark.parametrize(
     ("platform", "tp_size", "algorithm", "message"),
     [
-        ("cpu", 1, "DFLASH", "one CUDA GPU or Ascend NPU"),
-        ("mps", 1, "DFLASH", "one CUDA GPU or Ascend NPU"),
-        ("cuda", 2, "DFLASH", "one CUDA GPU or Ascend NPU"),
-        ("npu", 2, "DFLASH", "one CUDA GPU or Ascend NPU"),
+        ("cpu", 1, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("mps", 1, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("cuda", 2, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("npu", 2, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
+        ("xpu", 2, "DFLASH", "one CUDA GPU, Ascend NPU or Intel XPU"),
         ("npu", 1, "EAGLE3", "supports DFLASH only"),
     ],
 )
@@ -802,6 +803,9 @@ def test_qwen3_asr_dflash_rejects_unsupported_runtime_before_loading_draft(
     )
     monkeypatch.setattr(
         qwen3_asr_builder.current_platform, "is_npu", lambda: platform == "npu"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
     )
     builder = make_engine_builder()
     with pytest.raises(ValueError, match=message):
@@ -830,7 +834,7 @@ def write_dflash_checkpoint(directory: Path, *, non_causal: bool) -> None:
     (directory / "model.safetensors").touch()
 
 
-@pytest.mark.parametrize("platform", ["cuda", "npu"])
+@pytest.mark.parametrize("platform", ["cuda", "npu", "xpu"])
 @pytest.mark.parametrize("non_causal", [False, True])
 def test_qwen3_asr_dflash_build_overlaps_by_default_and_cleans_resources(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, non_causal: bool, platform: str
@@ -845,6 +849,9 @@ def test_qwen3_asr_dflash_build_overlaps_by_default_and_cleans_resources(
     )
     monkeypatch.setattr(
         qwen3_asr_builder.current_platform, "is_npu", lambda: platform == "npu"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
     )
     monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cpu", lambda: False)
     monkeypatch.setenv("PER_STREAM_QUEUE", "1")
@@ -1157,6 +1164,28 @@ def test_qwen3_asr_cuda_runner_opts_into_speculative_overlap(
 
     assert isinstance(runner, qwen3_asr_builder.Qwen3ASRModelRunner)
     assert runner.supports_speculative_async_decode is True
+
+
+@pytest.mark.parametrize("platform", ["cpu", "cuda", "xpu"])
+def test_verify_applies_repetition_penalty_where_the_draft_runs(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """The verify penalty is validated on CUDA and XPU, so the draft refuses repetition_penalty only on the other platforms."""
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.current_platform, "is_xpu", lambda: platform == "xpu"
+    )
+    monkeypatch.setattr(
+        qwen3_asr_builder.Qwen3ASRModelRunner, "__init__", lambda self, *args: None
+    )
+
+    runner = make_engine_builder().make_model_runner(object(), object())
+
+    assert runner.speculative_repetition_penalty_owner == (
+        "verify_logits" if platform in ("cuda", "xpu") else None
+    )
 
 
 @pytest.mark.parametrize("resolved_chunked_prefill_size", [2048, 8192])
