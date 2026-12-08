@@ -260,10 +260,12 @@ On NPU the reference audio for voice cloning is decoded through the soundfile
 fallback because torchcodec is not usable in NPU images. Validated on Ascend
 910 / CANN 9.1.0 / torch 2.10 / torch_npu 2.10.0.post6 / SGLang 0.5.22.
 
-For [native full-duplex sessions](../cookbook/minicpm_o.md#full-duplex) on Ascend 910C, you can tune the eager speech vocoder's host dispatch queue by merging the following settings into your `MiniCPMODuplexPipelineConfig` YAML file.
+For [native full-duplex sessions](../cookbook/minicpm_o.md#full-duplex) on Ascend 910C, the eager speech vocoder can use queue level 2 to reduce host dispatch overhead. The recipe was validated with four concurrent sessions, FP32 Speech and five Flow steps on CANN 9.1.0 and torch_npu 2.10.0.post6. Merge the following settings into your `MiniCPMODuplexPipelineConfig` YAML file.
 
 ```yaml
 speech:
+  dtype: float32
+  n_timesteps: 5
   enable_chunk_cuda_graph: false
 stages:
   speech:
@@ -273,7 +275,9 @@ stages:
       ASCEND_LAUNCH_BLOCKING: "0"
 ```
 
-Scope level 2 to the speech worker. Thinker and Talker use NPU decode graphs and need their graph-compatible queue settings. To compare against level 1, change only `stages.speech.env.TASK_QUEUE_ENABLE` to `"1"`, restart the server, and repeat the same [full-duplex serving sweep](../developer_reference/full_duplex_guide.md#serving-metrics).
+Scope level 2 to the speech worker; do not export it globally. Thinker and Talker use NPU decode graphs and need their graph-compatible queue settings. Queue level 2 is incompatible with NPU graph capture, including experimental Speech Flow NPU graph replay: keep Speech eager (disable `SPEECH_FLOW_NPU_GRAPH` if that experimental path is present). If enabling NPU graph capture in Speech, use queue level 1 instead.
+
+To compare against level 1, change only `stages.speech.env.TASK_QUEUE_ENABLE` to `"1"`, restart the server, and repeat the same [full-duplex serving sweep](../developer_reference/full_duplex_guide.md#serving-metrics). Check playback metrics and audio quality on your target workload; the C4 result does not establish a benefit at every concurrency or dtype.
 
 ### MiniMax-Music3
 
