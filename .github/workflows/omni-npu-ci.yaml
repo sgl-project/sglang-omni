@@ -190,7 +190,7 @@ jobs:
             timeout_minutes: 240
           - model: qwen3-asr
             suite: tests/test_model/test_npu_asr.py
-            config: examples/configs/qwen3_asr_npu.yaml
+            config: examples/configs/qwen3_asr_ascend910.yaml
             timeout_minutes: 60
     # The runner pool shares devices; different PRs must not use them together.
     concurrency:
@@ -206,7 +206,7 @@ jobs:
       OMNI_NPU_TTS_CONFIG: examples/configs/qwen3_tts_0_6b_customvoice_npu.yaml
       OMNI_NPU_TTS_OUTPUT: ${{ github.workspace }}/npu-ci-results/tts
       OMNI_NPU_ASR_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-ASR-1.7B
-      OMNI_NPU_ASR_CONFIG: examples/configs/qwen3_asr_npu.yaml
+      OMNI_NPU_ASR_CONFIG: examples/configs/qwen3_asr_ascend910.yaml
       OMNI_NPU_ASR_CASES: tests/data/npu_asr/cases.json
       OMNI_NPU_ASR_OUTPUT: ${{ github.workspace }}/npu-ci-results/asr
     steps:
@@ -242,15 +242,6 @@ jobs:
         env:
           HF_HUB_OFFLINE: '0'
         run: python -m benchmarks.dataset.prepare --dataset seedtts
-
-      - name: Prepare TTS quality evaluator
-        if: matrix.model == 'qwen3-tts'
-        timeout-minutes: 20
-        env:
-          HF_HUB_OFFLINE: '0'
-        run: |
-          source "${ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit}/set_env.sh"
-          python -m benchmarks.metrics.utmos --warm-cache
 
       - name: Run model tests
         env:

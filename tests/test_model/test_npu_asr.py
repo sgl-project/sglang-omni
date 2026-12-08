@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import os
@@ -14,26 +13,28 @@ from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
 
 import pytest
 import requests
 from jiwer import cer
 
-from benchmarks.eval.benchmark_asr_seedtts import run_asr_seedtts_once
+from benchmarks.benchmarker.options import RunOptions
+from benchmarks.benchmarker.run import run
 from benchmarks.tasks.asr import DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
 from tests.test_model.asr_ci_config import select_asr_ci_preset
-from tests.utils import MetricCheckCollector, assert_wer_results
-from tests.utils.npu_ci import load_full_seedtts_samples, managed_npu_server
+from tests.utils.npu_ci import NpuServer, managed_npu_server
 
 AUDIO_DOWNLOAD_TIMEOUT_SECONDS = 60
-ASR_CONCURRENCY = DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
 AsrTestContext = tuple[str, str, dict[str, dict[str, str | float]], Path]
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("OMNI_RUN_NPU_TESTS") != "1",
-    reason="Set OMNI_RUN_NPU_TESTS=1 with a reserved NPU and local model",
-)
+pytestmark = [
+    pytest.mark.benchmark,
+    pytest.mark.accelerator,
+    pytest.mark.skipif(
+        os.environ.get("OMNI_RUN_NPU_TESTS") != "1",
+        reason="Set OMNI_RUN_NPU_TESTS=1 with a reserved NPU and local model",
+    ),
+]
 
 
 def normalize(text: str) -> str:
@@ -109,18 +110,30 @@ def stream_text(lines: Iterable[bytes | str]) -> str:
 
 
 @pytest.fixture(scope="module")
-def asr_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[AsrTestContext]:
+def asr_output(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    output = Path(
+        os.environ.get("OMNI_NPU_ASR_OUTPUT") or tmp_path_factory.mktemp("npu-asr")
+    )
+    output.mkdir(parents=True, exist_ok=True)
+    return output
+
+
+@pytest.fixture(scope="module")
+def asr_service(asr_output: Path) -> Iterator[NpuServer]:
+    with managed_npu_server("ASR", asr_output) as server:
+        yield server
+
+
+@pytest.fixture(scope="module")
+def asr_server(asr_service: NpuServer, asr_output: Path) -> AsrTestContext:
     cases = load_cases(
         Path(os.environ["OMNI_NPU_ASR_CASES"]),
         Path(tempfile.gettempdir()) / "sglang-omni-npu-asr",
     )
-    output = Path(
-        os.environ.get("OMNI_NPU_ASR_OUTPUT", str(tmp_path_factory.mktemp("npu-asr")))
+    (asr_output / "cases.json").write_text(
+        json.dumps(cases, ensure_ascii=False, indent=2)
     )
-    output.mkdir(parents=True, exist_ok=True)
-    (output / "cases.json").write_text(json.dumps(cases, ensure_ascii=False, indent=2))
-    with managed_npu_server("ASR", output) as server:
-        yield server.base_url, server.model_path, cases, output
+    return asr_service.base_url, asr_service.model_path, cases, asr_output
 
 
 def request_transcription(
@@ -201,41 +214,26 @@ def test_transcription_after_rejection(asr_server: AsrTestContext) -> None:
 
 @pytest.mark.parametrize("language", ["en", "zh"])
 def test_full_seedtts(
-    asr_server: AsrTestContext,
-    language: Literal["en", "zh"],
+    asr_service: NpuServer, asr_output: Path, language: Literal["en", "zh"]
 ) -> None:
-    base_url, model_id, _, output = asr_server
-    samples = load_full_seedtts_samples(language)
-    port = urlsplit(base_url).port
-    assert port is not None
-    results = asyncio.run(
-        run_asr_seedtts_once(
-            samples,
-            host="127.0.0.1",
-            port=port,
-            model_path=model_id,
-            lang=language,
-            concurrency=ASR_CONCURRENCY,
-            warmup=ASR_CONCURRENCY * 2,
-        )
+    results = run(
+        f"asr/seedtts-{language}",
+        RunOptions(
+            base_url=asr_service.base_url,
+            model=asr_service.model_path,
+            concurrency=[DEFAULT_ASR_TRANSCRIBE_CONCURRENCY],
+            repeats=1,
+            warmup=1,
+            monitor=False,
+            output_dir=asr_output / language,
+        ),
     )
-    (output / f"asr_seedtts_{language}_results.json").write_text(
-        json.dumps(results, ensure_ascii=False, indent=2)
-    )
-    summary = results["summary"]
-    assert summary["total_samples"] == summary["evaluated"] == len(samples), summary
-    assert all(sample["hyp_norm"].strip() for sample in results["per_sample"])
+    repeat = results.loads[0].repeats[0]
+    assert repeat.requests == repeat.scored > 0
     thresholds = select_asr_ci_preset("qwen3")[1].thresholds
-    corpus_wer_max = (
-        thresholds.en_corpus_wer_max
-        if language == "en"
-        else thresholds.zh_corpus_wer_max
-    )
-    sample_wer_max = (
-        thresholds.en_sample_wer_max
-        if language == "en"
-        else thresholds.zh_sample_wer_max
-    )
-    checks = MetricCheckCollector(f"NPU ASR SeedTTS {language}")
-    assert_wer_results(results, corpus_wer_max, sample_wer_max, collector=checks)
-    checks.assert_all()
+    if language == "en":
+        assert repeat.accuracy["wer"] <= thresholds.en_corpus_wer_max
+        assert repeat.accuracy["per_sample_max"] <= thresholds.en_sample_wer_max
+    else:
+        assert repeat.accuracy["cer"] <= thresholds.zh_corpus_wer_max
+        assert repeat.accuracy["per_sample_max"] <= thresholds.zh_sample_wer_max

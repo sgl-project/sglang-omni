@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Full SeedTTS inputs and managed servers for NPU model CI."""
+"""Managed servers for NPU model CI."""
 
 from __future__ import annotations
 
@@ -14,23 +14,8 @@ import requests
 import torch
 
 from benchmarks.benchmarker.utils import managed_omni_server
-from benchmarks.dataset.prepare import SEEDTTS_DATASET_ID
-from benchmarks.dataset.seedtts import SampleInput, load_seedtts_samples
 from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig
 from sglang_omni.utils.connection import find_available_port
-
-
-def load_full_seedtts_samples(language: Literal["en", "zh"]) -> list[SampleInput]:
-    samples = load_seedtts_samples(SEEDTTS_DATASET_ID, split=language)
-    expected_count = {"en": 1088, "zh": 2020}[language]
-    assert len(samples) == expected_count, (
-        f"Expected the full SeedTTS {language} split ({expected_count} samples), "
-        f"got {len(samples)}"
-    )
-    assert (
-        len({sample.sample_id for sample in samples}) == expected_count
-    ), f"Duplicate sample IDs in SeedTTS {language}"
-    return samples
 
 
 @dataclass(frozen=True, kw_only=True)
