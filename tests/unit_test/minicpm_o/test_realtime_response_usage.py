@@ -33,6 +33,7 @@ def unit(
     *,
     end_of_turn: bool = False,
     is_speech_cut: bool = False,
+    eos: bool = False,
     turn: int = 1,
 ) -> OutputChunk:
     return OutputChunk(
@@ -49,9 +50,11 @@ def unit(
             is_listen=not text,
             model_end_of_turn=end_of_turn,
             is_speech_cut=is_speech_cut,
+            delegates=(),
             usage=usage,
         ),
         None,
+        eos=eos,
         turn=turn,
     )
 
@@ -134,6 +137,23 @@ def test_a_reply_without_counts_leaves_usage_absent() -> None:
     assert finished_usage(events) is None
 
 
+def test_a_natural_finish_counts_the_tail_units_and_reports_a_capped_reply() -> None:
+    """finish_tail feeds silence after the input ends; what the model generates on it belongs to the open reply, also when the tail cap cuts it."""
+    converter = OutputConverter()
+    converter(unit(" Hello", counts(100, 3, 25)))
+    converter(unit(" there", counts(110, 2, 25)))
+    converter.tail_cap_reached = True
+    events = converter(unit("", counts(120, 1, 0), eos=True))
+    (finished,) = [event for event in events if isinstance(event, ResponseFinished)]
+    assert (finished.status, finished.reason) == ("incomplete", "max_output_tokens")
+    assert finished.usage == {
+        "input_tokens": 120,
+        "output_tokens": 56,
+        "total_tokens": 176,
+        "output_token_details": {"text_tokens": 6, "audio_tokens": 50},
+    }
+
+
 def talker_audio_tokens(output_ids: list[int]) -> int:
     adapter = TalkerAdapter(talker_model())
     adapter.open(IDENTITY, None)
@@ -162,16 +182,16 @@ def talker_audio_tokens(output_ids: list[int]) -> int:
 @pytest.mark.parametrize(
     ("output_ids", "audio_tokens"),
     [
-        (list(range(10)) + [CODEC_EOS], 10),
+        (list(range(10)) + [CODEC_EOS], 11),
         (list(range(CODEC_CHUNK_SIZE)), CODEC_CHUNK_SIZE),
-        ([CODEC_EOS], 0),
+        ([CODEC_EOS], 1),
     ],
     ids=["stopped-at-the-codec-eos", "filled-the-chunk", "eos-only"],
 )
-def test_the_talkers_audio_count_leaves_out_the_codec_eos(
+def test_the_talkers_audio_count_includes_the_codec_eos(
     output_ids: list[int], audio_tokens: int
 ) -> None:
-    """Like the text count, the audio count leaves out the stop token."""
+    """Like the thinker's turn stop in the text count, the codec EOS is a sampled token and counts."""
     assert talker_audio_tokens(output_ids) == audio_tokens
 
 
