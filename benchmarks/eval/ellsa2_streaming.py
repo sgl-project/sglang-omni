@@ -208,7 +208,9 @@ def main() -> None:
         cudnn_attention=args.cudnn_attention,
         device=torch.device("cuda:0"),
     )
-    hooks = MotionHooks(models, SESSION_INPUT_SAMPLE_RATE_HZ)
+    hooks = MotionHooks(
+        models, SESSION_INPUT_SAMPLE_RATE_HZ, max_batch=max(args.sessions)
+    )
     hooks.warm_up_serving_thread()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     results = []
