@@ -524,6 +524,7 @@ export class DuplexSession {
     const extension = event.sglang || {};
     if (!extension.fatal && error.event_id && this.abandoned.has(error.event_id)) return;
     if (!extension.fatal && this.framesInFlight.delete(error.event_id)) {
+      // note (wenyao): a frame too late or one too many for its unit is dropped and the audio goes on; a warning for each would cover the page, as frames come five times a second.
       this.errors.push(error);
       return;
     }
