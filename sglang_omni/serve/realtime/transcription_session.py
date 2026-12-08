@@ -197,6 +197,7 @@ class RealtimeTranscriptionSession:
         self.pending_finals: deque[FinalDecode] = deque()
         self.final_waiters: set[asyncio.Future[None]] = set()
         self.inflight_request_id: str | None = None
+        self.is_decoding_partial: bool = False
         self.decode_worker_task = self.spawn_decode_worker()
 
     @property
@@ -712,12 +713,16 @@ class RealtimeTranscriptionSession:
                 continue
             else:
                 pass
-            await self.decode_and_emit(
-                segment,
-                self.audio_buffer.pcm_to_wav_bytes(pcm),
-                end_sample=end_sample,
-                is_final=False,
-            )
+            self.is_decoding_partial = True
+            try:
+                await self.decode_and_emit(
+                    segment,
+                    self.audio_buffer.pcm_to_wav_bytes(pcm),
+                    end_sample=end_sample,
+                    is_final=False,
+                )
+            finally:
+                self.is_decoding_partial = False
 
     @staticmethod
     def is_silent(pcm: bytes) -> bool:
@@ -814,22 +819,6 @@ class RealtimeTranscriptionSession:
 
     async def handle_audio_clear(self, event: InputAudioBufferClear) -> None:
         del event
-        request_id = self.inflight_request_id
-        await self.cancel_and_abort(self.decode_worker_task, request_id)
-        for final in self.pending_finals:
-            if not final.done.done():
-                final.done.cancel()
-            else:
-                pass
-        for waiter in list(self.final_waiters):
-            if not waiter.done():
-                waiter.cancel()
-            else:
-                pass
-        self.pending_finals.clear()
-        self.final_waiters.clear()
-        self.decode_event.clear()
-
         self.audio_buffer.clear()
         self.active_segment = None
         if self.vad is not None:
@@ -837,7 +826,14 @@ class RealtimeTranscriptionSession:
         else:
             pass
 
-        self.decode_worker_task = self.spawn_decode_worker()
+        if self.is_decoding_partial or self.decode_worker_task.done():
+            await self.cancel_and_abort(
+                self.decode_worker_task, self.inflight_request_id
+            )
+            self.decode_worker_task = self.spawn_decode_worker()
+            self.decode_event.set()
+        else:
+            pass
         await self.send(TranscriptionCleared())
 
     async def commit_buffer(self, reason: str) -> None:

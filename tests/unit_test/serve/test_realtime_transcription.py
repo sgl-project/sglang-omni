@@ -364,6 +364,51 @@ async def test_clear_aborts_active_segment_and_session_remains_usable(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_segment_seconds", "partial_in_flight", "expected_text"),
+    [(0.5, False, "text-1"), (2.0, True, "text-2")],
+)
+async def test_clear_preserves_acknowledged_final(
+    monkeypatch: pytest.MonkeyPatch,
+    first_segment_seconds: float,
+    partial_in_flight: bool,
+    expected_text: str,
+) -> None:
+    """Clearing a new segment previously discarded a committed segment."""
+    session, websocket, _client = await make_session(monkeypatch)
+    client = BlockingClient()
+    session.client = client  # type: ignore[assignment]
+
+    try:
+        await session.dispatch(audio_event(make_pcm(first_segment_seconds)))
+        if partial_in_flight:
+            await asyncio.wait_for(client.started.wait(), timeout=2)
+        await session.dispatch({"type": "input_audio_buffer.commit"})
+        assert websocket.events[-1]["type"] == "input_audio_buffer.committed"
+        await asyncio.wait_for(client.started.wait(), timeout=2)
+
+        await session.dispatch(audio_event(make_pcm(0.5)))
+        await session.dispatch({"type": "input_audio_buffer.clear"})
+        assert websocket.events[-1]["type"] == "input_audio_buffer.cleared"
+        client.release.set()
+        await asyncio.wait_for(
+            session.dispatch({"type": "transcription.done"}), timeout=2
+        )
+
+        finals = [
+            (event["segment_id"], event["text"])
+            for event in websocket.events
+            if event["type"] == "transcription.segment" and event["is_final"]
+        ]
+        assert finals == [(0, expected_text)]
+        assert client.aborted == (client.calls[:1] if partial_in_flight else [])
+        assert websocket.events[-1]["type"] == "transcription.completed"
+        assert websocket.events[-1]["text"] == expected_text
+    finally:
+        await session.teardown()
+
+
+@pytest.mark.asyncio
 async def test_silent_final_does_not_reach_the_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
