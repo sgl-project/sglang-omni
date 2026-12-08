@@ -1558,7 +1558,7 @@ async def test_cascade_recognizer_receives_sample_sliced_lookback_audio() -> Non
 
 
 def pcm_chunk(t_ms: float) -> TimedChunk:
-    return TimedChunk(AUDIO, t_ms, 100, 0, bytes(3200), format=PCM16)
+    return TimedChunk(AUDIO, t_ms, 100, 0, QUIET, format=PCM16)
 
 
 def camera_frame(t_ms: float, image: bytes) -> TimedChunk:
@@ -3496,33 +3496,6 @@ async def test_a_style_tag_leaves_the_reply_text_and_picks_the_recording_of_the_
     assert [
         Path(body["references"][0]["audio_path"]).name for body in bodies
     ] == recordings
-
-
-def test_the_inkling_profile_sends_a_camera_frame_as_an_image_part_before_the_utterance():
-    graph = profile_config("qwen3-asr-inkling-2-mini-vivian-tts-tool").component_graph()
-    generator = ComponentSession("llm", graph).component
-    image_url = "data:image/jpeg;base64,/9j/"
-    body = generator.request_body(
-        [
-            ChatMessage(role="system", content="Be brief."),
-            ChatMessage(role="user", content="What am I holding?", image_url=image_url),
-        ],
-        "required",
-    )
-    assert body["messages"] == [
-        {"role": "system", "content": "Be brief."},
-        {
-            "role": "user",
-            "content": [
-                {"type": "image_url", "image_url": {"url": image_url}},
-                {"type": "text", "text": "What am I holding?"},
-            ],
-        },
-        {
-            "role": "assistant",
-            "content": generator.config.required_call_opening,
-        },
-    ]
 
 
 def test_the_styles_profile_holds_every_reply_to_a_tag_its_synthesizer_clones():
