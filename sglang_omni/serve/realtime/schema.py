@@ -14,7 +14,7 @@ from pydantic import (
     TypeAdapter,
     field_validator,
 )
-from typing_extensions import TypedDict
+from typing_extensions import Required, TypedDict
 
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
@@ -32,6 +32,7 @@ FinishMode = Literal["input_end", "natural"]
 DEFAULT_MAX_TAIL_UNITS = 60
 MAX_TAIL_UNITS = 120
 PartialStyle = Literal["append_only", "revising"]
+ToolChoice = Literal["auto", "none", "required"]
 
 
 class AudioFormat(TypedDict):
@@ -158,12 +159,21 @@ class SessionExtension(TypedDict, total=False):
     stack_frames: Annotated[int, Field(ge=1)]
 
 
+class FunctionTool(TypedDict, total=False):
+    type: Required[Literal["function"]]
+    name: Required[str]
+    description: str
+    parameters: dict[str, object]
+
+
 class SessionConfiguration(TypedDict, total=False):
     type: SessionType
     model: str
     instructions: str
     output_modalities: list[str]
     audio: AudioConfig
+    tools: list[FunctionTool]
+    tool_choice: ToolChoice
     sglang: SessionExtension
 
 
@@ -261,6 +271,21 @@ class ConversationItemTruncateEvent(ClientEvent):
     audio_end_ms: float
 
 
+class FunctionCallOutputItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    type: Literal["function_call_output"]
+    call_id: str = Field(min_length=1)
+    output: str
+
+
+class ConversationItemCreateEvent(ClientEvent):
+    """The result of a function call the session asked the client to run."""
+
+    type: Literal["conversation.item.create"]
+    item: FunctionCallOutputItem
+
+
 class SessionCommandEvent(ClientEvent):
     type: Literal[
         "input_audio_buffer.clear",
@@ -277,6 +302,7 @@ CLIENT_EVENT: TypeAdapter[
     | AudioAppendEvent
     | ImageAppendEvent
     | ConversationItemTruncateEvent
+    | ConversationItemCreateEvent
     | SessionCommandEvent
 ] = TypeAdapter(
     Annotated[
@@ -284,6 +310,7 @@ CLIENT_EVENT: TypeAdapter[
         | AudioAppendEvent
         | ImageAppendEvent
         | ConversationItemTruncateEvent
+        | ConversationItemCreateEvent
         | SessionCommandEvent,
         Field(discriminator="type"),
     ]

@@ -16,7 +16,7 @@ const PRESETS = {
   omni: [],
 };
 const PRESET_AUDIO = { ref_audio: { name: "ref_minicpm_signature.wav", data: Buffer.from(new Float32Array(PRESET_SAMPLES).buffer).toString("base64"), duration: PRESET_SAMPLES.length / 16000 } };
-const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset"];
+const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset"];
 
 class FakeElement {
   constructor(id) {
@@ -98,6 +98,12 @@ function typeSampling(ui, name, value) {
 function typePrompt(ui, prompt) {
   ui.setPrompt.value = prompt;
   ui.setPrompt.listeners.input();
+}
+
+function typeThreshold(ui, threshold) {
+  ui.setThreshold.value = threshold;
+  ui.setThreshold.listeners.input();
+  ui.setThreshold.listeners.change();
 }
 
 // The session.update the page sends for the current settings, through the same DuplexSession app.js uses, as it goes on the wire.
@@ -262,10 +268,26 @@ test("the streaming cascade labels the token limit as a reply limit and offers b
     sglang: { sampling: { temperature: 0.2, max_new_tokens_per_unit: 128 } },
   });
 
-  // Back to the deployment default: nothing about turns is sent, whatever was typed before.
+  // Back to the deployment default: the silence and eagerness typed before are not sent.
   await choose(ui, "setTurnType", "");
   assert.equal(ui.eagernessRow.hidden, true);
   assert.equal("audio" in sessionUpdate(settings), false);
+});
+
+test("the speech threshold reaches the VAD under any turn type, survives a reload, is kept between 0 and 1 in the field and on the wire, and an emptied field sends nothing", async () => {
+  const { settings, ui, storage } = await createSettings(CAPABILITIES.streaming_cascade);
+  typeThreshold(ui, "0.7");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { threshold: 0.7 } } });
+  assert.equal((await createSettings(CAPABILITIES.streaming_cascade, { storage })).ui.setThreshold.value, "0.7");
+  await choose(ui, "setTurnType", "semantic_vad");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad", threshold: 0.7 } } });
+  typeThreshold(ui, "1.5");
+  assert.equal(ui.setThreshold.value, "1");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.threshold, 1);
+  typeThreshold(ui, "-0.3");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.threshold, 0);
+  typeThreshold(ui, "");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad" } } });
 });
 
 test("PersonaPlex offers its packaged voices by name and its own sampling knobs", async () => {

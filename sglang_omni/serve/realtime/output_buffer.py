@@ -10,6 +10,7 @@ from sglang_omni.serve.realtime.control import Closed, Failure
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    FunctionCallFinished,
     InputTranscription,
     OutputEvent,
     PluginChunk,
@@ -43,6 +44,8 @@ def envelope_size_bytes(envelope: Envelope) -> int:
         event, (TextDelta, TextFinished, ResponseFinished, InputTranscription)
     ):
         return len(event.text.encode()) + ENVELOPE_BYTES
+    elif isinstance(event, FunctionCallFinished):
+        return len(event.arguments.encode()) + ENVELOPE_BYTES
     elif isinstance(event, PluginChunk) and isinstance(event.payload, bytes):
         return math.ceil(len(event.payload) / 3) * 4 + ENVELOPE_BYTES
     elif isinstance(event, PluginChunk):
@@ -133,6 +136,7 @@ class OutputBuffer:
                 ResponseProgress,
                 AudioFinished,
                 ResponseFinished,
+                FunctionCallFinished,
             ),
         ):
             response_state = self.responses.get(event.response_id)
@@ -140,11 +144,13 @@ class OutputBuffer:
                 raise RuntimeError("response output precedes creation")
             elif response_state.is_terminal:
                 return
+            elif isinstance(event, FunctionCallFinished):
+                # note (cuzmi): A call is an output item of its own, beside the reply's message.
+                pass
             elif response_state.item_id and event.item_id != response_state.item_id:
                 raise RuntimeError("only one message item per response is supported")
             else:
-                pass
-            response_state.item_id = event.item_id
+                response_state.item_id = event.item_id
             if isinstance(event, (TextDelta, TextFinished)):
                 response_text = (
                     response_state.text + event.text
