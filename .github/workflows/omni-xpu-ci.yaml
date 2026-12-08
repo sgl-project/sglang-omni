@@ -67,6 +67,7 @@ permissions:
   actions: read
   contents: read
   checks: read
+  issues: read
   pull-requests: read
   statuses: read
 
@@ -91,11 +92,14 @@ jobs:
             xpu:
               - 'sglang_omni/**'
               - 'tests/unit_test/xpu/**'
+              - 'tests/unit_test/miburi/**'
+              - 'tests/unit_test/fixtures/miburi.py'
               - 'tests/unit_test/ming3_tts/**'
               - 'tests/unit_test/dots_tts/**'
               - 'tests/unit_test/ming3_audio/**'
               - 'tests/unit_test/nemotron3_5_asr/**'
               - 'tests/unit_test/firered_tts3/**'
+              - 'tests/unit_test/fishaudio_drama3/**'
               - 'pyproject_xpu.toml'
               - 'scripts/xpu/**'
               - 'docker/xpu.Dockerfile'
@@ -173,7 +177,7 @@ jobs:
         env:
           HEAD_SHA: ${{ steps.approval.outputs.head_sha }}
         run: |
-          echo "::error::Commit ${HEAD_SHA} requires maintainer approval. Comment '/approve-ci ${HEAD_SHA:0:12}' (or '/approve-ci' / '/tag-and-rerun-ci') before running XPU CI."
+          echo "::error::This PR requires maintainer CI approval (head ${HEAD_SHA}). Comment '/approve-ci ${HEAD_SHA:0:12}' (or '/approve-ci' / '/tag-and-rerun-ci') once to authorize this PR and future commits before running XPU CI."
           exit 1
 
       - name: Check PR lint and mergeability
@@ -302,6 +306,7 @@ jobs:
             pip install --no-cache-dir pytest pytest-asyncio
           docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
             pytest tests/unit_test/xpu/test_device_layer.py \
+              tests/unit_test/miburi/test_miburi_gesture_xpu.py \
               tests/unit_test/firered_tts3/test_flow_graph.py \
               tests/unit_test/firered_tts3/test_request_builders.py \
               tests/unit_test/firered_tts3/test_vocoder.py \
@@ -310,7 +315,8 @@ jobs:
               tests/unit_test/dots_tts/test_tail.py \
               tests/unit_test/ming3_audio/test_talker.py \
               tests/unit_test/nemotron3_5_asr/test_hf_compat.py \
-              tests/unit_test/nemotron3_5_asr/test_model_runner.py -v -x
+              tests/unit_test/nemotron3_5_asr/test_model_runner.py \
+              tests/unit_test/fishaudio_drama3/test_gdn_prefill_graph.py -v -x
 
       - name: Cleanup container and image
         if: always()

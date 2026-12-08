@@ -119,6 +119,8 @@ class Capabilities:
     input_modalities: tuple[str, ...] = ("audio",)
     max_image_bytes: int = 512 * 1024
     sampling_parameters: tuple[str, ...] = ()
+    # The functions the session asks the client to run, which the client may declare as tools.
+    function_names: tuple[str, ...] = ()
     supports_reference_audio: bool = False
     voices: tuple[str, ...] = ()
     supports_instruction_updates: bool = False
@@ -127,6 +129,7 @@ class Capabilities:
     supports_cancel: bool = False
     supports_client_commit: bool = False
     skips_screen_blocks: bool = False
+    supports_natural_finish: bool = False
     # note (Junnan Li): Frame cap per unit, indexed by the session's max_slice_nums minus one.
     image_frames_per_unit: tuple[int, ...] = (1,)
     default_max_slice_nums: int = 1
@@ -210,6 +213,11 @@ class Capabilities:
             supports_sampling_updates=self.supports_sampling_updates,
             skips_screen_blocks=self.skips_screen_blocks,
         )
+
+        if self.supports_natural_finish:
+            granted["supports_natural_finish"] = True
+        else:
+            pass
 
         if self.voices:
             granted["voices"] = list(self.voices)
@@ -299,6 +307,9 @@ class InteractionAdapter:
     async def truncate(self, item_id: str, audio_end_ms: float) -> None:
         raise ProtocolError("not_supported", "this session does not truncate responses")
 
+    async def answer_call(self, call_id: str, output: str) -> None:
+        raise ProtocolError("not_supported", "this session makes no function calls")
+
     async def commit(self) -> None:
         raise ProtocolError(
             "not_supported", "this session does not take client commits"
@@ -306,6 +317,10 @@ class InteractionAdapter:
 
     async def update(self, config: SessionConfiguration) -> None:
         """A hot update of an OPEN session; admission fields never change here."""
+
+    async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
+        """Finish a native reply after the client's final input unit."""
+        raise ProtocolError("not_supported", "natural finish is unavailable")
 
     async def close(self) -> None:
         raise NotImplementedError

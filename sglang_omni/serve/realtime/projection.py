@@ -21,6 +21,7 @@ from sglang_omni.serve.realtime.control import (
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    FunctionCallFinished,
     InputTranscription,
     OutputEvent,
     PluginChunk,
@@ -37,10 +38,12 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.schema import (
     AudioConfig,
+    FunctionTool,
     GrantedCapabilities,
     SessionExtension,
     SessionType,
     TailPolicy,
+    ToolChoice,
 )
 
 
@@ -83,6 +86,8 @@ class WireSession(TypedDict, total=False):
     instructions: str
     output_modalities: list[str]
     audio: AudioConfig
+    tools: list[FunctionTool]
+    tool_choice: ToolChoice
     sglang: GrantedSessionExtension
 
 
@@ -134,6 +139,9 @@ class ServerEvent(TypedDict, total=False):
     tail_policy: TailPolicy
     text_end: int
     audio_ms: float
+    call_id: str
+    name: str
+    arguments: str
     modality: str
     format: str
     t_start_ms: float
@@ -214,6 +222,16 @@ def project_output(
         else:
             pass
         return server_event
+    elif isinstance(event, FunctionCallFinished):
+        return dict(
+            type="response.function_call_arguments.done",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            output_index=event.output_index,
+            call_id=event.call_id,
+            name=event.name,
+            arguments=event.arguments,
+        )
     elif isinstance(event, ResponseProgress):
         return dict(
             type="sglang.response.progress",
