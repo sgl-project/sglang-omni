@@ -8,5 +8,6 @@ maxdepth: 1
 titlesonly: true
 ---
 
+../ellsa2.md
 ../miburi.md
 ```
