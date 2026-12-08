@@ -24,11 +24,11 @@ Use the selector below to generate the exact launch command for your configurati
 
 ### Ascend NPU
 
-Follow the [NPU installation guide](../other_platforms/installation_npu.md) and set `--model-path` to your local checkpoint directory. The Thinker runs on NPUs 2 and 3, the Talker on NPU 1, and the encoders and Code2Wav on NPU 0. This configuration disables graph replay for both the Thinker and the Talker.
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). The Thinker runs on NPUs 2 and 3, the Talker on NPU 1, and the encoders and Code2Wav on NPU 0. This configuration disables graph replay for both the Thinker and the Talker.
 
 ```bash
 sgl-omni serve \
-  --model-path /home/weights/Qwen/Qwen3-Omni-30B-A3B-Instruct/ \
+  --model-path Qwen/Qwen3-Omni-30B-A3B-Instruct \
   --thinker.engine.disable_cuda_graph true \
   --thinker.gpu "[2, 3]" \
   --thinker.tp_size 2 \
