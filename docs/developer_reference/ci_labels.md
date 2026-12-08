@@ -48,7 +48,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Rust Router | GitHub-hosted | Rust router format, lint, tests and release build | Every pull request except MLX-only ones |
 | Release Docker Images Nightly (NPU) | GitHub-hosted | NPU configuration checks and an ARM64 image build | Pull requests that change its Dockerfile, installer, pyproject files or workflows |
 | Omni CI: PR Test | GitHub-hosted Linux and H100 | Eight CPU unit-test partitions on Ubuntu VMs and two H100 accelerator partitions | Any stage label except `run-mac-ci`, or a model label |
-| Omni CI: ASR | H100 | Multi-speaker transcription and diarization with MOSS-Transcribe-Diarize, and SeedTTS English and Chinese word error rate and speed on ARK-ASR-3B, Fun-ASR-Nano-2512, Qwen3-ASR-1.7B or Whisper-large-v3 | `run-asr-ci` for both jobs, or an ASR model label for the job that tests that model |
+| Omni CI: ASR | H100 | Multi-speaker transcription and diarization with MOSS-Transcribe-Diarize, SeedTTS English and Chinese word error rate and speed on ARK-ASR-3B, Fun-ASR-Nano-2512, Qwen3-ASR-1.7B or Whisper-large-v3, and realtime WebSocket transcription of SeedTTS English on Fun-ASR-Nano-2512 or Qwen3-ASR-1.7B | `run-asr-ci` for all three jobs, or an ASR model label for the jobs that test that model |
 | Omni CI: TTS | H100 | Voice cloning on SeedTTS with Higgs-TTS, MOSS-TTS, Qwen3-TTS or Fun-CosyVoice3: non-streaming and streaming speed, word error rate, speaker similarity and UTMOS, streaming consistency, first-audio latency for Qwen3-TTS, and a serving stress test on Higgs-TTS | `run-tts-ci` for every job, or a TTS model label for the jobs that test that model |
 | Omni CI: MPS | H100 | External CUDA MPS DP2 non-streaming validation, native MPS lifecycle validation, and native CUDA IPC weight-sharing lifecycle validation | `run-mps-ci` |
 | Omni CI: Omni | H100 | Qwen3-Omni or MiniCPM-o 4.5: thinker length limits, SeedTTS voice cloning, accuracy and speed on MMMU, MMSU, Video-MME and Video-AMME with text and spoken answers, a tensor parallel thinker, and Qwen3-Omni process replicas | `run-omni-ci`, or an Omni model label for that model |
@@ -103,15 +103,16 @@ The accelerator weights are per-file p90 estimates of the same kind, from the fi
 | --- | --- |
 | MOSS-TD multi-speaker | Multi-speaker transcription and diarization with MOSS-Transcribe-Diarize, behind a two-worker router: movies800 in offline and streaming mode, AISHELL-4 long-form audio and googletime. It gates character error rate and speed. |
 | SeedTTS ASR | The selected model on the SeedTTS English and Chinese splits. It gates word error rate on both splits, and throughput, latency and real-time factor on the English split. |
+| Realtime ASR | The selected model streams 200 SeedTTS English clips at wall-clock pace, eight sessions at a time, through `/v1/realtime?intent=transcription` with server VAD, then transcribes the same clips over `/v1/audio/transcriptions` on the same server. It gates the realtime event protocol, a final segment in every session, a scored transcript on both paths for every clip, and how far realtime word error rate falls behind HTTP on the same clips. First-partial and final latency are reported without a gate. |
 
-The two jobs share no data and run side by side. `run-asr-ci` runs both, and SeedTTS ASR draws its model at random unless a model label pins it. An ASR model label alone runs only the job that tests its model:
+The three jobs share no data and run side by side. `run-asr-ci` runs all three, and SeedTTS ASR and Realtime ASR each draw their model at random unless a model label pins it. An ASR model label alone runs only the jobs that test its model:
 
 | Model label | Job | Checkpoint | In the random pool |
 | --- | --- | --- | --- |
 | `run-moss-transcribe-diarize` | MOSS-TD multi-speaker | `OpenMOSS-Team/MOSS-Transcribe-Diarize` | Its only model |
 | `run-ark-asr-3b` | SeedTTS ASR | `AutoArk-AI/ARK-ASR-3B` with DFlash | Yes |
-| `run-fun-asr-nano-2512` | SeedTTS ASR | `FunAudioLLM/Fun-ASR-Nano-2512-hf` | Yes |
-| `run-qwen3-asr-1.7b` | SeedTTS ASR | `Qwen/Qwen3-ASR-1.7B` | Yes |
+| `run-fun-asr-nano-2512` | SeedTTS ASR, Realtime ASR | `FunAudioLLM/Fun-ASR-Nano-2512-hf` | Yes |
+| `run-qwen3-asr-1.7b` | SeedTTS ASR, Realtime ASR | `Qwen/Qwen3-ASR-1.7B` | Yes |
 | `run-whisper-large-v3` | SeedTTS ASR | `openai/whisper-large-v3` | Yes |
 
 ### TTS
@@ -226,10 +227,10 @@ The table is for a pull request that is not MLX-only and lists only the self-hos
 | none | Nothing. The Omni CI gate, and the Mac CI gate when Mac CI starts, fail with `No CI label found`; the other hardware tests are skipped. |
 | `run-lint-only` | Nothing self-hosted. The gates succeed. |
 | `run-unit-test-ci-only` | Hosted CPU unit tests and H100 accelerator unit tests only. |
-| `run-asr-ci` | PR Test, then both ASR jobs, SeedTTS ASR on a random model from its pool. |
-| `run-asr-ci`, `run-qwen3-asr-1.7b` | PR Test, then both ASR jobs, SeedTTS ASR on Qwen3-ASR. |
-| `run-qwen3-asr-1.7b` | PR Test, then SeedTTS ASR on Qwen3-ASR. MOSS-TD multi-speaker does not run. |
-| `run-moss-transcribe-diarize` | PR Test, then MOSS-TD multi-speaker. SeedTTS ASR does not run. |
+| `run-asr-ci` | PR Test, then every ASR job, SeedTTS ASR and Realtime ASR each on a random model from its pool. |
+| `run-asr-ci`, `run-qwen3-asr-1.7b` | PR Test, then every ASR job, SeedTTS ASR and Realtime ASR on Qwen3-ASR. |
+| `run-qwen3-asr-1.7b` | PR Test, then SeedTTS ASR and Realtime ASR on Qwen3-ASR. MOSS-TD multi-speaker does not run. |
+| `run-moss-transcribe-diarize` | PR Test, then MOSS-TD multi-speaker. SeedTTS ASR and Realtime ASR do not run. |
 | `run-tts-ci` | PR Test, then every TTS job, the model jobs on a random model from their pool. |
 | `run-qwen3-tts-12hz-1.7b-base` | PR Test, then the TTS model jobs on Qwen3-TTS. Higgs serving stress and MPS do not run. |
 | `run-higgs-tts-3-4b` | PR Test, then every TTS job on Higgs-TTS. MPS does not run. |

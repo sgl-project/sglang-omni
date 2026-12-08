@@ -18,6 +18,16 @@ on:
         type: string
         required: false
         default: fun
+      run_realtime:
+        description: Run the realtime transcription job.
+        type: boolean
+        required: false
+        default: true
+      asr_realtime_ci_model:
+        description: Realtime transcription model preset selected by the parent omni-ci preflight.
+        type: string
+        required: false
+        default: qwen3
       exact_sha:
         description: Verified commit SHA to check out from the parent omni-ci preflight.
         type: string
@@ -169,4 +179,62 @@ jobs:
           artifact-upload-path: |
             /tmp/**/asr_seedtts_en_results.json
             /tmp/**/asr_seedtts_zh_results.json
+          summary-only: "true"
+
+  realtime:
+    name: Realtime ASR
+    if: inputs.run_realtime
+    runs-on: [self-hosted, h100]
+    timeout-minutes: 30
+    container:
+      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      options: >-
+        --rm
+        -e NVIDIA_VISIBLE_DEVICES
+        -e OMNI_CI_CPUSET
+        -v /dev/shm:/dev/shm
+        -v /data/omni-ci:/data/omni-ci
+        -v /data/cache/huggingface:/github/home/.cache/huggingface
+        -v /data/cache/huggingface:/root/.cache/huggingface
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
+
+      - uses: ./.github/actions/omni-setup
+        with:
+          venv-name: omni
+
+      - name: Run realtime ASR CI
+        shell: bash
+        run: |
+          source omni/bin/activate
+          export PYTHONPATH=$PWD
+          bash .github/scripts/run_flaky_pytest.sh \
+            pytest tests/test_model/test_asr_ci_realtime.py -v -s -x
+        env:
+          ASR_REALTIME_CI_MODEL: ${{ inputs.asr_realtime_ci_model }}
+          HF_ENDPOINT: https://huggingface.co
+          TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
+
+      - name: Post-stage cleanup
+        if: always()
+        uses: ./.github/actions/omni-post-stage
+        with:
+          stage-label: ASR realtime
+          artifact-path-globs: |
+            */asr_realtime_results.json
+          artifact-upload-name: asr-stage-realtime-results-attempt-${{ github.run_attempt }}
+          artifact-upload-path: |
+            /tmp/**/asr_realtime_results.json
           summary-only: "true"
