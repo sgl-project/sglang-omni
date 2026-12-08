@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # The chat service for Inkling-2-Mini, from a venv of its own.
 #
-# SGLang serves Inkling-2-Mini with DSpark only from an unreleased commit, whose
-# torch kernels and FlashInfer differ from the SGLang release that sglang-omni
-# pins. That commit lives in a venv apart from the one sglang-omni runs in, so
-# no other model sees its dependencies.
+# SGLang 1.0.0, the release sglang-omni pins, has no Inkling-2-Mini model code,
+# so the chat service runs from an SGLang commit that adds it. That commit lives
+# in a venv apart from the one sglang-omni runs in, so no other model runs on it.
 #
 # Usage:
 #   examples/streaming_cascade/inkling_chat_service.sh install
@@ -18,9 +17,9 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INKLING_VENV="${INKLING_VENV:-${REPO_ROOT}/.venv-inkling}"
-# The head of https://github.com/sgl-project/sglang/pull/51926, which adds
-# Inkling-2-Mini and DSpark. Move it to the merge commit once that lands.
-SGLANG_COMMIT="9c64454bba553e475ce7b7b790015d2f941e2807"
+# The merge commit of https://github.com/sgl-project/sglang/pull/51926, which adds
+# Inkling-2-Mini and DSpark.
+SGLANG_COMMIT="48177212585eeaabca4db7e434c00a9c8a7ae604"
 SGLANG_REQUIREMENT="sglang @ git+https://github.com/sgl-project/sglang.git@${SGLANG_COMMIT}#subdirectory=python"
 PYTHON_VERSION="3.12"
 MARKER="${INKLING_VENV}/.sglang-commit"
