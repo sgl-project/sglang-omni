@@ -379,8 +379,7 @@ async def test_clear_keeps_committed_segment_final(
         ):
             break
     assert any(
-        event["type"] == "input_audio_buffer.committed"
-        for event in websocket.events
+        event["type"] == "input_audio_buffer.committed" for event in websocket.events
     ), "the commit was never acknowledged"
     assert client.started.is_set(), "no decode is in flight for the segment"
 
@@ -400,9 +399,7 @@ async def test_clear_keeps_committed_segment_final(
     ]
     # The single decode is the queued final; the clear arrived while it was
     # still in flight.
-    assert [(event["segment_id"], event["text"]) for event in finals] == [
-        (0, "text-1")
-    ]
+    assert [(event["segment_id"], event["text"]) for event in finals] == [(0, "text-1")]
     assert websocket.events[-1]["type"] == "transcription.completed"
     assert websocket.events[-1]["text"] == "text-1"
     assert session.decode_worker_task.done()
