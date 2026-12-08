@@ -363,6 +363,17 @@ async def test_clear_aborts_active_segment_and_session_remains_usable(
     assert websocket.events[-1]["text"] == "text-3"
 
 
+@pytest.mark.parametrize(
+    ("amplitude", "expected_silence"),
+    [(-32768, False), (-33, False), (-32, True), (32, True), (33, False)],
+)
+def test_pcm16_silence_threshold(amplitude: int, expected_silence: bool) -> None:
+    assert (
+        RealtimeTranscriptionSession.is_silent(make_pcm(0.01, amplitude))
+        is expected_silence
+    )
+
+
 @pytest.mark.asyncio
 async def test_silent_final_does_not_reach_the_model(
     monkeypatch: pytest.MonkeyPatch,
