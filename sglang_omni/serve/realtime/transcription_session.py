@@ -726,9 +726,16 @@ class RealtimeTranscriptionSession:
         else:
             pass
         samples = np.frombuffer(pcm, dtype="<i2")
+        if samples.size == 0:
+            return True
+        else:
+            pass
+        # note: |x| < peak for every sample is equivalent to both extremes
+        # staying inside the threshold band, and the two reductions allocate
+        # no output array - the abs-of-int32 cast this replaces spent two
+        # full-size temporaries per check (about 3.84 MB per 30 s segment).
         return bool(
-            samples.size == 0
-            or np.max(np.abs(samples.astype(np.int32))) < _SILENT_PCM16_PEAK
+            samples.max() < _SILENT_PCM16_PEAK and samples.min() > -_SILENT_PCM16_PEAK
         )
 
     async def decode_and_emit(

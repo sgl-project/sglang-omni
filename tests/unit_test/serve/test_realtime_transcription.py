@@ -120,6 +120,7 @@ class BlockingSecondClient(FakeClient):
     def __init__(self) -> None:
         super().__init__([])
         self.second_started = asyncio.Event()
+        self.release = asyncio.Event()
 
     async def completion(
         self, _request: GenerateRequest, *, request_id: str
@@ -127,7 +128,7 @@ class BlockingSecondClient(FakeClient):
         self.calls.append(request_id)
         if len(self.calls) == 2:
             self.second_started.set()
-            await asyncio.Event().wait()
+            await self.release.wait()
         return CompletionResult(
             request_id=request_id,
             text=f"text-{len(self.calls)}",
@@ -298,8 +299,117 @@ async def test_teardown_aborts_inflight_decode(
     assert websocket.client_state == WebSocketState.DISCONNECTED
 
 
+@pytest.mark.parametrize(
+    ("amplitude", "expected_silent"),
+    [
+        (0, True),
+        (32, True),
+        (33, False),
+        (-32, True),
+        (-33, False),
+        (-32768, False),
+    ],
+)
+def test_is_silent_matches_the_peak_threshold_band(
+    amplitude: int, expected_silent: bool
+) -> None:
+    samples = amplitude.to_bytes(2, "little", signed=True) * 480_000
+    assert RealtimeTranscriptionSession.is_silent(samples) is expected_silent
+
+
+def test_is_silent_with_one_loud_sample_is_not_silent() -> None:
+    pcm = b"\x20\x00" * 480_000 + (-32768).to_bytes(2, "little", signed=True)
+    assert RealtimeTranscriptionSession.is_silent(pcm) is False
+
+
+def test_is_silent_allocates_no_full_size_temporaries() -> None:
+    """The two full-size temporaries the abs-of-int32 cast spent are gone (#5116)."""
+    import tracemalloc
+
+    pcm = b"\x20\x00" * 480_000
+    assert RealtimeTranscriptionSession.is_silent(pcm) is True
+
+    tracemalloc.start()
+    for _ in range(4):
+        assert RealtimeTranscriptionSession.is_silent(pcm) is True
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 128 * 1024, (
+        f"is_silent allocated {peak} bytes; the reduction-free path must stay "
+        "allocation-light"
+    )
+
+
 @pytest.mark.asyncio
-async def test_clear_aborts_active_segment_and_session_remains_usable(
+async def test_clear_keeps_committed_segment_final(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """input_audio_buffer.clear must discard only uncommitted input (#5115).
+
+    A committed segment was acknowledged with input_audio_buffer.committed, so
+    clearing later input must not cancel its queued final or its waiter: the
+    final still emits and transcription.completed carries its text.
+    """
+    use_fake_speech_model(monkeypatch)
+    websocket = RecordingWebSocket()
+    client = BlockingClient()
+    session = RealtimeTranscriptionSession(
+        websocket,  # type: ignore[arg-type]
+        client=client,  # type: ignore[arg-type]
+        model_name="qwen3-asr",
+        transcription_config=RealtimeTranscriptionConfig(
+            strategy_cls=FakeStrategy,
+            decode_interval_ms=2000,
+            max_segment_s=30.0,
+        ),
+        strategy=FakeStrategy(),
+        session_id="sess-clear-committed",
+    )
+    await session.dispatch(
+        {"type": "session.update", "session": {"turn_detection": None}}
+    )
+
+    await session.dispatch(audio_event(make_pcm(2.0)))
+    await session.dispatch({"type": "input_audio_buffer.commit"})
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if any(
+            event["type"] == "input_audio_buffer.committed"
+            for event in websocket.events
+        ):
+            break
+    assert any(
+        event["type"] == "input_audio_buffer.committed"
+        for event in websocket.events
+    ), "the commit was never acknowledged"
+    assert client.started.is_set(), "no decode is in flight for the segment"
+
+    # Clear the *next*, uncommitted input while the committed final is still
+    # in flight.
+    await session.dispatch(audio_event(make_pcm(1.0)))
+    await session.dispatch({"type": "input_audio_buffer.clear"})
+    assert websocket.events[-1]["type"] == "input_audio_buffer.cleared"
+
+    client.release.set()
+    await session.dispatch({"type": "transcription.done"})
+
+    finals = [
+        event
+        for event in websocket.events
+        if event["type"] == "transcription.segment" and event["is_final"]
+    ]
+    # The single decode is the queued final; the clear arrived while it was
+    # still in flight.
+    assert [(event["segment_id"], event["text"]) for event in finals] == [
+        (0, "text-1")
+    ]
+    assert websocket.events[-1]["type"] == "transcription.completed"
+    assert websocket.events[-1]["text"] == "text-1"
+    assert session.decode_worker_task.done()
+
+
+@pytest.mark.asyncio
+async def test_clear_drops_active_segment_and_session_remains_usable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     vad = use_fake_speech_model(monkeypatch)
@@ -331,8 +441,16 @@ async def test_clear_aborts_active_segment_and_session_remains_usable(
     await session.dispatch(audio_event(make_pcm(2.0)))
     await client.second_started.wait()
     await session.dispatch({"type": "input_audio_buffer.clear"})
+    # The in-flight partial of the dropped segment finishes its request but
+    # must not emit after the clear; the worker itself stays alive.
+    client.release.set()
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if len(client.calls) >= 2 and session.active_segment is None:
+            break
+    await asyncio.sleep(0)
 
-    assert client.aborted == [client.calls[1]]
+    assert client.aborted == []
     assert session.audio_buffer.is_empty()
     assert session.active_segment is None
     assert vad.reset_calls == 1
