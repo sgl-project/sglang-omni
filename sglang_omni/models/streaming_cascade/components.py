@@ -43,6 +43,7 @@ from sglang_omni.models.streaming_cascade.synthesizers import (
     OpenAISpeechSynthesizerConfig,
 )
 from sglang_omni.proto.streams import (
+    IMAGE_FRAME,
     MESSAGES,
     PCM16,
     PCM_F32,
@@ -157,6 +158,7 @@ COMPONENTS = ComponentRegistry()
 
 
 RECOGNIZER_INPUTS = frozenset({PCM16, SESSION_CONTROL})
+UTTERANCE_RECOGNIZER_INPUTS = RECOGNIZER_INPUTS | {IMAGE_FRAME}
 COMPONENTS.register(
     RunningTranscriptConfig,
     "sglang_omni.models.streaming_cascade.running_transcript.build_running_transcript",
@@ -166,29 +168,33 @@ COMPONENTS.register(
 COMPONENTS.register(
     RealtimeTranscriptionRecognizerConfig,
     RealtimeTranscriptionRecognizer,
-    consumes=RECOGNIZER_INPUTS,
+    consumes=UTTERANCE_RECOGNIZER_INPUTS,
     produces=frozenset({TRANSCRIPT_FORMAT}),
+    optional=frozenset({IMAGE_FRAME}),
     probe=probe_realtime_service,
 )
 COMPONENTS.register(
     StreamingTranscriptionRecognizerConfig,
     StreamingTranscriptionRecognizer,
-    consumes=RECOGNIZER_INPUTS,
+    consumes=UTTERANCE_RECOGNIZER_INPUTS,
     produces=frozenset({TRANSCRIPT_FORMAT}),
+    optional=frozenset({IMAGE_FRAME}),
     probe=probe_realtime_service,
 )
 COMPONENTS.register(
     OpenAITranscriptionRecognizerConfig,
     OpenAITranscriptionRecognizer,
-    consumes=RECOGNIZER_INPUTS,
+    consumes=UTTERANCE_RECOGNIZER_INPUTS,
     produces=frozenset({TRANSCRIPT_FORMAT}),
+    optional=frozenset({IMAGE_FRAME}),
     probe=probe_openai_service,
 )
 COMPONENTS.register(
     SpeakerTranscriptionRecognizerConfig,
     SpeakerTranscriptionRecognizer,
-    consumes=RECOGNIZER_INPUTS,
+    consumes=UTTERANCE_RECOGNIZER_INPUTS,
     produces=frozenset({TRANSCRIPT_FORMAT}),
+    optional=frozenset({IMAGE_FRAME}),
     probe=probe_speaker_transcription,
 )
 

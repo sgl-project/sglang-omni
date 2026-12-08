@@ -13,12 +13,82 @@ as history, then corrects proposals against that distribution by rejection sampl
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import prod
 
 import torch
 
 from sglang_omni.models.minicpm_o.talker_model_runner import REP_PENALTY_WINDOW
+from sglang_omni.sampling.speculative_noise import (
+    ACCEPTANCE_NOISE_SEED_SALT,
+    DRAFT_NOISE_SEED_SALT,
+    LARGEST_FLOAT32_BELOW_ONE,
+    RESIDUAL_NOISE_SEED_SALT,
+    seeded_exponential_noise,
+    seeded_uniform_noise,
+)
+from sglang_omni.sampling.speculative_noise_kernel import draw_seeded_noise
 
 PROPOSAL_LOG_PROBABILITY_GAP = 3.0
+
+
+@dataclass(kw_only=True)
+class TalkerSeededRows:
+    """Batch indices and request seeds for the rows that need reproducible draws."""
+
+    indices: torch.Tensor
+    seeds: torch.Tensor
+
+    def write_noise(
+        self,
+        generated: torch.Tensor,
+        exponential_noise: torch.Tensor,
+        acceptance_noise: torch.Tensor | None = None,
+    ) -> None:
+        """Replace only these rows' draws, keyed by the committed codec count."""
+        positions = generated.index_select(0, self.indices)
+        columns = prod(exponential_noise.shape[1:])
+        salt = (
+            DRAFT_NOISE_SEED_SALT
+            if acceptance_noise is None
+            else RESIDUAL_NOISE_SEED_SALT
+        )
+        if self.seeds.device.type == "cuda":
+            exponentials, uniforms = draw_seeded_noise(
+                self.seeds,
+                positions,
+                exponential_columns=columns,
+                exponential_salt=salt,
+                acceptance_columns=(
+                    0 if acceptance_noise is None else acceptance_noise.shape[1]
+                ),
+                acceptance_salt=ACCEPTANCE_NOISE_SEED_SALT,
+            )
+        else:
+            # note (LUOseu): the native CPU MurmurHash operator takes unsigned 64-bit seeds.
+            seeds = self.seeds.to(torch.uint64)
+            exponentials = seeded_exponential_noise(
+                seeds, positions, salt=salt, column_count=columns
+            )
+            if acceptance_noise is not None:
+                uniforms = (
+                    seeded_uniform_noise(
+                        seeds,
+                        positions,
+                        salt=ACCEPTANCE_NOISE_SEED_SALT,
+                        column_count=acceptance_noise.shape[1],
+                    )
+                    .float()
+                    .clamp_max_(LARGEST_FLOAT32_BELOW_ONE)
+                )
+            else:
+                pass
+        exponential_noise.index_copy_(
+            0, self.indices, exponentials.view(-1, *exponential_noise.shape[1:])
+        )
+        if acceptance_noise is not None:
+            acceptance_noise.index_copy_(0, self.indices, uniforms)
+        else:
+            pass
 
 
 @dataclass(kw_only=True)
@@ -45,6 +115,7 @@ class TalkerSamplingState:
     max_top_k: int | None
     need_top_filtering: bool
     eos_id: int
+    seeded_rows: TalkerSeededRows | None = None
 
 
 def window_counts(windows: torch.Tensor, vocab: int) -> torch.Tensor:
@@ -84,9 +155,11 @@ def nucleus(
     greedy: torch.Tensor,
     max_top_k: int | None = None,
     need_top_filtering: bool = True,
+    seeded_unfiltered: bool = False,
 ) -> torch.Tensor:
     """The distribution SGLang's sampler draws from: tempered softmax, top-k, top-p."""
-    # note (0xtoward): the plain sampler writes scaled logits and probabilities in the head dtype.
+    # note (ratish): equals the plain sampler for fp32 logits only; a half-precision input is
+    # rounded here after the division.
     tempered = torch.softmax(
         (logits / temperatures.unsqueeze(1)).to(logits.dtype), dim=-1
     )
@@ -108,6 +181,9 @@ def nucleus(
         sampled = torch.zeros_like(logits, dtype=torch.float32).scatter(
             1, sorted_ids, kept_probabilities / kept_probabilities.sum(-1, keepdim=True)
         )
+    elif seeded_unfiltered:
+        # note (LUOseu): the native unfiltered seeded sampler rounds log weights in the head dtype before the Gumbel draw.
+        sampled = torch.softmax(tempered.log().float(), dim=-1)
     else:
         probabilities = tempered.float()
         sampled = probabilities / probabilities.sum(-1, keepdim=True)
@@ -188,7 +264,7 @@ def target_probabilities(
         eos_masked=eos_masked.reshape(-1),
         eos_id=state.eos_id,
     )
-    # note (0xtoward): keep the head dtype through the plain sampler's temperature and probability rounding.
+    # note (ratish): shaping can promote; the sampler's arithmetic runs in the dtype of the target logits.
     shaped = shaped.to(target_logits.dtype)
     return nucleus(
         shaped,
@@ -198,6 +274,8 @@ def target_probabilities(
         greedy=state.is_all_greedy,
         max_top_k=state.max_top_k,
         need_top_filtering=state.need_top_filtering,
+        seeded_unfiltered=not state.need_top_filtering
+        and state.seeded_rows is not None,
     ).view(batch, rows, vocab)
 
 

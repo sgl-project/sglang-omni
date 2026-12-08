@@ -1,9 +1,9 @@
 package main
 
-// Settings → Overlay style (/settings/overlay): where the recording
+// Settings → Appearance → Overlay style (/settings/appearance): where the recording
 // overlay shows (the bottom or the top of the display, how far from its
-// edge), how opaque its face is, how round its corners are and whether it
-// shows the recording's time (settings.Overlay), with a preview: the
+// edge), how opaque its face is, how round its corners are, whether its face is light or dark and
+// whether it shows the recording's time (settings.Overlay), with a preview: the
 // overlay's own pill, drawn as overlay.go draws it, over a desktop picture
 // that shows through it blurred, as the desktop does through the real one,
 // where the settings put it.
@@ -25,6 +25,8 @@ type overlayForm struct {
 	showTime                bool
 	liveText                bool
 	liveLayout              int // 0 one line, 1 lines (Overlay.LiveLines)
+	align                   int // 0 centred, 1 left (Overlay.Align)
+	colors                  int // 0 as Appearance, 1 light, 2 dark (Overlay.Face)
 	// saveAt is when the last change waits to be saved (zero: saved).
 	saveAt time.Time
 }
@@ -46,6 +48,11 @@ func overlaySettings(c *ui.Context, state settingsOverlayViewState, actions sett
 			ui.Text(c, text).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2).Font("monospace").Width(px(t, 40)).Shrink(0).SingleLine()
 		})
 	}
+	settingRow(c, "ov-colors", i18n.T("Colours"), i18n.T("As Appearance: light or dark with the app's theme. Light: a white face with blue accents. Dark: Voxt's dark face."), func() {
+		if ui.Segmented(c.Key("ov-colors-seg"), &local.colors, state.ColorsOptions...).Label(i18n.T("Colours")).Changed() {
+			actions.overlayEdited()
+		}
+	})
 	settingRow(c, "ov-position", i18n.T("Position"), i18n.T("On the display under the pointer, centred."), func() {
 		if ui.Segmented(c.Key("ov-position-seg"), &local.position, state.PositionOptions...).Label(i18n.T("Position")).Changed() {
 			actions.overlayEdited()
@@ -76,6 +83,13 @@ func overlaySettings(c *ui.Context, state settingsOverlayViewState, actions sett
 		}
 	})
 
+	settingRow(c, "ov-align", i18n.T("Alignment"), i18n.T("Where the overlay's top row sits. The live text always starts at the left."), func() {
+		if ui.Segmented(c.Key("ov-align-seg"), &local.align, state.AlignOptions...).Label(i18n.T("Alignment")).Changed() {
+			actions.overlayEdited()
+		}
+	})
+
 	sectionTitle(c, i18n.T("Preview"))
-	local.previewState(state.Palette).overlayPreview(c)
+	// The dialog draws in the Appearance theme, which "As Appearance" follows.
+	local.previewState(state.Palette, local.colors == 2 || local.colors == 0 && t.Dark).overlayPreview(c)
 }

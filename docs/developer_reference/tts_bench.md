@@ -24,7 +24,7 @@ Every TTS leg first generates and saves every load's audio. After all generation
 
 Server options cannot be passed after `--`: put `quantization`, `max_running_requests`, `max_queued_requests` and `cuda_graph_max_bs` in the `--draft-config` YAML under `stages.<stage>.engine` (`stages.tts_engine.engine` for Fun-CosyVoice3). Select that file with `--draft-config`, not a client-side `--server-config`. The sweep also rejects client-side `--server-timeout` and `--skip-gpu-cleanup`, because the driver owns server startup and cleanup; these are lifecycle controls, not engine YAML settings.
 
-The example names `wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark` and omits `speculative_draft_model_revision`. When the server builds the draft stage's engine arguments, it fills in the revision for that draft repository from `sglang_omni/speculative/draft_registry.py`. The Fun-CosyVoice3 target and the default Qwen3-ASR evaluator use model IDs without explicit revisions. For a published comparison, pin those two checkpoints separately and record all three resolved revisions along with the code and environment versions. On CUDA the default Qwen3-ASR-1.7B evaluator serves with its DFlash draft, so an offline host needs that draft cached too. Pinning the evaluator as `Qwen/Qwen3-ASR-1.7B@<revision>` keeps the draft, and a local copy outside the Hugging Face cache serves without it.
+The example names `wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark` and omits `speculative_draft_model_revision`. When the server builds the draft stage's engine arguments, it fills in the revision for that draft repository from `sglang_omni/speculative/draft_registry.py`. The Fun-CosyVoice3 target and the default Qwen3-ASR evaluator use model IDs without explicit revisions. For a published comparison, pin those two checkpoints separately and record all three resolved revisions along with the code and environment versions. On CUDA and Intel XPU the default Qwen3-ASR-1.7B evaluator serves with its DFlash draft, so an offline host needs that draft cached too. Pinning the evaluator as `Qwen/Qwen3-ASR-1.7B@<revision>` keeps the draft, and a local copy outside the Hugging Face cache serves without it.
 
 Keep sampling and vocoder settings identical between sides. The TTS client preserves Fun-CosyVoice3's server-derived output budget unless `--max-new-tokens` is explicitly passed.
 
@@ -110,7 +110,7 @@ docker run -d --name tts-bench \
     -v $WORK:/work \
     -v $HOME/.cache:/root/.cache \
     --entrypoint sleep \
-    hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a \
+    zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef \
     infinity
 docker exec -it tts-bench bash
 ```

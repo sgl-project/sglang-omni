@@ -20,9 +20,6 @@ func (host *meetingDemoHost) selectFeatureFixture(state *featureViewState) {
 	if state.Prompt.Target != nil {
 		host.feature.local.lang = state.Prompt.Target.Value
 	}
-	if state.Models.Fallback != nil {
-		host.feature.local.fallback = state.Models.Fallback.Value
-	}
 	host.feature.local.rows = make([]keyRow, len(state.Shortcuts.Rows))
 	for index, row := range state.Shortcuts.Rows {
 		host.feature.local.rows[index] = featureDemoKeyRow(row)
@@ -113,8 +110,8 @@ func (host *meetingDemoHost) setFeatureRewritePolish(on bool) {
 func (host *meetingDemoHost) setFeatureStructure(on bool) {
 	host.record("setFeatureStructure %t", on)
 }
-func (host *meetingDemoHost) setFeatureCleanWhileSpeaking(on bool) {
-	host.record("setFeatureCleanWhileSpeaking %t", on)
+func (host *meetingDemoHost) setFeatureCleanWhen(when string) {
+	host.record("setFeatureCleanWhen %q", when)
 }
 func (host *meetingDemoHost) selectFeatureTarget(code string) {
 	host.record("selectFeatureTarget %q", code)

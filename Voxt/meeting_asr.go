@@ -113,7 +113,14 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 	}
 	// What dictation's speechContext gives an on-device model: no service template.
 	prompt := strings.TrimSpace(a.prefs.Dictionary.SpeechContext)
-	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints}}
+	// The pieces dictation cuts a long recording into, with the same rows.
+	pieces := session.PieceTuning(a.prefs.Tuning.ASR)
+	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints, PieceTuning: pieces}}
+	if pc, ok := p.(asr.PieceCutter); ok {
+		if policy, ok := pc.Pieces(pieces); ok {
+			ta.Pieces = policy
+		}
+	}
 	ta.Script = meetingScript(a.prefs, i18n.Locale(), readingLanguages())
 	if ft, ok := p.(asr.FileTranscriber); ok && caps.File {
 		ta.File = ft

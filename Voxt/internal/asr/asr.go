@@ -126,6 +126,31 @@ type StreamRequest struct {
 	// KeepSilence asks model-side silence gating (SpeechOnly) to pass audio
 	// whole when the user turned off Settings → Audio → Skip silence.
 	KeepSilence bool
+	// PieceTuning replaces the model's policy of the pieces it recognises
+	// while the recording goes on (settings.ASRTuning); zero keeps the
+	// model's. A model that finalises none ignores it.
+	PieceTuning PieceTuning
+}
+
+// PieceTuning: from what length a recording is recognised in pieces
+// (After), cut in the longest pause of at least PauseMin between Min and
+// Max into the audio not yet recognised, else at Max; Early* are the same
+// for a stream with EarlyPieces. A zero field keeps the model's value.
+type PieceTuning struct {
+	After, Min, Max, EarlyAfter, EarlyMin, EarlyMax, PauseMin time.Duration
+}
+
+// Pieces is how a model cuts a long recording for recognition, with the
+// user's PieceTuning applied: pieces of Min to Max, each ending in the
+// middle of the longest pause of at least PauseMin, else at Max.
+type Pieces struct {
+	Min, Max, PauseMin time.Duration
+}
+
+// PieceCutter is a model that recognises a long recording in pieces;
+// false for one that never cuts.
+type PieceCutter interface {
+	Pieces(PieceTuning) (Pieces, bool)
 }
 
 // Streamer opens recognition streams.
