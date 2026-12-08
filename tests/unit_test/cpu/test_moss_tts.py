@@ -8,9 +8,22 @@ from unittest.mock import patch
 
 import pytest
 
-from sglang_omni.models.moss_tts import stages
+from sglang_omni.models.moss_tts import config, stages
 from sglang_omni.models.moss_tts.engine_builder import MossTtsEngineBuilder
 from sglang_omni.platforms.cpu import CPUOmniPlatform
+
+
+def test_moss_tts_cpu_default_does_not_request_prefill_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "current_platform", CPUOmniPlatform())
+    pipeline = config.MossTTSPipelineConfig(model_path="unused")
+    engine = next(
+        stage.engine for stage in pipeline.stages if stage.name == "tts_engine"
+    )
+
+    assert "cuda_graph_backend_prefill" not in engine.model_dump(exclude_unset=True)
+    assert "cuda_graph_bs_prefill" not in engine.model_dump(exclude_unset=True)
 
 
 @pytest.mark.parametrize("memory_fraction", [None, 0.15])
