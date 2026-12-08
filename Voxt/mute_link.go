@@ -25,6 +25,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/outmute"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -228,12 +229,12 @@ func (a *app) inputSwitched(was, s session.Snapshot) {
 }
 
 // meetingsHint says in the pill, as Transcribe starts recording while
-// another app plays sound (a call, a video), that Transcribe hears only
-// the microphone and Meetings records the Mac's sound too; not while a
-// meeting already records.
+// another app is in a call, that Transcribe hears only the microphone and
+// Meetings records the Mac's sound too; not while a meeting already
+// records, not while the meeting card asks, and not when Meetings is hidden.
 func (a *app) meetingsHint(was, s session.Snapshot) {
 	if s.State != session.Recording || was.State == session.Recording && was.ID == s.ID || s.Kind != store.KindTranscribe || s.Try ||
-		a.meetingActive() || !a.hstatus.Has(proto.MethodOutputPlaying) {
+		a.meetingActive() || a.ask.key != "" || a.prefs.Features.IsHidden(settings.HideMeetings) || !a.hstatus.Has(proto.MethodOutputPlaying) {
 		return
 	}
 	id := s.ID
@@ -243,7 +244,7 @@ func (a *app) meetingsHint(was, s session.Snapshot) {
 			return
 		}
 		a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityDebug, Source: muteSource, Message: fmt.Sprintf("session %s: another app playing: %v", id, res.Others)})
-		if res.Others {
+		if res.Others && a.ask.key == "" && !a.meetingActive() {
 			a.showPillNoteFor(id, meetingsHintText(), meetingsHintTime)
 		}
 	})

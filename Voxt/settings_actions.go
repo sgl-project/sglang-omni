@@ -39,6 +39,8 @@ type settingsPrivacyActions interface {
 type settingsMeetingActions interface {
 	setMeetingCaptureMode(captureMode string)
 	setMeetingHideFromSharing(hideFromSharing bool)
+	setMeetingDetect(detect bool)
+	setMeetingAutoStart(auto bool)
 	setMeetingASR(speechModelID string)
 	setMeetingLanguage(languageCode string)
 	setMeetingLLM(languageModelID string)
@@ -84,6 +86,7 @@ type settingsShortcutsActions interface {
 
 type settingsExperimentalActions interface {
 	keyRecorderActions
+	tuningActions
 	openShortcutFeature(path string)
 	setSessionKeys(slot int, keys string)
 	setSessionsOn(on bool)

@@ -55,7 +55,13 @@ from sglang_omni.admission import (
     QueueFullError,
     SessionCapacityExhaustedError,
 )
+from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
+from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.npu import NPUOmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     SESSION_METADATA_KEY,
@@ -63,6 +69,7 @@ from sglang_omni.proto.session import (
     SessionOperation,
     TimedChunk,
 )
+from sglang_omni.scheduling import bootstrap as scheduling_bootstrap
 from sglang_omni.scheduling import omni_scheduler as omni_scheduler_module
 from sglang_omni.scheduling.message import (
     IncomingMessage,
@@ -1180,6 +1187,45 @@ def test_enqueue_built_request_admits_an_empty_session_append_with_history(
     ]
 
 
+def test_batch_selection_ends_the_session_unit_the_prefill_budget_refused(
+    monkeypatch,
+) -> None:
+    scheduler, _, aborts = enqueue_limit_scheduler(monkeypatch)
+    scheduler.enable_plain_fallback = False
+    scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
+    scheduler.last_batch = None
+    scheduler.session_bridge = SimpleNamespace()
+    scheduler.waiting_queue = [
+        SimpleNamespace(
+            rid=request_id,
+            omni_data=SimpleNamespace(kv_admission_refused=kv_admission_refused),
+        )
+        for request_id, kv_admission_refused in [
+            ("unit-waiting", False),
+            ("unit-refused", True),
+        ]
+    ]
+    monkeypatch.setattr(
+        sglang_scheduler_module.Scheduler,
+        "get_next_batch_to_run",
+        lambda current_scheduler, running_batch, last_batch: NextBatchPlan(
+            batch_to_run=None, running_batch=running_batch
+        ),
+    )
+
+    assert scheduler.get_next_batch_to_run() is None
+
+    reject = scheduler.outbox.get_nowait()
+    assert reject.request_id == "unit-refused"
+    assert reject.type == "error"
+    assert isinstance(reject.data, SessionCapacityExhaustedError)
+    assert (
+        str(reject.data) == "session_capacity_exhausted: session KV capacity exhausted"
+    )
+    assert scheduler.outbox.empty(), "the unit still waiting for room is left alone"
+    assert aborts == ["unit-refused"]
+
+
 @pytest.mark.parametrize(
     "capacity_message",
     [
@@ -1551,6 +1597,7 @@ def test_omni_scheduler_fast_path_drops_retracted_req() -> None:
             self.out_cache_loc = torch.arange(100, 100 + len(reqs))
             self.decoding_reqs = None
             self.forward_mode = None
+            self.beam_tail = None
 
         def filter_batch(self, keep_indices=None):
             captured["keep_indices"] = keep_indices
@@ -2199,6 +2246,7 @@ def test_speculative_stream_output_emits_each_committed_token_before_the_result(
         prefill_input_embeds=None,
         decode_input_embeds=None,
         emitted_token_count=1,
+        verify_token_logprobs=[],
         generation_steps=1,
     )
     finished = False
@@ -2263,6 +2311,86 @@ def test_speculative_stream_output_emits_each_committed_token_before_the_result(
     }
 
 
+def test_speculative_logprobs_follow_the_committed_tokens_through_the_stop(
+    monkeypatch,
+) -> None:
+    """Each committed token carries its verify row's logprob, a row's unaccepted tail and the run past the stop are dropped, and a finished request's overlap row is never held."""
+    scheduler = object.__new__(OmniScheduler)
+    init_terminal_output_state(scheduler)
+    scheduler.outbox = Queue()
+    scheduler.aborted_request_ids = set()
+    scheduler.first_emit_done = set()
+    scheduler.prefill_start_done = {"req-logprob"}
+    scheduler.prefill_end_done = set()
+    scheduler.draft_worker = SimpleNamespace(speculative_num_draft_tokens=4)
+    scheduler.model_runner = SimpleNamespace(
+        on_speculative_tokens=lambda scheduler_request, token_ids: None,
+        on_request_finished=lambda rid, data: None,
+    )
+    scheduler.stream_output_builder = None
+    monkeypatch.setattr(
+        omni_scheduler_module, "_emit_model_path_end", lambda rid, *, status: None
+    )
+    monkeypatch.setattr(
+        omni_scheduler_module,
+        "get_spec",
+        lambda: SimpleNamespace(speculative_adaptive=False),
+    )
+    results: list[list[list[float | int]]] = []
+    scheduler.result_adapter = lambda data: results.append(
+        [list(entry) for entry in data.output_token_logprobs]
+    )
+    # The runner's sampler logged the prefill token 5, which emission already handed on.
+    request_data = SimpleNamespace(
+        return_logprob=True,
+        output_token_logprobs=[[-0.1, 5]],
+        verify_token_logprobs=[],
+        emitted_token_count=1,
+        generation_steps=1,
+        prefill_input_embeds=None,
+        decode_input_embeds=None,
+    )
+    finished = False
+    request = SimpleNamespace(
+        rid="req-logprob",
+        beam_group=None,
+        omni_data=request_data,
+        output_ids=[5],
+        output_ids_through_stop=[5],
+        finished=lambda: finished,
+        finished_reason=None,
+        is_retracted=False,
+        _omni_terminal_claimed=False,
+        spec_verify_ct=1,
+        spec_num_correct_drafts=0,
+        spec_correct_drafts_histogram=[],
+    )
+    request_data.req = request
+    batch = SimpleNamespace(reqs=[request])
+
+    def verify(row: list[float]) -> SimpleNamespace:
+        return SimpleNamespace(
+            copy_done=SimpleNamespace(synchronize=lambda: None),
+            logits_output=SimpleNamespace(next_token_logprobs=torch.tensor([row])),
+        )
+
+    # The first verify accepts 6 and 7; its last row was never accepted.
+    scheduler.hold_verify_token_logprobs(batch, verify([-0.25, -0.5, -8.0]))
+    request.output_ids = request.output_ids_through_stop = [5, 6, 7]
+    scheduler.stream_output([request])
+    # The second accepts the stop 9 and two drafts past it, which finishing trims.
+    scheduler.hold_verify_token_logprobs(batch, verify([-0.75, -1.0, -2.0]))
+    finished = True
+    request.output_ids = [5, 6, 7, 9, 8, 8]
+    request.output_ids_through_stop = [5, 6, 7, 9]
+    scheduler.stream_output([request])
+    # Under overlap the finished row comes back once more.
+    scheduler.hold_verify_token_logprobs(batch, verify([-3.0, -3.0, -3.0]))
+
+    assert results == [[[-0.1, 5], [-0.25, 6], [-0.5, 7], [-0.75, 9]]]
+    assert request_data.verify_token_logprobs == []
+
+
 def test_speculative_emission_failure_fails_only_its_request() -> None:
     scheduler = object.__new__(OmniScheduler)
     init_terminal_output_state(scheduler)
@@ -2286,7 +2414,9 @@ def test_speculative_emission_failure_fails_only_its_request() -> None:
     def running_request(request_id: str) -> SimpleNamespace:
         return SimpleNamespace(
             rid=request_id,
-            omni_data=SimpleNamespace(emitted_token_count=1, generation_steps=1),
+            omni_data=SimpleNamespace(
+                emitted_token_count=1, generation_steps=1, verify_token_logprobs=[]
+            ),
             output_ids_through_stop=[5, 6],
             finished=lambda: False,
             finished_reason=None,
@@ -2353,7 +2483,9 @@ def test_abort_during_speculative_emission_lands_before_or_after_the_step(
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.waiting_queue = []
-    request_data = SimpleNamespace(emitted_token_count=1, generation_steps=1)
+    request_data = SimpleNamespace(
+        emitted_token_count=1, generation_steps=1, verify_token_logprobs=[]
+    )
     req = SimpleNamespace(
         rid="req-spec-abort",
         omni_data=request_data,
@@ -2583,6 +2715,8 @@ def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
         after_speculative_step=lambda *args, **kwargs: None,
         record_speculative_output=lambda *args, **kwargs: None,
         speculative_penalized_rows=lambda requests: [],
+        speculative_verify_masks_min_p=False,
+        speculative_masks_min_p_of=lambda requests: False,
         speculative_repetition_penalty_owner=None,
     )
     batch = ScheduleBatch(
@@ -2642,9 +2776,11 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
         speculative_repetition_penalty_owner=repetition_penalty_owner,
         speculative_ignores_request_seed=True,
         speculative_verify_applies_min_p=False,
+        speculative_verify_masks_min_p=False,
     )
     sampling_params = {
         "min_p": 0.0,
+        "top_p": 1.0,
         "frequency_penalty": 0.0,
         "presence_penalty": 0.0,
         "repetition_penalty": 1.0,
@@ -2675,19 +2811,134 @@ def test_speculative_admission_refuses_sampling_the_draft_cannot_reproduce(
         assert scheduler.speculative_request_error(request, request_data) is None
 
 
-def test_a_verify_that_filters_by_min_p_admits_a_sampled_min_p() -> None:
+@pytest.mark.parametrize(
+    (
+        "draft_algorithm",
+        "platform",
+        "dflash_verify_samples",
+        "has_selector",
+        "top_k",
+        "refused",
+    ),
+    [
+        (SpeculativeAlgorithm.DFLASH, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.DFLASH, "xpu", False, False, 1, False),
+        (SpeculativeAlgorithm.DFLASH, "xpu", True, False, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "xpu", False, True, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "npu", False, False, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "cuda", False, False, -1, False),
+        (SpeculativeAlgorithm.DFLASH, "rocm", False, False, -1, False),
+        (SpeculativeAlgorithm.EAGLE3, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.STANDALONE, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.EAGLE, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.FROZEN_KV_MTP, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.NGRAM, "xpu", False, False, -1, True),
+        (SpeculativeAlgorithm.EAGLE3, "xpu", False, False, 1, False),
+        (SpeculativeAlgorithm.EAGLE3, "cuda", True, False, -1, False),
+        (SpeculativeAlgorithm.EAGLE3, "npu", False, False, -1, False),
+        (SpeculativeAlgorithm.DSPARK, "xpu", False, False, -1, False),
+    ],
+)
+def test_a_verify_that_cannot_sample_refuses_a_sampled_request(
+    monkeypatch: pytest.MonkeyPatch,
+    draft_algorithm: SpeculativeAlgorithm,
+    platform: str,
+    dflash_verify_samples: bool,
+    has_selector: bool,
+    top_k: int,
+    refused: bool,
+) -> None:
+    """On XPU, DFlash verify without its sampling kernel or a sampling candidate selector, and EAGLE-family verify, commit argmax, so a sampled request would silently decode greedily; its refusal names XPU and serving without the draft, a one-token request samples in the target prefill and is admitted, and other platforms keep admitting it."""
+    monkeypatch.setattr(
+        omni_scheduler_module,
+        "is_dflash_sampling_verify_available",
+        lambda: dflash_verify_samples,
+    )
+    for device_type in ("cuda", "xpu", "npu", "rocm"):
+        monkeypatch.setattr(
+            omni_scheduler_module.current_platform,
+            f"is_{device_type}",
+            lambda device_type=device_type: platform == device_type,
+        )
     scheduler = object.__new__(OmniScheduler)
-    scheduler.draft_worker = SimpleNamespace()
-    scheduler.draft_algorithm = SpeculativeAlgorithm.DSPARK
+    scheduler.draft_worker = SimpleNamespace(
+        selector=SimpleNamespace() if has_selector else None
+    )
+    scheduler.draft_algorithm = draft_algorithm
     scheduler.model_runner = SimpleNamespace(
         speculative_repetition_penalty_owner=None,
         speculative_ignores_request_seed=False,
-        speculative_verify_applies_min_p=True,
+        speculative_verify_applies_min_p=False,
+        speculative_verify_masks_min_p=False,
+    )
+    request = SimpleNamespace(
+        sampling_params=SimpleNamespace(
+            min_p=0.0,
+            top_p=1.0,
+            frequency_penalty=0.0,
+            presence_penalty=0.0,
+            repetition_penalty=1.0,
+            sampling_seed=None,
+            top_k=top_k,
+            max_new_tokens=2,
+        ),
+        return_hidden_states=False,
+    )
+    request_data = SimpleNamespace(return_logprob=False)
+
+    error = scheduler.speculative_request_error(request, request_data)
+
+    if refused:
+        assert "temperature" in error
+        assert "Intel XPU" in error
+        assert "--<stage>.engine.disable_speculative_decoding true" in error
+        assert_refusal_is_a_caller_error(error)
+    else:
+        assert error is None
+    request.sampling_params.frequency_penalty = 0.5
+    penalty_error = scheduler.speculative_request_error(request, request_data)
+    assert "frequency_penalty" in penalty_error
+    assert ("disable_speculative_decoding" in penalty_error) is refused
+    request.sampling_params.frequency_penalty = 0.0
+    request.sampling_params.max_new_tokens = 1
+    assert scheduler.speculative_request_error(request, request_data) is None
+
+
+@pytest.mark.parametrize(
+    ("applies_min_p", "masks_min_p", "top_p", "return_logprob", "is_admitted"),
+    [
+        (True, False, 0.9, False, True),
+        (False, True, 1.0, False, True),
+        (False, True, 0.9, False, False),
+        (False, True, 1.0, True, False),
+        (False, False, 1.0, False, False),
+    ],
+    ids=["filters", "masks", "masks-under-top-p", "masks-with-logprobs", "neither"],
+)
+def test_a_verify_that_applies_min_p_admits_a_sampled_min_p(
+    monkeypatch: pytest.MonkeyPatch,
+    applies_min_p: bool,
+    masks_min_p: bool,
+    top_p: float,
+    return_logprob: bool,
+    is_admitted: bool,
+) -> None:
+    """A logit mask matches plain min_p only without top_p, and it would renormalize the logprobs read from the same logits."""
+    monkeypatch.setattr(omni_scheduler_module.current_platform, "is_xpu", lambda: False)
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.draft_worker = SimpleNamespace()
+    scheduler.draft_algorithm = SpeculativeAlgorithm.EAGLE3
+    scheduler.model_runner = SimpleNamespace(
+        speculative_repetition_penalty_owner=None,
+        speculative_ignores_request_seed=False,
+        speculative_verify_applies_min_p=applies_min_p,
+        speculative_verify_masks_min_p=masks_min_p,
     )
     request = SimpleNamespace(
         rid="request",
         sampling_params=SimpleNamespace(
             min_p=0.05,
+            top_p=top_p,
             frequency_penalty=0.0,
             presence_penalty=0.0,
             repetition_penalty=1.0,
@@ -2697,11 +2948,87 @@ def test_a_verify_that_filters_by_min_p_admits_a_sampled_min_p() -> None:
         ),
         return_hidden_states=False,
     )
-    request_data = SimpleNamespace(return_logprob=False)
+    request_data = SimpleNamespace(return_logprob=return_logprob)
 
-    assert scheduler.speculative_request_error(request, request_data) is None
-    scheduler.model_runner.speculative_verify_applies_min_p = False
-    assert "min_p" in scheduler.speculative_request_error(request, request_data)
+    error = scheduler.speculative_request_error(request, request_data)
+    assert (error is None) is is_admitted, error
+    if not is_admitted:
+        assert "min_p" in error
+    else:
+        pass
+
+
+@pytest.mark.parametrize(("min_p", "is_published"), [(0.1, True), (0.0, False)])
+def test_a_verify_that_masks_min_p_gets_its_requests(
+    min_p: float, is_published: bool
+) -> None:
+    """The mask reads each row's min_p from the requests, and a stale list would mask the wrong rows."""
+    runner = object.__new__(ModelRunner)
+    runner.speculative_verify_takes_logits_hooks = False
+    runner.speculative_repetition_penalty_owner = None
+    runner.speculative_verify_masks_min_p = True
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.model_runner = runner
+    target_worker = SimpleNamespace(verify_requests=["an earlier step's request"])
+    scheduler.tp_worker = SimpleNamespace(speculative_target_worker=target_worker)
+    request = SimpleNamespace(
+        rid="request",
+        omni_data=SimpleNamespace(),
+        sampling_params=SimpleNamespace(min_p=min_p, top_k=-1, repetition_penalty=1.0),
+    )
+
+    scheduler.publish_verify_requests(SimpleNamespace(reqs=[request]))
+
+    assert [
+        verify_request.request_id for verify_request in target_worker.verify_requests
+    ] == (["request"] if is_published else [])
+
+
+@pytest.mark.parametrize(
+    ("draft_algorithm", "is_refused"),
+    [
+        (SpeculativeAlgorithm.DFLASH, False),
+        (SpeculativeAlgorithm.EAGLE3, False),
+        (SpeculativeAlgorithm.DSPARK, True),
+    ],
+)
+def test_speculative_admission_takes_logprobs_only_from_drafts_whose_verify_scores_them(
+    monkeypatch: pytest.MonkeyPatch,
+    draft_algorithm: SpeculativeAlgorithm,
+    is_refused: bool,
+) -> None:
+    monkeypatch.setattr(omni_scheduler_module.current_platform, "is_xpu", lambda: False)
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.draft_worker = SimpleNamespace()
+    scheduler.draft_algorithm = draft_algorithm
+    scheduler.model_runner = SimpleNamespace(
+        speculative_repetition_penalty_owner=None,
+        speculative_ignores_request_seed=False,
+        speculative_verify_applies_min_p=False,
+    )
+    request = SimpleNamespace(
+        rid="request",
+        sampling_params=SimpleNamespace(
+            min_p=0.0,
+            frequency_penalty=0.0,
+            presence_penalty=0.0,
+            repetition_penalty=1.0,
+            sampling_seed=None,
+            top_k=-1,
+            max_new_tokens=2,
+        ),
+        return_hidden_states=False,
+    )
+    request_data = SimpleNamespace(return_logprob=True)
+
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override("static"):
+        error = scheduler.speculative_request_error(request, request_data)
+
+    assert (error is not None) == is_refused
+    if is_refused:
+        assert "logprobs" in error
+    else:
+        pass
 
 
 @pytest.mark.parametrize(
@@ -2775,6 +3102,9 @@ def test_plain_fallback_admission_preserves_sampling_contract(
     scheduler.max_req_len = 100
     monkeypatch.setattr(
         omni_scheduler_module, "get_alloc_reserve_per_decode", lambda: 16
+    )
+    monkeypatch.setattr(
+        omni_scheduler_module, "is_dflash_sampling_verify_available", lambda: True
     )
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
@@ -4433,6 +4763,7 @@ def construct_omni_scheduler(
     server_max_queued_requests: int | None = 7,
     prefill_decode_interval: int | None = 0,
     is_hybrid_swa: bool = False,
+    speculative_worker: object | None = None,
     **kwargs,
 ) -> OmniScheduler | tuple[OmniScheduler, object]:
     """Build an OmniScheduler over the minimum stub surface __init__ touches."""
@@ -4550,7 +4881,7 @@ def construct_omni_scheduler(
         ),
         random_seed=0,
         device=torch.device("cpu"),
-        speculative_worker=None,
+        speculative_worker=speculative_worker,
     )
     monkeypatch.setattr(
         "sglang.srt.managers.scheduler_components.new_token_ratio_tracker.get_schedule",
@@ -4589,6 +4920,47 @@ def test_omni_scheduler_initializes_window_memory(
         assert scheduler.full_tokens_per_layer is None
         assert scheduler.swa_tokens_per_layer is None
         assert scheduler.sliding_window_size is None
+
+
+def construct_omni_scheduler_with_a_draft_on(
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform, requested_flag: str
+) -> OmniScheduler:
+    """Build a DFlash draft stage's scheduler on platform, setting requested_flag to ask for overlap."""
+    monkeypatch.setattr(scheduling_bootstrap, "current_platform", platform)
+    monkeypatch.setattr(omni_scheduler_module, "current_platform", platform)
+    monkeypatch.setattr(
+        omni_scheduler_module,
+        "get_spec",
+        lambda: SimpleNamespace(speculative_algorithm="DFLASH"),
+    )
+    return construct_omni_scheduler(
+        monkeypatch, speculative_worker=object(), **{requested_flag: True}
+    )
+
+
+@pytest.mark.parametrize("requested_flag", ["enable_async_decode", "enable_overlap"])
+def test_an_xpu_draft_scheduler_asked_to_overlap_decodes_synchronously(
+    monkeypatch: pytest.MonkeyPatch, requested_flag: str
+) -> None:
+    """XPU has no speculative overlap, so the scheduler drops the async decode or overlap a draft stage asks for instead of refusing the stage."""
+    scheduler = construct_omni_scheduler_with_a_draft_on(
+        monkeypatch, XPUOmniPlatform(), requested_flag
+    )
+
+    assert scheduler.enable_overlap is False
+    assert scheduler.enable_async_decode is False
+
+
+@pytest.mark.parametrize("requested_flag", ["enable_async_decode", "enable_overlap"])
+@pytest.mark.parametrize(
+    "platform", [NPUOmniPlatform(), ROCMOmniPlatform(), CPUOmniPlatform()]
+)
+def test_a_draft_scheduler_asked_to_overlap_off_cuda_and_xpu_is_refused(
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform, requested_flag: str
+) -> None:
+    """Only XPU turns a draft stage's async decode or overlap into synchronous decoding; the other platforms without CUDA still refuse the stage."""
+    with pytest.raises(ValueError, match="Speculative async decode requires CUDA"):
+        construct_omni_scheduler_with_a_draft_on(monkeypatch, platform, requested_flag)
 
 
 def test_omni_scheduler_initializes_upstream_queue_limit(monkeypatch) -> None:
@@ -5576,6 +5948,8 @@ def test_run_speculative_batch_overlap_runs_hooks_and_step_callback_in_forward_s
         speculative_verify_takes_logits_hooks=takes_logits_hooks,
         speculative_repetition_penalty_owner=repetition_penalty_owner,
         speculative_penalized_rows=lambda requests: penalized_rows,
+        speculative_verify_masks_min_p=False,
+        speculative_masks_min_p_of=lambda requests: False,
         restore_output_penalty_history=lambda step_batch: None,
         after_speculative_step=after_speculative_step,
         record_speculative_output=record_speculative_output,

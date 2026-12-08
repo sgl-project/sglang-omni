@@ -23,6 +23,7 @@ type settingsOverlayPreviewState struct {
 	faceRadius float32
 	faceAlpha  float32
 	palette    string
+	dark       bool
 }
 
 type settingsOverlayViewState struct {
@@ -35,6 +36,10 @@ type settingsOverlayViewState struct {
 	LiveText          bool     `json:"live_text"`
 	LiveLayout        int      `json:"live_layout"`
 	LiveLayoutOptions []string `json:"live_layout_options"`
+	Colors            int      `json:"colors"` // 0 as Appearance, 1 light, 2 dark (Overlay.Face)
+	ColorsOptions     []string `json:"colors_options"`
+	Align             int      `json:"align"` // 0 centred, 1 left (Overlay.Align)
+	AlignOptions      []string `json:"align_options"`
 	// Palette is the appearance's accent the preview's pill takes.
 	Palette string `json:"palette,omitempty"`
 }
@@ -48,11 +53,15 @@ func buildSettingsOverlayViewState(translator *i18n.Translator, overlay settings
 	if overlay.LiveLines {
 		liveLayout = 1
 	}
+	colors := map[string]int{settings.FaceLight: 1, settings.FaceDark: 2}[overlay.Face]
 	return settingsOverlayViewState{
 		Position: position, PositionOptions: []string{translator.T("Bottom centre"), translator.T("Top centre")},
 		Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin, ShowTime: overlay.ShowTime,
 		LiveText: !overlay.HideLiveText, LiveLayout: liveLayout,
 		LiveLayoutOptions: []string{translator.T("One line"), translator.T("Lines")},
+		Colors:            colors, ColorsOptions: []string{translator.T("As Appearance"), translator.T("Light"), translator.T("Dark")},
+		Align:        map[string]int{settings.AlignLeft: 1}[overlay.Align],
+		AlignOptions: []string{translator.T("Centred"), translator.T("Left")},
 	}
 }
 
@@ -66,13 +75,16 @@ func (f *overlayForm) overlay() settings.Overlay {
 
 		HideLiveText: !f.liveText,
 		LiveLines:    f.liveLayout == 1,
+		Face:         []string{"", settings.FaceLight, settings.FaceDark}[min(max(f.colors, 0), 2)],
+		Align:        []string{"", settings.AlignLeft}[min(max(f.align, 0), 1)],
 	}
 }
 
 // previewState is the preview's pill and face, projected through the
 // session overlay's production builders so the preview draws what the
 // overlay draws; the renderer stays a view and reads only this state.
-func (f *overlayForm) previewState(palette string) settingsOverlayPreviewState {
+// dark: the face the preview draws (Overlay.Dark, resolved by the caller).
+func (f *overlayForm) previewState(palette string, dark bool) settingsOverlayPreviewState {
 	overlay := f.overlay()
 	return settingsOverlayPreviewState{
 		Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius,
@@ -83,5 +95,6 @@ func (f *overlayForm) previewState(palette string) settingsOverlayPreviewState {
 		faceRadius: faceRadius(overlay, ovRecording, layout.PillH),
 		faceAlpha:  layout.FaceAlpha(overlay),
 		palette:    palette,
+		dark:       dark,
 	}
 }

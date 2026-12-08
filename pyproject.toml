@@ -134,6 +134,8 @@ minicpm-o = [
     "onnx>=1.18.0",
 ]
 
+haru = ["haru-speech==0.1.1"]
+
 # Drama 3 vocoder imports dac and audiotools. These stay out of the base
 # dependencies, so `uv pip install -e .` for other models is unchanged.
 # descript-audiotools pins protobuf<3.20; tool.uv.override-dependencies keeps
@@ -172,6 +174,7 @@ markers = [
     "benchmark: performance benchmark tests (may require GPU and long runtime)",
     "tts_stage(name): select an in-file TTS benchmark CI stage",
     "accelerator: requires accelerator hardware",
+    "multi_gpu: accelerator tests that require at least two visible GPUs",
 ]
 
 [tool.ruff.lint]
@@ -208,6 +211,7 @@ version = {attr = "sglang_omni.__version__"}
 # Non-Python data files that must ship with the wheel.
 [tool.setuptools.package-data]
 "sglang_omni.models.auk" = ["LICENSE"]
+"sglang_omni.models.ellsa2" = ["normalization.json"]
 "sglang_omni.models.fishaudio_s2_pro" = ["fish_speech/configs/*.yaml"]
 "sglang_omni.models.higgs_tts" = ["configs/*.json"]
 "sglang_omni.models.llada2_uni.components" = ["moe_tuning/configs/*/*.json"]
