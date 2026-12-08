@@ -61,7 +61,7 @@ class ServiceProcesses:
             device.strip()
             for device in service.env.get("CUDA_VISIBLE_DEVICES", "").split(",")
         ]
-        # note (wenyao): pinned indexes count into the devices this server was given, as a stage's gpu does, so a launch stays on its caller's GPUs. Any other value is passed on as written.
+        # note (wenyao): only plain indexes are positions in the caller's list, so a GPU UUID, -1 or an empty value passes through as written.
         if all(device.isdecimal() for device in pinned_devices):
             try:
                 environment["CUDA_VISIBLE_DEVICES"] = narrow_visible_devices(
