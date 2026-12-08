@@ -95,19 +95,22 @@ export class MotionView {
     this.reset();
   }
 
+  loadBody() {
+    if (this.renderer !== undefined) return;
+    this.renderer = this.fetchBody()
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await response.text());
+        return MeshRenderer.create(this.canvas, parseBody(await response.arrayBuffer())) || Promise.reject(new Error("this browser has no WebGL2"));
+      })
+      .then((renderer) => (this.renderer = renderer))
+      .catch((error) => {
+        console.info(`ELLSA 2 motion is drawn as a stick figure: ${error.message}`);
+        this.renderer = null;
+      });
+  }
+
   push(event) {
-    if (this.renderer === undefined) {
-      this.renderer = this.fetchBody()
-        .then(async (response) => {
-          if (!response.ok) throw new Error(await response.text());
-          return MeshRenderer.create(this.canvas, parseBody(await response.arrayBuffer())) || Promise.reject(new Error("this browser has no WebGL2"));
-        })
-        .then((renderer) => (this.renderer = renderer))
-        .catch((error) => {
-          console.info(`ELLSA 2 motion is drawn as a stick figure: ${error.message}`);
-          this.renderer = null;
-        });
-    }
+    this.loadBody();
     if (event.response_id && this.dropped.has(event.response_id)) return;
     const responseId = event.response_id || null;
     const now = this.now();
@@ -124,6 +127,17 @@ export class MotionView {
       const startMs = event.t_start_ms + (index * 1000) / MOTION_FPS;
       this.queue.push({ atMs: this.originMs + startMs, startMs, frame, responseId });
     });
+    // note (ratish): A hidden page draws nothing and still receives every frame, so the frames that came due leave the queue here and only the newest of them is kept.
+    this.takeDue();
+  }
+
+  takeDue() {
+    const now = this.now();
+    while (this.queue.length && this.queue[0].atMs <= now) {
+      const entry = this.queue.shift();
+      this.dueFrame = entry;
+      if (entry.responseId && !this.shown.has(entry.responseId)) this.dueReplies.add(entry.responseId);
+    }
   }
 
   voiceStarted(responseId) {
@@ -131,26 +145,28 @@ export class MotionView {
   }
 
   due() {
-    const now = this.now();
-    let frame = null;
-    while (this.queue.length && this.queue[0].atMs <= now) {
-      const entry = this.queue.shift();
-      frame = entry.frame;
-      if (entry.responseId && !this.shown.has(entry.responseId)) {
-        this.shown.add(entry.responseId);
-        this.onReplyShown(entry.responseId);
-      }
+    this.takeDue();
+    for (const responseId of this.dueReplies) {
+      this.shown.add(responseId);
+      this.onReplyShown(responseId);
     }
-    return frame;
+    this.dueReplies.clear();
+    const entry = this.dueFrame;
+    this.dueFrame = null;
+    return entry === null ? null : entry.frame;
   }
 
   drop(responseId) {
     this.dropped.add(responseId);
     this.queue = this.queue.filter((entry) => entry.responseId !== responseId);
+    if (this.dueFrame !== null && this.dueFrame.responseId === responseId) this.dueFrame = null;
+    this.dueReplies.delete(responseId);
   }
 
   reset() {
     this.queue = [];
+    this.dueFrame = null;
+    this.dueReplies = new Set();
     this.originMs = null;
     this.timed = new Set();
     this.voiceStartedAtMs = new Map();

@@ -2393,6 +2393,7 @@ def test_qwen3_tts_reference_code_batcher_encodes_on_dedicated_cuda_stream() -> 
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="requires two visible CUDA devices",
@@ -2436,6 +2437,7 @@ def test_qwen3_tts_preprocessing_pool_thread_stays_on_the_stream_card(
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="requires two visible CUDA devices",

@@ -228,8 +228,13 @@ for response formats and other ASR models.
 | `prompt` | string | unset | Optional text used as Whisper prev-context conditioning |
 | `response_format` | string | `json` | `json`, `verbose_json`, raw `text`, `srt`, or `vtt` |
 | `temperature` | float | `0.0` | Sampling temperature; defaults to greedy decoding. A negative value returns HTTP 422 |
+| `repetition_penalty` | float | `1.0` | Above 1, makes tokens already in the transcript less likely; above 0, at most 2 |
 | `beam_width` | int | `1` | Beam search width, 1 to 16; above 1 the response carries the N-best (see [Beam Search](#beam-search)) |
 | `beam_search_diversity_rate` | float | `0.0` | Ranking-only diversity bonus for beam search |
+| `beam_search_length_penalty` | float | `1.0` | Beam search length penalty, from -10 to 10; `0` ranks hypotheses by their raw log-probability |
+| `beam_search_early_stopping` | string | `false` | When beam search stops: `false`, `true` or `never` |
+| `return_no_speech_prob` | bool | `false` | Return `sglext.no_speech_prob` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
+| `return_language_probability` | bool | `false` | Return `sglext.language_probability` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
 
 The serving route selects the internal `task` from the endpoint (`transcribe`
 or `translate`); it is not a public form field. The route uses the ASR stage
@@ -263,11 +268,44 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
 }
 ```
 
-`cum_logprob` is the hypothesis's raw cumulative log-probability and `score` is `cum_logprob` divided by the number of generated tokens, which is the order of the list. Selection and stopping follow Hugging Face `generate` with `num_beams`, `length_penalty=1.0` and `early_stopping=False`, and every beam gets Whisper's suppress, begin-suppress and timestamp rules before selection. `beam_search_diversity_rate` adds `rate * (rank_within_parent % beam_width)` to each candidate's ranking, as TensorRT-LLM does; the returned log-probabilities stay raw.
+`cum_logprob` is the hypothesis's raw cumulative log-probability and `score` is `cum_logprob` divided by the number of generated tokens, which is the order of the list. Selection and stopping follow Hugging Face `generate` with `num_beams`, `length_penalty=1.0` and `early_stopping=False`, and every beam gets Whisper's suppress, begin-suppress and timestamp rules before selection. `beam_search_diversity_rate` adds `rate * parent_beam_index` to each candidate's ranking, where `parent_beam_index` is the previous-step rank (from 0) of the beam the candidate extends, as TensorRT-LLM's beam search kernel does; the returned log-probabilities stay raw. Set `beam_search_diversity_mode=rank` to add `rate * (rank_within_parent % beam_width)` instead, the rule #4331 first specified; which of the two transcribes better at a given rate depends on the model.
 
-Greedy and beam requests share one server and one decode step. While a beam request is decoding, its decode steps run without the async-decode lookahead, as timestamped requests do.
+Greedy and beam requests share one server and one decode step, and beam requests take the async-decode lookahead as greedy requests do. A beam step selects its candidates on the device when it launches and commits them after it resolves, so a group runs one more step after the step that finishes it, and that step is discarded. A decode step whose batch also holds a timestamped greedy request runs without the lookahead, as it does without beams.
+
+`beam_search_length_penalty` and `beam_search_early_stopping` replace the two Hugging Face defaults above and behave like `generate`'s `length_penalty` and `early_stopping`. `score` becomes `cum_logprob` divided by the number of generated tokens raised to the length penalty, so `0` ranks by the raw log-probability. `false` stops once the best running beam, scored at its current length, cannot beat the worst finished hypothesis; `true` stops as soon as `beam_width` hypotheses are finished; `never` scores the running beam at `max_new_tokens` instead when the length penalty is positive. TensorRT-LLM's defaults, `length_penalty=0` and `early_stopping=1`, are `beam_search_length_penalty=0` and `beam_search_early_stopping=true` here.
+
+`repetition_penalty` reaches beam requests the way TensorRT-LLM's beam search and Hugging Face `generate` apply it: after the log-softmax, the log-probability of a token already in a beam's sequence, decoder prompt included, is multiplied by the penalty, and the other tokens' log-probabilities are left as they are. Greedy requests use SGLang's penalty, which scales the logits before the softmax and counts generated tokens only.
 
 Beam search returns final transcripts only. These requests return HTTP 400 with `beam_width` above 1: `stream=true`, `temperature` above 0, audio long enough to be split into chunks, `/v1/audio/translations`, and servers running speculative decoding. A `beam_width` above 16 also returns 400. `json` and `verbose_json` carry `sglext.n_best`; `srt`, `vtt` and `text` are plain text and return the best hypothesis only.
+
+## No-Speech and Language Probabilities
+
+Set `return_no_speech_prob=true` and `return_language_probability=true` to get `sglext.no_speech_prob` and `sglext.language_probability`, SGLang-Omni extensions, on greedy and beam requests:
+
+```bash
+curl -X POST http://localhost:8000/v1/audio/transcriptions \
+  -F model=openai/whisper-large-v3 \
+  -F file=@tests/data/query_to_cars.wav \
+  -F beam_width=5 \
+  -F return_no_speech_prob=true \
+  -F return_language_probability=true \
+  -F response_format=json
+```
+
+```json
+{
+  "text": "...",
+  "sglext": {
+    "n_best": [...],
+    "no_speech_prob": 0.0021,
+    "language_probability": 0.9873
+  }
+}
+```
+
+Both come from the decoder's distribution at `<|startoftranscript|>`, computed from the raw logits during prefill, as openai-whisper computes them. `no_speech_prob` is the probability of the no-speech token over the whole vocabulary. `language_probability` is the probability of the request's language over the language tokens alone: the `language` the request names; when unset, English on `/v1/audio/transcriptions` and the detected language on `/v1/audio/translations`; or the detected language on a language-detection request. A request has one value of each, so all hypotheses in `sglext.n_best` share them. A `prompt` sits before `<|startoftranscript|>` and so changes both.
+
+`json` and `verbose_json` carry them on both `/v1/audio/transcriptions` and `/v1/audio/translations`. Either field returns HTTP 400 with `stream=true` and with audio long enough to be split into chunks, because each chunk has its own values.
 
 ## Long Audio
 

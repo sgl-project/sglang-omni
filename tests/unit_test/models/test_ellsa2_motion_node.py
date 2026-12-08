@@ -111,7 +111,7 @@ class Session:
             )
             self.t_ms += UNIT_MS
 
-    def reply(self, turn: int, seconds: float, value: float = 0.5) -> None:
+    def reply(self, turn: int | None, seconds: float, value: float = 0.5) -> None:
         samples = np.full(int(seconds * SPEECH_RATE_HZ), value, dtype="<f4")
         self.append(
             TimedChunk(AUDIO, 0.0, 0.0, 0, samples.tobytes(), format=PCM_F32, turn=turn)
@@ -173,6 +173,24 @@ def test_an_interrupt_cuts_the_reply_at_the_next_block_and_drops_its_later_audio
     assert not np.concatenate(session.models.generator.target[2:]).any()
 
 
+def test_a_reply_without_a_turn_is_heard_after_an_interrupt_without_a_turn():
+    """An interrupt without a turn drops every later reply that has no turn."""
+    session = Session()
+    session.user(1000)
+    session.motion(1)
+    session.reply(turn=None, seconds=3.0)
+    session.user(1600)
+    session.motion(1)
+    session.hooks.control(session.identity, control_chunk(INTERRUPT))
+    session.reply(turn=None, seconds=1.0)
+    session.user(3200)
+    session.motion(2)
+    session.close()
+    heard = session.models.generator.target
+    assert np.allclose(heard[2][100:-100], 0.5, atol=1e-3)
+    assert not heard[3][3200 + 100 :].any()
+
+
 def test_after_the_input_ends_blocks_run_through_the_reply():
     session = Session()
     session.user(400)
@@ -205,6 +223,76 @@ def test_the_motion_profile_publishes_the_motion_port_from_its_gpu_stage():
     assert graph.nodes["motion"].stages == (MOTION_STAGE,)
     assert graph.publish["motion"] == (SMPLH_FLAME_MOTION,)
     assert graph.plugin_streams == frozenset({("motion", SMPLH_FLAME_MOTION)})
+
+
+class NoMemory:
+    def generate_block(
+        self,
+        prompt: None,
+        target: torch.Tensor,
+        partner: torch.Tensor,
+        known_codes: torch.Tensor,
+        style_steps: int,
+        num_blocks: int,
+    ) -> torch.Tensor:
+        raise RuntimeError("out of memory")
+
+
+def test_a_failed_warm_up_is_raised_where_the_stage_waits_for_it():
+    """A warm-up that raises leaves the stage's start waiting for good."""
+    models = Models()
+    models.generator = NoMemory()
+    hooks = MotionHooks(models, SPEECH_RATE_HZ)
+    raised: list[RuntimeError] = []
+
+    def start_stage() -> None:
+        try:
+            hooks.warm_up_serving_thread()
+        except RuntimeError as error:
+            raised.append(error)
+
+    stage_start = threading.Thread(target=start_stage, daemon=True)
+    stage_start.start()
+    stage_start.join(WAIT_S)
+
+    assert not stage_start.is_alive()
+    assert [str(error) for error in raised] == ["out of memory"]
+
+
+def test_an_emit_that_raises_fails_its_session_and_the_next_session_is_served():
+    """An error in a block's emit ends the worker, and every Session's motion with it."""
+    session = Session()
+    unread = SessionIdentity("unread")
+    errors: queue.Queue[BaseException] = queue.Queue()
+
+    def refuse(chunk: TimedChunk) -> None:
+        raise RuntimeError("session has no output reader")
+
+    session.hooks.open(unread, OmniRequest(None))
+    session.hooks.attach_output_stream(unread, refuse)
+    session.hooks.attach_output_error_handler(unread, errors.put)
+    session.hooks.append(
+        TimedChunk(
+            AUDIO,
+            0.0,
+            800.0,
+            0,
+            np.zeros(BLOCK_SAMPLES, dtype="<i2").tobytes(),
+            format=PCM16,
+        ),
+        StagePayload("x", OmniRequest(None), None),
+        SessionContext(
+            session_identity=unread, cancelled=threading.Event(), emit=refuse
+        ),
+    )
+    error = errors.get(timeout=WAIT_S)
+    session.user(800)
+
+    chunks = session.motion(1)
+    session.close()
+
+    assert str(error) == "session has no output reader"
+    assert [chunk.turn for chunk in chunks] == [None]
 
 
 def test_the_warm_up_runs_every_history_length_on_the_worker_before_returning():

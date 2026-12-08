@@ -6,7 +6,7 @@ Issue: sgl-project/sglang-omni#4331. Status: implemented as described below.
 
 - `beam_width` per request, on Whisper ASR stage requests and on `/v1/audio/transcriptions`.
 - Return all `beam_width` hypotheses, best first, each with its text and its raw cumulative log-prob.
-- Optional `beam_search_diversity_rate`, TensorRT-LLM semantics: a ranking-only bonus of `rate * (rank_within_parent % beam_width)`; returned log-probs stay raw.
+- Optional `beam_search_diversity_rate`, TensorRT-LLM semantics: a ranking-only bonus of `rate * parent_beam_index`; returned log-probs stay raw. The issue gave the bonus as `rate * (rank_within_parent % beam_width)`, but TensorRT-LLM's beam search kernel ranks by the parent beam's index (#4910). `beam_search_diversity_mode=rank` keeps the issue's bonus, because the better rule depends on the model.
 - Greedy and beam requests share one server and one decode forward.
 
 ## What sglang 0.5.23 already gives us
@@ -30,7 +30,7 @@ What does not fit Whisper in omni:
 - Encoder CUDA graph and dense-prefill CUDA graph: unchanged. Only the leader prefills, exactly like a greedy request; member rows never prefill.
 - Draft CUDA graph: not reached (no beam on spec servers).
 - Decode CUDA graph: member rows are extra rows of the same decode forward, so the graph bucket is chosen by `reqs + member rows`. Each member row gets its leader's `encoder_lens`, so cross-attention reads the leader's encoder KV.
-- Async decode (launch-first lookahead): a batch that holds a live beam group runs synchronously, through the same `lookahead_eligible` gate that timestamped requests already use. Prefill batches with a beam leader also run synchronously. Greedy rows in such a batch lose the one-step overlap while the beam request is live. This needs a B200 measurement; a lookahead-safe version (select at launch, commit at resolve, as sglang's overlap path does) is the follow-up if the cost matters.
+- Async decode (launch-first lookahead): beam leaders are eligible. The launch half of a step selects on the device and advances the frontier, the logit-rule and repetition state and the KV remap; it queues one host copy of the selection and one of the remap behind an event (`HostCopyQueue`). The commit runs when the step resolves, tick-gated in SGLang's `commit_decode`, and reads those copies, so a group that a commit finishes has run one more step, which SGLang's coordinator discards. Nothing on the launch path reads the device: the member rows take their leader's lengths through one gather per tensor, the leader logits are kept with `index_select`, and the masks use `index_fill_`. Prefill batches with a beam leader still run synchronously.
 
 **3. Encoder cache.** One entry per request. The leader's prefill writes the cross-attention KV once; member rows alias the leader's `req_to_token` prefix (encoder slots plus decoder prompt), so there is no second encoder run, no second pre-LM cache entry, and no encoder KV copy. The decoded region is owned by the group and freed once at finish (`free_member_rows`).
 
@@ -46,13 +46,15 @@ What does not fit Whisper in omni:
 Per step, for each group with `k = beam_width` rows (one row at the leader's prefill step):
 
 1. `logprob = log_softmax(raw_logits)`, then mask with `suppress_tokens`, `begin_suppress_tokens` (first generated position only) and the timestamp rules. Masked tokens get `-inf`; the rest are not renormalized. This is the order HF uses (log-softmax, then logits processors).
-2. Each row contributes its top `2k` tokens. Ranking key: `cum_logprob[parent] + logprob + rate * (rank_within_parent % k)`. With `rate = 0` this is exactly HF's top-`2k` over `k x vocab`.
+2. Each row contributes its top `2k` tokens. Ranking key: `cum_logprob[parent] + logprob + rate * parent`, where `parent` is the parent row's index. Rows are in the previous step's ranking order, so `parent` is the parent beam's rank. With `beam_search_diversity_mode=rank` the bonus is `rate * (rank_within_parent % k)` instead. With `rate = 0` this is exactly HF's top-`2k` over `k x vocab`.
 3. Survivors: the first `k` non-EOS candidates in ranking order. They carry the raw cumulative log-prob (no bonus). A masked candidate, whose cumulative log-prob is `-inf`, neither survives nor finishes. When fewer than `k` candidates survive, as on the first step with timestamps when `max_initial_timestamp_index + 1 < k`, the empty slots repeat the first survivor at `-inf`: their rows keep decoding but never rank, as HF's `-1e9` initial beams do.
-4. Finished: EOS candidates among the top `k` ranks. Score = `raw_cum / len ** length_penalty`, with `len` counting the EOS and `length_penalty = 1.0` (HF default). The best `k` finished are kept.
-5. Stop when `k` hypotheses are finished and the best running beam's `raw_cum / len ** length_penalty` is not above the worst finished score (HF `early_stopping=False`), or at `max_new_tokens`, where the top `k` candidates are finished as `length`.
+4. Finished: EOS candidates among the top `k` ranks. Score = `raw_cum / len ** length_penalty`, with `len` counting the EOS and `length_penalty` from `beam_search_length_penalty` (default 1.0, HF's default; 0 ranks by the raw log-prob, TensorRT-LLM's default). The best `k` finished are kept.
+5. Stop at `max_new_tokens`, where the top `k` candidates are finished as `length`, or once `k` hypotheses are finished and `beam_search_early_stopping`, HF's `early_stopping`, says so. `false` (default): the best running beam's `raw_cum / len ** length_penalty` at its current length is not above the worst finished score. `true`: at once. `"never"`: the same check with `len = max_new_tokens` when `length_penalty > 0`. TensorRT-LLM's `early_stopping` 1 and above 1 behave as `true` and `"never"`; its 0 differs from `false` by scoring the step's best candidate, finished candidates and the diversity bonus included.
 6. Output: the best `k` finished hypotheses, sorted by score; each has text, `cum_logprob` (raw), `score` (length-normalized), and `finish_reason`. When the masks leave fewer than `k` hypotheses within `max_new_tokens`, the N-best is shorter, where HF pads it with `-1e9` placeholders.
 
 Selection is a fixed-shape tensor function with no host sync, like sglang's `joint_select`; the group state machine commits on the host after the step's D2H, where early stopping is decided.
+
+Repetition penalty: with `repetition_penalty` other than 1, step 1's log-probs are penalized as TensorRT-LLM's beam search (its penalty layer turns the logits into log-probs first when `beam_width > 1`) and HF's `RepetitionPenaltyLogitsProcessor` in beam search do: a token already in the row's sequence, decoder prompt included, has its log-prob multiplied by the penalty, and the row is not renormalized. The penalty comes before the suppress and timestamp rules, the order in which HF runs its processors, so the rule that forces a timestamp compares penalized scores. Each row's set of tokens is a device bool mask, gathered by parent index on every step like the timestamp state.
 
 Omni's greedy path does not apply `begin_suppress_tokens` today, while HF and openai-whisper do. The beam path applies it for parity; fixing greedy is a separate change.
 
@@ -66,9 +68,10 @@ Omni's greedy path does not apply `begin_suppress_tokens` today, while HF and op
 
 ## API
 
-- Whisper stage request params: `beam_width` (int, default 1) and `beam_search_diversity_rate` (float, default 0.0). Stage params are untyped, so a `beam_width` that is not an integer (such as `1.5` or `true`) or a diversity rate that is not a number gets 400 instead of being converted.
-- `/v1/audio/transcriptions` form fields: the same two names.
+- Whisper stage request params: `beam_width` (int, default 1), `beam_search_diversity_rate` (float, default 0.0), `beam_search_length_penalty` (float, default 1.0) and `beam_search_early_stopping` (`true`, `false` or `"never"`, default `false`). Stage params are untyped, so a `beam_width` that is not an integer (such as `1.5` or `true`), a diversity rate or length penalty that is not a number, or any other early-stopping value gets 400 instead of being converted.
+- `/v1/audio/transcriptions` form fields: the same four names; `beam_search_early_stopping` takes `true`, `false` or `never`.
 - Validation (400): `beam_width` above 16; with `beam_width > 1` also reject models whose transcription adapter has no beam-search capability (every model but Whisper), `temperature > 0`, `stream=true`, `detect_language`, chunked long audio, `/v1/audio/translations`, and speculative servers. A `beam_width` below 1 is a form validation error (422), like the other numeric form fields.
+- `repetition_penalty`, a shared sampling field, reaches both greedy and beam Whisper requests. Greedy requests go through SGLang's penalizer, which scales logits and counts generated tokens only; beam requests penalize log-probs and also count the decoder prompt, as TensorRT-LLM's beam search and HF do.
 - The HTTP checks run before the audio is decoded. The chunked-audio check uses the probed duration that decides chunking, so a beam request for long audio gets its 400 before it waits for a long-audio admission slot.
 - Response: OpenAI has no N-best field, so it is `sglext.n_best`, a list of `{text, cum_logprob, score, finish_reason}` in score order, present only when `beam_width > 1`. Top-level `text` stays the best hypothesis. `sglext` is the repo's existing home for fields outside the OpenAI schema.
 - `json` and `verbose_json` carry `sglext.n_best`. On HTTP, model timestamps come only with `srt` and `vtt`, which are plain text, so those return the best hypothesis only; a stage request with `segment_timestamps` and `beam_width` gets the timestamped N-best.

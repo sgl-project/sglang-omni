@@ -70,7 +70,7 @@ class MotionSession:
     is_input_ended: bool = False
     cursor: int | None = None
     speech: list[Speech] = field(default_factory=list)
-    interrupted_turns: set[int | None] = field(default_factory=set)
+    interrupted_turns: set[int] = field(default_factory=set)
     history: list[HistoryBlock] = field(default_factory=list)
     error: BaseException | None = None
     style: torch.Tensor | None = None
@@ -121,6 +121,7 @@ class MotionHooks(SessionHooks):
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
         self.warmed_up = threading.Event()
+        self.warm_up_error: Exception | None = None
         self.worker: threading.Thread | None = None
 
     def warm_up_serving_thread(self) -> None:
@@ -128,6 +129,11 @@ class MotionHooks(SessionHooks):
         with self.lock:
             self.start_worker(warm_up=True)
         self.warmed_up.wait()
+        error = self.warm_up_error
+        if error is not None:
+            raise error
+        else:
+            pass
 
     def start_worker(self, *, warm_up: bool) -> None:
         # Note (Junnan Li): Callers hold the lock.
@@ -242,16 +248,20 @@ class MotionHooks(SessionHooks):
             with self.lock:
                 session = self.sessions[session_identity]
                 cut = 0 if session.cursor is None else session.cursor
+                cut_turns = {event.turn}
                 for speech in session.speech:
                     if event.turn is None or speech.turn == event.turn:
                         shown = max(cut - speech.start, 0)
                         speech.audio = speech.audio[
                             : shown * self.resample_down // self.resample_up
                         ]
-                        session.interrupted_turns.add(speech.turn)
+                        cut_turns.add(speech.turn)
                     else:
                         pass
-                session.interrupted_turns.add(event.turn)
+                # note (ratish): Replies without a turn number cannot be told apart, so only numbered turns stay cut.
+                session.interrupted_turns |= {
+                    turn for turn in cut_turns if turn is not None
+                }
                 self.wake.notify_all()
         else:
             pass
@@ -481,7 +491,13 @@ class MotionHooks(SessionHooks):
 
     def generate_blocks(self, warm_up: bool) -> None:
         if warm_up:
-            self.warm_up()
+            try:
+                self.warm_up()
+            # note (ratish): The stage's start waits for this thread, so a failed warm-up is raised there and the thread ends.
+            except Exception as error:
+                self.warm_up_error = error
+                self.warmed_up.set()
+                return
         else:
             pass
         self.warmed_up.set()
@@ -508,23 +524,30 @@ class MotionHooks(SessionHooks):
                     assert work.session.fail is not None
                     work.session.fail(error)
                 continue
-            with self.lock:
-                for work, rows in zip(works, blocks):
-                    if self.sessions.get(work.session_identity) is work.session:
-                        assert work.session.emit is not None
-                        work.session.emit(
-                            TimedChunk(
-                                MOTION,
-                                work.start * 1000 / SESSION_INPUT_SAMPLE_RATE_HZ,
-                                BLOCK_MS,
-                                0,
-                                rows.tobytes(),
-                                format=SMPLH_FLAME_MOTION,
-                                turn=work.turn,
+            for work, rows in zip(works, blocks):
+                try:
+                    with self.lock:
+                        if self.sessions.get(work.session_identity) is work.session:
+                            assert work.session.emit is not None
+                            work.session.emit(
+                                TimedChunk(
+                                    MOTION,
+                                    work.start * 1000 / SESSION_INPUT_SAMPLE_RATE_HZ,
+                                    BLOCK_MS,
+                                    0,
+                                    rows.tobytes(),
+                                    format=SMPLH_FLAME_MOTION,
+                                    turn=work.turn,
+                                )
                             )
-                        )
-                    else:
-                        pass
+                        else:
+                            pass
+                # note (ratish): One thread serves every Session, so an error in a block or in its emit fails that Session and the thread serves the others.
+                except Exception as error:
+                    with self.lock:
+                        work.session.error = error
+                    assert work.session.fail is not None
+                    work.session.fail(error)
 
 
 def create_scheduler(

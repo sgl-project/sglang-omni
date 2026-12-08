@@ -23,6 +23,7 @@ from sglang_omni.audio.segmentation import UtteranceSegmenter
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.config.session_audio import StageGroup
+from sglang_omni.models.fishaudio_drama3.config import Drama3PipelineConfig
 from sglang_omni.models.streaming_cascade.alignment import AlignmentConfig
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
@@ -96,6 +97,7 @@ from sglang_omni.proto.streams import (
 )
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.session import SessionScheduler
+from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.cascade_backends import CHAT_MODEL
 from tests.unit_test.fixtures.cascade_fakes import QUIET, build, drain
@@ -112,6 +114,7 @@ PROFILE_NAMES = (
     "qwen3-asr-qwen3-tts-vivian",
     "qwen3-asr-qwen3-tts-vivian-dflash",
     "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+    "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
     "qwen3-asr-qwen3.8-27b-vivian-screen",
     "qwen3-asr-qwen3.8-27b-vivian-styles",
     "qwen3-asr-qwen3.8-27b-vivian-tts-tool",
@@ -2194,6 +2197,35 @@ async def test_openai_speech_refuses_audio_of_an_unnamed_rate(backends):
 
 
 @pytest.mark.asyncio
+async def test_a_drama3_service_speaks_the_drama3_profile_at_24_khz():
+    """A Drama 3 service failed every sentence of a cascade: it streams 44.1 kHz unless the request names another rate, which the node never did, and refuses any field its model does not take, such as the language every Qwen3-TTS profile sends."""
+    drama3 = SpeechRequestValidator(
+        default_model="fishaudio/drama-3",
+        supported_speech_fields=Drama3PipelineConfig.supported_speech_fields,
+    )
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = drama3.parse_raw_request(json.loads(request.content))
+        rate = body.sample_rate or 44100
+        return httpx.Response(
+            200,
+            content=np.full(rate // 10, 16384, dtype="<i2").tobytes(),
+            headers={"X-Sample-Rate": str(rate)},
+        )
+
+    profile = profile_config("qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool")
+    tts = build(profile.component_graph().node("tts").component.model_dump())
+    tts.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    outputs = await drain(
+        tts, [text_chunk("Hello.", 1, "English"), control_chunk(TURN_DONE, turn=1)]
+    )
+    played = [
+        np.frombuffer(o.payload, dtype="<f4") for o in outputs if o.modality == AUDIO
+    ]
+    assert sum(len(samples) for samples in played) == 2400  # 100 ms at 24 kHz
+
+
+@pytest.mark.asyncio
 async def test_realtime_probe_requests_models_over_http(backends):
     """The loopback server answers no realtime endpoint, so a passing probe asked for `/v1/models` over HTTP."""
     base_url = backends[0].component_graph().node("asr").component.base_url
@@ -2340,6 +2372,39 @@ async def test_running_transcript_cuts_an_utterance_at_commit_plus_tail():
         ("hello", False),
         ("hello", True),
     ]
+
+
+def test_the_one_gpu_inkling_profile_is_the_two_gpu_profile_with_every_model_on_gpu_0():
+    one_gpu = yaml.safe_load(
+        (
+            PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu/launch.yaml"
+        ).read_text()
+    )
+    two_gpu = yaml.safe_load(
+        (PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml").read_text()
+    )
+    assert one_gpu.pop("model_path") == str(
+        PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu"
+    )
+    two_gpu.pop("model_path")
+    one_gpu_services = {
+        service.pop("name"): service for service in one_gpu.pop("services")
+    }
+    two_gpu_services = {
+        service.pop("name"): service for service in two_gpu.pop("services")
+    }
+    # note (jeffro): The speech models start before the chat model, so their fractions of the free memory buy the budgets they have on the two-GPU profile's second GPU, as in the one-GPU MuseTalk profile.
+    assert list(one_gpu_services) == ["asr", "tts", "chat"]
+    for name, one_gpu_service in one_gpu_services.items():
+        assert one_gpu_service.pop("env") == {"CUDA_VISIBLE_DEVICES": "0"}
+        two_gpu_services[name].pop("env")
+    one_gpu_chat = one_gpu_services["chat"]["command"]
+    two_gpu_chat = two_gpu_services["chat"]["command"]
+    # note (jeffro): The one-GPU memory fit was measured with chat at 0.70.
+    assert one_gpu_chat.pop(one_gpu_chat.index("--mem-fraction-static") + 1) == "0.70"
+    two_gpu_chat.pop(two_gpu_chat.index("--mem-fraction-static") + 1)
+    assert one_gpu_services == two_gpu_services
+    assert one_gpu == two_gpu
 
 
 @pytest.mark.parametrize("profile", PROFILE_NAMES)
@@ -3003,6 +3068,7 @@ async def test_the_dialog_keeps_the_heard_sentences_and_the_heard_prefix_of_the_
         "qwen3-asr-qwen3-tts-vivian",
         "qwen3-asr-qwen3-tts-vivian-dflash",
         "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
         "qwen3-asr-qwen3.8-27b-vivian-screen",
         "qwen3-asr-qwen3.8-27b-vivian-styles",
         "qwen3-asr-qwen3.8-27b-vivian-tts-tool",

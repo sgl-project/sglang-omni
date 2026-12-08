@@ -26,6 +26,7 @@ from sglang_omni.models.ellsa2.formats import (
 )
 
 PACKET_MS = 200
+REJECTED_APPEND_RETRY_S = 0.01
 BLOCK_MS = 800
 FRAMES_PER_BLOCK = 24
 
@@ -48,6 +49,7 @@ class Record:
         self.audio: dict[object, list[tuple[float, float]]] = defaultdict(list)
         self.motion: list[tuple[float, object, float, int]] = []
         self.errors: list[str] = []
+        self.rejected_appends = 0
         self.reply_media_wait_ms = REPLY_MEDIA_WAIT_MS
 
     def add_audio(self, reply: object, seconds: float) -> None:
@@ -188,6 +190,7 @@ class Record:
             "motion_late_for_audio_ms": stats(late),
             "motion_behind_audio_on_arrival_ms": stats(behind),
             "errors": self.errors,
+            "rejected_appends": self.rejected_appends,
             "barge_in": barge_in,
             "motion_timeline": [
                 [round(arrived - self.began, 3), str(reply), t_ms]
@@ -311,6 +314,8 @@ async def session(url: str, stream, record: Record, settle_s: float) -> None:
         http.ws_connect(f"{url}/v1/session") as ws,
     ):
 
+        append_acceptances: asyncio.Queue[bool] = asyncio.Queue()
+
         async def send(index: int, packet: bytes, last: bool) -> None:
             chunk = {
                 "modality": "audio",
@@ -322,9 +327,15 @@ async def session(url: str, stream, record: Record, settle_s: float) -> None:
                 "eos": last,
                 "turn": None,
             }
-            await ws.send_bytes(
-                msgpack.packb({"op": "append", "chunk": chunk}, use_bin_type=True)
+            append_frame = msgpack.packb(
+                {"op": "append", "chunk": chunk}, use_bin_type=True
             )
+            await ws.send_bytes(append_frame)
+            # note (ratish): A unit the server rejects, its queue full behind a slow unit, is sent again; the next seq in its place ends the Session.
+            while not await append_acceptances.get():
+                record.rejected_appends += 1
+                await asyncio.sleep(REJECTED_APPEND_RETRY_S)
+                await ws.send_bytes(append_frame)
 
         async def receive() -> None:
             async for message in ws:
@@ -339,7 +350,11 @@ async def session(url: str, stream, record: Record, settle_s: float) -> None:
                         )
                     else:
                         pass
-                elif frame["op"] in ("error", "rejected"):
+                elif frame["op"] == "accepted":
+                    append_acceptances.put_nowait(True)
+                elif frame["op"] == "rejected":
+                    append_acceptances.put_nowait(False)
+                elif frame["op"] == "error":
                     record.errors.append(json.dumps(frame, default=str))
                 elif frame["op"] == "closed":
                     return
@@ -356,7 +371,16 @@ async def session(url: str, stream, record: Record, settle_s: float) -> None:
         else:
             pass
         reader = asyncio.create_task(receive())
-        await stream(send)
+        sender = asyncio.create_task(stream(send))
+        await asyncio.wait({sender, reader}, return_when=asyncio.FIRST_COMPLETED)
+        if reader.done():
+            # note (ratish): The sender waits for an answer to its last unit, which a Session that ended no longer sends.
+            sender.cancel()
+            reader.result()
+            record.errors.append("the session ended before the client closed it")
+            return
+        else:
+            sender.result()
         await asyncio.sleep(settle_s)
         await ws.send_bytes(msgpack.packb({"op": "close"}, use_bin_type=True))
         await asyncio.wait_for(reader, 120)

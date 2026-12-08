@@ -26,11 +26,15 @@ func remoteSettingsView(c *ui.Context, state *remoteViewState, actions remoteAct
 	caption(c, i18n.T("Voxt sends the language model the recognised or selected text, never your audio."))
 	llmWaitView(c, &state.Wait, actions, local.wait)
 	on := state.Switch
-	settingRow(c, "llm-switch", i18n.T("Switch models when one fails"), i18n.T("When a feature's language model fails or does not answer, Voxt asks the other language models in the order below, one after another, until one answers. Translate asks its own fallback model first. Each model asked, an external API too, receives the same request. A used-up plan does not switch."), func() {
+	settingRow(c, "llm-switch", i18n.T("Switch models when one fails"), i18n.T("When a feature's language model fails or does not answer, Voxt asks the other language models in the order below, one after another, until one answers. Translate asks the model below first, even with this off. Each model asked, an external API too, receives the same request. A used-up plan does not switch."), func() {
 		if ui.Switch(c.Key("llm-switch-switch"), &on).Label(i18n.T("Switch models when one fails")).Changed() {
 			actions.setLLMSwitch(on)
 		}
 	})
+	if first := state.TranslateFirst; first != nil {
+		value := first.Value // the setting is the truth; a change saves it
+		featureModelSelectRow(c, "llm-tl-first", i18n.T("Translate asks first"), i18n.T("Model Translate asks first when its language model fails"), &value, first, actions.selectFeatureFallback)
+	}
 	llmOrderList(c, state.Order, actions, &local.wait.order)
 	remoteProviderCards(c, &state.Cards, actions, width)
 	if ui.Button(c.Key("remote-debug"), i18n.T("Try prompts on a model…")).AlignSelf(ui.Start).Clicked() {

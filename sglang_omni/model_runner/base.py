@@ -15,7 +15,6 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeAlias
 
 import torch
-from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 from sglang.srt.utils.common import async_h2d, is_pin_memory_available
 
@@ -31,7 +30,7 @@ from sglang_omni.sampling.seed import (
     derive_sampling_seed,
     resolve_row_seed,
 )
-from sglang_omni.scheduling.beam_search import OmniBeamCoordinator
+from sglang_omni.scheduling.beam_search import OmniBeamCoordinator, capture_beam_logits
 from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
     RequestDataInput,
@@ -193,7 +192,7 @@ class ModelRunner(Generic[RequestDataInput]):
     speculative_verify_takes_logits_hooks: bool = False
     # True when the model's sampled DFlash or DSpark verify draws without the request seed.
     speculative_ignores_request_seed: bool = False
-    # True when the model's sampled DSpark verify filters the target distribution by min_p.
+    # True when the model's sampled DFlash or DSpark verify filters the target distribution by min_p.
     speculative_verify_applies_min_p: bool = False
     # True when apply_speculative_min_p drops each sampled verify row's tokens below min_p.
     # It is exact only when top_p is 1, so a request with a lower top_p is still refused.
@@ -502,6 +501,16 @@ class ModelRunner(Generic[RequestDataInput]):
                 schedule_batch,
                 scheduler_output.requests,
             )
+            if (
+                not is_prefill
+                and self.beam_coordinator is not None
+                and self.beam_coordinator.has_live_groups
+                and schedule_batch.beam_tail is not None
+            ):
+                # note (zhumengzhiren): finalize then waits once, after the group's staged copies, where each reader of the device ids would wait for the stream.
+                self.stage_token_ids(batch_result, batch_result.next_token_ids)
+            else:
+                pass
         return self.finalize(
             batch_result,
             forward_batch,
@@ -710,7 +719,7 @@ class ModelRunner(Generic[RequestDataInput]):
                 and self.beam_coordinator.has_live_groups
             ):
                 # Sampling rewrites the logits in place and covers only one row per request.
-                capture_pre_sample_logits(
+                capture_beam_logits(
                     schedule_batch, forward_batch, batch_result.logits_output
                 )
             else:
@@ -1204,6 +1213,15 @@ class ModelRunner(Generic[RequestDataInput]):
     ) -> None:
         """Called after prefill forward."""
 
+    def post_speculative_target_forward(
+        self,
+        result: GenerationBatchResult,
+        forward_batch: ForwardBatch,
+        schedule_batch: ScheduleBatch | None,
+        requests: list[SchedulerRequest],
+    ) -> None:
+        """Called after a target prefill (schedule_batch set) or verify forward a draft drives, before the draft reads it."""
+
     def post_decode(
         self,
         result: GenerationBatchResult,
@@ -1223,6 +1241,8 @@ class ModelRunner(Generic[RequestDataInput]):
         view and diverge from sync — gate those batches to sync. Over-gating only
         costs throughput, under-gating is a silent divergence. Runners override
         for other fallbacks.
+
+        A beam leader is eligible: its own sample is discarded, and the beam step selects on the device when it launches and commits after the step resolves.
         """
 
         def _history_free(req: Req) -> bool:
@@ -1233,7 +1253,6 @@ class ModelRunner(Generic[RequestDataInput]):
                 and sp.presence_penalty == 0.0
                 and sp.min_new_tokens == 0
                 and req.custom_logit_processor is None
-                and req.beam_group is None
             )
 
         return all(_history_free(req) for req in batch.reqs)

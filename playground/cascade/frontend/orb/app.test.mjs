@@ -15,7 +15,7 @@ const pageSource = readFileSync(new URL("./index.html", import.meta.url), "utf8"
 
 // The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock
 // and panelOptions what it constructed the panel with.
-function createApp(sessionOptions) {
+function createApp(sessionOptions, capabilities = null) {
   const sockets = [];
   const posted = [];
   const locks = [];
@@ -58,8 +58,11 @@ function createApp(sessionOptions) {
     ResizeObserver: class { observe() {} },
     Orb: class {},
     Settings: class {
-      constructor(ui, options) { panelOptions.push(options); }
-      async init() {}
+      constructor(ui, options) {
+        panelOptions.push(options);
+        this.capabilities = null;
+      }
+      async init() { this.capabilities = capabilities; }
       lock(locked) { locks.push(locked); }
       sessionOptions() { return sessionOptions; }
       micConstraint() { return {}; }
@@ -165,6 +168,22 @@ test("the page sends only output_modalities while the panel is empty and the cho
   });
 });
 
+test("a page whose server offers the ELLSA 2 motion port requests the body when it opens, and a page without the port requests none", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const requested = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    requested.push(url);
+    return { ok: false, text: async () => "no SMPL-X model" };
+  });
+  const options = { instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null };
+  createApp(options, { plugin_output_ports: [{ modality: "video", format: "jpeg_frame", params: {} }] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requested, []);
+  createApp(options, { plugin_output_ports: [{ modality: "motion", format: "smplh_flame_motion", params: { fps: 30 } }] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requested, ["/api/smplx_body"]);
+});
+
 test("with the ELLSA 2 motion port, the page queues a reply's motion frames and an interrupt drops the reply's motion", async () => {
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const { socket } = await firstSessionUpdate(app);
@@ -182,7 +201,7 @@ test("with the ELLSA 2 motion port, the page queues a reply's motion frames and 
 });
 
 test("with the ELLSA 2 motion port, a reply's audio waits for its first motion frame, and the motion after it is timed from the voice", async () => {
-  const motion = { modality: "motion", format: "smplh_flame_motion", params: { fps: 30, timeline: "input", follows_replies: true, reply_media_wait_ms: 1000 } };
+  const motion = { modality: "motion", format: "smplh_flame_motion", params: { fps: 30, follows_replies: true, reply_media_wait_ms: 1000 } };
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const { socket } = await firstSessionUpdate(app);
   socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [motion] } } } });

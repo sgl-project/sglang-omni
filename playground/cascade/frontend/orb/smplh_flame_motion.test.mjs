@@ -122,6 +122,41 @@ test("an interrupted reply's motion freezes on its last shown pose: its frames n
   assert.equal(view.due()[0], 0.75);
 });
 
+test("a page that draws nothing keeps one frame of the motion that came due, and shows it and its reply at the next draw", () => {
+  let now = 0;
+  const shown = [];
+  const view = new MotionView(null, { fetchBody: noBody, now: () => now, onReplyShown: (id) => shown.push(id) });
+  view.voiceStarted("resp_1");
+  for (let block = 0; block < 50; block += 1) {
+    now = block * 800;
+    view.push(chunk(block * 800, 24, "resp_1", (index, frame) => (index === 0 ? block * 24 + frame : 0)));
+  }
+  assert.equal(view.queue.length, 23);
+  assert.deepEqual(shown, []);
+  assert.equal(view.due()[0], 49 * 24);
+  assert.deepEqual(shown, ["resp_1"]);
+});
+
+test("a cut reply's frame that came due before a draw is not drawn and does not show the reply", () => {
+  const shown = [];
+  const view = new MotionView(null, { fetchBody: noBody, now: () => 0, onReplyShown: (id) => shown.push(id) });
+  view.voiceStarted("resp_1");
+  view.push(chunk(0, 24, "resp_1"));
+  view.drop("resp_1");
+  assert.equal(view.due(), null);
+  assert.deepEqual(shown, []);
+});
+
+test("a new conversation draws no frame of the last one and shows none of its replies", () => {
+  const shown = [];
+  const view = new MotionView(null, { fetchBody: noBody, now: () => 0, onReplyShown: (id) => shown.push(id) });
+  view.voiceStarted("resp_1");
+  view.push(chunk(0, 24, "resp_1"));
+  view.reset();
+  assert.equal(view.due(), null);
+  assert.deepEqual(shown, []);
+});
+
 test("a frame maps to SMPL-X as the reference renders it: body and hands keep their joints, the face takes the motion code", () => {
   const frame = new Float32Array(FEATURES_PER_FRAME).map((_, index) => index + 1);
   const smplx = smplxFrame(frame);
@@ -138,6 +173,21 @@ function canvas() {
   const context = new Proxy({}, { get: (target, name) => (name in target ? target[name] : (...args) => calls.push(name)), set: (target, name, value) => { target[name] = value; return true; } });
   return { calls, hidden: true, width: 640, height: 640, getContext: (type) => (type === "2d" ? context : null) };
 }
+
+test("a body that began loading before the first motion is not requested again by the motion", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const requests = [];
+  const fetchBody = () => {
+    requests.push("body");
+    return noBody();
+  };
+  const view = new MotionView(canvas(), { fetchBody, now: () => 0 });
+  view.loadBody();
+  view.push(chunk(0, 24));
+  await new Promise((resolve) => setImmediate(resolve));
+  view.push(chunk(800, 24));
+  assert.deepEqual(requests, ["body"]);
+});
 
 test("without the SMPL-X model, or with a body it cannot draw, the motion is drawn as a stick figure after one console line, and a reply's first frame still releases its audio", async (t) => {
   const info = t.mock.method(console, "info", () => {});

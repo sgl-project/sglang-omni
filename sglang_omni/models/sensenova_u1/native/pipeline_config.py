@@ -110,6 +110,12 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
     should_use_guidance: bool = True
     supports_cfg_parallel: bool = False
 
+    def get_supported_task_types(self) -> tuple[ModelTaskType, ...]:
+        if current_platform.is_xpu():
+            return (ModelTaskType.T2I,)
+        else:
+            return super().get_supported_task_types()
+
     def supports_dynamic_batching(self) -> bool:
         return True
 
@@ -138,10 +144,6 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
         return True
 
     def validate_server_args(self, server_args: ServerArgs) -> None:
-        if current_platform.is_npu():
-            raise ValueError("SenseNovaU1Pipeline does not support NPU devices.")
-        else:
-            pass
         if server_args.num_gpus != 1:
             raise ValueError(
                 "SenseNovaU1Pipeline currently supports num_gpus=1. "

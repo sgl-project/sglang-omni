@@ -13,12 +13,12 @@ The ELLSA 2 code and the `tsinghua-ee/ELLSA2` checkpoint are released under the 
 
 Install SGLang-Omni by following [Installation](../get_started/installation.md).
 
-The bundled profile `qwen3-asr-qwen3-tts-base-clone-motion` runs every model on one H100 80GB. Measured with the services and the cascade on two H100s:
+The bundled profile `qwen3-asr-qwen3-tts-base-clone-motion` runs every model on one H100 80GB. Measured there:
 
 | Runs | Measured memory |
 |---|---|
-| Qwen3-4B-Instruct-2507 (`chat`, port 8000), Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005) and the forced-alignment worker (port 8010), with ASR and TTS at 0.15 of the GPU each | 52.3 GB |
-| The cascade with the `ellsa2_motion` stage | 5.0 GB, of which 4.2 GB is the stage |
+| Qwen3-4B-Instruct-2507 (`chat`, port 8000), Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005) and the forced-alignment worker (port 8010), with `--mem-fraction-static 0.15` for ASR and TTS | 51.9 GB |
+| The cascade with the `ellsa2_motion` stage | 4.8 GB, of which 4.2 GB is the stage |
 
 Download the checkpoints:
 
@@ -80,7 +80,7 @@ python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090
 
 Once the terminal prints `Running on`, open <http://localhost:8090> and click **Start talking**. If the server is remote, first run `ssh -N -L 8090:127.0.0.1:8090 USER@SERVER` on your own machine; open the page through `localhost`, or the browser will not grant microphone access.
 
-When the first motion arrives, the page draws an SMPL-X body with the face's expression in place of the orb, posed in the browser with WebGL2 the way the reference renders ELLSA 2's SMPL-H pose and FLAME motion code: it fetches the body once from the playground, about 20 MB, and the browser keeps it for a day. The body moves while you speak and while the agent replies. Without the SMPL-X model, or in a browser without WebGL2, the page draws a stick figure and its console says why. When a reply starts, the page holds its audio until the reply's first motion frame is due, at most 1000 ms, and times the reply's motion from the start of its voice. Speak over a reply to interrupt it: the audio stops, the reply's motion the page has not shown is dropped, and the motion that follows the cut, which carries no reply, closes the reply.
+When the first motion arrives, the page draws an SMPL-X body with the face's expression in place of the orb, posed in the browser with WebGL2 the way the reference renders ELLSA 2's SMPL-H pose and FLAME motion code: it fetches the body once from the playground when the page opens, about 20 MB, and the browser keeps it for a day. Through an SSH tunnel that download shares one connection with the call, so a call started while the body is still downloading gets its first motion late. The body moves while you speak and while the agent replies. Without the SMPL-X model, or in a browser without WebGL2, the page draws a stick figure and its console says why. When a reply starts, the page holds its audio until the reply's first motion frame is due, at most 1000 ms, and times the reply's motion from the start of its voice. Speak over a reply to interrupt it: the audio stops, the reply's motion the page has not shown is dropped, and the motion that follows the cut, which carries no reply, closes the reply.
 
 ## Stage options
 
@@ -99,14 +99,14 @@ The port advertises `reply_media_wait_ms = 1000`, the latest a reply's first mot
 
 ## Performance
 
-Measured on H100s with the profile, a 5.9 s question over `/v1/realtime` and `/v1/session`:
+Measured on one H100 with the profile, a spoken question over `/v1/realtime` and `/v1/session`:
 
 | Metric | Value |
 |---|---|
 | Sessions within the 0.8 s block, stage alone, p95 | 64 at 0.16 s, 128 at 0.23–0.27 s, 176 at 0.51–0.68 s |
 | Stage memory per Session | about 155 MB |
-| Extra wait before a reply's audio for its first motion frame | 139–828 ms |
-| The interrupted reply's last motion after a barge-in / the closing motion | 0.10 s / 0.90 s |
+| Extra wait before a reply's audio for its first motion frame, one Session | 544 to 599 ms |
+| The interrupted reply's last motion before a barge-in / the closing motion after it | 0.11 s / 0.69 s |
 | Posed vertices against the reference's SMPL-X rendering | max 6.7e-7 m over 1800 recorded frames |
 
 ## Troubleshooting

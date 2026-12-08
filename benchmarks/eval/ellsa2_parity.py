@@ -150,7 +150,7 @@ def main() -> None:
         "--cudnn-attention",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="let the backbone's attention use cuDNN, as the reference does; bit-for-bit parity needs it",
+        help="let the backbone's attention, and the encoder's under sdpa, use cuDNN, as the reference does; bit-for-bit parity needs it",
     )
     parser.add_argument(
         "--kv-batch",
