@@ -34,10 +34,7 @@ from benchmarks.duplex.mpe.meeting_metrics import (
     score_meeting_reports,
 )
 from benchmarks.duplex.mpe.prompts import compute_prompt_sha256, render_judge_prompt
-from benchmarks.duplex.mpe.protocol import (
-    ScenarioTurnInput,
-    run_scenario_schedule,
-)
+from benchmarks.duplex.mpe.protocol import ScenarioTurnInput, run_scenario_schedule
 from benchmarks.eval.benchmark_duplex_mpe_meeting import (
     build_arg_parser,
     derive_meeting_seed,
