@@ -477,7 +477,6 @@ class OpenAIChatGenerator(Replier):
                 pass
 
     async def close(self) -> None:
-        await self.drop_prefetch()
         await self.client.aclose()
 
 
