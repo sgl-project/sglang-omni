@@ -24,13 +24,9 @@ from typing import Literal
 
 import numpy as np
 import soundfile
-from pydantic import BaseModel, ConfigDict, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, model_validator
 
-from benchmarks.dataset.duplex_mpe import (
-    DuplexMpeScenarioRecord,
-    DuplexMpeTurnRecord,
-    validate_safe_identifier,
-)
+from benchmarks.dataset.duplex_mpe import DuplexMpeScenarioRecord, DuplexMpeTurnRecord
 
 logger = logging.getLogger(__name__)
 

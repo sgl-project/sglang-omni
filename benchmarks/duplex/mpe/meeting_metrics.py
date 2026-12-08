@@ -19,7 +19,6 @@ from typing import Literal
 
 from pydantic import JsonValue
 
-from benchmarks.dataset.duplex_mpe import DuplexMpeScenarioRecord
 from benchmarks.dataset.duplex_mpe_meeting import MeetingScenarioRecord
 from benchmarks.duplex.mpe.metrics import (
     RESPONDED_TARGET_OUTCOMES,
