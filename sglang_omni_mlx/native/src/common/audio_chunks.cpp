@@ -3,33 +3,43 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <type_traits>
 
 namespace omni_common {
 
-size_t QuietestAudioPosition(const std::vector<float> &samples,
-                             size_t start_sample, size_t end_sample,
-                             size_t window_samples) {
+namespace {
+
+template <typename Energy>
+size_t FindQuietestAudioPosition(const std::vector<float> &samples,
+                                 size_t start_sample, size_t end_sample,
+                                 size_t window_samples) {
   if (start_sample > end_sample || end_sample > samples.size() ||
       window_samples == 0 || window_samples > end_sample - start_sample) {
     throw std::invalid_argument("the energy window must fit the audio range");
   } else {
   }
   const size_t window_count = end_sample - start_sample - window_samples + 1;
-  const float inverse_window = 1.0f / static_cast<float>(window_samples);
-  float window_sum = 0.0f;
+  constexpr bool normalize_energy = std::is_same_v<Energy, float>;
+  const Energy inverse_window =
+      normalize_energy ? Energy{1} / static_cast<Energy>(window_samples)
+                       : Energy{1};
+  Energy window_sum = 0;
   for (size_t i = 0; i < window_samples; ++i) {
-    const float square = samples[start_sample + i] * samples[start_sample + i];
+    const Energy sample = samples[start_sample + i];
+    const Energy square = sample * sample;
     window_sum += square;
   }
-  float minimum_energy = window_sum * inverse_window;
+  Energy minimum_energy =
+      normalize_energy ? window_sum * inverse_window : window_sum;
   size_t minimum_index = 0;
   for (size_t i = 1; i < window_count; ++i) {
-    const float leaving = samples[start_sample + i - 1];
-    const float entering = samples[start_sample + i + window_samples - 1];
-    const float entering_square = entering * entering;
-    const float leaving_square = leaving * leaving;
+    const Energy leaving = samples[start_sample + i - 1];
+    const Energy entering = samples[start_sample + i + window_samples - 1];
+    const Energy entering_square = entering * entering;
+    const Energy leaving_square = leaving * leaving;
     window_sum += entering_square - leaving_square;
-    const float energy = window_sum * inverse_window;
+    const Energy energy =
+        normalize_energy ? window_sum * inverse_window : window_sum;
     if (energy < minimum_energy) {
       minimum_energy = energy;
       minimum_index = i;
@@ -37,6 +47,15 @@ size_t QuietestAudioPosition(const std::vector<float> &samples,
     }
   }
   return start_sample + minimum_index + window_samples / 2;
+}
+
+} // namespace
+
+size_t QuietestAudioPosition(const std::vector<float> &samples,
+                             size_t start_sample, size_t end_sample,
+                             size_t window_samples) {
+  return FindQuietestAudioPosition<float>(samples, start_sample, end_sample,
+                                          window_samples);
 }
 
 std::vector<std::pair<size_t, size_t>>
@@ -68,8 +87,8 @@ BoundedEnergyCutChunks(const std::vector<float> &samples,
         std::min(search_samples, search_end_sample - start_sample);
     const size_t cut_sample =
         search_end_sample - search_start_sample > window_samples
-            ? std::max(start_sample + 1,
-                       QuietestAudioPosition(samples, search_start_sample,
+            ? std::max(start_sample + 1, FindQuietestAudioPosition<double>(
+                                             samples, search_start_sample,
                                              search_end_sample, window_samples))
             : search_end_sample;
     chunks.emplace_back(start_sample, cut_sample);

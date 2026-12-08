@@ -2,6 +2,8 @@
 
 The opt-in benchmark measures native Qwen3-ASR through HTTP or its realtime WebSocket, and Parakeet through HTTP. It reports transcription quality alongside memory and elapsed time.
 
+The bounded quiet-window planner compares rolling squared-sample sums in double precision. Float32 rounding can shift these cuts in older builds, which can change transcripts or segment timestamps on long inputs. Cohere Transcribe and MOSS keep their direct float32 mean-square search. Parakeet's explicit five-second Swift parity mode uses fixed overlapping windows.
+
 ## Run
 
 Build the native runtime with sglang_omni_mlx/native/scripts/build_runtime.sh, install ci/requirements.lock into a Python 3.12 environment, and provision the frozen corpus and Qwen3-ASR-0.6B-4bit using ci/provision.py. Then run this from the repository root:
