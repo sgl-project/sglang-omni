@@ -27,11 +27,22 @@ from transformers import (
 from sglang_omni.modules.ming_audio.flow.aggregator import Aggregator
 from sglang_omni.modules.ming_audio.flow.cfm import CFM, get_epss_timesteps
 from sglang_omni.modules.ming_audio.flow.dit import DiT
+from sglang_omni.modules.ming_audio.flow.modules import is_flash_attn_available
 from sglang_omni.modules.ming_audio.vae.configuration_audio_vae import AudioVAEconfig
 from sglang_omni.modules.ming_audio.vae.modeling_audio_vae import AudioVAE
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.utils.audio_features import cached_fbank
+
+
+def apply_attention_backend_fallback(configuration: TalkerConfig) -> None:
+    """Use the torch attention backend on Ascend, where flash_attn is unavailable."""
+    if current_platform.is_npu() and not is_flash_attn_available():
+        configuration.aggregator.attn_backend = "torch"
+        configuration.flowmodel.attn_backend = "torch"
+    else:
+        pass
+
 
 TTS_PROMPT = "Please generate speech based on the following description.\n"
 MINIMUM_DECODE_STEPS = 3
@@ -267,6 +278,7 @@ class Ming3SpeechGenerator:
         configuration = TalkerConfig.model_validate_json(
             (path / "config.json").read_text()
         )
+        apply_attention_backend_fallback(configuration)
         language_config = Qwen2Config.from_pretrained(
             path / "llm", attn_implementation="sdpa"
         )
