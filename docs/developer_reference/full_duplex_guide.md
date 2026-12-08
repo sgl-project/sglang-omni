@@ -325,7 +325,7 @@ PYTHONPATH=. aligner-venv/bin/python examples/streaming_cascade/alignment_worker
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone/launch.yaml --enable-realtime --port 8765
 ```
 
-The server starts the profile's `services` in order and waits for each, reuses a service already answering on its port, and starts the cascade once every service and the worker answer; stopping the server stops the services it started. The cascade listens on 8765 because the profile's language model takes 8000. The server is ready when the capabilities on port 8765 contain `"interaction":"turn_based"`.
+This base-clone profile starts its `services` in order because it uses the default `sequential` service startup policy. The server reuses a service already answering on its port and starts the cascade once every service and the worker answer; stopping the server stops only the services it started. The cascade listens on 8765 because the profile's language model takes 8000. The server is ready when the capabilities on port 8765 contain `"interaction":"turn_based"`.
 
 To run without the worker, switch the aligner on the command line: `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""` for a Qwen3-ASR profile, `--session_nodes.aligner.method sentence --session_nodes.aligner.alignment_url ""` for a Nemotron profile. Any other profile field is overridden the same way. To use a language model you already run, remove the `chat` entry from the profile's `services` and set both `--session_nodes.llm.base_url` (such as `http://127.0.0.1:9000/v1`) and `--session_nodes.llm.model`; with only `base_url`, the server still starts the profile's chat service and the node still asks for the profile's model. {ref}`Services you run elsewhere <services-you-run-elsewhere>` has the details; [Streaming Cascade Reference](#streaming-cascade-reference) lists every setting, the cascade protocol and the settings that cannot be combined.
 
@@ -357,7 +357,7 @@ sed -e 's/"0.85"/"0.60"/' -e 's/"0.08"/"0.22"/' -e 's/"0.12"/"0.40"/' \
   examples/streaming_cascade/profiles/qwen3-asr-qwen3.8-27b-vivian-tts-tool/launch.yaml > /tmp/tts-tool-one-gpu.yaml
 ```
 
-Each fraction is a share of the GPU memory that is still free when its service starts, and the server starts the services in the order of the table. On one GPU, the later services therefore need larger shares than on a GPU of their own. With the shipped 0.08, the recognizer ran out of KV cache on one H200.
+Each fraction is a share of the GPU memory that is still free when its service starts. In the two-GPU profile, `chat` and `asr` can start together, then `tts` waits for `asr` because they share GPU 1. The one-GPU copy keeps the listed service order, so later services need larger shares than on a GPU of their own. With the shipped 0.08, the recognizer ran out of KV cache on one H200.
 
 Start the alignment worker beside the speech models, with `--device cuda:1` on two GPUs or `--device cuda:0` on one H200, and wait until its `/health` answers `{"status":"ready"}`:
 
@@ -1508,7 +1508,7 @@ Each input is a 16 kHz mono signed 16-bit PCM WAV. The command runs the cascade 
 
 ### Services and Launch Modes
 
-The server starts the profile's `services` one after another, in the order they are listed, before it starts the cascade. For each entry it first requests `http://127.0.0.1:<port>/v1/models`: a service that answers 200 is reused and left running when the server stops, and the log shows `service 'tts' already serving on :8005`. Otherwise it runs `command` with its own environment plus the entry's `env`, where a `CUDA_VISIBLE_DEVICES` counts into the server's own as {ref}`Several GPUs <several-gpus>` describes, in the directory `sgl-omni serve` was started from, and polls the port every second for up to 600 s. A service that exits first fails the start with `service '<name>' exited with code <n> before :<port> answered`; one that does not answer in time fails it with `service '<name>' did not answer on :<port> within 600 s`. The cascade itself must then start within `SGLANG_OMNI_STARTUP_TIMEOUT` seconds (default 600).
+The default `sequential` policy starts the profile's `services` one after another in YAML order, so custom profiles keep their existing behavior unless they opt in. For `gpu_aware`, the launcher compares resolved effective GPU sets after mapping numeric service IDs through the caller's `CUDA_VISIBLE_DEVICES`, as {ref}`Several GPUs <several-gpus>` describes. Comparable disjoint sets may start together; overlapping sets preserve YAML order and wait for the earlier service to become ready. Parallel startup is supported only for non-negative numeric IDs under a consistent `CUDA_DEVICE_ORDER` (`FASTEST_FIRST` when unset or `PCI_BUS_ID`); UUIDs, MIG identifiers, mixed formats, missing or malformed visibility, and inconsistent or unsupported orders keep the entire service list sequential. `mem_fraction_static` still measures memory available when each engine initializes, so same-GPU ordering and sizing semantics do not change. For each entry, the launcher first requests `http://127.0.0.1:<port>/v1/models`: a service that answers 200 is reused and left running when the server stops, and the log shows `service 'tts' already serving on :8005`. Otherwise it runs `command` with its own environment plus the entry's `env`, in the directory `sgl-omni serve` was started from, and polls the port every second for up to 600 s from process launch. A service that exits first fails the start with `service '<name>' exited with code <n> before :<port> answered`; one that does not answer in time fails it with `service '<name>' did not answer on :<port> within 600 s`. The cascade starts only after all required services are ready and must itself start within `SGLANG_OMNI_STARTUP_TIMEOUT` seconds (default 600).
 
 While the server runs, a service it started that exits stops the server with `service '<name>' exited with code <n>`. Stopping the server sends SIGTERM to every service it started and SIGKILL to any still running 15 s later.
 
@@ -1606,7 +1606,8 @@ A setting comes from one of three places: the profile file, read at launch; comm
 | --- | --- | --- |
 | `config_cls` | required | `StreamingCascadePipelineConfig` selects the cascade. |
 | `model_path` | required | The deployment's name: the id `/v1/models` reports and the realtime model name, unless `sgl-omni serve --model-name` sets another. |
-| `services` | `[]` | The services to start, in order (see below). |
+| `services` | `[]` | The services to start before the cascade; their readiness dependencies follow `service_startup_policy`. |
+| `service_startup_policy` | `sequential` | `sequential` preserves YAML order. `gpu_aware` allows services with proven-disjoint GPU sets to start concurrently; shared or unresolved placement retains sequential ordering. |
 | `session_nodes` | required | The nodes of the conversation, by name. |
 | `session_publish` | required | Per node, the formats that reach the client. |
 | `stages` | none | Settings of stage routes by stage name, such as `asr: {gpu: 0}` or `vad: {factory: {silence_duration_ms: 800}}`. |

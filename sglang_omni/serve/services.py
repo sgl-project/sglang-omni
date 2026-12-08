@@ -9,9 +9,14 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from typing import Literal
 
 from sglang_omni.config.schema import ServiceConfig
-from sglang_omni.utils.gpu_memory import narrow_visible_devices
+from sglang_omni.utils.gpu_memory import (
+    narrow_visible_devices,
+    parse_cuda_visible_devices,
+    resolve_gpu_resource_sets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,20 +37,109 @@ def is_serving(port: int) -> bool:
 
 
 class ServiceProcesses:
-    """A pipeline's services, started in order and stopped together."""
+    """A pipeline's services, started by policy and stopped together."""
 
-    def __init__(self, services: list[ServiceConfig]) -> None:
+    def __init__(
+        self,
+        services: list[ServiceConfig],
+        service_startup_policy: Literal["sequential", "gpu_aware"] = "sequential",
+    ) -> None:
         self.services = services
+        self.service_startup_policy = service_startup_policy
         self.started: list[tuple[ServiceConfig, subprocess.Popen[bytes]]] = []
+        self.ready_pids: set[int] = set()
 
     async def __aenter__(self) -> "ServiceProcesses":
+        if not self.services:
+            return self
+        else:
+            pass
+
+        dependencies = self.startup_dependencies()
+        tasks: dict[int, asyncio.Task[None]] = {}
+        for service_index, service in enumerate(self.services):
+            predecessors = [tasks[index] for index in dependencies[service_index]]
+            tasks[service_index] = asyncio.create_task(
+                self.start_after(service, predecessors)
+            )
+        watch_task = asyncio.create_task(self.watch())
+        pending = set(tasks.values())
         try:
-            for service in self.services:
-                await self.start(service)
+            while pending:
+                completed, _ = await asyncio.wait(
+                    pending | {watch_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if watch_task in completed:
+                    watch_task.result()
+                    raise RuntimeError("service watcher stopped during startup")
+                else:
+                    pass
+                for task in completed:
+                    if task in pending:
+                        pending.remove(task)
+                        task.result()
+                    else:
+                        pass
         except BaseException:
+            for task in tasks.values():
+                task.cancel()
+            watch_task.cancel()
+            await asyncio.gather(*tasks.values(), watch_task, return_exceptions=True)
             await self.stop()
             raise
-        return self
+        else:
+            watch_task.cancel()
+            await asyncio.gather(watch_task, return_exceptions=True)
+            return self
+
+    async def start_after(
+        self, service: ServiceConfig, predecessors: list[asyncio.Task[None]]
+    ) -> None:
+        for predecessor in predecessors:
+            try:
+                await predecessor
+            except Exception:
+                # The supervisor reports this failure; don't launch dependents.
+                return
+            else:
+                pass
+        await self.start(service)
+
+    def startup_dependencies(self) -> list[list[int]]:
+        if self.service_startup_policy == "sequential":
+            return [
+                list(range(service_index))
+                for service_index in range(len(self.services))
+            ]
+        else:
+            pass
+
+        device_sets = []
+        for service in self.services:
+            effective_env = {**os.environ, **service.env}
+            devices = parse_cuda_visible_devices(
+                effective_env.get("CUDA_VISIBLE_DEVICES")
+            )
+            device_sets.append(devices if devices else None)
+        resource_sets = resolve_gpu_resource_sets(device_sets)
+        if resource_sets is None:
+            return [
+                list(range(service_index))
+                for service_index in range(len(self.services))
+            ]
+        else:
+            pass
+
+        dependencies = []
+        for service_index, resources in enumerate(resource_sets):
+            dependencies.append(
+                [
+                    earlier_index
+                    for earlier_index in range(service_index)
+                    if resources & resource_sets[earlier_index]
+                ]
+            )
+        return dependencies
 
     async def __aexit__(self, *exc_info: object) -> None:
         await self.stop()
@@ -94,12 +188,13 @@ class ServiceProcesses:
                 )
             else:
                 await asyncio.sleep(POLL_INTERVAL_S)
+        self.ready_pids.add(process.pid)
         logger.info("service %r serving on :%d", service.name, service.port)
 
     async def watch(self) -> None:
         while True:
             for service, process in self.started:
-                if process.poll() is not None:
+                if process.pid in self.ready_pids and process.poll() is not None:
                     raise RuntimeError(
                         f"service {service.name!r} exited with code {process.returncode}"
                     )
@@ -128,3 +223,4 @@ class ServiceProcesses:
                 os.killpg(process.pid, signal.SIGKILL)
                 await asyncio.to_thread(process.wait)
         self.started = []
+        self.ready_pids.clear()
