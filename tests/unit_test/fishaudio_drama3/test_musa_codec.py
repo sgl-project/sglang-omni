@@ -5,8 +5,9 @@ import torch
 
 @pytest.mark.accelerator
 @pytest.mark.parametrize("frames", [8, 32])
+@pytest.mark.parametrize("head_dim,n_head", [(64, 2), (128, 1), (256, 1)])
 @torch.inference_mode()
-def test_musa_fused_codec_preserves_window(frames):
+def test_musa_fused_codec_preserves_window(frames, head_dim, n_head):
     if not hasattr(torch, "musa") or not torch.musa.is_available():
         pytest.skip("requires MUSA")
     from flash_attn_3.interface import flash_attn_func
@@ -21,13 +22,14 @@ def test_musa_fused_codec_preserves_window(frames):
     )
 
     torch.manual_seed(114)
-    config = ModelArgs(n_layer=2, n_head=2, dim=128, intermediate_size=384)
+    dim = head_dim * n_head
+    config = ModelArgs(n_layer=2, n_head=n_head, dim=dim, intermediate_size=384)
     module = (
-        WindowLimitedTransformer(config, input_dim=128, window_size=8)
+        WindowLimitedTransformer(config, input_dim=dim, window_size=8)
         .eval()
         .to(device="musa", dtype=torch.float16)
     )
-    inputs = torch.randn(2, 128, frames, device="musa", dtype=torch.float16)
+    inputs = torch.randn(2, dim, frames, device="musa", dtype=torch.float16)
     fused = codec_transformer(module)
     assert isinstance(fused, CodecTransformer)
     assert fused.mate_attention is flash_attn_func

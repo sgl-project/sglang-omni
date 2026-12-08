@@ -183,13 +183,11 @@ def fused_transformer_unsupported_reason(module: nn.Module) -> str | None:
         return "Triton is not installed"
     elif device.type not in ("cuda", "musa"):
         return f"unsupported codec transformer device: {device}"
-    elif device.type == "musa" and (
-        module.norm.weight.dtype not in (torch.float16, torch.bfloat16)
-        or config.head_dim != 64
+    elif device.type == "musa" and module.norm.weight.dtype not in (
+        torch.float16,
+        torch.bfloat16,
     ):
-        return (
-            "MUSA fused codec attention is enabled for FP16/BF16 and head dimension 64"
-        )
+        return "MUSA fused codec attention requires FP16 or BF16"
     elif device.type == "musa" and find_spec("flash_attn_3") is None:
         return "the MUSA FA3 wrapper is not installed"
     elif module.training:
