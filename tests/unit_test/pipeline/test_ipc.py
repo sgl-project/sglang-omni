@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 import sglang_omni.pipeline.mp_runner as mp_runner
 import sglang_omni.pipeline.runtime_config as runtime_config
 from sglang_omni.config.schema import (
+    CommConfig,
     CustomVoiceConfig,
     EndpointsConfig,
     EngineStageConfig,
@@ -389,6 +390,30 @@ def test_coordinator_cap_follows_an_entry_stage_that_admits_requests(
         resolve_coordinator_max_in_flight(config, logical_process_plan=plan)
         == expected_max_in_flight
     )
+
+
+def test_build_comm_config_includes_prealloc_timeout_s() -> None:
+    default_stage = StageConfig(
+        name="decode",
+        process="pipeline",
+        factory_path=f"{__name__}.noop_factory",
+        terminal=True,
+    )
+    assert runtime_config.build_comm_config(default_stage)["prealloc_timeout_s"] == 60.0
+
+    custom_stage = StageConfig(
+        name="decode",
+        process="pipeline",
+        factory_path=f"{__name__}.noop_factory",
+        terminal=True,
+        comm=CommConfig(prealloc_timeout_s=15.5, credits=4),
+    )
+    built = runtime_config.build_comm_config(custom_stage)
+    assert built["prealloc_timeout_s"] == 15.5
+    assert built["credits"] == 4
+
+    with pytest.raises(ValueError):
+        CommConfig(prealloc_timeout_s=0.0)
 
 
 @pytest.mark.asyncio
