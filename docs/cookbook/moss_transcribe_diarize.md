@@ -152,7 +152,7 @@ SGLang selects the XPUGraph backend on XPU. The B60 validation uses
 `mem_fraction_static=0.70` to leave enough memory for all eight encoder graph
 buckets; `0.80` leaves too little graph-capture headroom on a 24 GB card.
 
-**Ascend NPU**
+### Ascend NPU
 
 ```bash
 sgl-omni serve \
