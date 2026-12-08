@@ -3756,7 +3756,7 @@ async def test_a_commit_after_a_pause_transcribes_the_whole_utterance():
     ]
 
 
-# Event loop turns after a pause's transcript went out; a judge request, when one is due, leaves within the first of them.
+# note (wenyao): Event loop turns after a pause's transcript went out; a judge request, when one is due, leaves within the first of them.
 JUDGE_REQUEST_LOOP_TURNS = 20
 
 

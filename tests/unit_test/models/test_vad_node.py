@@ -342,9 +342,8 @@ def test_a_short_silence_pauses_the_speech_inside_the_graph_and_the_stop_ends_at
 
 
 SPEECH, SILENCE = 5000, 0
-# A session whose audio starts off the sample grid, as a Session's input timeline may.
+# note (wenyao): A session whose audio starts off the sample grid, as a Session's input timeline may.
 ORIGIN_MS = 1000.1
-# The mark for the pause of an utterance whose speech ends 512 ms in: it may end after 600 ms of silence.
 MARK = pause_complete_chunk(ORIGIN_MS + 512, 600)
 PAUSED = [SPEECH] * 5 + [SILENCE] * 4
 
