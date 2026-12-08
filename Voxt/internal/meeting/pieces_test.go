@@ -44,7 +44,8 @@ func TestPlanPiecesAsDictation(t *testing.T) {
 				inPause = true
 			}
 		}
-		if c.End != speech[len(speech)-1].End && !inPause {
+		// Pad 0 is the default 120 ms: the last piece ends just after the speech.
+		if c.End < speech[len(speech)-1].End && !inPause {
 			t.Errorf("piece %d ends inside speech at %d", i, c.End)
 		}
 	}
