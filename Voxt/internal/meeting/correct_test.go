@@ -249,20 +249,16 @@ func TestLiveTranslationFindsItsLine(t *testing.T) {
 }
 
 // failAfterChat fails from request n+1 on.
-type failAfterChat struct {
+// failTextChat fails the requests that carry the text fail: batches are
+// asked together, so which one arrives second is up to the scheduler.
+type failTextChat struct {
 	inner *fixingChat
-	n     int
+	fail  string
 	err   error
-	mu    sync.Mutex
-	calls int
 }
 
-func (f *failAfterChat) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
-	f.mu.Lock()
-	f.calls++
-	c := f.calls
-	f.mu.Unlock()
-	if c > f.n {
+func (f *failTextChat) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if strings.Contains(req.Messages[len(req.Messages)-1].Content, f.fail) {
 		return llm.Response{}, f.err
 	}
 	return f.inner.Chat(ctx, req)
@@ -304,9 +300,10 @@ func TestCorrectTranscriptBatchFailureKeepsOtherBatches(t *testing.T) {
 	for i := 0; i <= correctBatchLines; i++ {
 		segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, StartMS: int64(i * 1000), EndMS: int64(i*1000 + 900), Text: "Box line"})
 	}
+	segs[correctBatchLines].Text = "Box last"
 	m, repo, chat := correctFixture(t, segs...)
 	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) {
-		return &failAfterChat{inner: chat, n: 1, err: errors.New("the model stopped")}, nil
+		return &failTextChat{inner: chat, fail: "Box last", err: errors.New("the model stopped")}, nil
 	}
 	ctx := context.Background()
 	if err := m.CorrectTranscript(ctx, "m"); err == nil {
@@ -319,7 +316,7 @@ func TestCorrectTranscriptBatchFailureKeepsOtherBatches(t *testing.T) {
 	for _, s := range got {
 		want := "Voxt line"
 		if s.Idx == correctBatchLines {
-			want = "Box line" // the failed batch's line stays as recognised
+			want = "Box last" // the failed batch's line stays as recognised
 		}
 		if s.Text != want {
 			t.Fatalf("line %d: %q, want %q", s.Idx, s.Text, want)

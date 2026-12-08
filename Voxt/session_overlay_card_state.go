@@ -457,10 +457,15 @@ func (a *app) sessionCardProjectionInput() sessionCardProjectionInput {
 		kind = snapshot.Kind
 	}
 	input := sessionCardProjectionInput{
-		Snapshot: snapshot, Answer: a.answer, Sessions: a.sessionChips(), Empty: a.emptyCard, KeepsHistory: a.prefs.Privacy.KeepHistory,
+		Snapshot: snapshot, Answer: a.answer, Empty: a.emptyCard, KeepsHistory: a.prefs.Privacy.KeepHistory,
 		Own: a.cardSessionLive(), Writing: a.writingAnswer(),
 		HideLiveText: a.prefs.Overlay.HideLiveText, ShownDraft: a.shownDraft(snapshot),
 		SizeStep: a.prefs.Features.CardSize(string(kind)), Frame: a.cardFrame(string(kind)), BoxSessionID: a.boxSessionID(), BoxThumbnailCount: len(a.box.thumbs),
+	}
+	if a.inSession(kind) {
+		// A card outside the sessions (Translate's, card off) shows no
+		// session row: it is in none of them (wall 177).
+		input.Sessions = a.sessionChips()
 	}
 	if !a.answer.open {
 		input.Chat = a.boxWriting() // the first turn, sent, above its answer

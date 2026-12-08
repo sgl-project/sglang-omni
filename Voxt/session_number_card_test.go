@@ -40,14 +40,32 @@ func TestNoSessionNumberWithoutCard(t *testing.T) {
 	}
 }
 
-// TestCardlessTranslateTitlesWhenItLandsOnACard: Translate with its card
-// off still answers on a card when the target cannot take typing; that
-// card belongs to the session, so the session gets its title.
-func TestCardlessTranslateTitlesWhenItLandsOnACard(t *testing.T) {
+// TestCardlessTranslateCardStaysOutOfTheSession: Translate with its card
+// off still answers on a card when the target cannot take typing (text on
+// a web page), so the translation can be read. That card is outside the
+// sessions (wall 177): it neither titles the session nor is saved as its
+// card; the session's own card, set under it, is.
+func TestCardlessTranslateCardStaysOutOfTheSession(t *testing.T) {
 	a := &app{slots: []parkedSlot{{id: 0, title: "earlier"}, {id: 1}}, slot: 1}
 	a.prefs.Features.SessionsOn = true
-	a.titleSession(session.Snapshot{ID: "run", Kind: store.KindTranslate, State: session.Done, Card: true, Raw: "what I said"})
-	if title := a.slots[1].title; title == "" {
-		t.Error("a Translate answer on a card left its session untitled")
+	a.titleSession(session.Snapshot{ID: "run", Kind: store.KindTranslate, State: session.Done, Card: true, Selection: "Good morning"})
+	if title := a.slots[1].title; title != "" {
+		t.Errorf("a Translate card with the card off titled the session %q", title)
+	}
+}
+
+// TestCardlessTranslateCardShowsNoSessionRow: the session row marks the
+// card's session; a Translate card shown with its card off is in none, so
+// it has no row, while a Rewrite card keeps its row.
+func TestCardlessTranslateCardShowsNoSessionRow(t *testing.T) {
+	a := &app{slots: []parkedSlot{{id: 0, title: "earlier"}, {id: 1, title: "now"}}, slot: 1}
+	a.prefs.Features.SessionsOn = true
+	a.answer = answerCard{open: true, id: "tr", conv: "tr", kind: store.KindTranslate, text: "早上好"}
+	if got := a.sessionCardProjectionInput().Sessions; len(got) != 0 {
+		t.Errorf("the Translate card shows the session row %+v", got)
+	}
+	a.answer.kind = store.KindRewrite
+	if got := a.sessionCardProjectionInput().Sessions; len(got) != 2 {
+		t.Errorf("the Rewrite card shows %d sessions, want 2", len(got))
 	}
 }
