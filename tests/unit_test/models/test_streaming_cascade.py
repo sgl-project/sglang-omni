@@ -2675,150 +2675,104 @@ def test_tentative_recovery_sources_are_derived_only_for_supported_profiles():
     assert unsupported.tentative_barge_in_sources is None
 
 
+def recovery_profile_data(
+    profile: str = "qwen3-asr-qwen3-tts-vivian",
+) -> dict:
+    return yaml.safe_load((PROFILES / profile / "launch.yaml").read_text())
+
+
+def load_recovery_profile(tmp_path: Path, data: dict) -> StreamingCascadePipelineConfig:
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return ConfigManager.from_file(str(path)).config
+
+
 @pytest.mark.parametrize(
-    (
-        "profile",
-        "source",
-        "consumer",
-        "mutation",
-        "event",
-        "extra_recognizer",
-        "expected",
-    ),
+    ("consumer", "source"),
     [
-        (
-            "qwen3-asr-qwen3-tts-vivian",
-            "vad:session",
-            "asr",
-            "lossy",
-            None,
-            False,
-            False,
-        ),
-        (
-            "qwen3-asr-qwen3-tts-vivian",
-            "vad:session",
-            "dialog",
-            "lossy",
-            None,
-            False,
-            False,
-        ),
-        ("qwen3-asr-qwen3-tts-vivian", "asr", "dialog", "lossy", None, False, False),
-        (
-            "qwen3-asr-qwen3-tts-vivian",
-            "vad",
-            "llm",
-            "control",
-            SPEECH_STARTED,
-            False,
-            False,
-        ),
-        (
-            "qwen3-asr-qwen3-tts-vivian",
-            "asr",
-            "llm",
-            "control",
-            TRANSCRIPT_FORMAT,
-            False,
-            False,
-        ),
-        (
-            "qwen3-asr-qwen3-tts-vivian",
-            "vad:session",
-            ("asr", "dialog"),
-            "internal",
-            None,
-            False,
-            False,
-        ),
-        (
-            "qwen3-asr-qwen3-tts-vivian",
-            "asr2:transcript",
-            "dialog",
-            "add_transcript",
-            None,
-            True,
-            False,
-        ),
-        ("qwen3-asr-qwen3-tts-vivian", "asr2", None, "none", None, True, True),
+        ("asr", "vad:session"),
+        ("dialog", "vad:session"),
+        ("dialog", "asr"),
+    ],
+)
+def test_tentative_recovery_requires_lossless_routes(
+    tmp_path: Path, consumer: str, source: str
+) -> None:
+    data = recovery_profile_data()
+    inputs = data["session_nodes"][consumer]["inputs"]
+    inputs[inputs.index(source)] = {
+        "source": source,
+        "overflow": "drop_oldest",
+    }
+    config = load_recovery_profile(tmp_path, data)
+    assert config.session_graph().tentative_barge_in_sources is None
+
+
+@pytest.mark.parametrize(
+    ("profile", "source", "event"),
+    [
+        ("qwen3-asr-qwen3-tts-vivian", "vad", SPEECH_STARTED),
+        ("qwen3-asr-qwen3-tts-vivian", "asr", TRANSCRIPT_FORMAT),
         (
             "qwen3-asr-qwen3-tts-base-clone",
             "turn_detection",
-            "llm",
-            "control",
             SEGMENTATION_MODE,
-            False,
-            False,
         ),
     ],
-    ids=[
-        "lossy-boundary-asr",
-        "lossy-boundary-dialog",
-        "lossy-transcript-dialog",
-        "speech-boundary-control-diversion",
-        "transcript-control-diversion",
-        "internal-control-only-boundary",
-        "multiple-transcript-producers",
-        "unrelated-recognizer",
-        "fused-segmentation-control-diversion",
-    ],
 )
-def test_tentative_recovery_requires_reliable_single_transcript_routes(
-    profile: str,
-    source: str,
-    consumer: str | tuple[str, ...] | None,
-    mutation: str,
-    event: str | None,
-    extra_recognizer: bool,
-    expected: bool,
+def test_tentative_recovery_requires_undiverted_events(
+    tmp_path: Path, profile: str, source: str, event: str
+) -> None:
+    data = recovery_profile_data(profile)
+    data["session_nodes"]["llm"]["inputs"].append(
+        {"kind": "control", "source": source, "event": event}
+    )
+    config = load_recovery_profile(tmp_path, data)
+    assert config.session_graph().tentative_barge_in_sources is None
+
+
+def test_tentative_recovery_requires_public_speech_boundaries(
     tmp_path: Path,
 ) -> None:
-    profile_path = PROFILES / profile / "launch.yaml"
-    data = yaml.safe_load(profile_path.read_text())
+    data = recovery_profile_data()
+    for consumer in ("asr", "dialog"):
+        inputs = data["session_nodes"][consumer]["inputs"]
+        inputs[inputs.index("vad:session")] = "vad:session_internal"
+    else:
+        pass
+
+    config = load_recovery_profile(tmp_path, data)
+    assert config.session_graph().tentative_barge_in_sources is None
+
+
+@pytest.mark.parametrize(
+    "feeds_dialog",
+    [True, False],
+    ids=["conversation-producer", "unrelated-recognizer"],
+)
+def test_tentative_recovery_requires_one_conversation_transcript_producer(
+    tmp_path: Path, feeds_dialog: bool
+) -> None:
+    data = recovery_profile_data()
     nodes = data["session_nodes"]
-    if extra_recognizer:
-        nodes["asr2"] = {
-            **nodes["asr"],
-            "kind": "streaming_transcription",
-            "base_url": "wss://127.0.0.1:8002",
-            "model": "test-model",
-        }
+    nodes["asr2"] = {
+        "kind": "streaming_transcription",
+        "inputs": list(nodes["asr"]["inputs"]),
+        "base_url": "wss://127.0.0.1:8002",
+        "model": "test-model",
+    }
+    if feeds_dialog:
+        nodes["dialog"]["inputs"].append("asr2:transcript")
     else:
         pass
 
-    if mutation == "lossy":
-        inputs = nodes[consumer]["inputs"]
-        inputs[inputs.index(source)] = {"source": source, "overflow": "drop_oldest"}
-    elif mutation == "control":
-        nodes[consumer]["inputs"].append(
-            {"kind": "control", "source": source, "event": event}
-        )
-    elif mutation == "internal":
-        for target in consumer:
-            inputs = nodes[target]["inputs"]
-            inputs[inputs.index(source)] = "vad:session_internal"
-        else:
-            pass
-    elif mutation == "add_transcript":
-        nodes[consumer]["inputs"].append(source)
-    elif mutation == "none":
-        pass
-    else:
-        raise AssertionError(f"unexpected edge mutation {mutation!r}")
-
-    mutated_profile = tmp_path / f"{profile}.yaml"
-    mutated_profile.write_text(yaml.safe_dump(data))
-    config = ConfigManager.from_file(str(mutated_profile)).config
-    assert isinstance(config, StreamingCascadePipelineConfig)
-    if extra_recognizer:
-        assert any(
-            stage.name == "asr2" and stage.process == "cascade"
-            for stage in config.stages
-        )
-    else:
-        pass
-    assert (config.session_graph().tentative_barge_in_sources is not None) is expected
+    config = load_recovery_profile(tmp_path, data)
+    assert any(
+        stage.name == "asr2" and stage.process == "cascade" for stage in config.stages
+    )
+    assert (config.session_graph().tentative_barge_in_sources is not None) == (
+        not feeds_dialog
+    )
 
 
 ALIGNED_PROFILE = PROFILES / "qwen3-asr-qwen3-tts-vivian" / "launch.yaml"
