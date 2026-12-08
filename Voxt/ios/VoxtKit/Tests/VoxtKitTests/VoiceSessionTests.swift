@@ -225,7 +225,7 @@ import Testing
         #expect(gate.isWaiting && session.state == .starting && h.recorder.cancelled == 0)
 
         // A finishes opening the recorder while B has not opened it yet: A must close its recorder.
-        h.recorder.release()
+        h.recorder.finishStart()
         await startA.value
         #expect(h.recorder.cancelled == 1, "stale open must release its recorder when B has not claimed it")
 
