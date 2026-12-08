@@ -47,9 +47,10 @@ func TestCorrectionTuning(t *testing.T) {
 		if req.Thinking == nil || req.Thinking.Effort != "high" {
 			t.Errorf("request %d thinking %+v", i, req.Thinking)
 		}
-		// Nothing was corrected while it recorded: no conversation to join.
-		if len(req.Messages) != 2 {
-			t.Errorf("request %d has %d messages, want 2", i, len(req.Messages))
+		// Nothing was corrected while it recorded: the batches start the
+		// conversation, each going on from those before it.
+		if want := 2 + 2*i; len(req.Messages) != want {
+			t.Errorf("request %d has %d messages, want %d", i, len(req.Messages), want)
 		}
 	}
 	if len(logs) != 3 || !strings.Contains(logs[0], "correction batch of 1 lines") || !strings.Contains(logs[0], "1 lines answered") || !strings.Contains(logs[0], " cached)") || !strings.Contains(logs[0], "thinking none") || strings.Contains(strings.Join(logs, ""), "Box") {
