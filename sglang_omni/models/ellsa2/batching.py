@@ -159,7 +159,7 @@ class BatchedBlocks:
 
     def acquire(self) -> SessionCache:
         if not self.free_slots:
-            self.grow(max(self.slots * 2, 8))
+            self.grow(max(2 * self.slots, self.max_batch))
         else:
             pass
         return SessionCache(slot=self.free_slots.pop(0))
