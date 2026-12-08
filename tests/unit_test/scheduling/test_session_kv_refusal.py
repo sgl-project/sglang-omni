@@ -137,6 +137,9 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
         session_scheduler.aborted_request_id_order = deque()
         session_scheduler.pending_request_builds = {}
         session_scheduler.pending_request_admissions = {}
+        session_scheduler.pending_session_admissions = {}
+        session_scheduler.session_admission_timeout_seconds = 30.0
+        session_scheduler.is_retrying_session_prefill = False
         session_scheduler.backlogged_request_build_payloads = deque()
         session_scheduler.deferred_request_payloads = {}
         session_scheduler.dirty_deferred_request_ids = set()
@@ -327,6 +330,7 @@ def enqueue_unit(
 def test_prefill_refused_unit_ends_keeps_its_session_kv_and_unblocks_the_next_session(
     scheduler: OmniScheduler,
 ) -> None:
+    scheduler.continuation_aware_admission = False
     bridge = scheduler.session_bridge
     allocator = scheduler.token_to_kv_pool_allocator
     long_slot = open_session_with_history(scheduler, "long", LONG_HISTORY_IDS)
@@ -374,6 +378,27 @@ def test_prefill_refused_unit_ends_keeps_its_session_kv_and_unblocks_the_next_se
 
     assert "long" not in scheduler.tree_cache.session.slots
     assert allocator.available_size() == free_tokens + PAGE_SIZE
+
+
+def test_retry_clears_kv_refusal_when_a_later_session_is_admitted(
+    scheduler: OmniScheduler,
+) -> None:
+    """A bypassed unit must not retain a refusal mark after another unit runs."""
+    bridge = scheduler.session_bridge
+    long_slot = open_session_with_history(scheduler, "long", LONG_HISTORY_IDS)
+    open_session_with_history(scheduler, "short", SHORT_HISTORY_IDS)
+    free_tokens = scheduler.token_to_kv_pool_allocator.available_size()
+    blocked = enqueue_unit(scheduler, "long", "long-1", [1, 2, 3, 4], free_tokens - 4)
+    admitted = enqueue_unit(scheduler, "short", "short-1", [5], 2)
+
+    batch = scheduler.get_next_batch_to_run()
+
+    assert batch is not None and batch.reqs == [admitted.req]
+    assert scheduler.waiting_queue == [blocked.req]
+    assert not blocked.kv_admission_refused
+    assert bridge.units_by_request_id["long-1"].session_request is blocked.req
+    assert scheduler.tree_cache.session.slots["long"] is long_slot
+    assert scheduler.outbox.empty()
 
 
 def test_a_kv_refusal_does_not_carry_over_to_the_sessions_next_unit(

@@ -283,6 +283,7 @@ def test_image_audio_commit_atomically(
         session_request=None,
         embedding_spans=[],
         is_draft=False,
+        is_enqueued=False,
     )
     session = SimpleNamespace(unit=unit, embedding_spans=[history])
     native = Mock(session_id=IDENTITY.id, turns={})
