@@ -47,7 +47,7 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
     tokenizer = Mock(unk_token_id=0, bad_token_ids=[])
     tokenizer.convert_tokens_to_ids.side_effect = dict(
         zip(REQUIRED_SPECIAL_TOKENS, range(1, len(REQUIRED_SPECIAL_TOKENS) + 1))
-    ).__getitem__
+    ).get
     # note (0xtoward): SGLang's RotaryEmbedding imports a vLLM kernel when no GPU is visible, so the tests build its cos_sin_cache rows.
     angles = torch.outer(
         torch.arange(8192, dtype=torch.float32),

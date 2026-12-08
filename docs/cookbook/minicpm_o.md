@@ -107,6 +107,20 @@ Pass the model directory, not the repository id:
 sgl-omni serve --model-path Realtime-Venus/Realtime-Venus-Omni --variant session --enable-realtime --port 8000
 ```
 
+### Realtime-Venus delegated tasks
+
+Realtime-Venus hands off what it cannot answer by itself, such as today's weather, as a task: it says a short holding line, keeps listening, and speaks the result once it arrives. Each task leaves the model as a `delegate` function call.
+
+The client runs the task. The session sends `response.function_call_arguments.done` with the name `delegate` and the arguments `{"task": "..."}`, and the client answers with the result:
+
+```json
+{"type": "conversation.item.create", "item": {"type": "function_call_output", "call_id": "<call_id>", "output": "It is sunny and 15 degrees in Shanghai."}}
+```
+
+The output must not be blank and holds at most 3000 characters. The model reads it once it is idle, so a reply it is speaking goes on, then speaks it.
+
+A client may declare the function in `session.tools` along with its other settings, as OpenAI Realtime clients do: `{"type": "function", "name": "delegate", "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}`. The session calls `delegate` whether the client declares it or not, and refuses any other function and any `tool_choice` but `auto`, since the model alone decides when it hands off a task.
+
 ## Speculative decoding
 
 On one CUDA GPU, the Thinker serves with its multimodal [DSpark draft](https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm) by default, at the revision `sglang_omni/speculative/draft_registry.py` pins, in the text and speech variants launched from `openbmb/MiniCPM-o-4_5`. The full-duplex session variant serves no draft. To serve without it:

@@ -270,6 +270,7 @@ def voice(
             is_listen=False,
             model_end_of_turn=end_of_turn,
             is_speech_cut=is_speech_cut,
+            delegates=[],
         ),
         None,
         eos=is_input_end,
