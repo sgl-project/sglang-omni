@@ -11112,9 +11112,12 @@ def test_qwen3_tts_request_builder_consumes_prepared_payload(
 @pytest.mark.parametrize(
     ("sampling_overrides", "expected_do_sample", "expected_temperature"),
     [
-        ({"temperature": 0.0, "repetition_penalty": 1.0}, False, 0.0),
+        ({"temperature": 0.0, "repetition_penalty": 1.0}, False, 0.9),
         ({"temperature": 0.4}, True, 0.9),
-        ({"do_sample": False}, False, 0.0),
+        ({"temperature": 0.0, "subtalker_temperature": 0.4}, True, 0.4),
+        ({"temperature": 0.0, "subtalker_dosample": True}, True, 0.9),
+        ({"temperature": 0.0, "subtalker_dosample": False}, False, 0.9),
+        ({"do_sample": False}, False, 0.9),
         (
             {
                 "temperature": 0.0,

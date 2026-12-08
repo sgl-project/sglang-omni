@@ -1969,16 +1969,12 @@ def build_sglang_qwen3_tts_request(
     ref_code_len = (
         int(prepared.ref_code.shape[0]) if prepared.ref_code is not None else 0
     )
-    if temperature == 0.0:
-        subtalker_kwargs = {
-            **gen_kwargs,
-            "subtalker_dosample": state.generation_kwargs.get(
-                "subtalker_dosample", False
-            ),
-            "subtalker_temperature": state.generation_kwargs.get(
-                "subtalker_temperature", 0.0
-            ),
-        }
+    if (
+        temperature == 0.0
+        and "subtalker_dosample" not in state.generation_kwargs
+        and "subtalker_temperature" not in state.generation_kwargs
+    ):
+        subtalker_kwargs = {**gen_kwargs, "subtalker_dosample": False}
     else:
         subtalker_kwargs = gen_kwargs
     subtalker = resolve_subtalker_sampling(subtalker_kwargs)
