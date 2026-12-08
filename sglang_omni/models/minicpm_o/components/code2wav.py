@@ -209,9 +209,12 @@ class MiniCPMOCode2Wav(nn.Module):
             # recompilation in a hard failure. The raise is process-wide and applies
             # to every compiled function in this process, not only the speech stage;
             # the single-compile paths never reach the default limit. torch.compile
-            # above has already loaded torch._dynamo.
-            torch._dynamo.config.cache_size_limit = max(
-                torch._dynamo.config.cache_size_limit, 64
+            # above has already loaded torch._dynamo; the aliased import binds a
+            # public name instead of a leading-underscore attribute access.
+            import torch._dynamo as torch_dynamo
+
+            torch_dynamo.config.cache_size_limit = max(
+                torch_dynamo.config.cache_size_limit, 64
             )
         else:
             pass
