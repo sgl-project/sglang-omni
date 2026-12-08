@@ -71,6 +71,7 @@ function createApp(sessionOptions, capabilities = null) {
       constructor() { this.active = false; }
       async start() { this.active = true; }
       stop() { this.active = false; }
+      async grab() { return { base64: "/9j/", bytes: 3 }; }
     },
     Settings: class {
       constructor(ui, options) {
@@ -175,12 +176,17 @@ test("the camera button shows only while a call's grant has image input, and the
   await settle();
   assert.equal(app.run("ui.cameraBtn.hidden"), false);
   const cameraState = () => [...app.run('[camera.active, ui.selfView.hidden, ui.cameraBtn.hidden, ui.cameraBtn.attributes.get("aria-pressed"), ui.cameraOn.attributes.has("hidden"), ui.cameraOff.attributes.has("hidden")]')];
+  const framesAfterOneUnit = async () => {
+    app.run("session.pushInput(new Int16Array(3200))");
+    await settle();
+    return socket.sent.filter((event) => event.type === "sglang.input_image.append").length;
+  };
   await app.run("startCamera()");
   assert.deepEqual(cameraState(), [true, false, false, "true", false, true]);
-  assert.equal(app.run("session.frameFeed !== null"), true);
+  assert.equal(await framesAfterOneUnit(), 1);
   app.run("stopCamera()");
   assert.deepEqual(cameraState(), [false, true, false, "false", true, false]);
-  assert.equal(app.run("session.frameFeed"), null);
+  assert.equal(await framesAfterOneUnit(), 1);
   await app.run("startCamera()");
   await socket.close();
   assert.deepEqual(cameraState(), [false, true, true, "false", true, false]);

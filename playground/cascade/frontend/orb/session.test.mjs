@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { FrameFeed } from "../../../realtime/frontend/orb/camera.js";
+import { CameraControl, FrameFeed } from "../../../realtime/frontend/orb/camera.js";
 import { DuplexSession, heardTextEnd, playingTextEnd, registerPluginRenderer } from "./session.js";
 
 const PROGRESS = [
@@ -381,6 +381,19 @@ test("a grant with image input sends one camera frame per unit on the media cloc
   await blind.settle();
   assert.equal(blind.session.image, null);
   assert.deepEqual(blind.frames(), []);
+});
+
+test("turning the camera off and on inside one unit sends no second frame for that unit", async () => {
+  const { session, frames, settle } = cameraSession(["audio", "image"]);
+  const camera = { active: false, async start() { this.active = true; }, stop() { this.active = false; }, grab: async () => ({ base64: "/9j/", bytes: 3 }) };
+  const control = new CameraControl(camera, null);
+  for (let restart = 0; restart < 2; restart += 1) {
+    await control.start(session, () => true);
+    session.pushInput(new Int16Array(1280));
+    await settle();
+    control.stop();
+  }
+  assert.deepEqual(frames().map((event) => event.sglang.t_ms), [80]);
 });
 
 test("a rejected camera frame raises no warning, while another error still does", async () => {

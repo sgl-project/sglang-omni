@@ -330,7 +330,7 @@ async function startCamera() {
 }
 
 function stopCamera() {
-  camera.stop(session);
+  camera.stop();
   setButtons();
 }
 

@@ -76,9 +76,14 @@ export class FrameFeed {
     this.busy = false;
   }
 
+  setGrab(grab) {
+    this.grab = grab;
+    this.stop();
+  }
+
   tick(clockMs, unitMs, onFrame, onError) {
     const unit = Math.floor(clockMs / unitMs);
-    if (this.busy || unit <= this.lastUnit) return;
+    if (!this.grab || this.busy || unit <= this.lastUnit) return;
     this.lastUnit = unit;
     this.busy = true;
     const generation = this.generation;
@@ -134,18 +139,19 @@ export class CameraControl {
         return false;
       }
       const params = session.image;
-      this.feed = new FrameFeed(() => this.camera.grab(params));
-      session.frameFeed = this.feed;
+      // note (wenyao): the session keeps one feed, and with it the last unit that had a frame, across camera restarts; a new feed would send a second frame for the current unit, which the server rejects.
+      if (!session.frameFeed) session.frameFeed = new FrameFeed(null);
+      this.feed = session.frameFeed;
+      this.feed.setGrab(() => this.camera.grab(params));
       return true;
     } finally {
       this.starting = false;
     }
   }
 
-  stop(session) {
-    this.dropGrab();
+  stop() {
+    if (this.feed) this.feed.setGrab(null);
     this.feed = null;
-    if (session) session.frameFeed = null;
     this.camera.stop();
   }
 
