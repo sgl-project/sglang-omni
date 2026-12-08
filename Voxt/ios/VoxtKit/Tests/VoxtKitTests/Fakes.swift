@@ -113,6 +113,7 @@ struct Harness {
     let keys = MemoryKeyStore([KeyAccount.languageModel("openai"): "sk-test"])
     let history = HistoryStore(directory: scratchDirectory())
     var allowed = true
+    var microphoneAllowed: (@Sendable () async -> Bool)?
 
     init(speech: String = "hello there") {
         self.speech = FakeSpeech(speech)
@@ -122,8 +123,9 @@ struct Harness {
     func session(_ feature: Feature, settings: AppSettings = AppSettings()) -> VoiceSession {
         let speech = self.speech
         let allowed = self.allowed
+        let micCheck = self.microphoneAllowed ?? { allowed }
         let env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: history,
-                                     speech: { _, _ in speech }, microphoneAllowed: { allowed })
+                                     speech: { _, _ in speech }, microphoneAllowed: micCheck)
         return VoiceSession(environment: env, feature: feature, settings: { settings })
     }
 }

@@ -40,7 +40,7 @@
 "Languages" = "Languages";
 "Main language" = "Main language";
 "Other languages I speak" = "Other languages I speak";
-"Your speech is recognised on this iPhone unless you choose a remote speech model. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain." = "Your speech is recognised on this iPhone unless you choose a remote speech model. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain.";
+"With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain." = "With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain.";
 "Service" = "Service";
 "API address, https://…/v1" = "API address, https://…/v1";
 "Model" = "Model";
@@ -84,6 +84,7 @@
 "This service needs a sign-in, which the iOS app does not offer yet. Choose another in Settings → Language models." = "This service needs a sign-in, which the iOS app does not offer yet. Choose another in Settings → Language models.";
 "Choose a service in Settings → Language models." = "Choose a service in Settings → Language models.";
 "The language model did not translate the text." = "The language model did not translate the text.";
+"The answer stopped at the language model's length limit." = "The answer stopped at the language model's length limit.";
 "The language model returned an empty answer." = "The language model returned an empty answer.";
 "Type or paste the text first." = "Type or paste the text first.";
 "Cancel" = "Cancel";

@@ -22,6 +22,7 @@ var (
 	ErrNoText        = errors.New("voxtcore: nothing to process")
 	ErrEmptyAnswer   = errors.New("the language model returned an empty answer")
 	ErrNotTranslated = errors.New("the language model did not translate the text")
+	ErrTruncated     = errors.New("the answer stopped at the language model's length limit")
 )
 
 // LLMTimeout bounds one attempt of a request (the macOS app's default
@@ -77,8 +78,24 @@ func openLLM(p Provider, client *http.Client) (chatter, error) {
 func baseInput(req ProcessRequest) compose.Input {
 	return compose.Input{
 		MainLanguage: req.MainLanguage, OtherLanguages: req.OtherLanguages,
-		TaskPrompt: req.Feature.Prompt, Dictionary: req.Notes, Glossary: terms(req.Terms),
+		Dictionary: req.Notes, Glossary: terms(req.Terms),
 	}
+}
+
+// appendRules appends the user's additive rules ("Your rules" in the iOS UI)
+// to the composed system prompt without replacing Voxt's built-in task
+// instructions, target-language rules, or strict-retry layer.
+func appendRules(out compose.Output, rules string) compose.Output {
+	rules = strings.TrimSpace(rules)
+	if rules == "" {
+		return out
+	}
+	heading := "Additional rules:"
+	if out.Language == compose.Chinese {
+		heading = "附加规则："
+	}
+	out.System = strings.TrimSpace(out.System) + "\n\n" + heading + "\n" + rules
+	return out
 }
 
 // transcribe cleans up the speech in parts, as internal/session's
@@ -117,11 +134,15 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	res := ProcessResult{Profile: parts[0].Profile()}
 	answers := make([]string, 0, len(parts))
 	for i, p := range parts {
+		out := appendRules(p.Output, req.Feature.Prompt)
 		resp, err := backend.Chat(ctx, llm.Request{
-			Messages: messages(p.Output), Skill: llm.SkillTranscribeEnhance, InputChars: utf8.RuneCountInString(text),
+			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: utf8.RuneCountInString(text),
 		})
 		if ctx.Err() != nil {
 			return ProcessResult{}, ctx.Err()
+		}
+		if err == nil && resp.FinishReason == llm.FinishLength {
+			err = ErrTruncated
 		}
 		if err != nil {
 			if !res.Degraded {
@@ -168,13 +189,13 @@ func translate(ctx context.Context, backend chatter, req ProcessRequest) (Proces
 		in.Cleanup = req.Feature.Cleanup
 	}
 	in.Task, in.TargetLanguage, in.BackLanguage = compose.Translate, compose.TranslateInto(req.TargetLanguage, req.MainLanguage, in.Text), req.MainLanguage
-	answer, res, err := ask(ctx, backend, in)
+	answer, res, err := ask(ctx, backend, in, req.Feature.Prompt)
 	if err != nil {
 		return res, err
 	}
 	if compose.Untranslated(in.Text, answer.Content, in.TargetLanguage) && ctx.Err() == nil {
 		in.Strict = true
-		again, strict, err := ask(ctx, backend, in)
+		again, strict, err := ask(ctx, backend, in, req.Feature.Prompt)
 		if err != nil {
 			if ctx.Err() != nil {
 				return res, ctx.Err()
@@ -209,7 +230,7 @@ func rewrite(ctx context.Context, backend chatter, req ProcessRequest) (ProcessR
 		in.Previous = append(in.Previous, compose.Turn{Instruction: t.Instruction, Selection: t.Source, Answer: compose.Answer{Title: t.Title, Content: t.Answer}})
 	}
 	in.Answer = strings.TrimSpace(in.Text) == "" && len(in.Previous) == 0
-	answer, res, err := ask(ctx, backend, in)
+	answer, res, err := ask(ctx, backend, in, req.Feature.Prompt)
 	if err != nil {
 		return res, err
 	}
@@ -222,11 +243,12 @@ func rewrite(ctx context.Context, backend chatter, req ProcessRequest) (ProcessR
 
 // ask sends one Translate or Rewrite request and cleans its answer
 // (internal/session's ask, without the streaming).
-func ask(ctx context.Context, backend chatter, in compose.Input) (compose.Answer, ProcessResult, error) {
+func ask(ctx context.Context, backend chatter, in compose.Input, rules string) (compose.Answer, ProcessResult, error) {
 	out, err := compose.Build(in)
 	if err != nil {
 		return compose.Answer{}, ProcessResult{}, err
 	}
+	out = appendRules(out, rules)
 	skill := llm.SkillTranslateText
 	if in.Task == compose.Rewrite {
 		skill = llm.SkillRewrite
@@ -241,6 +263,9 @@ func ask(ctx context.Context, backend chatter, in compose.Input) (compose.Answer
 		return compose.Answer{}, res, err
 	}
 	res.PromptTokens, res.CompletionTokens = resp.Usage.PromptTokens, resp.Usage.CompletionTokens
+	if resp.FinishReason == llm.FinishLength {
+		return compose.Answer{}, res, ErrTruncated
+	}
 	inputs := []string{in.Text + "\n" + in.Typed + "\n" + in.Instruction}
 	for _, turn := range in.Previous {
 		inputs = append(inputs, turn.Instruction+"\n"+turn.Selection+"\n"+turn.Typed+"\n"+turn.Answer.Title+"\n"+turn.Answer.Content)

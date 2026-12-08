@@ -101,6 +101,12 @@ func TestCallLanguageModelFailure(t *testing.T) {
 	if r.Error == nil || r.Error.Code != CodeLanguageModel {
 		t.Fatalf("error %+v, want %s", r.Error, CodeLanguageModel)
 	}
+	f = &fakeChat{t: t, answers: []fakeAnswer{{text: "partial", finishReason: "length"}}}
+	p = startChat(t, f)
+	r = call[json.RawMessage](t, &Calls{}, "", MethodProcess, ProcessRequest{Task: "translate", Text: "你好", TargetLanguage: "en", MainLanguage: "zh", Typed: true, Provider: p})
+	if r.Error == nil || r.Error.Code != CodeTruncated {
+		t.Fatalf("error %+v, want %s", r.Error, CodeTruncated)
+	}
 }
 
 func TestCancelEndsARunningCall(t *testing.T) {

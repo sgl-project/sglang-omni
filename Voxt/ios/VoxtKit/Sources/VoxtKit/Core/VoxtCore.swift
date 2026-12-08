@@ -23,6 +23,7 @@ public struct CoreError: Error, Equatable, Sendable, Decodable, LocalizedError {
     public static let noText = "no_text"
     public static let empty = "empty"
     public static let untranslated = "untranslated"
+    public static let truncated = "truncated"
     public static let languageModel = "language_model"
     public static let speech = "speech"
 }

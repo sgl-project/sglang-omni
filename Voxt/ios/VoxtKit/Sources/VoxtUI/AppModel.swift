@@ -41,6 +41,7 @@ public final class AppModel: ObservableObject {
         session = VoiceSession(environment: env, feature: loaded.lastFeature, settings: { loaded })
         history = historyStore.entries()
         session.settings = { [weak self] in self?.settings ?? loaded }
+        session.onHistoryChange = { [weak self] in self?.reloadHistory() }
     }
 
     /// The app on this device: the Go core, the Keychain, the microphone
