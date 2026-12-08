@@ -682,6 +682,7 @@
 </pre></div>
 </div>
 <p>This serves chat with speech output. Add <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> to serve text output only.</p>
+<p>Code2Wav runs in its own process, and CUDA MPS (<code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">auto</span></code>) lets the stage processes on one GPU run their kernels at the same time. For one request at a time, <code class="docutils literal notranslate"><span class="pre">--mps</span> <span class="pre">off</span></code> is faster.</p>
 <p>In another terminal, check readiness:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/health
 </pre></div>
