@@ -89,10 +89,6 @@ class StressConfig:
     dry_run: bool
     strict: bool
 
-    @property
-    def block_align(self) -> int:
-        return self.channels * self.bit_depth // 8
-
     def entry_for(self, index: int) -> CorpusEntry:
         return self.corpus[index % len(self.corpus)]
 

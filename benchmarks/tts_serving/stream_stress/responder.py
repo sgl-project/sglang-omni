@@ -303,8 +303,16 @@ class StreamRecorder:
         self.health_failures: set[str] = set()
 
     @property
+    def sample_width_bytes(self) -> int:
+        return self.bit_depth // 8
+
+    @property
+    def audio_frame_bytes(self) -> int:
+        return self.channels * self.sample_width_bytes
+
+    @property
     def bytes_per_second(self) -> float:
-        return float(self.sample_rate * self.channels * self.bit_depth // 8)
+        return float(self.sample_rate * self.audio_frame_bytes)
 
     def mark_planned(self, planned_abs: float) -> None:
         """Anchor all timing to the scheduled arrival, so client-side queueing counts."""
@@ -329,9 +337,11 @@ class StreamRecorder:
         self.channels = positive_int(
             self.headers.get("x-channels"), self.config.channels
         )
-        self.bit_depth = positive_int(
-            self.headers.get("x-bit-depth"), self.config.bit_depth
-        )
+        bit_depth = positive_int(self.headers.get("x-bit-depth"), self.config.bit_depth)
+        if bit_depth % 8:
+            self.health_failures.add("invalid_pcm_bit_depth")
+        else:
+            self.bit_depth = bit_depth
 
     def add_raw_bytes(
         self, network_bytes: bytes, observed_at: float, *, kind: str = "audio"
@@ -476,7 +486,7 @@ class StreamRecorder:
         with wave.open(str(wav_path), "wb") as wav_file:
             wav_file.setframerate(self.sample_rate)
             wav_file.setnchannels(self.channels)
-            wav_file.setsampwidth(self.bit_depth // 8)
+            wav_file.setsampwidth(self.sample_width_bytes)
             wav_file.writeframes(b"".join(self.audio_payloads))
         self.wav_path = str(wav_path)
         self.audio_payloads = []
@@ -520,6 +530,7 @@ class StreamRecorder:
             "cancelled",
             "no_audio",
             "partial_audio_frame",
+            "invalid_pcm_bit_depth",
             "audio_too_short",
             "invalid_wav_header",
             "invalid_base64_audio",
@@ -607,7 +618,7 @@ class StreamRecorder:
             reasons.add("http_error")
         if not self.chunks or self.audio_bytes_total == 0:
             reasons.add("no_audio")
-        if self.audio_bytes_total % config.block_align:
+        if self.audio_bytes_total % self.audio_frame_bytes:
             reasons.add("partial_audio_frame")
         if self.audio_bytes_total and audio_duration_s < config.min_audio_duration_s:
             reasons.add("audio_too_short")
