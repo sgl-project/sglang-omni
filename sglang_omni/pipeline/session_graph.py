@@ -57,7 +57,6 @@ from sglang_omni.proto.streams import (
     SPEECH_STOPPED,
     TENTATIVE_BARGE_IN_GROUP_COMPLETE,
     TENTATIVE_BARGE_IN_GROUP_ID,
-    TENTATIVE_BARGE_IN_INTERNAL_FIELDS,
     TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TENTATIVE_BARGE_IN_REPLY_TURN,
     TRANSCRIPT_FORMAT,
@@ -1137,7 +1136,10 @@ class SessionGraphRunner(CoordinatorSessions):
         """Deliver node `name`'s fenced control to its targets' owners in edge order; a failure outside a close fails the graph."""
         try:
             for target, edge in fenced_targets:
-                await self.deliver_control_edge(graph, target, edge, chunk)
+                filtered_chunk = self.filter_tentative_barge_in_metadata(
+                    graph, name, target, chunk
+                )
+                await self.deliver_control_edge(graph, target, edge, filtered_chunk)
         except Exception as error:
             if graph.is_closing:
                 pass
@@ -1276,42 +1278,35 @@ class SessionGraphRunner(CoordinatorSessions):
         sources = graph.tentative_barge_in_sources
         if sources is None or not isinstance(chunk.payload, dict):
             return chunk
-        elif source_name not in (
-            sources.speech_boundary_source,
-            sources.transcript_source,
-            graph.graph.reply_owner,
+        elif (
+            source_name == sources.speech_boundary_source
+            and control_type(chunk) == SPEECH_STARTED
         ):
-            return chunk
-        else:
-            pass
-        if source_name == sources.speech_boundary_source:
-            if control_type(chunk) != SPEECH_STARTED:
-                return chunk
-            elif target_name in (
-                sources.transcript_source,
-                graph.graph.reply_owner,
-            ):
+            if target_name in (sources.transcript_source, graph.graph.reply_owner):
                 return chunk
             else:
-                fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS
-        elif source_name == sources.transcript_source:
-            if (
-                chunk.format != TRANSCRIPT_FORMAT
-                or chunk.payload.get("is_final") is not True
-            ):
-                return chunk
-            elif target_name == graph.graph.reply_owner:
-                return chunk
-            else:
-                fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS
-        elif source_name == graph.graph.reply_owner:
-            event = control_type(chunk)
-            if (
-                chunk.format != MESSAGES and event not in (TURN_QUEUED, TURN_STARTED)
-            ) or TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID not in chunk.payload:
+                fields = frozenset({SPEECH_ID, TENTATIVE_BARGE_IN_GROUP_ID})
+        elif (
+            source_name == sources.transcript_source
+            and chunk.format == TRANSCRIPT_FORMAT
+            and chunk.payload.get("is_final") is True
+        ):
+            if target_name == graph.graph.reply_owner:
                 return chunk
             else:
-                fields = frozenset({TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID})
+                fields = frozenset(
+                    {
+                        SPEECH_ID,
+                        TENTATIVE_BARGE_IN_GROUP_ID,
+                        TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+                        TENTATIVE_BARGE_IN_REPLY_TURN,
+                    }
+                )
+        elif source_name == graph.graph.reply_owner and (
+            chunk.format == MESSAGES
+            or control_type(chunk) in (TURN_QUEUED, TURN_STARTED)
+        ):
+            fields = frozenset({TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID})
         else:
             return chunk
         if fields.isdisjoint(chunk.payload):

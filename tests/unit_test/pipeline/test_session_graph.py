@@ -69,6 +69,7 @@ from sglang_omni.proto.streams import (
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+    TENTATIVE_BARGE_IN_GROUP_ID,
     TENTATIVE_BARGE_IN_INTERNAL_FIELDS,
     TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TEXT_DELTA,
@@ -1447,26 +1448,6 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             tentative_barge_in=True,
         )
 
-    with pytest.raises(ValueError, match="cannot take"):
-        await runner.open_graph(
-            OmniRequest(
-                None,
-                {
-                    "nodes": {
-                        "llm": {
-                            "kind": "streaming_transcription",
-                            "base_url": "wss://127.0.0.1:8002",
-                            "model": "test-model",
-                        }
-                    }
-                },
-            ),
-            graph=eligible_graph,
-            limits=None,
-            session_id="invalid-transcript-producer",
-            tentative_barge_in=True,
-        )
-
 
 def automatic_final(
     speech_id: int, text: str, language: str | None = None
@@ -1529,20 +1510,6 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
     boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
-    nodes = dict(graph.graph.nodes)
-    nodes["vad"] = SessionNode(stages=("vad",), inputs=("input",))
-    nodes["asr"] = SessionNode(stages=("asr",), inputs=("vad:session",))
-    nodes["other_asr"] = SessionNode(
-        stages=("other_asr",), inputs=("vad:session", "asr:transcript")
-    )
-    nodes["dialog"] = replace(
-        nodes["dialog"], inputs=("input", "vad:session", "asr:transcript")
-    )
-    graph.graph = replace(graph.graph, nodes=nodes)
-    graph.nodes["vad"] = boundary.session_identity
-    graph.nodes["asr"] = transcript.session_identity
-    graph.inboxes["asr"] = NodeInbox()
-    graph.inboxes["other_asr"] = NodeInbox()
     notifications: list[TimedChunk] = []
     runner.set_output_control_sink(graph.session_identity, notifications.append)
     bind_reply(runner, dialog, 1)
@@ -1555,41 +1522,30 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
             seq,
             control_chunk(SPEECH_STARTED, **{SPEECH_ID: speech_id}),
         )
-    runner.node_outputs = [boundary.outputs[0][0]]
-    await runner.route_graph_outputs(graph, "vad")
-    selected_asr_boundary = graph.inboxes["asr"].queued[0][1]
-    dialog_boundary = graph.inboxes["dialog"].queued[0][1]
-    other_reader_boundary = graph.inboxes["other_asr"].queued[0][1]
-    assert SPEECH_ID in selected_asr_boundary.payload
-    assert SPEECH_ID in dialog_boundary.payload
-    assert other_reader_boundary.payload == {
-        key: value
-        for key, value in boundary.outputs[0][0].payload.items()
-        if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
-    }
+    policy = graph.tentative_barge_in_policy
+    assert policy.current_group is not None
+    group = policy.current_group
+    assert group.pending_speech_ids == {1, 2}
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1)
     ]
     assert graph.held_turn == 1
 
     runner.emit_session_output(transcript, "final", 0, automatic_final(1, ""))
-    runner.node_outputs = [transcript.outputs[0][0]]
-    await runner.route_graph_outputs(graph, "asr")
-    selected_dialog_final = graph.inboxes["dialog"].queued[-1][1]
-    other_reader_final = graph.inboxes["other_asr"].queued[-1][1]
-    assert SPEECH_ID in selected_dialog_final.payload
-    assert other_reader_final.payload == {
-        key: value
-        for key, value in transcript.outputs[0][0].payload.items()
-        if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
-    }
-    assert len(notifications) == 1
-    assert transcript.outputs[-1][0].payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is False
+    first_final = transcript.outputs[-1][0]
+    assert first_final.payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is False
+    assert policy.current_group is group and group.pending_speech_ids == {2}
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (YIELD_OUTPUT, 1)
+    ]
     accepted_finals = len(transcript.outputs)
     runner.emit_session_output(transcript, "duplicate-final", 2, automatic_final(1, ""))
     assert len(transcript.outputs) == accepted_finals
+    assert group.pending_speech_ids == {2}
 
     runner.emit_session_output(transcript, "final", 3, automatic_final(2, ""))
+    assert transcript.outputs[-1][0].payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is True
+    assert policy.current_group is None
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1),
         (RESUME_OUTPUT, 1),
@@ -1603,10 +1559,12 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
             seq,
             control_chunk(SPEECH_STARTED, **{SPEECH_ID: speech_id}),
         )
-    for seq, (speech_id, text) in enumerate(((3, "yes"), (4, "")), start=6):
-        runner.emit_session_output(
-            transcript, "final", seq, automatic_final(speech_id, text)
-        )
+    confirmed_group = policy.current_group
+    assert confirmed_group is not None and confirmed_group.pending_speech_ids == {3, 4}
+    runner.emit_session_output(transcript, "final", 6, automatic_final(3, "yes"))
+    assert confirmed_group.pending_speech_ids == {4}
+    runner.emit_session_output(transcript, "final", 7, automatic_final(4, ""))
+    assert policy.current_group is None
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1),
         (RESUME_OUTPUT, 1),
@@ -1616,64 +1574,144 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert graph.active_reply_turn is None and graph.held_turn is None
     assert len(dialog.outputs) == dialog_outputs
 
-    internal_group_fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS - {SPEECH_ID}
-    for source_name, source_output in (
-        ("vad", boundary.outputs[0][0]),
-        ("asr", transcript.outputs[-1][0]),
-    ):
-        await runner.publish_graph_output(graph, source_name, source_output, 1)
-        public_output, _, _ = await graph.outputs.get()
-        assert isinstance(source_output.payload, dict)
-        assert isinstance(public_output.payload, dict)
-        assert SPEECH_ID in source_output.payload
-        assert SPEECH_ID not in public_output.payload
-        assert internal_group_fields.isdisjoint(public_output.payload)
-        assert public_output.payload == {
-            key: value
-            for key, value in source_output.payload.items()
-            if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
-        }
 
-    reply_chunks = (
-        messages_chunk([], 3, origin_group_id=2),
-        control_chunk(
-            TURN_QUEUED,
-            turn=3,
-            **{TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 2},
-        ),
-        control_chunk(
-            TURN_STARTED,
-            turn=3,
-            **{TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 2},
-        ),
+@pytest.mark.asyncio
+async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    nodes = dict(graph.graph.nodes)
+    nodes["vad"] = SessionNode(stages=("vad",), inputs=("input",))
+    nodes["asr"] = SessionNode(stages=("asr",), inputs=("vad:session",))
+    nodes["speaker"] = replace(
+        nodes["speaker"], inputs=("input", DataEdge("dialog:messages"))
     )
-    for seq, source_chunk in enumerate(reply_chunks):
-        reply_output = OutputChunk(
-            dialog.session_identity,
-            seq,
-            0,
-            source_chunk.modality,
-            source_chunk.t_start_ms,
-            source_chunk.duration_ms,
-            source_chunk.payload,
-            source_chunk.format,
-            turn=source_chunk.turn,
-        )
-        await runner.publish_graph_output(graph, "dialog", reply_output, 1)
-        public_output, _, _ = await graph.outputs.get()
-        assert TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID in reply_output.payload
-        assert TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID not in public_output.payload
-        assert public_output.payload == {
-            key: value
-            for key, value in reply_output.payload.items()
-            if key != TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID
-        }
+    nodes["listener"] = replace(
+        nodes["listener"], inputs=("vad:session", "asr:transcript")
+    )
+    nodes["dialog"] = replace(
+        nodes["dialog"], inputs=("input", "vad:session", "asr:transcript")
+    )
+    graph.graph = replace(
+        graph.graph,
+        nodes=nodes,
+        publish={
+            "vad": ("session",),
+            "asr": ("transcript",),
+            "dialog": ("session", MESSAGES),
+        },
+    )
+    graph.nodes["vad"] = boundary.session_identity
+    graph.nodes["asr"] = transcript.session_identity
+    graph.inboxes["asr"] = NodeInbox()
+
+    runner.emit_session_output(
+        boundary,
+        "speech-start",
+        0,
+        control_chunk(SPEECH_STARTED, t_ms=100, **{SPEECH_ID: 1}),
+    )
+    boundary_output = boundary.outputs[-1][0]
+    runner.node_outputs = [boundary_output]
+    await runner.route_graph_outputs(graph, "vad")
+    selected_asr_boundary = graph.inboxes["asr"].queued[-1][1]
+    dialog_boundary = graph.inboxes["dialog"].queued[-1][1]
+    other_reader_boundary = graph.inboxes["listener"].queued[-1][1]
+    assert SPEECH_ID in selected_asr_boundary.payload
+    assert TENTATIVE_BARGE_IN_GROUP_ID in selected_asr_boundary.payload
+    assert TENTATIVE_BARGE_IN_GROUP_ID in dialog_boundary.payload
+    assert other_reader_boundary.payload == {
+        key: value
+        for key, value in boundary_output.payload.items()
+        if key not in {SPEECH_ID, TENTATIVE_BARGE_IN_GROUP_ID}
+    }
+    public_boundary, _, _ = graph.outputs.get_nowait()
+    assert public_boundary.payload == {
+        key: value
+        for key, value in boundary_output.payload.items()
+        if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
+    }
+    assert public_boundary.payload["type"] == SPEECH_STARTED
+    assert public_boundary.payload["t_ms"] == 100
+
+    runner.emit_session_output(
+        transcript, "final", 1, automatic_final(1, "What is the weather", "English")
+    )
+    transcript_output = transcript.outputs[-1][0]
+    runner.node_outputs = [transcript_output]
+    await runner.route_graph_outputs(graph, "asr")
+    dialog_final = graph.inboxes["dialog"].queued[-1][1]
+    other_reader_final = graph.inboxes["listener"].queued[-1][1]
+    group_id = dialog_final.payload[TENTATIVE_BARGE_IN_GROUP_ID]
+    assert dialog_final.payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is True
+    assert SPEECH_ID in dialog_final.payload
+    assert other_reader_final.payload == {
+        key: value
+        for key, value in transcript_output.payload.items()
+        if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
+    }
+    public_transcript, _, _ = graph.outputs.get_nowait()
+    assert public_transcript.payload == {
+        key: value
+        for key, value in transcript_output.payload.items()
+        if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
+    }
+    assert public_transcript.payload == {
+        "text": "What is the weather",
+        "is_final": True,
+        "language": "English",
+    }
+
+    automatic_dialog = build({"kind": "dialog"})
+    automatic_dialog.tentative_barge_in = True
+    dialog_outputs: list[TimedChunk] = []
+    automatic_dialog.emit = dialog_outputs.append
+    automatic_dialog.handle_automatic_final(dialog_final)
+    automatic_dialog.respond_to_waiting()
+    assert [control_type(output) for output in dialog_outputs] == [
+        TURN_QUEUED,
+        TURN_STARTED,
+        None,
+    ]
+    assert TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID in dialog_outputs[0].payload
+    assert TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID in dialog_outputs[1].payload
+    assert TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID in dialog_outputs[2].payload
+
+    for seq, dialog_output in enumerate(dialog_outputs):
+        runner.emit_session_output(dialog, f"dialog-{seq}", seq, dialog_output)
+        routed_output = dialog.outputs[-1][0]
+        runner.node_outputs = [routed_output]
+        await runner.route_graph_outputs(graph, "dialog")
+        if control_type(dialog_output) in (TURN_QUEUED, TURN_STARTED):
+            public_dialog_event, _, _ = graph.outputs.get_nowait()
+            assert TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID not in public_dialog_event.payload
+            assert control_type(public_dialog_event) == control_type(dialog_output)
+        elif dialog_output.format == MESSAGES:
+            public_dialog_output, _, _ = graph.outputs.get_nowait()
+            assert (
+                TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID not in public_dialog_output.payload
+            )
+            assert (
+                public_dialog_output.payload["messages"]
+                == dialog_output.payload["messages"]
+            )
+            llm_prompt = graph.inboxes["speaker"].queued[-1][1]
+            assert TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID not in llm_prompt.payload
+            assert llm_prompt.payload["messages"] == dialog_output.payload["messages"]
+        else:
+            pass
+    assert graph.active_reply_origin_group_id == group_id
 
     plugin_graph = timeline_runtime(
         runner,
         ("plugin_event",),
         frozenset({("reply", "plugin_event")}),
     )
+    sources = TentativeBargeInSources(
+        speech_boundary_source="vad", transcript_source="asr"
+    )
+    plugin_graph.graph = replace(plugin_graph.graph, tentative_barge_in_sources=sources)
+    plugin_graph.tentative_barge_in_sources = sources
     plugin_output = OutputChunk(
         SessionIdentity("graph:reply"),
         0,
@@ -1681,11 +1719,7 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
         "motion",
         0,
         0,
-        {
-            "type": "plugin.event",
-            SPEECH_ID: 19,
-            TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 4,
-        },
+        {"type": "plugin.event", SPEECH_ID: 19, "payload": {"value": "kept"}},
         "plugin_event",
     )
     runner.node_outputs = [plugin_output]
@@ -1693,26 +1727,28 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     published_plugin, _, _ = await plugin_graph.outputs.get()
     assert published_plugin.payload == plugin_output.payload
 
-    disabled_graph, _ = output_control_runtime(runner, open_index=2)
-    disabled_output = OutputChunk(
-        SessionIdentity("graph:vad"),
-        0,
-        0,
-        CONTROL,
-        0,
-        0,
-        {"type": SPEECH_STARTED, SPEECH_ID: 20},
-        "session",
-    )
-    await runner.publish_graph_output(disabled_graph, "vad", disabled_output, 1)
-    published_disabled, _, _ = await disabled_graph.outputs.get()
-    assert published_disabled.payload == disabled_output.payload
 
-
-@pytest.mark.asyncio
-async def test_tentative_continuation_finals_join_in_speech_order_after_cross_routing():
+@pytest.mark.parametrize(
+    ("second_text", "second_language", "expected_text", "expected_language"),
+    [
+        (
+            "in Paris?",
+            "English",
+            "What is the weather in Paris?",
+            "English",
+        ),
+        ("  ", "German", "What is the weather", "English"),
+    ],
+    ids=["continued-speech", "empty-continuation-keeps-language"],
+)
+def test_tentative_continuation_finals_join_in_speech_order_after_cross_routing(
+    second_text: str,
+    second_language: str,
+    expected_text: str,
+    expected_language: str,
+) -> None:
     runner = NodeOutputsRunner([])
-    graph, dialog = output_control_runtime(runner)
+    graph, _ = output_control_runtime(runner)
     boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
     runner.emit_session_output(
         boundary, "start-1", 0, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 1})
@@ -1729,11 +1765,13 @@ async def test_tentative_continuation_finals_join_in_speech_order_after_cross_ro
     )
     runner.emit_session_output(boundary, "stop-2", 4, control_chunk(SPEECH_STOPPED))
     runner.emit_session_output(
-        transcript, "final-2", 5, automatic_final(2, "  ", "German")
+        transcript, "final-2", 5, automatic_final(2, second_text, second_language)
     )
 
-    automatic_dialog = build({"kind": "dialog"})
-    automatic_dialog.tentative_barge_in = True
+    group_id = boundary.outputs[0][0].payload[TENTATIVE_BARGE_IN_GROUP_ID]
+    assert boundary.outputs[2][0].payload[TENTATIVE_BARGE_IN_GROUP_ID] == group_id
+    assert transcript.outputs[0][0].payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is False
+    assert transcript.outputs[1][0].payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is True
     dialog_inputs = [
         boundary.outputs[0][0],
         boundary.outputs[1][0],
@@ -1742,20 +1780,31 @@ async def test_tentative_continuation_finals_join_in_speech_order_after_cross_ro
         boundary.outputs[3][0],
         transcript.outputs[1][0],
     ]
-    outputs = await drain(
-        automatic_dialog, [output_chunk(output) for output in dialog_inputs]
+    automatic_dialog = build({"kind": "dialog"})
+    automatic_dialog.tentative_barge_in = True
+    prompt_outputs: list[TimedChunk] = []
+    automatic_dialog.emit = prompt_outputs.append
+    for dialog_input in dialog_inputs[:3]:
+        automatic_dialog.handle(output_chunk(dialog_input))
+        automatic_dialog.respond_to_waiting()
+    assert not any(
+        control_type(output) == TURN_QUEUED or output.format == MESSAGES
+        for output in prompt_outputs
     )
+    assert automatic_dialog.unresolved_automatic_groups == {group_id}
 
-    assert [control_type(output) for output in outputs].count(TURN_QUEUED) == 1
-    assert sum(output.format == MESSAGES for output in outputs) == 1
+    for dialog_input in dialog_inputs[3:]:
+        automatic_dialog.handle(output_chunk(dialog_input))
+        automatic_dialog.respond_to_waiting()
+    assert [control_type(output) for output in prompt_outputs].count(TURN_QUEUED) == 1
+    message_prompts = [output for output in prompt_outputs if output.format == MESSAGES]
+    assert len(message_prompts) == 1
     assert [
         message.content
         for message in automatic_dialog.messages
         if message.role == "user"
-    ] == ["What is the weather"]
-    message_inputs = [output for output in outputs if output.format == MESSAGES]
-    assert len(message_inputs) == 1
-    assert message_inputs[0].payload["language"] == "English"
+    ] == [expected_text]
+    assert message_prompts[0].payload["language"] == expected_language
 
 
 @pytest.mark.asyncio

@@ -543,9 +543,7 @@ class Dialog(StreamComponent):
                     self.interrupt_reply()
                 else:
                     pass
-        elif control_type(chunk) == SPEECH_STOPPED:
-            self.is_user_speaking = False
-        elif control_type(chunk) == COMMIT:
+        elif control_type(chunk) in (SPEECH_STOPPED, COMMIT):
             self.is_user_speaking = False
         elif (
             control_type(chunk) == REPLY_DELIVERED
