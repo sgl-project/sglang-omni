@@ -86,7 +86,7 @@ UPDATE_KEYS = frozenset({"nodes", "instructions", "sampling", "turn_detection"})
 
 
 def component_input_formats(source: str, consumes: frozenset[str]) -> frozenset[str]:
-    """The formats a component node takes from `source` when its input names none."""
+    """The formats a component node takes from source when its input names none."""
     # note (wenyao): A bare input is the client's audio and controls; a node takes camera frames only by naming input:image_frame, so only a profile that uses them asks the client for them and routes them to it.
     return consumes - {IMAGE_FRAME} if source == GRAPH_INPUT else consumes
 

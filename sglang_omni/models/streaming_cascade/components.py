@@ -153,7 +153,6 @@ COMPONENTS = ComponentRegistry()
 
 
 RECOGNIZER_INPUTS = frozenset({PCM16, SESSION_CONTROL})
-# The utterance recognizers send the newest camera frame of each utterance with its final transcript.
 UTTERANCE_RECOGNIZER_INPUTS = RECOGNIZER_INPUTS | {IMAGE_FRAME}
 COMPONENTS.register(
     RunningTranscriptConfig,

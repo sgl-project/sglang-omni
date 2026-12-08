@@ -305,7 +305,6 @@ class OpenAIChatGenerator(Replier):
         for message in messages:
             fields = message_dict(message)
             if message.image_url is not None:
-                # The chat API takes a camera frame as an image part, here before the utterance it shows.
                 fields.pop("image_url")
                 fields["content"] = [
                     {"type": "image_url", "image_url": {"url": message.image_url}},
