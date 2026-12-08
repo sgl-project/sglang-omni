@@ -617,7 +617,10 @@
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compatibility-matrix">Compatibility Matrix</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#text-only-deployment">Text-Only Deployment</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#launch-a-text-only-server">Launch a Text-Only Server</a></li>
@@ -668,7 +671,23 @@
 <section id="server-configuration">
 <h2>Server Configuration<a class="headerlink" href="#server-configuration" title="Link to this heading">#</a></h2>
 <p>Use the selector below to generate the exact launch command for your configuration.</p>
-<div id="sgl-server-gen-mount"></div></section>
+<div id="sgl-server-gen-mount"></div><section id="ascend-npu">
+<h3>Ascend NPU<a class="headerlink" href="#ascend-npu" title="Link to this heading">#</a></h3>
+<p>Follow the <a class="reference internal" href="../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a>. The Thinker runs on NPUs 2 and 3, the Talker on NPU 1, and the encoders and Code2Wav on NPU 0. This configuration disables graph replay for both the Thinker and the Talker.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-Omni-30B-A3B-Instruct<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.disable_cuda_graph<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.gpu<span class="w"> </span><span class="s2">"[2, 3]"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.tp_size<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--talker_ar.gpu<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--code2wav.gpu<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--talker_ar.engine.disable_cuda_graph<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--image_encoder.gpu<span class="w"> </span><span class="m">0</span>
+</pre></div>
+</div>
+<p>For a <a class="reference internal" href="../basic_usage/omni.html#speech-output"><span class="std std-ref">spoken reply</span></a>, set <code class="docutils literal notranslate"><span class="pre">modalities</span></code> to <code class="docutils literal notranslate"><span class="pre">[&quot;text&quot;,</span> <span class="pre">&quot;audio&quot;]</span></code> in the request.</p>
+</section>
+</section>
 <section id="compatibility-matrix">
 <h2>Compatibility Matrix<a class="headerlink" href="#compatibility-matrix" title="Link to this heading">#</a></h2>
 <p>Colocated topology requires <code class="docutils literal notranslate"><span class="pre">--config</span> <span class="pre">examples/configs/qwen3_omni_colocated_h20.yaml</span></code> (or <code class="docutils literal notranslate"><span class="pre">qwen3_omni_colocated_h200.yaml</span></code> on H200) to set per-stage GPU memory budgets.</p>
@@ -1247,7 +1266,10 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compatibility-matrix">Compatibility Matrix</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#text-only-deployment">Text-Only Deployment</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#launch-a-text-only-server">Launch a Text-Only Server</a></li>

@@ -617,7 +617,10 @@
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#choose-a-model">Choose a model</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-modes">Voice modes</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -676,7 +679,19 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-i<span class="w"> </span>http://localhost:8000/health
 </pre></div>
 </div>
+<p><span id="ascend-npu-baseline"></span></p>
+<section id="ascend-npu">
+<h3>Ascend NPU<a class="headerlink" href="#ascend-npu" title="Link to this heading">#</a></h3>
+<p>Follow the <a class="reference internal" href="../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a>. From the repository root, start the 0.6B Base model on one NPU for <a class="reference internal" href="#voice-cloning"><span class="std std-ref">voice cloning</span></a>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-0.6B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_0_6b_npu.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>For the 1.7B Base model, use <code class="docutils literal notranslate"><span class="pre">examples/configs/qwen3_tts_1_7b_npu.yaml</span></code>. See <a class="reference internal" href="qwen3_tts/platforms.html#ascend-npu-baseline"><span class="std std-ref">NPU configurations and graph settings</span></a> for the other checkpoints.</p>
 <p><span id="generate-speech"></span></p>
+</section>
 </section>
 <section id="synthesizing-speech">
 <h2>Synthesizing Speech<a class="headerlink" href="#synthesizing-speech" title="Link to this heading">#</a></h2>
@@ -707,7 +722,7 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 </tbody>
 </table>
 </div>
-<p>Use CustomVoice if you do not have a reference clip. For other hardware, such as Ascend NPU or Intel XPU, or for the native Apple Silicon runtime, see <a class="reference internal" href="qwen3_tts/platforms.html"><span class="std std-doc">platform deployment</span></a>.</p>
+<p>Use CustomVoice if you do not have a reference clip. See <a class="reference internal" href="#ascend-npu"><span class="std std-ref">Ascend NPU</span></a> for the NPU launch command and <a class="reference internal" href="qwen3_tts/platforms.html"><span class="std std-doc">platform deployment</span></a> for Intel XPU and native Apple Silicon.</p>
 <p><span id="text-only-requests"></span></p>
 </section>
 <section id="voice-modes">
@@ -794,7 +809,6 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 <span id="codec-decoding-defaults"></span>
 <span id="first-audio-chunk-ramp"></span>
 <span id="precomputed-speaker-embedding"></span>
-<span id="ascend-npu-baseline"></span>
 <span id="apple-silicon-native-mlx"></span>
 <span id="benchmarking"></span>
 <span id="benchmark-results"></span>
@@ -858,7 +872,10 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#choose-a-model">Choose a model</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-modes">Voice modes</a><ul class="pst-show_toc_level nav section-nav flex-column">
