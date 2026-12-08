@@ -99,7 +99,8 @@ class ServiceProcesses:
             device.strip()
             for device in service.env.get("CUDA_VISIBLE_DEVICES", "").split(",")
         ]
-        # Numeric pins index the caller's visible-device list; other values pass through.
+        # note(chenye): Numeric pins index the caller's visible-device list; other
+        # values pass through.
         if all(device.isdecimal() for device in pinned_devices):
             try:
                 environment["CUDA_VISIBLE_DEVICES"] = narrow_visible_devices(

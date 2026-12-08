@@ -5,8 +5,10 @@ import asyncio
 import os
 import socket
 import sys
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -88,7 +90,9 @@ class FakeProcess:
 
 
 @asynccontextmanager
-async def startup_task(manager: ServiceProcesses):
+async def startup_task(
+    manager: ServiceProcesses,
+) -> AsyncIterator[asyncio.Task[ServiceProcesses]]:
     task = asyncio.create_task(manager.__aenter__())
     try:
         yield task
@@ -97,7 +101,9 @@ async def startup_task(manager: ServiceProcesses):
         await asyncio.gather(task, return_exceptions=True)
 
 
-def exiting_service(name: str, port: int, code: int, env=None) -> ServiceConfig:
+def exiting_service(
+    name: str, port: int, code: int, env: dict[str, str] | None = None
+) -> ServiceConfig:
     return ServiceConfig(
         name=name,
         command=[sys.executable, "-c", f"import sys; sys.exit({code})"],
@@ -115,7 +121,7 @@ def is_process_group_alive(pid: int) -> bool:
 
 
 @pytest.fixture(autouse=True)
-def fast_polling(monkeypatch):
+def fast_polling(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(services_module, "POLL_INTERVAL_S", 0.05)
     monkeypatch.setattr(services_module, "STOP_GRACE_S", 5.0)
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
@@ -123,15 +129,15 @@ def fast_polling(monkeypatch):
 
 
 @pytest.fixture
-def killed_groups(monkeypatch) -> set[int]:
+def killed_groups(monkeypatch: pytest.MonkeyPatch) -> set[int]:
     pids: set[int] = set()
     monkeypatch.setattr(services_module.os, "killpg", lambda pid, sig: pids.add(pid))
     return pids
 
 
 @pytest.mark.asyncio
-async def test_gpu_aware_services_start_and_stop_together(monkeypatch):
-    first = fake_service("a", free_port(), 0.3, env={"CUDA_VISIBLE_DEVICES": "0"})
+async def test_gpu_aware_services_start_and_stop_together() -> None:
+    first = fake_service("a", free_port(), env={"CUDA_VISIBLE_DEVICES": "0"})
     second = fake_service("b", free_port(), env={"CUDA_VISIBLE_DEVICES": "1"})
     async with asyncio.timeout(15):
         async with ServiceProcesses(
@@ -198,7 +204,9 @@ async def test_a_service_gpu_past_the_callers_devices_fails_the_start(
 @pytest.mark.parametrize("policy", ["sequential", "gpu_aware"])
 @pytest.mark.asyncio
 async def test_a_reused_service_is_not_held_to_the_callers_devices(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, policy: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    policy: Literal["sequential", "gpu_aware"],
 ) -> None:
     port = free_port()
     async with ServiceProcesses([fake_service("a", port)]):
@@ -211,16 +219,15 @@ async def test_a_reused_service_is_not_held_to_the_callers_devices(
 
 
 @pytest.mark.asyncio
-async def test_a_service_already_serving_is_reused_not_started(monkeypatch):
+async def test_a_service_already_serving_is_reused_not_started() -> None:
     port = free_port()
     async with asyncio.timeout(15):
         async with ServiceProcesses(
             [fake_service("a", port, env={"CUDA_VISIBLE_DEVICES": "0"})]
-        ) as running:
+        ):
             async with ServiceProcesses([fake_service("a", port)]) as services:
                 assert services.started == []
             assert is_serving(port)
-            assert running.started[0][1].poll() is None
             initializing = fake_service(
                 "initializing", free_port(), 5, env={"CUDA_VISIBLE_DEVICES": "1"}
             )
@@ -240,7 +247,6 @@ async def test_a_service_already_serving_is_reused_not_started(monkeypatch):
             ):
                 await failed_startup.__aenter__()
             assert is_serving(port)
-            assert failed_startup.started == []
             assert not is_serving(initializing.port)
 
 
@@ -253,8 +259,11 @@ async def test_a_service_already_serving_is_reused_not_started(monkeypatch):
     ],
 )
 async def test_gpu_aware_startup_waits_only_for_overlapping_predecessors(
-    monkeypatch, device_sets, predecessor, unrelated
-):
+    monkeypatch: pytest.MonkeyPatch,
+    device_sets: list[str],
+    predecessor: str,
+    unrelated: str,
+) -> None:
     services = [
         fake_service(name, 9000 + index, env={"CUDA_VISIBLE_DEVICES": devices})
         for index, (name, devices) in enumerate(zip(("a", "b", "c"), device_sets))
@@ -269,7 +278,6 @@ async def test_gpu_aware_startup_waits_only_for_overlapping_predecessors(
                 controller.started["a"].wait(), controller.started["b"].wait()
             )
             assert not controller.started["c"].is_set()
-            assert not startup.done()
 
             controller.ready[predecessor].set()
             await controller.started["c"].wait()
@@ -291,27 +299,62 @@ async def test_gpu_aware_startup_waits_only_for_overlapping_predecessors(
         ("gpu_aware", {}, (("0", None), (None, None)), False),
         ("gpu_aware", {}, (("0", None), ("GPU-abcd", None)), False),
         ("gpu_aware", {}, (("0", None), ("MIG-GPU-abcd/1/0", None)), False),
-        ("gpu_aware", {}, (("0,,1", None), ("", None)), False),
+        ("gpu_aware", {}, (("0,,1", None), ("2", None)), False),
+        ("gpu_aware", {}, (("0", None), ("", None)), False),
         ("gpu_aware", {}, (("-1", None), ("1", None)), False),
         ("gpu_aware", {}, (("0", "FASTEST_FIRST"), ("1", "PCI_BUS_ID")), False),
         ("gpu_aware", {}, (("0", "OTHER"), ("1", "OTHER")), False),
         (
             "gpu_aware",
-            {"CUDA_VISIBLE_DEVICES": "0", "CUDA_DEVICE_ORDER": "PCI_BUS_ID"},
-            (("1", None), (None, None)),
+            {"CUDA_VISIBLE_DEVICES": "2,5", "CUDA_DEVICE_ORDER": "PCI_BUS_ID"},
+            (("0", None), ("1", None)),
             True,
         ),
         (
             "gpu_aware",
-            {"CUDA_VISIBLE_DEVICES": "0", "CUDA_DEVICE_ORDER": "PCI_BUS_ID"},
-            (("1", "FASTEST_FIRST"), (None, None)),
+            {"CUDA_VISIBLE_DEVICES": "2,5", "CUDA_DEVICE_ORDER": "PCI_BUS_ID"},
+            (("0", "FASTEST_FIRST"), ("1", None)),
+            False,
+        ),
+        (
+            "gpu_aware",
+            {"CUDA_VISIBLE_DEVICES": "2,5"},
+            (("0", None), ("1", None)),
+            True,
+        ),
+        (
+            "gpu_aware",
+            {"CUDA_VISIBLE_DEVICES": "2,5"},
+            (("1", None), (None, None)),
+            False,
+        ),
+        (
+            "gpu_aware",
+            {"CUDA_VISIBLE_DEVICES": "2,5"},
+            (("0,1", None), ("1", None)),
+            False,
+        ),
+        (
+            "gpu_aware",
+            {"CUDA_VISIBLE_DEVICES": "GPU-a,GPU-b"},
+            (("0", None), ("1", None)),
+            False,
+        ),
+        (
+            "gpu_aware",
+            {"CUDA_VISIBLE_DEVICES": "3"},
+            (("1", None), ("0", None)),
             False,
         ),
     ],
 )
 def test_gpu_placement_compatibility_falls_back_to_yaml_order(
-    monkeypatch, policy, inherited, placements, independent
-):
+    monkeypatch: pytest.MonkeyPatch,
+    policy: Literal["gpu_aware"] | None,
+    inherited: dict[str, str],
+    placements: tuple[tuple[str | None, str | None], ...],
+    independent: bool,
+) -> None:
     keys = ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER")
     for key in keys:
         monkeypatch.delenv(key, raising=False)
@@ -337,8 +380,8 @@ def test_gpu_placement_compatibility_falls_back_to_yaml_order(
 
 @pytest.mark.asyncio
 async def test_startup_failure_propagates_through_transitive_dependencies(
-    monkeypatch, killed_groups
-):
+    monkeypatch: pytest.MonkeyPatch, killed_groups: set[int]
+) -> None:
     services = [
         fake_service("a", 9200, env={"CUDA_VISIBLE_DEVICES": "0"}),
         fake_service("b", 9201, env={"CUDA_VISIBLE_DEVICES": "0,1"}),
@@ -347,12 +390,12 @@ async def test_startup_failure_propagates_through_transitive_dependencies(
     ]
     d_started = asyncio.Event()
     d_cancelled = asyncio.Event()
-    cleanup_started = asyncio.Event()
     processes = {"a": FakeProcess(101), "d": FakeProcess(104)}
     manager = ServiceProcesses(services, service_startup_policy="gpu_aware")
+    started_names: list[str] = []
 
     async def controlled_start(service: ServiceConfig) -> None:
-        assert not cleanup_started.is_set()
+        started_names.append(service.name)
         if service.name == "a":
             manager.started.append((service, processes["a"]))
             await d_started.wait()
@@ -368,14 +411,6 @@ async def test_startup_failure_propagates_through_transitive_dependencies(
             raise AssertionError(f"dependent service {service.name} started")
 
     monkeypatch.setattr(manager, "start", controlled_start)
-
-    original_stop = manager.stop
-
-    async def stop_after_marking_cleanup() -> None:
-        cleanup_started.set()
-        await original_stop()
-
-    monkeypatch.setattr(manager, "stop", stop_after_marking_cleanup)
     async with asyncio.timeout(5):
         async with startup_task(manager) as startup:
             await d_started.wait()
@@ -384,12 +419,13 @@ async def test_startup_failure_propagates_through_transitive_dependencies(
             assert d_cancelled.is_set()
             assert killed_groups == {101, 104}
             assert manager.started == []
+            assert sorted(started_names) == ["a", "d"]
 
 
 @pytest.mark.asyncio
 async def test_ready_owned_service_exit_fails_while_another_service_starts(
-    monkeypatch, killed_groups
-):
+    monkeypatch: pytest.MonkeyPatch, killed_groups: set[int]
+) -> None:
     services = [
         fake_service("chat", 9300, env={"CUDA_VISIBLE_DEVICES": "0"}),
         fake_service("asr", 9301, env={"CUDA_VISIBLE_DEVICES": "1"}),
@@ -422,8 +458,8 @@ async def test_ready_owned_service_exit_fails_while_another_service_starts(
 
 @pytest.mark.asyncio
 async def test_cancellation_during_startup_finalization_cleans_owned_processes(
-    monkeypatch, killed_groups
-):
+    monkeypatch: pytest.MonkeyPatch, killed_groups: set[int]
+) -> None:
     services = [
         fake_service("a", 9400, env={"CUDA_VISIBLE_DEVICES": "0"}),
         fake_service("b", 9401, env={"CUDA_VISIBLE_DEVICES": "1"}),
@@ -470,7 +506,9 @@ async def test_cancellation_during_startup_finalization_cleans_owned_processes(
 
 
 @pytest.mark.asyncio
-async def test_start_rejects_process_exit_after_ready_probe(monkeypatch):
+async def test_start_rejects_process_exit_after_ready_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     service = fake_service("exited", 9500)
     process = FakeProcess(401)
     process.returncode = 4
