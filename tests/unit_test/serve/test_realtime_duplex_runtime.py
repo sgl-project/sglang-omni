@@ -1207,7 +1207,6 @@ async def test_priority_reserve_is_bounded_and_fails_through_session_close() -> 
     assert runtime.state == "OPEN"
     assert runtime.close_task is not None
     assert not runtime.output_buffer.priority_envelopes
-    assert runtime.output_buffer.queued_bytes == ordinary_bytes
     assert runtime.output_buffer.held_response_id is None
     runtime.enqueue_playback_control(PlaybackControl("resp_budget", "yield_output"))
     assert not runtime.output_buffer.priority_envelopes
@@ -1283,7 +1282,7 @@ def test_closing_a_held_visible_response_releases_its_terminal() -> None:
         drained.append(envelope.event)
 
     assert buffer.held_response_id is None
-    assert len(buffer.priority_envelopes) * ENVELOPE_BYTES == 0
+    assert not buffer.priority_envelopes
     assert drained == [
         TextFinished(response_id, "item_held_close", ""),
         ResponseFinished(

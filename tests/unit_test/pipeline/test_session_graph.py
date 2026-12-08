@@ -1395,8 +1395,8 @@ async def test_accepted_eos_releases_a_held_reply_and_drains_it_before_input_don
     notifications: list[TimedChunk] = []
     runner.set_output_control_sink(graph.session_identity, notifications.append)
 
-    first = speaker_audio(1, 0)
-    second = speaker_audio(1, 100)
+    first = replace(speaker_audio(1, 0), payload=b"A" * 3200)
+    second = replace(speaker_audio(1, 100), payload=b"B" * 3200)
     done = reply_output("session", {"type": TURN_DONE}, 1)
     pacer = graph.pacers["speaker"]
     monkeypatch.setattr(pacer, "horizon_ms", lambda now: 1000)
@@ -1409,7 +1409,7 @@ async def test_accepted_eos_releases_a_held_reply_and_drains_it_before_input_don
     outputs = runner.graph_outputs(graph)
     try:
         await wait_until(
-            lambda: graph.outputs.qsize() == 3 and "speaker" in graph.pending_terminals
+            lambda: graph.outputs.qsize() == 2 and "speaker" in graph.pending_terminals
         )
         terminal = graph.pending_terminals["speaker"][1]
         assert not terminal.done()
@@ -1417,11 +1417,13 @@ async def test_accepted_eos_releases_a_held_reply_and_drains_it_before_input_don
             graph.session_identity, control_chunk(YIELD_OUTPUT, turn=1)
         )
         assert graph.held_turn == 1 and pacer.paused_turn == 1
-        assert [output for output, _, _ in graph.retained_outputs] == [
-            first,
-            second,
-            done,
+        retained_audio, retained_done = [
+            output for output, _, _ in graph.retained_outputs
         ]
+        assert retained_audio.turn == 1
+        assert retained_audio.payload == first.payload + second.payload
+        assert retained_audio.duration_ms == 200
+        assert control_type(retained_done) == TURN_DONE and retained_done.turn == 1
 
         eos = chunk(0, eos=True)
         assert runner.append_graph(graph, eos) == 0
@@ -1443,12 +1445,12 @@ async def test_accepted_eos_releases_a_held_reply_and_drains_it_before_input_don
             graph.inboxes[name].counts[source] -= 1
             runner.confirm_graph_input(graph, name, queued)
 
-        handed = await collect(outputs, 3)
-        assert [(output.payload, output.duration_ms) for output in handed[:2]] == [
-            (first.payload, 100),
-            (second.payload, 100),
-        ]
-        assert control_type(handed[2]) == TURN_DONE
+        handed = await collect(outputs, 2)
+        assert handed[0].payload == first.payload + second.payload
+        assert handed[0].duration_ms == 200
+        assert handed[0].turn == 1
+        assert control_type(handed[1]) == TURN_DONE
+        assert handed[1].turn == 1
         assert terminal.result()
         assert graph.active_reply_turn is None
         assert graph.drain_task is not None
