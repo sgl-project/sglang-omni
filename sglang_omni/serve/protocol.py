@@ -91,13 +91,20 @@ class SglExt(BaseModel):
 
     spec_tokens_details: SpecTokensDetails | None = None
     n_best: list[TranscriptionHypothesis] | None = None
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
 
     @model_serializer(mode="wrap")
     def drop_unset_fields(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, object]:
         data = handler(self)
-        for field_name in ("spec_tokens_details", "n_best"):
+        for field_name in (
+            "spec_tokens_details",
+            "n_best",
+            "no_speech_prob",
+            "language_probability",
+        ):
             if data.get(field_name) is None:
                 data.pop(field_name, None)
             else:
@@ -109,16 +116,28 @@ def build_sglext(
     return_spec_tokens_details: bool,
     spec_tokens_details: SpecTokensDetailsDict | None,
     n_best: list[TranscriptionHypothesis] | None = None,
+    no_speech_prob: float | None = None,
+    language_probability: float | None = None,
 ) -> SglExt | None:
     details = (
         SpecTokensDetails(**spec_tokens_details)
         if return_spec_tokens_details and spec_tokens_details is not None
         else None
     )
-    if details is None and n_best is None:
+    if (
+        details is None
+        and n_best is None
+        and no_speech_prob is None
+        and language_probability is None
+    ):
         return None
     else:
-        return SglExt(spec_tokens_details=details, n_best=n_best)
+        return SglExt(
+            spec_tokens_details=details,
+            n_best=n_best,
+            no_speech_prob=no_speech_prob,
+            language_probability=language_probability,
+        )
 
 
 class ChatMessage(BaseModel):

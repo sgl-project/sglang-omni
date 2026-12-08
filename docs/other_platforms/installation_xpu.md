@@ -52,8 +52,8 @@ PYTHON=$(which python) scripts/xpu/install_xpu.sh
 
 Pick extras with `--extras` (comma-separated). `[eval]` adds SeedTTS/WER tools
 and tests; `[all]` is an alias. See [Fun-CosyVoice3](#fun-cosyvoice3-text-to-speech-single-xpu),
-[Zonos2](#zonos2-moe-tts-single-xpu), and [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu)
-for their optional dependencies.
+[Zonos2](#zonos2-moe-tts-single-xpu), [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu),
+and [Haru](#haru-full-duplex-speech-to-speech-single-xpu) for their optional dependencies.
 
 ```bash
 scripts/xpu/install_xpu.sh --extras eval           # core + SeedTTS/WER eval + tests
@@ -719,6 +719,46 @@ and is applied automatically.
 
 **Expected result:** Play `out.wav` to hear the generated 44.1 kHz mono audio.
 
+### Haru (full-duplex speech-to-speech, single XPU)
+
+Haru needs the `[haru]` extra (`haru-speech==0.1.1`). Install it through the helper above, not
+with `pip install -e ".[haru]"`, which would resolve the CUDA project file. Only Haru-4B is
+validated on XPU; Haru-122B-A10B-Preview needs about 247 GB of weights. On XPU the stage pins
+`mem_fraction_static` to 0.85, because a 24 GB card cannot hold SGLang's automatic activation
+reserve. Leave `--codec_backend` at `auto`, which picks the torch codec here: `triton` replays
+CUDA graphs, so off CUDA the stage fails at startup. A long character card is bounded by the
+session-open deadline rather than by memory — an 8k-character card prefills in about 6 s, while
+a 28k-character card overruns the fixed 30 s session-open deadline, which no flag raises, and
+the session closes with `session_open_timeout`.
+
+```bash
+scripts/xpu/install_xpu.sh --extras haru
+```
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path higurashi-ai/Haru-4B \
+  --enable-realtime \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+Haru serves `/v1/realtime` only, so check readiness and then drive the session over the
+WebSocket as in the [Haru cookbook](../cookbook/haru.md#connect-over-v1realtime).
+
+```bash
+curl -fS http://localhost:8000/v1/realtime/capabilities
+curl -fS http://localhost:8000/health
+```
+
+**Expected result:** `capabilities` reports `"native_full_duplex":true`, and `/health` turns
+`healthy` once warmup finishes. A session then answers each 3,200-sample 24 kHz PCM16 caller
+frame with one frame of its own, about 60 ms per frame on one Arc Pro B60 against the 133 ms
+budget. Two concurrent sessions fit on one Arc Pro B60 when launched with `--max_sessions 2`; a third is then refused with HTTP 503. The default limit is one session.
+
 ### PersonaPlex (speech-to-speech, single XPU)
 
 Follow the [PersonaPlex prerequisites](../cookbook/personaplex.md#prerequisites)
@@ -739,6 +779,33 @@ ZE_AFFINITY_MASK=0 python examples/run_personaplex.py \
 ```
 
 **Expected result:** Play `reply.wav` to hear the model’s spoken reply.
+
+### MIBURI (speech-to-speech with body motion, single XPU)
+
+Follow the [MIBURI prerequisites](../cookbook/miburi.md#prerequisites) to accept the checkpoint licenses and download `m-hamza-mughal/miburi-release-checkpoints` and the `kyutai/moshiko-pytorch-bf16` speech backbone. MIBURI needs no XPU-specific configuration beyond the speech stage's memory budget, and its gesture frame captures an XPU graph on the stock defaults. Speech and gesture share one card, as on CUDA.
+
+The speech backbone's weights took 14.57 GiB of a 23.91 GiB Arc Pro B60, so the budget the stage shares with a PersonaPlex session, `mem_fraction_static` 0.3, leaves nothing for the KV cache and the stage refuses to start with "Loaded weights leave no GPU memory for the KV cache ... Raise --mem-fraction-static above 0.610". Raise it on the command line, as the PersonaPlex launch above does; 0.70 is the value this card was validated with, not an XPU-wide default, and a card of another size needs its own.
+
+**Launch**
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path m-hamza-mughal/miburi-release-checkpoints \
+  --enable-realtime --port 8000 \
+  --lm.engine.mem_fraction_static 0.70
+```
+
+The option is a stage path, so it is spelled with dots and underscores. The dash form `--lm.engine.mem-fraction-static` becomes a free-form `mem-fraction-static` engine key, rides into the stage's `server_args_overrides`, and SGLang's `ServerArgs` refuses it with `TypeError: Unexpected keyword argument 'mem-fraction-static'` before any weights load.
+
+**Request**
+
+```bash
+curl -fS http://127.0.0.1:8000/v1/realtime/capabilities
+```
+
+**Expected result:** The response contains `"plugin_output_ports":[{"modality":"motion","format":"smplx_motion","params":{"fps":25}}]`, and the realtime playground in the [cookbook](../cookbook/miburi.md#talk-to-miburi) draws the body. At 0.70 the card held the 14.57 GiB of weights and a 4437-token KV cache (K and V 1.08 GB each), and the gesture stage added 0.86 GiB of weights, 0.91 GiB reserved once its frame graph is captured; the server was ready 37 to 45 s after launch over three starts.
+
+Streaming a 10 s recording through `benchmarks/eval/miburi_gesture_session.py` returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. The conversation does not yet keep up with its own clock on this card: the speech LM decodes eagerly, because PersonaPlex captures its decode graph on CUDA only, and the longest gap between consecutive reply frames was 382 to 408 ms over those starts against the 80 ms the frame clock allows, so the client's units were refused and resent until the session caught up. Treat MIBURI on XPU as usable for offline motion generation rather than live conversation until that decode graph lands.
 
 ### Nemotron VoiceChat (speech-to-speech, two XPUs)
 
