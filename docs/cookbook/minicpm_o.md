@@ -22,6 +22,8 @@ sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --port 8000
 
 This serves chat with speech output. Add `--text-only` to serve text output only.
 
+Code2Wav runs in its own process, and CUDA MPS (`mps: auto`) lets the stage processes on one GPU run their kernels at the same time. For one request at a time, `--mps off` is faster.
+
 In another terminal, check readiness:
 
 ```bash
