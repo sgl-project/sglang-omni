@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -104,7 +103,7 @@ func (m *Manager) generateMeetingSummary(ctx context.Context, meetingID string, 
 	}
 	if !went {
 		sum, err = generateSummary(ctx, chat, tpl, mainLang, record, first, m.cfg.together(), chars, draft)
-		if c := llm.Code(err); !local && first != window && (c == llm.CodeContextLength || c == llm.CodeBadRequest) {
+		if !local && first != window && tooLong(err) {
 			sum, err = generateSummary(ctx, chat, tpl, mainLang, record, window, m.cfg.together(), chars, draft)
 		}
 	}

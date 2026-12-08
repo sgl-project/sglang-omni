@@ -159,8 +159,9 @@ func (c *corrector) at() int {
 }
 
 // turns says whether the batches go as turns of one conversation, as a
-// dictation's parts do unless settings.CleanTuning.SeparateParts.
-func (c *corrector) turns() bool { return c.conv != nil && !c.clean.SeparateParts }
+// dictation's parts do unless settings.CleanTuning.SeparateParts, until
+// the model refuses them as too long.
+func (c *corrector) turns() bool { return c.conv != nil && !c.clean.SeparateParts && !c.conv.isFull() }
 
 // conversation is the turns of a meeting's correction: each batch's
 // message and its answer, in the order asked, from the pieces corrected
@@ -168,6 +169,27 @@ func (c *corrector) turns() bool { return c.conv != nil && !c.clean.SeparatePart
 type conversation struct {
 	mu    sync.Mutex
 	turns []llm.Message
+	full  bool // the model refused it as too long: the batches after go alone
+}
+
+func (v *conversation) fill() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.full = true
+}
+
+func (v *conversation) isFull() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.full
+}
+
+// tooLong reports a request the model refused as longer than its context:
+// in words Voxt knows as a context limit, or a plain 400 (some services
+// say it in other words).
+func tooLong(err error) bool {
+	c := llm.Code(err)
+	return c == llm.CodeContextLength || c == llm.CodeBadRequest
 }
 
 func (v *conversation) get() []llm.Message {
@@ -227,16 +249,27 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	system, glossary := correctSystem(tc, text.String(), style)
 	own := []llm.Message{{Role: llm.System, Content: system}, {Role: llm.User, Content: glossary + string(user)}}
 	msgs := own
-	if c.turns() {
+	turns := c.turns()
+	if turns {
 		msgs = llm.InConversation(own, compose.TurnsNote(compose.English), c.conv.get())
 	}
 	start := c.now()
 	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: msgs})
+	if turns && tooLong(err) {
+		// The turns before no longer fit the model's context: this batch and
+		// the ones after it go alone, as with clean.separateParts.
+		c.conv.fill()
+		if c.log != nil {
+			c.log("correction: the conversation no longer fits the model's context, the batches from here on go alone")
+		}
+		turns = false
+		resp, err = chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: own})
+	}
 	took := c.now().Sub(start).Round(time.Millisecond)
 	var got map[int]string
 	if err == nil {
 		got = parseCorrection(resp.Text, batch)
-		if c.turns() {
+		if turns {
 			c.conv.add(own[len(own)-1], resp.Text)
 		}
 	}

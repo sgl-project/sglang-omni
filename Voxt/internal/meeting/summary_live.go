@@ -48,6 +48,7 @@ type liveSummary struct {
 	every    time.Duration
 	template string
 	language string
+	chars    int // settings.MeetingTuning.SummaryChars, which the warm-up's prompt carries as the summary's
 	ctx      context.Context
 	cancel   context.CancelFunc
 
@@ -69,7 +70,7 @@ func newLiveSummary(t settings.MeetingTuning, template, language string) *liveSu
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &liveSummary{mode: t.SummaryLive, every: time.Duration(settings.Or(t.SummaryLiveMinutes, summaryLiveMinutes)) * time.Minute,
-		template: template, language: language, ctx: ctx, cancel: cancel}
+		template: template, language: language, chars: t.SummaryChars, ctx: ctx, cancel: cancel}
 }
 
 func (s *liveSummary) feed(segs []Segment) {
@@ -126,7 +127,7 @@ func (s *liveSummary) advance(chat SummaryChat, fixed map[string]string) {
 			}
 			if s.mode == summaryLiveWarm {
 				_, _ = chat.Chat(s.ctx, llm.Request{MaxTokens: 1, Messages: []llm.Message{{Role: llm.User,
-					Content: RenderSummaryPrompt(s.template, s.language, TranscriptRecord(sofar, nil), SummaryChars(to))}}})
+					Content: RenderSummaryPrompt(s.template, s.language, TranscriptRecord(sofar, nil), settings.Or(s.chars, SummaryChars(to)))}}})
 				return
 			}
 			answer, err := s.turn(s.ctx, chat, fmt.Sprintf(liveSummaryPart, n, partClock(from))+RenderSummaryPrompt(s.template, s.language, TranscriptRecord(part, nil), 0), nil)
@@ -184,6 +185,23 @@ func (s *liveSummary) finish(ctx context.Context, chat SummaryChat, segs []Segme
 	s.mu.Unlock()
 	if s.mode == summaryLiveWarm || asked == 0 || failed { // warm: the cache is the service's, once the last warm-up is in
 		return Summary{}, false
+	}
+	// A line before the last part that was not recognised while it recorded
+	// (a track left to the final pass, as the system track with MTD, or the
+	// audio after a gap) is in no part: the whole meeting goes in one request.
+	s.mu.Lock()
+	fed := map[Source]map[int64]bool{}
+	for _, l := range s.lines {
+		if fed[l.Source] == nil {
+			fed[l.Source] = map[int64]bool{}
+		}
+		fed[l.Source][l.Start.Milliseconds()] = true
+	}
+	s.mu.Unlock()
+	for _, l := range segs {
+		if l.Start < from && !fed[l.Source][l.Start.Milliseconds()] {
+			return Summary{}, false
+		}
 	}
 	var rest []Segment
 	for _, l := range segs {

@@ -36,14 +36,14 @@ func (c *liveSumChat) Chat(ctx context.Context, req llm.Request) (llm.Response, 
 // liveSummaryRun is a meeting whose lines at 0, 6 and 11 minutes are
 // recognised and corrected while it records, then corrected and
 // summarised after it ends.
-func liveSummaryRun(t *testing.T, tuning settings.MeetingTuning) (*liveSumChat, Summary) {
+func liveSummaryRun(t *testing.T, tuning settings.MeetingTuning, finalOnly ...store.MeetingSegment) (*liveSumChat, Summary) {
 	t.Helper()
 	rows := []store.MeetingSegment{
 		{Idx: -1, Source: store.SegmentMic, Speaker: "me", StartMS: 0, EndMS: 1000, Text: "Box one"},
 		{Idx: -1, Source: store.SegmentMic, Speaker: "me", StartMS: 6 * 60000, EndMS: 6*60000 + 1000, Text: "Box two"},
 		{Idx: -1, Source: store.SegmentMic, Speaker: "me", StartMS: 11 * 60000, EndMS: 11*60000 + 1000, Text: "Box three"},
 	}
-	m, repo, _ := correctFixture(t, rows...)
+	m, repo, _ := correctFixture(t, append(slices.Clone(rows), finalOnly...)...)
 	chat := &liveSumChat{}
 	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
 	m.cfg.Tuning = func() settings.MeetingTuning { return tuning }
@@ -111,6 +111,20 @@ func TestSummaryWhileRecording(t *testing.T) {
 		}
 		if c.mode == "append" && (sum.Title != "T 3" || !slices.Equal(sum.Todos, []string{"todo", "todo 1", "todo 2", "todo 3"})) {
 			t.Errorf("append: title %q, to-dos %q", sum.Title, sum.Todos)
+		}
+	}
+}
+
+// TestSummaryWhileRecordingMissesATrack: a line before the last part that
+// only the final pass recognised (the system track with MTD) is in no
+// part, so the summary reads the whole meeting in one request.
+func TestSummaryWhileRecordingMissesATrack(t *testing.T) {
+	them := store.MeetingSegment{Idx: -1, Source: store.SegmentSystem, StartMS: 3 * 60000, EndMS: 3*60000 + 1000, Text: "their line"}
+	for _, mode := range []string{"notes", "append"} {
+		chat, sum := liveSummaryRun(t, settings.MeetingTuning{SummaryLive: mode, SummaryLiveMinutes: 5}, them)
+		end := chat.sums[len(chat.sums)-1]
+		if len(end.Messages) != 1 || !strings.Contains(lastMessage(end), "their line") || !strings.Contains(lastMessage(end), "Voxt one") || sum.Body != "part 3" {
+			t.Errorf("%s: the end asks %d messages, %q; summary %q", mode, len(end.Messages), lastMessage(end), sum.Body)
 		}
 	}
 }
