@@ -4,26 +4,37 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
-def test_moss_tts_engine_defers_device_to_the_shared_builder(
+from sglang_omni.models.moss_tts import stages
+from sglang_omni.models.moss_tts.engine_builder import MossTtsEngineBuilder
+from sglang_omni.platforms.cpu import CPUOmniPlatform
+
+
+@pytest.mark.parametrize("memory_fraction", [None, 0.15])
+def test_moss_tts_cpu_engine_ignores_gpu_memory_budgets(
     monkeypatch: pytest.MonkeyPatch,
+    memory_fraction: float | None,
 ) -> None:
-    from sglang_omni.models.moss_tts import stages
-    from sglang_omni.scheduling import engine_factory
-
-    seen: dict[str, object] = {}
-
-    def spy_build(self, model_path, **kwargs):
-        del self, model_path
-        seen.update(kwargs)
-        return SimpleNamespace()
-
-    monkeypatch.setattr(
-        engine_factory.SGLangGenerationEngineBuilder, "build", spy_build
+    monkeypatch.setattr(stages, "current_platform", CPUOmniPlatform())
+    overrides = (
+        {"mem_fraction_static": memory_fraction}
+        if memory_fraction is not None
+        else None
     )
+    with patch.object(
+        MossTtsEngineBuilder, "build", autospec=True, return_value=SimpleNamespace()
+    ) as build:
+        stages.create_sglang_tts_engine_executor(
+            "unused",
+            total_gpu_memory_fraction=0.72,
+            process_total_gpu_memory_fraction=0.82,
+            server_args_overrides=overrides,
+        )
 
-    stages.create_sglang_tts_engine_executor("unused")
-
-    assert seen["device"] is None
+    build.assert_called_once()
+    assert build.call_args.args[0].total_gpu_memory_fraction is None
+    assert build.call_args.kwargs["device"] is None
+    assert build.call_args.kwargs["server_args_overrides"] == overrides
