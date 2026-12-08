@@ -167,7 +167,19 @@ Validated on an Apple M5 (24 GB), MLX 0.32.3, 15 utterances: 1.0 s load, real-ti
 
 ## Ascend NPU
 
-Follow the [NPU installation guide](../other_platforms/installation_npu.md) and run `sgl-omni serve --model-path fishaudio/s2-pro --config examples/configs/s2pro_tts.yaml --port 8000`. [PR #1691](https://github.com/sgl-project/sglang-omni/pull/1691) also passed `--allowed-local-media-path .` for its local reference clip. The PR validated S2-Pro with the configuration below and reported the SeedTTS results, which were not re-measured for this page.
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and install the [DAC dependencies](#prerequisites). Run the server from the repository root. The `--allowed-local-media-path .` option lets the server read reference audio from the current directory and its subdirectories.
+
+```bash
+sgl-omni serve \
+  --model-path fishaudio/s2-pro \
+  --config examples/configs/s2pro_tts.yaml \
+  --port 8000 \
+  --allowed-local-media-path .
+```
+
+S2-Pro selects the `ascend` attention backend and enables NPU graph replay for decoding. Single-token Fast-AR decoding requires `torch.ops.npu.npu_fused_infer_attention_score`.
+
+[PR #1691](https://github.com/sgl-project/sglang-omni/pull/1691) reports the SeedTTS results for the following configuration.
 
 | Validation | Configuration or result |
 |---|---|

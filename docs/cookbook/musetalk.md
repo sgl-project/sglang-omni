@@ -132,6 +132,7 @@ At p50, the profiles differed by 8 ms in first audio and by 22.5 ms in the first
 
 ## Troubleshooting
 
-- **Startup fails without an avatar.** `avatar_dir` has no default; without `--speech_video.factory.avatar_dir`, the `speech_video` stage fails to start and the error names the missing argument.
+- **Startup fails without an avatar.** `avatar_dir` has no default; without `--speech_video.factory.avatar_dir`, the server stops before it starts a service and the error names `factory.avatar_dir`.
+- **Startup fails on the avatar's size.** The stage scales the avatar to `width` and keeps the portrait's aspect ratio, so the portrait's height at that width must round to `height`. Both are 512 by default. The server stops before it starts a service, and the error gives the avatar's size at that width. Prepare the avatar from a square portrait.
 - **A Session ends with an error.** An error while rendering or publishing a chunk fails that chunk's Session; the stage keeps serving its other Sessions. Check the server log for the exception.
 - **A second conversation is refused.** Each bundled profile serves one Session at a time (`max_open_sessions: 1`), so a second Session is rejected with `admission_rejected` while the first is open. Close the first conversation before starting another.
