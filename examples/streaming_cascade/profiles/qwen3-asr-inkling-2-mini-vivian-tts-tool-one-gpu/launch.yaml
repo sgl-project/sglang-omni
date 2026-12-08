@@ -32,7 +32,8 @@ session_nodes:
     inputs: ["input:pcm16", "input:session"]
   asr:
     kind: openai_transcription
-    inputs: [input, "vad:session", "vad:session_internal"]
+    # The page's camera frames: the newest one of each utterance goes with its transcript, so Inkling-2-Mini sees it beside the words.
+    inputs: [input, "input:image_frame", "vad:session", "vad:session_internal"]
     base_url: "http://127.0.0.1:8002/v1"
     model: Qwen/Qwen3-ASR-1.7B
   dialog:

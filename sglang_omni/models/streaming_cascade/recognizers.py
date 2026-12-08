@@ -38,9 +38,11 @@ from sglang_omni.models.streaming_cascade.base import (
 )
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
+    IMAGE_FRAME,
     SESSION_INPUT_SAMPLE_RATE_HZ,
     SPEECH_PAUSED,
     SPEECH_RESUMED,
+    SPEECH_STARTED,
     SPEECH_STOPPED,
     control_type,
 )
@@ -112,7 +114,10 @@ class UtteranceRecognizer(StreamComponent):
 
     `utterance()` receives the audio of one utterance and yields transcripts,
     the last one final. A commit with no audio yields an empty final
-    transcript, so the dialog answers it with turn.empty.
+    transcript, so the dialog answers it with turn.empty. The final transcript
+    carries the newest camera frame captured since the user's speech in the
+    utterance began, at its speech.started or else its first audio, as the
+    encoded image under "image".
     """
 
     hears_speech_events: ClassVar[bool] = False
@@ -130,15 +135,28 @@ class UtteranceRecognizer(StreamComponent):
         current: OpenUtterance | None = None
         try:
             async for chunk in inputs:
-                for action in self.segmenter.step(chunk):
-                    if (
-                        action == FINISH_UTTERANCE
-                        and control_type(chunk) == SPEECH_STOPPED
-                    ):
-                        current = await self.act(chunk, current, emit)
+                if chunk.format == IMAGE_FRAME:
+                    self.frame = chunk
+                else:
+                    for action in self.segmenter.step(chunk):
+                        if (
+                            action == FINISH_UTTERANCE
+                            and control_type(chunk) == SPEECH_STOPPED
+                        ):
+                            current = await self.act(chunk, current, emit)
+                        else:
+                            pass
+                        current = await self.act(action, current, emit)
+                    if control_type(chunk) == SPEECH_STARTED and current is not None:
+                        # note (wenyao): The session's first audio opens an utterance before the detector's first speech.started, so the speech, not that audio, bounds which frames were shown while the user spoke.
+                        speech_ms = float(chunk.payload["t_ms"])
+                        current.speech_start_ms = (
+                            speech_ms
+                            if current.speech_start_ms is None
+                            else max(current.speech_start_ms, speech_ms)
+                        )
                     else:
                         pass
-                    current = await self.act(action, current, emit)
             for action in self.segmenter.finish():
                 current = await self.act(action, current, emit)
         finally:

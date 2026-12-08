@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -464,6 +465,33 @@ async def test_an_early_transcript_prefetches_the_prompt_its_final_transcript_ge
         "question",
         "next",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_prefetch_after_a_camera_turn_matches_the_prompt_without_its_frame():
+    """The final prompt drops the frame of an older question, so the prefetch must drop it too or the generator never reuses it."""
+    dialog = speech_dialog()
+    question = transcript_chunk("what is this", True)
+    await drain(
+        dialog,
+        [
+            replace(question, payload={**question.payload, "image": b"\xff\xd8 mug"}),
+            speech_call(),
+            control_chunk(TURN_DONE, turn=1),
+        ],
+    )
+    outputs = await drain(
+        dialog, [early_transcript_chunk("next"), transcript_chunk("next", True)]
+    )
+    prefetch, messages = [
+        output
+        for output in outputs
+        if control_type(output) == PREFETCH or output.format == MESSAGES
+    ]
+    assert prefetch.payload == {**messages.payload, "type": PREFETCH}
+    assert [m.image_url for m in messages_of(messages)] == [None] * len(
+        messages_of(messages)
+    )
 
 
 @pytest.mark.asyncio

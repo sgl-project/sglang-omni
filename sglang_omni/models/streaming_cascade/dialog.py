@@ -162,11 +162,25 @@ def joined_around(
     joined = ChatMessage(
         role="user",
         content=f"{messages[empty_reply_index - 1].content} {messages[empty_reply_index + 1].content}",
+        image_url=messages[empty_reply_index + 1].image_url
+        or messages[empty_reply_index - 1].image_url,
     )
     return [
         *messages[: empty_reply_index - 1],
         joined,
         *messages[empty_reply_index + 2 :],
+    ]
+
+
+def without_images(messages: list[ChatMessage]) -> list[ChatMessage]:
+    # note (wenyao): Only the newest user message keeps its frame: an older view of the camera answers nothing now, and every frame kept would go into each later prompt.
+    return [
+        (
+            message.model_copy(update={"image_url": None})
+            if message.image_url is not None
+            else message
+        )
+        for message in messages
     ]
 
 
@@ -506,7 +520,7 @@ class Dialog(StreamComponent):
             ):
                 self.prefetched_turn = self.turns + 1
                 utterance = self.utterance_prompt(
-                    self.prefetched_turn, text, chunk_language(chunk)
+                    self.prefetched_turn, text, chunk_language(chunk), None
                 )
                 self.emit(prefetch_chunk(utterance.messages_chunk))
             else:
@@ -986,9 +1000,12 @@ class Dialog(StreamComponent):
             pass
 
     def utterance_prompt(
-        self, turn: int, text: str, language: str | None
+        self, turn: int, text: str, language: str | None, image_url: str | None
     ) -> UtterancePrompt:
-        history = [*self.messages, ChatMessage(role="user", content=text)]
+        history = [
+            *self.messages,
+            ChatMessage(role="user", content=text, image_url=image_url),
+        ]
         empty_reply_index = (
             len(history) - 2
             if history[-2].role == "assistant" and not history[-2].content
@@ -998,6 +1015,7 @@ class Dialog(StreamComponent):
             history = joined_around(history, empty_reply_index)
         else:
             pass
+        history = [*without_images(history[:-1]), history[-1]]
         is_clear = (
             len(CJK_CHAR.findall(text)) >= MIN_LANGUAGE_CJK_CHARS
             or len(text.split()) >= MIN_LANGUAGE_WORDS
@@ -1015,15 +1033,16 @@ class Dialog(StreamComponent):
         prompt = prompt_messages(history)
         if is_short_switch:
             note = SHORT_UTTERANCE_NOTE.format(language=short_utterance_language)
-            prompt[-1] = ChatMessage(
-                role="user", content=f"{prompt[-1].content}\n\n[{note}]"
+            prompt[-1] = prompt[-1].model_copy(
+                update={"content": f"{prompt[-1].content}\n\n[{note}]"}
             )
         else:
             pass
         if self.has_new_instructions and self.config.speech_tool is not None:
-            prompt[-1] = ChatMessage(
-                role="user",
-                content=f"{prompt[-1].content}\n\n[{self.config.system_prompt}]",
+            prompt[-1] = prompt[-1].model_copy(
+                update={
+                    "content": f"{prompt[-1].content}\n\n[{self.config.system_prompt}]"
+                }
             )
         else:
             pass
@@ -1056,7 +1075,9 @@ class Dialog(StreamComponent):
             [early_transcript_withdrawn_chunk()] if self.prefetched_turn == turn else []
         )
 
-    def respond(self, turn: int, text: str, language: str | None) -> list[TimedChunk]:
+    def respond(
+        self, turn: int, text: str, language: str | None, image_url: str | None
+    ) -> list[TimedChunk]:
         refusal = self.refusal(text)
         if not text:
             return [
@@ -1066,12 +1087,15 @@ class Dialog(StreamComponent):
         elif refusal is not None:
             raise ValueError(refusal)
         else:
-            utterance = self.utterance_prompt(turn, text, language)
-            self.messages.append(ChatMessage(role="user", content=text))
+            utterance = self.utterance_prompt(turn, text, language, image_url)
+            self.messages.append(
+                ChatMessage(role="user", content=text, image_url=image_url)
+            )
             if utterance.empty_reply_index is not None:
                 self.join_around(utterance.empty_reply_index)
             else:
                 pass
+            self.messages = [*without_images(self.messages[:-1]), self.messages[-1]]
             self.language = utterance.remembered_language
             self.has_new_instructions = False
             self.reply = []

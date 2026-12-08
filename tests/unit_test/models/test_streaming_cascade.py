@@ -82,6 +82,8 @@ from sglang_omni.proto.streams import (
     CONFIGURE,
     EARLY_TRANSCRIPT,
     EARLY_TRANSCRIPT_WITHDRAWN,
+    IMAGE,
+    IMAGE_FRAME,
     INTERRUPT,
     MESSAGES,
     PCM16,
