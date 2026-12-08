@@ -74,7 +74,7 @@ class ServiceProcesses:
         else:
             pass
         logger.info(
-            f"starting service {service.name!r} with CUDA_VISIBLE_DEVICES={environment.get('CUDA_VISIBLE_DEVICES')}: {' '.join(service.command)}"
+            f"starting service {service.name!r} with CUDA_VISIBLE_DEVICES={environment.get('CUDA_VISIBLE_DEVICES', 'unset')}: {' '.join(service.command)}"
         )
         process = subprocess.Popen(
             service.command,
