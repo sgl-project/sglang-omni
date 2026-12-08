@@ -14,6 +14,7 @@ package meeting
 
 import (
 	"context"
+	"maps"
 	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
@@ -35,6 +36,7 @@ type correctionOverlap struct {
 	asked   map[string]bool   // line texts already asked, or being asked
 	tail    chan struct{}     // closed when the last round asked is done: rounds go in the order asked
 	conv    conversation      // the correction's turns, which the one after the final pass goes on from
+	sum     *liveSummary      // the summary asked while it records (summary_live.go), nil for none
 }
 
 // startCorrectOverlap arms the overlap for a meeting, or returns nil when
@@ -49,7 +51,28 @@ func (m *Manager) startCorrectOverlap(id string) *correctionOverlap {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &correctionOverlap{meeting: id, ctx: ctx, cancel: cancel, fixed: map[string]string{}}
+	o := &correctionOverlap{meeting: id, ctx: ctx, fixed: map[string]string{},
+		sum: newLiveSummary(m.cfg.tuning(), m.cfg.Settings().Prompt, m.mainLanguage())}
+	o.cancel = func() {
+		cancel()
+		if s := o.takeSummary(); s != nil {
+			s.cancel()
+		}
+	}
+	return o
+}
+
+// takeSummary hands the summary asked while it records to the summary
+// after the end: dropping the overlap no longer cancels it.
+func (o *correctionOverlap) takeSummary() *liveSummary {
+	if o == nil {
+		return nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	s := o.sum
+	o.sum = nil
+	return s
 }
 
 // speculate corrects the first track's final segments in the background,
@@ -82,6 +105,7 @@ func (m *Manager) feedCorrection(id string, segs []Segment) {
 	}
 	rows := make([]store.MeetingSegment, 0, len(segs))
 	o.mu.Lock()
+	o.sum.feed(segs)
 	for _, s := range segs {
 		if !o.asked[s.Text] {
 			rows = append(rows, store.MeetingSegment{Idx: len(rows), Text: s.Text})
@@ -150,6 +174,10 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 				}
 			}
 		})
+		o.mu.Lock()
+		sum, fixed := o.sum, maps.Clone(o.fixed)
+		o.mu.Unlock()
+		sum.advance(chat, fixed) // the parts this round's lines complete
 	}()
 }
 

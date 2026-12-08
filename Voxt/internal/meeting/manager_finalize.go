@@ -178,8 +178,13 @@ func (m *Manager) correctAndSummarize(ctx context.Context, id string) {
 		m.warn("correct: " + err.Error())
 	}
 	corrected := time.Since(began)
+	live := m.overlapFor(id).takeSummary()
 	m.dropCorrectOverlap(id)
-	if err := m.GenerateMeetingSummary(ctx, id); err != nil {
+	err := m.generateMeetingSummary(ctx, id, live)
+	if live != nil {
+		live.cancel()
+	}
+	if err != nil {
 		m.warn("summary: " + err.Error())
 	}
 	if m.cfg.Log != nil {

@@ -69,7 +69,7 @@ type tuningGroup struct {
 // help says what a row is, up and down what raising or lowering it (for
 // a switch: turning it on or off) does.
 func tuningGroups(translator *i18n.Translator) []tuningGroup {
-	sec, ms, words, chars := translator.T("s"), translator.T("ms"), translator.T("words"), translator.T("characters")
+	sec, ms, words, chars, mins := translator.T("s"), translator.T("ms"), translator.T("words"), translator.T("characters"), translator.T("min")
 	return []tuningGroup{
 		{title: translator.T("Speech pieces"), note: translator.T("While you speak, a long recording is recognised piece by piece, so less is left after you stop. A meeting's last pass is cut into the same pieces. Speech models on this Mac only."), fields: []tuningField{
 			{key: "asr.after", title: translator.T("Split recordings longer than"), unit: sec, def: 60, lo: 10, hi: 600, step: 5, num: func(t *settings.Tuning) *int { return &t.ASR.PiecesAfterSec },
@@ -161,6 +161,23 @@ func tuningGroups(translator *i18n.Translator) []tuningGroup {
 				help: translator.T("The summary reads the whole meeting in one request. Only when the model cannot take it all, the transcript is summarised in chunks of this size, each on its own, then joined."),
 				up:   translator.T("Fewer chunks when the meeting does not fit: the summary sees more at once."),
 				down: translator.T("More chunks and requests when the meeting does not fit; points far apart meet only in the joining step.")},
+			{key: "meeting.summaryChars", stage: "decode", title: translator.T("Summary length"), unit: chars, def: 0, lo: 0, hi: 20000, step: 100, num: func(t *settings.Tuning) *int { return &t.Meeting.SummaryChars },
+				help: translator.T("The most characters the summary's text may have. 0: 1,200 for every 20 minutes of the meeting, from 1,200 to 3,600. The model often writes about half the limit."),
+				up:   translator.T("A longer summary with more details; it takes longer to write after the meeting ends."),
+				down: translator.T("A shorter summary, written sooner; details are left out.")},
+			{key: "meeting.summaryWindows", stage: "both", title: translator.T("Summarise in chunks"), flag: func(t *settings.Tuning) *bool { return &t.Meeting.SummaryInWindows },
+				help: translator.T("Summarise the meeting chunk by chunk (Summary chunk size), then join the chunks' summaries, even when the model can take the whole meeting."),
+				up:   translator.T("The chunks are summarised at the same time; joining them takes another request, and points far apart meet only there."),
+				down: translator.T("The whole meeting is summarised in one request.")},
+			{key: "meeting.summaryLive", stage: "both", title: translator.T("Summary while recording"), text: func(t *settings.Tuning) *string { return &t.Meeting.SummaryLive },
+				values: []string{"", "warm", "notes", "append"}, labels: []string{translator.T("Off"), translator.T("Warm up the cache"), translator.T("Notes, then the whole summary"), translator.T("Summarise each part")},
+				help: translator.T("While the meeting records, each part (Minutes per part while recording) goes to the language model once it is corrected. Warm up: the meeting so far, for one token, so that the service has it read when the meeting ends. Notes: each part is summarised as a turn of one conversation, and after the end one more turn writes the whole summary. Summarise each part: the same turns, and after the end only the last part is summarised; the summary is the parts in order."),
+				up:   translator.T("Less to read, and with Summarise each part less to write, after the meeting ends; requests run while you record."),
+				down: translator.T("The summary reads the whole meeting after it ends.")},
+			{key: "meeting.summaryLiveMin", stage: "both", title: translator.T("Minutes per part while recording"), unit: mins, def: 10, lo: 2, hi: 60, step: 1, num: func(t *settings.Tuning) *int { return &t.Meeting.SummaryLiveMinutes },
+				help: translator.T("How much of the meeting each request carries with Summary while recording."),
+				up:   translator.T("Fewer requests while you record; more is left for after the meeting ends."),
+				down: translator.T("Less is left for after the meeting ends; more requests, and the summary comes in smaller pieces.")},
 			{key: "meeting.afterStop", stage: "both", title: translator.T("Work only after the meeting ends"), flag: func(t *settings.Tuning) *bool { return &t.Meeting.AfterStop },
 				help: translator.T("Off: a meeting is recognised, corrected and summarised in pieces while it records, as a long dictation is. On: all of it waits until the meeting ends."),
 				up:   translator.T("Nothing is sent while you record; the meeting takes longer to finish after it ends."),

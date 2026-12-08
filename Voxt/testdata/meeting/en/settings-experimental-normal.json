@@ -710,6 +710,93 @@
               "stage": "Affects reading the input (prefill)"
             },
             {
+              "key": "meeting.summaryChars",
+              "title": "Summary length",
+              "help": "The most characters the summary's text may have. 0: 1,200 for every 20 minutes of the meeting, from 1,200 to 3,600. The model often writes about half the limit.",
+              "kind": "number",
+              "hi": 20000,
+              "step": 100,
+              "unit": "characters",
+              "default": "Default: 0 characters",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "A longer summary with more details; it takes longer to write after the meeting ends."
+                },
+                {
+                  "label": "Lower",
+                  "text": "A shorter summary, written sooner; details are left out."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "meeting.summaryWindows",
+              "title": "Summarise in chunks",
+              "help": "Summarise the meeting chunk by chunk (Summary chunk size), then join the chunks' summaries, even when the model can take the whole meeting.",
+              "kind": "switch",
+              "default": "Default: off",
+              "effects": [
+                {
+                  "label": "Turned on",
+                  "text": "The chunks are summarised at the same time; joining them takes another request, and points far apart meet only there."
+                },
+                {
+                  "label": "Turned off",
+                  "text": "The whole meeting is summarised in one request."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            },
+            {
+              "key": "meeting.summaryLive",
+              "title": "Summary while recording",
+              "help": "While the meeting records, each part (Minutes per part while recording) goes to the language model once it is corrected. Warm up: the meeting so far, for one token, so that the service has it read when the meeting ends. Notes: each part is summarised as a turn of one conversation, and after the end one more turn writes the whole summary. Summarise each part: the same turns, and after the end only the last part is summarised; the summary is the parts in order.",
+              "kind": "select",
+              "choice": "Off",
+              "options": [
+                "Off",
+                "Warm up the cache",
+                "Notes, then the whole summary",
+                "Summarise each part"
+              ],
+              "default": "Default: Off",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Less to read, and with Summarise each part less to write, after the meeting ends; requests run while you record."
+                },
+                {
+                  "label": "Lower",
+                  "text": "The summary reads the whole meeting after it ends."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            },
+            {
+              "key": "meeting.summaryLiveMin",
+              "title": "Minutes per part while recording",
+              "help": "How much of the meeting each request carries with Summary while recording.",
+              "kind": "number",
+              "value": 10,
+              "lo": 2,
+              "hi": 60,
+              "step": 1,
+              "unit": "min",
+              "default": "Default: 10 min",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Fewer requests while you record; more is left for after the meeting ends."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Less is left for after the meeting ends; more requests, and the summary comes in smaller pieces."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            },
+            {
               "key": "meeting.afterStop",
               "title": "Work only after the meeting ends",
               "help": "Off: a meeting is recognised, corrected and summarised in pieces while it records, as a long dictation is. On: all of it waits until the meeting ends.",

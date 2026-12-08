@@ -50,6 +50,10 @@ type MeetingTuning struct {
 	SummaryWindowWords int    `json:"summaryWindowWords,omitempty"` // 3,000 words
 	OverlapOnLocalLLM  bool   `json:"overlapOnLocalLLM,omitempty"`  // correct during the final pass with a model on this Mac
 	AfterStop          bool   `json:"afterStop,omitempty"`          // recognise, correct and summarise only once the meeting ends
+	SummaryChars       int    `json:"summaryChars,omitempty"`       // the summary's most characters; 0: 1,200 per 20 minutes, 1,200 to 3,600
+	SummaryInWindows   bool   `json:"summaryInWindows,omitempty"`   // summarise in windows even when the model takes the whole meeting
+	SummaryLive        string `json:"summaryLive,omitempty"`        // while it records: "" nothing, "warm", "notes", "append" (meeting/summary_live.go)
+	SummaryLiveMinutes int    `json:"summaryLiveMinutes,omitempty"` // a part summarised while it records (10 minutes)
 }
 
 // UnmarshalJSON reads a summary chunk size set in characters, as the

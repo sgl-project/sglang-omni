@@ -1,0 +1,161 @@
+package meeting
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+)
+
+// liveSumChat corrects as fixingChat does and answers the nth summary
+// request with "part n".
+type liveSumChat struct {
+	fixingChat
+	smu  sync.Mutex
+	sums []llm.Request
+}
+
+func (c *liveSumChat) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if req.Messages[0].Role == llm.System {
+		return c.fixingChat.Chat(ctx, req)
+	}
+	c.smu.Lock()
+	c.sums = append(c.sums, req)
+	n := len(c.sums)
+	c.smu.Unlock()
+	return llm.Response{Text: fmt.Sprintf(`{"transcript_summary":{"title":"T %d","content":"part %d"},"todo_list":["todo","todo %d"]}`, n, n, n)}, nil
+}
+
+// liveSummaryRun is a meeting whose lines at 0, 6 and 11 minutes are
+// recognised and corrected while it records, then corrected and
+// summarised after it ends.
+func liveSummaryRun(t *testing.T, tuning settings.MeetingTuning) (*liveSumChat, Summary) {
+	t.Helper()
+	rows := []store.MeetingSegment{
+		{Idx: -1, Source: store.SegmentMic, Speaker: "me", StartMS: 0, EndMS: 1000, Text: "Box one"},
+		{Idx: -1, Source: store.SegmentMic, Speaker: "me", StartMS: 6 * 60000, EndMS: 6*60000 + 1000, Text: "Box two"},
+		{Idx: -1, Source: store.SegmentMic, Speaker: "me", StartMS: 11 * 60000, EndMS: 11*60000 + 1000, Text: "Box three"},
+	}
+	m, repo, _ := correctFixture(t, rows...)
+	chat := &liveSumChat{}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	m.cfg.Tuning = func() settings.MeetingTuning { return tuning }
+	m.cfg.correctOverlap = m.startCorrectOverlap("m")
+	seg := func(r store.MeetingSegment) Segment {
+		return Segment{Source: SourceMic, Speaker: r.Speaker, Start: time.Duration(r.StartMS) * time.Millisecond, Text: r.Text}
+	}
+	m.feedCorrection("m", []Segment{seg(rows[0]), seg(rows[1])})
+	m.feedCorrection("m", []Segment{seg(rows[2])})
+	m.correctAndSummarize(context.Background(), "m")
+	mt, _, err := repo.Meeting(context.Background(), "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, ok := ParseStoredSummary(mt.Summary)
+	if !ok {
+		t.Fatalf("no summary: %q", mt.Summary)
+	}
+	return chat, sum
+}
+
+func lastMessage(r llm.Request) string { return r.Messages[len(r.Messages)-1].Content }
+
+// TestSummaryWhileRecording: with SummaryLive set, each 5 minutes of the
+// meeting go to the language model once a corrected line is past them,
+// as a warm-up or as turns of one conversation; after the end, notes
+// write the whole summary in one more turn, append only the last part,
+// and its summary is the parts joined. Off, the summary waits for the end.
+func TestSummaryWhileRecording(t *testing.T) {
+	for _, c := range []struct {
+		mode, body string
+		requests   int
+	}{
+		{"", "part 1", 1},
+		{"warm", "part 3", 3},
+		{"notes", "part 3", 3},
+		{"append", "part 1\n\npart 2\n\npart 3", 3},
+	} {
+		chat, sum := liveSummaryRun(t, settings.MeetingTuning{SummaryLive: c.mode, SummaryLiveMinutes: 5})
+		if len(chat.sums) != c.requests || sum.Body != c.body {
+			t.Fatalf("%q: %d summary requests, summary %q; want %d, %q", c.mode, len(chat.sums), sum.Body, c.requests, c.body)
+		}
+		end := chat.sums[len(chat.sums)-1]
+		if !strings.Contains(lastMessage(end), "Voxt three") {
+			t.Errorf("%q: the summary after the end has no last part: %q", c.mode, lastMessage(end))
+		}
+		if c.mode == "" {
+			continue
+		}
+		first, second := chat.sums[0], chat.sums[1]
+		if !strings.Contains(lastMessage(first), "Voxt one") || strings.Contains(lastMessage(first), "Voxt two") || !strings.Contains(lastMessage(second), "Voxt two") {
+			t.Errorf("%q: the parts asked while it recorded: %q, %q", c.mode, lastMessage(first), lastMessage(second))
+		}
+		if c.mode == "warm" {
+			if first.MaxTokens != 1 || second.MaxTokens != 1 || len(end.Messages) != 1 || !strings.Contains(lastMessage(end), "Voxt one") {
+				t.Errorf("warm: max tokens %d, %d; the end's request %d messages", first.MaxTokens, second.MaxTokens, len(end.Messages))
+			}
+			continue
+		}
+		if len(second.Messages) != 3 || len(end.Messages) != 5 || strings.Contains(lastMessage(end), "Voxt one") {
+			t.Errorf("%q: %d and %d messages, want the turns before each; the end asks %q", c.mode, len(second.Messages), len(end.Messages), lastMessage(end))
+		}
+		if whole := strings.Contains(lastMessage(end), "Write the summary of the whole meeting"); whole != (c.mode == "notes") {
+			t.Errorf("%q: the end's turn %q", c.mode, lastMessage(end))
+		}
+		if c.mode == "append" && (sum.Title != "T 3" || !slices.Equal(sum.Todos, []string{"todo", "todo 1", "todo 2", "todo 3"})) {
+			t.Errorf("append: title %q, to-dos %q", sum.Title, sum.Todos)
+		}
+	}
+}
+
+// TestSummaryLiveMinutesTuned: the parts asked while it records are
+// SummaryLiveMinutes long, 10 minutes when unset.
+func TestSummaryLiveMinutesTuned(t *testing.T) {
+	for minutes, want := range map[int]int{0: 2, 5: 3} {
+		chat, _ := liveSummaryRun(t, settings.MeetingTuning{SummaryLive: "append", SummaryLiveMinutes: minutes})
+		if len(chat.sums) != want {
+			t.Errorf("%d minutes: %d summary requests, want %d", minutes, len(chat.sums), want)
+		}
+	}
+}
+
+// TestSummaryCharsTuned: SummaryChars sets the summary's length limit in
+// place of the one the meeting's length gives.
+func TestSummaryCharsTuned(t *testing.T) {
+	for chars, want := range map[int]string{0: "within 1200 characters", 2500: "within 2500 characters"} {
+		m, _, chat := summaryFixture(t, 9)
+		m.cfg.Tuning = func() settings.MeetingTuning {
+			return settings.MeetingTuning{SummaryWindowWords: 15, SummaryChars: chars}
+		}
+		if err := m.GenerateMeetingSummary(context.Background(), "m"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(chat.prompts[0], want) {
+			t.Errorf("%d characters: the prompt has no %q", chars, want)
+		}
+	}
+}
+
+// TestSummaryInWindowsTuned: SummaryInWindows summarises the meeting in
+// windows even when the model takes it whole.
+func TestSummaryInWindowsTuned(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		m, _, chat := summaryFixture(t, 9)
+		m.cfg.Tuning = func() settings.MeetingTuning {
+			return settings.MeetingTuning{SummaryWindowWords: 15, SummaryInWindows: on}
+		}
+		if err := m.GenerateMeetingSummary(context.Background(), "m"); err != nil {
+			t.Fatal(err)
+		}
+		if (len(chat.prompts) > 1) != on {
+			t.Errorf("in windows %v: %d requests", on, len(chat.prompts))
+		}
+	}
+}

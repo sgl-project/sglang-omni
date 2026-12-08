@@ -15,6 +15,12 @@ import (
 
 // GenerateMeetingSummary loads segments and writes a summary on the meeting row.
 func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) error {
+	return m.generateMeetingSummary(ctx, meetingID, nil)
+}
+
+// generateMeetingSummary is GenerateMeetingSummary going on from the
+// summary asked while the meeting recorded (ls, nil for none).
+func (m *Manager) generateMeetingSummary(ctx context.Context, meetingID string, ls *liveSummary) error {
 	if meetingID == "" {
 		return fmt.Errorf("meeting: missing id")
 	}
@@ -64,7 +70,8 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	for _, s := range live {
 		length = max(length, s.End)
 	}
-	chars := SummaryChars(length)
+	tuning := m.cfg.tuning()
+	chars := settings.Or(tuning.SummaryChars, SummaryChars(length))
 	mainLang := m.mainLanguage()
 	if activeID == meetingID {
 		m.mu.Lock()
@@ -85,15 +92,21 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	// A local server may cut a long prompt to its context without an error
 	// (Ollama's default does), and the summary would miss the start: it
 	// gets windows from the outset.
-	window := settings.Or(m.cfg.tuning().SummaryWindowWords, summaryWindowWords)
+	window := settings.Or(tuning.SummaryWindowWords, summaryWindowWords)
 	local := m.cfg.LLMIsLocal != nil && m.cfg.LLMIsLocal(m.cfg.Settings().LLM)
 	first := wholeMeeting
-	if local {
+	if local || tuning.SummaryInWindows {
 		first = window
 	}
-	sum, err := generateSummary(ctx, chat, tpl, mainLang, record, first, m.cfg.together(), chars, draft)
-	if c := llm.Code(err); !local && (c == llm.CodeContextLength || c == llm.CodeBadRequest) {
-		sum, err = generateSummary(ctx, chat, tpl, mainLang, record, window, m.cfg.together(), chars, draft)
+	sum, went := ls.finish(ctx, chat, live, names, chars, draft)
+	if ls != nil && ls.mode != summaryLiveWarm && !went && m.cfg.Log != nil {
+		m.cfg.Log("meeting summary: the parts asked while it recorded are not used, the whole meeting is asked")
+	}
+	if !went {
+		sum, err = generateSummary(ctx, chat, tpl, mainLang, record, first, m.cfg.together(), chars, draft)
+		if c := llm.Code(err); !local && first != window && (c == llm.CodeContextLength || c == llm.CodeBadRequest) {
+			sum, err = generateSummary(ctx, chat, tpl, mainLang, record, window, m.cfg.together(), chars, draft)
+		}
 	}
 	if err != nil {
 		if activeID == meetingID {
