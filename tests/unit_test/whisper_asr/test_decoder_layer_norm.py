@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import pytest
 import torch
 import torch.nn.functional as F
+from torch._subclasses.fake_tensor import FakeTensorMode
 from transformers import WhisperConfig
 
+from sglang_omni.models.whisper_asr import sglang_model
 from sglang_omni.models.whisper_asr.sglang_model import (
     WhisperDecoder,
     WhisperDecoderLayerNorm,
@@ -55,3 +58,53 @@ def test_decoder_layer_norm_cpu_fallback_matches_pytorch() -> None:
     )
 
     torch.testing.assert_close(actual, expected)
+
+
+def test_decoder_layer_norm_skips_flashinfer_on_rocm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ROCm float16 tensors report is_cuda=True and must not enter CUDA-only FlashInfer LayerNorm."""
+    monkeypatch.setattr(sglang_model.torch.version, "hip", "7.2.53211")
+    monkeypatch.delenv("FLASHINFER_USE_CUDA_NORM", raising=False)
+    monkeypatch.setattr(sglang_model, "flashinfer_layer_norm", pytest.fail)
+
+    with FakeTensorMode(), torch.no_grad():
+        layer_norm = WhisperDecoderLayerNorm(8, device="cuda", dtype=torch.float16)
+        hidden_states = torch.empty(3, 8, device="cuda", dtype=torch.float16)
+        output = layer_norm(hidden_states)
+
+    assert output.shape == (3, 8)
+    assert output.dtype == torch.float16
+    assert output.device.type == "cuda"
+
+
+def test_decoder_layer_norm_uses_flashinfer_on_cuda_when_hip_is_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-HIP CUDA float16 inputs still route to FlashInfer LayerNorm when available."""
+    calls: list[float] = []
+
+    def fake_flashinfer_layer_norm(
+        hidden_states: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor,
+        eps: float,
+    ) -> torch.Tensor:
+        assert weight.shape == bias.shape == (hidden_states.shape[-1],)
+        calls.append(eps)
+        return torch.empty_like(hidden_states)
+
+    monkeypatch.setattr(sglang_model.torch.version, "hip", None)
+    monkeypatch.delenv("FLASHINFER_USE_CUDA_NORM", raising=False)
+    monkeypatch.setattr(
+        sglang_model, "flashinfer_layer_norm", fake_flashinfer_layer_norm
+    )
+
+    with FakeTensorMode(), torch.no_grad():
+        layer_norm = WhisperDecoderLayerNorm(8, device="cuda", dtype=torch.float16)
+        hidden_states = torch.empty(3, 8, device="cuda", dtype=torch.float16)
+        output = layer_norm(hidden_states)
+
+    assert calls == [layer_norm.eps]
+    assert output.shape == (3, 8)
+    assert output.dtype == torch.float16

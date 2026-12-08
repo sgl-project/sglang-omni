@@ -62,6 +62,7 @@ class WhisperDecoderLayerNorm(nn.LayerNorm):
             flashinfer_layer_norm is not None
             and os.environ.get("FLASHINFER_USE_CUDA_NORM") != "1"
             and hidden_states.is_cuda
+            and torch.version.hip is None
             and hidden_states.dtype == torch.float16
             and self.weight is not None
             and self.bias is not None
@@ -99,8 +100,7 @@ def load_projection_shard(
     default_weight_loader(target, loaded_weight)
 
 
-@torch.library.custom_op("sglang_omni::whisper_encoder_attention", mutates_args=())
-def whisper_encoder_attention(
+def compute_whisper_encoder_attention(
     query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, backend: str
 ) -> torch.Tensor:
     """Non-causal attention over [batch, frames, heads, head_dim] encoder states."""
@@ -111,6 +111,7 @@ def whisper_encoder_attention(
     can_use_fa4 = (
         flash_attn_func is not None
         and query.device.type == "cuda"
+        and torch.version.hip is None
         and query.dtype in (torch.float16, torch.bfloat16)
         and query.shape[-1] == 64
         and torch.cuda.get_device_capability(query.device)[0] >= 9
@@ -131,6 +132,11 @@ def whisper_encoder_attention(
             .transpose(1, 2)
             .contiguous()
         )
+
+
+whisper_encoder_attention = torch.library.custom_op(
+    "sglang_omni::whisper_encoder_attention", mutates_args=()
+)(compute_whisper_encoder_attention)
 
 
 @whisper_encoder_attention.register_fake
