@@ -39,12 +39,11 @@ def fake_service(name: str, port: int, delay_s: float = 0.0) -> ServiceConfig:
     )
 
 
-def pinned_service(name: str, port: int, gpus: str, seen: Path) -> ServiceConfig:
-    """A fake service pinned to gpus that writes the CUDA_VISIBLE_DEVICES it was started with to seen."""
-    report = f"import os, pathlib; pathlib.Path({str(seen)!r}).write_text(os.environ['CUDA_VISIBLE_DEVICES'])"
+def pinned_service(name: str, port: int, gpus: str, report_path: Path) -> ServiceConfig:
+    write_report = f"import os, pathlib; pathlib.Path({str(report_path)!r}).write_text(os.environ['CUDA_VISIBLE_DEVICES'])"
     return ServiceConfig(
         name=name,
-        command=[sys.executable, "-c", report + FAKE_SERVICE, str(port), "0"],
+        command=[sys.executable, "-c", write_report + FAKE_SERVICE, str(port), "0"],
         port=port,
         env={"CUDA_VISIBLE_DEVICES": gpus},
     )
@@ -115,7 +114,7 @@ async def test_watch_raises_when_a_started_service_exits():
 
 
 @pytest.mark.parametrize(
-    ("caller", "pinned", "seen"),
+    ("caller", "pinned", "expected_visible_devices"),
     [
         ("3", "0", "3"),
         ("2,5", "1", "5"),
@@ -130,16 +129,18 @@ async def test_a_service_gpu_indexes_the_callers_visible_devices(
     tmp_path: Path,
     caller: str | None,
     pinned: str,
-    seen: str,
+    expected_visible_devices: str,
 ) -> None:
     """A service pinned to GPU 0 ran on physical GPU 0 when the caller exposed only GPU 3."""
     if caller is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     else:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", caller)
-    report = tmp_path / "gpus"
-    async with ServiceProcesses([pinned_service("a", free_port(), pinned, report)]):
-        assert report.read_text() == seen
+    report_path = tmp_path / "gpus"
+    async with ServiceProcesses(
+        [pinned_service("a", free_port(), pinned, report_path)]
+    ):
+        assert report_path.read_text() == expected_visible_devices
 
 
 @pytest.mark.parametrize("caller", ["3", "3,"])
@@ -149,12 +150,14 @@ async def test_a_service_gpu_past_the_callers_devices_fails_the_start(
 ) -> None:
     """A service pinned to GPU 1 started on physical GPU 1 when the caller exposed only GPU 3."""
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", caller)
-    report = tmp_path / "gpus"
+    report_path = tmp_path / "gpus"
     message = r"service 'a': GPUs \[1\] need 2 visible devices, but CUDA_VISIBLE_DEVICES only exposes \['3'\]"
     with pytest.raises(ValueError, match=message):
-        async with ServiceProcesses([pinned_service("a", free_port(), "1", report)]):
+        async with ServiceProcesses(
+            [pinned_service("a", free_port(), "1", report_path)]
+        ):
             pass
-    assert not report.exists()
+    assert not report_path.exists()
 
 
 @pytest.mark.asyncio
