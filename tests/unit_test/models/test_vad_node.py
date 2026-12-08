@@ -111,6 +111,14 @@ class Node:
     def control(self, kind: str, **fields) -> None:
         self.append(control_chunk(kind, **fields))
 
+    def append_tone(self, unit: int, amplitude: int, origin_ms: float = 0.0) -> None:
+        """Append the unit-th 100 ms of the input, a tone of this amplitude, on a timeline that starts at origin_ms."""
+        self.append(
+            TimedChunk(
+                AUDIO, origin_ms + unit * 100, 100, unit, tone(amplitude), format=PCM16
+            )
+        )
+
     def boundaries(self) -> list[tuple[str, float, float]]:
         return [
             (o.payload["type"], o.payload["t_ms"], o.t_start_ms) for o in self.outputs
@@ -322,9 +330,7 @@ def test_a_short_silence_pauses_the_speech_inside_the_graph_and_the_stop_ends_at
     )
     amplitude_per_100_ms = [5000] * 5 + [0] * 4 + [5000] * 3 + [0] * 10
     for unit, amplitude in enumerate(amplitude_per_100_ms):
-        node.append(
-            TimedChunk(AUDIO, unit * 100, 100, unit, tone(amplitude), format=PCM16)
-        )
+        node.append_tone(unit, amplitude)
     paused = {"type": SPEECH_PAUSED, "silence_duration_ms": 500}
     assert [(output.payload, output.format) for output in node.outputs] == [
         ({"type": SPEECH_STARTED, "t_ms": 0}, SESSION_CONTROL),
@@ -340,34 +346,18 @@ SPEECH, SILENCE = 5000, 0
 ORIGIN_MS = 1000.1
 # The mark for the pause of an utterance whose speech ends 512 ms in: it may end after 600 ms of silence.
 MARK = pause_complete_chunk(ORIGIN_MS + 512, 600)
+PAUSED = [SPEECH] * 5 + [SILENCE] * 4
 
 
 @pytest.mark.parametrize(
     "silence_duration_ms, steps, stopped_in_unit",
     [
-        (800, [SPEECH] * 5 + [SILENCE] * 12, 13),
-        (800, [SPEECH] * 5 + [SILENCE] * 4 + [MARK] + [SILENCE] * 8, 11),
-        (800, [SPEECH] * 5 + [SILENCE] * 7 + [MARK] + [SILENCE] * 5, 12),
-        (500, [SPEECH] * 5 + [SILENCE] * 4 + [MARK] + [SILENCE] * 8, 10),
-        (
-            800,
-            [SPEECH] * 5
-            + [SILENCE] * 4
-            + [SPEECH] * 3
-            + [SILENCE] * 4
-            + [MARK]
-            + [SILENCE] * 8,
-            20,
-        ),
-        (
-            800,
-            [SPEECH] * 5
-            + [SILENCE] * 4
-            + [COMMIT, MARK]
-            + [SPEECH] * 5
-            + [SILENCE] * 14,
-            22,
-        ),
+        (800, PAUSED + [SILENCE] * 8, 13),
+        (800, PAUSED + [MARK] + [SILENCE] * 8, 11),
+        (800, PAUSED + [SILENCE] * 3 + [MARK] + [SILENCE] * 5, 12),
+        (500, PAUSED + [MARK] + [SILENCE] * 8, 10),
+        (800, PAUSED + [SPEECH] * 3 + [SILENCE] * 4 + [MARK] + [SILENCE] * 8, 20),
+        (800, PAUSED + [COMMIT, MARK] + [SPEECH] * 5 + [SILENCE] * 14, 22),
     ],
 )
 def test_a_pause_marked_complete_ends_the_utterance_sooner_and_a_mark_for_another_pause_changes_nothing(
@@ -384,16 +374,7 @@ def test_a_pause_marked_complete_ends_the_utterance_sooner_and_a_mark_for_anothe
         elif step == COMMIT:
             node.control(COMMIT)
         else:
-            node.append(
-                TimedChunk(
-                    AUDIO,
-                    ORIGIN_MS + unit * 100,
-                    100,
-                    unit,
-                    tone(step),
-                    format=PCM16,
-                )
-            )
+            node.append_tone(unit, step, ORIGIN_MS)
             if node.outputs and node.outputs[-1].payload["type"] == SPEECH_STOPPED:
                 stopped_in_units.append(unit)
                 node.outputs.clear()

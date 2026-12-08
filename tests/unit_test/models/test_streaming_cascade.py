@@ -122,7 +122,7 @@ from sglang_omni.scheduling.session import SessionScheduler
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.cascade_backends import CHAT_MODEL
-from tests.unit_test.fixtures.cascade_fakes import QUIET, build, drain
+from tests.unit_test.fixtures.cascade_fakes import QUIET, Emitted, build, drain
 from tests.unit_test.fixtures.session_outputs import control_chunk
 from tests.unit_test.fixtures.session_pipeline import (
     compute_registered,
@@ -3628,11 +3628,28 @@ TRANSCRIBER = {
 }
 
 
+JUDGED_ASR = {
+    **TRANSCRIBER,
+    "turn_end_judge": {
+        **HTTP_SERVICE,
+        "silence_duration_ms": 600,
+        "answer_opening": '{"finished":"',
+    },
+}
+ServiceAnswer = Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]]
+
+
 def transcriber(
-    answer: Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]],
+    answer: ServiceAnswer = lambda request: httpx.Response(200, json={"text": "hello"}),
+    judge: ServiceAnswer | None = None,
 ) -> OpenAITranscriptionRecognizer:
-    asr = build(TRANSCRIBER)
+    """An openai_transcription recognizer whose service gives answer, with a turn_end_judge whose service gives judge when one is given."""
+    asr = build(TRANSCRIBER if judge is None else JUDGED_ASR)
     asr.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    if judge is not None:
+        asr.judge_client = httpx.AsyncClient(transport=httpx.MockTransport(judge))
+    else:
+        pass
     return asr
 
 
@@ -3640,11 +3657,11 @@ def audio_unit(unit: int) -> TimedChunk:
     return TimedChunk(AUDIO, unit * 100, 100, unit, QUIET, format=PCM16)
 
 
-def paused_utterance() -> list[TimedChunk]:
+def paused_utterance(silence_duration_ms: int | None = None) -> list[TimedChunk]:
     return [
         boundary_chunk(SPEECH_STARTED, 0),
         audio_unit(0),
-        boundary_chunk(SPEECH_PAUSED, 100),
+        boundary_chunk(SPEECH_PAUSED, 100, silence_duration_ms),
     ]
 
 
@@ -3687,29 +3704,14 @@ async def test_openai_transcription_sends_the_text_at_a_pause_and_keeps_it_unles
 @pytest.mark.asyncio
 async def test_speech_after_a_pause_withdraws_the_transcript_that_pause_sent():
     """The speech went on after a pause whose transcript had gone out, and the completion prefetched from that transcript kept decoding while the user talked."""
-    asr = transcriber(lambda request: httpx.Response(200, json={"text": "hello"}))
-    outputs: list[TimedChunk] = []
-    sent = asyncio.Event()
-
-    def emit(chunk: TimedChunk) -> None:
-        outputs.append(chunk)
-        if control_type(chunk) == EARLY_TRANSCRIPT:
-            sent.set()
-        else:
-            pass
-
-    async def inputs() -> AsyncIterator[TimedChunk]:
-        for chunk in paused_utterance():
-            yield chunk
-        await sent.wait()
-        yield boundary_chunk(SPEECH_RESUMED, 200)
-        yield audio_unit(1)
-        yield boundary_chunk(SPEECH_STOPPED, 200)
-
-    try:
-        await asr.process(inputs(), emit)
-    finally:
-        await asr.close()
+    inputs = [
+        *paused_utterance(),
+        Emitted(EARLY_TRANSCRIPT),
+        boundary_chunk(SPEECH_RESUMED, 200),
+        audio_unit(1),
+        boundary_chunk(SPEECH_STOPPED, 200),
+    ]
+    outputs = await asyncio.wait_for(drain(transcriber(), inputs), timeout=10)
     assert [control_type(output) or output.format for output in outputs] == [
         EARLY_TRANSCRIPT,
         EARLY_TRANSCRIPT_WITHDRAWN,
@@ -3754,18 +3756,6 @@ async def test_a_commit_after_a_pause_transcribes_the_whole_utterance():
     ]
 
 
-JUDGED_ASR = {
-    "kind": "openai_transcription",
-    **HTTP_SERVICE,
-    "response_format": "json",
-    "turn_end_judge": {
-        **HTTP_SERVICE,
-        "silence_duration_ms": 600,
-        "answer_opening": '{"finished":"',
-    },
-}
-
-
 # Event loop turns after a pause's transcript went out; a judge request, when one is due, leaves within the first of them.
 JUDGE_REQUEST_LOOP_TURNS = 20
 
@@ -3798,8 +3788,7 @@ async def test_a_turn_is_finished_when_its_transcript_ends_in_no_filler_and_the_
         bodies.append(json.loads(request.content))
         return judge_response
 
-    asr = build(JUDGED_ASR)
-    asr.judge_client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    asr = transcriber(judge=answer)
     try:
         assert await asr.is_finished_turn(transcript) is is_finished
     finally:
@@ -3827,36 +3816,13 @@ async def test_a_turn_is_finished_when_its_transcript_ends_in_no_filler_and_the_
 
 @pytest.mark.asyncio
 async def test_a_pause_the_judge_calls_finished_is_marked_for_the_vad_after_its_transcript_went_out():
-    asr = build(JUDGED_ASR)
-    asr.client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(200, json={"text": "hello"})
-        )
-    )
-    asr.judge_client = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda request: judge_answer("yes"))
-    )
-    outputs: list[TimedChunk] = []
-    marked = asyncio.Event()
-
-    def emit(chunk: TimedChunk) -> None:
-        outputs.append(chunk)
-        if control_type(chunk) == PAUSE_COMPLETE:
-            marked.set()
-        else:
-            pass
-
-    async def inputs() -> AsyncIterator[TimedChunk]:
-        yield boundary_chunk(SPEECH_STARTED, 0)
-        yield TimedChunk(AUDIO, 0, 100, 0, QUIET, format=PCM16)
-        yield boundary_chunk(SPEECH_PAUSED, 100, 800)
-        await marked.wait()
-        yield boundary_chunk(SPEECH_STOPPED, 100)
-
-    try:
-        await asyncio.wait_for(asr.process(inputs(), emit), timeout=10)
-    finally:
-        await asr.close()
+    asr = transcriber(judge=lambda request: judge_answer("yes"))
+    inputs = [
+        *paused_utterance(800),
+        Emitted(PAUSE_COMPLETE),
+        boundary_chunk(SPEECH_STOPPED, 100),
+    ]
+    outputs = await asyncio.wait_for(drain(asr, inputs), timeout=10)
     assert [(output.format, output.payload) for output in outputs] == [
         (SESSION_CONTROL_INTERNAL, {"type": EARLY_TRANSCRIPT, "text": "hello"}),
         (SESSION_CONTROL_INTERNAL, pause_complete_chunk(100, 600).payload),
@@ -3874,21 +3840,10 @@ async def test_a_stop_does_not_wait_for_a_judge_that_is_still_answering():
         await asyncio.Event().wait()
         return httpx.Response(200)
 
-    asr = build(JUDGED_ASR)
-    asr.client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(200, json={"text": "hello"})
-        )
+    inputs = [*paused_utterance(800), asked.wait, boundary_chunk(SPEECH_STOPPED, 100)]
+    outputs = await asyncio.wait_for(
+        drain(transcriber(judge=never_answers), inputs), timeout=10
     )
-    asr.judge_client = httpx.AsyncClient(transport=httpx.MockTransport(never_answers))
-    inputs = [
-        boundary_chunk(SPEECH_STARTED, 0),
-        TimedChunk(AUDIO, 0, 100, 0, QUIET, format=PCM16),
-        boundary_chunk(SPEECH_PAUSED, 100, 800),
-        asked.wait,
-        boundary_chunk(SPEECH_STOPPED, 100),
-    ]
-    outputs = await asyncio.wait_for(drain(asr, inputs), timeout=10)
     assert [(output.format, output.payload) for output in outputs] == [
         (SESSION_CONTROL_INTERNAL, {"type": EARLY_TRANSCRIPT, "text": "hello"}),
         (TRANSCRIPT_FORMAT, {"text": "hello", "is_final": True}),
@@ -3904,34 +3859,13 @@ async def test_a_pause_the_vad_stops_no_later_than_the_judge_would_costs_no_judg
         judge_requests.append(request)
         return judge_answer("yes")
 
-    asr = build(JUDGED_ASR)
-    asr.client = httpx.AsyncClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(200, json={"text": "hello"})
-        )
-    )
-    asr.judge_client = httpx.AsyncClient(transport=httpx.MockTransport(judge))
-    transcribed = asyncio.Event()
-
-    def emit(chunk: TimedChunk) -> None:
-        if control_type(chunk) == EARLY_TRANSCRIPT:
-            transcribed.set()
-        else:
-            pass
-
-    async def inputs() -> AsyncIterator[TimedChunk]:
-        yield boundary_chunk(SPEECH_STARTED, 0)
-        yield TimedChunk(AUDIO, 0, 100, 0, QUIET, format=PCM16)
-        yield boundary_chunk(SPEECH_PAUSED, 100, 600)
-        await transcribed.wait()
-        for _ in range(JUDGE_REQUEST_LOOP_TURNS):
-            await asyncio.sleep(0)
-        yield boundary_chunk(SPEECH_STOPPED, 100)
-
-    try:
-        await asyncio.wait_for(asr.process(inputs(), emit), timeout=10)
-    finally:
-        await asr.close()
+    inputs = [
+        *paused_utterance(600),
+        Emitted(EARLY_TRANSCRIPT),
+        *JUDGE_REQUEST_LOOP_TURNS * [lambda: asyncio.sleep(0)],
+        boundary_chunk(SPEECH_STOPPED, 100),
+    ]
+    await asyncio.wait_for(drain(transcriber(judge=judge), inputs), timeout=10)
     assert judge_requests == []
 
 

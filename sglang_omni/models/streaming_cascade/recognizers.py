@@ -285,13 +285,13 @@ class PauseWork:
 
 
 async def discard(work: PauseWork | None) -> None:
-    if work is None:
-        pass
-    else:
+    if work is not None:
         tasks = [task for task in (work.transcript, work.verdict) if task is not None]
         for task in tasks:
             task.cancel()
         await asyncio.wait(tasks)
+    else:
+        pass
 
 
 async def request_transcription(
