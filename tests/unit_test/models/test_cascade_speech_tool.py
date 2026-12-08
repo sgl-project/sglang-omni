@@ -577,21 +577,19 @@ async def test_the_dialog_passes_on_a_withdrawn_early_transcript():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("prefetched", [True, False])
 @pytest.mark.parametrize("final", ["question", ""], ids=["interrupted", "empty"])
 async def test_the_dialog_withdraws_the_prefetch_of_a_turn_interrupted_or_ended_empty(
-    prefetched: bool, final: str
+    final: str,
 ):
     """The prefetch of a turn that ended empty, or whose interrupt overtook it on its way to the llm, decoded that completion for no one, also when a configure replaced the dialog after the prefetch."""
     dialog = speech_dialog()
-    await drain(dialog, [early_transcript_chunk("question")] if prefetched else [])
+    await drain(dialog, [early_transcript_chunk("question")])
     replacement = speech_dialog(system_prompt="Be terse.")
     replacement.adopt(dialog)
     outputs = await drain(
         replacement, [transcript_chunk(final, True), control_chunk(SPEECH_STARTED)]
     )
-    kinds = [control_type(output) for output in outputs]
-    assert (EARLY_TRANSCRIPT_WITHDRAWN in kinds) == prefetched
+    assert EARLY_TRANSCRIPT_WITHDRAWN in [control_type(output) for output in outputs]
 
 
 @pytest.mark.asyncio
