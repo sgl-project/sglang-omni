@@ -45,6 +45,7 @@ from sglang_omni.proto.admin import (
 from sglang_omni.scheduling import omni_scheduler as scheduler_module
 from sglang_omni.scheduling import stage_cache as stage_cache_module
 from sglang_omni.scheduling.message import IncomingMessage
+from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import (
     StageCacheRegistry,
     StageOutputCache,
@@ -3100,6 +3101,155 @@ def test_flush_preflight_refuses_work_still_running_after_abort() -> None:
     )
     assert cleared.success
     assert cache.get("reference") is None
+
+
+@pytest.mark.parametrize("max_concurrency", [1, 2])
+def test_flush_preflight_refuses_simple_scheduler_work_after_abort(
+    max_concurrency: int,
+) -> None:
+    stage_registry = StageCacheRegistry()
+    with stage_cache_scope(stage_registry):
+        cache = StageOutputCache(name="encoder_outputs")
+    started = threading.Event()
+    proceed = threading.Event()
+    called: list[bytes] = []
+
+    def encode_payload(payload: bytes) -> bytes:
+        called.append(payload)
+        started.set()
+        assert proceed.wait(timeout=5)
+        cache.put("item", payload)
+        return payload
+
+    scheduler: SimpleScheduler[bytes, bytes] = SimpleScheduler(
+        encode_payload, max_concurrency=max_concurrency
+    )
+    stage = Stage(
+        name="image_encoder",
+        role="single",
+        get_next=lambda request_id, output: None,
+        gpu_id=None,
+        endpoints={},
+        control_plane=RecordingStageControlPlane(),
+        relay=FakeRelay(),
+        scheduler=scheduler,
+        stage_caches=stage_registry,
+    )
+    scheduler.abort("already-aborted")
+    scheduler.enqueue(
+        IncomingMessage(request_id="already-aborted", type="new_request", data=b"skip")
+    )
+    stage.active_requests.add("cancelled")
+    scheduler.enqueue(
+        IncomingMessage(request_id="cancelled", type="new_request", data=b"encoded")
+    )
+    scheduler_thread = threading.Thread(target=scheduler.start)
+    scheduler_thread.start()
+    try:
+        assert started.wait(timeout=5)
+        stage.on_abort("cancelled")
+        preflight = asyncio.run(
+            stage.run_admin_operation(
+                AdminOperation(op_id="busy", action=ADMIN_CHECK_FLUSH_CACHE)
+            )
+        )
+        assert not preflight.success
+        assert "scheduler" in preflight.message
+        proceed.set()
+        deadline = time.monotonic() + 5.0
+        while scheduler.has_pending_cache_writes() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not scheduler.has_pending_cache_writes()
+    finally:
+        proceed.set()
+        scheduler.stop()
+        scheduler_thread.join(timeout=5)
+        assert not scheduler_thread.is_alive()
+
+    assert called == [b"encoded"]
+    assert cache.get("item") == b"encoded"
+    cleared = asyncio.run(
+        stage.run_admin_operation(
+            AdminOperation(op_id="idle", action=ADMIN_FLUSH_CACHE)
+        )
+    )
+    assert cleared.success
+    assert cache.get("item") is None
+
+
+def test_flush_preflight_refuses_simple_scheduler_batch_after_abort() -> None:
+    stage_registry = StageCacheRegistry()
+    with stage_cache_scope(stage_registry):
+        cache = StageOutputCache(name="encoder_outputs")
+    started = threading.Event()
+    proceed = threading.Event()
+    batch_sizes: list[int] = []
+
+    def encode_batch(payloads: list[tuple[str, bytes]]) -> list[bytes]:
+        batch_sizes.append(len(payloads))
+        started.set()
+        assert proceed.wait(timeout=5)
+        for key, data in payloads:
+            cache.put(key, data)
+        return [item[1] for item in payloads]
+
+    scheduler: SimpleScheduler[tuple[str, bytes], bytes] = SimpleScheduler(
+        lambda payload: payload[1],
+        batch_compute_fn=encode_batch,
+        max_batch_size=2,
+        max_batch_wait_ms=200,
+    )
+    stage = Stage(
+        name="audio_encoder",
+        role="single",
+        get_next=lambda request_id, output: None,
+        gpu_id=None,
+        endpoints={},
+        control_plane=RecordingStageControlPlane(),
+        relay=FakeRelay(),
+        scheduler=scheduler,
+        stage_caches=stage_registry,
+    )
+    for req_id, payload in (("r1", ("k1", b"v1")), ("r2", ("k2", b"v2"))):
+        stage.active_requests.add(req_id)
+        scheduler.enqueue(
+            IncomingMessage(request_id=req_id, type="new_request", data=payload)
+        )
+    scheduler_thread = threading.Thread(target=scheduler.start)
+    scheduler_thread.start()
+    try:
+        assert started.wait(timeout=5)
+        stage.on_abort("r1")
+        stage.on_abort("r2")
+        preflight = asyncio.run(
+            stage.run_admin_operation(
+                AdminOperation(op_id="busy-batch", action=ADMIN_CHECK_FLUSH_CACHE)
+            )
+        )
+        assert not preflight.success
+        assert "scheduler" in preflight.message
+        proceed.set()
+        deadline = time.monotonic() + 5.0
+        while scheduler.has_pending_cache_writes() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not scheduler.has_pending_cache_writes()
+    finally:
+        proceed.set()
+        scheduler.stop()
+        scheduler_thread.join(timeout=5)
+        assert not scheduler_thread.is_alive()
+
+    assert batch_sizes == [2]
+    assert cache.get("k1") == b"v1"
+    assert cache.get("k2") == b"v2"
+    cleared = asyncio.run(
+        stage.run_admin_operation(
+            AdminOperation(op_id="idle-batch", action=ADMIN_FLUSH_CACHE)
+        )
+    )
+    assert cleared.success
+    assert cache.get("k1") is None
+    assert cache.get("k2") is None
 
 
 @pytest.mark.parametrize("action", [ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS])
