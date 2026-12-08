@@ -6,7 +6,7 @@ model_path: examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-
 stages:
   vad:
     factory:
-      # Note (wenyao): At 300 ms the transcript and the first reply text were ready before the 800 ms stop, and the first audio came 138 ms sooner, paired median.
+      # Note (wenyao): At 300 ms the median transcript came 3 ms after the 800 ms stop instead of 39 ms and the first reply text 15 ms after response.created instead of 77 ms, and the first audio came 138 ms sooner, paired median.
       pause_duration_ms: 300
   speech_video:
     gpu: 1
