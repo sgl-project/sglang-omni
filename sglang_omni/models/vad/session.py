@@ -216,8 +216,8 @@ class DetectorSession:
             ]
 
     def mark_pause_complete(self, pause_ms: float, silence_duration_ms: int) -> None:
-        """Pass on the mark for the speech.paused reported at pause_ms; one from before a commit or for a disabled detector names no pause of this detector."""
-        if self.origin_ms is None or not self.is_enabled:
+        """Pass on the mark for the speech.paused reported at pause_ms; one from before a commit names no pause of this detector."""
+        if self.origin_ms is None:
             pass
         else:
             self.detector.mark_pause_complete(
