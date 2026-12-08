@@ -77,7 +77,6 @@ def check_extra_body(extra_body: dict[str, object]) -> dict[str, object]:
         return extra_body
 
 
-# The fields a profile adds to a chat request, none of them one the request sets itself.
 ChatExtraBody = Annotated[dict[str, object], AfterValidator(check_extra_body)]
 WARM_UP_MESSAGES = [ChatMessage(role="user", content="Hi")]
 
