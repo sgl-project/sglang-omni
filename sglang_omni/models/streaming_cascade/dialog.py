@@ -940,7 +940,7 @@ class Dialog(StreamComponent):
             pass
 
     def respond(
-        self, turn: int, text: str, language: str | None, image_url: str | None = None
+        self, turn: int, text: str, language: str | None, image_url: str | None
     ) -> list[TimedChunk]:
         history_chars = sum(message_chars(message) for message in self.messages)
         if not text:

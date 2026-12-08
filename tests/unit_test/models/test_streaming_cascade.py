@@ -3298,7 +3298,7 @@ def test_a_short_switch_after_a_cut_reply_adds_both_notes():
         ChatMessage(role="assistant", content="Once upon a time", is_cut=True),
     ]
     note = SHORT_UTTERANCE_NOTE.format(language="English")
-    _, chunk = dialog.respond(1, "嗯。", "Chinese")
+    _, chunk = dialog.respond(1, "嗯。", "Chinese", None)
     messages = messages_of(chunk)
     assert messages[0].content == f"{dialog.config.system_prompt} {CUT_REPLY_NOTE}"
     assert messages[-1].content == f"嗯。\n\n[{note}]"
@@ -3370,7 +3370,7 @@ async def test_an_explicit_dialog_language_applies_only_to_short_utterances_unti
     ]
     cleared = build({"kind": "dialog"})
     cleared.adopt(dialog)
-    _, chunk = cleared.respond(3, "Okay.", "English")
+    _, chunk = cleared.respond(3, "Okay.", "English", None)
     assert chunk.payload.get("language") == "French"
     assert (
         messages_of(chunk)[-1].content
@@ -3632,7 +3632,9 @@ async def spoken_languages(spec: dict, deltas: list[TimedChunk]) -> list[str]:
 @pytest.mark.asyncio
 async def test_a_clear_utterance_uses_its_recognized_language_for_speech():
     dialog = build({"kind": "dialog", "language": "English"})
-    _, prompt_chunk = dialog.respond(1, "Quel temps fait-il aujourd'hui ?", "French")
+    _, prompt_chunk = dialog.respond(
+        1, "Quel temps fait-il aujourd'hui ?", "French", None
+    )
     generator = build({"kind": "openai_chat", **HTTP_SERVICE})
 
     async def complete(
@@ -3679,7 +3681,7 @@ async def test_clearing_the_dialog_language_reaches_the_synthesizer(utterances, 
     cleared = build({"kind": "dialog"})
     cleared.adopt(dialog)
     prompt_chunks = [o for o in outputs if o.format == MESSAGES]
-    prompt_chunks += cleared.respond(len(utterances) + 1, "Okay.", "English")[1:]
+    prompt_chunks += cleared.respond(len(utterances) + 1, "Okay.", "English", None)[1:]
     replies = ["Bien."] * len(utterances) + ["Hello there."]
     deltas = []
     for chunk, reply in zip(prompt_chunks, replies):
