@@ -19,6 +19,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from sglang_omni.models.minicpm_o.components.flow_npu_graph import (
     install_flow_npu_graph,
+    validate_flow_npu_graph_environment,
 )
 from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
     HiftBodyCudaGraphRunner,
@@ -67,6 +68,7 @@ class MiniCPMOCode2Wav(nn.Module):
         hift_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = (),
     ) -> None:
         super().__init__()
+        validate_flow_npu_graph_environment()
         resolved_device = torch.device(device)
         internal_format_option = os.environ.get("SPEECH_NPU_DISABLE_INTERNAL_FORMAT")
         if resolved_device.type == "npu" and internal_format_option is not None:

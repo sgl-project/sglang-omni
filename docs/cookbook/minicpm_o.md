@@ -16,7 +16,7 @@ Follow [Installation](../get_started/installation.md) and install the `minicpm-o
 
 ### Optional Speech Flow graph replay on Ascend
 
-Set `SPEECH_NPU_DISABLE_INTERNAL_FORMAT=1` and `SPEECH_FLOW_NPU_GRAPH=1` before starting the service. The 910C realtime validation used `--variant session --enable-realtime --window.sliding_window_mode off`. Replay is off by default. Set `SPEECH_FLOW_NPU_GRAPH=0` and restart to return to eager execution. Unset `SPEECH_NPU_DISABLE_INTERNAL_FORMAT` to use the environment default again.
+Set `SPEECH_NPU_DISABLE_INTERNAL_FORMAT=1` and `SPEECH_FLOW_NPU_GRAPH=1` before starting the service. Speech Flow NPU graph capture cannot use `TASK_QUEUE_ENABLE=2`; use queue level 1 (or leave it unset with the graph-compatible runtime default) in the Speech worker. Queue level 2 is for eager Speech, so disable `SPEECH_FLOW_NPU_GRAPH` before using it. The server rejects the incompatible combination before loading the vocoder. The 910C realtime validation used `--variant session --enable-realtime --window.sliding_window_mode off`. Replay is off by default. Set `SPEECH_FLOW_NPU_GRAPH=0` and restart to return to eager execution. Unset `SPEECH_NPU_DISABLE_INTERNAL_FORMAT` to use the environment default again.
 
 The graph path supports eligible single-stream, FP32, five-step Flow chunks. The first successful capture binds the cache to its submitting NPU stream. Other streams and unsupported signatures use eager execution. The cache holds up to eight graphs, and first use can incur capture latency and additional device memory. Eager verification is enabled by default when using graphs. Set `SPEECH_FLOW_NPU_GRAPH_VERIFY=0` for performance measurements after validating correctness.
 

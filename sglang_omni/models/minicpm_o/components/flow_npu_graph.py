@@ -63,11 +63,26 @@ def tensor_list(value):
     return result
 
 
+def validate_flow_npu_graph_environment() -> None:
+    """Reject queue level 2 before any Speech Flow graph capture."""
+    if (
+        os.environ.get("SPEECH_FLOW_NPU_GRAPH") == "1"
+        and os.environ.get("TASK_QUEUE_ENABLE") == "2"
+    ):
+        raise ValueError(
+            "Speech Flow NPU graph capture requires TASK_QUEUE_ENABLE unset, 0 or 1 "
+            "in the Speech worker. Use SPEECH_FLOW_NPU_GRAPH=0 for queue level 2."
+        )
+    else:
+        pass
+
+
 def install_flow_npu_graph(model: Token2Wav) -> None:
     if os.environ.get("SPEECH_FLOW_NPU_GRAPH") != "1":
         return
     else:
         pass
+    validate_flow_npu_graph_environment()
     if model.device.type != "npu":
         raise ValueError("Flow NPU graph requires an NPU model")
     else:

@@ -17,14 +17,43 @@ except ImportError:
     torch_npu = None
 
 
-def test_graph_is_disabled_by_default(monkeypatch):
-    monkeypatch.delenv("SPEECH_FLOW_NPU_GRAPH", raising=False)
+@pytest.mark.parametrize("graph_flag", [None, "0"])
+def test_disabled_graph_allows_queue_level_two(
+    monkeypatch: pytest.MonkeyPatch, graph_flag: str | None
+) -> None:
+    if graph_flag is None:
+        monkeypatch.delenv("SPEECH_FLOW_NPU_GRAPH", raising=False)
+    else:
+        monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH", graph_flag)
+    monkeypatch.setenv("TASK_QUEUE_ENABLE", "2")
     forward_chunk = Mock()
     decoder = SimpleNamespace(forward_chunk=forward_chunk)
     flow_npu_graph.install_flow_npu_graph(
         SimpleNamespace(flow=SimpleNamespace(decoder=decoder))
     )
     assert decoder.forward_chunk is forward_chunk
+
+
+def test_graph_rejects_queue_level_two_before_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH", "1")
+    monkeypatch.setenv("TASK_QUEUE_ENABLE", "2")
+    model = SimpleNamespace(device=SimpleNamespace(type="npu"))
+    with pytest.raises(ValueError, match="TASK_QUEUE_ENABLE unset, 0 or 1"):
+        flow_npu_graph.install_flow_npu_graph(model)
+
+
+@pytest.mark.parametrize("queue_level", [None, "0", "1"])
+def test_graph_accepts_compatible_queue_levels(
+    monkeypatch: pytest.MonkeyPatch, queue_level: str | None
+) -> None:
+    monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH", "1")
+    if queue_level is None:
+        monkeypatch.delenv("TASK_QUEUE_ENABLE", raising=False)
+    else:
+        monkeypatch.setenv("TASK_QUEUE_ENABLE", queue_level)
+    flow_npu_graph.validate_flow_npu_graph_environment()
 
 
 def test_graph_replays_on_owner_stream_and_returns_owned_outputs(monkeypatch):
@@ -45,6 +74,7 @@ def test_graph_replays_on_owner_stream_and_returns_owned_outputs(monkeypatch):
     monkeypatch.setattr(torch, "is_autocast_enabled", lambda device: False)
     monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH", "1")
     monkeypatch.setenv("SPEECH_NPU_DISABLE_INTERNAL_FORMAT", "1")
+    monkeypatch.setenv("TASK_QUEUE_ENABLE", "1")
     monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH_VERIFY", "0")
     monkeypatch.setattr(
         flow_npu_graph,
@@ -138,6 +168,7 @@ def test_real_npu_graph_replays_and_falls_back_across_streams(
         pass
     monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH", "1")
     monkeypatch.setenv("SPEECH_NPU_DISABLE_INTERNAL_FORMAT", "1")
+    monkeypatch.setenv("TASK_QUEUE_ENABLE", "1")
     monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH_VERIFY", "1")
     previous_format = torch_npu._C._npu_getOption(  # noqa: leading-underscore  # torch-npu 2.10 has no public getter.
         "ALLOW_INTERNAL_FORMAT"
