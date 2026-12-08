@@ -294,6 +294,11 @@ Class-level hooks a model config may declare:
   entry process replicas, or at the running+queued capacity of an engine stage
   when that is lower, since the entry stage may send any request to any engine
   stage. `None` (the default) derives the cap from the generation engine.
+- `StageConfig.check_launch_inputs()` — a `StageConfig` subclass from
+  `stage_config_types` overrides it to raise `ValueError` for a file the
+  stage's factory would refuse, as the `speech_video` stage does for its
+  avatar. `sgl-omni serve` calls it on every stage before it starts the
+  services and the stage processes. The base method does nothing.
 
 Derived values are computed from stages, not manually maintained:
 `resolved_entry_stage`, `terminal_stages`, `gpu_placement`.
