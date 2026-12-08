@@ -152,7 +152,6 @@ export class CameraControl {
     this.camera.stop();
   }
 
-  // Drops any grab in flight; called when the microphone stops.
   dropGrab() {
     if (this.feed) this.feed.stop();
   }
