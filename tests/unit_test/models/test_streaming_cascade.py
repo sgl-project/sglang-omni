@@ -2481,7 +2481,7 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
     # note (wenyao): the page offers its camera only when the server declares image input, and only a recognizer that names input:image_frame is sent the frames.
     camera = (
         (ImagePort(IMAGE_FRAME),)
-        if profile == "qwen3-asr-inkling-2-mini-vivian-tts-tool"
+        if profile.startswith("qwen3-asr-inkling-2-mini")
         else ()
     )
     assert config.session_ports() == replace(
