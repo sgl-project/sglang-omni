@@ -643,6 +643,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos2-moe-tts-single-xpu">Zonos2 (MoE TTS, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-text-to-speech-single-xpu">Zonos3 (text-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#haru-full-duplex-speech-to-speech-single-xpu">Haru (full-duplex speech-to-speech, single XPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel">Fish Audio Drama 3 (MoE TTS, multi-XPU tensor parallel)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#personaplex-speech-to-speech-single-xpu">PersonaPlex (speech-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#miburi-speech-to-speech-with-body-motion-single-xpu">MIBURI (speech-to-speech with body motion, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#nemotron-voicechat-speech-to-speech-two-xpus">Nemotron VoiceChat (speech-to-speech, two XPUs)</a></li>
@@ -719,7 +720,9 @@ environment so it can read the project’s license metadata.</p>
 <p>Pick extras with <code class="docutils literal notranslate"><span class="pre">--extras</span></code> (comma-separated). <code class="docutils literal notranslate"><span class="pre">[eval]</span></code> adds SeedTTS/WER tools
 and tests; <code class="docutils literal notranslate"><span class="pre">[all]</span></code> is an alias. See <a class="reference internal" href="#fun-cosyvoice3-text-to-speech-single-xpu"><span class="std std-ref">Fun-CosyVoice3</span></a>,
 <a class="reference internal" href="#zonos2-moe-tts-single-xpu"><span class="std std-ref">Zonos2</span></a>, <a class="reference internal" href="#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu"><span class="std std-ref">Audar-TTS</span></a>,
-and <a class="reference internal" href="#haru-full-duplex-speech-to-speech-single-xpu"><span class="std std-ref">Haru</span></a> for their optional dependencies.</p>
+and <a class="reference internal" href="#haru-full-duplex-speech-to-speech-single-xpu"><span class="std std-ref">Haru</span></a> for their optional dependencies,
+and <a class="reference internal" href="#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel"><span class="std std-ref">Fish Audio Drama 3</span></a> for
+packages that install outside the manifest.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>scripts/xpu/install_xpu.sh<span class="w"> </span>--extras<span class="w"> </span><span class="nb">eval</span><span class="w">           </span><span class="c1"># core + SeedTTS/WER eval + tests</span>
 scripts/xpu/install_xpu.sh<span class="w"> </span>--extras<span class="w"> </span>all<span class="w">            </span><span class="c1"># alias for eval</span>
 </pre></div>
@@ -1295,6 +1298,38 @@ curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/hea
 frame with one frame of its own, about 60 ms per frame on one Arc Pro B60 against the 133 ms
 budget. Two concurrent sessions fit on one Arc Pro B60 when launched with <code class="docutils literal notranslate"><span class="pre">--max_sessions</span> <span class="pre">2</span></code>; a third is then refused with HTTP 503. The default limit is one session.</p>
 </section>
+<section id="fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel">
+<h3>Fish Audio Drama 3 (MoE TTS, multi-XPU tensor parallel)<a class="headerlink" href="#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel" title="Link to this heading">#</a></h3>
+<p>The codec loader needs the Descript packages and Hydra, which are not part of the XPU manifest: <code class="docutils literal notranslate"><span class="pre">descript-audiotools</span></code> caps <code class="docutils literal notranslate"><span class="pre">protobuf&lt;3.20</span></code>, and the manifest’s <code class="docutils literal notranslate"><span class="pre">onnx</span></code> needs <code class="docutils literal notranslate"><span class="pre">protobuf&gt;=4.25.1</span></code>, so naming them as an extra would leave the whole XPU install unresolvable. That cap is stale — the only protobuf use in <code class="docutils literal notranslate"><span class="pre">descript-audiotools</span></code> is a function-local import inside its optional ViSQOL metric, and the <code class="docutils literal notranslate"><span class="pre">tensorboard</span></code> it depends on itself requires <code class="docutils literal notranslate"><span class="pre">protobuf&gt;=6.31.1</span></code> — so install the two packages without their dependency metadata and name their real runtime dependencies instead:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>--no-deps<span class="w"> </span>descript-audio-codec<span class="o">==</span><span class="m">1</span>.0.0<span class="w"> </span>descript-audiotools<span class="o">==</span><span class="m">0</span>.7.2
+pip<span class="w"> </span>install<span class="w"> </span>argbind<span class="w"> </span>einops<span class="w"> </span>ffmpy<span class="w"> </span>flatten-dict<span class="w"> </span>hydra-core<span class="w"> </span>importlib-resources<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>julius<span class="w"> </span>markdown2<span class="w"> </span>pyloudnorm<span class="w"> </span>pystoi<span class="w"> </span>randomname<span class="w"> </span>rich<span class="w"> </span>tensorboard<span class="w"> </span>torch-stoi
+hf<span class="w"> </span>download<span class="w"> </span>fishaudio/drama-3
+</pre></div>
+</div>
+<p>The second command covers what the codec loader imports and lets pip keep the protobuf the rest of the XPU stack already uses. <code class="docutils literal notranslate"><span class="pre">descript-audiotools</span></code> also declares <code class="docutils literal notranslate"><span class="pre">ipython</span></code> and <code class="docutils literal notranslate"><span class="pre">matplotlib</span></code>, which only its notebook and plotting helpers import, so they are left out.</p>
+<p>The 37.0 GiB of engine weights do not fit one 24 GB card, so the single-GPU configuration in the cookbook needs tensor parallelism here. Four ranks hold 9.69 GiB of weights each, measured on Arc Pro B60, which leaves room for the KV cache at the stock <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> memory fraction. The vocoder needs a larger share than its 0.15 default: 0.15 of a 24 GB card is 3.59 GiB, and after 2.90 GiB of weights and graphs that leaves 371 padded frames per decode, fewer than one <code class="docutils literal notranslate"><span class="pre">max_new_tokens=2048</span></code> request, so the stage refuses to start. The <code class="docutils literal notranslate"><span class="pre">drama-3-int4</span></code> checkpoint is CUDA-only because GPTQ-Marlin has no XPU kernel.</p>
+<p><strong>Launch</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>fishaudio/drama-3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.tp_size<span class="w"> </span><span class="m">4</span><span class="w"> </span>--tts_engine.gpu<span class="w"> </span><span class="s2">"[0, 1, 2, 3]"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--preprocessing.gpu<span class="w"> </span><span class="m">4</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder.gpu<span class="w"> </span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.45<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>A tensor-parallel stage needs an explicit card list, so <code class="docutils literal notranslate"><span class="pre">--tts_engine.gpu</span></code> is required alongside <code class="docutils literal notranslate"><span class="pre">tp_size</span></code>.</p>
+<p><strong>Request</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"input":"Hello, how are you?"}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-o<span class="w"> </span>out.wav
+</pre></div>
+</div>
+<p>Voice cloning through <code class="docutils literal notranslate"><span class="pre">references</span></code> and streaming with <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;response_format&quot;:</span> <span class="pre">&quot;pcm&quot;</span></code> both work as documented in the cookbook. The GDN prefill graphs stay off on XPU: Level Zero loses the device in the captured extend’s <code class="docutils literal notranslate"><span class="pre">chunk_gated_delta_rule_fwd_h</span></code> kernel at the 512-token bucket, and the startup log reports that they are off. Prefill, first-frame and vocoder window graphs all capture normally. The codebook samplers, the fused tower layers and the codec transformer run their PyTorch paths, as on any non-CUDA platform, and each logs that at startup.</p>
+<p><strong>Expected result:</strong> <code class="docutils literal notranslate"><span class="pre">out.wav</span></code> holds 44.1 kHz mono speech of the requested text.</p>
+</section>
 <section id="personaplex-speech-to-speech-single-xpu">
 <h3>PersonaPlex (speech-to-speech, single XPU)<a class="headerlink" href="#personaplex-speech-to-speech-single-xpu" title="Link to this heading">#</a></h3>
 <p>Follow the <a class="reference internal" href="../cookbook/personaplex.html#prerequisites"><span class="std std-ref">PersonaPlex prerequisites</span></a>
@@ -1769,6 +1804,7 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos2-moe-tts-single-xpu">Zonos2 (MoE TTS, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-text-to-speech-single-xpu">Zonos3 (text-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#haru-full-duplex-speech-to-speech-single-xpu">Haru (full-duplex speech-to-speech, single XPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel">Fish Audio Drama 3 (MoE TTS, multi-XPU tensor parallel)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#personaplex-speech-to-speech-single-xpu">PersonaPlex (speech-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#miburi-speech-to-speech-with-body-motion-single-xpu">MIBURI (speech-to-speech with body motion, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#nemotron-voicechat-speech-to-speech-two-xpus">Nemotron VoiceChat (speech-to-speech, two XPUs)</a></li>
