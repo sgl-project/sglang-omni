@@ -107,7 +107,7 @@ class Ellsa2Generator(nn.Module):
     def autocast(self) -> torch.autocast:
         device = self.motion_embed_weights.device
         return torch.autocast(
-            device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
+            device.type, dtype=torch.bfloat16, enabled=device.type in ("cuda", "xpu")
         )
 
     def attention_backends(self) -> AbstractContextManager[None]:
