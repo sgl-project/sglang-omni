@@ -773,6 +773,22 @@ def test_the_generator_opens_only_a_required_call_for_the_model_to_continue(
     assert {name: body.get(name) for name in request_fields} == request_fields
 
 
+def test_the_generator_sends_a_camera_frame_as_an_image_part_before_the_utterance():
+    image_url = "data:image/jpeg;base64,/9j/"
+    body = tool_generator().request_body(
+        [ChatMessage(role="user", content="What am I holding?", image_url=image_url)]
+    )
+    assert body["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": image_url}},
+                {"type": "text", "text": "What am I holding?"},
+            ],
+        }
+    ]
+
+
 @pytest.mark.asyncio
 async def test_the_generator_joins_call_fragments_into_one_chunk_and_leaves_the_turn_open():
     generator = tool_generator()
