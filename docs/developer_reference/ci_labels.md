@@ -203,7 +203,7 @@ The stage label is `run-intel-xpu-ci`.
 
 ### NPU Model CI
 
-NPU Model CI resolves the SWR `main-cann9.0.0-910b` image to a digest during preflight and uses that same image for both model jobs. Preflight checks the ARM64/910B metadata and compares `.dockerignore`, `docker/npu.Dockerfile`, `pyproject_npu.toml` and `scripts/npu/` against the image's recorded source commit. A dependency-changing PR needs a matching 910B test image published through Release Docker Images (NPU); set `NPU_CI_IMAGE` in the workflow to that image. CI does not publish PR images or upgrade the NPU runtime.
+NPU Model CI resolves the SWR `main-cann9.1.0-910b` image to a digest during preflight and uses that same image for both model jobs. Preflight checks the ARM64/910B metadata and compares `.dockerignore`, `docker/npu.Dockerfile`, `pyproject_npu.toml` and `scripts/npu/` against the image's recorded source commit. A dependency-changing PR needs a matching 910B test image published through Release Docker Images (NPU); set `NPU_CI_IMAGE` in the workflow to that image. CI does not publish PR images or upgrade the NPU runtime.
 
 Each model job refreshes the editable install from the exact pull request commit and prepares the pinned full SeedTTS dataset. The two serial matrix jobs on the Ascend A2 runner run `tests/test_model/test_npu_tts.py` with Qwen3-TTS-12Hz-0.6B-CustomVoice and `tests/test_model/test_npu_asr.py` with Qwen3-ASR-1.7B. ASR transcribes all 1,088 English and 2,020 Chinese samples at concurrency 32 and applies the shared corpus and per-sample WER thresholds. The official-audio streaming/concurrency/rejection checks remain.
 
