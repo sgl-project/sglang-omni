@@ -1,6 +1,9 @@
 package llm
 
-import "maps"
+import (
+	"maps"
+	"strings"
+)
 
 // Generation is a remote model's request settings, field for field as
 // Voxt 1.x's service dialog had them (Generation Settings, Advanced,
@@ -32,6 +35,16 @@ type Generation struct {
 	Verbosity     string // OpenAI's text verbosity: "low", "medium", "high"
 	KeepAlive     string // Ollama's keep_alive ("5m")
 	IncludeUsage  *bool  // oMLX's stream_options.include_usage; nil: Voxt's (on)
+	// PromptCache marks the system prompt for the service's prompt cache
+	// (the Messages API).
+	PromptCache bool
+	// OutputPerInput caps a request's output at this many times its input
+	// (the last user message, EstimateTokens), at least minOutputTokens;
+	// 0: no cap. A smaller MaxOutputTokens wins.
+	OutputPerInput float64
+	// WarmUp: Prefill sends the prompt for one output token when a
+	// recording starts, so that the service's prompt cache has it.
+	WarmUp bool
 	// ExtraBody is applied to the body last as a JSON merge patch (RFC
 	// 7386): its keys win, an object merges into the body's, null removes.
 	ExtraBody map[string]any
@@ -45,6 +58,33 @@ type Thinking struct {
 	// ExposeReasoning: OpenRouter returns the reasoning, which it
 	// otherwise leaves out.
 	ExposeReasoning bool
+	// Cap: a request's Thinking is only an upper bound. Where the
+	// preset's settings already think less (ThinkOff, an effort below
+	// low, or Voxt's default with an ExtraBody that disables it), the
+	// request keeps them instead of raising thinking to this level.
+	Cap bool
+}
+
+// thinksOff says whether p's own settings turn thinking off or keep it
+// below low.
+func thinksOff(p Preset) bool {
+	switch p.Generation.Thinking.Mode {
+	case ThinkOff:
+		return true
+	case ThinkEffort:
+		e := p.Generation.Thinking.Effort
+		return e == "none" || e == "minimal"
+	case ThinkDefault:
+		if t, _ := p.ExtraBody["thinking"].(map[string]any); t["type"] == "disabled" {
+			return true
+		}
+		if p.ExtraBody["reasoning_effort"] == "none" { // Gemini's
+			return true
+		}
+		on, ok := p.ExtraBody["enable_thinking"].(bool)
+		return ok && !on
+	}
+	return false
 }
 
 // Thinking modes and response formats.
@@ -233,6 +273,7 @@ func applyThinking(b map[string]any, id, model string, t Thinking) {
 				b["max_tokens"] = t.Budget + 1
 			}
 		}
+		claudeThinkingOff(b, model)
 	case "gemini":
 		switch t.Mode {
 		case ThinkOff:
@@ -247,5 +288,21 @@ func applyThinking(b map[string]any, id, model string, t Thinking) {
 		case ThinkEffort:
 			effort()
 		}
+	}
+}
+
+// claudeThinkingOff rewrites thinking off (the preset's or ThinkOff) for
+// the Claude models that refuse type disabled: Claude Sonnet 5.5 turns
+// thinking off with between_tools, and Claude Opus 5.5 and the Fable and
+// Mythos models always think, so they get no thinking field.
+func claudeThinkingOff(b map[string]any, model string) {
+	if t, _ := b["thinking"].(map[string]any); t["type"] != "disabled" {
+		return
+	}
+	switch m := strings.ToLower(strings.TrimSpace(model)); {
+	case strings.HasPrefix(m, "claude-sonnet-5-5"):
+		b["thinking"] = map[string]any{"type": "between_tools"}
+	case strings.HasPrefix(m, "claude-opus-5-5"), strings.HasPrefix(m, "claude-fable-"), strings.HasPrefix(m, "claude-mythos-"):
+		delete(b, "thinking")
 	}
 }

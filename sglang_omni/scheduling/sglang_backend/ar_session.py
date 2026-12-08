@@ -17,8 +17,10 @@ from sglang.srt.managers.io_struct import (
     TokenizedGenerateReqInput,
 )
 from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req
+from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.session.session_controller import Session, SessionController
+from sglang.srt.utils.common import ceil_align
 
 from sglang_omni.admission import (
     REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV,
@@ -76,6 +78,7 @@ class RequestToTokenPool(Protocol):
 
 class TokenToKVPoolAllocator(Protocol):
     size: int
+    page_size: int
 
     def available_size(self) -> int:
         pass
@@ -115,6 +118,36 @@ class BridgeScheduler(Protocol):
 
     def resolve_pending_async(self) -> None:
         pass
+
+
+def additional_kv_slots(
+    final_token_count: int, allocated_token_count: int, page_size: int
+) -> int:
+    """Return additional token slots needed in whole KV pages."""
+    return max(
+        0,
+        ceil_align(final_token_count, page_size)
+        - ceil_align(allocated_token_count, page_size),
+    )
+
+
+class SessionPrefillAdder(PrefillAdder):
+    """Mark the session unit that SGLang's prefill KV budget refuses while nothing is running."""
+
+    def add_one_req(
+        self, req: Req, has_chunked_req: bool, truncation_align_size: int | None
+    ) -> AddReqResult:
+        result = super().add_one_req(req, has_chunked_req, truncation_align_size)
+        if req.session is not None and req.session.streaming:
+            # Note (Junnan Li): Sessions keep their KV until they close, so waiting frees nothing for a unit refused with no request running or admitted.
+            req.omni_data.kv_admission_refused = (
+                result == AddReqResult.NO_TOKEN
+                and not self.can_run_list
+                and self.running_batch.is_empty()
+            )
+        else:
+            pass
+        return result
 
 
 def is_close_request(payload: StagePayload) -> bool:
@@ -694,12 +727,15 @@ class ARSessionBridge:
                 "(one slot kept for a session that already holds KV)"
             )
         else:
-            required_kv_tokens = (
+            allocator = self.bridge_scheduler.token_to_kv_pool_allocator
+            required_kv_slots = additional_kv_slots(
                 len(session_request.origin_input_ids)
                 + int(session_request.sampling_params.max_new_tokens or 0)
-                + self.speculative_reserve_tokens
+                + self.speculative_reserve_tokens,
+                retained_kv_tokens,
+                allocator.page_size,
             )
-            reserved_kv_tokens = 0
+            reserved_kv_slots = 0
             for active_append_unit in self.units_by_request_id.values():
                 if (
                     active_append_unit is unit
@@ -708,24 +744,25 @@ class ARSessionBridge:
                     continue
                 else:
                     active_session_request = active_append_unit.session_request
-                    allocated_kv_tokens = active_session_request.kv.kv_allocated_len
-                    reserved_kv_tokens += max(
-                        0,
+                    active_record = records.get(active_append_unit.session_identity.id)
+                    # note (0xtoward): Pending units have not taken their slot's KV yet.
+                    allocated_kv_tokens = active_session_request.kv.kv_allocated_len + (
+                        active_record.kv_allocated_len
+                        if active_record is not None
+                        and not active_session_request.kv.holds_kv
+                        else 0
+                    )
+                    reserved_kv_slots += additional_kv_slots(
                         len(active_session_request.origin_input_ids)
                         + int(
                             active_session_request.sampling_params.max_new_tokens or 0
                         )
-                        + self.speculative_reserve_tokens
-                        - allocated_kv_tokens,
+                        + self.speculative_reserve_tokens,
+                        allocated_kv_tokens,
+                        allocator.page_size,
                     )
-            available_kv_tokens = (
-                self.bridge_scheduler.token_to_kv_pool_allocator.available_size()
-                + cache.evictable_size()
-            )
-            if (
-                required_kv_tokens - retained_kv_tokens + reserved_kv_tokens
-                > available_kv_tokens
-            ):
+            available_kv_slots = allocator.available_size() + cache.evictable_size()
+            if required_kv_slots + reserved_kv_slots > available_kv_slots:
                 capacity_message = "session KV capacity exhausted"
             else:
                 capacity_message = None

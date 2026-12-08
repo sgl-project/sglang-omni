@@ -95,7 +95,7 @@ Add these fields to the JSON request as needed. Shared speech fields are documen
 | `max_new_tokens` | `1024` | Maximum generated semantic tokens. The engine caps the value at 2048. Reaching the limit can truncate speech. |
 | `temperature` | `0.8` | Sampling temperature. |
 | `top_p` | `0.8` | Top-p sampling. |
-| `top_k` | `30` | Must be `-1` or an integer from `1` to `30`. Values outside that range fail the S2-Pro pipeline. |
+| `top_k` | `30` | Must be `-1` or an integer from `1` to `30`. An integer outside that range returns HTTP 400 on the Python server. |
 | `repetition_penalty` | `1.1` | Semantic-history repetition penalty. |
 | `seed` | unset | Integer sampling seed. Omitted requests stay unseeded. A fixed seed does not guarantee byte-identical audio across batch sizes, especially with [async decode](#async-decode). |
 
@@ -134,7 +134,6 @@ This is opt-in. A decode batch enters the lookahead path only after its request 
 
 ## Known limitations
 
-- Keep `top_k` inside `-1` or `1..30`. Invalid values currently fail the pipeline instead of returning a clean parameter error.
 - Long reference clips can exceed the preprocessing GPU allocator budget and fail encoding. Raise `--preprocessing.total_reserve_bytes` or encode on CPU as shown above.
 
 <a id="apple-silicon-native-mlx"></a>

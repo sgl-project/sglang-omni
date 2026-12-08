@@ -5,11 +5,14 @@ type remoteCardsActions interface {
 	openRemoteProvider(kind, id string)
 	testRemoteProvider(kind, id string)
 	openModelAssignment(kind, id string)
+	addCustomProvider()
 }
 
 type remoteWaitActions interface {
 	chooseLLMWait(value string)
 	setLLMSwitch(on bool)
+	moveLLM(id string, by int)
+	selectFeatureFallback(id string)
 }
 
 type remoteDialogActions interface {

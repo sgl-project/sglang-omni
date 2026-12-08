@@ -53,6 +53,15 @@
         "can_open": false,
         "ask_action": "speechRecognition",
         "ask_tooltip": ""
+      },
+      "system_audio": {
+        "code": "notDetermined",
+        "text": "Not asked yet",
+        "ok": false,
+        "can_ask": true,
+        "can_open": false,
+        "ask_action": "systemAudio",
+        "ask_tooltip": "Adds Voxt to the list in System Settings"
       }
     },
     "footer": {

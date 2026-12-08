@@ -20,9 +20,10 @@ from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorO
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.mem_cache.memory_pool import KVWriteLoc
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.forward_context import get_attn_backend
 from sglang.srt.model_loader.weight_utils import default_weight_loader
+from sglang.srt.utils.common import async_h2d
 from torch import nn
 from transformers import WhisperConfig
 from transformers.activations import ACT2FN
@@ -30,6 +31,7 @@ from transformers.activations import ACT2FN
 from sglang_omni.models.whisper_asr.encoder_cuda_graph import (
     WhisperEncoderCudaGraphRunner,
 )
+from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTranscript
 
 if TYPE_CHECKING:
     from sglang.srt.managers.schedule_batch import MultimodalDataItem
@@ -481,6 +483,7 @@ class WhisperForConditionalGeneration(nn.Module):
         self.start_layer = 0
         self.end_layer = int(config.decoder_layers) * 2
         self.encoder_graph_runner: WhisperEncoderCudaGraphRunner | None = None
+        self.start_of_transcript: WhisperStartOfTranscript | None = None
 
     def init_encoder_graphs(
         self,
@@ -561,7 +564,7 @@ class WhisperForConditionalGeneration(nn.Module):
             else:
                 pass
             features.append(torch.cat(item_features, dim=0))
-            encoder_lens.append(int(forward_batch.encoder_lens[index].item()))
+            encoder_lens.append(int(forward_batch.encoder_lens_cpu[index]))
 
         if not features:
             return None, None
@@ -585,7 +588,7 @@ class WhisperForConditionalGeneration(nn.Module):
                 continue
             else:
                 pass
-            encoder_len = int(forward_batch.encoder_lens[index].item())
+            encoder_len = int(forward_batch.encoder_lens_cpu[index])
             for item in mm_input.mm_items:
                 embedding = item.precomputed_embeddings
                 if embedding is None:
@@ -669,6 +672,26 @@ class WhisperForConditionalGeneration(nn.Module):
             forward_batch,
             input_embeds=input_embeds,
         )
+        if self.start_of_transcript is not None and forward_batch.forward_mode in (
+            ForwardMode.EXTEND,
+            ForwardMode.MIXED,
+        ):
+            rows = self.start_of_transcript.extend_rows(forward_batch)
+            if rows.prompt_keys:
+                hidden_rows = async_h2d(
+                    rows.hidden_rows, dtype=torch.int64, device=hidden_states.device
+                )
+                self.start_of_transcript.record(
+                    rows.prompt_keys,
+                    self.start_of_transcript.score(
+                        hidden_states.index_select(0, hidden_rows),
+                        self.lm_head.weight,
+                    ),
+                )
+            else:
+                pass
+        else:
+            pass
         return self.logits_processor(
             input_ids, hidden_states, self.lm_head, forward_batch
         )

@@ -102,11 +102,14 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | Theme |
 | `appearance.scale` | number | `1` | `0.9`, `1`, `1.1`, `1.25` (snapped to the nearest) | Interface size |
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
+| `appearance.opening` | bool | `true` | | Play the opening at start (shown off and resting while Reduce motion is on, which skips the opening; the saved choice comes back when it is off) |
+| `appearance.openingMillis` | integer | `2000` | 3000, 2000, 1000 | Opening speed: a slider of three stops from the turtle (the opening in 3 s) to the rabbit (1 s), along the same timeline; the row shows only while Play the opening at start is on and Reduce motion is off |
 | `appearance.rail` | bool | `false` | `true` shows the sidebar as icons only | Sidebar |
 | `appearance.railChosen` | bool | `false` | the user chose names and icons | Sidebar |
 | `appearance.sidebarWidth` | number | `0` | 0 (default) or 170–320 (clamped) | Dragging the sidebar's edge |
 | `appearance.historyDetailWidth` | number | `0` | 0 (default) or 290–350 (clamped) | Dragging the edge of History's detail panel |
 | `appearance.closedSections` | array of strings | `[]` | sidebar sections the user closed | The sidebar's section headers |
+| `appearance.lookingBackClosed` | bool | `false` | `true` folds Looking back to its title row | Home's Looking back title |
 
 ### Privacy (Settings → Privacy)
 
@@ -170,7 +173,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `audio.clean.noiseCeilDB` | number | `-50` | -120 to under 0 | dBFS the noise floor is never raised above |
 | `audio.clean.ceilingDB` | number | `-1` | -120 to under 0 | dBFS no sample exceeds |
 
-### Overlay (Settings → Overlay style)
+### Overlay (Settings → Appearance → Overlay style; its own section until wall 181)
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
@@ -181,6 +184,9 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `overlay.showTime` | bool | `false` | | Show recording time |
 | `overlay.hideLiveText` | bool | `false` | | Show live text (inverted) |
 | `overlay.liveLines` | bool | `true` | `false` = one line that scrolls | Live text layout |
+| `overlay.face` | string | `""` | `""` = as Appearance: the dark face with a dark theme, or with a system or transparent theme while the system is dark, else the light face; `"light"` = the light face: white, Voxt's blue for the icon, the waveforms and what you said; `"dark"` = the dark face. An earlier `overlay.dark: true` loads as `"dark"` | Colours |
+| `overlay.dark` | bool | absent | read only: an earlier Voxt's dark face; `true` loads as `overlay.face: "dark"`, and Voxt no longer writes it | — |
+| `overlay.align` | string | `""` | `""` = the pill's top row centred; `"left"` = it starts at the left, with the live text. The live text always starts at the left. Any other value loads as `""` | Alignment |
 
 ### Shortcuts (each feature's page)
 
@@ -194,10 +200,24 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Transcribe → Cancel recording |
 | `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Notes |
 | `features.strictShortcuts` | bool | `false` | Settings → Shortcuts → Strict shortcuts: only the starting feature's shortcut stops a recording |
+| `features.returnFinishes` | bool | `true` | Settings → Shortcuts → Return finishes a recording: Return stops a Transcribe, Translate or Rewrite recording (not a note's); off, Return reaches the app. Until 2.1.3 it was `features.transcribe.returnFinishes`, Transcribe's alone, which a document without this field still keeps |
 
 Settings → Shortcuts → presets set the four main shortcuts at once; no field stores the preset, Voxt recognises it from the keys.
 
-### Transcribe, Translate and Rewrite (each feature's page)
+### Experimental (Settings → Experimental)
+
+| Path | Type | Default | On the page |
+|---|---|---|---|
+| `features.sessionsOn` | boolean | `false`: no session row on the cards, no session list in the menu bar menu, and the session shortcuts do nothing (sessions are an experiment). While on with `privacy.keepHistory` on, the session list is kept over a restart in the database's `sessions` document; with history off it is not saved | Settings → Experimental → Sessions (experimental) |
+| `features.sessions` | array of 4 shortcuts: Go to session 1, 2, 3 (go to that session when it exists; set only in the settings file, the page lists Next session alone), then Next session (the next one in the list, around) | `[{"keys": ""}, {"keys": ""}, {"keys": ""}, {"keys": "Option+Tab", "trigger": "tap"}]` (tap only; `"keys": ""` = that shortcut off) | Settings → Experimental → Sessions |
+| `tuning.asr.piecesAfterSec`, `tuning.asr.pieceMinSec`, `tuning.asr.pieceMaxSec`, `tuning.asr.earlyPiecesAfterSec`, `tuning.asr.earlyPieceMinSec`, `tuning.asr.earlyPieceMaxSec`, `tuning.asr.pauseMinMS` | integers | absent or `0`: the speech model's own (60, 20, 45 s; early 20, 10, 25 s; 300 ms). Below zero is `0`; a shortest piece not below the longest keeps the model's range | Settings → Experimental → Speech pieces |
+| `tuning.clean.partWords`, `tuning.clean.partsTogether`, `tuning.clean.earlyCleanAfterSec`, `tuning.clean.liveBlockChars`, `tuning.clean.liveContextChars`, `tuning.clean.headPauseMS`, `tuning.clean.headAsks`, `tuning.clean.headKeep`, `tuning.clean.liveMaxTerms` | integers | absent or `0`: Voxt's own (300 words, 4, 45 s, 300, 300, 500 ms, 20, 3, 30 terms) | Settings → Experimental → Dictation clean-up |
+| `tuning.clean.separateParts`, `tuning.clean.carrySentence`, `tuning.clean.liveOnLocalLLM` | bools | `false` | Clean up each piece on its own; Carry an unfinished sentence to the next piece; Clean up as you speak with a model on this Mac |
+| `tuning.meeting.correctBatchLines`, `tuning.meeting.correctBatchRunes`, `tuning.meeting.summaryWindowRunes` | integers | absent or `0`: 250 lines, 20,000 and 12,000 characters | Settings → Experimental → Meetings |
+| `tuning.meeting.correctThinking` | string | `""`: `low`; `none`, `medium`, `high` | Thinking for the correction |
+| `tuning.meeting.correctTurns`, `tuning.meeting.overlapOnLocalLLM` | bools | `false` | Correct with the earlier requests; Correct during the last pass with a model on this Mac |
+
+### Transcribe, Translate and Rewrite (their pages in the sidebar)
 
 Each of `features.transcribe`, `features.translate` and `features.rewrite` has:
 
@@ -215,13 +235,17 @@ And their own fields:
 | `features.transcribe.enhance` | bool | `true` | | Clean up with a language model |
 | `features.transcribe.cleanup` | bool | `true` | | Basic clean-up |
 | `features.transcribe.structure` | bool | `false` | | Structure |
-| `features.transcribe.returnFinishes` | bool | `true` | | Return finishes dictation |
+| `features.transcribe.cleanAfterStop` | bool | `false` | | When to clean up → After you stop: `true` sends nothing to the language model until Stop. With it `false`, a dictation costs more requests and input tokens (a block goes again each time it gains a sentence); a language model on this Mac, or a clean-up that sends a picture, waits for Stop all the same |
+| `features.transcribe.cleanByTurn` | bool | `false` | | When to clean up → Balanced: clean up finished sentences: with `cleanAfterStop` off, `true` sends no head start request for the whole text at pauses, only the sentences one by one; `false` sends both (the default, Fastest: clean up at each pause). `cleanAfterStop` wins over it |
+| `features.transcribe.recleanSentences` | integer | `2` | `0` or more: how many sentences of the text cleaned while you speak go back to the language model with the text left at Stop | none (settings file only) |
 | `features.endWord` | string | `""` | a word that ends the recording; `""` = off (streaming speech models only) | Transcribe → End with a word |
 | `features.translate.target` | string | `""` | a language code; `""` = English, or Chinese when the main language is English | Target language |
 | `features.translate.cleanup` | bool | `true` | | Basic clean-up |
-| `features.translate.fallback` | string | `""` | a language model id; `""` = none | Fallback model |
+| `features.translate.fallback` | string | `""` | a language model id; `""` = none | Language models → Translate asks first (on the Translate page until the tuning change) |
 | `features.rewrite.cleanup` | bool | `true` | | Clean up the instruction |
-| `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | The answer card's size button |
+| `features.rewrite.polishInstruction` | bool | `true` | | Polish the instruction like Transcribe |
+| `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | The feature page's card size |
+| `features.cardFrames` | object, string → `{w, h}` | `{}` | `transcribe`/`translate`/`rewrite` → the answer card's width and height in points, as its edges were dragged; picking a size on the feature's page clears it | Dragging the answer card's edges or corners |
 
 ### Meetings (Meetings → settings)
 
@@ -232,6 +256,8 @@ And their own fields:
 | `features.meeting.mode` | string | `""` | `""` (meeting), `subtitles`, `recording` | Capture mode |
 | `features.meeting.lang` | string | `""` | a language code; `""` = the main language | Spoken language |
 | `features.meeting.correctionStyle` | string | `""` | correction rules for the language model; `""` = the built-in rules | Transcript correction |
+| `features.meeting.noDetect` | bool | `false` | | Detect meetings (the switch is on while this is `false`). The detected-meeting card’s “Don't remind me again” saves `true`; enable this switch again to restore detection |
+| `features.meeting.autoStart` | bool | `false` | | Start recording automatically (shown while Detect meetings is on; also set by the card's menu). Feishu/Lark, DingTalk, WeCom, Slack and Discord always require confirmation after two minutes of microphone use because they can also record voice messages |
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |
 | `features.meeting.collapsed` | bool | `false` | | The overlay's compact layout |
 | `features.meeting.translateTarget` | string | `""` (= `en`) | a language code | (no settings row) |
@@ -249,7 +275,7 @@ And their own fields:
 | `dictionary.speechContext` | string | `""` | Free text about the speech (who speaks, about what) for the speech model |
 | `dictionary.notes` | string | `""` | The personal dictionary: Markdown sent to the language model of the three features |
 | `dictionary.notesOff` | bool | `false` | Keep the personal dictionary out of the prompt |
-| `dictionary.learn` | bool | `false` | Learn from my corrections (suggest terms) |
+| `dictionary.learn` | bool | `true` (off when kept from before settings version 7) | Learn from my corrections (suggest terms) |
 
 ### App enhancement (App enhancement page)
 
@@ -264,9 +290,10 @@ And their own fields:
 |---|---|---|---|---|
 | `models.keepLoaded` | string | `""` | `""` (Automatic), `5m`, `15m`, `30m`, `1h`, `quit` | Speech models → Keep models loaded |
 | `models.hidden` | array of strings | `[]` | speech model ids | Speech models → Hide |
-| `models.faster` | object, string → bool | `{}` | speech model id → on; absent = on while the draft is installed | Speech models → Faster transcription |
+| `models.faster` | object, string → bool | `{}` | speech model id → on; absent = on while the draft is installed, except the 6bit (its draft came with the 8bit's download, so it stays off until switched on) | Speech models → Speed-up model |
 | `models.llmWait` | string | `""` | `""` (Automatic: 20 s to a minute, longer for long text), `1m`, `2m`, `5m`, `10m`, `30m`, `60m`, `none` (no limit); another `<n>m` for 1–60 also works; after it the recognised text is inserted | Language models → Wait for the language model |
-| `models.llmSwitch` | bool | `false` | | Language models → Retry with another model on this Mac |
+| `models.llmSwitch` | bool | `false` | | Language models → Switch models when one fails |
+| `models.llmOrder` | array of strings | `[]` | language model ids; models not in it follow in the page's order | Language models → order list under Switch models when one fails |
 | `providers.llm` | array of providers | `[]` | one entry per language model service | Language models (one card per service set up) |
 | `providers.asr` | array of providers | `[]` | one entry per speech service | Speech models → online services |
 
@@ -274,10 +301,10 @@ A provider is an object. Set the key on the page; an entry without one fails its
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | string | required | The service (`openai`, `codex`, `ollama`, `omlx`, `doubao`, …), one entry per `id` |
+| `id` | string | required | The service (`openai`, `codex`, `ollama`, `omlx`, `doubao`, …), one entry per `id`. More custom servers beside `custom` are `custom-2`, `custom-3`, …, each with its own address, model and key (Keychain account `llm.custom-2`, …) |
 | `endpoint` | string | the service's | API root (`https://…/v1`, or `http://localhost:…` for a server on this Mac); for a speech service its URL |
 | `model` | string | the service's | Model name |
-| `apiFormat` | string | `""` | `""` chat completions, `responses` the Responses API (OpenAI and custom only) |
+| `apiFormat` | string | `""` | `""` chat completions, `responses` the Responses API (OpenAI and custom only), `messages` the Messages API (Anthropic only) |
 | `appID` | string | `""` | Doubao's App ID (speech, older console) |
 | `recognitionPrompt` | string | `""` | A speech service's recognition hint, with `{{USER_MAIN_LANGUAGE}}`, `{{USER_OTHER_LANGUAGES}}`, `{{DICTIONARY_TERMS}}` |
 | `generation` | object | absent | A language model's request settings, below |
@@ -307,6 +334,9 @@ In `generation`, an absent field leaves Voxt's or the service's default. A field
 | `verbosity` | string | OpenAI only: `""`, `low`, `medium`, `high` |
 | `keepAlive` | string | Ollama only: how long it keeps the model loaded, such as `5m` |
 | `includeUsage` | bool or absent | oMLX only: usage in stream events; absent = on |
+| `promptCache` | bool | Anthropic's Messages API only: the system prompt goes to its prompt cache; absent = off |
+| `warmUp` | bool | The other APIs: at record start, Transcribe's clean-up or Translate's prompt is sent for one output token (16 on the Responses API) so that it is in the service's prompt cache; absent = off |
+| `outputCapRatio` | number | Output limit, times the input: the most output tokens are this times the last user message's estimated tokens, at least 16; a smaller `maxOutputTokens` wins; Transcribe's clean-up and Translate only, and not while the model thinks; absent, `0` or below zero = no cap |
 | `extraBodyJSON` | string | Request parameters: a JSON object **as a string**, merged into the request last (JSON merge patch: its keys win, `null` removes a field) |
 
 ### Updates and network (Settings → About, Speech models → Network)
@@ -326,12 +356,15 @@ Voxt writes these itself. Do not edit them; they are listed so that every field 
 |---|---|---|
 | `version` | integer | The document's schema version; Voxt rewrites it |
 | `setup.done` | bool | The setup guide is finished |
-| `setup.openingShown` | bool | The first-use opening was shown |
-| `setup.tried` | bool | A session gave a result once; Home stops offering its Try area |
+| `setup.tried` | bool | Legacy flag for Home's removed Try area; old settings still load, and new behavior ignores it |
 | `setup.rewriteBoxOpens` | integer | Successful Rewrite input-box opens, capped at three for the first-use tip |
 | `setup.rewriteBoxTipDismissed` | bool | Got it dismissed the Rewrite input-box tip for good |
+| `setup.sessionSwitchTotal` | integer | Every session switch the user makes (a shortcut, a session on the card, or a new session); stays on this Mac |
+| `setup.sessionReturns` | integer | Session switches that came back to a session with a card; stays on this Mac |
+| `setup.systemAudio` | string | System Audio Recording as Voxt last found it, as no call reads it: `""` before Voxt asked, `"granted"` or `"denied"` from the helper's self-test, `"asked"` when the test could not tell |
 | `updates.lastCheck` | string (RFC 3339 time) or absent | When the last update check succeeded |
-| `updates.dismissed` | string | The version whose "is available" card was dismissed |
+| `updates.available` | string | Newest GitHub release found by a check-only build, kept across restarts until installed or cleared |
+| `updates.dismissed` | string | Legacy version whose sidebar "is available" card was dismissed |
 | `network.proxyUser` | string | A custom proxy's user name (its password is in the Keychain) |
 | `network.proxyAuthHost` | string | The proxy host that user name is for |
 | `family.follow` | object, string → bool | Which shared values Voxt follows ([Shared with other apps](#shared-with-other-apps)); the one field here you may change |

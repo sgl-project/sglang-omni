@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-import json
 import logging
-import os
 from collections.abc import Callable
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -173,12 +171,13 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             raise ValueError(
                 "speculative_algorithm=DFLASH needs speculative_draft_model_path"
             )
-        elif not current_platform.is_cuda():
-            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU")
+        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
+            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
             # note (wilsonzheng0327): hosts without a draft never load its kernels.
             from sglang_omni.speculative.dflash_draft import (
                 ReducedVocabularyDFlashWorker,
+                dflash_speculative_reserve_tokens,
                 materialize_draft_checkpoint,
             )
 
@@ -195,23 +194,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             self.enable_async_decode = False
             # note (wilsonzheng0327): on SGLang 0.5.23 the compiled path makes the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1 by about 17%.
             overrides["enable_torch_compile"] = False
-            dflash_block_size = overrides.get("speculative_dflash_block_size")
-            num_draft_tokens = overrides.get("speculative_num_draft_tokens")
-            # note (wilsonzheng0327): SGLang verifies speculative_dflash_block_size tokens per step, else speculative_num_draft_tokens, else the draft's block size.
-            if dflash_block_size is not None:
-                draft_width = int(dflash_block_size)
-            elif num_draft_tokens is not None:
-                draft_width = int(num_draft_tokens)
-            else:
-                with open(
-                    os.path.join(self.draft_checkpoint.name, "config.json")
-                ) as config_file:
-                    draft_width = int(
-                        json.load(config_file)["dflash_config"]["block_size"]
-                    )
             # note (wilsonzheng0327): the context fits a 30 s clip and the full budget
             # exactly, and a draft request must stay two verify widths below the context.
-            self.speculative_reserve_tokens = 2 * draft_width
+            self.speculative_reserve_tokens = dflash_speculative_reserve_tokens(
+                overrides, self.draft_checkpoint.name
+            )
             self.engine_context_padding = self.speculative_reserve_tokens + 1
             self.context_length += self.engine_context_padding
 
@@ -286,9 +273,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         else:
             pass
         model_runner = super().make_model_runner(model_worker, output_proc)
-        # note (wilsonzheng0327): the shared verify penalty is validated on CUDA only, where Fun-ASR's draft runs; realtime requests with a prefix set repetition_penalty.
+        # note (wilsonzheng0327, siju-samuel): the shared verify penalty is validated on CUDA and Intel XPU, where Fun-ASR's draft runs; realtime requests with a prefix set repetition_penalty.
         model_runner.speculative_repetition_penalty_owner = (
-            "verify_logits" if current_platform.is_cuda() else None
+            "verify_logits"
+            if current_platform.is_cuda() or current_platform.is_xpu()
+            else None
         )
         return model_runner
 

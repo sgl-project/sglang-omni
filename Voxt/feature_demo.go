@@ -20,9 +20,6 @@ func (host *meetingDemoHost) selectFeatureFixture(state *featureViewState) {
 	if state.Prompt.Target != nil {
 		host.feature.local.lang = state.Prompt.Target.Value
 	}
-	if state.Models.Fallback != nil {
-		host.feature.local.fallback = state.Models.Fallback.Value
-	}
 	host.feature.local.rows = make([]keyRow, len(state.Shortcuts.Rows))
 	for index, row := range state.Shortcuts.Rows {
 		host.feature.local.rows[index] = featureDemoKeyRow(row)
@@ -107,8 +104,14 @@ func (host *meetingDemoHost) selectFeatureFallback(id string) {
 }
 func (host *meetingDemoHost) setFeatureEnhance(on bool) { host.record("setFeatureEnhance %t", on) }
 func (host *meetingDemoHost) setFeatureCleanup(on bool) { host.record("setFeatureCleanup %t", on) }
+func (host *meetingDemoHost) setFeatureRewritePolish(on bool) {
+	host.record("setFeatureRewritePolish %t", on)
+}
 func (host *meetingDemoHost) setFeatureStructure(on bool) {
 	host.record("setFeatureStructure %t", on)
+}
+func (host *meetingDemoHost) setFeatureCleanWhen(when string) {
+	host.record("setFeatureCleanWhen %q", when)
 }
 func (host *meetingDemoHost) selectFeatureTarget(code string) {
 	host.record("selectFeatureTarget %q", code)
@@ -140,9 +143,6 @@ func (host *meetingDemoHost) scheduleFeaturePromptSave(feature string, sequence 
 func (host *meetingDemoHost) copyFeatureText(text string) { host.record("copyFeatureText %q", text) }
 func (host *meetingDemoHost) setFeatureEndWord(word string) {
 	host.record("setFeatureEndWord %q", word)
-}
-func (host *meetingDemoHost) setFeatureReturnFinish(on bool) {
-	host.record("setFeatureReturnFinish %t", on)
 }
 
 func (host *meetingDemoHost) startTry()  { host.record("startTry") }

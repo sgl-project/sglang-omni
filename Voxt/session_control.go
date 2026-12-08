@@ -90,8 +90,8 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	if a.mgr == nil {
 		return "", nil
 	}
-	if a.bgID != "" && a.bgSess.State.Live() && (req.Kind != store.KindTranscribe || req.Try) {
-		return "", nil // only an ordinary Transcribe may run beside the background answer
+	if a.bgID != "" && a.bgSess.State.Live() && !a.leavesCard(req.Kind, req.Try) {
+		return "", nil // only a run without a card may run beside the background answer
 	}
 	if n := a.sessionBlocker(req.Kind); n != nil {
 		if !req.Try {
@@ -103,25 +103,26 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 		req.SpeechWait = n.text
 	}
 	if a.sess.State.Live() {
-		// A Transcribe starts beside a streaming Rewrite or Translate
-		// answer: the answer finishes in the background (wall 116).
+		// A run without a card starts beside a streaming Rewrite or
+		// Translate answer: the answer finishes in the background (wall 116).
 		// Anything else waits, as before, a try too: it would clear the
 		// card. The answer backgrounds only once the session can start,
 		// or a refused start would leave a.sess frozen on the answer's
 		// last live snapshot.
-		if req.Kind != store.KindTranscribe || req.Try || !a.backgroundAnswer() {
+		if !a.leavesCard(req.Kind, req.Try) || !a.backgroundAnswer() {
 			return "", nil
 		}
 	}
-	if a.box.open && !req.Box && !(req.Kind == store.KindTranscribe && !req.Try && a.boxAnswered()) {
-		// A session that is not the box's replaces it; a Transcribe
-		// leaves the card with its answer alone (wall 116).
+	if a.box.open && !req.Box && !a.leavesCard(req.Kind, req.Try) {
+		// A session that is not the box's replaces it; a run without a
+		// card leaves it alone, answered or not (wall 116, wall 158):
+		// it types into the app in front, the card's own field included.
 		a.closeBox()
 	}
-	// A Transcribe leaves the answer card alone: it stays where it is
-	// (wall 116); any other new session sets it aside (#4013), and a try
+	// A run without a card leaves the answer card alone: it stays where
+	// it is (wall 116); any other new session sets it aside (#4013), and a try
 	// on a settings page clears it, as before.
-	if len(req.Previous) == 0 && (req.Kind != store.KindTranscribe || req.Try) {
+	if len(req.Previous) == 0 && !a.leavesCard(req.Kind, req.Try) {
 		a.setAside(req.Try)
 	}
 	a.notice = nil
@@ -245,4 +246,12 @@ func (a *app) loadLast() {
 			}
 		}
 	})
+}
+
+// leavesCard says whether a run of kind types into the app in front
+// without a card of its own, so it leaves the answer and Rewrite cards
+// where they are: Transcribe (wall 116, wall 158) and Translate with its
+// card off (wall 177). A try on a settings page clears the card.
+func (a *app) leavesCard(kind store.Kind, try bool) bool {
+	return !try && (kind == store.KindTranscribe || kind == store.KindTranslate && !a.prefs.Features.Translate.ShowCard)
 }
