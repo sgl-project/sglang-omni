@@ -156,6 +156,7 @@ class RecordingStageControlPlane:
         self.abort_inbox: asyncio.Queue[Any] = asyncio.Queue()
         self.sent_to_stage: list[tuple[str, str, Any]] = []
         self.completions: list[Any] = []
+        self.payload_batches = None
         self.started = False
         self.closed = False
         self.log = EventLog()
@@ -177,6 +178,15 @@ class RecordingStageControlPlane:
     async def send_complete(self, msg: Any) -> None:
         self.completions.append(msg)
         self.log.append("stage_cp_send_complete", msg.request_id, msg.success)
+
+    def hold_messages(self) -> None:
+        pass
+
+    async def flush_messages(self) -> None:
+        pass
+
+    async def send_held_messages(self) -> None:
+        pass
 
     async def send_admin_result(self, msg: Any) -> None:
         self.completions.append(msg)

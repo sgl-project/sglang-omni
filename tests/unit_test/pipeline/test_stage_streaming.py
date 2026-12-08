@@ -33,6 +33,7 @@ class FakeControlPlane:
         self.streams = []
         self.stage_messages = []
         self.completions = []
+        self.payload_batches = None
 
     async def start(self) -> None:
         pass
@@ -48,6 +49,15 @@ class FakeControlPlane:
 
     async def send_complete(self, msg) -> None:
         self.completions.append(msg)
+
+    def hold_messages(self) -> None:
+        pass
+
+    async def flush_messages(self) -> None:
+        pass
+
+    async def send_held_messages(self) -> None:
+        pass
 
 
 class FakeRelay:
