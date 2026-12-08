@@ -437,7 +437,7 @@ def test_fork_pull_request_with_authorized_ci_approved_and_stage_label_reports_a
     ("labels", "changed_paths"),
     [
         (["run-lint-only"], [DOCS_ONLY_PATH]),
-        (["run-mac-ci"], [MLX_PATH]),
+        (["run-mac-ci"], [TEST_ONLY_PATH]),
         (["run-mac-metal-ci"], [TEST_ONLY_PATH]),
         (["run-mac-metal-ci"], [MLX_DOCS_PATH]),
     ],
@@ -462,15 +462,25 @@ def test_non_approval_gated_labels_do_not_prompt_for_ci_approved(
     assert recording_github.writes == [], (labels, changed_paths)
 
 
-def test_fork_pull_request_with_mac_metal_label_on_mlx_path_prompts_for_approve_ci(
+@pytest.mark.parametrize(
+    ("labels", "changed_paths"),
+    [
+        (["run-mac-ci"], [MLX_PATH]),
+        (["run-mac-ci"], [VOXT_DOCS_PATH]),
+        (["run-mac-metal-ci"], [MLX_PATH]),
+    ],
+)
+def test_fork_pull_request_with_mac_label_on_matching_path_prompts_for_approve_ci(
     suggester: ModuleType,
     approval_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
+    labels: list[str],
+    changed_paths: list[str],
 ) -> None:
     recording_github = RecordingGithub(
         comments=[],
-        labels=["run-mac-metal-ci"],
-        changed_paths=[MLX_PATH],
+        labels=labels,
+        changed_paths=changed_paths,
         head_repository_full_name=FORK_REPOSITORY,
     )
     patch_github(monkeypatch, suggester, approval_module, recording_github)
