@@ -186,9 +186,12 @@ def fused_transformer_unsupported_reason(module: nn.Module) -> str | None:
     elif device.type == "musa" and (
         module.norm.weight.dtype not in (torch.float16, torch.bfloat16)
         or config.head_dim != 64
-        or find_spec("mate") is None
     ):
-        return "MATE codec attention needs half precision and head dimension 64"
+        return (
+            "MUSA fused codec attention is enabled for FP16/BF16 and head dimension 64"
+        )
+    elif device.type == "musa" and find_spec("flash_attn_3") is None:
+        return "the MUSA FA3 wrapper is not installed"
     elif module.training:
         return "the module is in training mode"
     elif config.pos_embed_type != "rope":
@@ -232,10 +235,12 @@ class CodecTransformer:
         self.window_size = module.window_size
         self.dtype = module.norm.weight.dtype
         if module.norm.weight.device.type == "musa":
-            from mate import flash_attn_varlen_func
+            from flash_attn_3.interface import flash_attn_func
 
-            self.mate_attention = flash_attn_varlen_func
-            logger.info("Drama 3 codec transformer: fused Triton with MATE attention")
+            self.mate_attention = flash_attn_func
+            logger.info(
+                "Drama 3 codec transformer: fused Triton with MUSA FA3 attention"
+            )
         else:
             self.mate_attention = None
         with torch.no_grad():

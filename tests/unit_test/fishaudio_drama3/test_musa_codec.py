@@ -2,15 +2,6 @@
 import pytest
 import torch
 
-from sglang_omni.models.fishaudio_drama3.codec_transformer import (
-    CodecTransformer,
-    codec_transformer,
-)
-from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import (
-    ModelArgs,
-    WindowLimitedTransformer,
-)
-
 
 @pytest.mark.accelerator
 @pytest.mark.parametrize("frames", [8, 32])
@@ -18,7 +9,17 @@ from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac impor
 def test_musa_fused_codec_preserves_window(frames):
     if not hasattr(torch, "musa") or not torch.musa.is_available():
         pytest.skip("requires MUSA")
-    pytest.importorskip("mate")
+    from flash_attn_3.interface import flash_attn_func
+
+    from sglang_omni.models.fishaudio_drama3.codec_transformer import (
+        CodecTransformer,
+        codec_transformer,
+    )
+    from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import (
+        ModelArgs,
+        WindowLimitedTransformer,
+    )
+
     torch.manual_seed(114)
     config = ModelArgs(n_layer=2, n_head=2, dim=128, intermediate_size=384)
     module = (
@@ -29,5 +30,5 @@ def test_musa_fused_codec_preserves_window(frames):
     inputs = torch.randn(2, 128, frames, device="musa", dtype=torch.float16)
     fused = codec_transformer(module)
     assert isinstance(fused, CodecTransformer)
-    assert fused.mate_attention is not None
+    assert fused.mate_attention is flash_attn_func
     torch.testing.assert_close(fused(inputs), module(inputs), rtol=0.01, atol=0.01)
