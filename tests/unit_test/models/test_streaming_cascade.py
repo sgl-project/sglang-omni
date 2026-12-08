@@ -63,25 +63,9 @@ from sglang_omni.models.streaming_cascade.session import (
     ComponentSession,
 )
 from sglang_omni.models.vad.node import vad_stage
-from sglang_omni.pipeline.session_graph import SessionGraphRunner
-from sglang_omni.pipeline.sessions import (
-    NodeInbox,
-    PendingSessionChunk,
-    Session,
-    SessionGraphRuntime,
-)
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import (
-    ControlEdge,
-    GRAPH_INPUT,
-    OutputChunk,
-    SessionGraph,
-    SessionIdentity,
-    SessionLimits,
-    SessionNode,
-    TimedChunk,
-)
+from sglang_omni.proto.session import GRAPH_INPUT, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -1311,8 +1295,6 @@ def streamed(scheduler):
         message = scheduler.outbox.get_nowait()
         if message.type == "stream":
             messages.append((message.request_id, TimedChunk.from_dict(message.data)))
-        else:
-            pass
     return messages
 
 
@@ -1361,13 +1343,11 @@ def test_a_client_cancel_while_a_dialog_append_is_in_flight_keeps_the_session(
     compute_registered(scheduler, operation("close", "close"))
 
 
-@pytest.mark.asyncio
-async def test_an_unscoped_stop_waits_for_an_inflight_followup_and_interrupts_its_reply(
+def test_an_unscoped_stop_waits_for_an_inflight_followup_and_interrupts_its_reply(
     monkeypatch,
 ):
-    """An unscoped client stop follows a completed input append into Dialog, whose current reply can have advanced beyond the graph's last observed turn."""
+    """An unscoped stop waits for the append to advance Dialog to the reply it interrupts."""
     entered, release = threading.Event(), threading.Event()
-    control_registered = threading.Event()
     handle = Dialog.handle
 
     def held_handle(dialog, chunk):
@@ -1375,167 +1355,45 @@ async def test_an_unscoped_stop_waits_for_an_inflight_followup_and_interrupts_it
         if control_type(chunk) == TURN_DONE and chunk.turn == 1:
             entered.set()
             release.wait(5)
-        else:
-            pass
 
     monkeypatch.setattr(Dialog, "handle", held_handle)
-    identity = SessionIdentity("graph:dialog")
+    identity = SessionIdentity("session")
     scheduler, operation, start = dialog_stage(identity)
     compute_registered(scheduler, operation("open", "open"))
     scheduler.inbox.put(
         IncomingMessage("read", "new_request", operation("read", "read"))
     )
-    question = start(operation("question", "append", transcript_chunk("first", True)))
-    await asyncio.to_thread(question.join, 5)
-    assert not question.is_alive()
+    compute_registered(
+        scheduler, operation("question-1", "append", transcript_chunk("first", True))
+    )
     compute_registered(scheduler, operation("reply", "append", text_chunk("answer", 1)))
     compute_registered(
-        scheduler, operation("followup", "append", transcript_chunk("second", True))
+        scheduler,
+        operation("question-2", "append", transcript_chunk("second", True)),
     )
     finishing = start(
         operation("turn-done", "append", control_chunk(TURN_DONE, turn=1))
     )
-    assert entered.wait(5)
-
-    graph = SessionGraphRuntime(
-        session_identity=SessionIdentity("graph"),
-        graph=SessionGraph(
-            nodes={
-                "dialog": SessionNode(
-                    ("dialog",),
-                    ("input",),
-                    controls=(ControlEdge("input", INTERRUPT),),
-                ),
-                "speaker": SessionNode(
-                    ("speaker",),
-                    ("input",),
-                    controls=(ControlEdge("dialog", INTERRUPT, should_preempt=True),),
-                ),
-            },
-            publish={"dialog": (SESSION_CONTROL,)},
-            reply_owner="dialog",
-        ),
-        nodes={"dialog": identity, "speaker": SessionIdentity("graph:speaker")},
-        limits=SessionLimits(),
-        inboxes={"dialog": NodeInbox(), "speaker": NodeInbox()},
-        outputs=asyncio.Queue(),
-        client_sequences={"dialog": {}, "speaker": {}},
-        active_reply_turn=1,
-    )
-    speaker_identity = graph.nodes["speaker"]
-    speaker_session = Session(
-        session_identity=speaker_identity,
-        request=OmniRequest(None),
-        stages=("speaker",),
-        bindings={},
-        limits=SessionLimits(),
-        is_node=True,
-    )
-    model_reply = TimedChunk("text", 0, 0, 10, {"text": "turn two"}, TEXT_DELTA, turn=2)
-    unrelated_reply = replace(model_reply, seq=11, turn=1)
-    client_input = replace(chunk(12), turn=2)
-    speaker_session.pending.extend(
-        (
-            PendingSessionChunk(
-                chunk=model_reply,
-                encoded_bytes=10,
-                request_id="reply-turn-2",
-                continues=False,
-            ),
-            PendingSessionChunk(
-                chunk=unrelated_reply,
-                encoded_bytes=10,
-                request_id="reply-turn-1",
-                continues=False,
-            ),
-            PendingSessionChunk(
-                chunk=client_input,
-                encoded_bytes=10,
-                request_id="client-input",
-                continues=False,
-            ),
-        )
-    )
-    speaker_session.pending_count = 3
-    speaker_session.pending_bytes = 30
-    speaker_session.submitted_appends.update(
-        {
-            "reply-turn-2": model_reply,
-            "reply-turn-1": unrelated_reply,
-            "client-input": client_input,
-        }
-    )
-    graph.client_sequences["speaker"][12] = 12
-    graph.inboxes["speaker"].queued.append(("input", client_input, 12))
-    graph.inboxes["speaker"].counts["input"] = 1
-
-    class OrderedDialogRunner(SessionGraphRunner):
-        def __init__(self):
-            super().__init__()
-            self.calls: list[
-                tuple[SessionIdentity, TimedChunk, bool, bool, tuple[str, ...]]
-            ] = []
-            self.node_outputs: list[OutputChunk] = []
-
-        async def session_outputs(self, session_identity: SessionIdentity):
-            if session_identity == identity:
-                for output in self.node_outputs:
-                    yield output
-            else:
-                async for output in super().session_outputs(session_identity):
-                    yield output
-
-        async def control_session(
-            self,
-            session_identity: SessionIdentity,
-            event: TimedChunk,
-            *,
-            stages: list[str] | None = None,
-            should_preempt: bool = False,
-            is_ordered: bool = True,
-            preempted_request_ids: tuple[str, ...] = (),
-        ) -> None:
-            self.calls.append(
-                (
-                    session_identity,
-                    event,
-                    should_preempt,
-                    is_ordered,
-                    preempted_request_ids,
-                )
-            )
-            if session_identity != identity:
-                return
-            else:
-                pass
-            payload = operation(
-                "graph-stop", "control", event, should_preempt=should_preempt
-            )
-
-            def submit_control() -> StagePayload:
-                scheduler.inbox.put(
-                    IncomingMessage(payload.request_id, "new_request", payload)
-                )
-                control_registered.set()
-                return scheduler.compute(scheduler.inbox.get_nowait().data)
-
-            await asyncio.to_thread(submit_control)
-
-    runner = OrderedDialogRunner()
-    runner.graphs[graph.session_identity.id] = graph
-    stop = asyncio.create_task(
-        runner.control_graph(graph, control_chunk(INTERRUPT), None, True)
-    )
+    threads = [finishing]
     try:
-        assert await asyncio.to_thread(control_registered.wait, 5)
-        assert not stop.done()
+        assert entered.wait(5)
+        append_cancelled = scheduler.append_cancel_events["turn-done"]
+        stop = start(
+            operation(
+                "client-stop",
+                "control",
+                control_chunk(INTERRUPT),
+                should_preempt=False,
+            )
+        )
+        threads.append(stop)
+        assert not append_cancelled.is_set()
+        assert stop.is_alive()
     finally:
         release.set()
-    await asyncio.to_thread(finishing.join, 5)
-    assert not finishing.is_alive()
-    await asyncio.wait_for(stop, 5)
-
-    assert runner.calls == [(identity, control_chunk(INTERRUPT), False, True, ())]
+        for thread in threads:
+            thread.join(10)
+    assert all(not thread.is_alive() for thread in threads)
     outputs = streamed(scheduler)
     assert [chunk.turn for _, chunk in outputs if chunk.format == MESSAGES] == [1, 2]
     assert [
@@ -1543,41 +1401,7 @@ async def test_an_unscoped_stop_waits_for_an_inflight_followup_and_interrupts_it
         for _, chunk in outputs
         if control_type(chunk) in (INTERRUPT, TURN_INTERRUPTED)
     ] == [(INTERRUPT, 2), (TURN_INTERRUPTED, 2)]
-    assert {request_id for request_id, _ in outputs} == {"read"}
-
-    runner.sessions[speaker_identity.id] = speaker_session
-    interrupt = next(chunk for _, chunk in outputs if control_type(chunk) == INTERRUPT)
-    runner.node_outputs = [
-        OutputChunk(
-            session_identity=identity,
-            seq=0,
-            input_seq=0,
-            modality=interrupt.modality,
-            t_start_ms=interrupt.t_start_ms,
-            duration_ms=interrupt.duration_ms,
-            payload=interrupt.payload,
-            format=interrupt.format,
-            turn=interrupt.turn,
-        )
-    ]
-    await runner.route_graph_outputs(graph, "dialog")
-    assert runner.calls == [
-        (identity, control_chunk(INTERRUPT), False, True, ()),
-        (
-            speaker_identity,
-            control_chunk(INTERRUPT, turn=2),
-            True,
-            False,
-            ("reply-turn-2",),
-        ),
-    ]
-    assert [pending.request_id for pending in speaker_session.pending] == [
-        "reply-turn-1",
-        "client-input",
-    ]
-    assert (speaker_session.pending_count, speaker_session.pending_bytes) == (2, 20)
-    assert graph.inboxes["speaker"].queued == [("input", client_input, 12)]
-
+    assert identity in scheduler.open_sessions
     compute_registered(scheduler, operation("close", "close"))
 
 

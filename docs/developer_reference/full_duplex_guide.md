@@ -468,18 +468,18 @@ On two H100s, one job ran this profile between two runs of the Qwen3-TTS profile
 `GET /v1/realtime/capabilities` advertises `supports_priority_output_control`. It is available only for a reply-owned audio graph without plugin output. The setting is admission-only, defaults to off, and sends no extension events unless the first `session.update` opts in:
 
 ```json
-{"type":"session.update","session":{"sglang":{"priority_output_control":true}}}
+{"type":"session.update","event_id":"cfg-1","session":{"output_modalities":["text","audio"],"sglang":{"priority_output_control":true}}}
 ```
 
-Check `session.updated.session.sglang.granted.supports_priority_output_control` before using the extension. The server may then send these response-scoped events:
+Before using the extension, verify that `session.updated.session.sglang.priority_output_control` echoes `true` and that `session.updated.session.sglang.granted.supports_priority_output_control` is `true`. The server may then send these response-scoped events:
 
 | Event | Client behavior |
 | --- | --- |
-| `sglang.output.pause` | Hold playback for this response and retain queued audio. |
-| `sglang.output.resume` | Continue the retained audio from the same playback position. |
-| `sglang.output.stop` | Stop playback and discard later audio for this response. |
+| `sglang.output.pause` | Stop local playback consumption for this response while retaining already-queued and newly arriving PCM. |
+| `sglang.output.resume` | Continue that same response from its retained playback position. |
+| `sglang.output.stop` | Discard the response's remaining queued PCM and reject later stale PCM for it. |
 
-These server events do not replace `response.done`. They cannot recall bytes already sent or interrupt a websocket send already in progress. Speech-start, speech-stop and input-transcription events may pass a held reply; the reply's retained audio and terminal stay ordered. Input EOS releases an unresolved hold so the graph can drain. A confirmed interrupt still drops the interrupted reply's queued presentation. `response.cancel` interrupts the reply owner's currently open response when its ordered control is processed; session close also ends a local hold. Clients should not send `sglang.output.*` events, and the browser demo does not enable or implement this extension.
+These server events do not replace `response.done`. They cannot recall bytes already sent or interrupt a websocket send already in progress. Speech-start, speech-stop and input-transcription events may overtake held reply output; the retained reply keeps its original order, and chunk metadata continues to describe emission order rather than a globally reordered sequence. Input EOS releases an unresolved hold so the graph can drain. A confirmed interrupt still drops the interrupted reply's queued presentation. A canonical `response.done` with `status: cancelled` ends that response's local hold even if no playback STOP arrived, and session close ends all local holds. `response.cancel` interrupts the reply owner's currently open response when its ordered control is processed. Clients should not send `sglang.output.*` events, and the browser demo does not enable or implement this extension.
 
 ## Connect a Client
 

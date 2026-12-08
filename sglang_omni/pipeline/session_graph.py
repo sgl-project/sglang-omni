@@ -301,11 +301,12 @@ class SessionGraphRunner(CoordinatorSessions):
             )
         else:
             pass
-        if control_type(event) == INTERRUPT and graph.graph.reply_owner is not None:
-            if event.turn is not None:
-                self.apply_output_control(graph.session_identity, event)
-            else:
-                pass
+        if (
+            control_type(event) == INTERRUPT
+            and graph.graph.reply_owner is not None
+            and event.turn is not None
+        ):
+            self.apply_output_control(graph.session_identity, event)
         else:
             pass
         for target, edge in targets:
@@ -646,12 +647,8 @@ class SessionGraphRunner(CoordinatorSessions):
         if chunk.eos:
             graph.end_input = chunk
             held_turn = graph.held_turn
-            released = self.release_hold(graph, held_turn)
-            if (
-                released
-                and held_turn is not None
-                and held_turn not in graph.interrupted_output
-            ):
+            if held_turn is not None:
+                self.release_hold(graph, held_turn)
                 self.notify_output_control(
                     graph,
                     TimedChunk(

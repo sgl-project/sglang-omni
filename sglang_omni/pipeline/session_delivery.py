@@ -223,8 +223,7 @@ class DeliveryPacer:
                 else:
                     self.take_audio(released, (output, size))
             elif (
-                is_presentation
-                and not is_reply_audio
+                control_type(output) == TURN_DONE
                 and not self.is_input_ended
                 and output.turn == self.released_turn
                 and self.horizon_ms(now) - self.lead_ms < self.released_end_ms

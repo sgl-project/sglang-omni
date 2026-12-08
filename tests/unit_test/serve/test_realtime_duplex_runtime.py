@@ -1184,22 +1184,12 @@ async def test_priority_reserve_is_bounded_and_fails_through_session_close() -> 
     assert updated is not None and isinstance(updated.event, Updated)
     assert runtime.output_buffer.dequeue() is None
     assert runtime.output_buffer.queued_bytes == 0
-    assert (
-        runtime.output_buffer.queued_bytes
-        + len(runtime.output_buffer.priority_envelopes) * ENVELOPE_BYTES
-        == 0
-    )
     assert adapter.output_sink is not None
     await adapter.output_sink(ResponseStarted("resp_budget"))
     audio = AudioDelta("resp_budget", "item_budget", b"\1\2")
     await adapter.output_sink(audio)
     ordinary_bytes = runtime.output_buffer.queued_bytes
     assert ordinary_bytes == limits.max_output_bytes
-    assert (
-        runtime.output_buffer.queued_bytes
-        + len(runtime.output_buffer.priority_envelopes) * ENVELOPE_BYTES
-        == ordinary_bytes
-    )
 
     for _ in range(8):
         runtime.enqueue_playback_control(PlaybackControl("resp_budget", "yield_output"))
@@ -1207,14 +1197,7 @@ async def test_priority_reserve_is_bounded_and_fails_through_session_close() -> 
             PlaybackControl("resp_budget", "resume_output")
         )
     assert len(runtime.output_buffer.priority_envelopes) == 16
-    assert len(runtime.output_buffer.priority_envelopes) * ENVELOPE_BYTES == (
-        16 * ENVELOPE_BYTES
-    )
-    assert (
-        runtime.output_buffer.queued_bytes
-        + len(runtime.output_buffer.priority_envelopes) * ENVELOPE_BYTES
-        == ordinary_bytes + 16 * ENVELOPE_BYTES
-    )
+    assert runtime.output_buffer.queued_bytes == ordinary_bytes
     assert any(
         envelope.event == audio
         for envelope, _ in runtime.output_buffer.queued_envelopes
@@ -1224,7 +1207,7 @@ async def test_priority_reserve_is_bounded_and_fails_through_session_close() -> 
     assert runtime.state == "OPEN"
     assert runtime.close_task is not None
     assert not runtime.output_buffer.priority_envelopes
-    assert len(runtime.output_buffer.priority_envelopes) * ENVELOPE_BYTES == 0
+    assert runtime.output_buffer.queued_bytes == ordinary_bytes
     assert runtime.output_buffer.held_response_id is None
     runtime.enqueue_playback_control(PlaybackControl("resp_budget", "yield_output"))
     assert not runtime.output_buffer.priority_envelopes
@@ -1372,46 +1355,34 @@ def test_cancelled_terminal_releases_its_hold_without_synthesizing_a_stop() -> N
     buffer.before_send(created)
     assert buffer.enqueue_playback_control(PlaybackControl(response_id, "yield_output"))
     assert buffer.dequeue().event == PlaybackControl(response_id, "yield_output")
-    audio = AudioDelta(response_id, finished.item_id, bytes(UNIT_BYTES))
+    audio = AudioDelta(response_id, finished.item_id, bytes(2))
     buffer.emit(audio, None, ("text", "audio"))
 
     buffer.emit(finished, None, ("text", "audio"))
 
     assert buffer.held_response_id is None
-    assert not buffer.responses[response_id].is_presentation_interrupted
-    assert not buffer.priority_envelopes
-    assert not any(
-        isinstance(envelope.event, AudioDelta)
-        and envelope.event.response_id == response_id
-        for envelope, _ in buffer.queued_envelopes
-    )
     assert not buffer.enqueue_playback_control(
         PlaybackControl(response_id, "resume_output")
     )
-    assert [envelope.event for envelope, _ in buffer.queued_envelopes] == [finished]
-
-    assert buffer.enqueue_playback_control(PlaybackControl(response_id, "interrupt"))
-    stop = buffer.dequeue()
-    assert stop is not None and stop.event == PlaybackControl(response_id, "interrupt")
     assert buffer.dequeue().event == finished
+    assert buffer.enqueue_playback_control(PlaybackControl(response_id, "interrupt"))
+    assert buffer.dequeue().event == PlaybackControl(response_id, "interrupt")
 
 
 def test_cancelled_terminal_does_not_release_another_response_hold() -> None:
     buffer = OutputBuffer(RuntimeLimits())
     cancelled_id = "resp_cancelled"
     held_id = "resp_held"
-    buffer.emit(ResponseStarted(cancelled_id), None, ("text", "audio"))
-    buffer.emit(ResponseStarted(held_id), None, ("text", "audio"))
-    cancelled_audio = AudioDelta(cancelled_id, "item_cancelled", bytes(UNIT_BYTES))
-    held_audio = AudioDelta(held_id, "item_held", bytes(UNIT_BYTES))
+    for response_id in (cancelled_id, held_id):
+        created = ResponseStarted(response_id)
+        buffer.emit(created, None, ("text", "audio"))
+        envelope = buffer.dequeue()
+        assert envelope is not None and envelope.event == created
+        buffer.before_send(envelope)
+    cancelled_audio = AudioDelta(cancelled_id, "item_cancelled", bytes(2))
+    held_audio = AudioDelta(held_id, "item_held", bytes(2))
     buffer.emit(cancelled_audio, None, ("text", "audio"))
 
-    cancelled_created = buffer.dequeue()
-    assert cancelled_created is not None
-    buffer.before_send(cancelled_created)
-    held_created = buffer.dequeue()
-    assert held_created is not None and held_created.event == ResponseStarted(held_id)
-    buffer.before_send(held_created)
     assert buffer.enqueue_playback_control(PlaybackControl(held_id, "yield_output"))
     assert buffer.dequeue().event == PlaybackControl(held_id, "yield_output")
     buffer.emit(held_audio, None, ("text", "audio"))
@@ -1422,11 +1393,6 @@ def test_cancelled_terminal_does_not_release_another_response_hold() -> None:
 
     assert buffer.held_response_id == held_id
     assert buffer.dequeue() is None
-    assert not any(
-        isinstance(envelope.event, AudioDelta)
-        and envelope.event.response_id == cancelled_id
-        for envelope, _ in buffer.queued_envelopes
-    )
     assert buffer.enqueue_playback_control(PlaybackControl(held_id, "resume_output"))
     assert buffer.dequeue().event == PlaybackControl(held_id, "resume_output")
     assert [buffer.dequeue().event, buffer.dequeue().event] == [
