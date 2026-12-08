@@ -311,18 +311,10 @@ class SessionGraphRunner(CoordinatorSessions):
         else:
             pass
         if control_type(event) == INTERRUPT and graph.graph.reply_owner is not None:
-            owner = graph.graph.reply_owner
-            if event.turn is None:
-                if graph.active_reply_turn is None:
-                    return
-                else:
-                    event = replace(event, turn=graph.active_reply_turn)
+            if event.turn is not None:
+                self.apply_output_control(graph.session_identity, event)
             else:
                 pass
-            if event.turn in graph.interrupted_turns.get(owner, set()):
-                return
-            else:
-                self.apply_output_control(graph.session_identity, event)
         else:
             pass
         for target, edge in targets:
@@ -331,8 +323,12 @@ class SessionGraphRunner(CoordinatorSessions):
                 and target == graph.graph.reply_owner
                 and edge.source == GRAPH_INPUT
             ):
-                await self.deliver_control_edge(
-                    graph, target, edge, event, should_preempt=should_preempt
+                await self.control_session(
+                    graph.nodes[target],
+                    event,
+                    should_preempt=False,
+                    is_ordered=True,
+                    preempted_request_ids=(),
                 )
             else:
                 await self.control_edge(

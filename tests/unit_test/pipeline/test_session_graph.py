@@ -572,6 +572,9 @@ class NodeOutputsRunner(SessionGraphRunner):
         super().__init__()
         self.node_outputs = node_outputs
         self.controls: list[TimedChunk] = []
+        self.control_calls: list[
+            tuple[SessionIdentity, TimedChunk, bool, bool, tuple[str, ...]]
+        ] = []
 
     async def session_outputs(self, session_identity):
         for output in self.node_outputs:
@@ -588,6 +591,9 @@ class NodeOutputsRunner(SessionGraphRunner):
         preempted_request_ids=(),
     ):
         self.controls.append(event)
+        self.control_calls.append(
+            (session_identity, event, should_preempt, is_ordered, preempted_request_ids)
+        )
 
 
 def reply_runtime(sessions: SessionGraphRunner) -> SessionGraphRuntime:
@@ -1440,7 +1446,7 @@ async def test_reply_output_controls_reject_stale_and_interrupted_replies() -> N
 
 @pytest.mark.parametrize("turn", [None, 1])
 @pytest.mark.asyncio
-async def test_an_unscoped_interrupt_binds_without_purging_dialog_appends(
+async def test_an_interrupt_preserves_scope_without_purging_dialog_appends(
     turn: int | None,
 ) -> None:
     runner = NodeOutputsRunner([])
@@ -1459,12 +1465,17 @@ async def test_an_unscoped_interrupt_binds_without_purging_dialog_appends(
     dialog.pending_count = 1
     dialog.pending_bytes = pending.encoded_bytes
 
-    await runner.control_graph(graph, control_chunk(INTERRUPT, turn=turn), None, False)
+    event = control_chunk(INTERRUPT, turn=turn)
+    await runner.control_graph(graph, event, None, True)
 
-    assert runner.controls == [control_chunk(INTERRUPT, turn=1)]
+    assert runner.controls == [event]
+    assert runner.control_calls == [(graph.nodes["dialog"], event, False, True, ())]
     assert list(dialog.pending) == [pending]
     assert dialog.pending_count == 1 and dialog.pending_bytes == 20
-    assert graph.interrupted_output[1] == {"speaker": 0.0}
+    if turn is None:
+        assert not graph.interrupted_output
+    else:
+        assert graph.interrupted_output[1] == {"speaker": 0.0}
 
 
 @pytest.mark.asyncio
@@ -1694,6 +1705,52 @@ async def test_canonical_interrupt_fences_at_ingress_and_uses_the_original_contr
     )
     canonical_output = dialog.outputs[-1][0]
     assert control_type(canonical_output) == INTERRUPT
+    graph.graph = replace(
+        graph.graph,
+        nodes={
+            **graph.graph.nodes,
+            "speaker": replace(
+                graph.graph.nodes["speaker"],
+                controls=(ControlEdge("dialog", INTERRUPT, should_preempt=True),),
+            ),
+        },
+    )
+    speaker_session = runner.sessions[graph.nodes["speaker"].id]
+    model_reply = replace(reply_text, seq=41, turn=1)
+    later_reply = replace(reply_text, seq=43, turn=2)
+    client_input = replace(chunk(42), turn=1)
+    speaker_session.pending.extend(
+        [
+            PendingSessionChunk(
+                chunk=model_reply,
+                encoded_bytes=10,
+                request_id="reply-turn-1",
+                continues=False,
+            ),
+            PendingSessionChunk(
+                chunk=client_input,
+                encoded_bytes=10,
+                request_id="client-input",
+                continues=False,
+            ),
+            PendingSessionChunk(
+                chunk=later_reply,
+                encoded_bytes=10,
+                request_id="reply-turn-2",
+                continues=False,
+            ),
+        ]
+    )
+    speaker_session.pending_count = 3
+    speaker_session.pending_bytes = 30
+    speaker_session.submitted_appends.update(
+        {
+            "reply-turn-1": model_reply,
+            "client-input": client_input,
+            "reply-turn-2": later_reply,
+        }
+    )
+    graph.client_sequences["speaker"][42] = 7
     semantic_data = TimedChunk("text", 0, 0, 0, {"text": "history"}, TEXT_DELTA, turn=1)
     await runner.put_graph_inbox(graph, "dialog", "input", semantic_data)
     assert graph.inboxes["dialog"].queued[-1][1] == semantic_data
@@ -1722,6 +1779,18 @@ async def test_canonical_interrupt_fences_at_ingress_and_uses_the_original_contr
     await runner.route_graph_outputs(graph, "dialog")
     assert graph.interrupted_output[1] == {}
     assert graph.interrupted_turns["speaker"] == {1}
+    assert [pending.request_id for pending in speaker_session.pending] == [
+        "client-input",
+        "reply-turn-2",
+    ]
+    assert (speaker_session.pending_count, speaker_session.pending_bytes) == (2, 20)
+    assert runner.control_calls[-1] == (
+        graph.nodes["speaker"],
+        control_chunk(INTERRUPT, turn=1),
+        True,
+        False,
+        ("reply-turn-1",),
+    )
     assert graph.inboxes["dialog"].queued[-1][1] == semantic_data
 
     reader_outputs = len(graph.inboxes["listener"].queued)
