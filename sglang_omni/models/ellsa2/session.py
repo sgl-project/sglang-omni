@@ -105,6 +105,7 @@ class MotionHooks(SessionHooks):
             self.resample_up, self.resample_down
         )
         self.sessions: dict[SessionIdentity, MotionSession] = {}
+        self.closed: list[MotionSession] = []
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
         self.warmed_up = threading.Event()
@@ -155,7 +156,7 @@ class MotionHooks(SessionHooks):
 
     def close(self, session_identity: SessionIdentity) -> None:
         with self.lock:
-            self.release(self.sessions.pop(session_identity))
+            self.closed.append(self.sessions.pop(session_identity))
             self.wake.notify_all()
 
     def usage(self, session_identity: SessionIdentity) -> ResourceUsage:
@@ -267,6 +268,10 @@ class MotionHooks(SessionHooks):
 
     def next_works(self) -> list[BlockWork]:
         # Note (Junnan Li): Callers hold the lock. Every block runs, in order, since each conditions on the codes before it.
+        # Note (Junnan Li): Closed Sessions free their caches here, on the worker, once no batch reads them.
+        for session in self.closed:
+            self.release(session)
+        self.closed.clear()
         works = []
         for session_identity, session in list(self.sessions.items()):
             if self.is_ready(session):
@@ -387,14 +392,11 @@ class MotionHooks(SessionHooks):
     @torch.no_grad()
     def generate_together(self, works: list[BlockWork]) -> list[np.ndarray]:
         models = self.models
-        in_use = {
-            work.session.cache.slot for work in works if work.session.cache is not None
-        }
         requests, histories = [], []
         for work in works:
             session = work.session
             if session.cache is None:
-                session.cache = self.batched.acquire(in_use)
+                session.cache = self.batched.acquire()
             else:
                 pass
             history = retained_history(session.history)

@@ -72,7 +72,7 @@ class Blocks:
         self.max_batch = max_batch
         self.slots = 0
 
-    def acquire(self, in_use: set[int]) -> SessionCache:
+    def acquire(self) -> SessionCache:
         self.slots += 1
         return SessionCache(slot=self.slots)
 

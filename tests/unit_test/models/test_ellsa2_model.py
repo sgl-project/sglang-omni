@@ -145,7 +145,7 @@ def test_sessions_generated_together_from_their_kept_caches_get_the_codes_each_g
     ]
     together = [[] for _ in starts]
     alone = [[] for _ in starts]
-    caches = [batched.acquire(set()) for _ in starts]
+    caches = [batched.acquire() for _ in starts]
     for round_ in range(blocks + max(starts)):
         requests, rows = [], []
         for row, start in enumerate(starts):

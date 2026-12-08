@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
-import threading
 from dataclasses import dataclass
 
 import numpy as np
@@ -123,8 +122,6 @@ class BatchedBlocks:
         self.encoder_pool = self.new_pool(self.encoder, 0, encoder_positions)
         self.embedding_pool = self.new_embeddings(0)
         self.free_slots: list[int] = []
-        self.released: list[int] = []
-        self.release_lock = threading.Lock()
         self.graphs: dict[int, StepGraph] = {}
         self.layouts: dict[tuple[int, int, int, int], np.ndarray] = {}
         self.graph_pool = None
@@ -160,12 +157,7 @@ class BatchedBlocks:
             device=self.device,
         )
 
-    def acquire(self, in_use: set[int]) -> SessionCache:
-        # Note (Junnan Li): A slot released while the batch in flight may still use it waits until a later acquire.
-        with self.release_lock:
-            waiting = [slot for slot in self.released if slot in in_use]
-            self.free_slots += [slot for slot in self.released if slot not in in_use]
-            self.released = waiting
+    def acquire(self) -> SessionCache:
         if not self.free_slots:
             self.grow(max(self.slots * 2, 8))
         else:
@@ -173,9 +165,7 @@ class BatchedBlocks:
         return SessionCache(slot=self.free_slots.pop(0))
 
     def release(self, cache: SessionCache) -> None:
-        # Note (Junnan Li): Any thread may release, so the released slots sit behind a lock.
-        with self.release_lock:
-            self.released.append(cache.slot)
+        self.free_slots.append(cache.slot)
 
     def grow(self, slots: int) -> None:
         backbone = self.new_pool(self.backbone, slots, self.cache_positions)
@@ -600,12 +590,6 @@ class BatchedBlocks:
         self.encode_audio(requests)
         embeds, counts = self.prompts(prompt, requests, starts)
         lengths = torch.tensor(starts, device=self.device) + counts
-        if int(lengths.max()) + BLOCK_STEPS > self.cache_positions:
-            raise ValueError(
-                f"an ELLSA 2 prompt of {int(lengths.max())} positions and its steps exceed the {self.cache_positions} the cache keeps"
-            )
-        else:
-            pass
         with self.generator.autocast(), self.attention():
             hidden = self.extend(
                 self.backbone,
