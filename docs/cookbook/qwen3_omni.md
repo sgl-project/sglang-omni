@@ -217,6 +217,14 @@ AutoRound quantization provides:
 - **~25% memory reduction** compared to FP8 (from ~40GB to ~30GB)
 - **Accuracy at ultra-low bit widths**: maintains high accuracy even at 2–4 bits, requiring minimal tuning effort thanks to its sign-gradient descent optimization.
 
+## MXFP4 Thinker Experts on Intel XPU
+
+For W4A16, export only the Thinker's gate, up, and down expert projections as compressed-tensors `mxfp4-pack-quantized` with `expert_layout: split` in `quantization_config`. Keep the E8M0 scales as `uint8` tensors and leave other weights unquantized. The RTN checkpoint uses BF16 activations and does not require an AutoRound provider tag.
+
+Follow the [Intel XPU installation](../other_platforms/installation_xpu.md) and use an SGLang build with [split-expert MXFP4 support](https://github.com/sgl-project/sglang/pull/35441) and a kernel build for your XPU. The stock SGLang v0.5.23 pin does not support this layout; the recipe uses a v0.5.23-compatible backport, not an unpinned SGLang `main` checkout.
+
+On two Intel XPUs, start with the [multi-XPU text-only launch](../other_platforms/installation_xpu.md#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel), set `--thinker.tp_size 2` and `--thinker.gpu '[0, 1]'`, and use `--thinker.engine.attention_backend intel_xpu` and `--thinker.engine.page_size 128`. Disable radix caching, overlap scheduling, and graphs with `--thinker.engine.disable_radix_cache true`, `--thinker.engine.disable_overlap_schedule true`, `--thinker.engine.disable_cuda_graph true`, and `--thinker.engine.cuda_graph_backend_prefill disabled`. Check that startup selects the packed XPU expert backend and that a text request returns a reply. This recipe does not cover Talker or speech output.
+
 ## Server Readiness
 
 Qwen3-Omni warms up with a chat request containing a small image, one second of audio, and a short instruction. Speech mode requests text and audio output; text-only mode requests text. Each stage that generates tokens is limited to 8 new tokens. See [Server Readiness](../basic_usage/omni.md#server-readiness) for health status, replica coverage, timeout, and the skip option.
