@@ -4,6 +4,7 @@ import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -202,7 +203,10 @@ def started_services(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     started: list[str] = []
 
     @asynccontextmanager
-    async def record_services(services: list[ServiceConfig]) -> AsyncIterator[None]:
+    async def record_services(
+        services: list[ServiceConfig],
+        service_startup_policy: Literal["sequential", "gpu_aware"],
+    ) -> AsyncIterator[None]:
         started.extend(service.name for service in services)
         yield
 
