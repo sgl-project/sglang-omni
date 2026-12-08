@@ -105,8 +105,8 @@ Measured on one H100 with the profile, a spoken question over `/v1/realtime` and
 |---|---|
 | Sessions within the 0.8 s block, stage alone, p95 | 64 at 0.16 s, 128 at 0.23–0.27 s, 176 at 0.51–0.68 s |
 | Stage memory per Session | about 155 MB |
-| Extra wait before a reply's audio for its first motion frame, one Session | 544 to 599 ms |
-| The interrupted reply's last motion before a barge-in / the closing motion after it | 0.11 s / 0.69 s |
+| Extra wait before a reply's audio for its first motion frame, one Session | 327 ms |
+| The interrupted reply's last motion before a barge-in / the closing motion after it | 0.06 s / 0.87 s |
 | Posed vertices against the reference's SMPL-X rendering | max 6.7e-7 m over 1800 recorded frames |
 
 ## Troubleshooting

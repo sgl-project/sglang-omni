@@ -11,7 +11,7 @@ stages:
     factory:
       # The rate of the tts node's openai_speech audio.
       speech_sample_rate_hz: 24000
-      # Sessions the stage holds, and the most blocks one batch generates. On an H100 80GB of its own it keeps 176 within the 0.8 s block (benchmarks/eval/ellsa2_streaming.py, p95 0.51-0.68 s; 128 at 0.23-0.27 s); here it shares the GPU with the services below, so it takes 64, about 25 GB, p95 about 0.16 s.
+      # Note (Junnan Li): 64 Sessions' caches take about 25 GB beside the services on this GPU; the stage alone on an H100 keeps 176 within the 0.8 s block.
       max_open_sessions: 64
 
 # note (ratish): A fraction is a share of the memory still free when its service starts, so behind the chat service on one H100 the base profile's 0.08 and 0.12 leave the ASR and TTS no KV cache.

@@ -89,8 +89,6 @@ class BatchedBlocks:
         max_batch: int = GRAPH_BATCH_SIZES[-1],
         cache_positions: int = DEFAULT_CACHE_POSITIONS,
         encoder_positions: int = DEFAULT_ENCODER_POSITIONS,
-        cuda_graphs: bool = True,
-        reuse_history: bool = True,
     ) -> None:
         self.generator = generator
         self.filterbank = filterbank
@@ -116,8 +114,7 @@ class BatchedBlocks:
         self.device = generator.motion_embed_weights.device
         self.dtype = generator.backbone.embed_tokens.weight.dtype
         self.max_batch = self.graph_batch(max_batch)
-        self.cuda_graphs = cuda_graphs and self.device.type == "cuda"
-        self.reuse_history = reuse_history
+        self.cuda_graphs = self.device.type == "cuda"
         self.cache_positions = cache_positions
         self.encoder_positions = encoder_positions
         self.cache = self.new_pool(self.backbone, self.max_batch, cache_positions)
@@ -303,9 +300,7 @@ class BatchedBlocks:
 
     def is_cold(self, request: BlockRequest) -> bool:
         return (
-            not self.reuse_history
-            or request.cache.blocks == 0
-            or request.cache.blocks != request.num_blocks - 1
+            request.cache.blocks == 0 or request.cache.blocks != request.num_blocks - 1
         )
 
     @torch.no_grad()

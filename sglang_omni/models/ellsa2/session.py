@@ -73,7 +73,6 @@ class MotionSession:
     interrupted_turns: set[int] = field(default_factory=set)
     history: list[HistoryBlock] = field(default_factory=list)
     error: BaseException | None = None
-    style: torch.Tensor | None = None
     cache: SessionCache | None = None
 
 
@@ -93,23 +92,11 @@ class MotionHooks(SessionHooks):
         models: MotionModels,
         speech_sample_rate_hz: int,
         *,
-        kv_batch: bool = False,
         max_batch: int = 1,
-        cuda_graphs: bool = True,
-        reuse_history: bool = True,
     ) -> None:
         self.models = models
-        self.max_batch = max_batch if kv_batch else 1
-        self.batched = (
-            BatchedBlocks(
-                models.generator,
-                models.filterbank,
-                max_batch=max_batch,
-                cuda_graphs=cuda_graphs,
-                reuse_history=reuse_history,
-            )
-            if kv_batch
-            else None
+        self.batched = BatchedBlocks(
+            models.generator, models.filterbank, max_batch=max_batch
         )
         divisor = math.gcd(SESSION_INPUT_SAMPLE_RATE_HZ, speech_sample_rate_hz)
         self.resample_up = SESSION_INPUT_SAMPLE_RATE_HZ // divisor
@@ -282,9 +269,7 @@ class MotionHooks(SessionHooks):
         # Note (Junnan Li): Callers hold the lock. Every block runs, in order, since each conditions on the codes before it.
         works = []
         for session_identity, session in list(self.sessions.items()):
-            if len(works) == self.max_batch:
-                break
-            elif self.is_ready(session):
+            if self.is_ready(session):
                 works.append(self.take_work(session_identity, session))
             else:
                 pass
@@ -392,8 +377,8 @@ class MotionHooks(SessionHooks):
             models.prompt,
             target.unsqueeze(0).to(models.device),
             partner.unsqueeze(0).to(models.device),
-            torch.cat([self.style(session)] + [b.codes for b in history]),
-            self.style(session).shape[0],
+            torch.cat([models.style] + [b.codes for b in history]),
+            models.style.shape[0],
             len(blocks),
         )
         session.history = blocks
@@ -401,7 +386,6 @@ class MotionHooks(SessionHooks):
 
     @torch.no_grad()
     def generate_together(self, works: list[BlockWork]) -> list[np.ndarray]:
-        assert self.batched is not None
         models = self.models
         in_use = {
             work.session.cache.slot for work in works if work.session.cache is not None
@@ -424,10 +408,8 @@ class MotionHooks(SessionHooks):
                 BlockRequest(
                     target_audio=[b.target_audio for b in blocks],
                     partner_audio=[b.partner_audio for b in blocks],
-                    known_codes=torch.cat(
-                        [self.style(session)] + [b.codes for b in history]
-                    ),
-                    style_steps=self.style(session).shape[0],
+                    known_codes=torch.cat([models.style] + [b.codes for b in history]),
+                    style_steps=models.style.shape[0],
                     num_blocks=len(blocks),
                     cache=session.cache,
                 )
@@ -436,48 +418,39 @@ class MotionHooks(SessionHooks):
         for work, blocks, block_codes in zip(works, histories, codes):
             blocks[-1].codes = block_codes
             work.session.history = blocks
-        return MotionDecoder.decode_together(
-            [work.session.decoder for work in works], codes
-        )
+        decoders = [work.session.decoder for work in works]
+        return decoders[0].decode_together(decoders, codes)
 
     def release(self, session: MotionSession) -> None:
-        if self.batched is not None and session.cache is not None:
+        if session.cache is not None:
             self.batched.release(session.cache)
             session.cache = None
         else:
             pass
 
-    def style(self, session: MotionSession) -> torch.Tensor:
-        return self.models.style if session.style is None else session.style
-
     def warm_up(self) -> None:
         silence = np.zeros(BLOCK_SAMPLES, dtype=np.float32)
-        if self.batched is None:
-            session = MotionSession(decoder=self.models.new_decoder())
-            for _ in range(MAX_HISTORY_BLOCKS + 1):
-                self.generate(session, silence, silence)
-        else:
-            sessions = [MotionSession(decoder=self.models.new_decoder())]
-            for _ in range(MAX_HISTORY_BLOCKS):
+        sessions = [MotionSession(decoder=self.models.new_decoder())]
+        for _ in range(MAX_HISTORY_BLOCKS):
+            self.generate_together(
+                [self.silent_work(session, silence) for session in sessions]
+            )
+        for size in GRAPH_BATCH_SIZES:
+            if size <= self.batched.max_batch:
+                sessions += [
+                    MotionSession(
+                        decoder=self.models.new_decoder(),
+                        history=list(sessions[0].history),
+                    )
+                    for _ in range(size - len(sessions))
+                ]
                 self.generate_together(
                     [self.silent_work(session, silence) for session in sessions]
                 )
-            for size in GRAPH_BATCH_SIZES:
-                if size <= self.max_batch:
-                    sessions += [
-                        MotionSession(
-                            decoder=self.models.new_decoder(),
-                            history=list(sessions[0].history),
-                        )
-                        for _ in range(size - len(sessions))
-                    ]
-                    self.generate_together(
-                        [self.silent_work(session, silence) for session in sessions]
-                    )
-                else:
-                    pass
-            for session in sessions:
-                self.release(session)
+            else:
+                pass
+        for session in sessions:
+            self.release(session)
 
     def silent_work(self, session: MotionSession, silence: np.ndarray) -> BlockWork:
         return BlockWork(
@@ -508,15 +481,7 @@ class MotionHooks(SessionHooks):
                     self.wake.wait()
                     works = self.next_works()
             try:
-                if self.batched is None:
-                    blocks = [
-                        self.generate(
-                            work.session, work.target_audio, work.partner_audio
-                        )
-                        for work in works
-                    ]
-                else:
-                    blocks = self.generate_together(works)
+                blocks = self.generate_together(works)
             except Exception as error:
                 for work in works:
                     with self.lock:
@@ -568,12 +533,7 @@ def create_scheduler(
         device=resolve_concrete_device(device, gpu_id),
     )
     return SessionScheduler(
-        MotionHooks(
-            models,
-            speech_sample_rate_hz,
-            kv_batch=True,
-            max_batch=max_open_sessions,
-        ),
+        MotionHooks(models, speech_sample_rate_hz, max_batch=max_open_sessions),
         max_open_sessions=max_open_sessions,
     )
 

@@ -4,10 +4,13 @@ import threading
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 from scipy.signal import resample_poly
 
 from sglang_omni.config.manager import ConfigManager
+from sglang_omni.models.ellsa2 import session as motion_session
+from sglang_omni.models.ellsa2.batching import BlockRequest, SessionCache
 from sglang_omni.models.ellsa2.formats import (
     FEATURES_PER_FRAME,
     MOTION,
@@ -54,6 +57,51 @@ class AudioHeard:
 class Rows:
     def decode(self, codes: torch.Tensor) -> np.ndarray:
         return np.zeros((FRAMES_PER_BLOCK, FEATURES_PER_FRAME), dtype="<f4")
+
+    @staticmethod
+    def decode_together(
+        decoders: list["Rows"], codes: torch.Tensor
+    ) -> list[np.ndarray]:
+        return [decoder.decode(block) for decoder, block in zip(decoders, codes)]
+
+
+class Blocks:
+    def __init__(self, generator, filterbank, *, max_batch: int) -> None:
+        self.generator = generator
+        self.filterbank = filterbank
+        self.max_batch = max_batch
+        self.slots = 0
+
+    def acquire(self, in_use: set[int]) -> SessionCache:
+        self.slots += 1
+        return SessionCache(slot=self.slots)
+
+    def release(self, cache: SessionCache) -> None:
+        pass
+
+    def generate(self, prompt, requests: list[BlockRequest]) -> torch.Tensor:
+        return torch.stack(
+            [
+                self.generator.generate_block(
+                    prompt,
+                    self.filterbank(
+                        torch.from_numpy(np.concatenate(request.target_audio))
+                    )[None],
+                    self.filterbank(
+                        torch.from_numpy(np.concatenate(request.partner_audio))
+                    )[None],
+                    request.known_codes,
+                    request.style_steps,
+                    request.num_blocks,
+                )
+                for request in requests
+            ]
+        )
+
+
+@pytest.fixture(autouse=True)
+def blocks_without_a_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(motion_session, "BatchedBlocks", Blocks)
 
 
 class Models:
