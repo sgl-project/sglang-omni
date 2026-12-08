@@ -184,8 +184,9 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `overlay.showTime` | bool | `false` | | Show recording time |
 | `overlay.hideLiveText` | bool | `false` | | Show live text (inverted) |
 | `overlay.liveLines` | bool | `true` | `false` = one line that scrolls | Live text layout |
+| `overlay.dark` | bool | `false` | `false` = the light face: white, Voxt's blue for the icon, the waveforms and what you said; `true` = the dark face | Colours |
 
-### Shortcuts (Settings → Shortcuts and each feature's Settings section)
+### Shortcuts (each feature's page)
 
 | Path | Type | Default | On the page |
 |---|---|---|---|
@@ -208,7 +209,7 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 | `features.sessionsOn` | boolean | `false`: no session row on the cards, no session list in the menu bar menu, and the session shortcuts do nothing (sessions are an experiment). While on with `privacy.keepHistory` on, the session list is kept over a restart in the database's `sessions` document; with history off it is not saved | Settings → Experimental → Sessions (experimental) |
 | `features.sessions` | array of 4 shortcuts: Go to session 1, 2, 3 (go to that session when it exists; set only in the settings file, the page lists Next session alone), then Next session (the next one in the list, around) | `[{"keys": ""}, {"keys": ""}, {"keys": ""}, {"keys": "Option+Tab", "trigger": "tap"}]` (tap only; `"keys": ""` = that shortcut off) | Settings → Experimental → Sessions |
 
-### Transcribe, Translate and Rewrite (Settings → Transcribe, Translate or Rewrite)
+### Transcribe, Translate and Rewrite (their pages in the sidebar)
 
 Each of `features.transcribe`, `features.translate` and `features.rewrite` has:
 
@@ -233,7 +234,9 @@ And their own fields:
 | `features.translate.cleanup` | bool | `true` | | Basic clean-up |
 | `features.translate.fallback` | string | `""` | a language model id; `""` = none | Fallback model |
 | `features.rewrite.cleanup` | bool | `true` | | Clean up the instruction |
-| `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | The answer card's size button |
+| `features.rewrite.polishInstruction` | bool | `true` | | Polish the instruction like Transcribe |
+| `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | The feature page's card size; the Rewrite box's size button |
+| `features.cardFrames` | object, string → `{w, h}` | `{}` | `transcribe`/`translate`/`rewrite` → the answer card's width and height in points, as its edges were dragged; picking a size on the feature's page clears it | Dragging the answer card's edges or corners |
 
 ### Meetings (Meetings → settings)
 
@@ -244,6 +247,8 @@ And their own fields:
 | `features.meeting.mode` | string | `""` | `""` (meeting), `subtitles`, `recording` | Capture mode |
 | `features.meeting.lang` | string | `""` | a language code; `""` = the main language | Spoken language |
 | `features.meeting.correctionStyle` | string | `""` | correction rules for the language model; `""` = the built-in rules | Transcript correction |
+| `features.meeting.noDetect` | bool | `false` | | Detect meetings (the switch is on while this is `false`). The detected-meeting card’s “Don't remind me again” saves `true`; enable this switch again to restore detection |
+| `features.meeting.autoStart` | bool | `false` | | Start recording automatically (shown while Detect meetings is on; also set by the card's menu). Feishu/Lark, DingTalk, WeCom, Slack and Discord always require confirmation after two minutes of microphone use because they can also record voice messages |
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |
 | `features.meeting.collapsed` | bool | `false` | | The overlay's compact layout |
 | `features.meeting.translateTarget` | string | `""` (= `en`) | a language code | (no settings row) |
@@ -261,7 +266,7 @@ And their own fields:
 | `dictionary.speechContext` | string | `""` | Free text about the speech (who speaks, about what) for the speech model |
 | `dictionary.notes` | string | `""` | The personal dictionary: Markdown sent to the language model of the three features |
 | `dictionary.notesOff` | bool | `false` | Keep the personal dictionary out of the prompt |
-| `dictionary.learn` | bool | `false` | Learn from my corrections (suggest terms) |
+| `dictionary.learn` | bool | `true` (off when kept from before settings version 7) | Learn from my corrections (suggest terms) |
 
 ### App enhancement (App enhancement page)
 
@@ -279,6 +284,7 @@ And their own fields:
 | `models.faster` | object, string → bool | `{}` | speech model id → on; absent = on while the draft is installed, except the 6bit (its draft came with the 8bit's download, so it stays off until switched on) | Speech models → Speed-up model |
 | `models.llmWait` | string | `""` | `""` (Automatic: 20 s to a minute, longer for long text), `1m`, `2m`, `5m`, `10m`, `30m`, `60m`, `none` (no limit); another `<n>m` for 1–60 also works; after it the recognised text is inserted | Language models → Wait for the language model |
 | `models.llmSwitch` | bool | `false` | | Language models → Switch models when one fails |
+| `models.llmOrder` | array of strings | `[]` | language model ids; models not in it follow in the page's order | Language models → order list under Switch models when one fails |
 | `providers.llm` | array of providers | `[]` | one entry per language model service | Language models (one card per service set up) |
 | `providers.asr` | array of providers | `[]` | one entry per speech service | Speech models → online services |
 
@@ -286,7 +292,7 @@ A provider is an object. Set the key on the page; an entry without one fails its
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | string | required | The service (`openai`, `codex`, `ollama`, `omlx`, `doubao`, …), one entry per `id` |
+| `id` | string | required | The service (`openai`, `codex`, `ollama`, `omlx`, `doubao`, …), one entry per `id`. More custom servers beside `custom` are `custom-2`, `custom-3`, …, each with its own address, model and key (Keychain account `llm.custom-2`, …) |
 | `endpoint` | string | the service's | API root (`https://…/v1`, or `http://localhost:…` for a server on this Mac); for a speech service its URL |
 | `model` | string | the service's | Model name |
 | `apiFormat` | string | `""` | `""` chat completions, `responses` the Responses API (OpenAI and custom only), `messages` the Messages API (Anthropic only) |
@@ -344,6 +350,7 @@ Voxt writes these itself. Do not edit them; they are listed so that every field 
 | `setup.rewriteBoxTipDismissed` | bool | Got it dismissed the Rewrite input-box tip for good |
 | `setup.sessionSwitchTotal` | integer | Every session switch the user makes (a shortcut, a session on the card, or a new session); stays on this Mac |
 | `setup.sessionReturns` | integer | Session switches that came back to a session with a card; stays on this Mac |
+| `setup.systemAudio` | string | System Audio Recording as Voxt last found it, as no call reads it: `""` before Voxt asked, `"granted"` or `"denied"` from the helper's self-test, `"asked"` when the test could not tell |
 | `updates.lastCheck` | string (RFC 3339 time) or absent | When the last update check succeeded |
 | `updates.available` | string | Newest GitHub release found by a check-only build, kept across restarts until installed or cleared |
 | `updates.dismissed` | string | Legacy version whose sidebar "is available" card was dismissed |

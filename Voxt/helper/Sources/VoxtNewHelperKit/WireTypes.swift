@@ -77,6 +77,9 @@ public struct PermissionsResult: Codable, Sendable {
     public var speechRecognition: String?
     /// Screen Recording (screen.window); nil while not allowed (Go's omitempty).
     public var screenRecording: Bool?
+    /// System Audio Recording as its self-test found it, granted or denied:
+    /// in permissions.request {systemAudio}'s answer only, as no call reads it.
+    public var systemAudio: String?
 
     public init(microphone: String, accessibility: Bool, speechRecognition: String, screenRecording: Bool = false) {
         self.microphone = microphone
@@ -177,12 +180,17 @@ public struct PCMParams: Codable, Sendable {
     public var offset: Int
     /// Mono PCM16 little endian; base64 on the wire.
     public var data: Data
+    /// When the frame's first sample was in the air (the device's time stamp
+    /// less its latency, or plus it for the system tap), in ms of the host
+    /// clock every capture shares; nil for the test-only file inputs.
+    public var hostMs: Double?
 
-    public init(job: String, seq: Int, offset: Int, data: Data) {
+    public init(job: String, seq: Int, offset: Int, data: Data, hostMs: Double? = nil) {
         self.job = job
         self.seq = seq
         self.offset = offset
         self.data = data
+        self.hostMs = hostMs
     }
 }
 
@@ -400,6 +408,8 @@ public struct SelectionParams: Codable, Sendable {
     public var caretPollMs: Int?
     /// The ⌘C waits this long for the shortcut's held modifiers to lift (#3835).
     public var modifierWaitMs: Int?
+    /// The app to read, usually the session's target; nil or 0: the app in front.
+    public var pid: Int?
 }
 
 public enum SelectionVia {
@@ -578,7 +588,7 @@ public struct BrowserURLResult: Codable, Sendable {
 // MARK: app.configure
 
 public struct AppConfigureParams: Codable, Sendable {
-    /// Bundle ids that get AXManualAccessibility as they come to the front
+    /// Bundle ids that get accessibility activation as they come to the front
     /// (the app's Chromium browsers), besides Electron apps; replaces the
     /// last list.
     public var manualAccessibility: [String]?
@@ -771,6 +781,16 @@ public struct OutputRecoverResult: Codable, Sendable, Equatable {
     public var restored: [OutputDevice]?
 }
 
+/// output.playing: whether a process other than the helper and the app
+/// (its cues) is in a call, with input and output running.
+public struct OutputPlayingResult: Codable, Sendable, Equatable {
+    public var others: Bool
+
+    public init(others: Bool) {
+        self.others = others
+    }
+}
+
 /// output.released: the helper gave its claims back itself.
 public struct OutputReleasedParams: Codable, Sendable {
     public var devices: [OutputDevice]?
@@ -794,7 +814,7 @@ public enum WireTypes {
     public static func params(_ method: String) -> (Codable & Sendable).Type? {
         switch method {
         case Method.hello: HelloParams.self
-        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus:
+        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus, Method.outputPlaying:
             Empty.self
         case Method.jobCancel: CancelParams.self
         case Method.permissionsRequest: PermissionsRequestParams.self
@@ -823,6 +843,8 @@ public enum WireTypes {
         case Method.speechPartial: SpeechPartialParams.self
         case Method.outputChanged: OutputState.self
         case Method.outputReleased: OutputReleasedParams.self
+        case Method.micWatch: MicWatchParams.self
+        case Method.micChanged: MicUsers.self
         case Method.captureStarted: CaptureStartedParams.self
         case Method.captureLevel: LevelParams.self
         case Method.capturePCM: PCMParams.self
@@ -862,6 +884,8 @@ public enum WireTypes {
         case Method.outputMute: OutputMuteResult.self
         case Method.outputRelease: OutputReleaseResult.self
         case Method.outputRecover: OutputRecoverResult.self
+        case Method.micWatch: MicUsers.self
+        case Method.outputPlaying: OutputPlayingResult.self
         case Method.speechRecognize: SpeechResult.self
         default: nil
         }

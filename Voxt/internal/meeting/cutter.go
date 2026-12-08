@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"math"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 const (
@@ -15,20 +17,31 @@ const (
 	cutterPreRoll      = 300 * time.Millisecond
 	cutterQuietSearch  = time.Second
 	cutterQuietWindow  = 100 * time.Millisecond
-	cutterSpeechRMS    = 800.0
 )
 
 // Cutter splits a PCM16 mono stream into utterances for file-mode ASR (Voxt 1.x quality tier).
 type Cutter struct {
-	pos        time.Duration
-	pending    []byte
-	ring       []byte
-	buf        []byte
-	utterStart time.Duration
-	speechAt   int // byte offset where voiced audio starts in buf
-	voicedDur  time.Duration
-	inUtter    bool
-	silence    time.Duration
+	model         vad.ModelStream
+	modelSpeaking bool
+	modelBroken   bool
+	energy        *vad.Detector
+	pos           time.Duration
+	pending       []byte
+	ring          []byte
+	buf           []byte
+	utterStart    time.Duration
+	speechAt      int // byte offset where voiced audio starts in buf
+	voicedDur     time.Duration
+	inUtter       bool
+	silence       time.Duration
+}
+
+// SetModel attaches an optional Silero VAD stream so Cutter classifies speech
+// by neural probabilities rather than the energy fallback.
+func (c *Cutter) SetModel(model vad.ModelStream) {
+	c.model = model
+	c.modelSpeaking = false
+	c.modelBroken = false
 }
 
 // Push ingests PCM16 mono at 16 kHz and returns any completed utterances.
@@ -50,7 +63,7 @@ func (c *Cutter) Push(pcm []byte) []Utterance {
 
 func (c *Cutter) pushFrame(frame []byte) []Utterance {
 	c.appendRing(frame)
-	speech := frameRMS(frame) >= cutterSpeechRMS
+	speech := c.frameSpeaking(frame)
 	var out []Utterance
 	if !c.inUtter {
 		if !speech {
@@ -144,6 +157,36 @@ func (c *Cutter) cutAtQuietest(end time.Duration) (Utterance, bool) {
 	c.voicedDur = 0
 	c.silence = 0
 	return u, true
+}
+
+func (c *Cutter) frameSpeaking(frame []byte) bool {
+	if c.model != nil && !c.modelBroken {
+		probs, err := c.model.Feed(frame)
+		if err != nil {
+			c.modelBroken = true
+		} else {
+			if len(probs) > 0 {
+				thr := c.model.Threshold()
+				c.modelSpeaking = false
+				for _, p := range probs {
+					if p >= thr {
+						c.modelSpeaking = true
+						break
+					}
+				}
+			}
+			return c.modelSpeaking
+		}
+	}
+	if c.energy == nil {
+		// Cutter enforces its own silence cut (450 ms) and minimum utterance
+		// duration (350 ms), so the detector uses minimal hangover while
+		// keeping the default 60 ms onset to reject transient clicks/typing
+		// and tracking the adaptive noise floor and stationary appliance noise.
+		c.energy = vad.NewDetector(cutterRate, vad.Params{FrameMS: 10, OnsetMS: 60, HangoverMS: 20})
+	}
+	c.energy.Write(frame)
+	return c.energy.Speaking()
 }
 
 func (c *Cutter) resetUtter() {

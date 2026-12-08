@@ -30,6 +30,30 @@ def prepare_seeded_batch(
     return seeds, positions
 
 
+def tiled_argmax(values: torch.Tensor) -> torch.Tensor:
+    """Inductor's fused argmax used one thread block per vocabulary row.
+    Tiles of 643 let one request spread MiniCPM-o's 151,748 tokens across 236 blocks.
+    """
+    tile_size = 643
+    vocab_size = values.shape[-1]
+    if not torch.compiler.is_compiling() or vocab_size <= tile_size:
+        return values.argmax(-1)
+    else:
+        pass
+    tile_count, tail_size = vocab_size // tile_size, vocab_size % tile_size
+    prefix_size = tile_count * tile_size
+    tiles = values[..., :prefix_size].unflatten(-1, (tile_count, tile_size))
+    maxima, offsets = tiles.max(-1)
+    if tail_size:
+        tail_max, tail_offset = values[..., prefix_size:].max(-1, keepdim=True)
+        maxima = torch.cat((maxima, tail_max), dim=-1)
+        offsets = torch.cat((offsets, tail_offset), dim=-1)
+    else:
+        pass
+    winning_tile = maxima.argmax(-1, keepdim=True)
+    return (winning_tile * tile_size + offsets.gather(-1, winning_tile)).squeeze(-1)
+
+
 def sample_draft_block(
     base_logits: torch.Tensor,
     previous_tokens: torch.Tensor,
@@ -57,13 +81,32 @@ def sample_draft_block(
         bias = functional.linear(markov_embedding[previous_tokens], markov_projection)
         logits = (base_logits[:, step].float() + bias.float()).to(step_dtype)
 
-        sampled = (
+        sampled = tiled_argmax(
             logits.float() / safe_temperatures - exponential_noise[:, step].log()
-        ).argmax(-1)
-        previous_tokens = torch.where(greedy, logits.argmax(-1), sampled)
+        )
+        previous_tokens = torch.where(greedy, tiled_argmax(logits), sampled)
         drafted_tokens.append(previous_tokens)
         corrected_logits.append(logits)
     return torch.stack(drafted_tokens, 1), torch.stack(corrected_logits, 1)
+
+
+def filter_min_p(
+    target_probabilities: torch.Tensor, min_probabilities: torch.Tensor
+) -> torch.Tensor:
+    """Drop tokens below each request's min_p of its top probability and renormalize.
+
+    SGLang's sampler applies min_p this way after top-k and top-p, against the
+    renormalized row, so the kept set is the same.
+
+    Args:
+        target_probabilities: [requests, rows, vocab] after top-k and top-p.
+        min_probabilities: [requests]; 0 keeps every token.
+    """
+    floor = min_probabilities.view(-1, 1, 1) * target_probabilities.amax(
+        -1, keepdim=True
+    )
+    kept = torch.where(target_probabilities >= floor, target_probabilities, 0.0)
+    return kept / kept.sum(-1, keepdim=True)
 
 
 def verify_draft_block(
@@ -91,7 +134,7 @@ def verify_draft_block(
     ) < target_probabilities[:, :draft_count].gather(2, selected).squeeze(-1)
     accepts = torch.where(
         greedy.view(-1, 1),
-        draft_tokens == target_probabilities[:, :draft_count].argmax(-1),
+        draft_tokens == tiled_argmax(target_probabilities[:, :draft_count]),
         accepts,
     )
     accepted_count = accepts.long().cumprod(1).sum(1)
@@ -103,5 +146,16 @@ def verify_draft_block(
         target_row - padded_proposal.gather(1, row_indices).squeeze(1)
     ).clamp_min(0)
     residual = torch.where(residual.sum(-1, keepdim=True) > 0, residual, target_row)
-    bonus = (residual / exponential_noise).argmax(-1)
-    return accepted_count, torch.where(greedy, target_row.argmax(-1), bonus)
+    bonus = tiled_argmax(residual / exponential_noise)
+    return accepted_count, torch.where(greedy, tiled_argmax(target_row), bonus)
+
+
+compiled_sample_draft_block = torch.compile(
+    sample_draft_block,
+    dynamic=True,
+    # note (IcyDesert): sample from the same BF16-rounded logits the verifier receives.
+    options={"emulate_precision_casts": True},
+)
+compiled_verify_draft_block = torch.compile(
+    verify_draft_block, dynamic=True, options={"emulate_precision_casts": True}
+)

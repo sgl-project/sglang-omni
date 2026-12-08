@@ -44,7 +44,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.keyboard")
             }
             Section {
-                Text(L("Your speech is recognised on this iPhone unless you choose a remote speech model. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
+                Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

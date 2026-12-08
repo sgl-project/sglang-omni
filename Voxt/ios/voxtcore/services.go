@@ -124,12 +124,19 @@ func TestSpeech(ctx context.Context, p SpeechProvider, client *http.Client) (Tes
 	return TestResult{LatencyMillis: res.Latency.Milliseconds()}, res.Err
 }
 
-// Transcribe sends a WAV recording to the configured remote speech service
-// (file upload or WebSocket stream via internal/providers.NewASR).
+// Transcribe sends a 16 kHz mono 16-bit PCM WAV recording to the configured
+// remote speech service (file upload or WebSocket stream via internal/providers.NewASR).
 func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (SpeechResult, error) {
 	audio, err := os.ReadFile(req.Path)
 	if err != nil {
 		return SpeechResult{}, err
+	}
+	pcm, rate, channels, err := asr.ReadWAV(audio)
+	if err != nil {
+		return SpeechResult{}, err
+	}
+	if channels != 1 || rate != asr.SampleRate {
+		return SpeechResult{}, fmt.Errorf("voxtcore: expected %d Hz mono PCM WAV, got %d Hz %d channels", asr.SampleRate, rate, channels)
 	}
 	preset := strings.TrimSpace(req.Preset)
 	if preset == "" {
@@ -146,22 +153,7 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 		hints = append(hints, t.Term)
 	}
 	start := time.Now()
-	var res asr.Result
-	if ft, ok := p.(asr.FileTranscriber); ok && p.Caps().File {
-		fileReq := asr.FileRequest{Audio: audio, Format: "wav", Lang: req.Language, Hints: hints, Prompt: req.Prompt}
-		if pcm, rate, channels, wavErr := asr.ReadWAV(audio); wavErr == nil && channels == 1 && rate > 0 {
-			fileReq.Audio, fileReq.Format, fileReq.SampleRate = pcm, "pcm", rate
-		}
-		res, err = ft.Transcribe(ctx, fileReq)
-	} else if st, ok := p.(asr.Streamer); ok {
-		pcm, rate, channels, wavErr := asr.ReadWAV(audio)
-		if wavErr != nil || channels != 1 || rate <= 0 {
-			return SpeechResult{}, asr.Errorf(preset, asr.KindAudio, "expected mono WAV recording")
-		}
-		res, err = asr.StreamAll(ctx, st, asr.StreamRequest{SampleRate: rate, Lang: req.Language, Hints: hints, Prompt: req.Prompt}, pcm, asr.Feed{})
-	} else {
-		return SpeechResult{}, asr.Errorf(preset, asr.KindConfig, "the speech service cannot transcribe recordings")
-	}
+	res, err := asr.Recognize(ctx, p, pcm, req.Language, hints, req.Prompt, asr.Feed{})
 	if err != nil {
 		return SpeechResult{}, err
 	}

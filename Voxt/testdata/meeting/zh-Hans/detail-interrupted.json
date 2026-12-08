@@ -55,7 +55,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-interrupted",
-          "title": "未命名会议",
+          "title": "15:04 的会议",
           "snippet": "仅系统音频",
           "status_code": "interrupted",
           "status_label": "已中断",
@@ -89,7 +89,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-finishing",
-          "title": "未命名会议",
+          "title": "15:04 的会议",
           "snippet": "麦克风与系统音频",
           "status_code": "finishing",
           "status_label": "正在收尾",
@@ -119,7 +119,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-failed",
-          "title": "未命名会议",
+          "title": "15:04 的会议",
           "snippet": "仅麦克风",
           "status_code": "failed",
           "status_label": "失败",

@@ -51,6 +51,8 @@ type onboardingPermissionRowViewState struct {
 	AskAction  string `json:"ask_action"`
 	AskTooltip string `json:"ask_tooltip"`
 	Tip        string `json:"tip,omitempty"` // the status's tooltip
+	// Checking: System Audio Recording's self-test runs.
+	Checking bool `json:"checking,omitempty"`
 }
 
 type onboardingPermissionsViewState struct {
@@ -242,7 +244,8 @@ type onboardingViewStateInput struct {
 	PermissionMic       permission.State
 	PermissionSpeech    permission.State
 	PermissionAccess    bool
-	SystemAudioAsked    bool
+	SystemAudio         string // settings.Setup.SystemAudio
+	SystemAudioChecking bool   // its self-test runs
 	Models              onboardingModelStateInput
 	SpeechAbout         string
 	AlternativeUseLabel string
@@ -313,6 +316,8 @@ func onboardingNoticeActionLabel(translator *i18n.Translator, action string) str
 		return translator.T("Restart helper")
 	case actionRetry:
 		return translator.T("Retry")
+	case actionMeeting:
+		return translator.T("View meeting")
 	}
 	return ""
 }
@@ -450,7 +455,7 @@ func (a *app) onboardingViewStateForTranslator(translator *i18n.Translator) onbo
 	}
 	input := onboardingViewStateInput{
 		Open: a.ob.open, Step: a.ob.step, Passed: a.ob.passed, Tries: a.ob.tries, Session: a.sess,
-		Settings: a.prefs, PermissionMic: a.perms.mic, PermissionSpeech: a.perms.speech, PermissionAccess: a.perms.access, SystemAudioAsked: a.perms.systemAudioAsked,
+		Settings: a.prefs, PermissionMic: a.perms.mic, PermissionSpeech: a.perms.speech, PermissionAccess: a.perms.access, SystemAudio: a.prefs.Setup.SystemAudio, SystemAudioChecking: a.perms.systemAudioChecking,
 		Block: a.ob.block, Hint: a.ob.hint, Legacy: a.ob.legacy,
 		LegacyAvailable: a.ob.legacyAvailable, LegacyDone: a.ob.legacyDone, HotkeysInstalled: a.hotkeys.Installed, Now: time.Now(),
 	}

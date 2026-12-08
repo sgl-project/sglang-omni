@@ -166,6 +166,22 @@ func TestTranslateFlipsToMainLanguageWhenAlreadyInTarget(t *testing.T) {
 	}
 }
 
+func TestTranslateFlipsSharedScriptFrenchIntoEnglish(t *testing.T) {
+	f, p := serveChat(t, "Hello, I am late this morning.")
+	res, err := Process(context.Background(), ProcessRequest{
+		Task: "translate", Text: "Bonjour, je suis en retard ce matin.", TargetLanguage: "fr", MainLanguage: "en", Provider: p,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "Hello, I am late this morning." || res.Retried {
+		t.Fatalf("result = %+v", res)
+	}
+	if sys := f.calls()[0].system(); !strings.Contains(sys, "English") {
+		t.Fatalf("prompt did not flip to English: %q", sys)
+	}
+}
+
 func TestTranslateReturnsCancellationDuringStrictRetry(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var n int
@@ -273,6 +289,71 @@ func TestProcessRefusesWhatItCannotDo(t *testing.T) {
 	} {
 		if _, err := Process(context.Background(), req, nil); err == nil {
 			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestFeaturePromptAppendsWithoutReplacingBuiltInRules(t *testing.T) {
+	rule := "Write numbers as digits."
+	// Translate keeps the target-language instruction and strict-retry layer.
+	f, p := serveChat(t, "我们明天三点见。", "Let's meet at 3 tomorrow.")
+	res, err := Process(context.Background(), ProcessRequest{
+		Task: "translate", Text: "我们明天三点见", TargetLanguage: "en", MainLanguage: "zh",
+		Feature: Feature{Cleanup: true, Prompt: rule}, Provider: p,
+	}, nil)
+	if err != nil || !res.Retried || res.Text != "Let's meet at 3 tomorrow." {
+		t.Fatalf("translate with rules: %+v, %v", res, err)
+	}
+	calls := f.calls()
+	if len(calls) != 2 {
+		t.Fatalf("%d calls, want 2 (initial + strict retry)", len(calls))
+	}
+	for i, c := range calls {
+		sys := c.system()
+		if !strings.Contains(sys, rule) || (!strings.Contains(sys, "English") && !strings.Contains(sys, "英语")) {
+			t.Fatalf("call %d missing rule or built-in target language: %q", i, sys)
+		}
+	}
+	if calls[0].system() == calls[1].system() {
+		t.Fatalf("strict retry did not add the strict layer when Feature.Prompt was set")
+	}
+
+	// Transcribe keeps built-in cleanup rules and appends the user's rule.
+	f2, p2 := serveChat(t, "Meet at 3.")
+	if _, err := Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "meet at three", MainLanguage: "en",
+		Feature: Feature{Cleanup: true, Prompt: rule}, Provider: p2,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	sys := f2.calls()[0].system()
+	if !strings.Contains(sys, rule) || !strings.Contains(sys, "Additional rules:") {
+		t.Fatalf("transcribe system prompt missing appended rule: %q", sys)
+	}
+}
+
+func TestTruncatedResponsesAreHandledExplicitly(t *testing.T) {
+	// Transcribe degrades to the recognised speech on FinishLength.
+	f := &fakeChat{t: t, answers: []fakeAnswer{{text: "partial", finishReason: string(llm.FinishLength)}}}
+	p := startChat(t, f)
+	res, err := Process(context.Background(), ProcessRequest{
+		Task: "transcribe", Text: "full recognised text", MainLanguage: "en",
+		Feature: Feature{Cleanup: true}, Provider: p,
+	}, nil)
+	if err != nil {
+		t.Fatalf("transcribe truncated: unexpected error %v", err)
+	}
+	if res.Text != "full recognised text" || !res.Degraded || !strings.Contains(res.Warning, "length limit") {
+		t.Fatalf("transcribe truncated result = %+v", res)
+	}
+
+	// Translate and Rewrite return ErrTruncated on FinishLength.
+	for _, req := range []ProcessRequest{
+		{Task: "translate", Text: "你好", TargetLanguage: "en", MainLanguage: "zh", Typed: true, Provider: p},
+		{Task: "rewrite", Text: "draft", Instruction: "polish", MainLanguage: "en", Provider: p},
+	} {
+		if _, err := Process(context.Background(), req, nil); !errors.Is(err, ErrTruncated) {
+			t.Fatalf("%s truncated: err = %v, want ErrTruncated", req.Task, err)
 		}
 	}
 }

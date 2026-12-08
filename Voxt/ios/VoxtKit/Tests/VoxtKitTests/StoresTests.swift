@@ -51,6 +51,19 @@ import Testing
         #expect(n.speech.endpoint.isEmpty && n.speech.model == "whisper-1" && n.general.mainLanguage == "ja")
     }
 
+    @Test func unknownEnumValuesFallBackToDefaultsWithoutResettingSettings() throws {
+        let dir = scratchDirectory()
+        let newer = #"{"general":{"mainLanguage":"zh"},"languageModel":{"preset":"deepseek"},"speech":{"engine":"localWhisper","model":"whisper-1"},"lastFeature":"meeting","futureFlag":true}"#
+        try Data(newer.utf8).write(to: dir.appendingPathComponent("settings.json"))
+        let s = SettingsStore(directory: dir).load()
+        #expect(s.general.mainLanguage == "zh")
+        #expect(s.languageModel.preset == "deepseek")
+        #expect(s.speech.engine == .onDevice && s.speech.model == "whisper-1")
+        #expect(s.lastFeature == .transcribe)
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("settings.json").path))
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("settings.broken.json").path))
+    }
+
     @Test func mainLanguageFollowsTheDevice() {
         var s = AppSettings()
         #expect(s.mainLanguage(preferred: ["zh-Hans-CN"]) == "zh")
