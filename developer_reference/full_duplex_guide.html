@@ -801,7 +801,10 @@
 <tr class="row-even"><td><p>Normal</p></td>
 <td><p>None. The defaults match the MiniCPM-o demo</p></td>
 </tr>
-<tr class="row-odd"><td><p>Repeatable output for regression and parity recordings</p></td>
+<tr class="row-odd"><td><p>Lower speech latency and memory (CUDA)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--speech.dtype</span> <span class="pre">float16</span></code>: runs the speech flow model in FP16 on CUDA for up to 8 graphed streams, lowering speech-stage peak VRAM and chunk-graph latency</p></td>
+</tr>
+<tr class="row-even"><td><p>Repeatable output for regression and parity recordings</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">--sampling.greedy</span> <span class="pre">true</span> <span class="pre">--sampling.top_k</span> <span class="pre">100</span> <span class="pre">--thinker.engine.disable_cuda_graph</span> <span class="pre">true</span> <span class="pre">--talker.engine.disable_cuda_graph</span> <span class="pre">true</span></code>: greedy sampling, <code class="docutils literal notranslate"><span class="pre">top_k</span></code> 100, and the thinker and talker without CUDA graphs</p></td>
 </tr>
 </tbody>
@@ -833,7 +836,7 @@
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">speech.dtype</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">float32</span></code></p></td>
-<td><p>Precision of the voice decoder’s flow model: <code class="docutils literal notranslate"><span class="pre">float32</span></code>, <code class="docutils literal notranslate"><span class="pre">float16</span></code> or <code class="docutils literal notranslate"><span class="pre">bfloat16</span></code>; the lower precisions change the voice slightly</p></td>
+<td><p>Precision of the voice decoder’s flow model: <code class="docutils literal notranslate"><span class="pre">float32</span></code>, <code class="docutils literal notranslate"><span class="pre">float16</span></code> or <code class="docutils literal notranslate"><span class="pre">bfloat16</span></code>. On one H200 (<code class="docutils literal notranslate"><span class="pre">--mps</span> <span class="pre">auto</span></code>), <code class="docutils literal notranslate"><span class="pre">--speech.dtype</span> <span class="pre">float16</span></code> cuts 16–24-session <code class="docutils literal notranslate"><span class="pre">unit_lag</span> <span class="pre">p90</span></code> by 15.6–18.7%, <code class="docutils literal notranslate"><span class="pre">first_audio</span> <span class="pre">p50</span></code> by 11.9–18.2%, and speech-stage peak VRAM by 1.7 GiB with unchanged Mandarin CER; lower precisions change the waveform slightly</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">speech.enable_dit_torch_compile</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
