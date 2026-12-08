@@ -20,7 +20,7 @@ from sglang_omni.models.moss_tts.audio_tokenizer import codec_autocast_enabled
 from sglang_omni.models.moss_tts.vocoder import autocast_if_supported
 
 
-def _mock_xpu_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+def mock_xpu_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: True)
     monkeypatch.setattr(platforms.current_platform, "device_type", "xpu", raising=False)
 
@@ -28,7 +28,7 @@ def _mock_xpu_platform(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_moss_tts_codec_device_follows_xpu_placement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _mock_xpu_platform(monkeypatch)
+    mock_xpu_platform(monkeypatch)
     processor = SimpleNamespace(
         audio_tokenizer=None,
         model_config=SimpleNamespace(n_vq=32, audio_tokenizer_name_or_path="codec"),
