@@ -18,6 +18,10 @@ from sglang_omni.models.whisper_asr.request_builders import (
     decoder_token_budgets,
     make_whisper_scheduler_adapters,
 )
+from sglang_omni.models.whisper_asr.start_of_transcript import (
+    StartOfTranscriptPrompt,
+    WhisperStartOfTranscript,
+)
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import BeamHypothesis
 from sglang_omni.serve.openai_errors import generation_error_status_code
@@ -760,3 +764,127 @@ def test_result_adapter_returns_the_n_best_in_score_order() -> None:
             "finish_reason": "length",
         },
     ]
+
+
+def make_start_of_transcript_adapters(monkeypatch):
+    monkeypatch.setattr(
+        transcription,
+        "load_audio",
+        lambda source, **kwargs: np.zeros(1600, dtype=np.float32),
+    )
+    start_of_transcript = WhisperStartOfTranscript(
+        no_speech_token_id=50362,
+        language_token_ids=[50260, 50259],
+        device=torch.device("cpu"),
+    )
+    request_builder, result_adapter = make_whisper_scheduler_adapters(
+        processor=SimpleNamespace(
+            feature_extractor=lambda audio, *, sampling_rate, return_tensors: (
+                SimpleNamespace(input_features=torch.zeros((1, 128, 3000)))
+            )
+        ),
+        tokenizer=FakeTokenizer(),
+        generation_config=generation_config(),
+        encoder_token_count=ENCODER_TOKEN_COUNT,
+        max_new_tokens=32,
+        start_of_transcript=start_of_transcript,
+    )
+    return start_of_transcript, request_builder, result_adapter
+
+
+def test_cached_prefix_reports_the_probabilities_its_first_prefill_computed(
+    monkeypatch,
+) -> None:
+    """A repeat of an upload whose prefill takes <|startoftranscript|> from the prefix cache still reports both probabilities."""
+    start_of_transcript, request_builder, result_adapter = (
+        make_start_of_transcript_adapters(monkeypatch)
+    )
+    first = request_builder(make_payload({"prompt": "ab"}, request_id="first"))
+    repeat = request_builder(make_payload({"prompt": "ab"}, request_id="repeat"))
+    prompt_length = len(first.prompt_token_ids)
+    start_position = first.prompt_token_ids.index(50258)
+    assert start_position == 3
+
+    first_rows = start_of_transcript.extend_rows(
+        SimpleNamespace(
+            rids=["first"],
+            extend_prefix_lens_cpu=[0],
+            extend_seq_lens_cpu=[prompt_length],
+        )
+    )
+    assert first_rows.hidden_rows == [start_position]
+    scores = torch.tensor([[-6.0, -3.0, -0.05]])
+    start_of_transcript.record(first_rows.prompt_keys, scores)
+    repeat_rows = start_of_transcript.extend_rows(
+        SimpleNamespace(
+            rids=["repeat"],
+            extend_prefix_lens_cpu=[prompt_length - 1],
+            extend_seq_lens_cpu=[1],
+        )
+    )
+    assert repeat_rows.prompt_keys == []
+
+    repeat.output_ids = [7]
+    result = result_adapter(repeat).data
+
+    # The prompt names <|en|>, token 50259, the second language column once the ids are sorted.
+    assert result["no_speech_prob"] == pytest.approx(np.exp(-6.0))
+    assert result["language_probability"] == pytest.approx(np.exp(-3.0))
+
+
+@pytest.mark.parametrize(
+    ("params", "output_ids", "recorded", "expected"),
+    [
+        ({"detect_language": True}, [50260], True, (np.exp(-6.0), np.exp(-0.05))),
+        ({}, [7], False, (None, None)),
+    ],
+)
+def test_result_adapter_reports_the_language_a_request_decodes_in(
+    monkeypatch,
+    params: dict,
+    output_ids: list[int],
+    recorded: bool,
+    expected: tuple[float | None, float | None],
+) -> None:
+    """Language detection reports the detected language; a request whose scores were never computed reports neither probability."""
+    start_of_transcript, request_builder, result_adapter = (
+        make_start_of_transcript_adapters(monkeypatch)
+    )
+    data = request_builder(make_payload(params))
+    if recorded:
+        start_of_transcript.record(
+            [data.start_of_transcript_prompt.prompt_key],
+            torch.tensor([[-6.0, -3.0, -0.05]]),
+        )
+    else:
+        pass
+    data.output_ids = output_ids
+
+    result = result_adapter(data).data
+
+    assert (result["no_speech_prob"], result["language_probability"]) == (
+        pytest.approx(expected[0]),
+        pytest.approx(expected[1]),
+    )
+
+
+def test_a_reused_prompt_keeps_its_scores_past_newer_ones(monkeypatch) -> None:
+    """A request served from the prefix cache computes no scores, so using a prompt keeps the stored ones."""
+    monkeypatch.setattr(
+        "sglang_omni.models.whisper_asr.start_of_transcript.SCORE_CAPACITY", 2
+    )
+    start_of_transcript = WhisperStartOfTranscript(
+        no_speech_token_id=1, language_token_ids=[2], device=torch.device("cpu")
+    )
+    reused_prompt_key = ("reused-audio", (3,))
+    other_prompt_key = ("other-audio", (3,))
+    start_of_transcript.record([reused_prompt_key, other_prompt_key], torch.zeros(2, 2))
+
+    start_of_transcript.expect(
+        "later-request",
+        StartOfTranscriptPrompt(prompt_key=reused_prompt_key, decoder_position=0),
+    )
+    start_of_transcript.record([("new-audio", (3,))], torch.zeros(1, 2))
+
+    assert start_of_transcript.read(reused_prompt_key) == [0.0, 0.0]
+    assert start_of_transcript.read(other_prompt_key) is None

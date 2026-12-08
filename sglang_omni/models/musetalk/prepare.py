@@ -21,6 +21,7 @@ from sglang_omni.models.musetalk.face_parsing import FaceParser
 from sglang_omni.models.musetalk.image_ops import resize_lanczos4
 from sglang_omni.models.musetalk.model import VAE_REPO, VAE_REVISION
 from sglang_omni.models.musetalk.pose import FaceLandmarker
+from sglang_omni.utils.device import resolve_concrete_device
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +156,7 @@ def prepare_avatar(
     source: str | Path, output_dir: str | Path, device: torch.device | None = None
 ) -> None:
     if device is None:
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        device = resolve_concrete_device(None)
     else:
         pass
     AvatarPreparer(device).prepare(source, output_dir)
@@ -174,7 +175,7 @@ def main(argv: list[str] | None = None) -> None:
         help="the avatar directory to create; it must not exist or be empty",
     )
     parser.add_argument(
-        "--device", default=None, help="torch device, cuda when available"
+        "--device", default=None, help="torch device, the host's accelerator by default"
     )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)

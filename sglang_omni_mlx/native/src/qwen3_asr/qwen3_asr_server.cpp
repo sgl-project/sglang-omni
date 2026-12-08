@@ -121,13 +121,19 @@ public:
       // more audio than the preview did.
       if (final_reuse.shadow_guess.has_value() &&
           options.repetition_penalty == 1.0f) {
-        const qwen3_asr::FinalPreviewGuess &shadow = *final_reuse.shadow_guess;
+        const auto guesses = [&](const qwen3_asr::FinalPreviewGuess &guess) {
+          return options.language.has_value()
+                     ? transcriber_.RetainedPrefix(guess.text, 0).prefix_ids
+                     : transcriber_.AutoLanguageGuesses(guess.language,
+                                                        guess.text);
+        };
+        const bool preview_starts_before =
+            final_reuse.recording_preview.has_value();
         options.guessed_token_ids = qwen3_asr::MergedGuesses(
-            options.language.has_value()
-                ? transcriber_.RetainedPrefix(shadow.text, 0).prefix_ids
-                : transcriber_.AutoLanguageGuesses(shadow.language,
-                                                   shadow.text),
-            options.guessed_token_ids);
+            guesses(*final_reuse.shadow_guess),
+            preview_starts_before ? guesses(*final_reuse.recording_preview)
+                                  : options.guessed_token_ids,
+            preview_starts_before);
       } else {
       }
       return [this, final_reuse, samples = std::move(samples),

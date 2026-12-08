@@ -1597,6 +1597,7 @@ def test_omni_scheduler_fast_path_drops_retracted_req() -> None:
             self.out_cache_loc = torch.arange(100, 100 + len(reqs))
             self.decoding_reqs = None
             self.forward_mode = None
+            self.beam_tail = None
 
         def filter_batch(self, keep_indices=None):
             captured["keep_indices"] = keep_indices
