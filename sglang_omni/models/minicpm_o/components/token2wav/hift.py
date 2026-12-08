@@ -37,6 +37,8 @@ from sglang_omni.models.minicpm_o.components.token2wav.hift_layers import (
     masked,
 )
 
+HIFT_NOISE_SEED = 123
+
 
 def frame_mask(
     frame_lengths: torch.Tensor | None,
@@ -321,8 +323,9 @@ class HiFTGenerator(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if self.noise_generator is None:
             # note (zhaochenyang20): vocoder noise must not advance a colocated sampler's RNG.
+            # note (0xtoward): fixed seed keeps waveforms repeatable when code2wav owns a process.
             noise_generator = torch.Generator(device=speech_feat.device)
-            noise_generator.manual_seed(torch.initial_seed())
+            noise_generator.manual_seed(HIFT_NOISE_SEED)
             self.noise_generator = noise_generator
         else:
             noise_generator = self.noise_generator

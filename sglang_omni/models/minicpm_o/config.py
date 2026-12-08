@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from pydantic import Field
 
@@ -172,6 +172,9 @@ def code2wav_stage(*, gpu: int, process: str) -> MiniCPMOCode2WavStageConfig:
         # As SGLang Omni Runtime moves better, we shall probably wait several
         # ms for grouping the batchs, but right now, set it to 0.0.
         gpu=gpu,
+        wait_for=["talker", "reference"],
+        wait_for_fn=f"{PKG}.routing.resolve_code2wav_wait_sources",
+        merge_fn=f"{PKG}.merge.merge_for_code2wav",
         terminal=True,
     )
 
@@ -188,8 +191,23 @@ def text_stages() -> list[StageConfig]:
 
 
 def speech_stages() -> list[StageConfig]:
+    preprocessing = preprocessing_stage(gpu=0, process="pipeline")
+    preprocessing.next.append("reference")
+    preprocessing.route_fn = f"{PKG}.routing.resolve_speech_preprocessing_next_stages"
+    preprocessing.project_payload["reference"] = (
+        f"{PKG}.routing.project_preprocessing_to_reference"
+    )
     return [
-        preprocessing_stage(gpu=0, process="pipeline"),
+        preprocessing,
+        StageConfig(
+            name="reference",
+            process="pipeline",
+            factory_path=f"{PKG}.stages.create_reference_executor",
+            factory=FactoryArgs(
+                max_concurrency=8, cache_entries=32, cache_bytes=64 * 1024**2
+            ),
+            next="code2wav",
+        ),
         # note (MayDomine): the thinker initializes the TP group reused by encoders.
         thinker_stage(gpu=0, process="pipeline", speech_enabled=True),
         image_encoder_stage(process="pipeline", gpu=0),
@@ -198,7 +216,8 @@ def speech_stages() -> list[StageConfig]:
         # note (MayDomine): each engine requires a separate process-global TP group.
         talker_stage(gpu=0, process="talker"),
         # note (zhaochenyang20): sharing a CUDA context lets the stage streams overlap.
-        code2wav_stage(gpu=0, process="talker"),
+        # note (0xtoward): under MPS, its own process keeps vocoding off the talker's GIL.
+        code2wav_stage(gpu=0, process="code2wav"),
     ]
 
 
@@ -235,6 +254,7 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
 
     terminal_stages_fn: str | None = f"{PKG}.routing.resolve_terminal_stages"
     stages: list[StageConfig] = Field(default_factory=speech_stages)
+    mps: Literal["off", "on", "auto"] = "auto"
 
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool]:
         if stage_name in (THINKER_STAGE, "preprocessing"):

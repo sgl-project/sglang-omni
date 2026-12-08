@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from sglang_omni.models.musetalk.avatar import PreparedAvatar
+from sglang_omni.models.musetalk.avatar import PreparedAvatar, check_avatar_size
 from sglang_omni.models.musetalk.model import (
     FEATURES_PER_FRAME,
     SAMPLE_RATE_HZ,
@@ -133,13 +133,8 @@ def create_scheduler(
             context_samples=CONTEXT_MS * SAMPLE_RATE_HZ // 1000,
             lookahead_samples=LOOKAHEAD_FRAMES * SAMPLE_RATE_HZ // FPS,
         )
+    check_avatar_size(avatar_dir, width, height)
     avatar = PreparedAvatar.load(avatar_dir, width)
-    if avatar.size != (width, height):
-        raise ValueError(
-            f"the avatar at {avatar_dir} is {avatar.size[0]}x{avatar.size[1]} at width {width}, not {width}x{height}"
-        )
-    else:
-        pass
     model = MuseTalkModel(torch.device(resolve_device_spec(None, gpu_id)))
     model.compile()
     renderer = MuseTalkRenderer(model, avatar, geometry)
