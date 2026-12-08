@@ -23,6 +23,7 @@ from sglang_omni.audio.segmentation import UtteranceSegmenter
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.config.session_audio import StageGroup
+from sglang_omni.models.fishaudio_drama3.config import Drama3PipelineConfig
 from sglang_omni.models.streaming_cascade.alignment import AlignmentConfig
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
@@ -96,6 +97,7 @@ from sglang_omni.proto.streams import (
 )
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.session import SessionScheduler
+from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.cascade_backends import CHAT_MODEL
 from tests.unit_test.fixtures.cascade_fakes import QUIET, build, drain
@@ -2192,6 +2194,35 @@ async def test_openai_speech_refuses_audio_of_an_unnamed_rate(backends):
         await drain(
             build(tts), [text_chunk("Hello.", 1), control_chunk(TURN_DONE, turn=1)]
         )
+
+
+@pytest.mark.asyncio
+async def test_a_drama3_service_speaks_the_drama3_profile_at_24_khz():
+    """A Drama 3 service failed every sentence of a cascade: it streams 44.1 kHz unless the request names another rate, which the node never did, and refuses any field its model does not take, such as the language every Qwen3-TTS profile sends."""
+    drama3 = SpeechRequestValidator(
+        default_model="fishaudio/drama-3",
+        supported_speech_fields=Drama3PipelineConfig.supported_speech_fields,
+    )
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = drama3.parse_raw_request(json.loads(request.content))
+        rate = body.sample_rate or 44100
+        return httpx.Response(
+            200,
+            content=np.full(rate // 10, 16384, dtype="<i2").tobytes(),
+            headers={"X-Sample-Rate": str(rate)},
+        )
+
+    profile = profile_config("qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool")
+    tts = build(profile.component_graph().node("tts").component.model_dump())
+    tts.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    outputs = await drain(
+        tts, [text_chunk("Hello.", 1, "English"), control_chunk(TURN_DONE, turn=1)]
+    )
+    played = [
+        np.frombuffer(o.payload, dtype="<f4") for o in outputs if o.modality == AUDIO
+    ]
+    assert sum(len(samples) for samples in played) == 2400  # 100 ms at 24 kHz
 
 
 @pytest.mark.asyncio

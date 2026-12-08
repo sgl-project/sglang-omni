@@ -45,6 +45,14 @@ MUSETALK_ONE_GPU_PROFILE = (
     ROOT
     / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu/launch.yaml"
 )
+DRAMA3_PROFILE = (
+    ROOT
+    / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool/launch.yaml"
+)
+DRAMA3_MUSETALK_PROFILE = (
+    ROOT
+    / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool-musetalk/launch.yaml"
+)
 SPEECH_RATE_HZ = 24000
 IDLE = b"idle-picture"
 GEOMETRY = ChunkGeometry(
@@ -117,16 +125,22 @@ def test_without_a_render_lead_a_reply_starts_one_chunk_ahead(tmp_path):
     assert port.params["reply_media_wait_ms"] == 200 + 80 + 200
 
 
-def test_the_musetalk_profile_is_the_inkling_profile_with_a_speech_video_node_on_its_speech():
-    musetalk = yaml.safe_load(MUSETALK_PROFILE.read_text())
-    inkling = yaml.safe_load(INKLING_PROFILE.read_text())
+@pytest.mark.parametrize(
+    "musetalk_profile, audio_profile",
+    [(MUSETALK_PROFILE, INKLING_PROFILE), (DRAMA3_MUSETALK_PROFILE, DRAMA3_PROFILE)],
+)
+def test_the_musetalk_profile_is_the_inkling_profile_with_a_speech_video_node_on_its_speech(
+    musetalk_profile: Path, audio_profile: Path
+):
+    musetalk = yaml.safe_load(musetalk_profile.read_text())
+    inkling = yaml.safe_load(audio_profile.read_text())
     assert musetalk.pop("stages").keys() == {SPEECH_VIDEO_STAGE}
     assert musetalk["session_nodes"].pop("speech_video") == SPEECH_VIDEO_NODE
     assert musetalk["session_publish"].pop("speech_video") == [JPEG_FRAME]
-    assert musetalk.pop("model_path") == str(MUSETALK_PROFILE.parent.relative_to(ROOT))
+    assert musetalk.pop("model_path") == str(musetalk_profile.parent.relative_to(ROOT))
     inkling.pop("model_path")
     assert musetalk == inkling
-    config = ConfigManager.from_file(str(MUSETALK_PROFILE)).config
+    config = ConfigManager.from_file(str(musetalk_profile)).config
     assert "speech_video" in config.session_graph().reading_nodes("tts", PCM_F32)
     (port,) = config.session_ports().plugin_output
     assert (port.params["width"], port.params["height"]) == (512, 512)
@@ -160,6 +174,18 @@ def test_the_one_gpu_musetalk_profile_is_the_two_gpu_profile_with_every_model_on
     two_gpu_chat.pop(two_gpu_chat.index("--mem-fraction-static") + 1)
     assert one_gpu_services == two_gpu_services
     assert one_gpu == two_gpu
+
+
+def test_the_drama3_profile_is_the_inkling_profile_with_drama3_as_its_speech():
+    # note (Wenyao Gao): the two profiles are an A/B of the speech model, so anything else they set must stay the same.
+    drama3 = yaml.safe_load(DRAMA3_PROFILE.read_text())
+    inkling = yaml.safe_load(INKLING_PROFILE.read_text())
+    for profile in (drama3, inkling):
+        profile.pop("model_path")
+        profile["services"] = [s for s in profile["services"] if s["name"] != "tts"]
+        for field in ("model", "language"):
+            profile["session_nodes"]["tts"].pop(field)
+    assert drama3 == inkling
 
 
 def test_only_the_streaming_cascade_offers_the_speech_video_stage():
