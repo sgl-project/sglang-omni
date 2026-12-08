@@ -19,7 +19,7 @@ replicas), pass `--mps auto`:
 sgl-omni serve --model-path <model> --mps auto
 ```
 
-Modes (`--mps` on the CLI or `mps:` in the pipeline config; default `off`):
+Modes (`--mps` on the CLI or `mps:` in the pipeline config; default `off`, except where a measured replica profile applies, as described under [Default replica counts on a B200](#default-replica-counts-on-a-b200), [on an RTX 4090 D](#default-replica-counts-on-an-rtx-4090-d), [on an H200](#default-replica-counts-on-an-h200) and [on an H100](#default-replica-counts-on-an-h100)):
 
 * `off`: MPS is never touched.
 * `auto`: MPS is enabled on every GPU that hosts two or more single-GPU,
@@ -167,7 +167,7 @@ MPS should be verified carefully. Four things are easy to conflate: environment 
 
 5. **Route traffic.**
 
-For easy deployment, you can register each replica endpoint with the [Python Router](python_router.md). Keep the router's `--max-connections` at least as large as the total offered concurrency. The case study did not benchmark router scheduling policies, so confirm that the selected policy keeps every replica driven and meets your workload's latency and throughput requirements.
+For easy deployment, configure each replica endpoint in the [Omni Router](omni_router.md). Set `server.max_connections` for the expected client connections and `admission.global` and the relevant service admission limit for the offered request concurrency. The case study did not benchmark router scheduling policies, so confirm that the selected policy keeps every replica driven and meets your workload's latency and throughput requirements.
 
 6. **Tear down safely.**
 
@@ -190,6 +190,109 @@ Setting up and tearing down MPS is more involved than running a single replica, 
 
 The throughput results in the table and H100 case study are from an 80 GB H100 with Higgs. The H200 DP8 profile was validated separately on the full SeedTTS English dataset at concurrency 64 per replica. Re-evaluate replica count, CPU allocation, token capacity, and saturation concurrency before applying either profile to different hardware or workloads.
 
+## Default replica counts on a B200
+
+On an NVIDIA B200, `sgl-omni serve --model-path <model>` serves each model below as several replicas on one GPU under native MPS, with no other flag. The launch identifies the GPU through NVML and applies the replica count and per-replica settings measured on that GPU, and the log says what it did:
+
+```bash
+sgl-omni serve --model-path openai/whisper-large-v3
+```
+
+```text
+Serving 6 replicas of openai/whisper-large-v3 on GPU 0 (NVIDIA B200) under MPS, the count measured for this GPU; --mps off serves one replica
+```
+
+The measured settings apply only when all of the following hold. Otherwise the launch serves the model's own config, as before, and the log line names the reason.
+
+* The GPU is the measured model: NVML reports `NVIDIA B200` with 183,359 MiB of memory, within 2%.
+* Native MPS can start on it: the platform is NVIDIA CUDA, `nvidia-cuda-mps-control` is on `PATH`, MIG mode is off, the environment sets neither `CUDA_MPS_PIPE_DIRECTORY` nor `SGLANG_OMNI_WEIGHT_SHARE`, and no earlier run left MPS state on the GPU that a new launch cannot join, as a serve killed with SIGKILL does. The section on native runtime support says how to inspect and clean that state.
+* The pipeline runs on that one GPU without tensor parallelism, every process the profile replicates has a stage on that GPU, and the memory the replicas reserve, as fractions or as `total_reserve_bytes`, is free.
+* No config file or flag sizes or places the replicas itself: nothing under `processes`, no `--mps off`, no stage `process`, `tp_size`, `gpu_memory_fraction` or `total_reserve_bytes`, no engine `mem_fraction_static` (including `--mem-fraction-static`), `max_total_tokens` or `kv_cache_bytes`, and none of the settings the profile writes. Moving the pipeline to another GPU with `--<stage>.gpu` keeps the profile, and the replicas follow it.
+
+`sgl-omni config resolve --model-path <model>` prints the config a launch on the same host would use, and `sgl-omni config explain processes.<process>.num_replicas --model-path <model>` names the measured profile as the source of the count. The profiles live in `sglang_omni/mps/replica_profiles.py`.
+
+| Model | Default replicas | Goodput at 0.5 / 1 / 3 s | One replica at 0.5 / 1 / 3 s | More replicas for a looser target |
+|---|---:|---:|---:|---|
+| Qwen3-TTS 1.7B Base | 9 | 459 / 459 / 459 | 54 / 86 / 86 | |
+| Qwen3-TTS 1.7B CustomVoice | 7 | 444 / 444 / 444 | 131 / 131 / 131 | 8 at 1 and 3 s: 461 |
+| MOSS-TTS Local Transformer v1.5 | 5 | 163 / 163 / 163 | 46 / 73 / 73 | |
+| MOSS-TTS v1.5 | 2 | 77 / 99 / 111 | 33 / 50 / 67 | 3 at 1 s: 100 |
+| Ming-3.0-tts 0.5B | 2 | 83 / 100 / 100 | 33 / 50 / 55 | 3 at 1 s: 100, 6 at 3 s: 113 |
+| Fish Audio Drama 3 | 2 | 45 / 53 / 57 | 26 / 34 / 34 | |
+| Whisper large-v3 | 6 | 1110 / 1110 / 1110 | 268 / 268 / 268 | 12 at 1 and 3 s: 1117 |
+| Qwen3-ASR 1.7B | 5 | 2008 / 2008 / 2008 | 923 / 923 / 923 | |
+| MOSS-Transcribe-Diarize | 7 | 1854 / 1993 / 1993 | 510 / 510 / 510 | |
+| Nemotron 3.5 ASR Streaming 0.6B | 8 | 1224 / 1359 / 1359 | 205 / 205 / 227 | 14 at 1 and 3 s: 1373 |
+
+Goodput is audio seconds per second: generated audio for TTS, transcribed input audio for ASR. For TTS the latency is the p99 stall-free start, the time from a request's arrival to its first audio packet plus the smallest client buffer that plays the rest without a stall. For ASR it is the p99 request latency from arrival. The one-replica column is one replica with the per-replica settings of the measured configs, such as at most 16 running requests. It is not the model's own config, one replica on the whole GPU with the engine's default concurrency, which this table did not measure; the paragraph after the methods compares the Whisper, Qwen3-ASR and MOSS-Transcribe-Diarize defaults with it.
+
+The default is the count with the most audio within the strictest target, 0.5 s. It keeps at least 88% of the best count's audio at 1 s and 3 s, the lowest being Ming-3.0-tts at 3 s, so one default holds for all three targets. `examples/mps_dp/b200/` has every measured config as `<model>_b200_dp<N>.yaml`, the defaults and the larger counts in the last column; `sgl-omni serve --config <file>` serves one as written. A file is also the way to change one setting and keep the others, because a flag that sets one of the settings above drops the whole profile.
+
+Every count from 1 to the most that fit on the GPU was served at eight or more open-loop Poisson arrival rates, 1,024 requests per rate, once for each of three arrival seeds. The requests come from the SeedTTS evaluation set, and the ASR models transcribe its reference clips. Each replica admits up to 16 running requests. A rate counts when at most 1% of its requests fail and the backlog does not grow: the median latency of the last quarter of requests is at most 1.15 times that of the second quarter. A count's goodput is the most audio among its counted rates whose p99 latency meets the target, averaged over the three seeds. Each count in the table, the default at 0.5 s and a looser target's count at that target, is within 90% of the best count on every seed. Every rate sent the same 1,024 clips, and Whisper, Qwen3-ASR and MOSS-Transcribe-Diarize cache their audio encoder's output by the decoded waveform, so a clip that a replica had seen before skipped its encoder: the goodputs of these three models in this table include those requests, which a server gets only when audio repeats, and so do the ones in the other sections, except those measured with a waveform of its own for every request, which are MOSS-Transcribe-Diarize on an H200, an H100 and an RTX 4090 D, and Whisper large-v3 on an H100. Nemotron 3.5 ASR keeps no such cache, only each streaming session's state, so its rows are not affected.
+
+Measured again on main d36c1c37a with a waveform of its own for every request, so that no encoder cache hit, each of these three defaults served more than the model's own config (`--mps off`) on every arrival seed at 0.5 s: Whisper large-v3's 6 replicas 406 / 427 / 367 against 220 / 296 / 306, Qwen3-ASR 1.7B's 5 replicas 2011 / 2180 / 1923 against 906 / 992 / 844, and MOSS-Transcribe-Diarize's 7 replicas 1550 / 1187 / 1374 against 723 / 744 / 791, the last two with their default DFlash drafts in both configs. At 1 and 3 s, Qwen3-ASR served 2038 on average against 988 and 1069, and MOSS-Transcribe-Diarize 1651 against 888 at both. Whisper served 498 and 518 against 437 and 506, behind on the second seed at both, 427 against 429 and 569: at every rate above 87 requests/s, more than 1% of that seed's requests were turned away by the replicas' 16-request queues, while the model's own config has no queue cap and failed none. Each config ran pinned to 16 CPU threads of its GPU's NUMA node, with other tenants on the host's other six GPUs.
+
+The Nemotron 3.5 ASR profile caps `OMP_NUM_THREADS`, `MKL_NUM_THREADS` and `OPENBLAS_NUM_THREADS` at 4 in the stage environment, as measured. Under the runtime's default thread plan, which sets only `OMP_NUM_THREADS`, each replica process grew to 130 to 140 threads on the 288-core host, and in a closed-loop pass at 16 requests in flight per replica, 12 replicas served 31 requests/s against 239 with the caps. The cap is not a general setting: it slowed MOSS-TTS Local Transformer by 36% at its default 5 replicas. A thread variable set in the parent environment still wins over the profile's.
+
+CosyVoice3 has no profile: its speech tokenizer runs on onnxruntime-gpu, whose 1.32.0 build has no sm_100 kernels, so it did not serve on the B200 without a local change that moves the tokenizer to the CPU.
+
+The measurements used sglang-omni 8848e500, sglang 0.5.23, torch 2.14.1 with CUDA 13.0 and NVIDIA driver 590.48.01. The host had 288 CPU cores, its other seven GPUs ran other measurements at the same time, and replicas were not pinned to cores. A new GPU model gets its defaults the same way: measure it, then add its entries to `sglang_omni/mps/replica_profiles.py` and its configs to `examples/mps_dp/<gpu>/`, which `tests/unit_test/mps/test_mps_replica_profiles.py` keeps equal.
+
+## Default replica counts on an RTX 4090 D
+
+On a 24 GB NVIDIA GeForce RTX 4090 D, NVML reporting 24,564 MiB, `sgl-omni serve --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize` serves 2 replicas under native MPS, under the same conditions as on a B200, and so does `nvidia/nemotron-3.5-asr-streaming-0.6b`. Qwen3-ASR 1.7B keeps its own config there, one replica with the engine's default concurrency, because no replica count beat it, and so does CosyVoice3, where two replicas did not beat one. `examples/mps_dp/rtx4090d/` has the measured configs.
+
+| Model | Model's own config | Best replica count | Goodput of that count |
+|---|---:|---:|---:|
+| Qwen3-ASR 1.7B | 1571 / 1398 | 2 at 32 running requests each | 1132 / 1161 |
+| MOSS-Transcribe-Diarize | 209 / 238 / 189 | 2 | 246 / 237 / 227 |
+| Nemotron 3.5 ASR Streaming 0.6B | 100 / 103 / 0 | 2 | 293 / 303 / 289 |
+
+Goodput is audio seconds per second of transcribed input audio at a p99 request latency from arrival of at most 0.5 s, one value per arrival seed, counted with the rules of the B200 table. Unlike the B200 table, the comparison here includes the model's own config. MOSS-Transcribe-Diarize was measured on main 7ac7e3f22 with a waveform of its own for every request, so that its encoder cache never hit, and with its default DFlash draft in both configs. Its 2 replicas served 1.12 times the model's own config at 0.5 s, tying on the second seed at 237 against 238, 1.02 times at 1 s and 1.15 times at 3 s, ahead there on every seed (383 / 397 / 387 against 334 / 347 / 330). Each of its replicas keeps the engine's 64 running requests and no queue cap, with a 32,768 token KV pool. In the search, which sent the same clips at every rate, 3 replicas with the B200 caps of 16 and 16 rejected requests from 100 requests/s and served less than one replica of the model's own config. Qwen3-ASR runs its default DFlash draft, so two replicas fit only at 32 running requests each. For CosyVoice3, at the same per replica caps, two replicas served 17.7 and 26.8 audio s/s of generated audio at a p99 stall-free start of 1 and 3 s, against 17.8 and 26.9 for one. Nemotron 3.5 ASR's 2 replicas run without the B200 thread caps and also beat its own config on every seed at 1 and 3 s (362 against 123 at both).
+
+The measurements used sglang-omni a385eac6, and main 7ac7e3f22 for MOSS-Transcribe-Diarize, with sglang 0.5.23, torch 2.14.1 with CUDA 13.0 and NVIDIA driver 595.58.03. The host's other GPUs ran other measurements at the same time. Each Nemotron and MOSS-Transcribe-Diarize cell ran on 16 CPU threads of its GPU's NUMA node; the Qwen3-ASR and CosyVoice3 replicas were not pinned to cores.
+
+## Default replica counts on an H200
+
+On a 141 GB NVIDIA H200, NVML reporting 143,771 MiB, the models below serve several replicas under native MPS, under the same conditions as on a B200. `examples/mps_dp/h200/` has the measured configs.
+
+| Model | Model's own config | Default replicas | Goodput of that count |
+|---|---:|---:|---:|
+| Qwen3-TTS 1.7B Base | 152 / 154 / 183 | 6 | 318 / 331 / 317 |
+| MOSS-Transcribe-Diarize | 908 / 1027 / 889 | 2 | 1159 / 909 / 1088 |
+
+Goodput is one value per arrival seed at 0.5 s, counted as in the RTX 4090 D table: p99 request latency for MOSS-Transcribe-Diarize, p99 stall-free start of generated audio for Qwen3-TTS. Qwen3-TTS beats the model's own config (`--mps off`) on every seed at 0.5, 1 and 3 s, and each of its stages keeps its B200 budget in GB. MOSS-Transcribe-Diarize was measured with a waveform of its own for every request, so its encoder cache never hit, and with its default DFlash draft in both configs. Its 2 replicas served 1.12 times the model's own config at 0.5 s and 1.18 times at 1 and 3 s, where they are ahead on every seed (1394 / 1320 / 1294 against 1079 / 1189 / 1140); at 0.5 s the second seed, 909 against 1027, is within one step of the rate grid. Each MOSS-Transcribe-Diarize replica keeps the engine's 64 running requests and no queue cap, with the GPU's memory split evenly. In the search, which sent the same clips at every rate, 4 replicas with the B200 caps of 16, 16 and a 16,384 token pool served less than the model's own config at 0.5 s, and 4 replicas on the engine's own settings lost to it on two seeds. Other models keep their own config on an H200 until they have been measured there.
+
+The Qwen3-TTS measurements used sglang-omni a385eac6 and the MOSS-Transcribe-Diarize ones main 96e99a8cc, both with sglang 0.5.23, torch 2.14.1 with CUDA 13.0 and NVIDIA driver 595.71.05, with other tenants on the host's other GPUs. Each cell ran on 16 CPU threads of its GPU's NUMA node.
+
+Measured on main d36c1c37a against the model's own config (`--mps off`), three more models serve several replicas by default on an H200, and Ming-3.0-tts 0.5B keeps its own config there.
+
+| Model | Model's own config | Default replicas | Request limits per replica | Goodput of that count |
+|---|---:|---:|---|---:|
+| MOSS-TTS Local Transformer v1.5 | 53 / 54 / 40 | 4 | 16 running, 16 queued | 120 / 136 / 129 |
+| Nemotron 3.5 ASR Streaming 0.6B | 115 / 130 / 0 | 6 | 16 operations at a time, 4 threads | 640 / 666 / 631 |
+| Qwen3-TTS 1.7B CustomVoice | 252 / 259 / 273 | 3 | the engine's own | 407 / 412 / 407 |
+
+Goodput is counted as in the table above, one value per arrival seed at 0.5 s: p99 request latency for Nemotron, p99 stall-free start of generated audio for the TTS models. The 0 is a seed on which the model's own config missed 0.5 s at the lowest rate measured. Each default also beats the model's own config on every seed at 1 and 3 s. MOSS-TTS Local and Nemotron keep each stage's B200 budget in GB. Nemotron's 16 limits the operations each replica runs at a time, such as transcription requests and appends to streaming sessions; open streaming sessions keep the engine's limit of 64. At that budget 5 MOSS-TTS Local replicas do not fit on the GPU, and 3 served 131 / 134 / 117, about as much as 4 at 0.5 s but less at 1 and 3 s, 137 and 160 against 146 and 173 on average. Nemotron as 4, 5, 7 and 8 replicas served 559, 606, 588 and 581 at 0.5 s on average, against 646 for 6; at 1 and 3 s, 7 replicas served the most, 959 against 873 for 6. Each Qwen3-TTS CustomVoice replica keeps the engine's own limits of 64 running and 64 queued requests, and the 3 replicas split the GPU's memory; 6 replicas with the B200 budget and limits served 323 / 312 / 347. Ming-3.0-tts 0.5B as 2 replicas with the B200 limits served 29 / 33 / 29 at 0.5 s against its own config's 32 / 33 / 32, and 3 replicas met 0.5 s at no rate, although both served more than its own config at 1 and 3 s, for example 73 / 74 / 73 against 50 / 52 / 55 for 3 replicas at 3 s.
+
+These measurements used sglang-omni d36c1c37a, sglang 0.5.23, torch 2.14.1 with CUDA 13.0 and NVIDIA driver 595.71.05. Each config ran pinned to 16 CPU threads of its GPU's NUMA node, with the other configs of this measurement on three other GPUs of the host at the same time.
+
+## Default replica counts on an H100
+
+On an 80 GB NVIDIA H100, NVML reporting `NVIDIA H100 80GB HBM3` with 81,559 MiB, `sgl-omni serve --model-path <model>` serves each model below as several replicas under native MPS, under the same conditions as on a B200. A search on sglang-omni 8848e500 compared every replica count that fits with the model's own config, one replica on the whole GPU with the model's own request limits, and a count is the default only if it served more audio than that config on every arrival seed at 0.5 s. The table measures each default again on main, against the model's own config (`--mps off`). `examples/mps_dp/h100/` has each default as `<model>_h100_dp<N>.yaml`.
+
+| Model | Default replicas | Request limits per replica | Goodput at 0.5 / 1 / 3 s | Model's own config at 0.5 / 1 / 3 s |
+|---|---:|---|---:|---:|
+| Ming-3.0-tts 0.5B | 2 | 16 running, 16 queued | 44 / 71 / 81 | 37 / 52 / 60 |
+| Nemotron 3.5 ASR Streaming 0.6B | 6 | 16 operations at a time, 4 threads | 829 / 990 / 990 | 160 / 189 / 262 |
+
+Goodput and the rules that count a rate are those of the B200 table, averaged over three arrival seeds. On main, each default beats the model's own config on every seed at 0.5, 1 and 3 s; the closest is Ming-3.0-tts 0.5B at 0.5 s, 44 against 40 on one seed. In the search, each default also kept at least 92% of the best count's audio at 1 and 3 s, the lowest being Nemotron 3.5 ASR at 1 s, where 7 replicas served 1081.
+
+MOSS-Transcribe-Diarize keeps its own config on an H100. Measured on main 38e8a268e with a waveform of its own for every request, so that its encoder cache never hit, and with its default DFlash draft in both configs, 2 replicas on the engine's own request limits served 1117 / 976 / 942 at 0.5 s against 1158 / 1077 / 1223 for the model's own config, behind it on every seed. At 1 and 3 s they served 1273 / 1301 / 1241 against the same 1158 / 1077 / 1223. With the same clips sent at every rate, the same 2 replicas had served 2647 against 1506 at 0.5 s on main c9e8e34e6.
+
+Eight other measured models keep their own config on an H100. Three TTS models served more at 0.5, 1 and 3 s as several replicas, but one instance is faster at the loads of the TTS CI on an H100. The two Qwen3-TTS 1.7B models, as 3 replicas on the engine's own request limits of 64 running and 64 queued requests, served Base 329 / 333 / 333 against 269 / 269 / 269 on main and CustomVoice 419 / 430 / 430 against 317 / 317 / 317. With 16 concurrent streaming requests, the 3 replicas of Base served 29.9 requests/s against the CI gate's 33.0, at a mean latency of 0.53 s against 0.45 s, and at 20 requests/s their median first audio took 47 ms against 33 ms. MOSS-TTS Local Transformer v1.5, as 2 replicas with 16 running and 16 queued requests each, served 100 / 114 / 130 against 54 / 62 / 68, but with 16 concurrent streaming requests the 2 replicas took 0.82 s on average against the gate's 0.79 s. Whisper large-v3 at 4 replicas on the engine's own request limits, measured with a waveform of its own for every request, served 241 / 231 / 203 at 0.5 s against 265 / 276 / 240 for its own config, and less than it at 1 and 3 s as well; with the same clips sent at every rate, it had served 897 against 468 at 0.5 s. In the search, Qwen3-ASR 1.7B at 3 replicas served 2842 against 2768 at 0.5 s, but less than its own config on one seed, 2854 against 2951. For CosyVoice3, the model's own config served 93 / 116 / 120, more than any count at every target. MOSS-TTS v1.5 at 2 replicas missed 0.5 s, which its own config meets at 23, although it served 53 against 43 at 1 s and 75 against 55 at 3 s. Fish Audio Drama 3 was not measured, because only one replica fits in 80 GB.
+
+Each measured config ran pinned to the 16 CPU threads, of the host's 128, on its GPU's NUMA node, so that the configs measured at the same time on the host's other GPUs did not take CPU from it. The search used sglang-omni 8848e500 and the table main c9e8e34e6 with these profiles, both with sglang 0.5.23, torch 2.14.1 with CUDA 13.0 and NVIDIA driver 580.126.20.
 
 ## Shared weights across replicas (opt-in, default off)
 

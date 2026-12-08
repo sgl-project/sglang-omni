@@ -83,6 +83,8 @@ class HookState:
     # Seconds after an append completes at which the control is emitted on the session's output stream.
     emit_after_s: float
     reply_ms: float
+    # note (luojiaxuan): Seconds between the reply's turn.started and its audio, the reply's first-audio latency.
+    reply_after_s: float
 
 
 def number_param(params: Mapping[str, object], key: str, default: float) -> float:
@@ -133,6 +135,7 @@ def read_hook_state(
         emit_control=text_param(params, "emit_control"),
         emit_after_s=number_param(params, "emit_after", 0),
         reply_ms=number_param(params, "emit_reply_ms", 0),
+        reply_after_s=number_param(params, "emit_reply_after", 0),
     )
 
 
@@ -202,7 +205,10 @@ class Hooks(SessionHooks):
             else:
                 pass
             if state.reply_ms and state.count == 1:
-                for emitted in reply_chunks(state.reply_ms):
+                started, *reply = reply_chunks(state.reply_ms)
+                context.emit(started)
+                time.sleep(state.reply_after_s)
+                for emitted in reply:
                     context.emit(emitted)
                 payload.data = {"count": state.count}
                 return payload
@@ -299,15 +305,15 @@ class LoudnessDetector:
         self.config = config
         self.is_speech = False
         self.last_speech_offset = 0
-        self.samples = 0
+        self.samples_consumed = 0
 
     def boundaries(self, pcm: bytes) -> list[tuple[bool, int]]:
         loud = any(pcm)
-        found = [] if loud == self.is_speech else [(loud, self.samples)]
+        found = [] if loud == self.is_speech else [(loud, self.samples_consumed)]
         self.is_speech = loud
-        self.samples += len(pcm) // 2
+        self.samples_consumed += len(pcm) // 2
         if loud:
-            self.last_speech_offset = self.samples
+            self.last_speech_offset = self.samples_consumed
         else:
             pass
         return found
@@ -315,7 +321,7 @@ class LoudnessDetector:
     def reset(self) -> None:
         self.is_speech = False
         self.last_speech_offset = 0
-        self.samples = 0
+        self.samples_consumed = 0
 
 
 def make_vad_scheduler(name: str, events: Queue[StageEvent]) -> SessionScheduler:

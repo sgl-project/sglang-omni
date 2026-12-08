@@ -70,6 +70,17 @@ engine and vocoder share `pipeline` on the same GPU. Custom layouts that
 combine the CUDA encoder with another CUDA stage are rejected at configuration
 validation; CPU encoding does not have this restriction.
 
+## Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). Run the server from the repository root on one Ascend 910B so it can read the [voice cloning](#voice-cloning) clips in `docs/_static/audio`.
+
+```bash
+sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+```
+
 ## Synthesizing Speech
 
 ### Zero-shot
@@ -213,7 +224,9 @@ actual stream sample rate, channel count, and bit depth. Higgs defaults
 flushes the corresponding delayed-code rows at row 27. Clients can still set
 another value, including `0` to use the steady chunk size from the start. The
 producer and vocoder share the effective value, and it controls only the first
-chunk. Follow-up chunks return to the normal Higgs streaming window.
+chunk.
+
+After the first flush, both the producer and vocoder advance by `stream_followup_stride` delayed-code rows (75 by default). The default non-final flush positions are rows 27, 102, and 177. With four holdback frames, the corresponding audio chunks contain 20, 71, and 75 new codec frames; the second audio chunk is shorter because holdback starts after the first chunk. A final flush emits the remaining audio.
 
 2. Use Python
 

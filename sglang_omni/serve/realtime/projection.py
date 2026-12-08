@@ -21,9 +21,12 @@ from sglang_omni.serve.realtime.control import (
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    FunctionCallFinished,
     InputTranscription,
     OutputEvent,
+    PluginChunk,
     ResponseFinished,
+    ResponseHeard,
     ResponseProgress,
     ResponseStarted,
     ResponseStatus,
@@ -35,10 +38,12 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.schema import (
     AudioConfig,
+    FunctionTool,
     GrantedCapabilities,
     SessionExtension,
     SessionType,
     TailPolicy,
+    ToolChoice,
 )
 
 
@@ -81,6 +86,8 @@ class WireSession(TypedDict, total=False):
     instructions: str
     output_modalities: list[str]
     audio: AudioConfig
+    tools: list[FunctionTool]
+    tool_choice: ToolChoice
     sglang: GrantedSessionExtension
 
 
@@ -109,7 +116,7 @@ class ServerEvent(TypedDict, total=False):
     type: str
     event_id: str
     response: WireResponse
-    response_id: str
+    response_id: str | None
     item_id: str
     output_index: int
     content_index: int
@@ -132,6 +139,15 @@ class ServerEvent(TypedDict, total=False):
     tail_policy: TailPolicy
     text_end: int
     audio_ms: float
+    call_id: str
+    name: str
+    arguments: str
+    modality: str
+    format: str
+    t_start_ms: float
+    duration_ms: float
+    payload: dict[str, object] | None
+    payload_b64: str
 
 
 def project_output(
@@ -206,6 +222,16 @@ def project_output(
         else:
             pass
         return server_event
+    elif isinstance(event, FunctionCallFinished):
+        return dict(
+            type="response.function_call_arguments.done",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            output_index=event.output_index,
+            call_id=event.call_id,
+            name=event.name,
+            arguments=event.arguments,
+        )
     elif isinstance(event, ResponseProgress):
         return dict(
             type="sglang.response.progress",
@@ -215,6 +241,15 @@ def project_output(
             content_index=0,
             text_end=event.text_end,
             audio_ms=event.audio_ms,
+        )
+    elif isinstance(event, ResponseHeard):
+        return dict(
+            type="sglang.response.heard",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            output_index=0,
+            content_index=0,
+            text_end=event.text_end,
         )
     elif isinstance(event, TurnFailure):
         return dict(
@@ -233,6 +268,22 @@ def project_output(
             item_id=event.item_id,
             audio_end_ms=event.audio_end_ms,
         )
+    elif isinstance(event, PluginChunk):
+        server_event = dict(
+            type="sglang.output_chunk",
+            response_id=event.response_id,
+            modality=event.modality,
+            format=event.format,
+            t_start_ms=event.t_start_ms,
+            duration_ms=event.duration_ms,
+        )
+        if isinstance(event.payload, bytes):
+            server_event["payload_b64"] = base64.b64encode(event.payload).decode(
+                "ascii"
+            )
+        else:
+            server_event["payload"] = event.payload
+        return server_event
     elif isinstance(event, InputTranscription) and event.is_final:
         return dict(
             type="conversation.item.input_audio_transcription.completed",

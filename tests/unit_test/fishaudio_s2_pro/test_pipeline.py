@@ -21,6 +21,7 @@ import soundfile
 import torch
 from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.runtime_context import get_context, get_exec, publish
+from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.fishaudio_s2_pro import stages as s2pro_stages
 from sglang_omni.models.fishaudio_s2_pro.config import S2ProPipelineConfig
@@ -45,6 +46,7 @@ from sglang_omni.models.fishaudio_s2_pro.tokenizer import (
     S2ProTokenizerAdapter,
 )
 from sglang_omni.scheduling.reference_encoder import ReferenceEncodeService
+from sglang_omni.serve.openai_errors import is_bad_request_error
 from tests.unit_test.fixtures.fish_fakes import (
     FakeFishTokenizer,
     make_s2pro_payload,
@@ -53,6 +55,8 @@ from tests.unit_test.fixtures.fish_fakes import (
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 from tests.unit_test.pipeline.helpers import build_compiled_process_topology
 from tests.unit_test.scheduling.test_reference_encoder import wait_for_merged
+
+REAL_SAMPLING_VERIFY = SamplingParams.verify
 
 
 @pytest.fixture(autouse=True)
@@ -82,7 +86,7 @@ def cuda_platform_for_engine_builder_tests(
     monkeypatch.setattr(
         fish_engine,
         "current_platform",
-        SimpleNamespace(is_npu=lambda: False),
+        SimpleNamespace(is_musa=lambda: False, is_npu=lambda: False),
     )
 
 
@@ -644,13 +648,20 @@ def test_fish_direct_builder_normalizes_explicit_tokenizer_invariants() -> None:
     assert all(type(token_id) is int for token_id in req_data.req.eos_token_ids)
 
 
-@pytest.mark.parametrize("top_k", [0, 31])
-def test_fish_tts_rejects_top_k_outside_graph_width(top_k: int) -> None:
+@pytest.mark.parametrize("top_k", [-2, 0, 31])
+def test_fish_tts_rejects_top_k_outside_graph_width(
+    top_k: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SamplingParams, "verify", REAL_SAMPLING_VERIFY)
     tokenizer = FakeFishTokenizer()
     state = make_s2pro_state(top_k=top_k)
 
-    with pytest.raises(ValueError, match="S2-Pro top_k must be -1 or between 1 and 30"):
+    with pytest.raises(
+        ValueError, match="S2-Pro top_k must be -1 or between 1 and 30"
+    ) as refusal:
         build_sglang_tts_request(state, tokenizer, request_id="bad-top-k")
+
+    assert is_bad_request_error(RuntimeError(str(refusal.value)))
 
     with pytest.raises(ValueError, match="S2-Pro top_k must be -1 or between 1 and 30"):
         S2ProSGLangRequestData(
@@ -905,6 +916,7 @@ def run_s2pro_engine_with_fake_buffers(
     sm_version: int | None = 90,
     flashinfer_available: bool = True,
     server_args_overrides: dict[str, object] | None = None,
+    enable_async_decode: bool = False,
 ) -> SimpleNamespace:
     stages = importlib.import_module("sglang_omni.models.fishaudio_s2_pro.stages")
     from sglang_omni.models.fishaudio_s2_pro import bootstrap as fish_bootstrap
@@ -944,6 +956,7 @@ def run_s2pro_engine_with_fake_buffers(
         def init_cuda_graphs(self) -> None:
             assert get_exec().graph.enable_torch_compile is False
             assert get_exec().graph.torch_compile_max_bs == 64
+            assert self.model.async_decode_state_enabled is enable_async_decode
             init_graph_calls.append(True)
 
     class FakeWorker:
@@ -1079,6 +1092,7 @@ def run_s2pro_engine_with_fake_buffers(
         device="cuda",
         gpu_id=0,
         server_args_overrides=server_args_overrides,
+        enable_async_decode=enable_async_decode,
     )
     return SimpleNamespace(
         scheduler=scheduler,
@@ -1089,16 +1103,20 @@ def run_s2pro_engine_with_fake_buffers(
     )
 
 
+@pytest.mark.parametrize("enable_async_decode", [False, True])
 def test_s2pro_engine_disables_generic_compile_after_local_compile(
     run_s2pro_engine,
+    enable_async_decode: bool,
 ) -> None:
-    result = run_s2pro_engine()
+    result = run_s2pro_engine(enable_async_decode=enable_async_decode)
     scheduler = result.scheduler
     build_kwargs = result.build_kwargs
 
     # note (Gaokai): the Fish migration hinges on make_adapters() saving the
     # third adapter and extra_scheduler_kwargs() passing it into OmniScheduler.
     assert callable(scheduler.stream_output_builder)
+    assert scheduler.enable_async_decode is enable_async_decode
+    assert scheduler.async_decode_resolve_before_prefill is True
     assert build_kwargs["attention_backend"] == "fa3"
     assert build_kwargs["enable_torch_compile"] is True
     assert build_kwargs["max_running_requests"] == 64

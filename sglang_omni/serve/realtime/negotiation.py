@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from pydantic import ValidationError
 
 from sglang_omni.serve.realtime.schema import (
+    DEFAULT_MAX_TAIL_UNITS,
     GrantedCapabilities,
     SessionConfiguration,
     SessionState,
@@ -29,14 +30,26 @@ def merge_config(
 
 
 def admission_fields(
-    config: SessionConfiguration, *, hot_instructions: bool
+    config: SessionConfiguration, *, capabilities: Capabilities
 ) -> SessionConfiguration:
     """Fields fixed once the session is OPEN; everything else may be hot-updated."""
     admission_config = copy.deepcopy(config)
     admission_config.pop("output_modalities", None)
     admission_config.get("audio", {}).get("input", {}).pop("turn_detection", None)
-    if hot_instructions:
+    admission_config.pop("tools", None)
+    admission_config.pop("tool_choice", None)
+    if capabilities.supports_instruction_updates:
         admission_config.pop("instructions", None)
+    else:
+        pass
+    if capabilities.supports_sampling_updates:
+        extension = admission_config.get("sglang", {})
+        extension.pop("sampling", None)
+        # Note (ruoyu): A session opened without sglang must compare equal to one whose only sglang field was sampling.
+        if not extension:
+            admission_config.pop("sglang", None)
+        else:
+            pass
     else:
         pass
     return admission_config
@@ -66,10 +79,9 @@ class SessionNegotiation:
             raise ProtocolError(
                 "invalid_request", "invalid session configuration", location
             ) from exc
-        hot_instructions = self.capabilities.supports_instruction_updates
         if state == "OPEN" and admission_fields(
-            candidate, hot_instructions=hot_instructions
-        ) != admission_fields(current, hot_instructions=hot_instructions):
+            candidate, capabilities=self.capabilities
+        ) != admission_fields(current, capabilities=self.capabilities):
             raise ProtocolError("invalid_state", "session field is frozen")
         elif (
             "instructions" in candidate
@@ -82,6 +94,18 @@ class SessionNegotiation:
             raise ProtocolError("invalid_request", "model differs from deployment")
         elif candidate.get("type", "realtime") != "realtime":
             raise ProtocolError("invalid_request", "session type is unavailable")
+        elif any(
+            tool["name"] not in self.capabilities.function_names
+            for tool in candidate.get("tools", [])
+        ):
+            raise ProtocolError(
+                "not_applicable", "function is unavailable", "session.tools"
+            )
+        elif candidate.get("tool_choice", "auto") != "auto":
+            # note (cuzmi): The model alone decides when it calls a function, so a client can neither require a call nor rule one out.
+            raise ProtocolError(
+                "not_applicable", "tool choice is unavailable", "session.tool_choice"
+            )
         else:
             pass
         self.validate_audio(candidate)
@@ -145,6 +169,21 @@ class SessionNegotiation:
 
     def validate_extension(self, candidate: SessionConfiguration) -> None:
         extension = candidate.get("sglang", {})
+        finish_mode = extension.get("finish_mode", "input_end")
+        if finish_mode == "natural" and not self.capabilities.supports_natural_finish:
+            raise ProtocolError(
+                "not_applicable",
+                "natural finish is unavailable",
+                "session.sglang.finish_mode",
+            )
+        elif "max_tail_units" in extension and finish_mode != "natural":
+            raise ProtocolError(
+                "invalid_request",
+                "max_tail_units requires natural finish",
+                "session.sglang.max_tail_units",
+            )
+        else:
+            pass
         unsupported_sampling = set(extension.get("sampling", {})) - set(
             self.capabilities.sampling_parameters
         )
@@ -153,6 +192,14 @@ class SessionNegotiation:
                 "not_applicable",
                 f"unsupported sampling parameters: {', '.join(sorted(unsupported_sampling))}",
                 "session.sglang.sampling",
+            )
+        else:
+            pass
+        if "voice" in extension and extension["voice"] not in self.capabilities.voices:
+            raise ProtocolError(
+                "not_applicable",
+                "voice is unavailable",
+                "session.sglang.voice",
             )
         else:
             pass
@@ -235,6 +282,15 @@ class SessionNegotiation:
         else:
             pass
         granted["microturn_ms"] = None
+        if self.capabilities.supports_natural_finish:
+            extension = candidate.setdefault("sglang", {})
+            extension.setdefault("finish_mode", "input_end")
+            if extension["finish_mode"] == "natural":
+                extension.setdefault("max_tail_units", DEFAULT_MAX_TAIL_UNITS)
+            else:
+                pass
+        else:
+            pass
         if granted_modalities != requested_modalities:
             granted["rejections"].append(
                 dict(

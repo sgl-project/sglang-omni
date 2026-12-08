@@ -1,6 +1,7 @@
 """Realtime output delivery and completion state."""
 
 import asyncio
+import json
 import math
 from collections import deque
 from dataclasses import dataclass, replace
@@ -9,9 +10,10 @@ from sglang_omni.serve.realtime.control import Closed, Failure
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
-    ContextLimitError,
+    FunctionCallFinished,
     InputTranscription,
     OutputEvent,
+    PluginChunk,
     ResponseEvent,
     ResponseFinished,
     ResponseProgress,
@@ -22,7 +24,9 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.types import (
     PCM16_BYTES_PER_SAMPLE,
+    ContextLimitError,
     Envelope,
+    OutputBudgetError,
     RuntimeLimits,
     Unit,
 )
@@ -40,6 +44,12 @@ def envelope_size_bytes(envelope: Envelope) -> int:
         event, (TextDelta, TextFinished, ResponseFinished, InputTranscription)
     ):
         return len(event.text.encode()) + ENVELOPE_BYTES
+    elif isinstance(event, FunctionCallFinished):
+        return len(event.arguments.encode()) + ENVELOPE_BYTES
+    elif isinstance(event, PluginChunk) and isinstance(event.payload, bytes):
+        return math.ceil(len(event.payload) / 3) * 4 + ENVELOPE_BYTES
+    elif isinstance(event, PluginChunk):
+        return len(json.dumps(event.payload).encode()) + ENVELOPE_BYTES
     else:
         return ENVELOPE_BYTES
 
@@ -75,7 +85,7 @@ class OutputBuffer:
     def enqueue(self, envelope: Envelope) -> None:
         size_bytes = envelope_size_bytes(envelope)
         if self.queued_bytes + size_bytes > self.limits.max_output_bytes:
-            raise RuntimeError("outbound event budget exhausted")
+            raise OutputBudgetError()
         else:
             pass
         self.append_unbounded(envelope, size_bytes)
@@ -126,6 +136,7 @@ class OutputBuffer:
                 ResponseProgress,
                 AudioFinished,
                 ResponseFinished,
+                FunctionCallFinished,
             ),
         ):
             response_state = self.responses.get(event.response_id)
@@ -133,11 +144,13 @@ class OutputBuffer:
                 raise RuntimeError("response output precedes creation")
             elif response_state.is_terminal:
                 return
+            elif isinstance(event, FunctionCallFinished):
+                # note (cuzmi): A call is an output item of its own, beside the reply's message.
+                pass
             elif response_state.item_id and event.item_id != response_state.item_id:
                 raise RuntimeError("only one message item per response is supported")
             else:
-                pass
-            response_state.item_id = event.item_id
+                response_state.item_id = event.item_id
             if isinstance(event, (TextDelta, TextFinished)):
                 response_text = (
                     response_state.text + event.text
@@ -145,7 +158,7 @@ class OutputBuffer:
                     else event.text
                 )
                 if len(response_text) > self.limits.max_history_chars:
-                    raise ContextLimitError("response text context limit")
+                    raise ContextLimitError()
                 else:
                     pass
                 response_state.text = response_text
@@ -155,6 +168,21 @@ class OutputBuffer:
                 raise RuntimeError("producer emitted invalid PCM16")
             elif isinstance(event, ResponseFinished):
                 response_state.is_terminal = True
+                if event.status == "cancelled":
+                    # Note (ruoyu): The listener stopped this reply, so its audio still waiting for a slow socket must not leave; the socket can hold seconds of it.
+                    self.queued_envelopes = deque(
+                        (envelope, size_bytes)
+                        for envelope, size_bytes in self.queued_envelopes
+                        if not (
+                            isinstance(envelope.event, (AudioDelta, PluginChunk))
+                            and envelope.event.response_id == event.response_id
+                        )
+                    )
+                    self.queued_bytes = sum(
+                        size_bytes for _, size_bytes in self.queued_envelopes
+                    )
+                else:
+                    pass
             else:
                 pass
         else:

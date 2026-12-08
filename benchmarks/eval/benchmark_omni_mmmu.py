@@ -28,7 +28,7 @@ Last verified: 2026-05-04
 
 Accuracy (summary)
 
-| Model      | Config             | accuracy | correct | failed | mc_fallback | Source                                                 |
+| Model      | Config             | accuracy | correct | failed | unparseable | Source                                                 |
 | ---------- | ------------------ | -------- | ------- | ------ | ----------- | ------------------------------------------------------ |
 | Qwen3-Omni | enable_audio=False | 67.89%   | 611/900 | 0      | 22          | PR #411 [H200, V1-pipeline, full-set, c=8, max_tokens=2048]   |
 | Qwen3-Omni | enable_audio=True  | 62.00%   | 31/50   | 0      | 3           | PR #411 [H200, V1-pipeline, 50-sample subset, c=1, max_tokens=2048] |
@@ -55,7 +55,7 @@ Local v1 Pipeline Result (this workspace, 2026-05-01)
 
 Accuracy (summary)
 
-| Model      | Config             | accuracy | correct | failed | mc_fallback | Source                                                       |
+| Model      | Config             | accuracy | correct | failed | unparseable | Source                                                       |
 | ---------- | ------------------ | -------- | ------- | ------ | ----------- | ------------------------------------------------------------ |
 | Qwen3-Omni | enable_audio=False | 67.11%   | 604/900 | 0      | 26          | local v1 sweep [H200, full-set, c=8, max_tokens=2048]       |
 
@@ -118,6 +118,7 @@ class MMMUEvalConfig:
     request_rate: float = float("inf")
     disable_tqdm: bool = False
     enable_audio: bool = False
+    stream: bool = False
     asr_device: str = "cuda:0"
     asr_concurrency: int = DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
     lang: str = "en"
@@ -162,6 +163,7 @@ async def run_mmmu_eval(
         temperature=config.temperature,
         seed=config.seed,
         enable_audio=config.enable_audio,
+        stream=config.stream,
         audio_dir=audio_dir,
     )
 
@@ -193,7 +195,9 @@ async def run_mmmu_eval(
         "max_concurrency": config.max_concurrency,
         "warmup": resolve_warmup(config.warmup, config.max_concurrency),
         "request_rate": config.request_rate,
+        "wall_clock_s": runner.wall_clock_s,
         "enable_audio": config.enable_audio,
+        "stream": config.stream,
         "asr_concurrency": config.asr_concurrency,
         **fingerprint_fields(config.record_fingerprint, base_url),
     }
@@ -236,6 +240,7 @@ def _config_from_args(args: argparse.Namespace) -> MMMUEvalConfig:
         request_rate=args.request_rate,
         disable_tqdm=args.disable_tqdm,
         enable_audio=args.enable_audio,
+        stream=args.stream,
         asr_device=args.asr_device,
         asr_concurrency=args.asr_concurrency,
         lang=args.lang,
@@ -280,6 +285,9 @@ def main() -> None:
         type=str,
         default="qwen3-omni",
         help="Model name for the API request.",
+    )
+    parser.add_argument(
+        "--stream", action="store_true", help="Measure first streamed text."
     )
     parser.add_argument("--output-dir", type=str, default=None)
     parser.add_argument("--max-samples", type=int, default=None)

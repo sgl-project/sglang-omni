@@ -12,7 +12,7 @@ Follow [Installation](../get_started/installation.md), then run the examples
 from the repository root. Use the repository's pinned Transformers version;
 the Nemotron compatibility implementation is included.
 
-For Intel GPUs, follow the [Nemotron 3.5 ASR XPU recipe](../get_started/installation_xpu.md#nemotron-35-asr-speech-to-text-single-xpu).
+For Intel GPUs, follow the [Nemotron 3.5 ASR XPU recipe](../other_platforms/installation_xpu.md#nemotron-35-asr-speech-to-text-single-xpu).
 
 ## Server Configuration
 
@@ -55,6 +55,29 @@ sgl-omni serve \
 Within each scheduler batch, complete-file requests with the same
 `max_new_tokens` value share one model `generate()` call. Different token limits
 are processed in separate batches to preserve each request's output limit.
+
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md),
+then start the single-stage pipeline with the BF16 example:
+
+```bash
+sgl-omni serve \
+  --config examples/configs/nemotron3_5_asr_npu.yaml \
+  --port 8000
+```
+
+The example keeps `enable_encoder_cuda_graph: false` because NPU is not yet in
+the streaming encoder's graph-capture device set, so the encoder runs eager.
+The first request compiles CANN kernels and can take tens of seconds; later
+windows reuse them for the lifetime of the process. On hosts with a small
+system-memory cgroup, serialize TBE compilation with `TBE_PARALLEL_COMPILER=0`
+and `MAX_COMPILE_CORE_NUMBER=1` to avoid compile-process OOM.
+
+Offline transcription and native `/v1/realtime` use the same eager model path;
+add `--enable-realtime` to mount the WebSocket endpoint. Results recorded for
+this model used a single Ascend 910B4 (A2, 32 GB HBM), and every performance
+claim should name the tested SKU.
 
 ## Transcribe Audio
 
@@ -207,11 +230,14 @@ streaming encoder state representation. Offline transcription is unchanged.
 
 ### Streaming encoder CUDA graphs
 
-At startup, CUDA captures every exact subsequent-window batch size from
+At startup, the accelerator captures every exact subsequent-window batch size from
 `min(encoder_graph_max_batch_size, max_batch_size, pool_capacity)` down to 1,
 largest first, in one shared graph memory pool. The defaults capture B8 through
 B1. First windows and uncovered shapes use the pooled eager encoder. Capture
 failures fail startup; set `enable_encoder_cuda_graph=false` to run entirely eager.
+CUDA and Intel XPU both capture. Every other device logs once and runs entirely
+eager, including the accelerators whose platforms do record graphs, until their
+capture is measured.
 
 Graphs update persistent attention, convolution and frame-count state by slot ID.
 History length therefore needs no additional buckets or Python cache packing.

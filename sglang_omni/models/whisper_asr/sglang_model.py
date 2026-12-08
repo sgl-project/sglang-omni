@@ -20,9 +20,10 @@ from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorO
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.mem_cache.memory_pool import KVWriteLoc
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.forward_context import get_attn_backend
 from sglang.srt.model_loader.weight_utils import default_weight_loader
+from sglang.srt.utils.common import async_h2d
 from torch import nn
 from transformers import WhisperConfig
 from transformers.activations import ACT2FN
@@ -30,6 +31,7 @@ from transformers.activations import ACT2FN
 from sglang_omni.models.whisper_asr.encoder_cuda_graph import (
     WhisperEncoderCudaGraphRunner,
 )
+from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTranscript
 
 if TYPE_CHECKING:
     from sglang.srt.managers.schedule_batch import MultimodalDataItem
@@ -70,6 +72,18 @@ class WhisperDecoderLayerNorm(nn.LayerNorm):
         else:
             pass
         return super().forward(hidden_states)
+
+
+def admits_audio(forward_batch: ForwardBatch) -> bool:
+    """Whether this forward brings encoder states to cache for cross-attention.
+
+    Decode and speculative verify read the K/V their request's prefill cached.
+    """
+    return not (
+        forward_batch.forward_mode.is_decode()
+        or forward_batch.forward_mode.is_target_verify()
+        or all(forward_batch.encoder_cached)
+    )
 
 
 def load_projection_shard(
@@ -404,14 +418,15 @@ class WhisperDecoder(nn.Module):
         return hidden_states + self.embed_positions(positions).to(hidden_states.device)
 
 
-class WhisperModel(nn.Module):
+class WhisperDecoderModel(nn.Module):
+    """The decoder side of WhisperModel, for a draft that reads another model's encoder."""
+
     def __init__(
         self,
         config: WhisperConfig,
         quant_config: QuantizationConfig | None = None,
     ) -> None:
         super().__init__()
-        self.encoder = WhisperEncoder(config)
         self.decoder = WhisperDecoder(config, quant_config=quant_config)
 
     @property
@@ -441,6 +456,16 @@ class WhisperModel(nn.Module):
         )
 
 
+class WhisperModel(WhisperDecoderModel):
+    def __init__(
+        self,
+        config: WhisperConfig,
+        quant_config: QuantizationConfig | None = None,
+    ) -> None:
+        super().__init__(config, quant_config=quant_config)
+        self.encoder = WhisperEncoder(config)
+
+
 class WhisperForConditionalGeneration(nn.Module):
     def __init__(
         self,
@@ -458,6 +483,7 @@ class WhisperForConditionalGeneration(nn.Module):
         self.start_layer = 0
         self.end_layer = int(config.decoder_layers) * 2
         self.encoder_graph_runner: WhisperEncoderCudaGraphRunner | None = None
+        self.start_of_transcript: WhisperStartOfTranscript | None = None
 
     def init_encoder_graphs(
         self,
@@ -518,7 +544,7 @@ class WhisperForConditionalGeneration(nn.Module):
         self,
         forward_batch: ForwardBatch,
     ) -> tuple[torch.Tensor | None, list[int] | None]:
-        if forward_batch.forward_mode.is_decode() or all(forward_batch.encoder_cached):
+        if not admits_audio(forward_batch):
             return None, None
         else:
             pass
@@ -538,7 +564,7 @@ class WhisperForConditionalGeneration(nn.Module):
             else:
                 pass
             features.append(torch.cat(item_features, dim=0))
-            encoder_lens.append(int(forward_batch.encoder_lens[index].item()))
+            encoder_lens.append(int(forward_batch.encoder_lens_cpu[index]))
 
         if not features:
             return None, None
@@ -551,7 +577,7 @@ class WhisperForConditionalGeneration(nn.Module):
         forward_batch: ForwardBatch,
     ) -> torch.Tensor | None:
         """Collect pre-LM encoder hiddens into a flat cross-attn tensor."""
-        if forward_batch.forward_mode.is_decode() or all(forward_batch.encoder_cached):
+        if not admits_audio(forward_batch):
             return None
         else:
             pass
@@ -562,7 +588,7 @@ class WhisperForConditionalGeneration(nn.Module):
                 continue
             else:
                 pass
-            encoder_len = int(forward_batch.encoder_lens[index].item())
+            encoder_len = int(forward_batch.encoder_lens_cpu[index])
             for item in mm_input.mm_items:
                 embedding = item.precomputed_embeddings
                 if embedding is None:
@@ -646,6 +672,26 @@ class WhisperForConditionalGeneration(nn.Module):
             forward_batch,
             input_embeds=input_embeds,
         )
+        if self.start_of_transcript is not None and forward_batch.forward_mode in (
+            ForwardMode.EXTEND,
+            ForwardMode.MIXED,
+        ):
+            rows = self.start_of_transcript.extend_rows(forward_batch)
+            if rows.prompt_keys:
+                hidden_rows = async_h2d(
+                    rows.hidden_rows, dtype=torch.int64, device=hidden_states.device
+                )
+                self.start_of_transcript.record(
+                    rows.prompt_keys,
+                    self.start_of_transcript.score(
+                        hidden_states.index_select(0, hidden_rows),
+                        self.lm_head.weight,
+                    ),
+                )
+            else:
+                pass
+        else:
+            pass
         return self.logits_processor(
             input_ids, hidden_states, self.lm_head, forward_batch
         )

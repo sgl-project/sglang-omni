@@ -1,6 +1,10 @@
 // Voice page for a /v1/realtime session (native full duplex or turn based), proxied by playground/realtime/app.py.
-import { DuplexSession } from "./session.js";
+import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
+import { ReplyMediaGate } from "./reply_media_gate.js";
+import { SMPLH_FLAME_MOTION, MotionView, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
+import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 import { Orb } from "./orb.js";
+import { Settings } from "./settings.js";
 
 const JITTER_MS = 300;
 const STATUS_POLL_MS = 5000;
@@ -20,7 +24,7 @@ const INTERRUPT_WINDOW_MS = 1500;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "screen", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView", "motionView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 
 function wsUrl() {
@@ -49,6 +53,20 @@ let captureNode = null;
 let micAnalyser = null;
 let playbackContext = null;
 let playbackNode = null;
+const mediaGate = new ReplyMediaGate({
+  post: (message, transfer) => {
+    // note (ratish): A reply's first audio reaching the playback is the start of its voice, from which the avatar's frames are timed.
+    if (message.type === "push") videoView.voiceStarted(message.responseId);
+    if (message.type === "push") motionView.voiceStarted(message.responseId);
+    playbackNode.port.postMessage(message, transfer);
+  },
+  record: (event) => session.record("local", event),
+  isPageHidden: () => document.hidden,
+});
+const videoView = new VideoFrameView(ui.avatarView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
+registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
+const motionView = new MotionView(ui.motionView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
+registerPluginRenderer(SMPLH_FLAME_MOTION, smplhFlameMotionRenderer(motionView));
 let playbackAnalyser = null;
 let playbackRate = 24000;
 let eventChain = Promise.resolve();
@@ -66,6 +84,12 @@ let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
 let warnTimer = null;
 const orb = new Orb(ui.orbCanvas);
+const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "").replace(/^ws/, "http").replace(/\/v1\/realtime.*$/, "/v1/realtime/capabilities");
+// Note (ruoyu): an empty field is not sent, so a fresh page sends only output_modalities and the profile's prompt and
+// turn detection apply; filled fields are kept per deployment model in this browser until Reset to defaults. No text-only
+// replies: the captions and conversation.item.truncate follow audio playback, so without audio the caption stays faint
+// and a barge-in truncates at 0 ms.
+const settings = new Settings(ui, { capabilitiesUrl, defaultInstructions: window.DEMO_INSTRUCTIONS || "", offersTextOnly: false });
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 
 // Deployment-specific text comes from config.js, so one page serves any duplex model.
@@ -113,6 +137,7 @@ function setButtons() {
   ui.muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
   ui.micOn.hidden = muted;
   ui.micOff.hidden = !muted;
+  settings.lock(call);
 }
 
 // Level (0..1) from an analyser's current time-domain window.
@@ -164,6 +189,10 @@ function render(now) {
   const state = mood(micLevel, modelLevel, now);
   if (state.mood === "speaking") lastSpokeAt = now;
   orb.frame(now, state.level, state.mood);
+  videoView.draw();
+  if (!ui.avatarView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
+  motionView.draw();
+  if (!ui.motionView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
   requestAnimationFrame(render);
@@ -220,7 +249,9 @@ async function pollStatus() {
 }
 
 function renderTranscript() {
-  const text = session ? session.transcript : "";
+  let text = session ? session.transcript : "";
+  // The transcript keeps the text of screen blocks, without the tags around them, when the reply audio skips them.
+  if (session && session.skipsScreenBlocks) text = text.replace(/<\/?screen>/gi, "");
   const paragraphs = text.split("\n").filter((line) => line.trim());
   // Audio-only models never send text; the transcript control appears with the first words.
   ui.transcriptBtn.hidden = !paragraphs.length;
@@ -228,6 +259,8 @@ function renderTranscript() {
     ui.transcript.innerHTML = '<p class="empty">What the model says will appear here.</p>';
     ui.caption.textContent = "";
     delete ui.caption.dataset.key;
+    ui.screen.hidden = true;
+    ui.screen.textContent = "";
     return;
   }
   ui.transcript.replaceChildren(...paragraphs.map((line) => {
@@ -240,13 +273,18 @@ function renderTranscript() {
 }
 
 // The caption shows the latest reply, the part already heard set apart from the rest; a cut reply keeps only the heard part.
+// The screen shows the blocks a played progress point has passed, so it follows playback too.
 function renderHeard() {
+  const screen = session ? session.screen : "";
+  ui.screen.hidden = !screen;
+  if (ui.screen.textContent !== screen) ui.screen.textContent = screen;
   const id = session && session.lastReplyId;
   const reply = id && session.reply(id);
   if (!reply || !reply.text) return;
   const parts = session.captionParts(id);
   const key = `${id}:${parts.heard.length}:${parts.pending.length}`;
   if (ui.caption.dataset.key === key) return;
+  const sameReply = (ui.caption.dataset.key || "").startsWith(`${id}:`);
   ui.caption.dataset.key = key;
   const heard = document.createElement("span");
   heard.className = "heard";
@@ -255,6 +293,22 @@ function renderHeard() {
   pending.className = "pending";
   pending.textContent = parts.pending;
   ui.caption.replaceChildren(heard, pending);
+  // Before the server reports progress the whole reply counts as heard, so the caption stays at its start, where playback starts.
+  const lineHeight = parseFloat(getComputedStyle(ui.caption).lineHeight);
+  let heardBottom;
+  if (reply.progress.length || reply.keptEnd !== null) {
+    heardBottom = heard.getBoundingClientRect().bottom - ui.caption.getBoundingClientRect().top + ui.caption.scrollTop;
+  } else {
+    heardBottom = 0;
+  }
+  // The line after the heard one stays in view too, unless only two lines fit: then the heard line is the last one, clear of both fades.
+  const lookahead = ui.caption.clientHeight >= 3 * lineHeight ? lineHeight : 0;
+  const lineTop = Math.ceil((heardBottom + lookahead - ui.caption.clientHeight) / lineHeight) * lineHeight;
+  const maxTop = ui.caption.scrollHeight - ui.caption.clientHeight;
+  const top = Math.min(Math.max(0, lineTop), maxTop);
+  ui.caption.scrollTo({ top, behavior: sameReply ? "smooth" : "auto" });
+  ui.caption.dataset.above = String(top > 0);
+  ui.caption.dataset.below = String(lookahead > 0 && top < maxTop - 1);
 }
 
 function setSheet(open) {
@@ -317,6 +371,8 @@ function sessionListeners() {
     },
     granted: async () => {
       sessionStart = performance.now();
+      // Note (Junnan Li): Follow before the await, as a reply's audio may arrive while the playback starts.
+      mediaGate.follow(session.pluginOutputPorts, drawsPluginFormat);
       await ensurePlayback(session.outputRate);
       setButtons();
       // One tap starts everything: the microphone follows the grant.
@@ -330,18 +386,24 @@ function sessionListeners() {
       // answer in turns lift the mute at the next response.created; models that
       // stream one response for the whole session lift it once they fall quiet.
       if (mutedResponse) {
+        if (session.turnBased) return;
         mutedQuietMs = rmsOf(samples) < QUIET_RMS ? mutedQuietMs + (samples.length * 1000) / playbackContext.sampleRate : 0;
         if (mutedQuietMs < UNMUTE_QUIET_MS) return;
         mutedResponse = false;
       }
-      playbackNode.port.postMessage({ type: "push", samples, responseId }, [samples.buffer]);
+      mediaGate.audio(samples, responseId);
     },
     response: ({ open, id, status }) => {
       if (open) mutedResponse = false;
+      if (open) mediaGate.open(id);
       awaitingAudio = open;
       setButtons();
       // A cancelled reply stops now; a completed one plays out what is buffered.
-      if (playbackNode && !open) playbackNode.port.postMessage({ type: status === "cancelled" ? "cancel" : "flush", responseId: id });
+      if (playbackNode && !open) mediaGate.end(id, status);
+      if (!open && status === "cancelled") {
+        videoView.drop(id);
+        motionView.drop(id);
+      }
       renderTranscript();
     },
     text: renderTranscript,
@@ -363,6 +425,12 @@ async function connect() {
   renderTranscript();
   warn("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
+  mediaGate.clear();
+  videoView.reset();
+  motionView.reset();
+  ui.motionView.hidden = true;
+  ui.avatarView.hidden = true;
+  ui.orb.hidden = false;
   setButtons();
   let activeSocket = null;
   try {
@@ -370,9 +438,14 @@ async function connect() {
     await ensurePlayback(playbackRate);
     activeSocket = new WebSocket(wsUrl());
     socket = activeSocket;
+    const options = settings.sessionOptions();
     const activeSession = new DuplexSession({
       transport: (event) => activeSocket.send(JSON.stringify(event)),
       now: () => performance.now(),
+      outputModalities: options.outputModalities,
+      instructions: options.instructions,
+      extension: options.extension,
+      turnDetection: options.turnDetection,
       listeners: sessionListeners(),
     });
     session = activeSession;
@@ -403,6 +476,7 @@ async function connect() {
       if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
       if (event.code === 4429) remoteBusy = true;
       if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
+      mediaGate.clear();
       setButtons();
       pollStatus();
     });
@@ -433,7 +507,9 @@ async function startMic() {
   let pendingContext = null;
   const stale = () => generation !== micGeneration || socket !== activeSocket || !isReady();
   try {
-    pendingStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+    pendingStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...settings.micConstraint() }, video: false });
+    // Note (ruoyu): device names are only visible once the microphone permission is granted.
+    settings.refreshDevices().catch(() => {});
     if (stale()) throw new Error("the session changed while the microphone permission was pending");
     pendingContext = new AudioContext({ latencyHint: "interactive" });
     await pendingContext.audioWorklet.addModule("worklet.js");
@@ -482,6 +558,7 @@ async function stopInput() {
 async function closeNow() {
   await stopInput();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+  mediaGate.clear();
   if (session && isOpen()) session.close();
   else if (socket) socket.close();
   setButtons();
@@ -490,7 +567,9 @@ async function closeNow() {
 function interrupt() {
   mutedResponse = true;
   mutedQuietMs = 0;
+  if (session) session.cancelReply();
   if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
+  mediaGate.clear();
   setButtons();
 }
 
@@ -513,20 +592,43 @@ ui.themeBtn.addEventListener("click", () => {
   document.documentElement.dataset.theme = next;
   try { localStorage.setItem("theme", next); } catch {}
 });
+function setPanel(open) {
+  ui.settingsPanel.dataset.open = String(open);
+  ui.settingsBtn.setAttribute("aria-expanded", String(open));
+  if (open) setSheet(false);
+}
+ui.settingsBtn.addEventListener("click", () => setPanel(ui.settingsPanel.dataset.open !== "true"));
+ui.settingsClose.addEventListener("click", () => setPanel(false));
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") setSheet(false);
+  if (event.key === "Escape") {
+    setSheet(false);
+    setPanel(false);
+  }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) mediaGate.pageHidden();
 });
 try {
   const saved = localStorage.getItem("theme");
   if (saved) document.documentElement.dataset.theme = saved;
 } catch {}
 window.addEventListener("beforeunload", () => { if (session && isOpen()) session.close(); });
+// The caption's room changes with the window and with what the stage and the dock show around it.
+new ResizeObserver(() => {
+  delete ui.caption.dataset.key;
+  renderHeard();
+}).observe(ui.caption);
 setInterval(tick, 250);
 setInterval(pollStatus, STATUS_POLL_MS);
 pollStatus();
 setButtons();
 tick();
 requestAnimationFrame(render);
+settings.init().then(() => {
+  // note (ratish): The 20 MB body loads with the page, since a download that began with a call's first motion took the tunnel the call's stream needs and held its motion back for seconds.
+  const ports = (settings.capabilities && settings.capabilities.plugin_output_ports) || [];
+  if (ports.some((port) => port.format === SMPLH_FLAME_MOTION)) motionView.loadBody();
+}).catch((error) => warn(`Settings: ${error.message}`));
 
 ui.traceBtn.addEventListener("click", () => {
   if (!lastSession) return;
