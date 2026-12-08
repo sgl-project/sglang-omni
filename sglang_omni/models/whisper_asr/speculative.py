@@ -135,6 +135,8 @@ class WhisperDraftForCausalLM(WhisperForConditionalGeneration):
         self.start_layer = 0
         self.end_layer = int(config.decoder_layers) * 2
         self.encoder_graph_runner = None
+        # note (zhumengzhiren): the shared forward reads this, and only the target scores <|startoftranscript|>.
+        self.start_of_transcript = None
         # note (wilsonzheng0327): the worker points this at the target's encoder.
         self.target_encoder: AudioEncoder | None = None
 

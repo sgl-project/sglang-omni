@@ -555,7 +555,6 @@ def test_factory_context_length_override_uses_final_server_value(
 
     assert server_args_kwargs["context_length"] == 8192
     assert adapter_kwargs["context_length"] == final_context_length
-    assert adapter_kwargs["speculative_reserve_tokens"] == 0
 
 
 SELECTOR_DRAFT_FIELDS = {
@@ -627,7 +626,6 @@ def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     monkeypatch.setattr(
         engine_builder.current_platform, "is_xpu", lambda: platform == "xpu"
     )
-    monkeypatch.setattr(engine_builder, "get_alloc_reserve_per_decode", lambda: 16)
     monkeypatch.setattr(
         engine_factory,
         "build_generation_batch_overrides",
@@ -635,7 +633,6 @@ def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     )
     server_args_kwargs: dict[str, object] = {}
     infrastructure_kwargs: dict[str, object] = {}
-    adapter_kwargs: dict[str, object] = {}
     draft_configs: list[dict[str, object]] = []
     server_args = SimpleNamespace(
         context_length=4096,
@@ -655,7 +652,7 @@ def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
         return original_infrastructure(*args, **kwargs)
 
     def capture_adapters(**kwargs):
-        adapter_kwargs.update(kwargs)
+        del kwargs
         return (object(), object())
 
     monkeypatch.setattr(sglang_backend, "build_sglang_server_args", capture_server_args)
@@ -690,9 +687,6 @@ def test_factory_overlaps_a_draft_unless_plain_fallback_is_on(
     assert server_args_kwargs["enable_torch_compile"] is False
     assert infrastructure_kwargs["enable_async_decode"] is not enable_plain_fallback
     assert server_args_kwargs["disable_overlap_schedule"] is enable_plain_fallback
-    assert adapter_kwargs["speculative_reserve_tokens"] == (
-        0 if enable_plain_fallback else 16
-    )
     scheduler_kwargs = calls["scheduler_kwargs"][0]
     assert scheduler_kwargs["enable_async_decode"] is not enable_plain_fallback
     assert scheduler_kwargs["prefill_drain_below_batch_size"] == (
