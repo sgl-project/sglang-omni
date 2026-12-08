@@ -1236,7 +1236,6 @@ class OmniScheduler(Generic[RequestDataT]):
         ):
             metrics_reporter.last_gen_throughput = 0.0
             scheduler_stats.decode_sum_seq_lens = 0
-            # note (googs1025): Bypass the idle interval even when the running gauge is already zero.
             metrics_reporter.metrics_collector.last_log_time = float("-inf")
             metrics_reporter._maybe_log_idle_metrics()  # noqa: leading-underscore  # native reporter contract
         else:
