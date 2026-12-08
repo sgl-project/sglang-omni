@@ -56,7 +56,7 @@ from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.preprocessing.video import check_caller_video_budget
 from sglang_omni.profiler.event_recorder import emit as _emit_event
 from sglang_omni.proto import StagePayload
-from sglang_omni.utils.audio import AudioDecodeError
+from sglang_omni.utils.audio import AudioDecodeError, UnsupportedAudioFormatError
 
 logger = logging.getLogger(__name__)
 
@@ -801,6 +801,8 @@ class Qwen3OmniPreprocessor:
                         source_name="Qwen3-Omni",
                         target_sample_rate=audio_target_sr,
                     )
+                except UnsupportedAudioFormatError:
+                    raise
                 except AudioDecodeError as exc:
                     raise ValueError(
                         "Qwen3-Omni could not decode the uploaded audio; "

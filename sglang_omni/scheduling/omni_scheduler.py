@@ -146,7 +146,10 @@ from sglang_omni.scheduling.types import (
     SpecTokensDetailsDict,
     StreamOutputBuilder,
 )
-from sglang_omni.serve.openai_errors import is_bad_request_error
+from sglang_omni.serve.openai_errors import (
+    is_bad_request_error,
+    is_unsupported_media_error,
+)
 from sglang_omni.utils.process import terminate_gpu_worker
 
 logger = logging.getLogger(__name__)
@@ -1733,8 +1736,8 @@ class OmniScheduler(Generic[RequestDataT]):
             pass
 
     def log_request_builder_failure(self, request_id: str, error: Exception) -> None:
-        if is_bad_request_error(error):
-            # note (ruiling): the caller already gets this message with a 400, so the traceback is noise.
+        if is_bad_request_error(error) or is_unsupported_media_error(error):
+            # note (ruiling): the caller already gets this message with a 400 or 415, so the traceback is noise.
             logger.warning(
                 f"OmniScheduler: request builder rejected {request_id}: {error}"
             )

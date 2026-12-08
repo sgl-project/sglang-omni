@@ -10,13 +10,19 @@ import wave
 from pathlib import Path
 from types import ModuleType
 
+import av
 import numpy as np
 import pybase64
 import pytest
 import soundfile as sf
 
+from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.utils import audio
-from sglang_omni.utils.audio import AudioDecodeError, load_audio
+from sglang_omni.utils.audio import (
+    AudioDecodeError,
+    UnsupportedAudioFormatError,
+    load_audio,
+)
 from sglang_omni.utils.g711 import ALAW, MULAW, wrap_g711_as_wav
 
 
@@ -110,6 +116,43 @@ def test_load_audio_soundfile_fallback_error_matches_bad_request_pattern(
         AudioDecodeError, match=r"^Could not decode Fun-ASR audio input$"
     ):
         load_audio(b"not audio data", source_name="Fun-ASR")
+
+
+def aac_m4a_bytes(num_samples: int = 8000, sample_rate: int = 16000) -> bytes:
+    buffer = io.BytesIO()
+    samples = 0.1 * np.sin(np.arange(num_samples, dtype=np.float32) * 0.05)
+    with av.open(buffer, mode="w", format="mp4") as container:
+        stream = container.add_stream("aac", rate=sample_rate, layout="mono")
+        frame = av.AudioFrame.from_ndarray(
+            samples.reshape(1, -1), format="fltp", layout="mono"
+        )
+        frame.sample_rate = sample_rate
+        for packet in [*stream.encode(frame), *stream.encode(None)]:
+            container.mux(packet)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("encoded_audio", "expected_error", "expected_status_code"),
+    [
+        pytest.param(aac_m4a_bytes(), UnsupportedAudioFormatError, 415, id="valid-m4a"),
+        pytest.param(b"not audio data", AudioDecodeError, 400, id="corrupt"),
+    ],
+)
+def test_soundfile_fallback_separates_unsupported_format_from_corrupt_audio(
+    monkeypatch,
+    encoded_audio: bytes,
+    expected_error: type[AudioDecodeError],
+    expected_status_code: int,
+) -> None:
+    """A valid M4A upload was rejected as an invalid file with HTTP 400 when TorchCodec could not load FFmpeg."""
+    monkeypatch.setattr(audio, "check_torchcodec_ready", lambda: False)
+
+    with pytest.raises(AudioDecodeError) as exc_info:
+        load_audio(encoded_audio, source_name="Qwen3-ASR")
+
+    assert type(exc_info.value) is expected_error
+    assert generation_error_status_code(exc_info.value) == expected_status_code
 
 
 def test_load_audio_preserves_wrapped_decoder_oom(monkeypatch) -> None:

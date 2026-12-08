@@ -24,7 +24,11 @@ from sglang_omni.models.nemotron_diarization.streaming import LiveSessions
 from sglang_omni.preprocessing.transcription import resolve_audio_source
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.step_scheduler import StepResult, StepScheduler
-from sglang_omni.utils.audio import AudioDecodeError, load_audio
+from sglang_omni.utils.audio import (
+    AudioDecodeError,
+    UnsupportedAudioFormatError,
+    load_audio,
+)
 from sglang_omni.utils.device import resolve_concrete_device
 
 
@@ -86,6 +90,8 @@ class DiarizationTask:
                     source_name="diarization",
                     target_sample_rate=SAMPLE_RATE,
                 )
+            except UnsupportedAudioFormatError:
+                raise
             except AudioDecodeError as decode_error:
                 raise ValueError(
                     "could not decode the uploaded audio"
