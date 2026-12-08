@@ -92,7 +92,7 @@ Set these under `stages.ellsa2_motion` in `launch.yaml`, or on the command line 
 | `data_path` | `tsinghua-ee/ELLSA2_data` | default | The dataset the style clip is read from, the Hub dataset or a local copy with `testset/style/` and `testset/style_flame/`. |
 | `style` | `r2d_00073` | default | The style clip whose first 612 frames every Session moves like. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
-| `max_open_sessions` | `1` | `64` | Sessions the stage holds, and the most blocks one batch generates. |
+| `max_open_sessions` | `1` | `16` | Sessions the stage holds, and the most blocks one batch generates. |
 | `gpu` | `0` | `0` | GPU of the stage process. |
 
 The port advertises `reply_media_wait_ms = 1000`, the latest a reply's first motion frame is due; the playground holds a reply's audio at most that long.
@@ -103,15 +103,16 @@ Measured on one H100 with the profile, a spoken question over `/v1/realtime` and
 
 | Metric | Value |
 |---|---|
-| Sessions within the 0.8 s block, stage alone, p95 | 64 at 0.16 s, 128 at 0.23–0.27 s, 176 at 0.51–0.68 s |
+| Sessions within the 0.8 s block, stage alone, p95 | 64 at 0.16 s, 128 at 0.31 s, 160 at 0.40–0.42 s |
 | Stage memory per Session | about 155 MB |
-| Extra wait before a reply's audio for its first motion frame, one Session | 327 ms |
-| The interrupted reply's last motion before a barge-in / the closing motion after it | 0.06 s / 0.87 s |
+| Sessions with the profile's services replying on the same GPU | 16, each block within 0.72 s of when it is due; with 32 the motion falls up to 2 s behind |
+| Extra wait before a reply's audio for its first motion frame, one Session | 398 ms |
+| The interrupted reply's last motion before a barge-in / the closing motion after it | 0.14 s / 1.46 s |
 | Posed vertices against the reference's SMPL-X rendering | max 6.7e-7 m over 1800 recorded frames |
 
 ## Troubleshooting
 
 - **The page draws a stick figure, not a body.** The playground found no SMPL-X model in its Hugging Face cache, and the browser console names the `hf download` command. Download the model on the machine that runs `playground/cascade/app.py`, with the same `HF_HOME`, and reload the page.
 - **The stage fails to start offline.** The stage downloads the checkpoint and the style clip from the Hub on first use; with `HF_HUB_OFFLINE=1`, download them first or pass local copies with `model_path` and `data_path`.
-- **A Session ends with an error.** An error while generating a block fails that block's Session; the stage keeps serving its other Sessions. Check the server log for the exception.
-- **A conversation is refused.** The bundled profile holds 64 Sessions (`max_open_sessions: 64`), so a further Session is rejected with `admission_rejected` while 64 are open.
+- **A Session ends with an error.** An error while generating a batch fails the Sessions in that batch, and an error in one Session's output fails that Session; the stage keeps serving the others. Check the server log for the exception.
+- **A seventeenth conversation is refused.** The bundled profile holds 16 Sessions, the cascade's own limit (`max_open_sessions: 16`), so a seventeenth Session is rejected with `admission_rejected` while sixteen are open.

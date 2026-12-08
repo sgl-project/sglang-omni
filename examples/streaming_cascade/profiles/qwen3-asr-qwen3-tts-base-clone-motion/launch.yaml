@@ -11,8 +11,8 @@ stages:
     factory:
       # The rate of the tts node's openai_speech audio.
       speech_sample_rate_hz: 24000
-      # Note (Junnan Li): 64 Sessions' caches take about 25 GB beside the services on this GPU; the stage alone on an H100 keeps 176 within the 0.8 s block.
-      max_open_sessions: 64
+      # Note (Junnan Li): The cascade holds 16 Sessions; with the services replying on the same H100, 16 keep every block within 0.72 s of its audio and 32 fall up to 2 s behind.
+      max_open_sessions: 16
 
 # note (ratish): A fraction is a share of the memory still free when its service starts, so behind the chat service on one H100 the base profile's 0.08 and 0.12 leave the ASR and TTS no KV cache.
 services:
