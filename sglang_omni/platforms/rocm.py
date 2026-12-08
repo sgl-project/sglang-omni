@@ -99,12 +99,14 @@ class ROCMOmniPlatform(RocmDeviceMixin, OmniPlatform):
         return False
 
     def get_attention_defaults(self, gpu_id: int) -> AttentionDefaults:
-        # note (shawnka1zhang): SGLang 0.5.23 AITER fails on consumer RDNA and Lean decode overflows 64 KB LDS.
+        # note (shawnka1zhang): SGLang 0.5.23 AITER fails on consumer RDNA (including
+        # multimodal encoders) and Lean decode overflows 64 KB LDS.
         if torch.cuda.get_device_properties(gpu_id).gcnArchName.startswith(
             CONSUMER_RDNA_GCN_ARCH_PREFIXES
         ):
             return {
                 "attention_backend": "triton",
+                "mm_attention_backend": "triton_attn",
                 "enable_lean_attention": False,
             }
         else:
