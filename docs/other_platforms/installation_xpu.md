@@ -53,7 +53,9 @@ PYTHON=$(which python) scripts/xpu/install_xpu.sh
 Pick extras with `--extras` (comma-separated). `[eval]` adds SeedTTS/WER tools
 and tests; `[all]` is an alias. See [Fun-CosyVoice3](#fun-cosyvoice3-text-to-speech-single-xpu),
 [Zonos2](#zonos2-moe-tts-single-xpu), [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu),
-and [Haru](#haru-full-duplex-speech-to-speech-single-xpu) for their optional dependencies.
+and [Haru](#haru-full-duplex-speech-to-speech-single-xpu) for their optional dependencies,
+and [Fish Audio Drama 3](#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel) for
+packages that install outside the manifest.
 
 ```bash
 scripts/xpu/install_xpu.sh --extras eval           # core + SeedTTS/WER eval + tests
@@ -758,6 +760,48 @@ curl -fS http://localhost:8000/health
 `healthy` once warmup finishes. A session then answers each 3,200-sample 24 kHz PCM16 caller
 frame with one frame of its own, about 60 ms per frame on one Arc Pro B60 against the 133 ms
 budget. Two concurrent sessions fit on one Arc Pro B60 when launched with `--max_sessions 2`; a third is then refused with HTTP 503. The default limit is one session.
+
+### Fish Audio Drama 3 (MoE TTS, multi-XPU tensor parallel)
+
+The codec loader needs the Descript packages and Hydra, which are not part of the XPU manifest: `descript-audiotools` caps `protobuf<3.20`, and the manifest's `onnx` needs `protobuf>=4.25.1`, so naming them as an extra would leave the whole XPU install unresolvable. That cap is stale — the only protobuf use in `descript-audiotools` is a function-local import inside its optional ViSQOL metric, and the `tensorboard` it depends on itself requires `protobuf>=6.31.1` — so install the two packages without their dependency metadata and name their real runtime dependencies instead:
+
+```bash
+pip install --no-deps descript-audio-codec==1.0.0 descript-audiotools==0.7.2
+pip install argbind einops ffmpy flatten-dict hydra-core importlib-resources \
+  julius markdown2 pyloudnorm pystoi randomname rich tensorboard torch-stoi
+hf download fishaudio/drama-3
+```
+
+The second command covers what the codec loader imports and lets pip keep the protobuf the rest of the XPU stack already uses. `descript-audiotools` also declares `ipython` and `matplotlib`, which only its notebook and plotting helpers import, so they are left out.
+
+The 37.0 GiB of engine weights do not fit one 24 GB card, so the single-GPU configuration in the cookbook needs tensor parallelism here. Four ranks hold 9.69 GiB of weights each, measured on Arc Pro B60, which leaves room for the KV cache at the stock `tts_engine` memory fraction. The vocoder needs a larger share than its 0.15 default: 0.15 of a 24 GB card is 3.59 GiB, and after 2.90 GiB of weights and graphs that leaves 371 padded frames per decode, fewer than one `max_new_tokens=2048` request, so the stage refuses to start. The `drama-3-int4` checkpoint is CUDA-only because GPTQ-Marlin has no XPU kernel.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path fishaudio/drama-3 \
+  --tts_engine.tp_size 4 --tts_engine.gpu "[0, 1, 2, 3]" \
+  --preprocessing.gpu 4 \
+  --vocoder.gpu 5 \
+  --vocoder.gpu_memory_fraction 0.45 \
+  --host 0.0.0.0 --port 8000
+```
+
+A tensor-parallel stage needs an explicit card list, so `--tts_engine.gpu` is required alongside `tp_size`.
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"input":"Hello, how are you?"}' \
+  -o out.wav
+```
+
+Voice cloning through `references` and streaming with `"stream": true` and `"response_format": "pcm"` both work as documented in the cookbook. The GDN prefill graphs stay off on XPU: Level Zero loses the device in the captured extend's `chunk_gated_delta_rule_fwd_h` kernel at the 512-token bucket, and the startup log reports that they are off. Prefill, first-frame and vocoder window graphs all capture normally. The codebook samplers, the fused tower layers and the codec transformer run their PyTorch paths, as on any non-CUDA platform, and each logs that at startup.
+
+**Expected result:** `out.wav` holds 44.1 kHz mono speech of the requested text.
 
 ### PersonaPlex (speech-to-speech, single XPU)
 

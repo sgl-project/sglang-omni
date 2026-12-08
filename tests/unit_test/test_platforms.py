@@ -411,6 +411,23 @@ def test_only_xpu_decodes_a_draft_synchronously_instead_of_overlapping_it(
     assert platform.decodes_draft_synchronously() is decodes_draft_synchronously
 
 
+@pytest.mark.parametrize(
+    ("platform", "captures_gdn_extend"),
+    [
+        (XPUOmniPlatform(), False),
+        (CUDAOmniPlatform(), True),
+        (NPUOmniPlatform(), True),
+        (ROCMOmniPlatform(), True),
+        (CPUOmniPlatform(), True),
+    ],
+)
+def test_only_xpu_keeps_the_gdn_extend_out_of_the_prefill_graphs(
+    platform: OmniPlatform, captures_gdn_extend: bool
+) -> None:
+    """Capturing the GDN extend lost the device on XPU at Drama 3's 512-token prefill bucket; every other platform keeps capturing it."""
+    assert platform.supports_graph_captured_gdn_extend() is captures_gdn_extend
+
+
 def test_a_platform_declines_a_device_that_is_not_its_own() -> None:
     """A caller holding a tensor's device does not have to check that first."""
     platform = CUDAOmniPlatform()

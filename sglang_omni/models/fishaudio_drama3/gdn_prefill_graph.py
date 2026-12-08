@@ -44,6 +44,8 @@ from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
 )
 from sglang.srt.runtime_context import get_exec
 
+from sglang_omni.platforms import current_platform
+
 __all__ = [
     "GDNPrefillGraphMetadata",
     "GDNPrefillGraphAttnBackend",
@@ -389,6 +391,8 @@ class GDNPrefillGraphAttnBackend(GDNAttnBackend):
         mamba_cache = self.req_to_token_pool.mamba_pool.mamba_cache
         if self.prefill_graph_max_seqs <= 0:
             return "the model did not opt in"
+        elif not current_platform.supports_graph_captured_gdn_extend():
+            return f"{current_platform.device_type} does not capture the extend"
         elif not isinstance(extend_kernel, TritonGDNKernel):
             return f"the {type(extend_kernel).__name__} extend kernel is not the Triton chain"
         elif self.enable_mis:
