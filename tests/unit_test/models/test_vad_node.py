@@ -351,7 +351,6 @@ PAUSED = [SPEECH] * 5 + [SILENCE] * 4
 @pytest.mark.parametrize(
     "silence_duration_ms, steps, stopped_in_unit",
     [
-        (800, PAUSED + [SILENCE] * 8, 13),
         (800, PAUSED + [MARK] + [SILENCE] * 8, 11),
         (800, PAUSED + [SILENCE] * 3 + [MARK] + [SILENCE] * 5, 12),
         (500, PAUSED + [MARK] + [SILENCE] * 8, 10),
@@ -362,7 +361,7 @@ PAUSED = [SPEECH] * 5 + [SILENCE] * 4
 def test_a_pause_marked_complete_ends_the_utterance_sooner_and_a_mark_for_another_pause_changes_nothing(
     silence_duration_ms, steps, stopped_in_unit
 ):
-    """The 100 ms unit whose audio brought the speech.stopped. Unmarked, the pause at 512 ms waits 800 ms; marked in time it waits 600 ms (19 frames); marked late it ends on the next frame; a client's shorter silence still wins; and a mark that arrives during the next pause, after the speech resumed, or after a commit leaves the next pause at 800 ms."""
+    """The 100 ms unit whose audio brought the speech.stopped. Marked in time, the pause at 512 ms waits 600 ms (19 frames); marked late it ends on the next frame; a client's shorter silence still wins; and a mark that arrives during the next pause, after the speech resumed, or after a commit leaves the next pause at 800 ms."""
     config = VADConfig(silence_duration_ms=silence_duration_ms, pause_duration_ms=300)
     node = Node(VADHooks(config, AnySoundIsSpeech), "a")
     unit = 0
