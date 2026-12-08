@@ -448,7 +448,7 @@ class Dialog(StreamComponent):
             self.turns += 1
             image = chunk.payload.get("image")
             if image is not None:
-                # The realtime protocol admits a camera frame only as JPEG or PNG.
+                # note (wenyao): The realtime protocol admits a camera frame only as JPEG or PNG.
                 media_type = (
                     "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
                 )

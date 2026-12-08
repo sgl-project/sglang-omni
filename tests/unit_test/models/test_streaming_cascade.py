@@ -2478,7 +2478,6 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
         name: tuple(formats) for name, formats in config.session_publish.items()
     }
     # note (Haoling Pu): the client shows a screen only when the server says its audio skips the blocks, since any other profile speaks a screen tag.
-    # note (wenyao): the page offers its camera only when the server declares image input, and only a recognizer that names input:image_frame is sent the frames.
     camera = (
         (ImagePort(IMAGE_FRAME),)
         if profile.startswith("qwen3-asr-inkling-2-mini")

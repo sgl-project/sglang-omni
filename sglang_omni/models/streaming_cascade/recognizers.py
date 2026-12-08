@@ -114,7 +114,6 @@ class UtteranceRecognizer(StreamComponent):
 
     def __init__(self) -> None:
         self.segmenter = UtteranceSegmenter()
-        # note (wenyao): Only the newest frame can go with the next utterance, and only if it was captured once the user began speaking, so a camera turned off before then is not shown.
         self.frame: TimedChunk | None = None
 
     def utterance(self, audio: AsyncIterator[TimedChunk]) -> AsyncIterator[TimedChunk]:
