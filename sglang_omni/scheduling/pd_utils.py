@@ -3,25 +3,22 @@
 
 from __future__ import annotations
 
-import _thread
+import asyncio
 import dataclasses
 import inspect
 import logging
-import queue
-import threading
 from array import array
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from contextlib import contextmanager
-from functools import wraps
-from typing import Literal, ParamSpec, TypeVar
+from typing import Literal, Protocol
 
 import msgspec
 import torch
 from sglang.srt.managers.schedule_batch import Req
-from sglang.srt.mem_cache.allocator.base import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.memory_pool import KVCache, ReqToTokenPool
 from sglang.srt.sampling.sampling_params import SamplingParams
 
+from sglang_omni.admission import QueueFullError
 from sglang_omni.comm import KVBufferRegion, KVPageDestination, KVPool
 from sglang_omni.proto import KVTransferPrepareMessage, StagePayload
 from sglang_omni.proto.session import find_session_operation
@@ -30,46 +27,29 @@ from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestDa
 logger = logging.getLogger(__name__)
 
 CONTINUATION_VERSION = 1
-_TRANSFER_TOMBSTONE_LIMIT = 10000
-Params = ParamSpec("Params")
-ResultT = TypeVar("ResultT")
+TRANSFER_TOMBSTONE_LIMIT = 10000
+DECODE_KV_OVERSIZE_ERROR_PREFIX = (
+    "Request requires more tokens than the KV cache can hold"
+)
 
 
-def serialize_kv_allocator(
-    allocator: BaseTokenToKVPoolAllocator,
-    *,
-    lock: _thread.RLock | None = None,
-) -> _thread.RLock:
-    """Synchronize the existing allocator, including calls through other holders.
+class PDStateBuilder(Protocol):
+    """Extract serializable handoff state from a completed Prefill Req."""
 
-    Wrap bound methods in place so concrete types and existing aliases survive.
-    An RLock covers nested calls such as free_group_end -> free and alloc ->
-    merge_and_sort_free, which a proxy around only alloc/free would miss.
-    A caller-provided RLock can cover the surrounding lifecycle transition too.
-    Install once, before the Decode scheduler or comm threads start.
-    """
-    if lock is None:
-        lock = threading.RLock()
-    else:
-        pass
+    def __call__(
+        self, req: Req
+    ) -> tuple[dict[str, object], dict[str, object] | None, list[int]]: ...
 
-    def synchronized(
-        method: Callable[Params, ResultT],
-    ) -> Callable[Params, ResultT | None]:
-        @wraps(method)
-        def call(*args: Params.args, **kwargs: Params.kwargs) -> ResultT | None:
-            with lock:
-                return method(*args, **kwargs)
 
-        return call
+class PDStateRestorer(Protocol):
+    """Attach model-specific decode state onto a rebuilt Decode Req."""
 
-    for name in dir(allocator):
-        method = getattr(allocator, name)
-        if not name.startswith("_") and inspect.ismethod(method):
-            setattr(allocator, name, synchronized(method))
-        else:
-            pass
-    return lock
+    def __call__(
+        self,
+        req: Req,
+        data: SGLangARRequestData,
+        multimodal_resume: dict[str, object] | None,
+    ) -> None: ...
 
 
 @dataclasses.dataclass(frozen=True)
@@ -174,29 +154,55 @@ class DecodeContinuation:
 
 
 @dataclasses.dataclass(frozen=True)
-class ReservedKV:
-    slots: torch.Tensor
-    page_indices: tuple[int, ...]
-    seq_len: int
+class PendingPrealloc:
+    """Inbound Decode reservation waiting on the scheduler thread."""
+
+    transfer_id: str
+    request_id: str
+    target_pool_id: str
+    continuation: DecodeContinuation
+    replica_bindings: dict[str, int]
+    future: asyncio.Future[KVPageDestination]
 
 
 @dataclasses.dataclass(frozen=True)
-class DecodeAdmission:
-    continuation: DecodeContinuation
-    allocation: ReservedKV
-    replica_bindings: dict[str, int] = dataclasses.field(default_factory=dict)
+class PDCommit:
+    """Notification that KV copy finished and the reserved Req may run."""
+
+    transfer_id: str
+    request_id: str
+    destination: KVPageDestination
 
 
-StateBuilder = Callable[
-    [Req], tuple[dict[str, object], dict[str, object] | None, list[int]]
-]
-StateRestorer = Callable[[Req, SGLangARRequestData, dict[str, object] | None], None]
+@dataclasses.dataclass(frozen=True)
+class PDAbort:
+    """Idempotent cancellation for a queued or in-flight Decode transfer."""
+
+    transfer_id: str
+    request_id: str
+    reason: str
+
+
+@dataclasses.dataclass(frozen=True)
+class PDRelease:
+    """Notification that Prefill source pages are safe to release."""
+
+    transfer_id: str
+
+
+PDEvent = PendingPrealloc | PDCommit | PDAbort | PDRelease
+
+
+class PDEventSink(Protocol):
+    """Thread-safe queue interface consumed exclusively by the scheduler thread."""
+
+    def enqueue_pd_event(self, event: PDEvent) -> None: ...
 
 
 def continuation_from_req(
     req: Req,
     transfer_id: str,
-    state_builder: StateBuilder,
+    state_builder: PDStateBuilder,
 ) -> DecodeContinuation:
     """Snapshot a completed Prefill request without serializing runtime tensors."""
 
@@ -208,9 +214,7 @@ def continuation_from_req(
         raise NotImplementedError("PD does not support custom logit processors")
     else:
         pass
-    data = (
-        req.omni_data
-    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    data = req.omni_data
     if (
         req.session is not None
         or find_session_operation(data.stage_payload.request.metadata) is not None
@@ -237,16 +241,21 @@ def continuation_from_req(
         pass
 
     payload, multimodal_resume, origin_input_ids = state_builder(req)
+    # note (YzXiao): Req.__init__ aliases origin_input_ids_unpadded to
+    # origin_input_ids when omitted; skip serializing the alias so clean
+    # state_builder prompt ids govern both without doubling wire size.
+    origin_input_ids_unpadded = (
+        list(req.origin_input_ids_unpadded)
+        if req.origin_input_ids_unpadded is not None
+        and req.origin_input_ids_unpadded is not req.origin_input_ids
+        else None
+    )
     return DecodeContinuation(
         request_id=req.rid,
         priority=req.priority,
         transfer_id=transfer_id,
         origin_input_ids=origin_input_ids,
-        origin_input_ids_unpadded=(
-            list(req.origin_input_ids_unpadded)
-            if req.origin_input_ids_unpadded is not None
-            else None
-        ),
+        origin_input_ids_unpadded=origin_input_ids_unpadded,
         output_ids=list(req.output_ids),
         vocab_size=int(req.vocab_size),
         sampling_params=sampling,
@@ -276,21 +285,22 @@ def continuation_from_req(
     )
 
 
-class DecodeRequestPoolExhausted(RuntimeError):
-    """The KV is committed, but no request-table row is currently available."""
-
-
 def req_from_continuation(
     continuation: DecodeContinuation,
-    allocation: ReservedKV,
+    slots: torch.Tensor,
     *,
     req_to_token_pool: ReqToTokenPool,
-    state_restorer: StateRestorer,
+    state_restorer: PDStateRestorer,
 ) -> Req:
     """Install a transferred request as SGLang's existing PREBUILT input."""
 
-    from sglang.srt.managers.schedule_batch import Req
-    from sglang.srt.sampling.sampling_params import SamplingParams
+    seq_len = len(continuation.origin_input_ids)
+    if int(slots.numel()) != seq_len:
+        raise ValueError(
+            f"KV slot count {int(slots.numel())} does not match prompt length {seq_len}"
+        )
+    else:
+        pass
 
     sampling_values = dict(continuation.sampling_params)
     if isinstance(sampling_values.get("stop_token_ids"), list):
@@ -349,7 +359,7 @@ def req_from_continuation(
         return_logprob=continuation.return_logprob,
         output_token_logprobs=list(continuation.output_token_logprobs),
     )
-    req.omni_data = data  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    req.omni_data = data
     state_restorer(req, data, continuation.multimodal_resume)
     if req.tokenizer is None and (
         sampling_params.stop_strs or sampling_params.stop_regex_strs
@@ -359,20 +369,18 @@ def req_from_continuation(
         pass
 
     if req_to_token_pool.alloc([req]) is None:
-        raise DecodeRequestPoolExhausted("decode request pool is exhausted")
+        raise RuntimeError("decode request pool is exhausted")
     else:
         pass
     try:
-        req_to_token_pool.write(
-            (req.kv.req_pool_idx, slice(0, allocation.seq_len)), allocation.slots
-        )
+        req_to_token_pool.write((req.kv.req_pool_idx, slice(0, seq_len)), slots)
     except Exception:
         req_to_token_pool.free(req)
         raise
-    req.prefix_len = allocation.seq_len
-    req.kv.kv_committed_len = allocation.seq_len
-    req.kv.kv_allocated_len = allocation.seq_len
-    req.extend_end = allocation.seq_len
+    req.prefix_len = seq_len
+    req.kv.kv_committed_len = seq_len
+    req.kv.kv_allocated_len = seq_len
+    req.extend_end = seq_len
     req._omni_terminal_claimed = False  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
     req._coalesce_enqueue_t = 0.0  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
     return req
@@ -481,35 +489,25 @@ def request_page_indices(
 
 
 class DecodeKVReceiver:
-    """Reserve destination pages, then queue one admission when copy commits."""
+    """Stateless async bridge forwarding KV lifecycle events to the Decode scheduler."""
 
     def __init__(
         self,
         *,
         pool_id: str,
-        allocator: BaseTokenToKVPoolAllocator,
-        admissions: queue.SimpleQueue[DecodeAdmission],
         resume_schema: str,
-        lifecycle_lock: _thread.RLock | None = None,
+        event_sink: PDEventSink,
     ) -> None:
         self.pool_id = pool_id
-        self.allocator = allocator
-        self.admissions = admissions
         self.resume_schema = resume_schema
-        self.lock = lifecycle_lock or threading.RLock()
-        self.reservations: dict[str, DecodeAdmission] = {}
-        self.transfer_tombstones: dict[str, None] = {}
-        self.accepting_reservations = True
-        self.closed = False
+        self.event_sink = event_sink
 
-    def remember_finished_transfer(self, transfer_id: str) -> None:
-        self.transfer_tombstones[transfer_id] = None
-        if len(self.transfer_tombstones) > _TRANSFER_TOMBSTONE_LIMIT:
-            del self.transfer_tombstones[next(iter(self.transfer_tombstones))]
-        else:
-            pass
-
-    def reserve(self, request: KVTransferPrepareMessage) -> KVPageDestination:
+    async def reserve(
+        self,
+        request: KVTransferPrepareMessage,
+        *,
+        timeout_s: float,
+    ) -> KVPageDestination:
         if request.target_pool_id != self.pool_id:
             raise ValueError(f"KV receiver for {self.pool_id!r} got another pool")
         else:
@@ -535,81 +533,72 @@ class DecodeKVReceiver:
         else:
             pass
 
-        count = len(request.source_page_indices)
-        if count <= 0:
+        page_count = len(request.source_page_indices)
+        if page_count <= 0:
             raise ValueError("KV transfer contains no pages")
         else:
             pass
-        seq_len = len(continuation.origin_input_ids)
-        if seq_len != count:
+        if len(continuation.origin_input_ids) != page_count:
             raise ValueError("PD requires one transferred page per prompt token")
         else:
             pass
-        bindings = dict(request.metadata.get("replica_bindings") or {})
-        with self.lock:
-            if self.closed:
-                raise RuntimeError("decode KV receiver is closed")
-            else:
-                pass
-            if not self.accepting_reservations:
-                raise RuntimeError("decode KV receiver is not accepting reservations")
-            else:
-                pass
-            if (
-                request.transfer_id in self.reservations
-                or request.transfer_id in self.transfer_tombstones
-            ):
-                raise RuntimeError(f"duplicate KV transfer {request.transfer_id!r}")
-            else:
-                pass
-            if int(self.allocator.available_size()) < count:
-                raise RuntimeError(
-                    f"decode KV pool exhausted: need {count}, "
-                    f"have {self.allocator.available_size()}"
+
+        replica_bindings = dict(request.metadata.get("replica_bindings") or {})
+        future: asyncio.Future[KVPageDestination] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self.event_sink.enqueue_pd_event(
+            PendingPrealloc(
+                transfer_id=request.transfer_id,
+                request_id=request.request_id,
+                target_pool_id=request.target_pool_id,
+                continuation=continuation,
+                replica_bindings=replica_bindings,
+                future=future,
+            )
+        )
+        try:
+            return await asyncio.wait_for(future, timeout=timeout_s)
+        except TimeoutError as error:
+            self.event_sink.enqueue_pd_event(
+                PDAbort(
+                    transfer_id=request.transfer_id,
+                    request_id=request.request_id,
+                    reason=f"decode prealloc timed out after {timeout_s:.1f}s",
                 )
-            else:
-                pass
-            slots = self.allocator.alloc(count)
-            if slots is None:
-                raise RuntimeError(f"decode KV allocator failed to allocate {count}")
-            else:
-                pass
-            allocation = ReservedKV(
-                slots=slots,
-                page_indices=tuple(int(slot) for slot in slots.tolist()),
-                seq_len=seq_len,
             )
-            self.reservations[request.transfer_id] = DecodeAdmission(
-                continuation, allocation, bindings
+            raise QueueFullError(
+                f"{QueueFullError.MESSAGE}: decode prealloc timed out after {timeout_s:.1f}s"
+            ) from error
+        except asyncio.CancelledError:
+            self.event_sink.enqueue_pd_event(
+                PDAbort(
+                    transfer_id=request.transfer_id,
+                    request_id=request.request_id,
+                    reason="decode prealloc cancelled",
+                )
             )
-        return KVPageDestination(self.pool_id, allocation.page_indices)
+            raise
 
     def commit(
         self,
         request: KVTransferPrepareMessage,
         destination: KVPageDestination,
     ) -> None:
-        with self.lock:
-            reservation = self.reservations.pop(request.transfer_id, None)
-            if reservation is None:
-                raise RuntimeError(
-                    f"commit for unknown KV transfer {request.transfer_id!r}"
-                )
-            else:
-                pass
-            self.remember_finished_transfer(request.transfer_id)
-            if (
-                self.closed
-                or request.request_id != reservation.continuation.request_id
-                or request.target_pool_id != self.pool_id
-                or destination.pool_id != self.pool_id
-                or reservation.allocation.page_indices != destination.page_indices
-            ):
-                self.allocator.free(reservation.allocation.slots)
-                raise RuntimeError("KV commit does not match a live reservation")
-            else:
-                pass
-            self.admissions.put(reservation)
+        if (
+            request.target_pool_id != self.pool_id
+            or destination.pool_id != self.pool_id
+        ):
+            raise RuntimeError("KV commit does not match receiver pool")
+        else:
+            pass
+        self.event_sink.enqueue_pd_event(
+            PDCommit(
+                transfer_id=request.transfer_id,
+                request_id=request.request_id,
+                destination=destination,
+            )
+        )
 
     def abort(
         self,
@@ -617,57 +606,29 @@ class DecodeKVReceiver:
         destination: KVPageDestination | None,
         error: BaseException,
     ) -> None:
-        del destination
-        with self.lock:
-            reservation = self.reservations.pop(request.transfer_id, None)
-            if reservation is not None:
-                self.remember_finished_transfer(request.transfer_id)
-                self.allocator.free(reservation.allocation.slots)
-            else:
-                pass
-        logger.warning("KV receive aborted for %s: %s", request.request_id, error)
-
-    def has_reservations(self) -> bool:
-        with self.lock:
-            return bool(self.reservations)
-
-    @contextmanager
-    def suspend_reservations(self) -> Generator[None, None, None]:
-        """Reject new reservations while a destructive scheduler operation runs."""
-
-        with self.lock:
-            was_accepting = self.accepting_reservations
-            self.accepting_reservations = False
-        try:
-            yield
-        finally:
-            with self.lock:
-                self.accepting_reservations = was_accepting and not self.closed
-
-    def close(self) -> None:
-        # CommEngine must finish/abort an in-flight copy before its pages can
-        # be freed. Closing only gates new reservations and admissions.
-        with self.lock:
-            self.accepting_reservations = False
-            self.closed = True
+        pool_detail = f" pool={destination.pool_id}" if destination is not None else ""
+        self.event_sink.enqueue_pd_event(
+            PDAbort(
+                transfer_id=request.transfer_id,
+                request_id=request.request_id,
+                reason=str(error),
+            )
+        )
+        logger.warning(
+            f"KV receive aborted for {request.request_id}{pool_detail}: {error}"
+        )
 
 
 class SGLangKVLease:
-    """Keep source pages owned until the receiver ACKs the copy."""
+    """Keep Prefill source pages pinned until the receiver acknowledges the copy."""
 
-    def __init__(self, req: Req | None, due_releases: queue.SimpleQueue[Req]) -> None:
-        self.req: Req | None = req
-        self.due_releases = due_releases
-        self.lock = threading.Lock()
+    def __init__(self, transfer_id: str, event_sink: PDEventSink) -> None:
+        self.pending_transfer_ids: list[str] = [transfer_id]
+        self.event_sink = event_sink
 
     def release(self) -> None:
-        with self.lock:
-            req = self.req
-            self.req = None
-        if req is None:
+        try:
+            transfer_id = self.pending_transfer_ids.pop()
+        except IndexError:
             return
-        else:
-            pass
-        # The comm thread acknowledges ownership; only the scheduler thread
-        # may mutate its request table and prefix cache.
-        self.due_releases.put(req)
+        self.event_sink.enqueue_pd_event(PDRelease(transfer_id=transfer_id))

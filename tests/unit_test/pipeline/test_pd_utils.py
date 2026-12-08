@@ -2,157 +2,53 @@
 
 from __future__ import annotations
 
-import queue
+import asyncio
 from array import array
 from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
-import torch
-from sglang.srt.managers.schedule_batch import CaptureHiddenMode, Req
+from sglang.srt.managers.schedule_batch import CaptureHiddenMode
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
-from sglang.srt.sampling.sampling_params import SamplingParams
 
-from sglang_omni.proto import (
-    KVBufferSpec,
-    KVPoolLayout,
-    KVTransferPrepareMessage,
-    OmniRequest,
-    StagePayload,
-)
+from sglang_omni.admission import QueueFullError
+from sglang_omni.comm.kv_transfer import KVPageDestination
 from sglang_omni.proto.session import SessionIdentity, SessionOperation
 from sglang_omni.scheduling.pd_utils import (
+    DECODE_KV_OVERSIZE_ERROR_PREFIX,
     DecodeContinuation,
     DecodeKVReceiver,
-    ReservedKV,
+    PDAbort,
+    PDCommit,
+    PDEvent,
+    PendingPrealloc,
     continuation_from_req,
     defer_first_token_finish,
     req_from_continuation,
 )
-from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.serve.openai_errors import generation_error_status_code
+from tests.unit_test.fixtures.pd_fakes import (
+    make_continuation,
+    make_message,
+    make_slots,
+    prefill_req,
+    rebuilt_req,
+    state_builder,
+)
 
 
-class ReqPool:
-    def __init__(self, capacity: int = 4) -> None:
-        self.capacity = capacity
-        self.req_to_token = torch.zeros((capacity, 32), dtype=torch.int64)
-        self.active: dict[int, Req] = {}
+class RecordingEventSink:
+    def __init__(self, *, destination: KVPageDestination | None = None) -> None:
+        self.events: list[PDEvent] = []
+        self.destination = destination
 
-    @property
-    def size(self) -> int:
-        return self.capacity
-
-    def alloc(self, reqs):
-        if len(self.active) + len(reqs) > self.capacity:
-            return None
-        indices = []
-        for req in reqs:
-            index = next(i for i in range(self.capacity) if i not in self.active)
-            req.kv.req_pool_idx = index
-            self.active[index] = req
-            indices.append(index)
-        return indices
-
-    def write(self, key, value) -> None:
-        self.req_to_token[key] = value
-
-    def free(self, req) -> None:
-        assert req.kv.req_pool_idx is not None
-        self.active.pop(req.kv.req_pool_idx, None)
-        req.kv.req_pool_idx = None
-
-
-class KVAllocator:
-    def __init__(self) -> None:
-        self.next_slot = 7
-        self.freed = []
-
-    def available_size(self) -> int:
-        return 32
-
-    def alloc(self, count: int):
-        slots = torch.arange(self.next_slot, self.next_slot + count)
-        self.next_slot += count
-        return slots
-
-    def free(self, slots) -> None:
-        self.freed.append(slots)
-
-
-def prefill_req(
-    *,
-    max_new_tokens: int = 16,
-    custom_params: dict | None = None,
-    return_hidden_states: bool | str = False,
-) -> Req:
-    sampling = SamplingParams(
-        max_new_tokens=max_new_tokens,
-        temperature=0.7,
-        top_p=0.9,
-        stop_token_ids={2},
-        sampling_seed=17,
-        custom_params=custom_params,
-    )
-    sampling.normalize(None)
-    req = Req(
-        rid="request-1",
-        origin_input_text="",
-        origin_input_ids=array("q", [10, 11, 12]),
-        sampling_params=sampling,
-        vocab_size=128,
-        eos_token_ids={2},
-        return_hidden_states=return_hidden_states,
-    )
-    req.output_ids.append(42)
-    payload = StagePayload(
-        request_id=req.rid,
-        request=OmniRequest(inputs=None, params={"stream": True}),
-        data={"prompt": [10, 11, 12]},
-    )
-    req.omni_data = SGLangARRequestData(
-        input_ids=torch.tensor([10, 11, 12]),
-        output_ids=req.output_ids,
-        req=req,
-        stage_payload=payload,
-    )
-    return req
-
-
-def state_builder(req):
-    return req.omni_data.stage_payload.to_dict(), None, list(req.origin_input_ids)
-
-
-def make_continuation() -> DecodeContinuation:
-    return continuation_from_req(prefill_req(), "transfer-1", state_builder)
-
-
-def make_allocation() -> ReservedKV:
-    slots = torch.tensor([7, 8, 9], dtype=torch.int64)
-    return ReservedKV(slots=slots, page_indices=(7, 8, 9), seq_len=3)
-
-
-def make_message(*, transfer_id="transfer-1", **metadata):
-    continuation = replace(make_continuation(), transfer_id=transfer_id)
-    return KVTransferPrepareMessage(
-        request_id=continuation.request_id,
-        transfer_id=continuation.transfer_id,
-        from_stage="prefill",
-        to_stage="decode",
-        source_pool_id="prefill:kv",
-        target_pool_id="decode:kv",
-        source_page_indices=(1, 2, 3),
-        source_layout=KVPoolLayout("test", 1, (KVBufferSpec("kv", 4),)),
-        metadata={"decode_continuation": continuation.encode(), **metadata},
-    )
-
-
-def make_receiver(admissions=None):
-    return DecodeKVReceiver(
-        pool_id="decode:kv",
-        allocator=KVAllocator(),
-        admissions=admissions if admissions is not None else queue.SimpleQueue(),
-        resume_schema="test-v1",
-    )
+    def enqueue_pd_event(self, event: PDEvent) -> None:
+        self.events.append(event)
+        if isinstance(event, PendingPrealloc) and self.destination is not None:
+            event.future.get_loop().call_soon_threadsafe(
+                event.future.set_result,
+                self.destination,
+            )
 
 
 def test_continuation_round_trip_rebuilds_prebuilt_request() -> None:
@@ -167,9 +63,9 @@ def test_continuation_round_trip_rebuilds_prebuilt_request() -> None:
     )
     req = req_from_continuation(
         continuation,
-        make_allocation(),
+        make_slots(),
         req_to_token_pool=req_to_token_pool,
-        state_restorer=lambda req, data, _resume: setattr(req, "tokenizer", None),
+        state_restorer=lambda req, data, resume: setattr(req, "tokenizer", None),
     )
 
     assert list(req.origin_input_ids) == [10, 11, 12]
@@ -187,16 +83,24 @@ def test_continuation_round_trip_rebuilds_prebuilt_request() -> None:
     assert req_to_token_pool.available_size() == req_to_token_pool.size
 
 
-def rebuilt_req(source):
-    continuation = DecodeContinuation.decode(
-        continuation_from_req(source, "transfer-1", state_builder).encode()
+def test_continuation_deduplicates_aliased_origin_input_ids_unpadded() -> None:
+    aliased = prefill_req()
+    aliased.origin_input_ids_unpadded = aliased.origin_input_ids
+    aliased_cont = DecodeContinuation.decode(
+        continuation_from_req(aliased, "transfer-1", state_builder).encode()
     )
-    return req_from_continuation(
-        continuation,
-        make_allocation(),
-        req_to_token_pool=ReqPool(),
-        state_restorer=lambda req, data, _resume: setattr(req, "tokenizer", None),
+    assert aliased_cont.origin_input_ids_unpadded is None
+    restored_aliased = rebuilt_req(aliased)
+    assert list(restored_aliased.origin_input_ids_unpadded) == [10, 11, 12]
+
+    distinct = prefill_req(prompt_ids=(10, 11, 12), unpadded_ids=(10, 11))
+    distinct_cont = DecodeContinuation.decode(
+        continuation_from_req(distinct, "transfer-2", state_builder).encode()
     )
+    assert distinct_cont.origin_input_ids_unpadded == [10, 11]
+    restored_distinct = rebuilt_req(distinct)
+    assert list(restored_distinct.origin_input_ids_unpadded) == [10, 11]
+    assert restored_distinct.origin_input_ids_unpadded != array("q", [10, 11, 12])
 
 
 def test_continuation_preserves_the_hidden_state_mode() -> None:
@@ -219,17 +123,76 @@ def test_continuation_strips_the_live_req_out_of_custom_params() -> None:
     assert source.sampling_params.custom_params["__req__"] is source
 
 
-def test_decode_receiver_commits_directly_to_admission_queue() -> None:
-    admissions = queue.SimpleQueue()
-    receiver = make_receiver(admissions)
-    message = make_message()
+def test_decode_receiver_enqueues_prealloc_and_commit_events() -> None:
+    async def run() -> None:
+        expected = KVPageDestination("decode:kv", (7, 8, 9))
+        sink = RecordingEventSink(destination=expected)
+        receiver = DecodeKVReceiver(
+            pool_id="decode:kv",
+            resume_schema="test-v1",
+            event_sink=sink,
+        )
+        message = make_message()
 
-    destination = receiver.reserve(message)
-    receiver.commit(message, destination)
+        destination = await receiver.reserve(message, timeout_s=1.0)
+        receiver.commit(message, destination)
 
-    admission = admissions.get_nowait()
-    assert admission.continuation.request_id == "request-1"
-    assert admission.allocation.page_indices == destination.page_indices
+        assert destination == expected
+        assert isinstance(sink.events[0], PendingPrealloc)
+        assert sink.events[0].request_id == "request-1"
+        assert len(sink.events[0].continuation.origin_input_ids) == 3
+        assert isinstance(sink.events[1], PDCommit)
+        assert sink.events[1].destination == expected
+
+    asyncio.run(run())
+
+
+def test_decode_receiver_timeout_enqueues_abort_and_raises_queue_full() -> None:
+    async def run() -> None:
+        sink = RecordingEventSink(destination=None)
+        receiver = DecodeKVReceiver(
+            pool_id="decode:kv",
+            resume_schema="test-v1",
+            event_sink=sink,
+        )
+        message = make_message()
+
+        with pytest.raises(
+            QueueFullError, match="decode prealloc timed out"
+        ) as exc_info:
+            await receiver.reserve(message, timeout_s=0.02)
+
+        assert generation_error_status_code(exc_info.value) == 503
+        assert isinstance(sink.events[0], PendingPrealloc)
+        assert isinstance(sink.events[1], PDAbort)
+        assert sink.events[1].transfer_id == message.transfer_id
+
+    asyncio.run(run())
+
+
+def test_decode_receiver_validates_message_before_enqueuing() -> None:
+    async def run() -> None:
+        sink = RecordingEventSink()
+        receiver = DecodeKVReceiver(
+            pool_id="decode:kv",
+            resume_schema="test-v1",
+            event_sink=sink,
+        )
+        message = make_message()
+
+        with pytest.raises(ValueError, match="per prompt token"):
+            await receiver.reserve(
+                replace(message, source_page_indices=(1,)),
+                timeout_s=1.0,
+            )
+        assert sink.events == []
+
+    asyncio.run(run())
+
+
+def test_decode_kv_oversize_error_maps_to_http_400() -> None:
+    err = RuntimeError(f"{DECODE_KV_OVERSIZE_ERROR_PREFIX} (need 10, capacity 8)")
+    assert generation_error_status_code(err) == 400
 
 
 def test_prefill_defers_first_token_stop_policy_to_decode() -> None:

@@ -19,6 +19,7 @@ _BAD_REQUEST_MARKERS = (
     "Requested token count exceeds the model's maximum context length",
     "Request has no prompt tokens",
     "Request requires more tokens than the thinker KV cache can hold",
+    "Request requires more tokens than the KV cache can hold",
     "CFG request group requires ",
     "speculative decoding reserve",
     "Speculative decoding does not support",
@@ -81,6 +82,11 @@ _BAD_REQUEST_MARKERS = (
     "Native generation request ",
     "Native chat request rejected: ",
     "Invalid UMM request: ",
+    "PD does not support structured-output sampling",
+    "PD does not support custom logit processors",
+    "PD does not transfer retained streaming-session state",
+    "PD cannot transfer an empty prompt",
+    "Qwen3-Omni text-pd variant supports only text output modality",
 )
 _BAD_REQUEST_PATTERNS = (
     re.compile(

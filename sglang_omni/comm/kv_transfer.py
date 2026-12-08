@@ -122,7 +122,12 @@ class KVReceiver(Protocol):
     from the transfer engine to the receiver's normal request lifecycle.
     """
 
-    def reserve(self, request: KVTransferPrepareMessage) -> KVPageDestination: ...
+    async def reserve(
+        self,
+        request: KVTransferPrepareMessage,
+        *,
+        timeout_s: float,
+    ) -> KVPageDestination: ...
 
     def commit(
         self,

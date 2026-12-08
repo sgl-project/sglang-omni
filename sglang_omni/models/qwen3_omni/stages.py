@@ -11,17 +11,22 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 import torch
 import torch.nn.functional as F
+from sglang.srt.arg_groups.overrides import resolved_view
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import AutoConfig
 
-from sglang_omni.models.qwen3_omni.bootstrap import create_thinker_scheduler
+from sglang_omni.models.qwen3_omni.bootstrap import (
+    create_thinker_decode_scheduler,
+    create_thinker_prefill_scheduler,
+    create_thinker_scheduler,
+)
 from sglang_omni.models.qwen3_omni.components.audio_encoder import Qwen3OmniAudioEncoder
 from sglang_omni.models.qwen3_omni.components.image_encoder import (
     ImageEncoderOutput,
@@ -32,12 +37,18 @@ from sglang_omni.models.qwen3_omni.components.streaming_detokenizer import (
     StreamingDetokenizeScheduler,
     create_streaming_detokenize_scheduler,
 )
+from sglang_omni.models.qwen3_omni.config import (
+    THINKER_DECODE_STAGE,
+    THINKER_PREFILL_STAGE,
+)
 from sglang_omni.models.qwen3_omni.payload_types import Qwen3OmniPipelineState
+from sglang_omni.models.qwen3_omni.placement import validate_text_pd_engine_overrides
 from sglang_omni.models.qwen3_omni.request_builders import (
     EncoderRequestData,
     apply_encoder_result,
     build_encoder_request,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.event_recorder import emit as _emit_event
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.generation_batch_policy import (
@@ -50,12 +61,14 @@ from sglang_omni.scheduling.generation_batch_policy import (
 from sglang_omni.scheduling.sglang_backend import (
     apply_encoder_mem_reserve,
     build_sglang_server_args,
+    pin_resolved_device_type,
 )
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.utils.cpu import automatic_video_decode_threads
+from sglang_omni.utils.device import resolve_concrete_device
 from sglang_omni.utils.gpu_memory import format_bytes_gib, get_process_gpu_memory_bytes
 from sglang_omni.utils.misc import avail_gpu_mem
 
@@ -63,6 +76,10 @@ if TYPE_CHECKING:
 
     from sglang_omni.models.qwen3_omni.talker_scheduler import QwenTalkerScheduler
     from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+    from sglang_omni.scheduling.pd_scheduler import (
+        OmniDecodeScheduler,
+        OmniPrefillScheduler,
+    )
 else:
     pass
 
@@ -1012,6 +1029,7 @@ def create_preprocessing_executor(
     video_max_pixels: int | None = None,
     video_total_pixels: int | None = None,
     video_decode_threads: int | None = None,
+    reject_audio_output: bool = False,
 ) -> (
     SimpleScheduler[StagePayload, StagePayload]
     | ThreadedSimpleScheduler[StagePayload, StagePayload]
@@ -1029,6 +1047,7 @@ def create_preprocessing_executor(
         video_max_pixels=video_max_pixels,
         video_total_pixels=video_total_pixels,
         video_decode_threads=video_decode_threads,
+        reject_audio_output=reject_audio_output,
     )
 
     async def _preprocess(payload: StagePayload) -> StagePayload:
@@ -1228,6 +1247,83 @@ def create_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:
 # ---------------------------------------------------------------------------
 
 
+def finalize_thinker_server_args(
+    model_path: str,
+    *,
+    overrides: dict[str, object],
+    stage_name: str,
+    model_name: str,
+    device_type: str,
+    max_seq_len: int | None,
+    total_gpu_memory_fraction: float | None,
+    encoder_mem_reserve: float,
+    allowed_prefill_backends: Sequence[str] = (CudaGraphBackend.BREAKABLE,),
+) -> tuple[ServerArgs, float | None, float]:
+    """Apply memory contract, pin device type, build and validate SGLang ServerArgs."""
+    has_explicit_colocated_mem_fraction = (
+        total_gpu_memory_fraction is not None
+        and overrides.get("mem_fraction_static") is not None
+    )
+    colocated_encoder_mem_reserve = (
+        encoder_mem_reserve
+        if total_gpu_memory_fraction is not None
+        and not has_explicit_colocated_mem_fraction
+        else 0.0
+    )
+    memory_contract = apply_colocated_ar_memory_contract(
+        overrides,
+        stage_name=stage_name,
+        total_gpu_memory_fraction=total_gpu_memory_fraction,
+        encoder_mem_reserve=colocated_encoder_mem_reserve,
+    )
+    pin_resolved_device_type(overrides, device_type)
+    server_args = build_sglang_server_args(
+        model_path,
+        context_length=max_seq_len,
+        **overrides,
+    )
+    validate_generation_batch_policy(
+        model_name=model_name,
+        server_args=server_args,
+        allowed_prefill_backends=allowed_prefill_backends,
+    )
+    if total_gpu_memory_fraction is None:
+        from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
+
+        # Note (Jiaxin Deng): under a byte budget the KV configurator ignores
+        # mem_fraction_static, so an encoder reserve would be a silent no-op.
+        if peek_stage_kv_cache_bytes() is not None:
+            logger.info(
+                f"{stage_name} declares engine.kv_cache_bytes; skipping the "
+                f"encoder_mem_reserve={encoder_mem_reserve} fraction adjustment"
+            )
+            encoder_reserve_applied = False
+        elif encoder_mem_reserve <= 0.0:
+            encoder_reserve_applied = False
+        else:
+            encoder_reserve_applied = apply_qwen_thinker_encoder_reserve(
+                server_args,
+                has_explicit_mem_fraction_static=(
+                    memory_contract.mem_fraction_static_pinned
+                ),
+                encoder_mem_reserve=encoder_mem_reserve,
+            )
+        effective_total_gpu_memory_fraction = total_gpu_memory_fraction
+        applied_encoder_reserve = (
+            encoder_mem_reserve if encoder_reserve_applied else 0.0
+        )
+    else:
+        effective_total_gpu_memory_fraction = (
+            memory_contract.effective_total_gpu_memory_fraction
+        )
+        applied_encoder_reserve = memory_contract.applied_encoder_mem_reserve
+    return (
+        server_args,
+        effective_total_gpu_memory_fraction,
+        applied_encoder_reserve,
+    )
+
+
 def create_sglang_thinker_executor_from_config(
     model_path: str,
     *,
@@ -1251,9 +1347,6 @@ def create_sglang_thinker_executor_from_config(
     continuation_aware_admission: bool = True,
 ) -> "OmniScheduler[SGLangARRequestData]":
     """Returns OmniScheduler for thinker."""
-    from sglang_omni.scheduling.sglang_backend import pin_resolved_device_type
-    from sglang_omni.utils.device import resolve_concrete_device
-
     concrete_device = resolve_concrete_device(device, gpu_id)
     gpu_id = concrete_device.index or 0
     # note (luojiaxuan):
@@ -1357,60 +1450,20 @@ def create_sglang_thinker_executor_from_config(
         overrides.setdefault("disable_decode_cuda_graph", True)
     else:
         pass
-    has_explicit_colocated_mem_fraction = (
-        total_gpu_memory_fraction is not None
-        and overrides.get("mem_fraction_static") is not None
-    )
-    colocated_encoder_mem_reserve = (
-        encoder_mem_reserve
-        if total_gpu_memory_fraction is not None
-        and not has_explicit_colocated_mem_fraction
-        else 0.0
-    )
-    memory_contract = apply_colocated_ar_memory_contract(
-        overrides,
-        stage_name="thinker",
-        total_gpu_memory_fraction=total_gpu_memory_fraction,
-        encoder_mem_reserve=colocated_encoder_mem_reserve,
-    )
-    pin_resolved_device_type(overrides, concrete_device.type)
-    server_args = build_sglang_server_args(
+    (
+        server_args,
+        effective_total_gpu_memory_fraction,
+        applied_encoder_reserve,
+    ) = finalize_thinker_server_args(
         model_path,
-        context_length=max_seq_len,
-        **overrides,
-    )
-    validate_generation_batch_policy(
+        overrides=overrides,
+        stage_name=THINKER_STAGE,
         model_name="Qwen3-Omni thinker",
-        server_args=server_args,
+        device_type=concrete_device.type,
+        max_seq_len=max_seq_len,
+        total_gpu_memory_fraction=total_gpu_memory_fraction,
+        encoder_mem_reserve=encoder_mem_reserve,
     )
-    if total_gpu_memory_fraction is None:
-        from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
-
-        # Note (Jiaxin Deng): under a byte budget the KV configurator ignores
-        # mem_fraction_static, so an encoder reserve would be a silent no-op.
-        if peek_stage_kv_cache_bytes() is not None:
-            logger.info(
-                "thinker declares engine.kv_cache_bytes; skipping the "
-                f"encoder_mem_reserve={encoder_mem_reserve} fraction adjustment"
-            )
-            encoder_reserve_applied = False
-        else:
-            encoder_reserve_applied = apply_qwen_thinker_encoder_reserve(
-                server_args,
-                has_explicit_mem_fraction_static=(
-                    memory_contract.mem_fraction_static_pinned
-                ),
-                encoder_mem_reserve=encoder_mem_reserve,
-            )
-        effective_total_gpu_memory_fraction = total_gpu_memory_fraction
-        applied_encoder_reserve = (
-            encoder_mem_reserve if encoder_reserve_applied else 0.0
-        )
-    else:
-        effective_total_gpu_memory_fraction = (
-            memory_contract.effective_total_gpu_memory_fraction
-        )
-        applied_encoder_reserve = memory_contract.applied_encoder_mem_reserve
 
     from sglang.srt.arg_groups.model_override_base import resolved_view
 
@@ -1461,6 +1514,228 @@ def create_sglang_thinker_executor_from_config(
         f"pid={os.getpid()} "
         f"pre_load_process_mem={format_bytes_gib(pre_load_process_mem)}"
         f" post_load_process_mem={format_bytes_gib(post_load_process_mem)}"
+    )
+    return scheduler
+
+
+def prepare_pd_thinker_server_args(
+    model_path: str,
+    *,
+    role: Literal["prefill", "decode"],
+    stage_name: str,
+    device: str | None,
+    gpu_id: int | None,
+    tp_size: int,
+    max_seq_len: int | None,
+    server_args_overrides: Mapping[str, object] | None,
+    encoder_mem_reserve: float,
+    total_gpu_memory_fraction: float | None,
+) -> tuple[ServerArgs, int, float | None, float]:
+    """Validate PD thinker overrides and build role-specific ServerArgs."""
+    incoming = dict(server_args_overrides or {})
+    validate_text_pd_engine_overrides(
+        stage_name,
+        role=role,
+        tp_size=tp_size,
+        overrides=incoming,
+    )
+
+    concrete_device = resolve_concrete_device(device, gpu_id)
+    resolved_gpu_id = concrete_device.index or 0
+    prefill_graph_backend = (
+        CudaGraphBackend.BREAKABLE
+        if role == "prefill" and current_platform.is_cuda()
+        else CudaGraphBackend.DISABLED
+    )
+    sanitized_overrides = disable_torch_compile_on_npu(incoming)
+    overrides = build_generation_batch_overrides(
+        max_running_requests=64,
+        server_args_overrides=sanitized_overrides,
+        disable_cuda_graph=False,
+        enable_torch_compile=False,
+        enable_mixed_chunk=False,
+        chunked_prefill_size=8192,
+        disable_radix_cache=True,
+        sampling_backend="flashinfer" if current_platform.is_cuda() else "pytorch",
+        cuda_graph_backend_prefill=prefill_graph_backend,
+    )
+    overrides["tp_size"] = tp_size
+    if role == "prefill" or not current_platform.enable_thinker_decode_graph():
+        overrides["disable_decode_cuda_graph"] = True
+    else:
+        pass
+    (
+        server_args,
+        effective_total_gpu_memory_fraction,
+        applied_encoder_reserve,
+    ) = finalize_thinker_server_args(
+        model_path,
+        overrides=overrides,
+        stage_name=stage_name,
+        model_name=f"Qwen3-Omni {stage_name}",
+        device_type=concrete_device.type,
+        max_seq_len=max_seq_len,
+        total_gpu_memory_fraction=total_gpu_memory_fraction,
+        encoder_mem_reserve=encoder_mem_reserve,
+        allowed_prefill_backends=(
+            () if role == "decode" else (CudaGraphBackend.BREAKABLE,)
+        ),
+    )
+    return (
+        server_args,
+        resolved_gpu_id,
+        effective_total_gpu_memory_fraction,
+        applied_encoder_reserve,
+    )
+
+
+def create_sglang_thinker_prefill_executor_from_config(
+    model_path: str,
+    *,
+    device: str | None = None,
+    gpu_id: int | None = None,
+    tp_rank: int = 0,
+    tp_size: int = 1,
+    nccl_port: int | None = None,
+    max_seq_len: int | None = None,
+    server_args_overrides: Mapping[str, object] | None = None,
+    encoder_mem_reserve: float = 0.05,
+    total_gpu_memory_fraction: float | None = None,
+    max_in_flight_handoffs: int | None = None,
+    prefill_coalesce_requests: int = 0,
+    prefill_coalesce_wait_ms: float = 60.0,
+    prefill_coalesce_when_idle: bool = False,
+    continuation_aware_admission: bool = True,
+) -> "OmniPrefillScheduler":
+    """Returns OmniPrefillScheduler for Qwen3-Omni text-only PD Prefill."""
+    (
+        server_args,
+        resolved_gpu_id,
+        effective_total_gpu_memory_fraction,
+        applied_encoder_reserve,
+    ) = prepare_pd_thinker_server_args(
+        model_path,
+        role="prefill",
+        stage_name=THINKER_PREFILL_STAGE,
+        device=device,
+        gpu_id=gpu_id,
+        tp_size=tp_size,
+        max_seq_len=max_seq_len,
+        server_args_overrides=server_args_overrides,
+        encoder_mem_reserve=encoder_mem_reserve,
+        total_gpu_memory_fraction=total_gpu_memory_fraction,
+    )
+    mem_fraction_static = resolved_view(server_args).mem_fraction_static
+    pre_load_avail_mem = avail_gpu_mem(resolved_gpu_id)
+    pre_load_process_mem = get_process_gpu_memory_bytes(resolved_gpu_id)
+    logger.info(
+        f"sglang_ar_startup stage={THINKER_PREFILL_STAGE} role=prefill "
+        f"gpu_id={resolved_gpu_id} context_length={max_seq_len} "
+        f"mem_fraction_static={mem_fraction_static} "
+        f"total_gpu_memory_fraction={total_gpu_memory_fraction} "
+        f"effective_total_gpu_memory_fraction={effective_total_gpu_memory_fraction} "
+        f"encoder_mem_reserve={applied_encoder_reserve} "
+        f"max_in_flight_handoffs={max_in_flight_handoffs} "
+        f"pre_load_avail_mem={pre_load_avail_mem} pid={os.getpid()} "
+        f"pre_load_process_mem={format_bytes_gib(pre_load_process_mem)}"
+    )
+    scheduler = create_thinker_prefill_scheduler(
+        server_args,
+        resolved_gpu_id,
+        stage_name=THINKER_PREFILL_STAGE,
+        partner_stage=THINKER_DECODE_STAGE,
+        tp_rank=tp_rank,
+        nccl_port=nccl_port,
+        total_gpu_memory_fraction=effective_total_gpu_memory_fraction,
+        max_in_flight_handoffs=max_in_flight_handoffs,
+        prefill_coalesce_requests=prefill_coalesce_requests,
+        prefill_coalesce_wait_ms=prefill_coalesce_wait_ms,
+        prefill_coalesce_when_idle=prefill_coalesce_when_idle,
+        operator_selected_prefill_backend=operator_selected_prefill_backend(
+            server_args_overrides
+        ),
+        continuation_aware_admission=continuation_aware_admission,
+    )
+    post_load_process_mem = get_process_gpu_memory_bytes(resolved_gpu_id)
+    logger.info(
+        f"sglang_ar_started stage={THINKER_PREFILL_STAGE} role=prefill "
+        f"gpu_id={resolved_gpu_id} mem_fraction_static={mem_fraction_static} "
+        f"pre_load_avail_mem={pre_load_avail_mem} "
+        f"post_load_avail_mem={avail_gpu_mem(resolved_gpu_id)} pid={os.getpid()} "
+        f"pre_load_process_mem={format_bytes_gib(pre_load_process_mem)} "
+        f"post_load_process_mem={format_bytes_gib(post_load_process_mem)}"
+    )
+    return scheduler
+
+
+def create_sglang_thinker_decode_executor_from_config(
+    model_path: str,
+    *,
+    device: str | None = None,
+    gpu_id: int | None = None,
+    tp_rank: int = 0,
+    tp_size: int = 1,
+    nccl_port: int | None = None,
+    max_seq_len: int | None = None,
+    server_args_overrides: Mapping[str, object] | None = None,
+    encoder_mem_reserve: float = 0.0,
+    total_gpu_memory_fraction: float | None = None,
+    enable_async_decode: bool | None = None,
+    async_decode_min_batch_size: int = 1,
+    continuation_aware_admission: bool = True,
+) -> "OmniDecodeScheduler":
+    """Returns OmniDecodeScheduler for Qwen3-Omni text-only PD Decode."""
+    (
+        server_args,
+        resolved_gpu_id,
+        effective_total_gpu_memory_fraction,
+        applied_encoder_reserve,
+    ) = prepare_pd_thinker_server_args(
+        model_path,
+        role="decode",
+        stage_name=THINKER_DECODE_STAGE,
+        device=device,
+        gpu_id=gpu_id,
+        tp_size=tp_size,
+        max_seq_len=max_seq_len,
+        server_args_overrides=server_args_overrides,
+        encoder_mem_reserve=encoder_mem_reserve,
+        total_gpu_memory_fraction=total_gpu_memory_fraction,
+    )
+    resolved_async_decode = True if enable_async_decode is None else enable_async_decode
+    mem_fraction_static = resolved_view(server_args).mem_fraction_static
+    pre_load_avail_mem = avail_gpu_mem(resolved_gpu_id)
+    pre_load_process_mem = get_process_gpu_memory_bytes(resolved_gpu_id)
+    logger.info(
+        f"sglang_ar_startup stage={THINKER_DECODE_STAGE} role=decode "
+        f"gpu_id={resolved_gpu_id} context_length={max_seq_len} "
+        f"mem_fraction_static={mem_fraction_static} "
+        f"total_gpu_memory_fraction={total_gpu_memory_fraction} "
+        f"effective_total_gpu_memory_fraction={effective_total_gpu_memory_fraction} "
+        f"encoder_mem_reserve={applied_encoder_reserve} "
+        f"enable_async_decode={resolved_async_decode} "
+        f"pre_load_avail_mem={pre_load_avail_mem} pid={os.getpid()} "
+        f"pre_load_process_mem={format_bytes_gib(pre_load_process_mem)}"
+    )
+    scheduler = create_thinker_decode_scheduler(
+        server_args,
+        resolved_gpu_id,
+        stage_name=THINKER_DECODE_STAGE,
+        enable_async_decode=resolved_async_decode,
+        tp_rank=tp_rank,
+        nccl_port=nccl_port,
+        total_gpu_memory_fraction=effective_total_gpu_memory_fraction,
+        async_decode_min_batch_size=async_decode_min_batch_size,
+        continuation_aware_admission=continuation_aware_admission,
+    )
+    post_load_process_mem = get_process_gpu_memory_bytes(resolved_gpu_id)
+    logger.info(
+        f"sglang_ar_started stage={THINKER_DECODE_STAGE} role=decode "
+        f"gpu_id={resolved_gpu_id} mem_fraction_static={mem_fraction_static} "
+        f"pre_load_avail_mem={pre_load_avail_mem} "
+        f"post_load_avail_mem={avail_gpu_mem(resolved_gpu_id)} pid={os.getpid()} "
+        f"pre_load_process_mem={format_bytes_gib(pre_load_process_mem)} "
+        f"post_load_process_mem={format_bytes_gib(post_load_process_mem)}"
     )
     return scheduler
 

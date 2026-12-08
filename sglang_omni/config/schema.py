@@ -141,6 +141,9 @@ class CommConfig(BaseModel):
     mooncake_protocol: str = "rdma"
     mooncake_hostname: str | None = None
     mooncake_device_name: str = ""
+    # In PD pipelines, keep Prefill's prealloc_timeout_s >= partner Decode's
+    # so Decode's clean 503 backpressure reply arrives before Prefill times out.
+    prealloc_timeout_s: float = Field(default=60.0, gt=0)
 
 
 class EndpointsConfig(BaseModel):
@@ -798,6 +801,8 @@ class PipelineConfig(BaseModel):
     max_speech_input_chars: ClassVar[int | None] = MAX_SPEECH_INPUT_CHARS
     # None accepts every speech request field and ignores unknown ones.
     supported_speech_fields: ClassVar[frozenset[str] | None] = None
+    # None accepts all chat/generate output modalities; set to restrict at HTTP ingress.
+    supported_chat_output_modalities: ClassVar[frozenset[str] | None] = None
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {}
     "Stage name -> ``StageConfig`` subclass for this pipeline's stage types.\n\n    The mapping is what makes a stage's type survive a dump/rebuild round\n    trip: the resolver mutates ``model_dump()`` output and reconstructs the\n    config, and this is how each stage document gets validated against its\n    own subclass (engine marker, model-specific ``model.*`` fields) instead\n    of the base ``StageConfig``. Stage names absent from the mapping --\n    including stages a user file adds -- validate as plain ``StageConfig``.\n    "
     model_path: str
@@ -1093,6 +1098,15 @@ class PipelineConfig(BaseModel):
         None derives the coordinator in-flight cap from the generation engine.
         """
         return None
+
+    def coordinator_admission_engine_stages(self) -> list[StageConfig]:
+        """Engine stages whose capacities bound coordinator in-flight admission."""
+        config_cls = type(self)
+        return [
+            stage
+            for stage in self.stages
+            if config_cls.stage_config_cls(stage.name).engine_stage
+        ]
 
     @classmethod
     def code2wav_stage(cls) -> str | None:

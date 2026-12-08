@@ -3924,7 +3924,7 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def start(self) -> None:
         with self.shutdown_lock:
-            if self.enable_overlap and self.stop_requested:
+            if self.stop_requested:
                 return
             else:
                 self.scheduler_thread_id = threading.get_ident()
@@ -4690,8 +4690,11 @@ class OmniScheduler(Generic[RequestDataT]):
             data = self.model_worker.weights_checker(action)
         return {"success": True, "message": "ok", "data": data}
 
+    def abortable_request_ids(self) -> list[str]:
+        return self.active_request_ids()
+
     def abort_all_requests(self) -> list[str]:
-        request_ids = self.active_request_ids()
+        request_ids = self.abortable_request_ids()
         for request_id in request_ids:
             self.abort(request_id, defer_running_cleanup=False)
             # note (Richard Wang): nobody else knows this stage dropped the
@@ -4769,6 +4772,15 @@ class OmniScheduler(Generic[RequestDataT]):
                     request_ids.add(self.request_id_for_row(req.rid))
                 else:
                     pass
+        chunked_req = self.chunked_req
+        if (
+            chunked_req is not None
+            and chunked_req.rid is not None
+            and not chunked_req.finished()
+        ):
+            request_ids.add(self.request_id_for_row(chunked_req.rid))
+        else:
+            pass
         return sorted(request_ids)
 
     def can_update_active_requests(self, previously_paused: bool | None = None) -> bool:
@@ -4993,6 +5005,10 @@ class OmniScheduler(Generic[RequestDataT]):
         while self.running:
             self.process_admin_requests()
             recv_reqs = self.recv_requests()
+            if not self.running:
+                break
+            else:
+                pass
             recv_reqs.extend(self.take_deferred_request_payloads())
             self.process_input_requests(recv_reqs)
             if self._engine_paused:  # noqa: leading-underscore
@@ -5453,6 +5469,10 @@ class OmniScheduler(Generic[RequestDataT]):
         while self.running:
             self.process_admin_requests()
             recv_reqs = self.recv_requests()
+            if not self.running:
+                break
+            else:
+                pass
             recv_reqs.extend(self.take_deferred_request_payloads())
             self.process_input_requests(recv_reqs)
             if self._engine_paused:  # noqa: leading-underscore
@@ -5573,6 +5593,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.self_check_during_busy()
             else:
                 pass
+        self.resolve_pending_async()
 
     def drain_inbox_for_request(self, request_id: str) -> None:
         retained: list[IncomingMessage] = []

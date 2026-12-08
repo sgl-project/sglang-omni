@@ -28,6 +28,7 @@ from sglang_omni.models.qwen3_omni.payload_types import (
     EncoderInputs,
     Qwen3OmniPipelineState,
 )
+from sglang_omni.models.qwen3_omni.pd_adapters import validate_text_pd_output_modalities
 from sglang_omni.models.qwen3_omni.request_builders import build_lightweight_mm_inputs
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.preprocessing import (
@@ -322,6 +323,8 @@ def is_pretokenized_prompt(inputs: object) -> TypeGuard[list[int]]:
 class Qwen3OmniPreprocessor:
     """CPU-side preprocessing and tokenization using the HF processor."""
 
+    reject_audio_output: bool = False
+
     def __init__(
         self,
         model_path: str,
@@ -333,8 +336,10 @@ class Qwen3OmniPreprocessor:
         video_max_pixels: int | None = None,
         video_total_pixels: int | None = None,
         video_decode_threads: int,
+        reject_audio_output: bool = False,
     ) -> None:
         self.model_path = model_path
+        self.reject_audio_output = reject_audio_output
         self.video_decode_threads = video_decode_threads
         self.default_video_fps = float(video_fps) if video_fps is not None else None
         self.default_video_max_frames = (
@@ -671,6 +676,10 @@ class Qwen3OmniPreprocessor:
         )
 
     async def call_impl(self, payload: StagePayload) -> StagePayload:
+        if self.reject_audio_output:
+            validate_text_pd_output_modalities(payload.request)
+        else:
+            pass
         inputs = payload.request.inputs
         if is_pretokenized_prompt(inputs):
             return self.preprocess_train_inputs(payload, inputs)

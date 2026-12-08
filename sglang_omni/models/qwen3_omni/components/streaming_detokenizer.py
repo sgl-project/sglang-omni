@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from transformers import AutoTokenizer
 
+from sglang_omni.models.qwen3_omni.config import THINKER_DECODE_STAGE
 from sglang_omni.models.qwen3_omni.merge import decode_events
 from sglang_omni.models.qwen3_omni.payload_types import (
     Qwen3OmniEvent,
@@ -30,7 +31,11 @@ def event_to_dict(event: Qwen3OmniEvent) -> dict:
 
 
 def thinker_output(state: Qwen3OmniPipelineState) -> ThinkerOutput:
-    thinker_out = state.thinker_out or state.engine_outputs.get(THINKER_STAGE)
+    thinker_out = (
+        state.thinker_out
+        or state.engine_outputs.get(THINKER_STAGE)
+        or state.engine_outputs.get(THINKER_DECODE_STAGE)
+    )
     if isinstance(thinker_out, dict):
         return thinker_out
     else:

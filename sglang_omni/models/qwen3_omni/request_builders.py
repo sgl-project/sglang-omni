@@ -16,6 +16,10 @@ from sglang.srt.tokenizer.tiktoken_tokenizer import TiktokenTokenizer
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.models.qwen3_omni.components.talker_prefill import TalkerPrefillBuilder
+from sglang_omni.models.qwen3_omni.config import (
+    THINKER_DECODE_STAGE,
+    THINKER_PREFILL_STAGE,
+)
 from sglang_omni.models.qwen3_omni.mrope_positions import talker_can_use_linear_mrope
 from sglang_omni.models.qwen3_omni.payload_types import (
     NO_SPEECH,
@@ -152,11 +156,11 @@ def output_modalities(request: OmniRequest | None) -> set[str] | None:
         pass
     if isinstance(modalities, str):
         values = (modalities,)
-    elif isinstance(modalities, (list, tuple, set)):
+    elif isinstance(modalities, (list, tuple, set, frozenset)):
         values = modalities
     else:
         return None
-    return {str(modality).lower() for modality in values}
+    return {str(modality).strip().lower() for modality in values}
 
 
 def should_generate_audio_output(
@@ -261,6 +265,17 @@ def resolve_preprocessing_next_stages_speech(
     return targets
 
 
+def resolve_preprocessing_next_stages_text_pd(
+    request_id: str, output: StagePayload
+) -> list[str]:
+    del request_id
+    state = Qwen3OmniPipelineState.from_dict(output.data)
+    return [
+        *encoder_stages_with_model_inputs(state.encoder_inputs),
+        THINKER_PREFILL_STAGE,
+    ]
+
+
 def resolve_mm_aggregate_wait_sources(
     request_id: str,
     from_stage: str,
@@ -294,16 +309,17 @@ def project_thinker_to_decode(payload: StagePayload) -> StagePayload:
     else:
         pass
 
-    thinker_engine_out = state.engine_outputs.get(THINKER_STAGE)
-    if isinstance(thinker_engine_out, dict):
-        thinker_engine_out = dict(thinker_engine_out)
-        if "extra_model_outputs" in thinker_engine_out:
-            thinker_engine_out["extra_model_outputs"] = {}
+    for engine_key in (THINKER_STAGE, THINKER_DECODE_STAGE):
+        thinker_engine_out = state.engine_outputs.get(engine_key)
+        if isinstance(thinker_engine_out, dict):
+            thinker_engine_out = dict(thinker_engine_out)
+            if "extra_model_outputs" in thinker_engine_out:
+                thinker_engine_out["extra_model_outputs"] = {}
+            else:
+                pass
+            decode_state.engine_outputs[engine_key] = thinker_engine_out
         else:
             pass
-        decode_state.engine_outputs = {THINKER_STAGE: thinker_engine_out}
-    else:
-        pass
 
     return StagePayload(
         request_id=payload.request_id,

@@ -250,6 +250,7 @@ def create_app(
     architectures: list[str] | None = None,
     audio_chunking: ResolvedAudioChunking | None = None,
     interleaved_output: bool = False,
+    supported_chat_output_modalities: frozenset[str] | None = None,
 ) -> FastAPI:
     """Create a FastAPI application with OpenAI-compatible endpoints.
 
@@ -330,6 +331,11 @@ def create_app(
     app.state.supports_audio_translation = supports_audio_translation
     app.state.audio_chunking = audio_chunking or ResolvedAudioChunking.disabled()
     app.state.interleaved_output = interleaved_output
+    app.state.supported_chat_output_modalities = (
+        frozenset(m.lower() for m in supported_chat_output_modalities)
+        if supported_chat_output_modalities is not None
+        else None
+    )
     app.state.long_audio_admission = LongAudioAdmission(
         app.state.audio_chunking.max_concurrent_long_audio_requests
     )
@@ -1038,11 +1044,55 @@ def common_model_info_value(
     return None
 
 
+def validate_chat_output_modalities(
+    requested_modalities: list[str] | None,
+    supported_modalities: frozenset[str] | None,
+) -> list[str] | None:
+    if supported_modalities is None or requested_modalities is None:
+        return None
+    else:
+        pass
+    normalized = [str(modality).strip().lower() for modality in requested_modalities]
+    if not normalized:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Output modalities must not be empty; "
+                f"this pipeline supports only {sorted(supported_modalities)}"
+            ),
+        )
+    else:
+        pass
+    unsupported = [
+        raw
+        for raw, norm in zip(requested_modalities, normalized)
+        if norm not in supported_modalities
+    ]
+    if unsupported:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Unsupported output modalities {unsupported!r}; "
+                f"this pipeline supports only {sorted(supported_modalities)}"
+            ),
+        )
+    else:
+        pass
+    return normalized
+
+
 def register_chat_completions(app: FastAPI) -> None:
     @app.post("/v1/chat/completions")
     async def chat_completions(
         req: ChatCompletionRequest, request: Request
     ) -> Response:
+        normalized_modalities = validate_chat_output_modalities(
+            req.modalities, app.state.supported_chat_output_modalities
+        )
+        if normalized_modalities is not None:
+            req = req.model_copy(update={"modalities": normalized_modalities})
+        else:
+            pass
         client: Client = app.state.client
         default_model: str = app.state.model_name
 
@@ -1525,6 +1575,13 @@ def register_generate(app: FastAPI) -> None:
 
     @app.post("/generate")
     async def generate(req: RolloutGenerateRequest) -> Response:
+        normalized_modalities = validate_chat_output_modalities(
+            req.output_modalities, app.state.supported_chat_output_modalities
+        )
+        if normalized_modalities is not None:
+            req = req.model_copy(update={"output_modalities": normalized_modalities})
+        else:
+            pass
         client: Client = app.state.client
 
         provided = [
@@ -1924,6 +1981,16 @@ def speech_generation_failure_response(
 def register_speech(app: FastAPI) -> None:
     @app.post("/v1/audio/speech")
     async def create_speech(request: Request) -> Response:
+        supported_modalities = app.state.supported_chat_output_modalities
+        if supported_modalities is not None and "audio" not in supported_modalities:
+            return speech_error_response(
+                bad_request(
+                    "Audio output is not enabled; this pipeline supports only "
+                    f"{sorted(supported_modalities)}"
+                )
+            )
+        else:
+            pass
         client: Client = app.state.client
         speech_service: SpeechRequestValidator = app.state.speech_service
 

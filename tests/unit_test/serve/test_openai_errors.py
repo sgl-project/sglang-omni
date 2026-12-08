@@ -12,13 +12,16 @@ from sglang.srt.sampling.sampling_params import (
     SamplingParams,
 )
 
+from sglang_omni.models.qwen3_omni.pd_adapters import validate_text_pd_output_modalities
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.preprocessing.resource_connector import media_http_error
-from sglang_omni.proto import SubmitMessage
+from sglang_omni.proto import OmniRequest, SubmitMessage
+from sglang_omni.scheduling.pd_utils import continuation_from_req, request_page_indices
 from sglang_omni.serve.openai_errors import (
     generation_error_status_code,
     is_bad_request_error,
 )
+from tests.unit_test.fixtures.pd_fakes import ReqPool, prefill_req
 from tests.unit_test.fixtures.pipeline_fakes import (
     RecordingCoordinatorControlPlane,
     make_stage_payload,
@@ -56,6 +59,42 @@ def test_cfg_capacity_rejection_is_a_bad_request() -> None:
     )
 
     assert generation_error_status_code(error) == 400
+
+
+def test_pd_caller_rejections_are_bad_requests() -> None:
+    def dummy_state_builder(req: object) -> tuple[dict[str, object], None, list[int]]:
+        return ({}, None, list(req.origin_input_ids))
+
+    # Exercise real exceptions raised by continuation_from_req and text-pd modality guard.
+    custom_lp_req = prefill_req(rid="req-lp")
+    custom_lp_req.custom_logit_processor = "custom"
+    with pytest.raises(NotImplementedError) as lp_exc:
+        continuation_from_req(custom_lp_req, "t-lp", dummy_state_builder)
+    assert generation_error_status_code(lp_exc.value) == 400
+
+    structured_req = prefill_req(rid="req-struct")
+    structured_req.sampling_params.json_schema = '{"type": "object"}'
+    with pytest.raises(NotImplementedError) as struct_exc:
+        continuation_from_req(structured_req, "t-struct", dummy_state_builder)
+    assert generation_error_status_code(struct_exc.value) == 400
+
+    session_req = prefill_req(rid="req-session")
+    session_req.session = object()
+    with pytest.raises(NotImplementedError) as session_exc:
+        continuation_from_req(session_req, "t-session", dummy_state_builder)
+    assert generation_error_status_code(session_exc.value) == 400
+
+    empty_req = prefill_req(rid="req-empty", prompt_ids=())
+    empty_req.kv.req_pool_idx = 0
+    with pytest.raises(ValueError) as empty_exc:
+        request_page_indices(ReqPool(), empty_req)
+    assert generation_error_status_code(empty_exc.value) == 400
+
+    with pytest.raises(ValueError) as audio_exc:
+        validate_text_pd_output_modalities(
+            OmniRequest(inputs="hi", metadata={"output_modalities": ["text", "audio"]})
+        )
+    assert generation_error_status_code(audio_exc.value) == 400
 
 
 def test_request_id_conflicts_are_bad_requests() -> None:
