@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Verify per-commit CI approval before running self-hosted PR jobs."""
+"""Verify per-PR CI approval before running self-hosted PR jobs."""
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-APPROVAL_CONTEXT = "ci/run-ci-approved"
+APPROVAL_LABEL = "ci-approved"
 APPROVAL_CREATOR = "github-actions[bot]"
 APPROVER_REPO_PERMISSIONS = frozenset({"write", "maintain", "admin"})
 PULL_REQUEST_EVENTS = frozenset({"pull_request", "pull_request_target"})
@@ -45,44 +46,10 @@ def user_can_approve(
         return False
 
 
-def has_valid_approval_status(statuses: list[Mapping[str, object]]) -> bool:
-    for status in statuses:
-        creator = status.get("creator")
-        if (
-            status.get("context") == APPROVAL_CONTEXT
-            and isinstance(creator, Mapping)
-            and creator.get("login") == APPROVAL_CREATOR
-        ):
-            # note (0xtoward): GitHub returns commit statuses newest-first, so the latest trusted status controls approval.
-            return status.get("state") == "success"
-        else:
-            pass
-    return False
-
-
 def append_github_outputs(output_path: Path, values: Mapping[str, str]) -> None:
     with output_path.open("a", encoding="utf-8") as handle:
         for key, value in values.items():
             handle.write(f"{key}={value}\n")
-
-
-def load_permissions_entry(
-    permissions_path: Path, username: str
-) -> Mapping[str, object] | None:
-    if not permissions_path.is_file():
-        return None
-    else:
-        pass
-    raw_permissions: object = json.loads(permissions_path.read_text(encoding="utf-8"))
-    if not isinstance(raw_permissions, Mapping):
-        raise RuntimeError(f"Expected JSON object in {permissions_path}.")
-    else:
-        pass
-    entry = raw_permissions.get(username)
-    if isinstance(entry, Mapping):
-        return entry
-    else:
-        return None
 
 
 def github_api_json(
@@ -131,32 +98,70 @@ def fetch_collaborator_permission(
         return None
 
 
-def fetch_commit_statuses(
-    token: str, repository: str, commit_sha: str
-) -> list[Mapping[str, object]]:
-    statuses: list[Mapping[str, object]] = []
+def has_authorized_approval_label(
+    token: str, repository: str, pull_number: int, head_sha: str
+) -> bool:
+    """Require a live approval label from an authorized actor on the current PR head."""
+    pull_request = github_api_json(token, repository, f"/pulls/{pull_number}")
+    if not isinstance(pull_request, Mapping):
+        raise RuntimeError(f"Expected PR metadata for #{pull_number}.")
+    else:
+        pass
+    head = pull_request.get("head")
+    labels = pull_request.get("labels")
+    if (
+        pull_request.get("state") != "open"
+        or not isinstance(head, Mapping)
+        or head.get("sha") != head_sha
+        or not isinstance(labels, list)
+        or not any(
+            isinstance(label, Mapping) and label.get("name") == APPROVAL_LABEL
+            for label in labels
+        )
+    ):
+        return False
+    else:
+        pass
+
+    actor_login: str | None = None
     page = 1
     while True:
-        payload = github_api_json(
+        events = github_api_json(
             token,
             repository,
-            f"/commits/{commit_sha}/statuses",
+            f"/issues/{pull_number}/events",
             {"per_page": "100", "page": str(page)},
         )
-        if not isinstance(payload, list) or not payload:
-            break
+        if not isinstance(events, list):
+            raise RuntimeError(f"Expected issue events for #{pull_number}.")
         else:
             pass
-        for entry in payload:
-            if isinstance(entry, Mapping):
-                statuses.append(entry)
+        for event in events:
+            if not isinstance(event, Mapping):
+                continue
             else:
                 pass
-        if len(payload) < 100:
+            label = event.get("label")
+            if not isinstance(label, Mapping) or label.get("name") != APPROVAL_LABEL:
+                continue
+            elif event.get("event") == "unlabeled":
+                actor_login = None
+            elif event.get("event") == "labeled":
+                actor = event.get("actor")
+                login = actor.get("login") if isinstance(actor, Mapping) else None
+                actor_login = login if isinstance(login, str) else None
+            else:
+                pass
+        if len(events) < 100:
             break
         else:
             page += 1
-    return statuses
+    if not actor_login:
+        return False
+    elif actor_login == APPROVAL_CREATOR:
+        return True
+    else:
+        return check_login_can_approve(token, repository, actor_login)
 
 
 def load_event_payload() -> Mapping[str, object]:
@@ -235,8 +240,36 @@ def can_auto_approve_source(
 
 def check_login_can_approve(token: str, repository: str, username: str) -> bool:
     collaborator_permission = fetch_collaborator_permission(token, repository, username)
-    permissions_entry = load_permissions_entry(PERMISSIONS_FILE_PATH, username)
-    return user_can_approve(collaborator_permission, permissions_entry)
+    if collaborator_permission in APPROVER_REPO_PERMISSIONS:
+        return True
+    else:
+        pass
+    # note (fengxiaohu): reruns must observe permission revocations on the default branch.
+    try:
+        payload = github_api_json(
+            token, repository, f"/contents/{PERMISSIONS_FILE_PATH.as_posix()}"
+        )
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return False
+        else:
+            raise
+    if (
+        not isinstance(payload, Mapping)
+        or payload.get("encoding") != "base64"
+        or not isinstance(payload.get("content"), str)
+    ):
+        raise RuntimeError(f"Expected base64 content for {PERMISSIONS_FILE_PATH}.")
+    else:
+        pass
+    permissions: object = json.loads(base64.b64decode(payload["content"]))
+    if not isinstance(permissions, Mapping):
+        raise RuntimeError(f"Expected permissions mapping for {PERMISSIONS_FILE_PATH}.")
+    else:
+        entry = permissions.get(username)
+        return user_can_approve(
+            collaborator_permission, entry if isinstance(entry, Mapping) else None
+        )
 
 
 def run_check_approval(output_path: Path) -> int:
@@ -291,12 +324,10 @@ def run_check_approval(output_path: Path) -> int:
         is_approved = True
         reason = f"same-repo PR owned by {metadata.author_login}"
     else:
-        statuses = fetch_commit_statuses(token, repository, metadata.head_sha)
-        is_approved = has_valid_approval_status(statuses)
-        if is_approved:
-            reason = f"commit {metadata.head_sha[:12]} carries {APPROVAL_CONTEXT}"
-        else:
-            reason = f"commit {metadata.head_sha[:12]} has no {APPROVAL_CONTEXT} status"
+        is_approved = has_authorized_approval_label(
+            token, repository, metadata.pull_number, metadata.head_sha
+        )
+        reason = f"authorized {APPROVAL_LABEL} label on current PR head: {is_approved}"
 
     append_github_outputs(
         output_path,
@@ -318,7 +349,7 @@ def main() -> int:
 
     check_parser = subparsers.add_parser(
         "check-approval",
-        help="Check whether the PR head commit is approved for self-hosted CI.",
+        help="Check whether the PR is approved for self-hosted CI.",
     )
     check_parser.add_argument("--github-output", type=Path, required=True)
 

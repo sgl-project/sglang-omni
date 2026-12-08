@@ -20,18 +20,22 @@ type settingsExperimentalViewState struct {
 	// SessionsUnsaved: sessions are on with Privacy's history off, so
 	// they end when Voxt quits.
 	SessionsUnsaved bool `json:"sessions_unsaved,omitempty"`
+	// Tuning: the thresholds of settings.Tuning (settings_tuning_state.go).
+	Tuning []tuningGroupViewState `json:"tuning"`
 }
 
 type settingsExperimentalStateInput struct {
 	Features          settings.Features
 	HelperRecordsKeys bool
 	KeepHistory       bool
+	Tuning            settings.Tuning
 }
 
 func buildSettingsExperimentalViewState(translator *i18n.Translator, input settingsExperimentalStateInput) settingsExperimentalViewState {
 	state := settingsExperimentalViewState{
 		SessionsOn:      input.Features.SessionsOn,
 		SessionsUnsaved: input.Features.SessionsOn && !input.KeepHistory,
+		Tuning:          buildTuningViewState(translator, input.Tuning),
 	}
 	for i, id := range hotkey.Sessions {
 		if id != hotkey.SessionNext {
