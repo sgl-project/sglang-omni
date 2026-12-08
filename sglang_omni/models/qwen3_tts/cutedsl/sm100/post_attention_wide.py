@@ -309,7 +309,8 @@ def project(
                 # Hardware releases the buffer; the next MMA need not wait for this one.
                 p.tcgen05_commit(free.subview(buffer))
             for buffer in cutlass.range_constexpr(2):
-                wait_barrier(free.subview(buffer), (stages // 2) & 1)
+                final_phase = ((stages + 1 - buffer) // 2) & 1
+                wait_barrier(free.subview(buffer), final_phase)
         else:
             pass
         p.barrier_cta_sync(barrier_id=2, thread_count=128)
