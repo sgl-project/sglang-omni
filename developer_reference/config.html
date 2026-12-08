@@ -1077,6 +1077,11 @@ controller. The coordinator caps in-flight requests at this value times the
 entry process replicas, or at the running+queued capacity of an engine stage
 when that is lower, since the entry stage may send any request to any engine
 stage. <code class="docutils literal notranslate"><span class="pre">None</span></code> (the default) derives the cap from the generation engine.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">StageConfig.check_launch_inputs()</span></code> — a <code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> subclass from
+<code class="docutils literal notranslate"><span class="pre">stage_config_types</span></code> overrides it to raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> for a file the
+stage’s factory would refuse, as the <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> stage does for its
+avatar. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> calls it on every stage before it starts the
+services and the stage processes. The base method does nothing.</p></li>
 </ul>
 <p>Derived values are computed from stages, not manually maintained:
 <code class="docutils literal notranslate"><span class="pre">resolved_entry_stage</span></code>, <code class="docutils literal notranslate"><span class="pre">terminal_stages</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_placement</span></code>.</p>
