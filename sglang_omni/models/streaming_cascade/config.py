@@ -69,9 +69,12 @@ from sglang_omni.proto.streams import (
     PCM16,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
+    SEGMENTATION_MODE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_STARTED,
+    SPEECH_STOPPED,
     TEXT_DELTA,
     TOOL_CALL,
     TRANSCRIPT_FORMAT,
@@ -254,6 +257,19 @@ def unusable_inputs(
         else:
             pass
     return unusable
+
+
+def reliable_session_data_route(
+    graph: SessionGraph, consumer: str, source: str, format: str
+) -> bool:
+    node = graph.nodes[consumer]
+    edges = node.edges()
+    accepted_formats = edges.get(source)
+    return (
+        source in edges
+        and (accepted_formats is None or format in accepted_formats)
+        and node.bound(source).overflow == "block"
+    )
 
 
 class ComponentGraphConfig(BaseModel):
@@ -843,11 +859,6 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             if node.kind is None
             and {VAD_STAGE, TURN_DETECTION_STAGE}.intersection(node.stages or ())
         ]
-        transcript_sources = [
-            name
-            for name, node in self.session_nodes.items()
-            if node.kind == "openai_transcription"
-        ]
         dialog_nodes = [
             name for name, node in self.session_nodes.items() if node.kind == "dialog"
         ]
@@ -866,7 +877,6 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         }
         if (
             len(boundary_sources) != 1
-            or len(transcript_sources) != 1
             or len(dialog_nodes) != 1
             or graph.reply_owner != dialog_nodes[0]
             or not audio_sources
@@ -877,17 +887,44 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         else:
             pass
         boundary_source = boundary_sources[0]
-        transcript_source = transcript_sources[0]
         dialog = dialog_nodes[0]
+        components = self.component_graph()
+        transcript_sources = self.conversation_transcript_sources(
+            graph, dialog, components
+        )
+        if len(transcript_sources) != 1:
+            return None
+        else:
+            pass
+        transcript_source = transcript_sources[0]
+        transcript_node = self.session_nodes.get(transcript_source)
         if (
-            TRANSCRIPT_FORMAT
-            not in graph.nodes[dialog].edges().get(transcript_source, frozenset())
-            or not {SESSION_CONTROL, SESSION_CONTROL_INTERNAL}.intersection(
-                graph.nodes[transcript_source].edges().get(boundary_source, frozenset())
+            transcript_node is None
+            or transcript_node.kind != "openai_transcription"
+            or not reliable_session_data_route(
+                graph, transcript_source, boundary_source, SESSION_CONTROL
             )
-            or not {SESSION_CONTROL, SESSION_CONTROL_INTERNAL}.intersection(
-                graph.nodes[dialog].edges().get(boundary_source, frozenset())
+            or not reliable_session_data_route(
+                graph, dialog, boundary_source, SESSION_CONTROL
             )
+            or not reliable_session_data_route(
+                graph, dialog, transcript_source, TRANSCRIPT_FORMAT
+            )
+            or graph.control_targets(boundary_source, SPEECH_STARTED)
+            or graph.control_targets(boundary_source, SPEECH_STOPPED)
+            or graph.control_targets(transcript_source, TRANSCRIPT_FORMAT)
+        ):
+            return None
+        else:
+            pass
+        if TURN_DETECTION_STAGE in graph.nodes[boundary_source].stages and (
+            not reliable_session_data_route(
+                graph,
+                transcript_source,
+                boundary_source,
+                SESSION_CONTROL_INTERNAL,
+            )
+            or graph.control_targets(boundary_source, SEGMENTATION_MODE)
         ):
             return None
         else:
@@ -920,10 +957,26 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             settings.node(sources.transcript_source).component.kind
             != "openai_transcription"
             or settings.node(reply_owner).component.kind != "dialog"
+            or self.conversation_transcript_sources(graph, reply_owner, settings)
+            != [sources.transcript_source]
         ):
             return None
         else:
             return sources
+
+    def conversation_transcript_sources(
+        self,
+        graph: SessionGraph,
+        dialog: str,
+        components: ComponentGraphConfig,
+    ) -> list[str]:
+        produced = components.produced_formats()
+        return [
+            source
+            for source, accepted in graph.nodes[dialog].edges().items()
+            if (accepted is None or TRANSCRIPT_FORMAT in accepted)
+            and TRANSCRIPT_FORMAT in produced.get(source, frozenset())
+        ]
 
     def component_graph(self) -> ComponentGraphConfig:
         """Validate component options, formats and publication at configuration time."""

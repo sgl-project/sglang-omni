@@ -2659,6 +2659,7 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
 
 def test_tentative_recovery_sources_are_derived_only_for_supported_profiles():
     supported = profile_config("qwen3-asr-qwen3-tts-vivian").session_graph()
+    fused = profile_config("qwen3-asr-qwen3-tts-base-clone").session_graph()
     unsupported = profile_config(
         "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk"
     ).session_graph()
@@ -2667,7 +2668,98 @@ def test_tentative_recovery_sources_are_derived_only_for_supported_profiles():
         speech_boundary_source="vad",
         transcript_source="asr",
     )
+    assert fused.tentative_barge_in_sources == TentativeBargeInSources(
+        speech_boundary_source="turn_detection",
+        transcript_source="asr",
+    )
     assert unsupported.tentative_barge_in_sources is None
+
+
+@pytest.mark.parametrize(
+    ("profile", "variant", "expected"),
+    [
+        ("qwen3-asr-qwen3-tts-vivian", "asr-boundary-loss", False),
+        ("qwen3-asr-qwen3-tts-vivian", "dialog-boundary-loss", False),
+        ("qwen3-asr-qwen3-tts-vivian", "transcript-loss", False),
+        ("qwen3-asr-qwen3-tts-vivian", "boundary-control-diversion", False),
+        ("qwen3-asr-qwen3-tts-vivian", "transcript-control-diversion", False),
+        ("qwen3-asr-qwen3-tts-vivian", "internal-control-only", False),
+        ("qwen3-asr-qwen3-tts-vivian", "second-transcript-to-dialog", False),
+        ("qwen3-asr-qwen3-tts-vivian", "unconnected-recognizer", True),
+        (
+            "qwen3-asr-qwen3-tts-base-clone",
+            "segmentation-control-diversion",
+            False,
+        ),
+    ],
+)
+def test_tentative_recovery_requires_reliable_single_transcript_routes(
+    profile: str, variant: str, expected: bool
+) -> None:
+    data = profile_config(profile).model_dump()
+    nodes = data["session_nodes"]
+
+    if variant.endswith("-boundary-loss"):
+        target = "asr" if variant.startswith("asr-") else "dialog"
+        inputs = nodes[target]["inputs"]
+        for index, entry in enumerate(inputs):
+            source = entry if isinstance(entry, str) else entry["source"]
+            if source == "vad:session":
+                inputs[index] = {"source": source, "overflow": "drop_oldest"}
+                break
+            else:
+                pass
+        else:
+            raise AssertionError(f"{target} does not read vad:session")
+    elif variant == "transcript-loss":
+        inputs = nodes["dialog"]["inputs"]
+        for index, entry in enumerate(inputs):
+            source = entry if isinstance(entry, str) else entry["source"]
+            if source == "asr":
+                inputs[index] = {"source": source, "overflow": "drop_oldest"}
+                break
+            else:
+                pass
+        else:
+            raise AssertionError("dialog does not read asr transcripts")
+    elif variant == "boundary-control-diversion":
+        nodes["llm"]["inputs"].append(
+            {"kind": "control", "source": "vad", "event": SPEECH_STARTED}
+        )
+    elif variant == "transcript-control-diversion":
+        nodes["llm"]["inputs"].append(
+            {"kind": "control", "source": "asr", "event": TRANSCRIPT_FORMAT}
+        )
+    elif variant == "internal-control-only":
+        for target in ("asr", "dialog"):
+            nodes[target]["inputs"] = [
+                "vad:session_internal" if entry == "vad:session" else entry
+                for entry in nodes[target]["inputs"]
+            ]
+    elif variant in ("second-transcript-to-dialog", "unconnected-recognizer"):
+        nodes["asr2"] = {
+            **nodes["asr"],
+            "kind": "streaming_transcription",
+            "base_url": "wss://127.0.0.1:8002",
+            "model": "test-model",
+        }
+        if variant == "second-transcript-to-dialog":
+            nodes["dialog"]["inputs"].append("asr2:transcript")
+        else:
+            pass
+    elif variant == "segmentation-control-diversion":
+        nodes["llm"]["inputs"].append(
+            {
+                "kind": "control",
+                "source": "turn_detection",
+                "event": SEGMENTATION_MODE,
+            }
+        )
+    else:
+        raise AssertionError(f"unexpected topology variant {variant!r}")
+
+    config = StreamingCascadePipelineConfig.model_validate(data)
+    assert (config.session_graph().tentative_barge_in_sources is not None) is expected
 
 
 ALIGNED_PROFILE = PROFILES / "qwen3-asr-qwen3-tts-vivian" / "launch.yaml"

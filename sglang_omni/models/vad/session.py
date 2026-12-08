@@ -10,7 +10,11 @@ from typing import Protocol
 from sglang_omni.audio.vad import StreamingVAD, VADConfig, VADEvent
 from sglang_omni.models.vad.node import TURN_DETECTION_FIELDS
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_METADATA_KEY,
+    SessionIdentity,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -96,14 +100,18 @@ def boundary_chunk(started: bool, t_ms: float) -> TimedChunk:
 @dataclass(kw_only=True)
 class DetectorSession:
     detector: SpeechDetector
+    tentative_barge_in: bool = False
     is_enabled: bool = True
     origin_ms: float | None = None
     speech_id: int = 0
 
     def speech_started_chunk(self, t_ms: float) -> TimedChunk:
-        self.speech_id += 1
         chunk = boundary_chunk(True, t_ms)
-        return replace(chunk, payload={**chunk.payload, SPEECH_ID: self.speech_id})
+        if self.tentative_barge_in:
+            self.speech_id += 1
+            return replace(chunk, payload={**chunk.payload, SPEECH_ID: self.speech_id})
+        else:
+            return chunk
 
     @property
     def completed_frame_end_ms(self) -> float | None:
@@ -210,6 +218,9 @@ class VADHooks(SessionHooks):
         config = turn_detection_config(self.config, request.params)
         self.sessions[session_identity] = DetectorSession(
             detector=self.new_detector(config),
+            tentative_barge_in=(
+                request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY, False) is True
+            ),
             is_enabled=not (
                 "turn_detection" in request.params
                 and request.params["turn_detection"] is None

@@ -1089,7 +1089,10 @@ class SessionGraphRunner(CoordinatorSessions):
                 pass
             if not holds_turn_end(chunk, pacer is not None, is_published):
                 for reader in readers:
-                    await self.put_graph_inbox(graph, reader, name, chunk)
+                    reader_chunk = self.filter_tentative_barge_in_metadata(
+                        graph, name, reader, chunk
+                    )
+                    await self.put_graph_inbox(graph, reader, name, reader_chunk)
                     # Note (ruoyu): The chunk passed the fence before a full edge held it, and the interrupt may have landed during the wait.
                     if any(
                         is_interrupted_reply(chunk, turn)
@@ -1241,6 +1244,7 @@ class SessionGraphRunner(CoordinatorSessions):
         self, graph: SessionGraphRuntime, name: str, output: OutputChunk, size: int
     ) -> None:
         """Hand a node output to the client, counted as `size` bytes of the output budget."""
+        output = self.filter_tentative_barge_in_metadata(graph, name, None, output)
         event = control_type(output)
         if event == TURN_QUEUED:
             graph.open_turns.add(output.turn)
@@ -1249,20 +1253,8 @@ class SessionGraphRunner(CoordinatorSessions):
             graph.eos_wake.set()
         else:
             pass
-        payload = output.payload
-        if isinstance(
-            payload, dict
-        ) and TENTATIVE_BARGE_IN_INTERNAL_FIELDS.intersection(payload):
-            payload = {
-                key: value
-                for key, value in payload.items()
-                if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
-            }
-        else:
-            pass
         published = replace(
             output,
-            payload=payload,
             session_identity=graph.session_identity,
             seq=graph.next_output if graph.graph.reply_owner is None else output.seq,
             input_seq=max(graph.next_input - 1, 0),
@@ -1273,6 +1265,66 @@ class SessionGraphRunner(CoordinatorSessions):
             pass
         await graph.outputs.put((published, size, name))
         graph.output_wake.set()
+
+    def filter_tentative_barge_in_metadata(
+        self,
+        graph: SessionGraphRuntime,
+        source_name: str,
+        target_name: str | None,
+        chunk: TimedChunk | OutputChunk,
+    ) -> TimedChunk | OutputChunk:
+        sources = graph.tentative_barge_in_sources
+        if sources is None or not isinstance(chunk.payload, dict):
+            return chunk
+        elif source_name not in (
+            sources.speech_boundary_source,
+            sources.transcript_source,
+            graph.graph.reply_owner,
+        ):
+            return chunk
+        else:
+            pass
+        if source_name == sources.speech_boundary_source:
+            if control_type(chunk) != SPEECH_STARTED:
+                return chunk
+            elif target_name in (
+                sources.transcript_source,
+                graph.graph.reply_owner,
+            ):
+                return chunk
+            else:
+                fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS
+        elif source_name == sources.transcript_source:
+            if (
+                chunk.format != TRANSCRIPT_FORMAT
+                or chunk.payload.get("is_final") is not True
+            ):
+                return chunk
+            elif target_name == graph.graph.reply_owner:
+                return chunk
+            else:
+                fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS
+        elif source_name == graph.graph.reply_owner:
+            event = control_type(chunk)
+            if (
+                chunk.format != MESSAGES and event not in (TURN_QUEUED, TURN_STARTED)
+            ) or TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID not in chunk.payload:
+                return chunk
+            else:
+                fields = frozenset({TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID})
+        else:
+            return chunk
+        if fields.isdisjoint(chunk.payload):
+            return chunk
+        else:
+            return replace(
+                chunk,
+                payload={
+                    key: value
+                    for key, value in chunk.payload.items()
+                    if key not in fields
+                },
+            )
 
     def reserve_graph_output(
         self, graph: SessionGraphRuntime, name: str, output: OutputChunk

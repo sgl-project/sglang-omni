@@ -583,10 +583,10 @@ class Dialog(StreamComponent):
         language = chunk_language(chunk)
         if text:
             self.automatic_transcript_parts.append(text)
-        else:
-            pass
-        if language is not None:
-            self.automatic_language = language
+            if language is not None:
+                self.automatic_language = language
+            else:
+                pass
         else:
             pass
         combined = " ".join(self.automatic_transcript_parts)

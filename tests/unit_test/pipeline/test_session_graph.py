@@ -70,6 +70,7 @@ from sglang_omni.proto.streams import (
     SPEECH_STOPPED,
     TENTATIVE_BARGE_IN_GROUP_COMPLETE,
     TENTATIVE_BARGE_IN_INTERNAL_FIELDS,
+    TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TEXT_DELTA,
     TRANSCRIPT_FORMAT,
     TURN_DONE,
@@ -1446,9 +1447,31 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             tentative_barge_in=True,
         )
 
+    with pytest.raises(ValueError, match="cannot take"):
+        await runner.open_graph(
+            OmniRequest(
+                None,
+                {
+                    "nodes": {
+                        "llm": {
+                            "kind": "streaming_transcription",
+                            "base_url": "wss://127.0.0.1:8002",
+                            "model": "test-model",
+                        }
+                    }
+                },
+            ),
+            graph=eligible_graph,
+            limits=None,
+            session_id="invalid-transcript-producer",
+            tentative_barge_in=True,
+        )
 
-def automatic_final(speech_id: int, text: str) -> TimedChunk:
-    return transcript_chunk(text, True, speech_id=speech_id)
+
+def automatic_final(
+    speech_id: int, text: str, language: str | None = None
+) -> TimedChunk:
+    return transcript_chunk(text, True, language, speech_id=speech_id)
 
 
 def bind_reply(runner: SessionGraphRunner, dialog: Session, turn: int) -> None:
@@ -1506,6 +1529,20 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
     boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    nodes = dict(graph.graph.nodes)
+    nodes["vad"] = SessionNode(stages=("vad",), inputs=("input",))
+    nodes["asr"] = SessionNode(stages=("asr",), inputs=("vad:session",))
+    nodes["other_asr"] = SessionNode(
+        stages=("other_asr",), inputs=("vad:session", "asr:transcript")
+    )
+    nodes["dialog"] = replace(
+        nodes["dialog"], inputs=("input", "vad:session", "asr:transcript")
+    )
+    graph.graph = replace(graph.graph, nodes=nodes)
+    graph.nodes["vad"] = boundary.session_identity
+    graph.nodes["asr"] = transcript.session_identity
+    graph.inboxes["asr"] = NodeInbox()
+    graph.inboxes["other_asr"] = NodeInbox()
     notifications: list[TimedChunk] = []
     runner.set_output_control_sink(graph.session_identity, notifications.append)
     bind_reply(runner, dialog, 1)
@@ -1518,12 +1555,34 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
             seq,
             control_chunk(SPEECH_STARTED, **{SPEECH_ID: speech_id}),
         )
+    runner.node_outputs = [boundary.outputs[0][0]]
+    await runner.route_graph_outputs(graph, "vad")
+    selected_asr_boundary = graph.inboxes["asr"].queued[0][1]
+    dialog_boundary = graph.inboxes["dialog"].queued[0][1]
+    other_reader_boundary = graph.inboxes["other_asr"].queued[0][1]
+    assert SPEECH_ID in selected_asr_boundary.payload
+    assert SPEECH_ID in dialog_boundary.payload
+    assert other_reader_boundary.payload == {
+        key: value
+        for key, value in boundary.outputs[0][0].payload.items()
+        if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
+    }
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1)
     ]
     assert graph.held_turn == 1
 
     runner.emit_session_output(transcript, "final", 0, automatic_final(1, ""))
+    runner.node_outputs = [transcript.outputs[0][0]]
+    await runner.route_graph_outputs(graph, "asr")
+    selected_dialog_final = graph.inboxes["dialog"].queued[-1][1]
+    other_reader_final = graph.inboxes["other_asr"].queued[-1][1]
+    assert SPEECH_ID in selected_dialog_final.payload
+    assert other_reader_final.payload == {
+        key: value
+        for key, value in transcript.outputs[0][0].payload.items()
+        if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
+    }
     assert len(notifications) == 1
     assert transcript.outputs[-1][0].payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is False
     accepted_finals = len(transcript.outputs)
@@ -1575,6 +1634,80 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
             if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
         }
 
+    reply_chunks = (
+        messages_chunk([], 3, origin_group_id=2),
+        control_chunk(
+            TURN_QUEUED,
+            turn=3,
+            **{TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 2},
+        ),
+        control_chunk(
+            TURN_STARTED,
+            turn=3,
+            **{TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 2},
+        ),
+    )
+    for seq, source_chunk in enumerate(reply_chunks):
+        reply_output = OutputChunk(
+            dialog.session_identity,
+            seq,
+            0,
+            source_chunk.modality,
+            source_chunk.t_start_ms,
+            source_chunk.duration_ms,
+            source_chunk.payload,
+            source_chunk.format,
+            turn=source_chunk.turn,
+        )
+        await runner.publish_graph_output(graph, "dialog", reply_output, 1)
+        public_output, _, _ = await graph.outputs.get()
+        assert TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID in reply_output.payload
+        assert TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID not in public_output.payload
+        assert public_output.payload == {
+            key: value
+            for key, value in reply_output.payload.items()
+            if key != TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID
+        }
+
+    plugin_graph = timeline_runtime(
+        runner,
+        ("plugin_event",),
+        frozenset({("reply", "plugin_event")}),
+    )
+    plugin_output = OutputChunk(
+        SessionIdentity("graph:reply"),
+        0,
+        0,
+        "motion",
+        0,
+        0,
+        {
+            "type": "plugin.event",
+            SPEECH_ID: 19,
+            TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 4,
+        },
+        "plugin_event",
+    )
+    runner.node_outputs = [plugin_output]
+    await runner.route_graph_outputs(plugin_graph, "reply")
+    published_plugin, _, _ = await plugin_graph.outputs.get()
+    assert published_plugin.payload == plugin_output.payload
+
+    disabled_graph, _ = output_control_runtime(runner, open_index=2)
+    disabled_output = OutputChunk(
+        SessionIdentity("graph:vad"),
+        0,
+        0,
+        CONTROL,
+        0,
+        0,
+        {"type": SPEECH_STARTED, SPEECH_ID: 20},
+        "session",
+    )
+    await runner.publish_graph_output(disabled_graph, "vad", disabled_output, 1)
+    published_disabled, _, _ = await disabled_graph.outputs.get()
+    assert published_disabled.payload == disabled_output.payload
+
 
 @pytest.mark.asyncio
 async def test_tentative_continuation_finals_join_in_speech_order_after_cross_routing():
@@ -1589,11 +1722,14 @@ async def test_tentative_continuation_finals_join_in_speech_order_after_cross_ro
         boundary, "start-2", 2, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 2})
     )
     runner.emit_session_output(
-        transcript, "final-1", 3, automatic_final(1, "What is the weather")
+        transcript,
+        "final-1",
+        3,
+        automatic_final(1, "What is the weather", "English"),
     )
     runner.emit_session_output(boundary, "stop-2", 4, control_chunk(SPEECH_STOPPED))
     runner.emit_session_output(
-        transcript, "final-2", 5, automatic_final(2, "in Paris?")
+        transcript, "final-2", 5, automatic_final(2, "  ", "German")
     )
 
     automatic_dialog = build({"kind": "dialog"})
@@ -1616,7 +1752,10 @@ async def test_tentative_continuation_finals_join_in_speech_order_after_cross_ro
         message.content
         for message in automatic_dialog.messages
         if message.role == "user"
-    ] == ["What is the weather in Paris?"]
+    ] == ["What is the weather"]
+    message_inputs = [output for output in outputs if output.format == MESSAGES]
+    assert len(message_inputs) == 1
+    assert message_inputs[0].payload["language"] == "English"
 
 
 @pytest.mark.asyncio
