@@ -1,4 +1,4 @@
-// Camera preview and on-demand grabs; a 448 px JPEG per 1 s unit adds about 40 KB/s next to 32 KB/s of audio.
+// The orb pages' camera: preview, on-demand grabs and the per-unit frame feed.
 import { bytesToBase64 } from "./session.js";
 
 export const CAMERA_CONSTRAINTS = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 5 } };
@@ -62,8 +62,7 @@ export class Camera {
   }
 }
 
-// One grab per unit of a session's media clock: the first input at or past a unit boundary starts it, and a grab still
-// running at the next boundary makes that unit skip its frame; nothing is queued.
+// One grab per unit of a session's media clock: the first input at or past a unit boundary starts it, and a grab still running at the next boundary makes that unit skip its frame; nothing is queued.
 export class FrameFeed {
   constructor(grab) {
     this.grab = grab;
@@ -72,13 +71,11 @@ export class FrameFeed {
     this.lastUnit = -1;
   }
 
-  // Drops any grab in flight.
   stop() {
     this.generation += 1;
     this.busy = false;
   }
 
-  // onFrame(frame, tMs, unit) gets a null frame when the camera had none.
   tick(clockMs, unitMs, onFrame, onError) {
     const unit = Math.floor(clockMs / unitMs);
     if (this.busy || unit <= this.lastUnit) return;
@@ -101,7 +98,6 @@ export class FrameFeed {
   }
 }
 
-// The dock's camera button and self view; while the camera is on, it feeds one session's frames.
 export class CameraControl {
   constructor(camera, ui) {
     this.camera = camera;
@@ -128,7 +124,6 @@ export class CameraControl {
     selfView.hidden = !this.active;
   }
 
-  // True once the camera feeds session; false if it was on or starting, or isCurrent() turned false while it started.
   async start(session, isCurrent) {
     if (this.starting || this.active) return false;
     this.starting = true;

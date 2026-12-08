@@ -80,7 +80,6 @@ export class DuplexSession {
     this.closeReason = null;
     // Camera frames: one per native unit, stamped on the audio media clock.
     this.image = null;
-    // A FrameFeed from camera.js while the camera is on.
     this.frameFeed = null;
     this.frames = [];
     this.framesSkipped = 0;
