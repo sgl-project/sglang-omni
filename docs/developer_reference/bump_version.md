@@ -24,8 +24,7 @@ image for the tag to a digest; the size of the bump follows from whether
 torch, CUDA or Python moved, not from the SGLang version number.
 
 Omni mirrors these pins in `pyproject.toml`: `sglang`, `torch`,
-`torchvision`, `torchcodec`, `flashinfer_python[cu13]`, `flash-attn-4`,
-`kernels`, `numba`, `transformers`, and `torchaudio` when upstream moves it.
+`torchvision`, `torchcodec`, `flashinfer_python[cu13]`, `kernels`, `numba`, `transformers`, and `torchaudio` when upstream moves it.
 `sglang-kernel` is not pinned by Omni; it comes with the image. Every
 comment that says a pin matches the sglang stack marks a line to revisit.
 
@@ -166,11 +165,9 @@ that upstream no longer builds for its own models is a surface to re-check at
 every bump: its base-class contract moves with the one upstream does build.
 
 **The vendor layer.** `sglang_omni/vendor/sglang/layers.py` patches
-`RMSNorm.forward_cuda`, `models.py` patches `apply_qk_norm`, and
-`flashattention_backend.py` patches `FlashAttentionBackend.__init__` for
-DSpark drafts, installed by the bootstrap only when a DSpark draft is set;
-the module docstrings state what each patch does, and `models.py` and
-`flashattention_backend.py` the condition for removing it. Check that the wrapped upstream body still has the shape the
+`RMSNorm.forward_cuda` and `models.py` patches `apply_qk_norm`; the module
+docstrings state what each patch does, and `models.py` the condition for
+removing it. Check that the wrapped upstream body still has the shape the
 patch assumes (a dispatch rewrite upstream can route around a patched method
 without an error) and that `tests/unit_test/vendor/` still pins it.
 
@@ -292,7 +289,7 @@ that have cost time:
 
 ## The CI image
 
-GPU CI runs inside `hongccc/sglang-omni`, pinned by digest in every
+GPU CI runs inside `zhaochenyang20/sglang-omni`, pinned by digest in every
 workflow. The base image installs its Python with uv, so `/usr/bin/python3`
 is a wrapper for the `/opt/sglang` interpreter; the CI virtualenv is created
 from `/opt/sglang/bin/python3` with system site-packages and
@@ -330,6 +327,13 @@ the workflows. CI on the branch means nothing
 until the workflows point at the new image: on the old one the setup step
 installs the new torch into the virtualenv and nothing after that reflects
 the shipped stack.
+
+Omni CI takes its workflow files from `main`, so the bump's own pull request
+still starts the old image: its setup job stops at the check that Torch and
+FlashInfer come from the image, and every GPU stage is skipped. To run those
+stages on the new image before the merge, push the branch to this repository
+and start Omni CI on it by manual dispatch, with the CI labels in the
+`ci_labels` input. A dispatch reads the branch's workflow files.
 
 When only SGLang and the wheels it pins move (`sglang-kernel`,
 `sgl-deep-gemm`), the image stays. The setup step installs those pins into the

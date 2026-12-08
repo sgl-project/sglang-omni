@@ -399,7 +399,7 @@ def test_a_full_length_request_fits_the_engine_context_under_a_draft(
     draft_config = json.loads((draft_dir / "config.json").read_text())
     assert draft_config["architectures"] == [DRAFT_ARCHITECTURE]
     assert overrides["speculative_draft_model_revision"] is None
-    monkeypatch.setattr(omni_scheduler, "get_alloc_reserve_per_decode", lambda: 16)
+    monkeypatch.setattr(omni_scheduler, "get_decode_reserve", lambda: 16)
     # The scheduler sets max_req_len to one token below the model context.
     scheduler = SimpleNamespace(
         draft_worker=object(),
@@ -443,9 +443,9 @@ def test_the_context_reserve_must_match_the_scheduler(
     )
     builder.draft_checkpoint.cleanup()
 
-    monkeypatch.setattr(fun_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
+    monkeypatch.setattr(fun_asr_builder, "get_decode_reserve", lambda: 16)
     builder.validate_after_model_setup(object(), object())
-    monkeypatch.setattr(fun_asr_builder, "get_alloc_reserve_per_decode", lambda: 24)
+    monkeypatch.setattr(fun_asr_builder, "get_decode_reserve", lambda: 24)
     with pytest.raises(RuntimeError, match="16-token speculative reserve"):
         builder.validate_after_model_setup(object(), object())
 
@@ -506,7 +506,7 @@ def test_the_context_reserve_follows_the_served_draft_width(
 def test_torch_compile_is_turned_off_only_under_the_draft(
     monkeypatch, tmp_path: Path, with_draft: bool
 ) -> None:
-    """On SGLang 0.5.23 compile made the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1."""
+    """Compile made the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1."""
     monkeypatch.setattr(fun_asr_builder.current_platform, "is_cuda", lambda: True)
     write_speculators_config(tmp_path)
     overrides: dict[str, object] = {"enable_torch_compile": True}

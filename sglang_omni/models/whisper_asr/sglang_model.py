@@ -23,7 +23,7 @@ from sglang.srt.mem_cache.memory_pool import KVWriteLoc
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.forward_context import get_attn_backend
 from sglang.srt.model_loader.weight_utils import default_weight_loader
-from sglang.srt.utils.common import async_h2d
+from sglang.srt.utils import async_h2d
 from torch import nn
 from transformers import WhisperConfig
 from transformers.activations import ACT2FN
@@ -32,15 +32,17 @@ from sglang_omni.models.whisper_asr.encoder_cuda_graph import (
     WhisperEncoderCudaGraphRunner,
 )
 from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTranscript
+from sglang_omni.platforms import current_platform
 
 if TYPE_CHECKING:
     from sglang.srt.managers.schedule_batch import MultimodalDataItem
 else:
     pass
 
-try:
-    from flash_attn.cute.interface import flash_attn_func
-except ImportError:
+# note (ratish): the FA4 kernels load cutlass at import, which only the CUDA build installs.
+if current_platform.is_cuda():
+    from sglang.kernels.ops.attention.flash_attn.cute.interface import flash_attn_func
+else:
     flash_attn_func = None
 
 try:
