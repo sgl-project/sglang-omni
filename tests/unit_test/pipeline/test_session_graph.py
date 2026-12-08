@@ -1376,6 +1376,104 @@ async def test_reply_retirement_releases_only_the_matching_hold(terminal: str) -
 
 
 @pytest.mark.asyncio
+async def test_accepted_eos_releases_a_held_reply_and_drains_it_before_input_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    leave_graph_open(monkeypatch, runner)
+    nodes = dict(graph.graph.nodes)
+    nodes.pop("listener")
+    graph.graph = replace(graph.graph, nodes=nodes)
+    graph.nodes.pop("listener")
+    graph.inboxes.pop("listener")
+    graph.client_sequences.pop("listener")
+    bind_reply(runner, dialog, 1)
+    notifications: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, notifications.append)
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=1)
+    )
+
+    first = replace(speaker_audio(1, 0), duration_ms=150, payload=b"A" * 4800)
+    second = replace(speaker_audio(1, 150), duration_ms=150, payload=b"B" * 4800)
+    done = reply_output("session", {"type": TURN_DONE}, 1)
+    pacer = graph.pacers["speaker"]
+    pacer.offer(first, 10)
+    pacer.offer(second, 11)
+    pacer.offer(done, 12)
+    graph.output_bytes = 33
+
+    eos = chunk(0, eos=True)
+    assert runner.append_graph(graph, eos) == 0
+    assert graph.end_input == eos
+    assert graph.held_turn is None and pacer.paused_turn is None
+    assert [control_type(event) for event in notifications] == [
+        YIELD_OUTPUT,
+        RESUME_OUTPUT,
+    ]
+    assert not runner.apply_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=1)
+    )
+
+    delivery = asyncio.create_task(runner.deliver_paced_outputs(graph, "speaker"))
+    for name in ("speaker", "dialog"):
+        source, queued, _ = graph.inboxes[name].queued.popleft()
+        assert source == "input" and queued == eos
+        graph.inboxes[name].counts[source] -= 1
+        runner.confirm_graph_input(graph, name, queued)
+
+    outputs = runner.graph_outputs(graph)
+    handed = await collect(outputs, 3)
+    assert [(output.payload, output.duration_ms) for output in handed[:2]] == [
+        (b"A" * 4800, 150),
+        (b"B" * 4800, 150),
+    ]
+    assert control_type(handed[2]) == TURN_DONE
+    assert graph.drain_task is not None
+    await asyncio.wait_for(
+        graph.drain_task, min(graph.limits.operation_timeout_s - 0.1, 2)
+    )
+    input_done = await anext(outputs)
+    assert input_done.kind == "input_done" and input_done.eos
+    assert graph.error is None
+    await close_output_stream(delivery, outputs)
+
+
+@pytest.mark.asyncio
+async def test_eos_does_not_resume_a_reply_already_interrupted() -> None:
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    nodes = dict(graph.graph.nodes)
+    nodes.pop("listener")
+    graph.graph = replace(graph.graph, nodes=nodes)
+    graph.nodes.pop("listener")
+    graph.inboxes.pop("listener")
+    graph.client_sequences.pop("listener")
+    bind_reply(runner, dialog, 1)
+    notifications: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, notifications.append)
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=1)
+    )
+    assert runner.apply_output_control(
+        graph.session_identity,
+        control_chunk(INTERRUPT, turn=1),
+        authoritative_interrupt=True,
+    )
+
+    assert runner.append_graph(graph, chunk(0, eos=True)) == 0
+
+    assert graph.end_input is not None
+    assert graph.held_turn is None
+    assert graph.pacers["speaker"].is_input_ended
+    assert [control_type(event) for event in notifications] == [
+        YIELD_OUTPUT,
+        INTERRUPT,
+    ]
+
+
+@pytest.mark.asyncio
 async def test_reply_output_controls_reject_stale_and_interrupted_replies() -> None:
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)

@@ -20,6 +20,8 @@ from sglang_omni.serve.realtime.output import (
     ResponseProgress,
     ResponseStarted,
     ResponseStatus,
+    SpeechStarted,
+    SpeechStopped,
     TextDelta,
     TextFinished,
 )
@@ -87,14 +89,6 @@ class OutputBuffer:
         self.queued_bytes += size_bytes
         self.output_ready.set()
 
-    @property
-    def buffered_bytes(self) -> int:
-        return self.queued_bytes + self.priority_queued_bytes
-
-    @property
-    def priority_queued_bytes(self) -> int:
-        return len(self.priority_envelopes) * ENVELOPE_BYTES
-
     def enqueue_playback_control(self, event: PlaybackControl) -> bool:
         response_state = self.responses.get(event.response_id)
         if event.command == "yield_output":
@@ -112,10 +106,7 @@ class OutputBuffer:
                 self.held_response_id = event.response_id
                 return True
         elif event.command == "resume_output":
-            if self.held_response_id != event.response_id or (
-                response_state is not None
-                and response_state.is_presentation_interrupted
-            ):
+            if self.held_response_id != event.response_id:
                 return False
             else:
                 self.ensure_priority_capacity()
@@ -204,6 +195,15 @@ class OutputBuffer:
         elif self.held_response_id is not None and self.blocks_held_response(
             self.queued_envelopes[0][0].event
         ):
+            for index, (envelope, size_bytes) in enumerate(self.queued_envelopes):
+                if isinstance(
+                    envelope.event, (SpeechStarted, SpeechStopped, InputTranscription)
+                ):
+                    del self.queued_envelopes[index]
+                    self.queued_bytes -= size_bytes
+                    return envelope
+                else:
+                    pass
             return None
         else:
             envelope, size_bytes = self.queued_envelopes.popleft()
@@ -307,6 +307,10 @@ class OutputBuffer:
                 response_state.is_terminal = True
                 if event.status == "cancelled":
                     self.purge_response_audio(event.response_id)
+                    if self.held_response_id == event.response_id:
+                        self.held_response_id = None
+                    else:
+                        pass
                 else:
                     pass
             else:

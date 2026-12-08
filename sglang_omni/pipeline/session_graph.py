@@ -153,7 +153,7 @@ class SessionGraphRunner(CoordinatorSessions):
         elif turn in graph.interrupted_output or turn != graph.active_reply_turn:
             return False
         elif command == YIELD_OUTPUT:
-            if graph.held_turn == turn:
+            if graph.end_input is not None or graph.held_turn == turn:
                 return False
             else:
                 graph.held_turn = turn
@@ -653,6 +653,27 @@ class SessionGraphRunner(CoordinatorSessions):
             inbox.wake.set()
         if chunk.eos:
             graph.end_input = chunk
+            held_turn = graph.held_turn
+            released = self.release_hold(graph, held_turn)
+            if (
+                released
+                and held_turn is not None
+                and held_turn not in graph.interrupted_output
+            ):
+                self.notify_output_control(
+                    graph,
+                    TimedChunk(
+                        CONTROL,
+                        0,
+                        0,
+                        0,
+                        {"type": RESUME_OUTPUT},
+                        format=SESSION_CONTROL,
+                        turn=held_turn,
+                    ),
+                )
+            else:
+                pass
             for pacer in graph.pacers.values():
                 pacer.end_input()
         else:
