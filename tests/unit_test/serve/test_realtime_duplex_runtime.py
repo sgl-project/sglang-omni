@@ -1118,11 +1118,11 @@ def test_priority_controls_hold_and_resume_the_unchanged_fifo_after_response_cre
         audio_b,
         speech_stopped,
         transcription,
-        completion,
     ):
         buffer.emit(event, None, ("text", "audio"))
 
     assert buffer.enqueue_playback_control(PlaybackControl(response_id, "yield_output"))
+    buffer.emit(completion, None, ("text", "audio"))
     created = buffer.dequeue()
     assert created is not None and created.event == ResponseStarted(response_id)
     buffer.before_send(created)
