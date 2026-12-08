@@ -12,7 +12,7 @@
 
 ### Installation requirements
 
-Follow [Installation](../get_started/installation.md) and install the `minicpm-o` extra before starting the default speech-enabled server (for a source install, run `uv pip install --prerelease=allow -e '.[minicpm-o]'`), with the host's FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the [MiniCPM-o XPU recipe](../other_platforms/installation_xpu.md#minicpm-o-45-omni-chat-and-speech-single-xpu). For Ascend NPU, see [Installation — NPU](../other_platforms/installation_npu.md#minicpm-o) for the launch command, configuration, and validated versions.
+Follow [Installation](../get_started/installation.md) and install the `minicpm-o` extra before starting the default speech-enabled server (for a source install, run `uv pip install --prerelease=allow -e '.[minicpm-o]'`), with the host's FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the [MiniCPM-o XPU recipe](../other_platforms/installation_xpu.md#minicpm-o-45-omni-chat-and-speech-single-xpu). For Ascend, see [Ascend NPU](#ascend-npu).
 
 ### Start the server and check readiness
 
@@ -29,6 +29,19 @@ curl -fS http://localhost:8000/health
 ```
 
 The server is ready when this returns HTTP 200 with `"status": "healthy"`. During startup, the endpoint may return HTTP 503 or refuse the connection.
+
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and start the speech server from the repository root.
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path openbmb/MiniCPM-o-4_5 \
+  --config examples/configs/minicpm_o_npu.yaml \
+  --port 8000
+```
+
+The [MiniCPM-o installation notes](../other_platforms/installation_npu.md#minicpm-o) list the tested software versions and explain how the encoders use NPU streams.
 
 ### Send a chat request
 

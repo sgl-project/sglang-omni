@@ -22,6 +22,24 @@ Use the selector below to generate the exact launch command for your configurati
 <div id="sgl-server-gen-mount"></div>
 ```
 
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). The Thinker runs on NPUs 2 and 3, the Talker on NPU 1, and the encoders and Code2Wav on NPU 0. This configuration disables graph replay for both the Thinker and the Talker.
+
+```bash
+sgl-omni serve \
+  --model-path Qwen/Qwen3-Omni-30B-A3B-Instruct \
+  --thinker.engine.disable_cuda_graph true \
+  --thinker.gpu "[2, 3]" \
+  --thinker.tp_size 2 \
+  --talker_ar.gpu 1 \
+  --code2wav.gpu 0 \
+  --talker_ar.engine.disable_cuda_graph true \
+  --image_encoder.gpu 0
+```
+
+For a [spoken reply](../basic_usage/omni.md#speech-output), set `modalities` to `["text", "audio"]` in the request.
+
 ## Compatibility Matrix
 
 Colocated topology requires `--config examples/configs/qwen3_omni_colocated_h20.yaml` (or `qwen3_omni_colocated_h200.yaml` on H200) to set per-stage GPU memory budgets.
