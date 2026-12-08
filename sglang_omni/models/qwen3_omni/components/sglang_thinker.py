@@ -40,6 +40,7 @@ from transformers import PretrainedConfig
 from sglang_omni.models.qwen3_omni.components.thinker_fused_rope import (
     install_thinker_fused_rope,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.quantization import get_weight_preprocessor
 from sglang_omni.sampling.sampler_compile import (
     SamplerCompileForms,
@@ -310,6 +311,10 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
         """Load FlashInfer's sampling module when it draws the unseeded requests, and run
         one MoE layer on zero rows once per fused MoE kernel variant that a forward up to
         the prefill ceiling reaches, so no request waits for either."""
+        if current_platform.is_cpu():
+            return
+        else:
+            pass
         compile_sampler_functions(
             SamplerCompileForms(
                 device=self.lm_head.weight.device,

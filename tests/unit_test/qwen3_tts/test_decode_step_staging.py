@@ -31,6 +31,7 @@ def require_cuda_for_accelerator_tests(request: pytest.FixtureRequest):
 
 def make_runner(code_predictor_forward, device: torch.device) -> Qwen3TTSModelRunner:
     runner = Qwen3TTSModelRunner.__new__(Qwen3TTSModelRunner)
+    runner.device = device
     runner.has_pending_code_step = False
     runner.token_id_host_bufs = None
     runner.token_id_host_slot = 0
