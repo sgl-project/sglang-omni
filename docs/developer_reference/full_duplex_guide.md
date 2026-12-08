@@ -463,6 +463,24 @@ Drama 3's speech endpoint refuses `language` and reads the language from the tex
 
 On two H100s, one job ran this profile between two runs of the Qwen3-TTS profile, each with a fresh speech service and cascade, over 3 sessions of the same 8 recorded turns in English, Chinese or both. The analysis keeps only the turns before the first recording whose pause ends the turn early, because the client times later turns against the previous clip: 9 per run, 7 in English and 2 in both languages. With either engine the first audio came a median 1.01 to 1.08 s after the end of the user's speech, 804 ms of it the server waiting for silence to end the turn. Turn by turn, Drama 3's first audio came a median 2 ms after the mean of the two Qwen3-TTS runs, and 10 ms after the second run alone, whose ASR and chat stages ran faster than the first's. The difference between the two Qwen3-TTS runs on the same turn has a standard deviation of 61 ms, so 9 turns reveal a penalty reliably only from about 70 ms. Drama 3's first packet holds less than 300 ms of audio, so its first 300 ms of audio came a median 40 ms after Qwen3-TTS's, later in 8 of the 9 turns. Drama 3's speech service was ready after 170 s, against 105 s for Qwen3-TTS; an earlier start on another node took 250 s. Each engine also spoke the run's 45 reply texts on its own, and Qwen3-ASR transcribed both alike: apart from numbers that the reply wrote in digits and Qwen3-ASR in words (once the reverse) and Chinese homophones, it misheard one English word of Qwen3-TTS and one Chinese character of Drama 3.
 
+### Priority output control
+
+`GET /v1/realtime/capabilities` advertises `supports_priority_output_control`. It is available only for a reply-owned audio graph without plugin output. The setting is admission-only, defaults to off, and sends no extension events unless the first `session.update` opts in:
+
+```json
+{"type":"session.update","session":{"sglang":{"priority_output_control":true}}}
+```
+
+Check `session.updated.session.sglang.granted.supports_priority_output_control` before using the extension. The server may then send these response-scoped events:
+
+| Event | Client behavior |
+| --- | --- |
+| `sglang.output.pause` | Hold playback for this response and retain queued audio. |
+| `sglang.output.resume` | Continue the retained audio from the same playback position. |
+| `sglang.output.stop` | Stop playback and discard later audio for this response. |
+
+These server events do not replace `response.done`. They cannot recall bytes already sent or interrupt a websocket send already in progress. Speech-start, speech-stop and input-transcription events may pass a held reply; the reply's retained audio and terminal stay ordered. Input EOS releases an unresolved hold so the graph can drain. A confirmed interrupt still drops the interrupted reply's queued presentation. `response.cancel` interrupts the reply owner's currently open response when its ordered control is processed; session close also ends a local hold. Clients should not send `sglang.output.*` events, and the browser demo does not enable or implement this extension.
+
 ## Connect a Client
 
 ### Browser Demo

@@ -16,6 +16,7 @@ from sglang_omni.proto.streams import (
     TURN_INTERRUPTED,
     control_type,
     is_interrupted_reply,
+    is_presentation_chunk,
 )
 
 # Note (Junnan Li): Once a held chunk is cut at the horizon, the next cut waits until at least this much more may leave.
@@ -121,10 +122,7 @@ class DeliveryPacer:
     ) -> bool:
         if not presentation_only:
             return is_interrupted_reply(output, turn)
-        elif output.turn == turn and (
-            (output.kind == "data" and output.format in AUDIO_FORMATS)
-            or control_type(output) == TURN_DONE
-        ):
+        elif output.turn == turn and is_presentation_chunk(output):
             return True
         else:
             return False
@@ -133,10 +131,7 @@ class DeliveryPacer:
         return (
             self.paused_turn is not None
             and output.turn == self.paused_turn
-            and (
-                (output.kind == "data" and output.format in AUDIO_FORMATS)
-                or control_type(output) == TURN_DONE
-            )
+            and is_presentation_chunk(output)
         )
 
     def pause(self, turn: int, now: float) -> None:
@@ -199,7 +194,8 @@ class DeliveryPacer:
         held: deque[Budgeted] = deque()
         for output, size in self.items:
             is_reply_audio = output.kind == "data" and output.format in AUDIO_FORMATS
-            if held and (is_reply_audio or control_type(output) == TURN_DONE):
+            is_presentation = is_presentation_chunk(output)
+            if held and is_presentation:
                 held.append((output, size))
             elif self.is_held(output):
                 held.append((output, size))
@@ -227,7 +223,8 @@ class DeliveryPacer:
                 else:
                     self.take_audio(released, (output, size))
             elif (
-                control_type(output) == TURN_DONE
+                is_presentation
+                and not is_reply_audio
                 and not self.is_input_ended
                 and output.turn == self.released_turn
                 and self.horizon_ms(now) - self.lead_ms < self.released_end_ms

@@ -105,6 +105,13 @@ def control_type(chunk: TimedChunk | OutputChunk) -> str | None:
         )
 
 
+def is_presentation_chunk(output: OutputChunk) -> bool:
+    """Whether a published output carries reply audio or its terminal marker."""
+    return (output.kind == "data" and output.format in AUDIO_FORMATS) or (
+        control_type(output) == TURN_DONE
+    )
+
+
 def edge_event(chunk: TimedChunk) -> str | None:
     """The event a control edge takes a node's chunk by: the control type of a session control chunk, the format of any other, such as `tool_response`."""
     if chunk.format in (SESSION_CONTROL, SESSION_CONTROL_INTERNAL):

@@ -1648,8 +1648,6 @@ async def test_yield_retains_unread_audio_prefix_and_terminal_before_resume(
     done = reply_output("session", {"type": TURN_DONE}, 1)
     for output, size in ((audio_a, 10), (audio_b, 11), (done, 12)):
         pacer.offer(output, size)
-    else:
-        pass
     unrelated = reply_output("text_delta", {"text": "next"}, 9)
     graph.outputs.put_nowait((unrelated, 13, "dialog"))
     graph.output_bytes = 46
@@ -1765,8 +1763,6 @@ async def test_canonical_interrupt_fences_at_ingress_and_uses_the_original_contr
             assert graph.active_reply_turn is None
         else:
             pass
-    else:
-        pass
 
     pacer = graph.pacers["speaker"]
     pacer.is_input_ended = True
@@ -1790,8 +1786,6 @@ async def test_canonical_interrupt_fences_at_ingress_and_uses_the_original_contr
     for text in ("one", "two", "three", "four"):
         unrelated = reply_output("text_delta", {"text": text}, 9)
         graph.outputs.put_nowait((unrelated, 13, "dialog"))
-    else:
-        pass
     graph.output_bytes = 52
 
     interrupted_outputs = await drain(dialog_component, [control_chunk(SPEECH_STARTED)])
@@ -1875,7 +1869,7 @@ async def test_canonical_interrupt_fences_at_ingress_and_uses_the_original_contr
 
     runner.node_outputs = [canonical_output]
     await runner.route_graph_outputs(graph, "dialog")
-    assert graph.interrupted_output[1] == {}
+    assert graph.interrupted_output[1] == {"speaker": 2300}
     assert graph.interrupted_turns["speaker"] == {1}
     assert [pending.request_id for pending in speaker_session.pending] == [
         "client-input",
@@ -1940,6 +1934,14 @@ async def test_canonical_interrupt_fences_at_ingress_and_uses_the_original_contr
     assert next_prompt.payload["messages"][-1]["content"] == "next"
     runner.emit_session_output(dialog, "prompt", next_prompt.seq, next_prompt)
     assert graph.active_reply_turn == 2
+
+    graph.pacers["speaker"].sent(speaker_audio(2, 0))
+    assert graph.pacers["speaker"].delivered_ms(2) == 100
+    await runner.report_delivered(graph, "speaker", 1)
+    assert graph.inboxes["listener"].queued[-1][1].payload == {
+        "type": REPLY_DELIVERED,
+        "audio_ms": 2300.0,
+    }
 
     delivery.cancel()
     await asyncio.gather(delivery, return_exceptions=True)
