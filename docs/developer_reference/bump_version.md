@@ -328,6 +328,13 @@ until the workflows point at the new image: on the old one the setup step
 installs the new torch into the virtualenv and nothing after that reflects
 the shipped stack.
 
+Omni CI takes its workflow files from `main`, so the bump's own pull request
+still starts the old image: its setup job stops at the check that Torch and
+FlashInfer come from the image, and every GPU stage is skipped. To run those
+stages on the new image before the merge, push the branch to this repository
+and start Omni CI on it by manual dispatch, with the CI labels in the
+`ci_labels` input. A dispatch reads the branch's workflow files.
+
 When only SGLang and the wheels it pins move (`sglang-kernel`,
 `sgl-deep-gemm`), the image stays. The setup step installs those pins into the
 virtualenv, whose site-packages precede the image's, and they are the same
