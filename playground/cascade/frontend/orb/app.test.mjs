@@ -312,6 +312,7 @@ test("the status counts a call up when the deployment sets no cap, and down to a
     const { socket } = await firstSessionUpdate(app);
     socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 } } } } });
     await app.settled();
+    app.run("tick()");
     app.clock.ms += callMilliseconds;
     app.run("tick()");
     assert.equal(app.run("ui.statusText.textContent"), statusText);

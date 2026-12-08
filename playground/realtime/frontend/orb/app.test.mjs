@@ -577,6 +577,7 @@ test("the status counts a call up when the deployment sets no cap, and down to a
     socket.open();
     grant(socket, 100);
     await app.settled();
+    app.run("tick()");
     app.advance(callMilliseconds);
     app.run("tick()");
     assert.equal(app.run("ui.statusText.textContent"), statusText);
