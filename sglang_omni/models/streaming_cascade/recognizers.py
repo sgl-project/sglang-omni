@@ -52,8 +52,7 @@ class OpenUtterance:
         emit: ChunkEmitter,
     ) -> None:
         self.audio: asyncio.Queue[TimedChunk | None] = asyncio.Queue()
-        # The input ms where the user's speech in the utterance began, and the camera frame its final transcript carries.
-        self.start_ms: float | None = None
+        self.speech_start_ms: float | None = None
         self.frame: TimedChunk | None = None
         self.task = asyncio.ensure_future(self.pump(transcribe, emit))
 
@@ -78,14 +77,18 @@ class OpenUtterance:
             self.task.result()
             raise RuntimeError("the recognizer ended before its utterance")
         else:
-            self.start_ms = chunk.t_start_ms if self.start_ms is None else self.start_ms
+            self.speech_start_ms = (
+                chunk.t_start_ms
+                if self.speech_start_ms is None
+                else self.speech_start_ms
+            )
             self.audio.put_nowait(chunk)
 
     async def finish(self, frame: TimedChunk | None) -> None:
         if (
             frame is not None
-            and self.start_ms is not None
-            and frame.t_start_ms >= self.start_ms
+            and self.speech_start_ms is not None
+            and frame.t_start_ms >= self.speech_start_ms
         ):
             self.frame = frame
         else:
@@ -131,10 +134,10 @@ class UtteranceRecognizer(StreamComponent):
                     if control_type(chunk) == SPEECH_STARTED and current is not None:
                         # note (wenyao): The session's first audio opens an utterance before the detector's first speech.started, so the speech, not that audio, bounds which frames were shown while the user spoke.
                         speech_ms = float(chunk.payload["t_ms"])
-                        current.start_ms = (
+                        current.speech_start_ms = (
                             speech_ms
-                            if current.start_ms is None
-                            else max(current.start_ms, speech_ms)
+                            if current.speech_start_ms is None
+                            else max(current.speech_start_ms, speech_ms)
                         )
                     else:
                         pass
