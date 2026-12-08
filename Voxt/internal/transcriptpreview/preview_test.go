@@ -32,9 +32,9 @@ func TestPageReadingFont(t *testing.T) {
 	if !strings.Contains(mono, `--font:ui-monospace, SFMono-Regular, Menlo, monospace, -apple-system, BlinkMacSystemFont, sans-serif;`) {
 		t.Fatalf("unexpected mono CSS font: %s", mono)
 	}
-	injected := Page(Update{HTML: "<p>hello</p>"}, 13, 0, "#111111", "#0000ee", "#ffffff", `Georgia;}</style><script>x()</script>`, false)
-	if strings.Contains(injected, "</style><script>") || strings.Contains(injected, "Georgia;}") {
-		t.Fatalf("unsafe characters leaked into CSS font: %s", injected)
+	unknown := Page(Update{HTML: "<p>hello</p>"}, 13, 0, "#111111", "#0000ee", "#ffffff", `Georgia;}</style><script>x()</script>`, false)
+	if !strings.Contains(unknown, `--font:`+defaultCSSFont+`;`) {
+		t.Fatalf("unknown font did not fall back to default CSS font: %s", unknown)
 	}
 }
 

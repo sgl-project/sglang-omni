@@ -88,24 +88,16 @@ func appearanceSettings(c *ui.Context, state settingsAppearanceViewState, action
 	}
 }
 
-// fontRow chooses the reading font preset; when a custom font stack is set in
-// the settings document, it adds a temporary Custom segment and shows the
-// active stack underneath until the user picks a preset.
+// fontRow chooses the reading font preset for content surfaces.
 func fontRow(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
 	title := i18n.T("Font")
-	tip := i18n.T("Used for live text, answer cards, history details, notes and meeting captions.")
-	control := func() {
+	settingRow(c, "font", title, i18n.T("Used for live text, answer cards, history details, notes and meeting captions."), func() {
 		if ui.Segmented(c.Key("font-seg"), &local.font, state.FontOptions...).Label(title).Changed() {
 			if local.font >= 0 && local.font < len(state.FontValues) {
 				actions.setFont(state.FontValues[local.font])
 			}
 		}
-	}
-	if state.CustomFont != "" {
-		settingRowNoteTip(c, "font", title, tip, state.CustomFont, control)
-		return
-	}
-	settingRow(c, "font", title, tip, control)
+	})
 }
 
 // sidebarRow chooses the sidebar's layout: automatic, names and icons,

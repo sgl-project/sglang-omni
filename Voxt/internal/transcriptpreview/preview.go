@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 //go:embed katex.min.js
@@ -26,37 +25,17 @@ type Update struct {
 
 const defaultCSSFont = "-apple-system, BlinkMacSystemFont, sans-serif"
 
-// cssFontFamily turns a comma-separated font stack into a safe CSS
-// font-family value, keeping system-ui fallbacks at the end.
-func cssFontFamily(stack string) string {
-	var parts []string
-	for _, raw := range strings.Split(stack, ",") {
-		name := strings.Map(func(r rune) rune {
-			switch {
-			case r < 0x20 || r == 0x7f:
-				return -1
-			case r == ';' || r == '{' || r == '}' || r == '<' || r == '>' || r == '\\' || r == '"' || r == '\'':
-				return -1
-			}
-			return r
-		}, strings.TrimSpace(raw))
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		switch strings.ToLower(name) {
-		case "monospace", "ui-monospace":
-			parts = append(parts, "ui-monospace", "SFMono-Regular", "Menlo", "monospace")
-		case "serif", "ui-serif", "sans-serif", "system-ui", "-apple-system", "blinkmacsystemfont":
-			parts = append(parts, name)
-		default:
-			parts = append(parts, `"`+name+`"`)
-		}
-	}
-	if len(parts) == 0 {
+// cssFontFamily maps a resolved reading font preset to its CSS font-family
+// stack, falling back to defaultCSSFont for unknown values.
+func cssFontFamily(font string) string {
+	switch font {
+	case "Charter, Songti SC":
+		return `"Charter", "Songti SC", ` + defaultCSSFont
+	case "monospace":
+		return "ui-monospace, SFMono-Regular, Menlo, monospace, " + defaultCSSFont
+	default:
 		return defaultCSSFont
 	}
-	return strings.Join(parts, ", ") + ", " + defaultCSSFont
 }
 
 // Page embeds the renderer and the JSON-escaped markup in a self-contained page.

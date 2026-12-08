@@ -24,7 +24,6 @@ type settingsAppearanceViewState struct {
 	Font           int       `json:"font"`
 	FontOptions    []string  `json:"font_options"`
 	FontValues     []string  `json:"font_values"`
-	CustomFont     string    `json:"custom_font,omitempty"`
 	Sidebar        int       `json:"sidebar"`
 	SidebarOptions []string  `json:"sidebar_options"`
 	SidebarValues  []string  `json:"sidebar_values"`
@@ -65,23 +64,15 @@ func openingLengthLabels(translator *i18n.Translator) []string {
 }
 
 func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance) settingsAppearanceViewState {
-	fontOptions := []string{translator.T("Sans"), translator.T("Serif"), translator.T("Mono")}
-	fontValues := slices.Clone(settings.FontPresets)
-	fontIndex := slices.Index(fontValues, appearance.Font)
-	customFont := ""
-	if fontIndex < 0 {
-		customFont = appearance.Font
-		fontOptions = append(fontOptions, translator.T("Custom"))
-		fontValues = append(fontValues, appearance.Font)
-		fontIndex = len(fontValues) - 1
-	}
 	return settingsAppearanceViewState{
 		Theme:        max(0, slices.Index(settings.Themes, appearance.Theme)),
 		ThemeOptions: []string{translator.T("System"), translator.T("Dark"), translator.T("Light"), translator.T("Transparent")},
 		ThemeValues:  slices.Clone(settings.Themes),
 		Scale:        max(0, slices.Index(settings.Scales, appearance.Scale)), ScaleOptions: slices.Clone(scaleLabels),
-		ScaleValues: slices.Clone(settings.Scales),
-		Font:        fontIndex, FontOptions: fontOptions, FontValues: fontValues, CustomFont: customFont,
+		ScaleValues:          slices.Clone(settings.Scales),
+		Font:                 max(0, slices.Index(settings.FontPresets, appearance.Font)),
+		FontOptions:          []string{translator.T("Sans"), translator.T("Serif"), translator.T("Mono")},
+		FontValues:           slices.Clone(settings.FontPresets),
 		Sidebar:              sidebarChoice(appearance),
 		SidebarOptions:       []string{translator.T("Automatic"), translator.T("Names and icons"), translator.T("Icons only")},
 		SidebarValues:        []string{settingsSidebarAutomatic, settingsSidebarNames, settingsSidebarIcons},

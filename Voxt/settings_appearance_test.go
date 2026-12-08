@@ -551,6 +551,9 @@ func TestAppearanceFont(t *testing.T) {
 	if got := readingWeight(wantSerif, 500); got != 400 {
 		t.Fatalf("readingWeight(serif, 500) = %d, want 400", got)
 	}
+	if got := readingWeight(settings.ResolveFont(settings.FontMono), 500); got != 500 {
+		t.Fatalf("readingWeight(mono, 500) = %d, want 500", got)
+	}
 	if got := readingWeight("", 500); got != 500 {
 		t.Fatalf("readingWeight(default, 500) = %d, want 500", got)
 	}
@@ -564,25 +567,10 @@ func TestAppearanceFont(t *testing.T) {
 		t.Fatalf("overlay Mono ReadingFont = %q, want monospace", got)
 	}
 
-	// Custom font stack from settings shows a temporary Custom segment and stack caption.
-	const customStack = "LXGW WenKai, Georgia"
-	a.updateSettings(func(s *settings.Settings) { s.Appearance.Font = customStack })
-	frames(tt)
-	if !hasExact(tt, "Custom") || !hasExact(tt, customStack) {
-		t.Fatalf("custom font UI did not show Custom segment and stack: %q", tt.Texts())
-	}
-	if got := a.currentSessionOverlayLayout().ReadingFont; got != customStack {
-		t.Fatalf("overlay custom ReadingFont = %q, want %q", got, customStack)
-	}
-
-	// Picking a preset replaces the custom stack and removes the temporary Custom segment.
 	click(t, tt, "Sans")
 	frames(tt)
 	if got := a.settings.Get().Appearance.Font; got != settings.FontDefault {
 		t.Fatalf("saved Sans font = %q, want empty", got)
-	}
-	if hasExact(tt, customStack) {
-		t.Fatalf("custom font stack stayed visible after switching to Sans: %q", tt.Texts())
 	}
 
 	// Reset look restores default font.
