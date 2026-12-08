@@ -2,7 +2,6 @@
 import numpy as np
 import torch
 import torchaudio
-from transformers import LlamaConfig, Qwen2Config
 
 from sglang_omni.models.ellsa2.fbank import NUM_MEL_BINS, LogMelFilterbank, mel_banks
 from sglang_omni.models.ellsa2.formats import FEATURES_PER_FRAME, POSE_FEATURES
@@ -10,61 +9,25 @@ from sglang_omni.models.ellsa2.generator import (
     BLOCK_STEPS,
     MAX_HISTORY_BLOCKS,
     NUM_CODEBOOKS,
-    Ellsa2Generator,
     HistoryBlock,
     PromptTokens,
     retained_history,
 )
-from sglang_omni.models.ellsa2.motion import (
-    UPPER_JOINTS,
-    MotionDecoder,
-    Normalization,
-    Tokenizers,
-)
+from sglang_omni.models.ellsa2.motion import UPPER_JOINTS, MotionDecoder, Normalization
 from sglang_omni.models.ellsa2.rvq import (
     CODEBOOK_SIZE,
     RVQVAE,
-    FlameTokenizer,
     ResidualQuantizer,
     StreamingDecoder,
+)
+from tests.unit_test.fixtures.ellsa2 import (
+    random_codebooks,
+    tiny_generator,
+    tiny_tokenizers,
 )
 
 AUDIO_PER_BLOCK = 10
 FEATURE_FRAMES_PER_BLOCK = 80
-
-
-def tiny_generator() -> Ellsa2Generator:
-    torch.manual_seed(0)
-    backbone = Qwen2Config(
-        hidden_size=64,
-        intermediate_size=128,
-        num_hidden_layers=2,
-        num_attention_heads=4,
-        num_key_value_heads=2,
-        vocab_size=16,
-        max_position_embeddings=512,
-    )
-    encoder = LlamaConfig(
-        hidden_size=32,
-        intermediate_size=64,
-        num_hidden_layers=1,
-        num_attention_heads=2,
-        vocab_size=1,
-        max_position_embeddings=512,
-        hidden_act="gelu",
-        attn_implementation="sdpa",
-    )
-    generator = Ellsa2Generator(backbone, encoder)
-    generator.restore_rope_precision()
-    return generator.eval()
-
-
-def random_codebooks(model: torch.nn.Module) -> None:
-    for name, buffer in model.named_buffers():
-        if name.endswith("codebook"):
-            buffer.normal_()
-        else:
-            pass
 
 
 def test_the_filterbank_gives_one_frame_per_10_ms_on_the_kaldi_mel_scale():
@@ -164,15 +127,7 @@ def test_decoding_block_by_block_equals_decoding_all_blocks_at_once():
 
 
 def test_decoded_rows_move_the_upper_body_and_hands_and_keep_root_and_legs_at_rest():
-    torch.manual_seed(0)
-    flame = FlameTokenizer(
-        torch.linalg.qr(torch.randn(100, 8))[0], torch.zeros(100, 1), 4, 2, 240
-    )
-    tokenizers = Tokenizers(
-        upper=RVQVAE(78, 6, 300), hands=RVQVAE(180, 6, 300), flame=flame
-    )
-    for model in (tokenizers.upper, tokenizers.hands, tokenizers.flame):
-        random_codebooks(model.eval())
+    tokenizers = tiny_tokenizers()
     normalization = Normalization.release()
     rows = MotionDecoder(tokenizers, normalization).decode(
         torch.randint(0, CODEBOOK_SIZE, (BLOCK_STEPS, NUM_CODEBOOKS))

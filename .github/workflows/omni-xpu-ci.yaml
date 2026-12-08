@@ -94,6 +94,9 @@ jobs:
               - 'tests/unit_test/xpu/**'
               - 'tests/unit_test/miburi/**'
               - 'tests/unit_test/fixtures/miburi.py'
+              - 'tests/unit_test/models/test_ellsa2_xpu.py'
+              - 'tests/unit_test/benchmarks/test_ellsa2_parity.py'
+              - 'tests/unit_test/fixtures/ellsa2.py'
               - 'tests/unit_test/ming3_tts/**'
               - 'tests/unit_test/dots_tts/**'
               - 'tests/unit_test/ming3_audio/**'
@@ -307,6 +310,8 @@ jobs:
           docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
             pytest tests/unit_test/xpu/test_device_layer.py \
               tests/unit_test/miburi/test_miburi_gesture_xpu.py \
+              tests/unit_test/models/test_ellsa2_xpu.py \
+              tests/unit_test/benchmarks/test_ellsa2_parity.py \
               tests/unit_test/firered_tts3/test_flow_graph.py \
               tests/unit_test/firered_tts3/test_request_builders.py \
               tests/unit_test/firered_tts3/test_vocoder.py \
