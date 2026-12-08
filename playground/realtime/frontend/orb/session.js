@@ -16,8 +16,7 @@ export const IMAGE = {
   TIME_FIELD: "t_ms",
   ACK_EVENT: "sglang.input_image.accepted",
 };
-// The model rescales frames to about 448x448, so a smaller short side would only be upscaled.
-export const IMAGE_DEFAULTS = { types: ["image/jpeg"], max_bytes: 512 * 1024, max_frames_per_unit: 1, max_short_side: 448 };
+export const IMAGE_DEFAULTS = { types: ["image/jpeg"], max_bytes: 512 * 1024, max_frames_per_unit: 1 };
 
 export function bytesToBase64(bytes) {
   let binary = "";
@@ -87,7 +86,7 @@ export class DuplexSession {
     this.framesSkipped = 0;
   }
 
-  // Granted image parameters ({format, maxBytes, maxShortSide}) or null.
+  // Granted image parameters ({format, maxBytes}) or null.
   get imageGranted() {
     return this.image !== null;
   }
@@ -303,7 +302,7 @@ export class DuplexSession {
         if (Array.isArray(modalities) && modalities.includes(IMAGE.MODALITY)) {
           const format = { ...IMAGE_DEFAULTS, ...(this.granted[IMAGE.FORMAT_FIELD] || {}) };
           const types = Array.isArray(format.types) && format.types.length ? format.types : IMAGE_DEFAULTS.types;
-          this.image = { format: types[0], maxBytes: format.max_bytes, maxShortSide: IMAGE_DEFAULTS.max_short_side };
+          this.image = { format: types[0], maxBytes: format.max_bytes };
         } else {
           this.image = null;
           if (this.frameFeed) this.frameFeed.stop();

@@ -4,6 +4,8 @@ import { bytesToBase64 } from "./session.js";
 export const CAMERA_CONSTRAINTS = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 5 } };
 // Tried in order until the encoded frame fits the granted max_bytes; then the size shrinks.
 export const QUALITY_STEPS = [0.7, 0.5, 0.35];
+// The model rescales frames to about 448x448, so a smaller short side would only be upscaled.
+const MAX_SHORT_SIDE_PX = 448;
 
 export class Camera {
   constructor(preview) {
@@ -41,11 +43,11 @@ export class Camera {
   }
 
   // One encoded frame under maxBytes, or null while the camera has no frame yet.
-  async grab({ format, maxBytes, maxShortSide }) {
+  async grab({ format, maxBytes }) {
     const video = this.preview;
     if (!this.stream || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
     if (!this.canvas) this.canvas = document.createElement("canvas");
-    let scale = Math.min(1, maxShortSide / Math.min(video.videoWidth, video.videoHeight));
+    let scale = Math.min(1, MAX_SHORT_SIDE_PX / Math.min(video.videoWidth, video.videoHeight));
     for (let attempt = 0; attempt < 6; attempt += 1) {
       const width = Math.max(1, Math.round(video.videoWidth * scale));
       const height = Math.max(1, Math.round(video.videoHeight * scale));

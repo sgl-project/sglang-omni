@@ -6,8 +6,6 @@ export const DEFAULT_INPUT_RATE = 16000;
 export const PACKET_MS = 80;
 const MAX_UNITS_SHOWN = 200;
 const MAX_REPLIES_KEPT = 20;
-// The model rescales frames to about 448x448, so a smaller short side would only be upscaled.
-const FRAME_SHORT_SIDE_PX = 448;
 
 export function bytesToBase64(bytes) {
   let binary = "";
@@ -387,7 +385,7 @@ export class DuplexSession {
         if (this.state === "negotiating") this.state = "ready";
         if (this.granted.input_modalities?.includes("image")) {
           const format = this.granted.input_image_format;
-          this.image = { format: format.types[0], maxBytes: format.max_bytes, maxShortSide: FRAME_SHORT_SIDE_PX };
+          this.image = { format: format.types[0], maxBytes: format.max_bytes };
         }
         this.emit("granted", this.granted);
         break;
