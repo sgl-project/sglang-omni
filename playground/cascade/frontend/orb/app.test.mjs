@@ -188,6 +188,8 @@ test("the camera button shows only while a call's grant has image input, and the
   assert.deepEqual(cameraState(), [false, true, false, "false", true, false]);
   assert.equal(await framesAfterOneUnit(), 1);
   await app.run("startCamera()");
+  await app.run("closeNow()");
+  assert.equal(app.run("camera.active"), false);
   await socket.close();
   assert.deepEqual(cameraState(), [false, true, true, "false", true, false]);
 });
