@@ -70,6 +70,7 @@ Dictionary profiles	L	TestDictionaryProfileExternalSwitch	none
 Dictionary suggestions, history scan, learning from edits	L	TestLearnFromCorrection	Reading a real text field is checked by hand only
 Dictionary suggestions, history scan, learning from edits	L	TestScanButtonNeedsTheTranscribeLanguageModel	none
 Notes	L	TestSessionNote	none
+Expand and collapse long notes	L	TestNotesExpandAndCollapse	none
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
 Meeting live captions	L	TestDedupeOverlapText	none

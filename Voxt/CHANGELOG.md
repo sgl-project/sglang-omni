@@ -5,6 +5,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Expand long notes** (#5106). The Notes list previews the first three lines of each long note. Open or collapse each one independently, and copy or edit its full text from either view.
 - **Tune how Voxt splits and cleans up a recording** (Settings → Experimental → Speech pieces, Dictation clean-up and Meetings): every threshold of the speech pieces, the clean-up and the meeting correction now has a row with Voxt's value as its default and what raising or lowering it does. A row left at its default sends the same requests as before. Four switches go further: leave an unfinished sentence to the next piece, clean up each piece on its own instead of as one conversation, clean up as you speak with a model on this Mac, and correct a meeting during the last pass with a model on this Mac.
 - **Transcribe draws its clean-up strategies** (Transcribe → When to clean up): a timeline for each choice shows what is sent while you speak and what you wait for after you stop, with what the chosen one costs.
 - **Output limit and warm-up for a language model service** (Language models → a service → Advanced): Output limit caps an answer at a number of times its input, so a runaway answer stops; Warm up when recording starts sends the clean-up's instructions as you start, for the service's prompt cache. Both are off unless you set them; in the evaluation the warm-up did not shorten the wait.
@@ -67,6 +68,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **长笔记支持展开和收起**（#5106）。笔记列表默认预览长笔记的前三行，每条可以单独展开或收起，在两种状态下都能复制和编辑全文。
 - **可以调 Voxt 怎么分段和整理录音**（设置 → 实验性功能 →“语音分段”“听写整理”“会议”）：语音分段、整理和会议校对的每个阈值都有一行，默认是 Voxt 原来的值，并写明调大调小的后果；不改就和以前发一样的请求。另有四个开关：没说完的句子留给下一段一起整理、每段单独整理（不作为同一段对话）、用这台 Mac 上的模型边说边整理、用这台 Mac 上的模型在最后一遍识别时同时校对会议。
 - **转录页画出整理策略**（转录 → 整理时机）：每种选择一条时间线，画出说话时发了什么、停止后要等什么，并列出所选策略的代价。
 - **语言模型服务的输出上限和预热**（语言模型 → 某个服务 → 高级）：“输出上限”把回答限制在输入的若干倍，失控的回答会停下；“开始录音时预热”在开始录音时先发送整理的指令，放进服务的提示词缓存。两项默认都关；评测里预热没有缩短等待。

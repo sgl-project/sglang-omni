@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,6 +122,98 @@ func TestNoteCopyEditAndCancel(t *testing.T) {
 	b.navigate("/notes")
 	if !has(bt, edited) || has(bt, original) || !has(bt, "Slack") {
 		t.Fatalf("after restart: %q", bt.Texts())
+	}
+}
+
+// TestNotesExpandAndCollapse exercises the real list, including its row
+// heights, the editor, and the clipboard when the note shows a preview.
+func TestNotesExpandAndCollapse(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	tt.SetSize(800, 1200)
+	multiline := "Review notes\n第二段\n\nNext steps\nFollow-up\nDecisions\nFinal paragraph"
+	wrapped := strings.Repeat("Check the next milestone with the team. ", 8)
+	short := "One\nTwo\nThree"
+	at := time.Now()
+	for i, body := range []string{multiline, wrapped, short} {
+		n := store.Note{ID: itoa(i), Text: body, CreatedAt: at.Add(-time.Duration(i) * time.Minute)}
+		if err := a.lib.store.Notes().Put(context.Background(), n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.navigate("/notes")
+	frames(tt)
+
+	first := noteExcerpt(multiline)
+	second := noteExcerpt(wrapped)
+	labels := tt.AccessLabels()
+	if !slices.Contains(labels, "Expand "+first) || !slices.Contains(labels, "Expand "+second) || slices.Contains(labels, "Expand "+noteExcerpt(short)) {
+		t.Fatalf("expected a disclosure on just the two long notes: %q", labels)
+	}
+	shortY := func() float32 {
+		t.Helper()
+		r, ok := tt.Find(short)
+		if !ok {
+			t.Fatal("the three-line note is missing")
+		}
+		return r.Y
+	}
+	folded := shortY()
+	click(t, tt, "Expand "+first)
+	if shortY() <= folded || !slices.Contains(tt.AccessLabels(), "Expand "+second) {
+		t.Fatal("expanding the first note should grow its row and leave the second folded")
+	}
+	firstOpen := shortY()
+	click(t, tt, "Expand "+second)
+	if shortY() <= firstOpen || !slices.Contains(tt.AccessLabels(), "Collapse "+first) {
+		t.Fatal("both rows should expand independently")
+	}
+	click(t, tt, "Collapse "+second)
+	click(t, tt, "Collapse "+first)
+	if got := shortY(); got != folded {
+		t.Fatalf("the following note moved from %v to %v after both rows were collapsed", folded, got)
+	}
+
+	click(t, tt, "Copy: "+first)
+	if got := tt.Clipboard(); got != multiline {
+		t.Fatalf("copying a folded note returned %q", got)
+	}
+	click(t, tt, "Edit "+first)
+	tt.SetClipboard("")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); got != multiline {
+		t.Fatalf("selecting and copying the editor's contents returned %q", got)
+	}
+	click(t, tt, "Cancel")
+
+	// The paragraph fits three lines in a wide window, but wraps in a
+	// narrower one. Explicit newlines still overflow at either width.
+	tt.SetSize(2000, 1200)
+	frames(tt)
+	labels = tt.AccessLabels()
+	if slices.Contains(labels, "Expand "+second) || !slices.Contains(labels, "Expand "+first) {
+		t.Fatalf("resizing should update just the wrapped note: %q", labels)
+	}
+	tt.SetSize(800, 1200)
+	frames(tt)
+	if !slices.Contains(tt.AccessLabels(), "Expand "+second) {
+		t.Fatal("the wrapped note lost its disclosure after narrowing the window")
+	}
+	click(t, tt, "Expand "+second)
+	tt.SetSize(2000, 1200)
+	frames(tt)
+	if slices.Contains(tt.AccessLabels(), "Collapse "+second) {
+		t.Fatal("an expanded note that fits at the new width still offers Collapse")
+	}
+
+	click(t, tt, "Expand "+first)
+	click(t, tt, "Edit "+first)
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("Finished.")
+	click(t, tt, "Save")
+	labels = tt.AccessLabels()
+	if !hasExact(tt, "Finished.") || slices.Contains(labels, "Collapse Finished.") || slices.Contains(labels, "Expand Finished.") {
+		t.Fatal("saving an expanded note as one line should remove its disclosure")
 	}
 }
 

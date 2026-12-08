@@ -12,7 +12,8 @@ import (
 )
 
 type notesLocalUI struct {
-	listUI ui.ListState
+	listUI   ui.ListState
+	expanded map[string]bool
 	// editID is the note edited in place, as draft; saving: its save runs.
 	editID  string
 	draft   string
@@ -66,7 +67,13 @@ func noteRow(c *ui.Context, note notesRowViewState, actions notesActions, local 
 		row.Background(colors.Hover)
 	}
 	row.Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 2)).Children(func() {
+		column := ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 2))
+		expanded := local.expanded[note.ID] && !editing
+		if expanded {
+			column.Reverse() // Keep Collapse reachable above a long transcript.
+		}
+		column.Children(func() {
+			showToggle := false
 			if editing {
 				ui.TextArea(c.Key("edit-text"), &local.draft).Label(note.EditText).Lines(2, 8).AutoFocus().Disabled(local.saving)
 				ui.Row(c).Gap(px(t, sp2)).Children(func() {
@@ -79,13 +86,33 @@ func noteRow(c *ui.Context, note notesRowViewState, actions notesActions, local 
 					}
 				})
 			} else {
-				ui.Text(c, note.Text).Selectable()
+				showToggle = noteBody(c, note, local)
 			}
 			meta := note.TimeText
 			if note.AppName != "" {
 				meta += " · " + note.AppName
 			}
-			caption(c, meta).SingleLine()
+			if !showToggle {
+				caption(c, meta).SingleLine()
+				return
+			}
+			ui.Row(c).AlignItems(ui.Center).Gap(px(t, sp2)).Children(func() {
+				label, accessible, icon := i18n.T("Show all"), i18n.T("Expand %s", note.excerpt()), icons.AltArrowDown
+				if expanded {
+					label, accessible, icon = i18n.T("Show less"), i18n.T("Collapse %s", note.excerpt()), icons.AltArrowUp
+				}
+				if quietButton(c.Key("toggle"), icon, label).Label(accessible).Expanded(expanded).Clicked() {
+					if expanded {
+						delete(local.expanded, note.ID)
+					} else {
+						if local.expanded == nil {
+							local.expanded = make(map[string]bool)
+						}
+						local.expanded[note.ID] = true
+					}
+				}
+				caption(c, meta).SingleLine()
+			})
 		})
 		if editing {
 			return
@@ -97,9 +124,43 @@ func noteRow(c *ui.Context, note notesRowViewState, actions notesActions, local 
 			local.editID, local.draft = note.ID, note.Text
 		}
 		if iconButton(c.Key("delete"), icons.TrashBinMinimalistic, note.DeleteText).Clicked() {
+			delete(local.expanded, note.ID)
 			actions.deleteDictionaryNote(note.ID, note.Text)
 		}
 	})
+}
+
+// Compare both native text layouts at the row's width. The measuring text
+// stays out of the flow, selection and accessibility tree.
+func noteBody(c *ui.Context, note notesRowViewState, local *notesLocalUI) bool {
+	preview := ui.Text(c.Key("preview"), note.Text).MaxLines(3)
+	full := ui.Text(c.Key("full"), note.Text)
+	visible, measure := preview, full
+	expanded := local.expanded[note.ID]
+	if expanded {
+		visible, measure = full, preview
+	}
+	type layout struct {
+		other    ui.Handle
+		overflow bool
+	}
+	state := ui.Local(preview, "layout", func() layout { return layout{} })
+	measure.Absolute().FillWidth().Invisible().Bind(&state.other)
+	visible.Selectable().DrawOver(func(_ *ui.Painter, r ui.Rect) {
+		height := state.other.Bounds(c).H
+		if height == 0 {
+			return
+		}
+		overflow := height != r.H
+		if overflow != state.overflow || expanded && !overflow {
+			state.overflow = overflow
+			if !overflow {
+				delete(local.expanded, note.ID)
+			}
+			c.Invalidate()
+		}
+	})
+	return state.overflow
 }
 
 func noteKeysRow(c *ui.Context, state *notesShortcutViewState, actions notesActions, local *notesLocalUI) {

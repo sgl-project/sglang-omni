@@ -21,6 +21,8 @@ type notesRowViewState struct {
 	DeleteText string `json:"delete_text"`
 }
 
+func (row notesRowViewState) excerpt() string { return noteExcerpt(row.Text) }
+
 // notesEditViewState is the note being edited in place: none when ID is "".
 type notesEditViewState struct {
 	ID     string `json:"id"`
