@@ -100,7 +100,7 @@ var tuningEffectTests = map[string][]string{
 	"clean.partWords":   {"TestPartWordsTuned", "TestCorrectionPartsLikeDictation"},
 	"clean.together":    {"TestPartsTogetherTuned", "TestLongDictationTogetherLimit", "TestCorrectionBatchesTogether", "TestSummaryWindowsTogether"},
 	"clean.earlyAfter":  {"TestEarlyCleanAfterTuned", "TestEarlyCleanCatchesUpAt45Seconds"},
-	"clean.separate":    {"TestSeparateParts", "TestEarlyCleanCatchesUpAt45Seconds"},
+	"clean.separate":    {"TestSeparateParts", "TestEarlyCleanCatchesUpAt45Seconds", "TestCorrectionTurnsLikeDictation"},
 	"clean.carry":       {"TestCarrySentence", "TestCarrySentenceOff"},
 	"clean.block":       {"TestLiveBlockCharsTuned", "TestLivePolishBlocks"},
 	"clean.context":     {"TestLiveContextCharsTuned", "TestLivePolishBoundsTheContext"},

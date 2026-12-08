@@ -11,7 +11,7 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPie
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTuning	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningPictures	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentence	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionBatchesAlone	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTurnsLikeDictation	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionKeepsWhatWasSaid	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionLargeGlossaryInUserMessage	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEveryTuningRowTested	none

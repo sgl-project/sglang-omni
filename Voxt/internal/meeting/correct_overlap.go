@@ -33,7 +33,8 @@ type correctionOverlap struct {
 	mu      sync.Mutex
 	fixed   map[string]string // recognised line text -> corrected text
 	asked   map[string]bool   // line texts already asked, or being asked
-	round   sync.Mutex        // held by each round of batches: corrector.at requests at once
+	tail    chan struct{}     // closed when the last round asked is done: rounds go in the order asked
+	conv    conversation      // the correction's turns, which the one after the final pass goes on from
 }
 
 // startCorrectOverlap arms the overlap for a meeting, or returns nil when
@@ -104,8 +105,9 @@ func (o *correctionOverlap) markAsked(batches [][]store.MeetingSegment) {
 	}
 }
 
-// ask corrects the batches in the background, one round after another,
-// each as many at once as the correction itself asks (corrector.at).
+// ask corrects the batches in the background, one round after another in
+// the order asked, as turns of the meeting's conversation or each as many
+// at once as the correction itself asks (corrector.at).
 func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 	if len(batches) == 0 {
 		return
@@ -114,9 +116,21 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	o.mu.Lock()
+	before, done := o.tail, make(chan struct{})
+	o.tail = done
+	o.mu.Unlock()
 	o.wg.Add(1)
 	go func() {
 		defer o.wg.Done()
+		defer close(done)
+		if before != nil {
+			select {
+			case <-before:
+			case <-ctx.Done():
+				return
+			}
+		}
 		chat, err := cfg.LLM(ctx, cfg.Settings().LLM)
 		if err != nil || chat == nil {
 			return
@@ -125,9 +139,7 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 		if cfg.Context != nil {
 			tc = cfg.Context(ctx)
 		}
-		c := &corrector{chat: chat, tc: tc, style: cfg.Settings().CorrectionStyle, tuning: cfg.tuning(), clean: cfg.clean(), together: cfg.together(), log: cfg.Log, now: cfg.clock()}
-		o.round.Lock()
-		defer o.round.Unlock()
+		c := &corrector{chat: chat, tc: tc, style: cfg.Settings().CorrectionStyle, tuning: cfg.tuning(), clean: cfg.clean(), together: cfg.together(), conv: &o.conv, log: cfg.Log, now: cfg.clock()}
 		llm.Together(len(batches), c.at(), func(i int) {
 			got, err := c.batch(ctx, batches[i])
 			o.mu.Lock()

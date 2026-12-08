@@ -49,15 +49,16 @@ func (p *peakChat) Chat(_ context.Context, req llm.Request) (llm.Response, error
 	return llm.Response{Text: `{"transcript_summary":{"title":"Box","content":"Box ships."},"todo_list":[]}`}, nil
 }
 
-// TestCorrectionBatchesTogether: a remote model gets as many correction
-// batches at once as a dictation's parts; a model on this Mac one at a
-// time.
+// TestCorrectionBatchesTogether: with each batch alone
+// (settings.CleanTuning.SeparateParts), a remote model gets as many
+// correction batches at once as a dictation's parts; as turns, and with a
+// model on this Mac, one at a time.
 func TestCorrectionBatchesTogether(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		local bool
-		want  int
-	}{{"remote", false, 3}, {"on this Mac", true, 1}} {
+		name            string
+		local, separate bool
+		want            int
+	}{{"remote", false, true, 3}, {"remote as turns", false, false, 1}, {"on this Mac", true, true, 1}} {
 		t.Run(c.name, func(t *testing.T) {
 			var segs []store.MeetingSegment
 			for i := range 6 {
@@ -68,7 +69,9 @@ func TestCorrectionBatchesTogether(t *testing.T) {
 			m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
 			m.cfg.LLMIsLocal = func(string) bool { return c.local }
 			m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
-			m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 2, PartsTogether: 3} }
+			m.cfg.Clean = func() settings.CleanTuning {
+				return settings.CleanTuning{PartWords: 2, PartsTogether: 3, SeparateParts: c.separate}
+			}
 			if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
 				t.Fatal(err)
 			}
