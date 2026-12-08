@@ -659,16 +659,16 @@ The current stable release is <a class="reference external" href="https://pypi.o
 <span id="docker-recommended"></span><h3>Docker (recommended)<a class="headerlink" href="#option-a-docker-recommended" title="Link to this heading">#</a></h3>
 <p><strong>Prerequisites.</strong> Use a CUDA-compatible NVIDIA driver, Docker, and the
 <a class="reference external" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html">NVIDIA Container Toolkit</a>.
-The image includes UCX, flash-attn, SGLang, and CUDA.</p>
+The image includes UCX, SGLang, and CUDA.</p>
 <p><strong>Pull the image.</strong></p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>pull<span class="w"> </span>hongccc/sglang-omni:dev
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>pull<span class="w"> </span>zhaochenyang20/sglang-omni:dev
 </pre></div>
 </div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">:dev</span></code> tag moves with <code class="docutils literal notranslate"><span class="pre">main</span></code>. For reproducible runs, use the pulled image’s
-repository digest in place of <code class="docutils literal notranslate"><span class="pre">hongccc/sglang-omni:dev</span></code> in both the pull and run commands:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>image<span class="w"> </span>inspect<span class="w"> </span>--format<span class="w"> </span><span class="s1">'{{index .RepoDigests 0}}'</span><span class="w"> </span>hongccc/sglang-omni:dev
+repository digest in place of <code class="docutils literal notranslate"><span class="pre">zhaochenyang20/sglang-omni:dev</span></code> in both the pull and run commands:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>image<span class="w"> </span>inspect<span class="w"> </span>--format<span class="w"> </span><span class="s1">'{{index .RepoDigests 0}}'</span><span class="w"> </span>zhaochenyang20/sglang-omni:dev
 </pre></div>
 </div>
 </div>
@@ -679,7 +679,7 @@ repository digest in place of <code class="docutils literal notranslate"><span c
 <span class="w">    </span>--ipc<span class="w"> </span>host<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--network<span class="w"> </span>host<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--privileged<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>hongccc/sglang-omni:dev<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>zhaochenyang20/sglang-omni:dev<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>/bin/zsh
 </pre></div>
 </div>
@@ -701,7 +701,6 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 these build dependencies first:</p>
 <ul class="simple">
 <li><p><strong>UCX 1.20.x</strong> with CUDA + verbs — <a class="reference external" href="https://github.com/openucx/ucx">upstream</a>, or reuse flags in <a class="reference download internal" download="" href="../_downloads/9c6d2dd30e172995ff9466799d6f77ed/Dockerfile"><span class="xref download myst"><code class="docutils literal notranslate"><span class="pre">docker/Dockerfile</span></code></span></a>.</p></li>
-<li><p><strong>flash-attn-4</strong> <code class="docutils literal notranslate"><span class="pre">&gt;=4.0.0b18</span></code>, matching <code class="docutils literal notranslate"><span class="pre">torch==2.14.1</span></code> and SGLang 0.5.23’s <code class="docutils literal notranslate"><span class="pre">nvidia-cutlass-dsl</span></code> 4.8.0 pin.</p></li>
 </ul>
 <p><strong>Prepare the environment.</strong></p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>--upgrade<span class="w"> </span>pip
