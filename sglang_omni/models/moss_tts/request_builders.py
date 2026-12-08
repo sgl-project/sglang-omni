@@ -778,11 +778,6 @@ def make_moss_tts_stream_output_builder() -> (
             return []
         else:
             pass
-        req = data.req
-        if req is not None and int(getattr(req, "inflight_middle_chunks", 0) or 0):
-            return []
-        else:
-            pass
 
         rows = collect_moss_stream_rows(data, req_output)
         if not rows:

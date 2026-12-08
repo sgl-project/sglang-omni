@@ -921,9 +921,7 @@ def test_talker_precompile_leaves_the_first_prefill_samples_nothing_to_compile()
                 mrope_positions=None,
                 forward_mode=SimpleNamespace(is_extend=lambda: True),
                 extend_seq_lens=torch.full((rows,), 2, device="cuda"),
-                sampling_info=SimpleNamespace(
-                    sampling_seed=None, need_min_p_sampling=False
-                ),
+                sampling_info=SimpleNamespace(sampling_seed=None),
             )
             runner.install_sampling_seeds(forward_batch, [seeded_request] * rows)
             hidden_states = torch.randn(

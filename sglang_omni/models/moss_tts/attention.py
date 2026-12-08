@@ -14,7 +14,6 @@ from typing import Literal
 import torch
 import torch.nn.functional as F
 from sglang.kernels.ops.attention.flash_attention import flash_attn_varlen_func
-from sglang.kernels.ops.attention.flash_attention_v3 import _is_fa3_supported
 from sglang.kernels.ops.attention.flash_attention_v4 import (
     is_flash_attention_v4_available,
 )
@@ -26,6 +25,7 @@ from sglang_omni.models.moss_tts.vocoder_kernels import (
     commit_streaming_kv_,
     gather_streaming_kv,
 )
+from sglang_omni.platforms import current_platform
 
 # note (Zhang Yiyang): Bound SDPA fallback memory with query chunks.
 _SDPA_QUERY_CHUNK_SIZE = 512
@@ -85,7 +85,7 @@ def packed_flash_device_unavailable_reason(device: torch.device) -> str | None:
             return None
         else:
             return "SGLang packed FlashAttention (FA4) is unavailable"
-    elif not _is_fa3_supported():
+    elif not current_platform.supports_paged_fa3(device):
         return "SGLang packed FlashAttention (FA3) is unavailable"
     else:
         pass

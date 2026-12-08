@@ -11,13 +11,13 @@ import torch
 from sglang.kernels.fused_op import get_fused_op_backend
 from sglang.kernels.spec import KernelBackend
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.model_executor.runner_utils.capture_mode import get_is_capture_mode
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.runtime_context import get_context, get_schedule
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.utils import add_prefix
-from sglang.srt.utils.common import async_h2d
+from sglang.srt.utils import async_h2d
 from torch import nn
 
 from sglang_omni.models.qwen3_omni.components.thinker_model import (
@@ -346,8 +346,11 @@ class Qwen3OmniMoeTalkerSparseMoeBlock(Qwen3OmniMoeThinkerTextSparseMoeBlock):
         shared_output = shared_output * torch.sigmoid(shared_gate)
 
         # --- Routed experts (no all-reduce yet) ---
-        router_logits, _ = self.gate(linear_hidden_states)
-        topk_output = self.topk(linear_hidden_states, router_logits)
+        if hidden_states.shape[0] > 0:
+            router_logits, _ = self.gate(linear_hidden_states)
+            topk_output = self.topk(linear_hidden_states, router_logits)
+        else:
+            topk_output = self.topk.empty_topk_output(hidden_states.device)
         routed_output = self.experts(linear_hidden_states, topk_output)
 
         final_hidden_states = routed_output + shared_output
@@ -550,7 +553,6 @@ class Qwen3OmniMoeTalkerCodePredictor(nn.Module):
                 config=cp_config,
                 quant_config=quant_config,
                 prefix=add_prefix(f"model.layers.{idx}.self_attn", prefix),
-                dual_chunk_attention_config=None,
                 alt_stream=alt_stream,
             )
             layer.mlp = Qwen3OmniMoeTalkerDenseMLP(

@@ -330,6 +330,7 @@ def install_mirrored_draft_sampling() -> None:
             device: torch.device,
             tp_sync: SpecTpSync,
             greedy_draft: bool,
+            sharded_accept: bool = False,
         ) -> DraftBlockResult:
             if not isinstance(markov_head, MirroredMarkovHead):
                 return sglang_sample_draft_block(
@@ -342,6 +343,7 @@ def install_mirrored_draft_sampling() -> None:
                     device=device,
                     tp_sync=tp_sync,
                     greedy_draft=greedy_draft,
+                    sharded_accept=sharded_accept,
                 )
             else:
                 # note (wilsonzheng0327): SGLang drafts through per-step additive

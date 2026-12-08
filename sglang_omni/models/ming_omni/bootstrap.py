@@ -355,10 +355,6 @@ def make_text_stream_output_builder(
             return []
         else:
             pass
-        if req.inflight_middle_chunks > 0:
-            return []
-        else:
-            pass
         try:
             token_id = int(req_output.data)
         except (TypeError, ValueError):
@@ -422,13 +418,6 @@ def make_thinker_stream_output_builder(
         req_output: RequestOutput,
     ) -> list[OutgoingMessage]:
         req = getattr(req_data, "req", None)
-        # Suppress while chunked prefill is still consuming prompt tokens —
-        # prompt-side states could otherwise masquerade as the first
-        # assistant token and leak prompt content into TTS.
-        if req is not None and req.inflight_middle_chunks > 0:
-            return []
-        else:
-            pass
         if req_output.data is None or req is None:
             return []
         else:

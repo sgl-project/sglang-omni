@@ -338,6 +338,7 @@ def test_double_collect_overwrites_feedback():
     runner.async_enabled = False
     runner.model = model
     data = SimpleNamespace(
+        req=SimpleNamespace(),
         text_temperature=1.0,
         text_top_p=1.0,
         text_top_k=50,
@@ -355,8 +356,7 @@ def test_double_collect_overwrites_feedback():
         result = SimpleNamespace(
             logits_output=SimpleNamespace(hidden_states=torch.zeros(1, hidden_size))
         )
-        schedule_batch = SimpleNamespace()
-        runner.collect_frame(result, None, schedule_batch, [request])
+        runner.collect_frame(result, None, None, [request])
 
     row = pool.row_for("rid")
     assert row is not None
@@ -400,7 +400,7 @@ def test_collect_frame_reads_generation_steps_from_pool():
     runner.async_enabled = False
     runner.model = model
     data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         text_temperature=1.0,
         text_top_p=1.0,
         text_top_k=50,
@@ -420,7 +420,7 @@ def test_collect_frame_reads_generation_steps_from_pool():
         logits_output=SimpleNamespace(hidden_states=torch.zeros(1, hidden_size))
     )
 
-    runner.collect_frame(result, SimpleNamespace(), SimpleNamespace(), [request])
+    runner.collect_frame(result, SimpleNamespace(), None, [request])
 
     assert torch.equal(captured["base_positions"], torch.tensor([4 * 13]))
     assert int(pool.sampling_steps[row]) == 5
@@ -440,7 +440,7 @@ def test_sync_execute_commits_sampling_position_before_next_frame(monkeypatch):
     pool = MossTTSLocalDecodeStatePool(model)
     model.state_pool = pool
     data = make_params(seed=7)
-    data.req = SimpleNamespace(inflight_middle_chunks=0)
+    data.req = SimpleNamespace()
     data.generation_steps = 0
     data.output_rows = []
     data.prompt_rows = torch.zeros((1, 13), dtype=torch.int64)
@@ -472,8 +472,10 @@ def test_sync_execute_commits_sampling_position_before_next_frame(monkeypatch):
     )
     assert not runner.async_enabled
     forward_batch = SimpleNamespace(input_ids=torch.zeros(1, dtype=torch.long))
-    schedule_batch = SimpleNamespace(is_prefill_only=False)
-    scheduler_output = SimpleNamespace(requests=[request], batch_data=schedule_batch)
+    schedule_batch = SimpleNamespace(is_prefill_only=False, chunked_req=None)
+    scheduler_output = SimpleNamespace(
+        requests=[request], batch_data=schedule_batch, chunked_request=None
+    )
     is_prefill = False
     monkeypatch.setattr(runner, "execution_context", lambda *a, **k: nullcontext())
     monkeypatch.setattr(
@@ -542,7 +544,7 @@ def test_pool_sampling_position_leads_unresolved_lookahead_launches():
     runner.model = model
     runner.async_enabled = True
     data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         text_temperature=1.0,
         text_top_p=1.0,
         text_top_k=50,
@@ -598,7 +600,7 @@ def test_collect_frame_stages_host_token_ids():
     requests = []
     for index in range(2):
         data = make_params(seed=index)
-        data.req = SimpleNamespace(inflight_middle_chunks=0)
+        data.req = SimpleNamespace()
         data.generation_steps = 0
         data.output_rows = []
         requests.append(SimpleNamespace(request_id=str(index), data=data))
@@ -610,7 +612,7 @@ def test_collect_frame_stages_host_token_ids():
         )
     )
 
-    runner.collect_frame(result, SimpleNamespace(), SimpleNamespace(), requests)
+    runner.collect_frame(result, SimpleNamespace(), None, requests)
 
     assert result.next_token_ids.is_cuda
     assert (
@@ -689,7 +691,7 @@ def test_collect_frame_uses_eager_path_when_audio_repetition_penalty_active(
     runner.async_enabled = False
     runner.model = model
     data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         text_temperature=1.0,
         text_top_p=1.0,
         text_top_k=50,
@@ -709,7 +711,7 @@ def test_collect_frame_uses_eager_path_when_audio_repetition_penalty_active(
         logits_output=SimpleNamespace(hidden_states=torch.zeros(1, hidden_size))
     )
 
-    runner.collect_frame(result, SimpleNamespace(), SimpleNamespace(), [request])
+    runner.collect_frame(result, SimpleNamespace(), None, [request])
 
     assert called["eager"] is True
     assert len(sampled_audio_logits) == 1
@@ -746,7 +748,7 @@ def test_cached_pool_rows_drive_collect_and_batched_step_commit():
 
     def data(step, seed):
         return SimpleNamespace(
-            req=SimpleNamespace(inflight_middle_chunks=0),
+            req=SimpleNamespace(),
             text_temperature=1.0,
             text_top_p=1.0,
             text_top_k=50,
@@ -806,9 +808,9 @@ def test_cached_pool_rows_drive_collect_and_batched_step_commit():
         can_run_cuda_graph=False,
     )
     schedule_batch = SimpleNamespace(is_prefill_only=False, output_ids=None)
-    scheduler_output = SimpleNamespace(requests=requests)
+    scheduler_output = SimpleNamespace(requests=requests, chunked_request=None)
 
-    runner.collect_frame(result, forward_batch, schedule_batch, requests)
+    runner.collect_frame(result, forward_batch, None, requests)
 
     assert torch.equal(captured["base_positions"], torch.tensor([4 * 13, 8 * 13]))
     assert result.moss_journal.pool_rows == [row_a, row_b]
@@ -844,7 +846,7 @@ def test_finalize_commits_generation_steps_to_pool():
         }
     )
     data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         generation_steps=0,
         extra_model_outputs={},
         output_rows=[],
@@ -861,7 +863,7 @@ def test_finalize_commits_generation_steps_to_pool():
         ),
         SimpleNamespace(),
         SimpleNamespace(is_prefill_only=False),
-        SimpleNamespace(requests=[sched_req]),
+        SimpleNamespace(requests=[sched_req], chunked_request=None),
     )
 
     assert data.generation_steps == 1
@@ -963,9 +965,9 @@ def test_collect_frame_skips_chunked_feedback_and_journal():
     runner.async_enabled = False
     runner.model = model
 
-    def data(inflight_middle_chunks):
+    def data():
         return SimpleNamespace(
-            req=SimpleNamespace(inflight_middle_chunks=inflight_middle_chunks),
+            req=SimpleNamespace(),
             text_temperature=1.0,
             text_top_p=1.0,
             text_top_k=50,
@@ -979,15 +981,14 @@ def test_collect_frame_skips_chunked_feedback_and_journal():
         )
 
     requests = [
-        SimpleNamespace(request_id="chunked", data=data(inflight_middle_chunks=1)),
-        SimpleNamespace(request_id="normal", data=data(inflight_middle_chunks=0)),
+        SimpleNamespace(request_id="chunked", data=data()),
+        SimpleNamespace(request_id="normal", data=data()),
     ]
     result = SimpleNamespace(
         logits_output=SimpleNamespace(hidden_states=torch.zeros(2, hidden_size))
     )
-    schedule_batch = SimpleNamespace()
 
-    runner.collect_frame(result, None, schedule_batch, requests)
+    runner.collect_frame(result, None, requests[0].data.req, requests)
 
     chunked_row = pool.row_for("chunked")
     normal_row = pool.row_for("normal")
@@ -1127,9 +1128,9 @@ def test_journal_rid_assertion_fires():
     result = SimpleNamespace(moss_journal=journal)
     sched_req = SimpleNamespace(
         request_id="rid",
-        data=SimpleNamespace(req=None, output_rows=[]),
+        data=SimpleNamespace(req=SimpleNamespace(), output_rows=[]),
     )
-    scheduler_output = SimpleNamespace(requests=[sched_req])
+    scheduler_output = SimpleNamespace(requests=[sched_req], chunked_request=None)
     outputs = {"rid": SimpleNamespace(data=1000)}
 
     try:
@@ -1151,9 +1152,9 @@ def test_journal_length_mismatch_raises_runtime_error():
     result = SimpleNamespace(moss_journal=journal)
     sched_req = SimpleNamespace(
         request_id="rid",
-        data=SimpleNamespace(req=None, output_rows=[]),
+        data=SimpleNamespace(req=SimpleNamespace(), output_rows=[]),
     )
-    scheduler_output = SimpleNamespace(requests=[sched_req])
+    scheduler_output = SimpleNamespace(requests=[sched_req], chunked_request=None)
     outputs = {"rid": SimpleNamespace(data=1000)}
 
     try:
@@ -1175,9 +1176,9 @@ def test_stop_row_not_appended_via_journal():
             rows=row.reshape(1, 13),
         )
     )
-    data = SimpleNamespace(req=None, output_rows=[], stream_metadata=None)
+    data = SimpleNamespace(req=SimpleNamespace(), output_rows=[], stream_metadata=None)
     sched_req = SimpleNamespace(request_id="rid", data=data)
-    scheduler_output = SimpleNamespace(requests=[sched_req])
+    scheduler_output = SimpleNamespace(requests=[sched_req], chunked_request=None)
     outputs = {"rid": SimpleNamespace(data=1001)}
 
     runner.post_process_outputs(result, scheduler_output, outputs)

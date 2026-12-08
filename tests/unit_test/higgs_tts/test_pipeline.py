@@ -1040,7 +1040,6 @@ def test_higgs_model_runner_marks_sampler_finish() -> None:
         sampler_pool=SimpleNamespace(generation_done=torch.tensor([True])),
     )
     req = SimpleNamespace(
-        inflight_middle_chunks=0,
         finished_reason=None,
         finished=lambda: False,
     )
@@ -1059,6 +1058,7 @@ def test_higgs_model_runner_marks_sampler_finish() -> None:
     runner.collect_step_outputs(
         result,
         [SimpleNamespace(request_id="req", data=data)],
+        chunked_request=None,
     )
 
     assert data.generation_done is True
@@ -1076,7 +1076,6 @@ def test_higgs_model_runner_emits_latched_stream_metadata() -> None:
         sampler_pool=SimpleNamespace(generation_done=torch.tensor([True])),
     )
     req = SimpleNamespace(
-        inflight_middle_chunks=0,
         finished_reason=None,
         finished=lambda: False,
     )
@@ -1108,6 +1107,7 @@ def test_higgs_model_runner_emits_latched_stream_metadata() -> None:
     runner.collect_step_outputs(
         result,
         [SimpleNamespace(request_id="req", data=data)],
+        chunked_request=None,
     )
 
     out = runner.outbox.get_nowait()
@@ -1211,7 +1211,6 @@ def test_higgs_model_runner_collect_streaming_uses_preallocated_buffer() -> None
         sampler_pool=SimpleNamespace(generation_done=torch.tensor([False])),
     )
     req = SimpleNamespace(
-        inflight_middle_chunks=0,
         finished_reason=None,
         finished=lambda: False,
     )
@@ -1245,7 +1244,7 @@ def test_higgs_model_runner_collect_streaming_uses_preallocated_buffer() -> None
 
     for row in ([10, 11, 12], [13, 14, 15]):
         runner.model.output_codes["req"] = [torch.tensor(row, dtype=torch.long)]
-        runner.collect_step_outputs(result, [sched_req])
+        runner.collect_step_outputs(result, [sched_req], chunked_request=None)
 
     out = runner.outbox.get_nowait()
     assert out.type == "stream"
@@ -1412,9 +1411,7 @@ def test_higgs_model_runner_collects_rollout_logprobs_only_when_requested() -> N
             last_codes=torch.zeros((n, k), dtype=torch.long),
         ),
     )
-    req = SimpleNamespace(
-        inflight_middle_chunks=0, finished_reason=None, finished=lambda: False
-    )
+    req = SimpleNamespace(finished_reason=None, finished=lambda: False)
     data = SimpleNamespace(
         req=req,
         output_codes=[],
@@ -1453,7 +1450,6 @@ def test_higgs_model_runner_skips_already_finished_eager_request() -> None:
         sampler_pool=SimpleNamespace(generation_done=torch.tensor([True])),
     )
     req = SimpleNamespace(
-        inflight_middle_chunks=0,
         finished_reason=object(),
         finished=lambda: True,
     )
@@ -1471,9 +1467,45 @@ def test_higgs_model_runner_skips_already_finished_eager_request() -> None:
     runner.collect_step_outputs(
         result,
         [SimpleNamespace(request_id="req", data=data)],
+        chunked_request=None,
     )
 
     assert data.output_codes == []
+    assert result.next_token_ids.tolist() == [0]
+
+
+def test_higgs_model_runner_skips_a_middle_prefill_chunk() -> None:
+    """A middle chunk of a chunked prefill appends no code and finishes nothing."""
+    runner = object.__new__(HiggsTTSModelRunner)
+    runner.outbox = None
+    runner.vocoder_target = "vocoder"
+    runner.model = SimpleNamespace(
+        rid_to_row={"req": 0},
+        output_codes={"req": [torch.tensor([EOC_ID, 1, 2])]},
+        sampler_pool=SimpleNamespace(generation_done=torch.tensor([True])),
+    )
+    req = SimpleNamespace(finished_reason=None, finished=lambda: False)
+    data = SimpleNamespace(
+        req=req,
+        output_codes=[],
+        output_logprobs=[],
+        return_omni_rollout=False,
+        return_logprob=False,
+        generation_done=False,
+    )
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(next_token_logits=torch.zeros(1, 4))
+    )
+
+    runner.collect_step_outputs(
+        result,
+        [SimpleNamespace(request_id="req", data=data)],
+        chunked_request=req,
+    )
+
+    assert data.output_codes == []
+    assert data.generation_done is False
+    assert req.finished_reason is None
     assert result.next_token_ids.tolist() == [0]
 
 

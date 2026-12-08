@@ -522,7 +522,7 @@ def create_thinker_scheduler(
             pass
         _, cache_dtype = configure_kv_cache_dtype(
             server_args_kv_cache_dtype=cache_format,
-            model=None,
+            quant_config=None,
             model_dtype=model_dtype,
             is_draft_worker=False,
             is_dflash=False,

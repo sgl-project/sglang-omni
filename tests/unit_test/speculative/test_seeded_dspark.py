@@ -12,6 +12,7 @@ import torch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.models.dspark import VanillaMarkov
+from sglang.srt.runtime_context import get_context
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
 from sglang.srt.speculative.dspark_components.dspark_draft import DraftBlockProposer
@@ -148,7 +149,7 @@ def worker_and_batch(
     worker._proposer._staged_params_key = (
         None  # noqa: leading-underscore  # upstream spelling
     )
-    worker._proposer.deferred_commit = (
+    worker._proposer.deferred_draft_kv = (
         None  # noqa: leading-underscore  # upstream spelling
     )
     worker.seeded_proposer = object.__new__(SeededDraftProposer)
@@ -296,16 +297,16 @@ def test_switching_rounds_keeps_graph_sampling_parameters_current(
     worker, batch = worker_and_batch(42)
     native_proposer = worker._proposer  # noqa: leading-underscore  # upstream spelling
     sampler = SimpleNamespace(stage_sampling_params=Mock())
-    commit = Mock()
+    draft_kv = Mock()
 
     def initialize_graphs(self: DSparkWorkerV2) -> None:
         self._draft_sampler = sampler  # noqa: leading-underscore  # upstream spelling
         native_proposer.attach_draft_sampler(sampler)
-        native_proposer.deferred_commit = commit
+        native_proposer.deferred_draft_kv = draft_kv
 
     monkeypatch.setattr(DSparkWorkerV2, "init_cuda_graphs", initialize_graphs)
     worker.init_cuda_graphs()
-    assert worker.seeded_proposer.deferred_commit is commit
+    assert worker.seeded_proposer.deferred_draft_kv is draft_kv
     assert (
         worker.seeded_proposer._draft_sampler is sampler
     )  # noqa: leading-underscore  # upstream spelling
@@ -462,7 +463,7 @@ def test_prewarm_covers_single_and_changing_decode_batches(
     verifier.verify_block = torch.compile(
         seeded_dspark.verify_draft_block, dynamic=True, fullgraph=True, backend=counter
     )
-    with DynamicGradMode():
+    with get_context().override_server_args(), DynamicGradMode():
         assert worker.prewarm_sampling() is parent.return_value
         warmed = counter.frame_count
         assert warmed >= 4

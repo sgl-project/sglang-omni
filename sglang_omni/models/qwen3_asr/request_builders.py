@@ -43,7 +43,7 @@ from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
-from sglang_omni.utils.audio import AudioDecodeError
+from sglang_omni.utils.audio import AudioDecodeError, audio_item_identity
 
 from . import mrope_fast_path
 from .audio_lengths import (
@@ -403,7 +403,6 @@ def make_qwen3_asr_scheduler_adapters(
 
         audio_item = MultimodalDataItem(
             modality=Modality.AUDIO,
-            hash=prepared.fingerprint_int,
             feature=features,
             model_specific_data={
                 "feature_attention_mask": feature_attention_mask,
@@ -418,7 +417,7 @@ def make_qwen3_asr_scheduler_adapters(
         # pad_input_ids for us, so compute the pad_value, replace the
         # <|audio_pad|> placeholders with it, and record the placeholder span as
         # item.offsets. SGLang treats offsets as inclusive.
-        audio_item.set_pad_value()
+        audio_item.set_identity(audio_item_identity(fingerprint))
         audio_start = input_ids.index(audio_pad_token_id)
         input_ids = [
             audio_item.pad_value if tok == audio_pad_token_id else tok
@@ -619,7 +618,7 @@ def make_qwen3_asr_stream_output_builder(
         req_output: RequestOutput | SimpleNamespace,
     ) -> list[OutgoingMessage]:
         req = req_data.req
-        if req is None or req.inflight_middle_chunks > 0:
+        if req is None:
             return token_stream_builder(request_id, req_data, req_output)
         else:
             pass

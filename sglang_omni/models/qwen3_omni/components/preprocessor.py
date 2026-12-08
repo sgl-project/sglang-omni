@@ -17,7 +17,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 import xxhash
-from sglang.srt.utils.hf_transformers.common import get_context_length
+from sglang.srt.hf_transformers import get_context_length
 from tokenizers.normalizers import NFC
 from transformers import AutoConfig, BatchFeature, PreTrainedTokenizerBase
 from transformers.models.qwen3_omni_moe.processing_qwen3_omni_moe import (

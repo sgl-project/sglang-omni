@@ -309,6 +309,9 @@ class OmniPlatform(DeviceMixin):
     def supports_graph_captured_fft(self) -> bool:
         return True
 
+    def supports_paged_fa3(self, device: torch.device) -> bool:
+        return False
+
     def supports_graph_captured_gdn_extend(self) -> bool:
         """Whether the breakable prefill graphs capture the GDN extend."""
         return True

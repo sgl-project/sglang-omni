@@ -17,6 +17,7 @@ from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.session.streaming_session import SessionSlot
+from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling import omni_scheduler
@@ -74,12 +75,14 @@ class AdmissionScheduler:
                 page_size=page_size,
                 enable_kv_cache_events=False,
                 eviction_policy="lru",
-                tree_components=(ComponentType.FULL,),
+                tree_slots=tree_slots_of((ComponentType.FULL,)),
             )
         )
         self.session_controller = SessionController(self.tree_cache)
         self.max_running_requests = request_rows
-        self.beam_coordinator = SimpleNamespace(pending_member_rows=lambda batch: 0)
+        self.beam_coordinator = SimpleNamespace(
+            pending_member_rows=lambda batch: 0, pending_member_rows_of=lambda reqs: 0
+        )
         self.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
         self.waiting_queue: list[Req] = []
         self.session_bridge = ARSessionBridge(self, adapter=None)
@@ -133,6 +136,7 @@ class AdmissionScheduler:
                 num_held_rows=sum(
                     admitted.kv.holds_kv for admitted in admitted_requests
                 ),
+                admitted_reqs=admitted_requests,
             ):
                 break
             else:

@@ -465,7 +465,6 @@ class ExactAcceptGraphs:
         rows: StaticSamplingRows,
         draft_tokens: torch.Tensor,
         shaped_draft_logits: torch.Tensor,
-        target_logits_dtype: torch.dtype,
         fallback: BlockAccept,
         backend: DeviceGraphBackend,
         device: torch.device,
@@ -497,7 +496,7 @@ class ExactAcceptGraphs:
         ).exponential_()
         self.target_logits = torch.zeros(
             (largest * self.rows_per_request, vocab),
-            dtype=target_logits_dtype,
+            dtype=torch.float32,
             device=device,
         )
         self.accepted_count = torch.zeros(largest, dtype=torch.long, device=device)
@@ -1002,7 +1001,6 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
     accept_function: BlockAccept = staticmethod(accept_block)
     accept_graphs: ExactAcceptGraphs | None = None
     kv_graphs: DraftKvInjectionGraphs | None = None
-    target_logits_dtype: torch.dtype = torch.float32
 
     def accept(
         self,
@@ -1011,8 +1009,10 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
         draft_tokens: torch.Tensor,
         state: TalkerSamplingState,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        # note (ratish): the target is computed from fp32 logits, the values the talker's
+        # plain draws sample from; a head-dtype target differs from them in rounding.
         return self.accept_function(
-            target_logits.to(self.target_logits_dtype),
+            target_logits.float(),
             shaped_draft_logits,
             draft_tokens,
             state,
@@ -1095,7 +1095,7 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
             and hidden is not None
             and self.kv_graphs.write(
                 hidden=hidden,
-                cache_loc_2d=self.kv_injector.ids_for(verify_window.kv_loc_plan).view(
+                cache_loc_2d=self.kv_injector.ids_for(verify_window.iteration_ids).view(
                     verify_window.verify_cache_loc_2d.shape
                 ),
                 positions=verify_window.positions_2d.reshape(-1),
@@ -1175,9 +1175,6 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             kv_injector=self._kv_injector,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             tp_sync=self._tp_sync,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         )
-        self.exact_verify_executor.target_logits_dtype = (
-            self.target_worker.model_runner.model.head_code.weight.dtype
-        )
         self._verify_executor = (
             self.exact_verify_executor
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -1225,7 +1222,6 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             rows=self.sampling_rows,
             draft_tokens=self.folded_draw.out,
             shaped_draft_logits=self.folded_draw.corrected_out,
-            target_logits_dtype=self.exact_verify_executor.target_logits_dtype,
             fallback=self.exact_verify_executor.accept,
             backend=backend,
             device=device,
@@ -1275,7 +1271,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             target_logits = torch.zeros(
                 (batch_size * (self.gamma + 1), vocab),
                 device=self.device,
-                dtype=self.exact_verify_executor.target_logits_dtype,
+                dtype=torch.float32,
             )
             indices = torch.arange(batch_size, device=self.device)
             state.seeded_rows = TalkerSeededRows(indices=indices, seeds=indices)

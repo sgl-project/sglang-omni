@@ -782,7 +782,7 @@ class DllmScheduler:
                 and req.seqlen + block_size > self.model_config.context_len
             ):
                 # note (ratish): the next block would run past the context.
-                req.finished_reason = FINISH_LENGTH(length=len(req.output_ids))
+                req.finish_outside_step(FINISH_LENGTH(length=len(req.output_ids)))
             else:
                 pass
 

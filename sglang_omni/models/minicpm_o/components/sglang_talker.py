@@ -153,8 +153,9 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
             pass
 
         logits = self.head_code(hidden_states)
+        # note (ratish): every draw of the talker samples from fp32 logits, as its sample graphs do.
         return LogitsProcessorOutput(
-            next_token_logits=logits,
+            next_token_logits=logits.float(),
             hidden_states=(
                 hidden_states
                 if captured_hidden_states is None

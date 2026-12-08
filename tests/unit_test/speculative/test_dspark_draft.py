@@ -19,6 +19,7 @@ def test_reduced_heads_load_in_target_token_order_without_replacing_target_embed
     draft.projector_type = None
     draft.is_nemotron_35_draft = False
     draft.confidence_head = None
+    draft.layers = nn.ModuleList()
     draft.lm_head = nn.Linear(2, 3, bias=False)
     draft.markov_head = VanillaMarkov(vocab_size=10, markov_rank=2)
     draft.register_buffer("draft_to_target_token_ids", torch.empty(3, dtype=torch.long))

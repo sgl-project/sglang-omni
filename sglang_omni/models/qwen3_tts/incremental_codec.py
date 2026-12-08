@@ -30,7 +30,6 @@ rmsnorm = current_platform.get_rmsnorm()
 
 if current_platform.is_cuda():
     from sglang.kernels.ops.attention.flash_attention import flash_attn_with_kvcache
-    from sglang.kernels.ops.attention.flash_attention_v3 import _is_fa3_supported
 
     from sglang_omni.kernels.bias_snake_beta import (
         SnakeBetaCoefficients,
@@ -792,9 +791,10 @@ class FusedIncrementalTransformer:
             for layer in transformer.layers
         ), "the decoder attention has no q or k norm"
         merge_projection_weights(transformer.layers)
-        # note (ratish): FA3 runs on SM 8.x and 9.x with CUDA 12.3 or newer; other GPUs gather
-        # each row's ring window for SDPA.
-        self.is_paged_attention = _is_fa3_supported()
+        # note (ratish): where paged FA3 cannot run, each row's ring window is gathered for SDPA.
+        self.is_paged_attention = current_platform.supports_paged_fa3(
+            self.inverse_frequencies.device
+        )
 
     @staticmethod
     def normalize(

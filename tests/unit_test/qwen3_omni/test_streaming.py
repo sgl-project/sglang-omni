@@ -154,7 +154,7 @@ def test_qwen_thinker_stream_builder_sends_the_token_id_to_each_target(
         speech_enabled=speech_enabled, prompt_hidden_store=None
     )
     req_data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         stage_payload=thinker_stage_payload(output_modalities, stream=stream),
     )
 
@@ -168,24 +168,16 @@ def test_qwen_thinker_stream_builder_sends_the_token_id_to_each_target(
         assert message.metadata == {"token_id": 11}
 
 
-@pytest.mark.parametrize(
-    ("token_id", "inflight_middle_chunks"),
-    [(None, 0), (11, 1)],
-    ids=["no-sampled-token", "middle-prefill-chunk"],
-)
-def test_qwen_thinker_stream_builder_emits_nothing_without_an_answer_token(
-    token_id: int | None,
-    inflight_middle_chunks: int,
-):
+def test_qwen_thinker_stream_builder_emits_nothing_without_an_answer_token():
     builder = make_thinker_stream_output_builder(
         speech_enabled=True, prompt_hidden_store=None
     )
     req_data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=inflight_middle_chunks),
+        req=SimpleNamespace(),
         stage_payload=thinker_stage_payload(["text", "audio"]),
     )
 
-    assert builder("req-1", req_data, SimpleNamespace(data=token_id)) == []
+    assert builder("req-1", req_data, SimpleNamespace(data=None)) == []
 
 
 @pytest.mark.accelerator
@@ -194,7 +186,6 @@ def test_the_first_talker_chunk_carries_the_prompt_rows_once():
     req_to_token = torch.tensor([[0, 6, 0, 0, 7]], dtype=torch.int32, device="cuda")
     hidden_states = torch.arange(4.0, device="cuda").view(2, 2)
     request = object.__new__(PromptHiddenRequest)
-    request.inflight_middle_chunks = 0
     request.kv = SimpleNamespace(req_pool_idx=0)
     request.prompt_hidden_positions = torch.tensor([1, 4])
     req_data = SimpleNamespace(
@@ -244,7 +235,7 @@ def test_qwen_talker_conditions_on_streamed_token_ids():
         speech_enabled=True, prompt_hidden_store=None
     )
     req_data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         stage_payload=thinker_stage_payload(["audio"], stream=False),
     )
 

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers import scheduler as upstream_scheduler
 from sglang.srt.managers.schedule_batch import (
     FINISH_LENGTH,
@@ -19,6 +20,12 @@ from sglang.srt.managers.scheduler_components.dp_attn import SchedulerDPAttnAdap
 from sglang.srt.managers.scheduler_components.new_token_ratio_tracker import (
     NewTokenRatioTracker,
 )
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    KeyedReqList,
+    ListKind,
+)
+from sglang.srt.managers.scheduler_components.request_retirer import RequestRetirer
 from sglang.srt.mem_cache.allocator.paged import PagedTokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
@@ -32,6 +39,7 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.session.streaming_session import SessionSlot
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, SessionOperation, TimedChunk
@@ -42,6 +50,7 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionBridge,
 )
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from tests.unit_test.fixtures.pipeline_fakes import DenseModelConfig
 
 PAGE_SIZE = 16
 POOL_PAGES = 4
@@ -92,7 +101,7 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
                 page_size=PAGE_SIZE,
                 enable_kv_cache_events=False,
                 eviction_policy="lru",
-                tree_components=(ComponentType.FULL,),
+                tree_slots=tree_slots_of((ComponentType.FULL,)),
             )
         )
         session_scheduler = object.__new__(OmniScheduler)
@@ -108,12 +117,11 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
         session_scheduler.max_req_len = CONTEXT_LENGTH - 1
         session_scheduler.max_prefill_tokens = CONTEXT_LENGTH
         session_scheduler.chunked_prefill_size = None
-        session_scheduler.model_config = SimpleNamespace(
-            vocab_size=VOCAB_SIZE,
-            context_len=CONTEXT_LENGTH,
-            is_encoder_decoder=False,
-            hf_text_config=SimpleNamespace(),
+        session_scheduler.model_config = DenseModelConfig(
+            vocab_size=VOCAB_SIZE, context_len=CONTEXT_LENGTH
         )
+        session_scheduler.model_config.is_encoder_decoder = False
+        session_scheduler.model_config.hf_text_config = SimpleNamespace()
         session_scheduler.spec_algorithm = SpeculativeAlgorithm.NONE
         session_scheduler.enable_overlap = False
         session_scheduler.enable_plain_fallback = False
@@ -141,11 +149,15 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
         session_scheduler.enable_priority_scheduling = False
         session_scheduler.abort_on_priority_when_disabled = False
         session_scheduler.max_queued_requests = None
-        session_scheduler.waiting_queue = []
+        session_scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
         session_scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
+        session_scheduler.running_reqs = KeyedReqList(ListKind.DECODING)
+        session_scheduler.prefill_launched_reqs = KeyedReqList(
+            ListKind.PREFILL_LAUNCHED
+        )
         session_scheduler.last_batch = None
         session_scheduler.cur_batch = None
-        session_scheduler.chunked_req = None
+        session_scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
         session_scheduler.async_pending = None
         session_scheduler.scheduler_stage_metrics = None
         session_scheduler._pending_chunked_abort_req = (
@@ -200,6 +212,28 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
             token_to_kv_pool_allocator=allocator,
             tree_cache=tree_cache,
             future_map=None,
+        )
+        session_scheduler.device = "cpu"
+        session_scheduler.future_map = None
+        session_scheduler.lora_drainer = None
+        session_scheduler.uocr_runtime = None
+        session_scheduler.disaggregation_mode = DisaggregationMode.NULL
+        session_scheduler.disagg_prefill_bootstrap_queue = None
+        session_scheduler.disagg_prefill_transfer_queue = IndexedReqList(
+            ListKind.PD_SENDING
+        )
+        session_scheduler.prefill_decode_interval_min_bs = 0
+        session_scheduler.schedule_low_priority_values_first = False
+        session_scheduler.invariant_checker = SimpleNamespace(
+            run=lambda phase: None, check_admitted=lambda admitted: None
+        )
+        session_scheduler.request_retirer = RequestRetirer(
+            tree_cache=tree_cache,
+            beam_coordinator=session_scheduler.beam_coordinator,
+            hisparse_coordinator=None,
+            uocr_runtime=None,
+            send_abort_output=lambda abort_request, request: None,
+            stream_output=lambda *arguments, **options: None,
         )
         session_scheduler.tp_worker = SimpleNamespace(
             model_runner=SimpleNamespace(attn_backend=None, prefill_aware_swa=False)
@@ -308,14 +342,14 @@ def test_prefill_refused_unit_ends_keeps_its_session_kv_and_unblocks_the_next_se
     refused = enqueue_unit(scheduler, "long", "long-1", [1, 2, 3, 4], free_tokens - 4)
     admitted = enqueue_unit(scheduler, "short", "short-1", [5], 2)
     assert scheduler.outbox.empty()
-    assert scheduler.waiting_queue == [refused.req, admitted.req]
+    assert list(scheduler.waiting_queue) == [refused.req, admitted.req]
 
     assert scheduler.get_next_batch_to_run() is None
 
     error = scheduler.outbox.get_nowait()
     assert (error.request_id, error.type) == ("long-1", "error")
     assert str(error.data).startswith("session_capacity_exhausted:")
-    assert scheduler.waiting_queue == [admitted.req]
+    assert list(scheduler.waiting_queue) == [admitted.req]
     assert "long-1" not in bridge.units_by_request_id
     assert bridge.sessions["long"].unit is None
     assert not refused.req.kv.holds_kv, "the ended unit drops its borrow"

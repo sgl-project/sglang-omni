@@ -43,7 +43,7 @@ import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from sglang.srt.utils.common import (
+from sglang.srt.entrypoints.server_utils import (
     add_prometheus_middleware,
     set_prometheus_multiproc_dir,
 )

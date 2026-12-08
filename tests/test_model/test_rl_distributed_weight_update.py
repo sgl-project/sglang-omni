@@ -74,11 +74,7 @@ def run_trainer() -> None:
     os.environ.setdefault("NCCL_NVLS_ENABLE", "0")
     import torch
     from safetensors.torch import load_file
-
-    try:
-        from sglang.srt.utils import init_custom_process_group
-    except Exception:
-        from sglang.srt.utils.common import init_custom_process_group
+    from sglang.srt.utils import init_custom_process_group
 
     _, _, port, group, base_dir, prefix, limit, manifest_path = sys.argv
     port, limit = int(port), int(limit)

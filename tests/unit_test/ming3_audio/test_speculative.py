@@ -76,13 +76,13 @@ def test_dflash_draft_is_served_synchronously_from_a_loadable_copy(
 @pytest.mark.parametrize(
     ("draft_overrides", "expected_replay", "expected_ring_length"),
     [
-        ({}, True, 32),
-        ({"speculative_num_draft_tokens": 12}, True, 32),
-        ({"speculative_num_draft_tokens": 8}, True, 16),
+        ({}, True, 16),
+        ({"speculative_num_draft_tokens": 12}, True, 16),
+        ({"speculative_num_draft_tokens": 8}, True, 8),
         (
             {"speculative_dflash_block_size": 32, "speculative_num_draft_tokens": 8},
             True,
-            64,
+            32,
         ),
         ({"enable_linear_replayssm_spec": False}, False, None),
     ],
@@ -100,7 +100,7 @@ def test_dflash_verify_replays_accepted_inputs_with_a_ring_that_fits_the_block(
     expected_replay: bool,
     expected_ring_length: int | None,
 ) -> None:
-    """DFlash defaults to ReplaySSM verify with a power-of-two ring covering twice the draft block, while honoring explicit overrides."""
+    """DFlash defaults to ReplaySSM verify with a power-of-two ring holding one verify window, while honoring explicit overrides."""
     write_dflash_checkpoint(tmp_path)
     overrides: dict[str, JsonValue] = {
         "speculative_algorithm": "DFLASH",

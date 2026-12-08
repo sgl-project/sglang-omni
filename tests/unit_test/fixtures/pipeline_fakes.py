@@ -13,6 +13,7 @@ import os
 import queue
 import threading
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Callable
 
 import torch
@@ -123,6 +124,18 @@ class DestructiveFakeRelay(FakeRelay):
         op = await super().get_async(metadata, dest_tensor, request_id=request_id)
         del self.storage[key]
         return op
+
+
+@dataclass(kw_only=True, eq=False)
+class DenseModelConfig:
+    """A ModelConfig of a model without a beam trie output head, hashed by identity like ModelConfig."""
+
+    hf_config: SimpleNamespace = field(default_factory=SimpleNamespace)
+    model_path: str = ""
+    revision: str | None = None
+    is_draft_model: bool = False
+    vocab_size: int = 0
+    context_len: int = 0
 
 
 class FakeScheduler:

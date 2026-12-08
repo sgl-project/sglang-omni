@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """OmniScheduler that chains the YuE2 score and audio phases and pairs CFG rows."""
 
+from __future__ import annotations
+
 import threading
 from collections.abc import Iterable
+from contextvars import ContextVar
+from dataclasses import dataclass
 
 from sglang.srt.managers.schedule_batch import (
     FINISH_ABORT,
@@ -16,6 +20,7 @@ from sglang.srt.managers.schedule_policy import (
     PrefillAdder,
     SchedulePolicy,
 )
+from sglang.srt.managers.scheduler_components.request_list import move
 from sglang.srt.runtime_context import get_schedule
 from typing_extensions import Unpack
 
@@ -31,6 +36,15 @@ from sglang_omni.models.yue2.sglang_request_builder import (
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler, OmniSchedulerArguments
+
+
+@dataclass(kw_only=True)
+class PrefillSelection:
+    admitted_rows: int = 0
+
+
+# note (ratish): the adder is built inside the borrowed prefill pass, so the pass's row limit reaches it here.
+PREFILL_SELECTION: ContextVar[PrefillSelection] = ContextVar("PREFILL_SELECTION")
 
 
 def request_data(req: Req) -> Yue2ARRequestData | None:
@@ -97,7 +111,10 @@ class Yue2PrefillAdder(PrefillAdder):
     def add_one_req(
         self, req: Req, has_chunked_req: bool, truncation_align_size: int | None
     ) -> AddReqResult:
-        result = super().add_one_req(req, has_chunked_req, truncation_align_size)
+        if len(self.can_run_list) >= PREFILL_SELECTION.get().admitted_rows:
+            result = AddReqResult.OTHER
+        else:
+            result = super().add_one_req(req, has_chunked_req, truncation_align_size)
         data = request_data(req)
         admitted = bool(self.can_run_list) and self.can_run_list[-1] is req
         previous = (
@@ -129,15 +146,35 @@ class Yue2PrefillAdder(PrefillAdder):
 class Yue2SchedulePolicy(SchedulePolicy):
     """Order the waiting queue by the configured policy, keeping each CFG pair together."""
 
+    def __init__(self, scheduler: Yue2Scheduler) -> None:
+        policy = scheduler.policy
+        super().__init__(
+            scheduler.schedule_policy,
+            policy.tree_cache,
+            policy.enable_hierarchical_cache,
+            policy.enable_priority_scheduling,
+            policy.schedule_low_priority_values_first,
+        )
+        self.scheduler: Yue2Scheduler = scheduler
+
     def calc_priority(
         self,
-        waiting_queue: list[Req],
+        waiting: Iterable[Req],
         running_batch: ScheduleBatch | None = None,
         processed_tokens: int = 0,
-    ) -> None:
-        super().calc_priority(waiting_queue, running_batch, processed_tokens)
+        bootstrap_queue: Iterable[Req] = (),
+    ) -> list[Req]:
+        ordered = super().calc_priority(
+            waiting, running_batch, processed_tokens, bootstrap_queue
+        )
         # note (ruiling): a policy such as random places each row alone, and the prefill row cap then admits rows of different requests.
-        waiting_queue[:] = paired_queue(waiting_queue)
+        rows = paired_queue(ordered)
+        selection = PREFILL_SELECTION.get(None)
+        if running_batch is not None and selection is not None:
+            self.scheduler.select_prefill_rows(rows, running_batch, selection)
+        else:
+            pass
+        return rows
 
 
 class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
@@ -148,14 +185,7 @@ class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
         self, **kwargs: Unpack[OmniSchedulerArguments[Yue2ARRequestData]]
     ) -> None:
         super().__init__(**kwargs)
-        policy = self.policy
-        self.policy = Yue2SchedulePolicy(
-            self.schedule_policy,
-            policy.tree_cache,
-            policy.enable_hierarchical_cache,
-            policy.enable_priority_scheduling,
-            policy.schedule_low_priority_values_first,
-        )
+        self.policy = Yue2SchedulePolicy(self)
 
     def enqueue_built_request(
         self,
@@ -264,33 +294,41 @@ class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
             False  # noqa: leading-underscore  # upstream spelling
         )
         req.omni_data = unconditional
-        self.waiting_queue.append(req)
+        move([req], self.waiting_queue)
 
     def get_prefill_adder_class(self) -> type[PrefillAdder]:
         return Yue2PrefillAdder
 
     def get_new_batch_prefill(self, running_batch: ScheduleBatch) -> NextBatchPlan:
-        queue = self.waiting_queue
-        limit = self.admission_limit(queue, running_batch)
         token_budget = self.max_prefill_tokens
-        if limit >= 2 and admission_width(queue, 0) == 2:
-            leading_pair_tokens = prefill_token_count(queue[0]) + prefill_token_count(
-                queue[1]
+        selection_token = PREFILL_SELECTION.set(PrefillSelection())
+        try:
+            return super().get_new_batch_prefill(running_batch)
+        finally:
+            PREFILL_SELECTION.reset(selection_token)
+            self.max_prefill_tokens = token_budget
+
+    def select_prefill_rows(
+        self,
+        rows: list[Req],
+        running_batch: ScheduleBatch,
+        selection: PrefillSelection,
+    ) -> None:
+        """Admit only the leading whole CFG pairs of the ordered queue in this pass."""
+        limit = self.admission_limit(rows, running_batch)
+        token_budget = self.max_prefill_tokens
+        if limit >= 2 and admission_width(rows, 0) == 2:
+            leading_pair_tokens = prefill_token_count(rows[0]) + prefill_token_count(
+                rows[1]
             )
         else:
             leading_pair_tokens = 0
-        deferred = queue[limit:]
-        del queue[limit:]
         if leading_pair_tokens >= token_budget:
             # note (ruiling): SGLang admits only one request above the prefill budget; a CFG pair needs both.
             self.max_prefill_tokens = token_budget + leading_pair_tokens
         else:
             pass
-        try:
-            return super().get_new_batch_prefill(running_batch)
-        finally:
-            self.max_prefill_tokens = token_budget
-            self.waiting_queue.extend(deferred)
+        selection.admitted_rows = limit
 
     def admission_limit(self, queue: list[Req], running_batch: ScheduleBatch) -> int:
         """How many leading queue entries the adder may see, never splitting a CFG pair."""
@@ -396,13 +434,13 @@ class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
     def retract_running_requests(self) -> int:
         retracted = super().retract_running_requests()
         # note (ruiling): this path queues rows one by one in batch order, which SGLang reorders when it retracts for memory.
-        queue = paired_queue(self.waiting_queue)
+        queue = paired_queue(list(self.waiting_queue))
         for index in range(len(queue) - 1):
             if admission_width(queue, index) == 2:
                 copy_queue_sort_key(queue[index], queue[index + 1])
             else:
                 pass
-        self.waiting_queue[:] = queue
+        self.waiting_queue.reorder(queue)
         return retracted
 
     def requeue_cfg_pair(
@@ -447,7 +485,7 @@ class Yue2Scheduler(OmniScheduler[Yue2ARRequestData]):
             if index is None:
                 pass
             else:
-                batch.release_req(index, len(batch.reqs) - 1)
+                batch.release_req(index, len(batch.reqs) - 1, self.request_retirer)
                 batch.filter_batch(
                     keep_indices=[
                         position

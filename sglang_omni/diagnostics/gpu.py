@@ -94,7 +94,7 @@ VISIBLE_DEVICES_VARIABLES = {
 }
 
 _BACKENDS = (
-    ("attention", "flash-attn-4", "flash_attn.cute"),
+    ("attention", "sglang-fa4", "sglang.kernels.ops.attention.flash_attn.cute"),
     ("attention", "flashinfer", "flashinfer"),
     ("attention", "triton", "triton"),
     ("attention", "torch-sdpa", "torch.nn.functional"),
