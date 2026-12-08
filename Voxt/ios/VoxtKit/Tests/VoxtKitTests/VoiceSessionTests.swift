@@ -162,27 +162,40 @@ import Testing
         #expect(session.state == .recording && h.recorder.cancelled == cancelsBeforeStaleReturns, "stale start must not cancel the active restart")
     }
 
-    @Test func staleOpenCancelsRecorderWhenNewStartStillAwaitsPermission() async {
+    @Test func staleOpenCancelsRecorderWhenNewStartStillAwaitsPermission() async throws {
         final class PermissionGate: @unchecked Sendable {
             private let lock = NSLock()
             private var callCount = 0
             private var waiting: CheckedContinuation<Bool, Never>?
+            private var released = false
+            private var grantedValue = true
 
             var isWaiting: Bool { lock.withLock { waiting != nil } }
 
             func check() async -> Bool {
-                let shouldHold: Bool = lock.withLock {
+                let immediate: Bool? = lock.withLock {
                     callCount += 1
-                    return callCount > 1
+                    if callCount == 1 { return true }
+                    if released { return grantedValue }
+                    return nil
                 }
-                guard shouldHold else { return true }
+                if let immediate { return immediate }
                 return await withCheckedContinuation { continuation in
-                    lock.withLock { waiting = continuation }
+                    let already: Bool? = lock.withLock {
+                        if released { return grantedValue }
+                        waiting = continuation
+                        return nil
+                    }
+                    if let already {
+                        continuation.resume(returning: already)
+                    }
                 }
             }
 
             func release(_ granted: Bool) {
-                let cont = lock.withLock {
+                let cont: CheckedContinuation<Bool, Never>? = lock.withLock {
+                    released = true
+                    grantedValue = granted
                     let c = waiting
                     waiting = nil
                     return c
@@ -199,16 +212,17 @@ import Testing
 
         // Start A enters recorder.start and holds.
         let startA = Task { await session.start() }
-        for _ in 0..<10_000 where !h.recorder.isHolding {
-            await Task.yield()
+        for _ in 0..<2_000 where !h.recorder.isHolding {
+            try await Task.sleep(for: .milliseconds(1))
         }
+        #expect(h.recorder.isHolding)
         // Cancel A, then begin Start B which suspends in microphoneAllowed.
         session.cancel()
         let startB = Task { await session.start() }
-        for _ in 0..<10_000 where !gate.isWaiting {
-            await Task.yield()
+        for _ in 0..<2_000 where !gate.isWaiting {
+            try await Task.sleep(for: .milliseconds(1))
         }
-        #expect(session.state == .starting && h.recorder.cancelled == 0)
+        #expect(gate.isWaiting && session.state == .starting && h.recorder.cancelled == 0)
 
         // A finishes opening the recorder while B has not opened it yet: A must close its recorder.
         h.recorder.release()
