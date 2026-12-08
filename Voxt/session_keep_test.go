@@ -12,6 +12,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // keptApp starts the app over dir with sessions on and reads the saved
@@ -158,6 +159,39 @@ func TestClosedCardSurvivesRestart(t *testing.T) {
 	a, _ := keptApp(t, dir, "", &fakeChat{texts: []string{"three"}}, "shorter", true)
 	if len(a.slots) != 2 || a.slots[0].answer.text != "one" {
 		t.Fatalf("restored: %+v", a.slots)
+	}
+}
+
+// TestCardlessTranslateCardIsNotKept: a Translate card shown with its card
+// off (text it cannot replace) is outside the sessions (wall 177): the
+// session keeps its own card, the one under it, not the translation.
+func TestCardlessTranslateCardIsNotKept(t *testing.T) {
+	a := twoSessions(t, t.TempDir())
+	own := a.answer
+	a.under = own
+	a.answer = answerCard{open: true, id: "tr-1", conv: "tr-1", kind: store.KindTranslate, text: "早上好"}
+	a.keepSessions()
+	a.pump("the session's own card on disk", func() bool {
+		doc := savedDoc(t, a)
+		return own.conv != "" && strings.Contains(doc, own.conv)
+	})
+	if doc := savedDoc(t, a); strings.Contains(doc, "tr-1") {
+		t.Errorf("the Translate card was kept as the session's: %s", doc)
+	}
+}
+
+// TestCardlessTranslateCardDoesNotPark: a Translate card shown with its
+// card switch off stays behind on a switch; back in the session, its own
+// card shows, not the translation (VX-177).
+func TestCardlessTranslateCardDoesNotPark(t *testing.T) {
+	a := twoSessions(t, t.TempDir())
+	own := a.answer
+	a.under = own
+	a.answer = answerCard{open: true, id: "tr-1", conv: "tr-1", kind: store.KindTranslate, text: "早上好"}
+	a.switchSession(1)
+	a.switchSession(0)
+	if !a.answer.open || a.answer.conv != own.conv || a.under.open {
+		t.Errorf("back in the session it shows %s over %s, want its own card %q", cardLog(a.answer), cardLog(a.under), own.conv)
 	}
 }
 

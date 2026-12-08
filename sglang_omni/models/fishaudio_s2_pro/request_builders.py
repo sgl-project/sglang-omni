@@ -90,6 +90,9 @@ def build_sglang_tts_request(
     from sglang.srt.managers.schedule_batch import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
+    # note (Mei Li): SamplingParams.verify refuses top_k=0 and -2 with a message the 400 matcher misses.
+    validate_s2pro_top_k(state.top_k)
+
     input_ids_list = list(state.input_ids)
     input_ids = torch.tensor(input_ids_list, dtype=torch.long)
 

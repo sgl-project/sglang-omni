@@ -727,6 +727,8 @@ async def run_server(
         )
     else:
         pass
+    for stage in pipeline_config.stages:
+        stage.check_launch_inputs()
     # 0. Check port availability before loading models
     port = find_available_port(host, port)
     export_server_port(port)

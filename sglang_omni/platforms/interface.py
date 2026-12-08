@@ -312,6 +312,10 @@ class OmniPlatform(DeviceMixin):
     def supports_paged_fa3(self, device: torch.device) -> bool:
         return False
 
+    def supports_graph_captured_gdn_extend(self) -> bool:
+        """Whether the breakable prefill graphs capture the GDN extend."""
+        return True
+
     def get_overlap_add_impl(self) -> "OverlapAddImpl | None":
         """Optional platform overlap-add; None keeps the built-in fold path."""
         return None

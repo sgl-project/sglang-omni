@@ -15,9 +15,13 @@ from sglang.srt.layers.attention.linear.gdn_prefill_graph import (
     buckets_keep_chunk_o_block_size,
 )
 
+from sglang_omni.models.fishaudio_drama3 import engine_builder
 from sglang_omni.models.fishaudio_drama3.engine_builder import (
     PREFILL_CUDA_GRAPH_MAX_TOKENS,
+    Drama3EngineBuilder,
 )
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 from tests.unit_test.fishaudio_drama3.graph_checks import (
     EnginePair,
     bit_problems,
@@ -39,6 +43,27 @@ from tests.unit_test.fishaudio_drama3.test_graph_engine import run_engine
 accelerator = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the GDN chain runs on CUDA only"
 )
+
+
+@pytest.mark.parametrize(
+    ("platform", "captures_the_extend"),
+    [(XPUOmniPlatform(), False), (CUDAOmniPlatform(), True)],
+)
+def test_xpu_keeps_the_gdn_extend_out_of_the_prefill_graphs(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: XPUOmniPlatform | CUDAOmniPlatform,
+    captures_the_extend: bool,
+) -> None:
+    """Drama 3 lost the device on XPU while capturing the 512-token prefill graph with the GDN extend, so the server never started."""
+    monkeypatch.setattr(engine_builder, "current_platform", platform)
+    builder = object.__new__(Drama3EngineBuilder)
+    builder.gdn_prefill_cuda_graphs = True
+
+    assert builder.captures_gdn_extend_in_prefill_graphs() is captures_the_extend
+
+    builder.gdn_prefill_cuda_graphs = False
+
+    assert builder.captures_gdn_extend_in_prefill_graphs() is False
 
 
 def test_default_prefill_buckets_keep_each_short_batchs_chunk_fwd_o_block() -> None:

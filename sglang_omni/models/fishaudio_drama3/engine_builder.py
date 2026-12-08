@@ -76,6 +76,7 @@ from sglang_omni.models.fishaudio_drama3.tower_kernels import (
     MAX_FUSED_ROWS,
 )
 from sglang_omni.models.fishaudio_drama3.tower_prefill import Drama3TowerPrefill
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
@@ -168,7 +169,9 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
         QUANTIZATION_METHODS[INT4_QUANTIZATION_METHOD] = ExpertDenseInt4Config
         install_tuned_moe_configs()
         # note (ratish): the linear backend reads both when the stage builds it; the flag is written even when off because its default follows another flag.
-        envs.SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND.set(self.gdn_prefill_cuda_graphs)
+        envs.SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND.set(
+            self.captures_gdn_extend_in_prefill_graphs()
+        )
         envs.SGLANG_GDN_PREFILL_GRAPH_MAX_SEQS.set(self.max_running_requests)
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
@@ -372,14 +375,23 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
         else:
             pass
 
+    def captures_gdn_extend_in_prefill_graphs(self) -> bool:
+        """Whether the stage asks the linear backend to capture the GDN extend in its prefill graphs."""
+        return (
+            self.gdn_prefill_cuda_graphs
+            and current_platform.supports_graph_captured_gdn_extend()
+        )
+
     def gdn_prefill_graph_status(self) -> str:
         """Whether the breakable prefill graphs capture the GDN extend."""
         sglang_runner = self.sglang_runner
         assert sglang_runner is not None
         attention_backend = sglang_runner.attn_backend
         assert isinstance(attention_backend, HybridLinearAttnBackend)
-        if not envs.SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND.get():
+        if not self.gdn_prefill_cuda_graphs:
             return "off, tts_engine.factory.gdn_prefill_cuda_graphs is false"
+        elif not current_platform.supports_graph_captured_gdn_extend():
+            return f"off, {current_platform.device_type} does not capture the extend"
         elif (
             not attention_backend.use_captured_forward_metadata_for_breakable_cuda_graph
         ):
