@@ -7,6 +7,7 @@ import pytest
 import torch
 from sglang.srt.managers import scheduler as upstream_scheduler
 from sglang.srt.managers.schedule_batch import Req, ReqKvInfo, ScheduleBatch
+from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
@@ -17,31 +18,45 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.session.streaming_session import SessionSlot
 
+from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling import omni_scheduler
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
-from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionBridge
+from sglang_omni.scheduling.sglang_backend.ar_session import (
+    ARSessionBridge,
+    SessionPrefillAdder,
+    SessionUnit,
+)
 
 CONTEXT_LENGTH = 64
 RETAINED_TOKEN_COUNT = 8
 UNIT_TOKEN_IDS = list(range(1, RETAINED_TOKEN_COUNT + 4))
+PAGE_SIZE = 16
 
 
 class KVAllocator:
     device = "cpu"
-    page_size = 1
+    free_token_count = 1 << 20
+
+    def __init__(self, page_size: int) -> None:
+        self.page_size = page_size
 
     def free(self, free_index: torch.Tensor) -> None:
         pass
 
     def available_size(self) -> int:
-        return 1 << 20
+        return self.free_token_count
 
 
 class AdmissionScheduler:
+    enable_plain_fallback = False
     get_num_allocatable_reqs = OmniScheduler.get_num_allocatable_reqs
 
     def __init__(
-        self, *, request_rows: int, continuation_aware_admission: bool = True
+        self,
+        *,
+        request_rows: int,
+        continuation_aware_admission: bool = True,
+        page_size: int = 1,
     ) -> None:
         self.continuation_aware_admission = continuation_aware_admission
         self.req_to_token_pool = ReqToTokenPool(
@@ -50,13 +65,13 @@ class AdmissionScheduler:
             device="cpu",
             enable_memory_saver=False,
         )
-        self.token_to_kv_pool_allocator = KVAllocator()
+        self.token_to_kv_pool_allocator = KVAllocator(page_size)
         self.tree_cache = UnifiedRadixCache(
             CacheInitParams(
                 disable=False,
                 req_to_token_pool=self.req_to_token_pool,
                 token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
-                page_size=1,
+                page_size=page_size,
                 enable_kv_cache_events=False,
                 eviction_policy="lru",
                 tree_components=(ComponentType.FULL,),
@@ -69,25 +84,36 @@ class AdmissionScheduler:
         self.waiting_queue: list[Req] = []
         self.session_bridge = ARSessionBridge(self, adapter=None)
 
-    def open_session(self, session_id: str, *, holds_row: bool) -> None:
+    def open_session(
+        self,
+        session_id: str,
+        *,
+        holds_row: bool,
+        retained_tokens: int = RETAINED_TOKEN_COUNT,
+    ) -> None:
         assert self.session_bridge.open_streaming_session(session_id)
         if holds_row:
             (row,) = self.req_to_token_pool.alloc_rows(1)
             self.tree_cache.session.slots[session_id] = SessionSlot(
                 kv=ReqKvInfo(
                     req_pool_idx=row,
-                    kv_committed_len=RETAINED_TOKEN_COUNT,
-                    kv_allocated_len=RETAINED_TOKEN_COUNT,
+                    kv_committed_len=retained_tokens,
+                    kv_allocated_len=retained_tokens,
                 )
             )
         else:
             pass
 
-    def queue_request(self, request_id: str, session_id: str | None = None) -> Req:
+    def queue_request(
+        self,
+        request_id: str,
+        session_id: str | None = None,
+        token_ids: list[int] | None = None,
+    ) -> Req:
         request = Req(
             rid=request_id,
             origin_input_text="",
-            origin_input_ids=UNIT_TOKEN_IDS,
+            origin_input_ids=UNIT_TOKEN_IDS if token_ids is None else token_ids,
             sampling_params=SamplingParams(max_new_tokens=1),
         )
         if session_id is not None:
@@ -233,3 +259,140 @@ def test_session_units_stay_within_the_per_batch_limit(
         )
         == 4
     )
+
+
+def open_pending_units(
+    scheduler: AdmissionScheduler, *, retained_tokens: int, token_ids: list[int]
+) -> ARSessionBridge:
+    """Create two pending units with retained session KV."""
+    bridge = scheduler.session_bridge
+    for session_id in ("session-a", "session-b"):
+        scheduler.open_session(
+            session_id, holds_row=True, retained_tokens=retained_tokens
+        )
+        bridge.units_by_request_id[f"unit-{session_id}"] = SessionUnit(
+            request_id=f"unit-{session_id}",
+            session_identity=SessionIdentity(session_id),
+            stages=("thinker",),
+            chunk=TimedChunk("audio", 0, 20, 0, b"x"),
+            session_request=scheduler.queue_request(
+                f"unit-{session_id}", session_id, token_ids
+            ),
+        )
+    return bridge
+
+
+@pytest.mark.parametrize(
+    "restore_other_unit", [False, True], ids=["pending", "restored"]
+)
+@pytest.mark.parametrize(
+    ("spare_tokens", "capacity_message"),
+    [(0, None), (-1, "session KV capacity exhausted")],
+    ids=["fits", "one-token-short"],
+)
+def test_kv_check_counts_retained_history_once_before_and_after_restore(
+    spare_tokens: int, capacity_message: str | None, restore_other_unit: bool
+) -> None:
+    scheduler = AdmissionScheduler(request_rows=4)
+    bridge = open_pending_units(
+        scheduler, retained_tokens=RETAINED_TOKEN_COUNT, token_ids=UNIT_TOKEN_IDS
+    )
+    tokens_past_history = len(UNIT_TOKEN_IDS) + 1 - RETAINED_TOKEN_COUNT
+    scheduler.token_to_kv_pool_allocator.free_token_count = (
+        2 * tokens_past_history + spare_tokens
+    )
+    if restore_other_unit:
+        other_request = bridge.units_by_request_id["unit-session-b"].session_request
+        assert other_request is not None
+        scheduler.tree_cache.match_prefix(
+            MatchPrefixParams(
+                key=RadixKey(array("q", other_request.origin_input_ids[:-1])),
+                req=other_request,
+            )
+        )
+    else:
+        pass
+
+    message = bridge.check_session_capacity("unit-session-a")
+
+    assert message == capacity_message, "the other unit's retained history counts once"
+
+
+@pytest.mark.parametrize(
+    ("retained_tokens", "unit_token_count", "free_pages", "capacity_message"),
+    [
+        (PAGE_SIZE, PAGE_SIZE + 1, 1, "session KV capacity exhausted"),
+        (PAGE_SIZE - 4, PAGE_SIZE - 3, 0, None),
+    ],
+    ids=["each-unit-needs-a-new-page", "units-stay-in-their-pages"],
+)
+def test_kv_check_reserves_whole_pages_past_the_pages_a_unit_holds(
+    retained_tokens: int,
+    unit_token_count: int,
+    free_pages: int,
+    capacity_message: str | None,
+) -> None:
+    scheduler = AdmissionScheduler(request_rows=4, page_size=PAGE_SIZE)
+    bridge = open_pending_units(
+        scheduler,
+        retained_tokens=retained_tokens,
+        token_ids=list(range(1, unit_token_count + 1)),
+    )
+    scheduler.token_to_kv_pool_allocator.free_token_count = free_pages * PAGE_SIZE
+
+    message = bridge.check_session_capacity("unit-session-a")
+
+    assert (
+        message == capacity_message
+    ), "each unit reserves the pages past those it holds"
+
+
+@pytest.mark.parametrize(
+    ("result", "admitted_requests", "running_requests", "refused"),
+    [
+        (AddReqResult.NO_TOKEN, 0, 0, True),
+        (AddReqResult.NO_TOKEN, 1, 0, False),
+        (AddReqResult.NO_TOKEN, 0, 1, False),
+        (AddReqResult.OTHER, 0, 0, False),
+        (AddReqResult.CONTINUE, 0, 0, False),
+    ],
+    ids=[
+        "no-kv-and-nothing-running",
+        "no-kv-behind-an-admitted-request",
+        "no-kv-behind-a-running-request",
+        "held-back-for-another-reason",
+        "admitted",
+    ],
+)
+def test_session_prefill_adder_marks_a_unit_refused_for_kv_with_nothing_running(
+    monkeypatch: pytest.MonkeyPatch,
+    result: AddReqResult,
+    admitted_requests: int,
+    running_requests: int,
+    refused: bool,
+) -> None:
+    monkeypatch.setattr(
+        PrefillAdder,
+        "add_one_req",
+        lambda self, req, has_chunked_req, truncation_align_size: result,
+    )
+    adder = object.__new__(SessionPrefillAdder)
+    adder.can_run_list = [SimpleNamespace()] * admitted_requests
+    adder.running_batch = ScheduleBatch(
+        reqs=[SimpleNamespace()] * running_requests, batch_is_full=False
+    )
+    session_unit = SimpleNamespace(
+        session=SimpleNamespace(streaming=True),
+        omni_data=SimpleNamespace(kv_admission_refused=not refused),
+    )
+    plain_request = SimpleNamespace(
+        session=None, omni_data=SimpleNamespace(kv_admission_refused=False)
+    )
+
+    assert adder.add_one_req(session_unit, False, None) == result
+    assert adder.add_one_req(plain_request, False, None) == result
+
+    assert (
+        session_unit.omni_data.kv_admission_refused is refused
+    ), "every admission attempt rewrites the mark"
+    assert not plain_request.omni_data.kv_admission_refused

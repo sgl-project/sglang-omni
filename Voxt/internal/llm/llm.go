@@ -4,9 +4,10 @@
 //
 //   - the request and response types a session sends (Request, Response,
 //     Message, Format, Schema) and the skills that tag them;
-//   - Backend: one model, one attempt per call. VoxtNew's language models
-//     are local (internal/local: mlx-swift-lm and a few GGUF models in
-//     the voxtnew-llm process, internal/llmrt); there is no backend here;
+//   - Backend: one model, one attempt per call. The language models the
+//     user sets up are OpenAI here: Auralink's OpenAI-compatible chat
+//     completions transport and its services' presets (presets.json),
+//     with Probe for a connection test;
 //   - Client: a Backend plus timeouts, retries with backoff, usage
 //     accounting, thinking stripped from the text and JSON / structured
 //     output (schema validation and a repair retry).
@@ -31,7 +32,7 @@ const (
 	Assistant Role = "assistant"
 )
 
-// Message is one chat turn. Text only: VoxtNew sends no images.
+// Message is one chat turn: text (Request.Images adds pictures).
 type Message struct {
 	Role    Role   `json:"role"`
 	Content string `json:"content"`
@@ -50,6 +51,14 @@ type Request struct {
 	// Model is the backend's model id. Empty: the backend's default.
 	Model    string
 	Messages []Message
+	// Images, JPEGs, go with the last user message, for a model that
+	// takes images (the window the user speaks into, a copied picture,
+	// the Rewrite box's). A server that refuses the request (400) gets
+	// it again without the images, unless ImagesRequired: then the
+	// refusal is the request's error (the box's images are the user's
+	// own: dropping them silently would answer about nothing).
+	Images         [][]byte
+	ImagesRequired bool
 
 	Temperature *float64 // nil: the backend's default
 	TopP        *float64
@@ -67,6 +76,10 @@ type Request struct {
 	// order, on the calling goroutine, before Chat returns. It must not
 	// block for long. The Response still carries the whole text.
 	OnDelta func(delta string)
+	// RetryPrivateStream may authorize a retry after OnDelta emitted output.
+	// The caller must atomically discard that output and confirm it has not
+	// been exposed. Nil preserves the default of not retrying streamed output.
+	RetryPrivateStream func() bool
 
 	// Timeout bounds one attempt (0: the Client's default).
 	Timeout time.Duration
@@ -79,34 +92,30 @@ type Request struct {
 	FirstTokenTimeout time.Duration
 	StallTimeout      time.Duration
 
-	// Skill tags the call for usage accounting and its default
-	// temperature (DefaultTemperature).
+	// Thinking, when set, replaces the service's thinking mode, effort
+	// and budget for this request (the answer card's thinking menu).
+	Thinking *Thinking
+	// InputChars is the length of the user's input (the dictation, the
+	// selection and the instruction), for Generation.ThinkOffUnder; 0:
+	// unknown.
+	InputChars int
+	// warmUp: the request only reads the prompt (Prefill): one output token.
+	warmUp bool
+
+	// Skill tags the call for usage accounting.
 	Skill Skill
-
-	// Translate describes a translation (SkillTranslateText) for a model
-	// that takes a prompt of its own instead of Messages (a translation
-	// model: internal/llmrt's Hy-MT2). nil for other requests; chat
-	// models ignore it.
-	Translate *TranslateHint
 }
-
-// TranslateHint is what a translation model needs: the text and the
-// target language.
-type TranslateHint struct {
-	Text   string // the text to translate: a selection as it is, speech without its fillers (compose.StripFillers)
-	Target string // the target language's code (internal/lang)
-}
-
-// F64 returns a pointer to v, for Request.Temperature and TopP.
-func F64(v float64) *float64 { return &v }
 
 // Usage is the token count of a call. Estimated is true when the
 // backend reported none and the counts come from EstimateTokens.
 type Usage struct {
-	PromptTokens     int  `json:"promptTokens"`
-	CompletionTokens int  `json:"completionTokens"`
-	TotalTokens      int  `json:"totalTokens"`
-	Estimated        bool `json:"estimated,omitempty"`
+	PromptTokens     int `json:"promptTokens"`
+	CompletionTokens int `json:"completionTokens"`
+	TotalTokens      int `json:"totalTokens"`
+	// note (luojiaxuan): CachedTokens are the prompt tokens the service read from its prompt
+	// cache, when it says (OpenAI's prompt_tokens_details); 0 otherwise.
+	CachedTokens int  `json:"cachedTokens,omitempty"`
+	Estimated    bool `json:"estimated,omitempty"`
 }
 
 // Add returns u + v.
@@ -115,6 +124,7 @@ func (u Usage) Add(v Usage) Usage {
 		PromptTokens:     u.PromptTokens + v.PromptTokens,
 		CompletionTokens: u.CompletionTokens + v.CompletionTokens,
 		TotalTokens:      u.TotalTokens + v.TotalTokens,
+		CachedTokens:     u.CachedTokens + v.CachedTokens,
 		Estimated:        u.Estimated || v.Estimated,
 	}
 }
@@ -136,7 +146,11 @@ type Response struct {
 	Usage        Usage
 	Latency      time.Duration // of the successful attempt
 	Attempts     int           // 1 + retries (Client)
+	RateLimited  bool          // an attempt was refused for the rate limit (Client.Chat, also with an error)
 	Repairs      int           // JSON repair turns (Client.JSON)
+	// ImagesDropped: the model refused the images and the answer came
+	// from the text alone (only the session may claim an image went).
+	ImagesDropped bool
 	// JSON is the validated value for FormatJSON requests made through
 	// Client.JSON (the extracted JSON text otherwise empty).
 	JSON json.RawMessage
@@ -161,4 +175,16 @@ type Backend interface {
 // message's text does not matter.
 type Prefiller interface {
 	Prefill(ctx context.Context, req Request) error
+}
+
+// Connector is a model on a server: Connect opens the connection its next
+// chat will use, so that the chat does not wait for the handshakes. It
+// sends nothing of the user's.
+type Connector interface {
+	Connect(ctx context.Context) error
+}
+
+// PrefillCapability separates a client wrapper from a backend that can prefill.
+type PrefillCapability interface {
+	CanPrefill() bool
 }

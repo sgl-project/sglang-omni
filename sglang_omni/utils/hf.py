@@ -37,8 +37,15 @@ _AUK_MODEL_NAMES = frozenset({"auk", "auk-flash"})
 _AUK_WEIGHT_MARKERS = ("auk_base.safetensors", "auk_flash.safetensors")
 _PERSONAPLEX_ARCHITECTURE = "PersonaPlexForCausalLM"
 _PERSONAPLEX_LAYOUT_MARKER = "tokenizer_spm_32k_3.model"
+_MIBURI_ARCHITECTURE = "MiburiForGestureGeneration"
+MIBURI_DEFAULT_EXPERIMENT = "demoexp_release_gtdm3_goodspk"
+_MIBURI_LAYOUT_MARKER = (
+    f"experiments/{MIBURI_DEFAULT_EXPERIMENT}/speaker_id_to_index.json"
+)
 _MING3_DENSE_TTS_ARCHITECTURE = "Ming3DenseTTSForConditionalGeneration"
 _MING_OMNI_TTS_ARCHITECTURE = "BailingMMNativeForConditionalGeneration"
+ZONOS3_ARCHITECTURE = "Zonos3ForCausalLM"
+ZONOS3_LAYOUT_MARKER = "lm/zonos3_mini/params.json"
 
 
 def architecture_from_hf_config(hf_config: PretrainedConfig) -> str | None:
@@ -291,6 +298,48 @@ def try_resolve_arch_from_personaplex_layout(
     except (OSError, ValueError):
         return None
     return _PERSONAPLEX_ARCHITECTURE
+
+
+def try_resolve_arch_from_zonos3_layout(
+    model_path: str, revision: str | None = None
+) -> str | None:
+    """Resolve Zonos3 from its released layout; its params.json names no architecture."""
+    if os.path.isfile(os.path.join(model_path, ZONOS3_LAYOUT_MARKER)):
+        return ZONOS3_ARCHITECTURE
+    elif os.path.isdir(model_path):
+        return None
+    else:
+        pass
+    try:
+        hf_hub_download(
+            repo_id=model_path, filename=ZONOS3_LAYOUT_MARKER, revision=revision
+        )
+    except (OSError, ValueError):
+        return None
+    return ZONOS3_ARCHITECTURE
+
+
+def try_resolve_arch_from_miburi_layout(
+    model_path: str, revision: str | None = None
+) -> str | None:
+    """Resolve the MIBURI release checkpoints from their layout; they carry no config.json."""
+    if os.path.isfile(os.path.join(model_path, _MIBURI_LAYOUT_MARKER)):
+        return _MIBURI_ARCHITECTURE
+    else:
+        pass
+    if os.path.isdir(model_path):
+        return None
+    else:
+        pass
+    try:
+        hf_hub_download(
+            repo_id=model_path,
+            filename=_MIBURI_LAYOUT_MARKER,
+            revision=revision,
+        )
+    except (OSError, ValueError):
+        return None
+    return _MIBURI_ARCHITECTURE
 
 
 def auk_architecture_from_config(path: str) -> str | None:

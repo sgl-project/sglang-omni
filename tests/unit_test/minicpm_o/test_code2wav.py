@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Public MiniCPM-o vocoder contracts: import, checkpoint decode, speaker ref."""
+"""Public MiniCPM-o vocoder contracts: import, checkpoint decode, speaker ref, placement, seeding."""
 
 from __future__ import annotations
 
@@ -22,24 +22,39 @@ import soundfile as sf
 import torch
 
 from sglang_omni.client.client import build_params
-from sglang_omni.config import FactoryArgs
+from sglang_omni.config import FactoryArgs, StageConfig
+from sglang_omni.config.placement import build_stage_placement_plan
 from sglang_omni.models.minicpm_o import stages
 from sglang_omni.models.minicpm_o.components import code2wav
 from sglang_omni.models.minicpm_o.components.code2wav import (
     SAMPLES_PER_CODEC_TOKEN,
     MiniCPMOCode2Wav,
 )
+from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT
+from sglang_omni.models.minicpm_o.components.token2wav.flow import CausalConditionalCFM
+from sglang_omni.models.minicpm_o.components.token2wav.hift import (
+    ConvRNNF0Predictor,
+    HiFTGenerator,
+)
+from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
+    HiftBodyCudaGraphRunner,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.hift_layers import (
     SourceModuleHnNSF2,
 )
-from sglang_omni.models.minicpm_o.components.token2wav.vocoder import SpeakerPrompt
+from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
+    SpeakerPrompt,
+    SpeakerReferenceFeatures,
+)
 from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.routing import (
     code2wav_reference_audio,
+    payload_with_state,
     project_talker_to_code2wav,
 )
 from sglang_omni.models.minicpm_o.stages import vocode_code2wav_payloads
+from sglang_omni.pipeline.stage.input import AggregatedInput
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
@@ -48,6 +63,8 @@ from sglang_omni.serve.openai_api import (
     build_chat_generate_request,
 )
 from sglang_omni.utils.device import resolve_concrete_device
+from sglang_omni.utils.imports import import_string
+from tests.unit_test.pipeline.helpers import build_compiled_process_topology
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CHECKPOINT_CODEC_TOKENS = [1498, 1734, 3732, 3726, 3645]
@@ -99,12 +116,33 @@ def fake_speaker_prompt(reference_audio: bytes) -> SpeakerPrompt:
     )
 
 
-def fake_prepare_prompt(source: str | io.BytesIO) -> SpeakerPrompt:
+def fake_prepare_prompt(source: str | bytes) -> SpeakerPrompt:
     if isinstance(source, str):
         reference_audio = Path(source).read_bytes()
     else:
-        reference_audio = source.getvalue()
+        reference_audio = source
     return fake_speaker_prompt(reference_audio)
+
+
+def fake_reference_features(reference_audio: bytes) -> SpeakerReferenceFeatures:
+    """One frame per reference byte, with every tensor tagged by its first byte."""
+    reference_id = float(reference_audio[0])
+    frame_count = len(reference_audio)
+    return SpeakerReferenceFeatures(
+        tokenizer_mel=torch.full((1, FAKE_MEL_BINS, frame_count), reference_id),
+        speaker_embedding=torch.full((1, 4), reference_id),
+        prompt_mel=torch.full(
+            (1, frame_count * FAKE_UP_RATE, FAKE_MEL_BINS), reference_id
+        ),
+    )
+
+
+def fake_prepare_prompt_from_features(
+    features: SpeakerReferenceFeatures,
+) -> SpeakerPrompt:
+    reference_id = int(features["speaker_embedding"][0, 0])
+    frame_count = features["tokenizer_mel"].shape[2]
+    return fake_speaker_prompt(bytes([reference_id]) * frame_count)
 
 
 def fake_flow_inference(
@@ -347,9 +385,13 @@ def require_checkpoint_dir() -> Path:
     return checkpoint
 
 
-def code2wav_stage_factory() -> FactoryArgs:
+def speech_stage(stage_name: str) -> StageConfig:
     config = MiniCPMOSpeechPipelineConfig(model_path="unused")
-    return next(stage for stage in config.stages if stage.name == "code2wav").factory
+    return next(stage for stage in config.stages if stage.name == stage_name)
+
+
+def code2wav_stage_factory() -> FactoryArgs:
+    return speech_stage("code2wav").factory
 
 
 def build_code2wav_stage(
@@ -366,6 +408,7 @@ def build_code2wav_stage(
         batch_wait_when_idle=factory.batch_wait_when_idle,
         enable_dit_torch_compile=factory.enable_dit_torch_compile,
         enable_hift_torch_compile=factory.enable_hift_torch_compile,
+        hift_cuda_graph_capture_shapes=factory.hift_cuda_graph_capture_shapes,
         enable_flow_cuda_graph=factory.enable_flow_cuda_graph,
         flow_cuda_graph_capture_shapes=factory.flow_cuda_graph_capture_shapes,
         packed_dit_cuda_graph_capture_shapes=factory.packed_dit_cuda_graph_capture_shapes,
@@ -653,6 +696,101 @@ def test_compiled_hift_matches_eager(compiled_vocoder: MiniCPMOCode2Wav) -> None
     assert relative_rms_error(compiled, eager) < 1e-2
 
 
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("compile_body", [False, True])
+def test_hift_graph_matches_decode_across_shapes_and_replays(
+    compile_body: bool,
+) -> None:
+    """Graphs preserve waveform boundaries, new inputs and earlier pooled outputs."""
+    # note (MayDomine): backend flags are dynamic attributes; restore values instead of monkeypatching them.
+    previous_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
+    try:
+        torch.backends.cuda.matmul.allow_tf32 = False
+        with torch.backends.cudnn.flags(
+            benchmark=False, deterministic=True, allow_tf32=False
+        ):
+            torch.manual_seed(7)
+            hift = HiFTGenerator(base_channels=32).cuda().eval()
+            if compile_body:
+                hift.decode_body = torch.compile(
+                    hift.decode_body,
+                    dynamic=True,
+                    fullgraph=True,
+                    options={"triton.cudagraphs": False},
+                )
+            else:
+                pass
+            runner = HiftBodyCudaGraphRunner(hift.decode_body)
+            device = hift.stft_window.device
+            runner.capture(
+                ((1, 4), (2, 6)),
+                device=device,
+                mel_channels=80,
+                samples_per_frame=int(hift.f0_upsamp.scale_factor),
+                fft_samples=hift.istft_params["n_fft"],
+                hop_samples=hift.istft_params["hop_len"],
+            )
+            fallback = MagicMock(wraps=runner.decode_body)
+            runner.decode_body = fallback
+            saved_outputs: list[tuple[torch.Tensor, torch.Tensor]] = []
+            with torch.inference_mode():
+                # note (MayDomine): alternating tails expose stale padding and missing masks.
+                for batch_size, mel_frames in (
+                    (1, 4),
+                    (2, 6),
+                    (1, 3),
+                    (1, 5),
+                    (1, 1),
+                    (3, 4),
+                    (1, 7),
+                    (1, 4),
+                ):
+                    mel = torch.randn(batch_size, 80, mel_frames, device=device)
+                    source = (
+                        torch.randn(
+                            batch_size,
+                            1,
+                            mel_frames * int(hift.f0_upsamp.scale_factor),
+                            device=device,
+                        )
+                        * 0.01
+                    )
+                    hift.body_graph_runner = None
+                    expected_waveform = hift.decode(mel, source)
+                    hift.body_graph_runner = runner
+                    actual_waveform = hift.decode(mel, source)
+                    torch.testing.assert_close(
+                        actual_waveform, expected_waveform, rtol=1e-4, atol=1e-5
+                    )
+                    real, imaginary = hift.stft(source.squeeze(1))
+                    spectrum = torch.cat((real, imaginary), dim=1)
+                    magnitude, phase = runner.run(mel, spectrum)
+                    expected_magnitude, expected_phase = hift.decode_body(mel, spectrum)
+                    saved_outputs.extend(
+                        ((magnitude, expected_magnitude), (phase, expected_phase))
+                    )
+                for actual, expected in saved_outputs:
+                    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
+            assert runner.graphs.keys() == {(1, 4), (2, 6)}
+            assert fallback.call_count == 4
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = previous_matmul_tf32
+
+
+def test_hift_graph_without_capture_preserves_cpu_decode() -> None:
+    """An empty graph table keeps the full waveform and its boundary unchanged."""
+    torch.manual_seed(7)
+    hift = HiFTGenerator(base_channels=32).eval()
+    mel = torch.randn(1, 80, 3)
+    source = torch.randn(1, 1, 3 * int(hift.f0_upsamp.scale_factor)) * 0.01
+    with torch.inference_mode():
+        expected = hift.decode(mel, source)
+        hift.body_graph_runner = HiftBodyCudaGraphRunner(hift.decode_body)
+        actual = hift.decode(mel, source)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_dit_torch_compile_rejects_non_cuda_device() -> None:
     with pytest.raises(ValueError, match="CUDA only"):
         MiniCPMOCode2Wav(
@@ -737,7 +875,7 @@ def test_vocode_prepares_and_decodes_on_its_private_stream(
     hift_streams: list[torch.Stream] = []
     reference_preparation_streams: list[torch.Stream] = []
 
-    def record_reference_preparation_stream(source: str | io.BytesIO) -> SpeakerPrompt:
+    def record_reference_preparation_stream(source: str | bytes) -> SpeakerPrompt:
         reference_preparation_streams.append(torch.cpu.current_stream())
         return fake_prepare_prompt(source)
 
@@ -792,6 +930,92 @@ def test_code2wav_executor_uses_the_stage_batch_window(
         float(factory.max_batch_wait_ms) / MILLISECONDS_PER_SECOND
     )
     assert scheduler.batch_wait_when_idle is factory.batch_wait_when_idle
+
+
+def test_speech_pipeline_runs_code2wav_in_its_own_process_on_the_talker_gpu() -> None:
+    config = MiniCPMOSpeechPipelineConfig(model_path="unused")
+
+    topology = build_compiled_process_topology(config)
+    placement = build_stage_placement_plan(config)
+
+    assert (
+        topology.stage_to_process["code2wav"] == "code2wav"
+    ), "code2wav owns a process"
+    assert topology.stage_to_process["talker"] == "talker", "talker keeps its process"
+    assert (
+        placement.stages["code2wav"].gpu_ids == placement.stages["talker"].gpu_ids
+    ), "code2wav shares the talker's GPU"
+
+
+def test_flow_noise_buffer_repeats_across_global_seeds() -> None:
+    first_global_seed = 11
+    second_global_seed = 29
+    estimator = DiT(
+        in_channels=16,
+        out_channels=4,
+        depth=1,
+        num_heads=2,
+        head_dim=16,
+        hidden_size=32,
+    )
+    saved_rng_state = torch.get_rng_state()
+
+    try:
+        torch.manual_seed(first_global_seed)
+        state_before = torch.get_rng_state()
+        first_decoder = CausalConditionalCFM(estimator)
+        state_after = torch.get_rng_state()
+        torch.manual_seed(second_global_seed)
+        second_decoder = CausalConditionalCFM(estimator)
+    finally:
+        torch.set_rng_state(saved_rng_state)
+
+    assert torch.equal(
+        first_decoder.rand_noise, second_decoder.rand_noise
+    ), "flow noise buffer must match across different global seeds"
+    assert torch.equal(
+        state_before, state_after
+    ), "flow noise setup must leave global RNG state untouched"
+
+
+def test_hift_forward_repeats_across_global_seeds() -> None:
+    first_global_seed = 11
+    second_global_seed = 29
+    base_channels = 32
+    mel_channels = 80
+    mel_frames = 3
+    saved_rng_state = torch.get_rng_state()
+
+    try:
+        torch.manual_seed(first_global_seed)
+        first_hift = HiFTGenerator(
+            base_channels=base_channels,
+            f0_predictor=ConvRNNF0Predictor(cond_channels=base_channels),
+        ).eval()
+        second_hift = HiFTGenerator(
+            base_channels=base_channels,
+            f0_predictor=ConvRNNF0Predictor(cond_channels=base_channels),
+        ).eval()
+        second_hift.load_state_dict(first_hift.state_dict())
+        speech_features = torch.randn(1, mel_channels, mel_frames)
+        torch.manual_seed(first_global_seed)
+        state_before = torch.get_rng_state()
+        first_waveform, first_source = first_hift(speech_features)
+        state_after = torch.get_rng_state()
+        torch.manual_seed(second_global_seed)
+        second_waveform, second_source = second_hift(speech_features)
+    finally:
+        torch.set_rng_state(saved_rng_state)
+
+    assert torch.equal(
+        first_source, second_source
+    ), "HiFT source signal must match across different global seeds"
+    assert torch.equal(
+        first_waveform, second_waveform
+    ), "HiFT waveform must match across different global seeds"
+    assert torch.equal(
+        state_before, state_after
+    ), "HiFT forward must leave global RNG state untouched"
 
 
 def test_cuda_flow_blocks_compile_with_packed_precision(
@@ -878,8 +1102,7 @@ def test_prepare_references_runs_in_parallel_and_restores_row_order(
     both_started = threading.Barrier(2, timeout=THREAD_WAIT_SECONDS)
     second_finished = threading.Event()
 
-    def prepare_out_of_order(source: io.BytesIO) -> SpeakerPrompt:
-        reference_audio = source.getvalue()
+    def prepare_out_of_order(reference_audio: bytes) -> SpeakerPrompt:
         both_started.wait()
         if reference_audio == b"a":
             assert second_finished.wait(THREAD_WAIT_SECONDS)
@@ -901,8 +1124,7 @@ def test_failed_reference_batch_drains_workers_and_can_retry(
     failed = threading.Event()
     release_slow = threading.Event()
 
-    def fail_while_other_runs(source: io.BytesIO) -> SpeakerPrompt:
-        reference_audio = source.getvalue()
+    def fail_while_other_runs(reference_audio: bytes) -> SpeakerPrompt:
         if reference_audio == b"a":
             assert slow_started.wait(THREAD_WAIT_SECONDS)
             failed.set()
@@ -941,11 +1163,11 @@ def test_close_reference_pool_waits_for_running_preparation(
     release = threading.Event()
     preparation_threads: set[threading.Thread] = set()
 
-    def blocking_prepare(source: io.BytesIO) -> SpeakerPrompt:
+    def blocking_prepare(reference_audio: bytes) -> SpeakerPrompt:
         preparation_threads.add(threading.current_thread())
         started.set()
         assert release.wait(THREAD_WAIT_SECONDS)
-        return fake_speaker_prompt(source.getvalue())
+        return fake_speaker_prompt(reference_audio)
 
     fake_token2wav.prepare_prompt.side_effect = blocking_prepare
     model = build_code2wav_model(reference_workers=reference_workers)
@@ -1163,3 +1385,280 @@ def test_code2wav_stage_batch_releases_its_references(
     scheduler.batch_fn([scheduler.inbox.get_nowait().data for _ in QUEUED_REFERENCES])
     model.prepare_references([b"a"])
     assert fake_token2wav.prepare_prompt.call_count == len(QUEUED_REFERENCES) + 1
+
+
+@pytest.mark.parametrize(
+    ("params", "metadata", "takes_reference_branch"),
+    [
+        ({}, {}, False),
+        ({"ref_audio": "/tmp/ref.wav"}, {}, False),
+        ({"ref_audio": wav_data_uri(b"a")}, {"output_modalities": ["text"]}, False),
+        ({"ref_audio": wav_data_uri(b"a")}, {}, True),
+    ],
+    ids=["default_voice", "invalid_reference", "text_output", "voice_clone"],
+)
+def test_preprocessing_sends_only_voice_clones_to_the_reference_stage(
+    params: dict[str, str],
+    metadata: dict[str, list[str]],
+    takes_reference_branch: bool,
+) -> None:
+    route = import_string(speech_stage("preprocessing").route_fn)
+
+    destinations = route("clone", talker_payload(params=params, metadata=metadata))
+
+    assert ("reference" in destinations) == takes_reference_branch, destinations
+
+
+@pytest.mark.parametrize(
+    ("params", "arrival_order"),
+    [
+        ({}, ["talker"]),
+        ({"ref_audio": "/tmp/ref.wav"}, ["talker"]),
+        ({"ref_audio": wav_data_uri(b"a")}, ["talker", "reference"]),
+        ({"ref_audio": wav_data_uri(b"a")}, ["reference", "talker"]),
+    ],
+    ids=["default_voice", "invalid_reference", "talker_first", "reference_first"],
+)
+def test_code2wav_waits_for_the_reference_branch_only_when_it_runs(
+    params: dict[str, str], arrival_order: list[str]
+) -> None:
+    stage = speech_stage("code2wav")
+    fan_in = AggregatedInput(
+        set(stage.wait_for),
+        import_string(stage.merge_fn),
+        expected_sources_fn=import_string(stage.wait_for_fn),
+    )
+    talker = talker_payload(request_id="clone", codec_tokens=[7, 8], params=params)
+    features = fake_reference_features(b"a")
+    branches = {
+        "talker": talker,
+        "reference": payload_with_state(
+            talker, MiniCPMOPipelineState(reference_features=features)
+        ),
+    }
+
+    *waiting, joined = [
+        fan_in.receive("clone", source, branches[source]) for source in arrival_order
+    ]
+
+    assert waiting == [None] * len(waiting), "code2wav starts after every branch"
+    state = MiniCPMOPipelineState.from_dict(joined.data)
+    expected_features = features if "reference" in arrival_order else None
+    assert state.reference_features is expected_features, "reference features"
+    assert state.engine_outputs["talker"]["codec_tokens"].tolist() == [7, 8], "codec"
+
+
+def test_code2wav_stage_skips_cpu_reference_work_for_prepared_features(
+    build_code2wav_model: Code2WavBuilder,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_token2wav.prepare_prompt_from_features.side_effect = (
+        fake_prepare_prompt_from_features
+    )
+    scheduler = build_code2wav_stage(build_code2wav_model(), monkeypatch)
+    talker = talker_payload(
+        request_id="clone", params={"ref_audio": wav_data_uri(b"a")}
+    )
+    state = MiniCPMOPipelineState.from_dict(talker.data)
+    state.reference_features = fake_reference_features(b"a")
+
+    scheduler.enqueue(
+        IncomingMessage("clone", "new_request", payload_with_state(talker, state))
+    )
+    (output,) = scheduler.batch_fn([scheduler.inbox.get_nowait().data])
+
+    fake_token2wav.prepare_prompt.assert_not_called()
+    fake_token2wav.prepare_prompt_from_features.assert_called_once()
+    np.testing.assert_array_equal(
+        np.frombuffer(output.data["audio_waveform"], dtype=np.float32),
+        expected_waveform([1, 2], b"a"),
+    )
+
+
+def test_a_stage_prepared_prompt_is_dropped_when_its_requests_finish(
+    build_code2wav_model: Code2WavBuilder,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reference stage caches a cloned voice, so Code2Wav keeps its prompt only while a request holds it."""
+    fake_token2wav.prepare_prompt_from_features.side_effect = (
+        fake_prepare_prompt_from_features
+    )
+    model = build_code2wav_model()
+    scheduler = build_code2wav_stage(model, monkeypatch)
+    for request_id in ("clone-first", "clone-second"):
+        talker = talker_payload(
+            request_id=request_id, params={"ref_audio": wav_data_uri(b"a")}
+        )
+        state = MiniCPMOPipelineState.from_dict(talker.data)
+        state.reference_features = fake_reference_features(b"a")
+        scheduler.enqueue(
+            IncomingMessage(
+                request_id, "new_request", payload_with_state(talker, state)
+            )
+        )
+        scheduler.batch_fn([scheduler.inbox.get_nowait().data])
+
+    assert (
+        fake_token2wav.prepare_prompt_from_features.call_count == 2
+    ), "each request tokenizes the prompt the stage prepared for it"
+    fake_token2wav.prepare_prompt.assert_not_called()
+    assert not model.prompt_cache, "a cloned voice leaves no entry in the prompt cache"
+    assert not model.prepared_reference_keys, "and no bookkeeping behind it"
+
+
+def test_an_aborted_clone_leaves_the_request_that_shares_its_reference_alone(
+    build_code2wav_model: Code2WavBuilder,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two requests share one prepared reference; aborting one keeps the other's prompt and leaves no state."""
+    fake_token2wav.prepare_prompt_from_features.side_effect = (
+        fake_prepare_prompt_from_features
+    )
+    model = build_code2wav_model()
+    scheduler = build_code2wav_stage(model, monkeypatch)
+    features = fake_reference_features(b"a")
+    queued = []
+    for request_id in ("clone-keep", "clone-abort"):
+        talker = talker_payload(
+            request_id=request_id, params={"ref_audio": wav_data_uri(b"a")}
+        )
+        state = MiniCPMOPipelineState.from_dict(talker.data)
+        state.reference_features = features
+        scheduler.enqueue(
+            IncomingMessage(
+                request_id, "new_request", payload_with_state(talker, state)
+            )
+        )
+        queued.append(scheduler.inbox.get_nowait().data)
+
+    # note (0xtoward): the stage hands an abort to release_reference, the same callback a finished batch uses.
+    model.release_reference("clone-abort")
+    (output,) = scheduler.batch_fn([queued[0]])
+
+    np.testing.assert_array_equal(
+        np.frombuffer(output.data["audio_waveform"], dtype=np.float32),
+        expected_waveform([1, 2], b"a"),
+    )
+    fake_token2wav.prepare_prompt_from_features.assert_called_once()
+    assert not model.prompt_cache, "the surviving request released the prompt too"
+    assert not model.reference_reservations, "the abort left no reservation"
+
+
+def test_a_prompt_prepared_after_its_only_request_aborted_is_not_cached(
+    build_code2wav_model: Code2WavBuilder,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A clone's prompt finishes after its only request aborted, so Code2Wav drops it on arrival."""
+    preparing = threading.Event()
+    released = threading.Event()
+
+    def prepare_once_released(
+        features: SpeakerReferenceFeatures,
+    ) -> SpeakerPrompt:
+        preparing.set()
+        released.wait(THREAD_WAIT_SECONDS)
+        return fake_prepare_prompt_from_features(features)
+
+    fake_token2wav.prepare_prompt_from_features.side_effect = prepare_once_released
+    model = build_code2wav_model(reference_workers=1)
+    scheduler = build_code2wav_stage(model, monkeypatch)
+    talker = talker_payload(
+        request_id="clone-abort", params={"ref_audio": wav_data_uri(b"a")}
+    )
+    state = MiniCPMOPipelineState.from_dict(talker.data)
+    state.reference_features = fake_reference_features(b"a")
+    scheduler.enqueue(
+        IncomingMessage("clone-abort", "new_request", payload_with_state(talker, state))
+    )
+
+    assert preparing.wait(THREAD_WAIT_SECONDS), "the worker began preparing the prompt"
+    model.release_reference("clone-abort")
+    released.set()
+    drain_reference_worker(model)
+
+    assert not model.prompt_cache, "the aborted clone's prompt reached the cache"
+    assert not model.prepared_reference_keys, "the aborted clone left its key behind"
+    assert not model.pending_references, "the preparation finished"
+
+
+def test_a_reference_the_stage_cannot_encode_fails_in_the_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reference the CPU encoder rejects fails the request in the reference stage, not in Code2Wav."""
+
+    class RejectingService:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            self.hits = 0
+            self.misses = 0
+
+        def get_or_encode(self, _reference: bytes) -> SpeakerReferenceFeatures:
+            raise ValueError("could not decode the uploaded audio")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(stages, "SpeakerReferenceEncoder", MagicMock())
+    monkeypatch.setattr(stages, "resolve_model_path", lambda path: path)
+    monkeypatch.setattr(stages, "ReferenceEncodeService", RejectingService)
+    factory = speech_stage("reference").factory
+    scheduler = stages.create_reference_executor(
+        "unused",
+        max_concurrency=factory.max_concurrency,
+        cache_entries=factory.cache_entries,
+        cache_bytes=factory.cache_bytes,
+    )
+    payload = talker_payload(
+        request_id="clone-bad", params={"ref_audio": wav_data_uri(b"a")}
+    )
+
+    with pytest.raises(ValueError, match="could not decode"):
+        scheduler.fn(payload)
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize(
+    ("sample_rate", "channels", "seconds"),
+    [(16000, 1, 3.0), (44100, 1, 3.0), (48000, 2, 3.0), (16000, 1, 0.6)],
+    ids=["16k_mono", "44k_mono", "48k_stereo", "short"],
+)
+def test_reference_stage_hooks_build_the_prompt_the_vocoder_prepares_itself(
+    sample_rate: int, channels: int, seconds: float
+) -> None:
+    """The hooks the reference stage calls return host tensors that build the prompt Code2Wav's own call builds."""
+    model = load_checkpoint_model(require_checkpoint_dir())
+    token2wav = model.token2wav
+    generator = torch.Generator().manual_seed(sample_rate + channels)
+    samples = (
+        torch.randn(int(sample_rate * seconds), channels, generator=generator) * 0.1
+    )
+    clip = io.BytesIO()
+    sf.write(clip, samples.numpy(), sample_rate, format="WAV")
+    reference = clip.getvalue()
+
+    encoder = token2wav.reference_encoder
+    with model.device_context:
+        expected = token2wav.prepare_prompt(reference)
+        features = encoder.load_artifact(
+            encoder.store_artifact(
+                encoder.encode_one(encoder.normalize_input(reference))
+            )
+        )
+        actual = token2wav.prepare_prompt_from_features(features)
+
+    assert set(features) == {"tokenizer_mel", "speaker_embedding", "prompt_mel"}
+    assert {tensor.device.type for tensor in features.values()} == {
+        "cpu"
+    }, "the stage sends host tensors"
+    for field in (
+        "prompt_tokens",
+        "prompt_token_lengths",
+        "prompt_mel",
+        "speaker_embedding",
+    ):
+        torch.testing.assert_close(
+            getattr(actual, field), getattr(expected, field), rtol=0, atol=0
+        )

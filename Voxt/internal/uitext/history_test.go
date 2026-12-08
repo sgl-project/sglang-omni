@@ -3,7 +3,10 @@ package uitext
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -26,8 +29,8 @@ func TestHistoryFormat(t *testing.T) {
 		{store.Entry{RawText: "heard"}, "heard", false},
 		{store.Entry{}, "No text", true},
 	} {
-		if title, failed := EntryTitle(c.e); title != c.title || failed != c.failed {
-			t.Errorf("EntryTitle(%+v) = %q, %v", c.e, title, failed)
+		if title, failed := EntryTitleFor(i18n.CurrentTranslator(), c.e); title != c.title || failed != c.failed {
+			t.Errorf("EntryTitleFor(i18n.CurrentTranslator(), %+v) = %q, %v", c.e, title, failed)
 		}
 	}
 }
@@ -45,11 +48,11 @@ func TestDeliveryLabel(t *testing.T) {
 		{store.Entry{Delivery: "copy"}, "Copied"},
 		{store.Entry{}, ""},
 	} {
-		if got := DeliveryLabel(c.e); got != c.want {
+		if got := DeliveryLabelFor(i18n.CurrentTranslator(), c.e); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.e, got, c.want)
 		}
 	}
-	if got := EntryMeta(store.Entry{AppName: "Slack", InsertedName: "TextEdit"}); !strings.Contains(got, "Slack") || strings.Contains(got, "TextEdit") {
+	if got := EntryMetaFor(i18n.CurrentTranslator(), store.Entry{AppName: "Slack", InsertedName: "TextEdit"}, time.Now()); !strings.Contains(got, "Slack") || strings.Contains(got, "TextEdit") {
 		t.Errorf("the list names the start app: %q", got)
 	}
 }
@@ -68,8 +71,21 @@ func TestSoundText(t *testing.T) {
 		{"level", 3, "Volume +3.0 dB"},
 		{"level", 0, "Volume unchanged"},
 	} {
-		if got := SoundText(store.Entry{DSP: c.dsp, GainDB: c.gain}); got != c.want {
+		if got := SoundTextFor(i18n.CurrentTranslator(), store.Entry{DSP: c.dsp, GainDB: c.gain}); got != c.want {
 			t.Errorf("%q %v: %q, want %q", c.dsp, c.gain, got, c.want)
 		}
+	}
+}
+
+func TestAppEnhancementTextFor(t *testing.T) {
+	translator := i18n.NewTranslator("zh-Hans")
+	if got := SourceTextFor(translator, appctx.SourceApp, ""); got != "按 App" {
+		t.Errorf("SourceTextFor = %q", got)
+	}
+	if got := PatternErrorTextFor(translator, appctx.ErrPatternSpace); got != "网站规则里不能有空格。" {
+		t.Errorf("PatternErrorTextFor = %q", got)
+	}
+	if got := AutoKeyLabelFor(translator, "Command+Return"); got != "⌘回车" {
+		t.Errorf("AutoKeyLabelFor = %q", got)
 	}
 }

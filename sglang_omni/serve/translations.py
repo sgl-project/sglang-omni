@@ -11,6 +11,7 @@ from fastapi.responses import Response
 
 from sglang_omni.client import Client
 from sglang_omni.serve import speech_to_text
+from sglang_omni.serve.protocol import build_sglext
 from sglang_omni.serve.speech_errors import openai_error_response
 
 TRANSLATIONS_ENDPOINT = "/v1/audio/translations"
@@ -74,6 +75,20 @@ def register_translations(app: FastAPI) -> None:
                 f"Model {model!r} does not support {TRANSLATIONS_ENDPOINT}; "
                 "use /v1/audio/transcriptions instead.",
                 param="model",
+            )
+        elif (form.beam_width or 1) > 1:
+            return invalid_request(
+                f"beam_width > 1 is served on /v1/audio/transcriptions only, not on "
+                f"{TRANSLATIONS_ENDPOINT}.",
+                param="beam_width",
+            )
+        elif form.stream and (
+            form.return_no_speech_prob or form.return_language_probability
+        ):
+            return invalid_request(
+                "return_no_speech_prob and return_language_probability come with "
+                "the final translation; set stream=false",
+                param="stream",
             )
         else:
             pass
@@ -154,6 +169,7 @@ def register_translations(app: FastAPI) -> None:
                     architectures=getattr(app.state, "architectures", None),
                     duration_s=duration_s,
                     operation_name="translation",
+                    return_spec_tokens_details=form.return_spec_tokens_details,
                 )
             except HTTPException as exc:
                 return http_exception_response(exc, param=None)
@@ -186,6 +202,18 @@ def register_translations(app: FastAPI) -> None:
                 duration_s=duration_s,
                 response_formats=TRANSLATION_RESPONSE_FORMATS,
                 finish_reason=result.finish_reason,
+                sglext=build_sglext(
+                    form.return_spec_tokens_details,
+                    result.spec_tokens_details,
+                    no_speech_prob=(
+                        result.no_speech_prob if form.return_no_speech_prob else None
+                    ),
+                    language_probability=(
+                        result.language_probability
+                        if form.return_language_probability
+                        else None
+                    ),
+                ),
             )
         except HTTPException as exc:
             return http_exception_response(exc, param=None)

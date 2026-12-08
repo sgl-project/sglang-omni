@@ -5,15 +5,22 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Mapping
-from contextlib import nullcontext
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import AutoConfig, AutoTokenizer
 
+from sglang_omni.models.minicpm_o.audio_encoder_batching import (
+    batch_audio_encoder_payloads,
+)
 from sglang_omni.models.minicpm_o.bootstrap import (
     create_talker_scheduler,
     create_thinker_scheduler,
@@ -22,12 +29,19 @@ from sglang_omni.models.minicpm_o.components.audio_encoder import MiniCPMOAudioE
 from sglang_omni.models.minicpm_o.components.code2wav import MiniCPMOCode2Wav
 from sglang_omni.models.minicpm_o.components.image_encoder import MiniCPMOImageEncoder
 from sglang_omni.models.minicpm_o.components.preprocessor import MiniCPMOPreprocessor
+from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
+    SpeakerReferenceEncoder,
+)
 from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
 from sglang_omni.models.minicpm_o.merge import build_decode_result
-from sglang_omni.models.minicpm_o.native_config import TALKER_CONTEXT_LENGTH
+from sglang_omni.models.minicpm_o.native_config import (
+    DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
+    TALKER_CONTEXT_LENGTH,
+)
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_encoder_request
 from sglang_omni.models.minicpm_o.routing import TALKER_STAGE, code2wav_reference_audio
+from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.event_recorder import emit as emit_event
 from sglang_omni.proto import StagePayload
@@ -39,6 +53,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     validate_generation_batch_policy,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.reference_encoder import ReferenceEncodeService
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
@@ -71,6 +86,7 @@ def create_preprocessing_executor(
         video_decode_threads = automatic_video_decode_threads(max_concurrency)
     else:
         pass
+    register_minicpm_o_hf_config()
     preprocessor = MiniCPMOPreprocessor(
         model_path,
         speech_enabled=speech_enabled,
@@ -105,8 +121,38 @@ ENCODER_CACHE_MAX_ENTRIES = 64
 ENCODER_CACHE_MAX_BYTES = 4 * 1024**3
 
 
+def create_reference_executor(
+    model_path: str, *, max_concurrency: int, cache_entries: int, cache_bytes: int
+) -> SimpleScheduler[StagePayload, StagePayload]:
+    encoder = SpeakerReferenceEncoder(
+        Path(resolve_model_path(model_path)) / "assets" / "token2wav"
+    )
+    service = ReferenceEncodeService(
+        encoder, max_items=cache_entries, max_bytes=cache_bytes
+    )
+
+    def prepare_reference(payload: StagePayload) -> StagePayload:
+        reference = code2wav_reference_audio(payload)
+        assert reference is not None
+        payload.data = MiniCPMOPipelineState(
+            reference_features=service.get_or_encode(reference)
+        ).to_dict()
+        return payload
+
+    return SimpleScheduler(
+        prepare_reference,
+        max_concurrency=max_concurrency,
+        shutdown_callback=service.close,
+    )
+
+
 def create_encoder_executor(
-    encoder: MiniCPMOImageEncoder | MiniCPMOAudioEncoder, *, stage_name: str
+    encoder: MiniCPMOImageEncoder | MiniCPMOAudioEncoder,
+    *,
+    stage_name: str,
+    max_batch_size: int,
+    max_batch_wait_ms: int,
+    max_batch_mel_frames: int | None,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     device_module = torch.get_device_module(encoder.device)
     if encoder.device.type == "npu":
@@ -121,6 +167,21 @@ def create_encoder_executor(
         cache_device="cpu",
     )
 
+    @contextmanager
+    def encoder_context() -> Iterator[None]:
+        stream_context = (
+            device_module.stream(encoder_stream)
+            if encoder_stream is not None
+            else nullcontext()
+        )
+        with stream_context, torch.no_grad():
+            yield
+            if encoder_stream is not None:
+                # note (guomangmang): downstream stages read on other streams.
+                encoder_stream.synchronize()
+            else:
+                pass
+
     def _encode_stage(payload: StagePayload) -> StagePayload:
         state = MiniCPMOPipelineState.from_dict(payload.data)
         request = build_encoder_request(state, stage_name=stage_name)
@@ -132,24 +193,50 @@ def create_encoder_executor(
         elif cached is not None:
             encoder_out = cached
         else:
-            stream_context = (
-                device_module.stream(encoder_stream)
-                if encoder_stream is not None
-                else nullcontext()
-            )
-            with stream_context, torch.no_grad():
+            with encoder_context():
                 encoder_out = encoder(**request.model_inputs)
                 cache.put(request.cache_key, encoder_out)
-                if encoder_stream is not None:
-                    # note (guomangmang): downstream stages read on other streams.
-                    encoder_stream.synchronize()
-                else:
-                    pass
         state.encoder_outs[stage_name] = encoder_out
         payload.data = state.to_dict()
         return payload
 
-    return SimpleScheduler(_encode_stage)
+    if isinstance(encoder, MiniCPMOAudioEncoder):
+        max_chunk_mel_frames = (
+            encoder.apm.embed_positions.num_embeddings * encoder.apm.conv2.stride[0]
+        )
+
+        def request_mel_frame_cost(payload: StagePayload) -> int:
+            state = MiniCPMOPipelineState.from_dict(payload.data)
+            request = build_encoder_request(state, stage_name=stage_name)
+            if request.skip_result is not None:
+                return 0
+            else:
+                # note (wirybeaver): charging full windows bounds the cost after cross-request padding.
+                return (
+                    request.model_inputs["audio_features"].shape[0]
+                    * max_chunk_mel_frames
+                )
+
+        def encode_batch(
+            payloads: list[StagePayload],
+        ) -> list[StagePayload | ValueError]:
+            with encoder_context():
+                return batch_audio_encoder_payloads(
+                    payloads, encoder=encoder, cache=cache
+                )
+
+    else:
+        encode_batch = None
+        request_mel_frame_cost = None
+
+    return SimpleScheduler(
+        _encode_stage,
+        batch_compute_fn=encode_batch,
+        max_batch_size=max_batch_size,
+        max_batch_wait_ms=max_batch_wait_ms,
+        request_cost_fn=request_mel_frame_cost,
+        max_batch_cost=max_batch_mel_frames,
+    )
 
 
 def create_image_encoder_executor(
@@ -162,7 +249,13 @@ def create_image_encoder_executor(
     encoder = MiniCPMOImageEncoder(
         model_path, device=str(resolve_concrete_device(device, gpu_id)), dtype=dtype
     )
-    return create_encoder_executor(encoder, stage_name="image_encoder")
+    return create_encoder_executor(
+        encoder,
+        stage_name="image_encoder",
+        max_batch_size=1,
+        max_batch_wait_ms=0,
+        max_batch_mel_frames=None,
+    )
 
 
 def create_audio_encoder_executor(
@@ -171,16 +264,70 @@ def create_audio_encoder_executor(
     device: str | None = None,
     gpu_id: int | None = None,
     dtype: str | None = None,
+    max_batch_size: int,
+    max_batch_wait_ms: int,
+    max_batch_mel_frames: int,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     encoder = MiniCPMOAudioEncoder(
         model_path, device=str(resolve_concrete_device(device, gpu_id)), dtype=dtype
     )
-    return create_encoder_executor(encoder, stage_name="audio_encoder")
+    return create_encoder_executor(
+        encoder,
+        stage_name="audio_encoder",
+        max_batch_size=max_batch_size,
+        max_batch_wait_ms=max_batch_wait_ms,
+        max_batch_mel_frames=max_batch_mel_frames,
+    )
 
 
 # note (0xtoward): the talker prefills unchunked, so no chunk bounds the capture;
 # forwards above this many tokens run eager.
 TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS = 2048
+
+
+def prepare_talker_draft(
+    model_path: str, overrides: dict[str, object], *, session_mode: bool
+) -> tuple[int, TemporaryDirectory[str]]:
+    """Point the talker's server args at a loadable copy of its DSpark draft.
+
+    Returns the KV tokens each request reserves past its own for verify windows, and the
+    copy, which the caller removes once the talker has loaded the draft.
+    """
+    from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+
+    algorithm = SpeculativeAlgorithm.from_string(overrides["speculative_algorithm"])
+    draft_model_path = overrides.get("speculative_draft_model_path")
+    if not algorithm.is_dspark():
+        raise ValueError("MiniCPM-o talker speculative decoding supports DSPARK")
+    elif draft_model_path is None:
+        raise ValueError(
+            "talker speculative decoding needs speculative_draft_model_path"
+        )
+    elif session_mode:
+        raise ValueError("talker speculative decoding does not serve duplex sessions")
+    elif overrides.get("sampling_backend", "pytorch") != "pytorch":
+        raise ValueError(
+            "MiniCPM-o talker speculative decoding requires the pytorch sampling backend"
+        )
+    else:
+        pass
+    # note (0xtoward): the draft modules import Triton kernels, which only a speculative
+    # deployment needs.
+    from sglang_omni.models.minicpm_o.talker_dspark import materialize_draft_checkpoint
+
+    # SGLang reads the draft config while resolving the server args, so the copy must
+    # exist before that.
+    draft_checkpoint, block_size = materialize_draft_checkpoint(
+        str(draft_model_path),
+        model_path,
+        overrides.get("speculative_draft_model_revision"),
+        overrides.get("revision"),
+    )
+    overrides["speculative_draft_model_path"] = draft_checkpoint.name
+    overrides["speculative_draft_model_revision"] = None
+    overrides.setdefault("speculative_dspark_block_size", block_size)
+    # Two verify windows past each request's tokens, as the scheduler reserves per decode.
+    return 2 * (int(overrides["speculative_dspark_block_size"]) + 1), draft_checkpoint
 
 
 def create_sglang_talker_executor_from_config(
@@ -195,19 +342,20 @@ def create_sglang_talker_executor_from_config(
     server_args_overrides: Mapping[str, object] | None = None,
     total_gpu_memory_fraction: float | None = None,
     session_mode: bool = False,
+    enable_async_decode: bool = True,
 ) -> OmniScheduler[SGLangARRequestData]:
     """Returns OmniScheduler for the native sglang MiniCPM-o talker."""
     concrete_device = resolve_concrete_device(device, gpu_id)
     gpu_id = concrete_device.index or 0
     register_minicpm_o_hf_config()
-    if (
-        current_platform.is_cuda()
-        and current_platform.enable_talker_graph()
-        and not session_mode
-    ):
+    if current_platform.is_cuda() and current_platform.enable_talker_graph():
         prefill_graph_backend = CudaGraphBackend.BREAKABLE
     else:
         prefill_graph_backend = CudaGraphBackend.DISABLED
+    if session_mode:
+        prefill_graph_max_tokens = DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS
+    else:
+        prefill_graph_max_tokens = TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
     overrides = build_generation_batch_overrides(
         max_running_requests=32,
         server_args_overrides=server_args_overrides,
@@ -217,7 +365,7 @@ def create_sglang_talker_executor_from_config(
         sampling_backend="pytorch",
         cuda_graph_backend_prefill=prefill_graph_backend,
         cuda_graph_bs_prefill=build_default_prefill_cuda_graph_bs(
-            TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
+            prefill_graph_max_tokens
         ),
     )
     overrides.setdefault("trust_remote_code", False)
@@ -229,8 +377,18 @@ def create_sglang_talker_executor_from_config(
     else:
         pass
     overrides["tp_size"] = tp_size
+    speculative_reserve_tokens = 0
+    draft_checkpoint: TemporaryDirectory[str] | None = None
+    if overrides.get("speculative_algorithm") is not None:
+        speculative_reserve_tokens, draft_checkpoint = prepare_talker_draft(
+            model_path, overrides, session_mode=session_mode
+        )
+    else:
+        pass
     # note (MayDomine): cap talker KV allocation so it does not starve the thinker.
-    overrides.setdefault("max_total_tokens", 32 * max_seq_len)
+    overrides.setdefault(
+        "max_total_tokens", 32 * (max_seq_len + speculative_reserve_tokens)
+    )
     server_args = build_sglang_server_args(
         model_path,
         context_length=max_seq_len,
@@ -250,17 +408,24 @@ def create_sglang_talker_executor_from_config(
         f"max_total_tokens={resolved_view(server_args).max_total_tokens} "
         f"pre_load_avail_mem={avail_gpu_mem(gpu_id)} pid={os.getpid()}"
     )
-    scheduler = create_talker_scheduler(
-        server_args,
-        gpu_id,
-        tp_rank=tp_rank,
-        nccl_port=nccl_port,
-        total_gpu_memory_fraction=total_gpu_memory_fraction,
-        session_mode=session_mode,
-        operator_selected_prefill_backend=operator_selected_prefill_backend(
-            server_args_overrides
-        ),
-    )
+    try:
+        scheduler = create_talker_scheduler(
+            server_args,
+            gpu_id,
+            tp_rank=tp_rank,
+            nccl_port=nccl_port,
+            total_gpu_memory_fraction=total_gpu_memory_fraction,
+            session_mode=session_mode,
+            enable_async_decode=enable_async_decode,
+            operator_selected_prefill_backend=operator_selected_prefill_backend(
+                server_args_overrides
+            ),
+        )
+    finally:
+        if draft_checkpoint is not None:
+            draft_checkpoint.cleanup()
+        else:
+            pass
     logger.info(
         f"sglang_ar_started stage=talker gpu_id={gpu_id} "
         f"post_load_avail_mem={avail_gpu_mem(gpu_id)} pid={os.getpid()}"
@@ -349,6 +514,7 @@ def create_code2wav_executor(
     enable_flow_cuda_graph: bool,
     flow_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
     packed_dit_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
+    hift_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = (),
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     model = MiniCPMOCode2Wav(
         model_path,
@@ -364,6 +530,7 @@ def create_code2wav_executor(
         enable_flow_cuda_graph=enable_flow_cuda_graph,
         flow_cuda_graph_capture_shapes=flow_cuda_graph_capture_shapes,
         packed_dit_cuda_graph_capture_shapes=packed_dit_cuda_graph_capture_shapes,
+        hift_cuda_graph_capture_shapes=hift_cuda_graph_capture_shapes,
     )
 
     def codec_token_cost(payload: StagePayload) -> int:
@@ -375,7 +542,11 @@ def create_code2wav_executor(
             reference = code2wav_reference_audio(payload)
         except ValueError:
             return
-        model.prefetch_reference(payload.request_id, reference)
+        model.prefetch_reference(
+            payload.request_id,
+            reference,
+            features=MiniCPMOPipelineState.from_dict(payload.data).reference_features,
+        )
 
     def vocode_and_release(payloads: list[StagePayload]) -> list[StagePayload]:
         try:
@@ -399,6 +570,7 @@ def create_code2wav_executor(
 
 
 def create_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:
+    register_minicpm_o_hf_config()
     tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
     eos_token_id = tokenizer.eos_token_id
     return StreamingDetokenizeScheduler(
@@ -410,6 +582,18 @@ def create_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:
             eos_token_id=eos_token_id,
             is_streaming=is_streaming,
         ),
+    )
+
+
+def speculative_reserve_tokens(server_args: ServerArgs) -> int:
+    """KV slots SGLang reserves past a request's tokens at each speculative step, for a chain draft."""
+    cfg = resolved_view(server_args)
+    # note (wilsonzheng0327): get_alloc_reserve_per_decode needs the published config,
+    # which exists only once the worker starts; this is its page-size-1 or top-1 case,
+    # and the thinker checks the two agree once its scheduler is built.
+    return 2 * max(
+        cfg.speculative_num_steps * cfg.speculative_eagle_topk,
+        cfg.speculative_num_draft_tokens,
     )
 
 
@@ -476,9 +660,20 @@ def create_sglang_thinker_executor_from_config(
             )
         else:
             pass
-        # note (0xtoward): the draft worker verifies whole blocks in a synchronous loop.
+        # note (0xtoward): the draft worker verifies whole blocks without mixed-chunk prefill.
         overrides["enable_mixed_chunk"] = False
-        enable_async_decode = False
+    server_args = build_sglang_server_args(
+        model_path,
+        context_length=max_seq_len,
+        **overrides,
+    )
+    if speculative_algorithm.is_none():
+        speculative_reserve = 0
+    else:
+        # note (wilsonzheng0327): each speculative step reserves KV slots past a request's
+        # tokens, so the context grows by that reserve and every request that fits
+        # max_seq_len without the draft still fits with it.
+        speculative_reserve = speculative_reserve_tokens(server_args)
         # The draft has its own positional capacity; the target serves within it.
         draft_context_length = int(
             AutoConfig.from_pretrained(
@@ -493,11 +688,24 @@ def create_sglang_thinker_executor_from_config(
             )
         else:
             pass
-    server_args = build_sglang_server_args(
-        model_path,
-        context_length=max_seq_len,
-        **overrides,
-    )
+        # note (wilsonzheng0327): the reserve stays within the draft's positions, so at
+        # max_seq_len near that limit admission refuses the requests the reserve leaves no room for.
+        engine_context_length = min(
+            max_seq_len + speculative_reserve, draft_context_length
+        )
+        # note (wilsonzheng0327): a capped KV pool holds the same reserve, so a request
+        # that fits the cap without a draft still fits with one.
+        if "max_total_tokens" in overrides:
+            overrides["max_total_tokens"] = (
+                int(overrides["max_total_tokens"]) + speculative_reserve
+            )
+        else:
+            pass
+        server_args = build_sglang_server_args(
+            model_path,
+            context_length=engine_context_length,
+            **overrides,
+        )
     validate_generation_batch_policy(
         model_name="MiniCPM-o thinker",
         server_args=server_args,
@@ -520,6 +728,15 @@ def create_sglang_thinker_executor_from_config(
         async_decode_min_batch_size=async_decode_min_batch_size,
         speech_enabled=speech_enabled,
     )
+    if speculative_algorithm.is_none():
+        pass
+    elif get_alloc_reserve_per_decode() != speculative_reserve:
+        raise RuntimeError(
+            f"MiniCPM-o thinker sized its context for a {speculative_reserve}-token "
+            f"speculative reserve, but the scheduler reserves {get_alloc_reserve_per_decode()}"
+        )
+    else:
+        pass
     logger.info(
         f"sglang_ar_started stage=thinker gpu_id={gpu_id} "
         f"post_load_avail_mem={avail_gpu_mem(gpu_id)} pid={os.getpid()}"

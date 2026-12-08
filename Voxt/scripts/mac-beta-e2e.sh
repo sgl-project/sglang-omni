@@ -133,9 +133,9 @@ build() {
   local v="$1"
   cp "$WORK/orig/mygo.json" mygo.json
   scripts/release-config.sh --overlay "$WORK/overlay.json" >/dev/null
-  # Without the model runtimes (the updater does not care what the
-  # bundle holds): no voxtnew-llm to give its entitlements to.
-  jq --arg v "$v" '.version = $v | del(.macos.helperEntitlements["llm/voxtnew-llm"])' mygo.json >"$WORK/mygo.json" &&
+  # Without the model runtime (the updater does not care what the bundle
+  # holds).
+  jq --arg v "$v" '.version = $v' mygo.json >"$WORK/mygo.json" &&
     cat "$WORK/mygo.json" >mygo.json
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $v" helper/Support/Info.plist
   nice -n 10 scripts/build-helper.sh >/dev/null
@@ -221,7 +221,8 @@ expect() {
   if [[ "$how" == delta ]]; then
     check "the feed served the delta, not the archive" bash -c "grep -q '\.delta' <<<\"\$1\" && ! grep -q '\.tar\.gz' <<<\"\$1\"" _ "$served"
   fi
-  check "nothing left next to the app" test -z "$(find "$WORK/inst" -maxdepth 1 -name '.Voxt.app.*' -print)"
+  # The old app's bundle stays until its next launch (MyGo patch 0024).
+  check "nothing left next to the app but its old bundle" test -z "$(find "$WORK/inst" -maxdepth 1 -name '.Voxt.app.*' ! -name '.Voxt.app.old-*' -print)"
 }
 
 step "build $B1, the first beta: nothing published yet"

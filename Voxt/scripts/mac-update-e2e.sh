@@ -120,9 +120,9 @@ build() {
   local v="$1"
   cp "$WORK/orig/mygo.json" mygo.json
   scripts/release-config.sh --overlay "$WORK/overlay.json" >/dev/null
-  # Without the model runtimes (the updater does not care what the
-  # bundle holds): no voxtnew-llm to give its entitlements to.
-  jq --arg v "$v" '.version = $v | del(.macos.helperEntitlements["llm/voxtnew-llm"])' mygo.json >"$WORK/mygo.json" &&
+  # Without the model runtime (the updater does not care what the bundle
+  # holds).
+  jq --arg v "$v" '.version = $v' mygo.json >"$WORK/mygo.json" &&
     cat "$WORK/mygo.json" >mygo.json
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $v" helper/Support/Info.plist
   nice -n 10 scripts/build-helper.sh >/dev/null
@@ -199,7 +199,9 @@ verify() {
   check "the helper's signature verifies" codesign --verify --strict "$app/Contents/Resources/helper/voxtnew-helper"
   check "the old app sees the update" test "$(jq -r '"\(.diskVersion) \(.stale)"' "$r")" = "$V1 true"
   check "its supervisor starts no helper (updated)" test "$(jq -r '"\(.helperState) \(.helperReason) \(.helperPID)"' "$r")" = "failed updated 0"
-  check "nothing left next to the app" test -z "$(find "$WORK/inst" -maxdepth 1 -name '.Voxt.app.*' -print)"
+  # The old app's bundle stays until its next launch (MyGo patch 0024).
+  check "the old app's $V0 bundle kept next to it" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$WORK/inst/'.Voxt.app.old-*/Contents/Info.plist | grep -qx '$V0'"
+  check "nothing else left next to the app" test -z "$(find "$WORK/inst" -maxdepth 1 -name '.Voxt.app.*' ! -name '.Voxt.app.old-*' -print)"
 }
 
 step "A: the delta"

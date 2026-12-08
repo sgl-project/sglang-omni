@@ -7,9 +7,11 @@ package main
 // start cue plays first, to be heard, and the stop cue after the output is
 // back), the helper's status and notifications reach the controller, and
 // an output that cannot be muted is said for a moment in the pill, on the
-// live text's line (Voxt's status line), while the recording goes on.
+// live text's line (Voxt's status line), while the recording goes on. So
+// is another app's sound as Transcribe starts: Meetings records it.
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -23,6 +25,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/outmute"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // muteSource is the logs' source of the output's lines.
@@ -37,10 +41,11 @@ type muteState struct {
 	// muting is the session whose output is muted, or will be once its
 	// start cue ended ("" for none).
 	muting string
-	// muteNote is the line the pill shows about the output while its
-	// session records; seq numbers them, so that a note's timer clears
-	// only itself.
-	muteNote struct {
+	// pillNote is the line the pill shows for a moment while its session
+	// records (the output that cannot be muted, the microphone that
+	// changed); seq numbers them, so that a note's timer clears only
+	// itself.
+	pillNote struct {
 		id, text string
 		seq      int
 	}
@@ -53,7 +58,9 @@ type muteState struct {
 const (
 	startCueMax  = time.Second
 	stopCueMax   = 300 * time.Millisecond
-	muteNoteTime = 3 * time.Second
+	pillNoteTime = 3 * time.Second
+	// meetingsHintTime is longer: the hint asks the user to switch features.
+	meetingsHintTime = 5 * time.Second
 )
 
 // startCueWait is how long the mute waits for the start cue t, unless it
@@ -205,41 +212,84 @@ func (a *app) closeMute() {
 
 // showMuteNote says in the pill that session id's output could not be
 // muted, while it records.
-func (a *app) showMuteNote(id string) {
-	if a.sess.ID != id || a.sess.State != session.Recording || a.sess.Try {
-		return // a try's page shows no pill; a recording that stopped needs no word
+func (a *app) showMuteNote(id string) { a.showPillNote(id, muteNoteText()) }
+
+// clearMuteNote takes that note away (not another one, such as the
+// microphone's).
+func (a *app) clearMuteNote(id string) { a.clearPillNote(id, muteNoteText()) }
+
+func muteNoteText() string { return i18n.T("This output device cannot be muted. Recording continues.") }
+
+// inputSwitched says in the pill which microphone records now that the
+// one in use went away.
+func (a *app) inputSwitched(was, s session.Snapshot) {
+	if s.ID == was.ID && s.Switched > was.Switched {
+		a.showPillNote(s.ID, i18n.T("Switched the microphone to %s. Recording continues.", s.Device))
 	}
-	a.muteNote.seq++
-	seq := a.muteNote.seq
-	a.muteNote.id, a.muteNote.text = id, i18n.T("This output device cannot be muted. Recording continues.")
-	a.overlaySync()
-	a.later(muteNoteTime, func() {
-		if a.muteNote.seq == seq {
-			a.clearMuteNote(id)
+}
+
+// meetingsHint says in the pill, as Transcribe starts recording while
+// another app is in a call, that Transcribe hears only the microphone and
+// Meetings records the Mac's sound too; not while a meeting already
+// records, not while the meeting card asks, and not when Meetings is hidden.
+func (a *app) meetingsHint(was, s session.Snapshot) {
+	if s.State != session.Recording || was.State == session.Recording && was.ID == s.ID || s.Kind != store.KindTranscribe || s.Try ||
+		a.meetingActive() || a.ask.key != "" || a.prefs.Features.IsHidden(settings.HideMeetings) || !a.hstatus.Has(proto.MethodOutputPlaying) {
+		return
+	}
+	id := s.ID
+	helperCall(a, proto.MethodOutputPlaying, nil, time.Second, func(res proto.OutputPlayingResult, err error) {
+		if err != nil {
+			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: muteSource, Message: "output.playing: " + err.Error()})
+			return
+		}
+		a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityDebug, Source: muteSource, Message: fmt.Sprintf("session %s: another app playing: %v", id, res.Others)})
+		if res.Others && a.ask.key == "" && !a.meetingActive() {
+			a.showPillNoteFor(id, meetingsHintText(), meetingsHintTime)
 		}
 	})
 }
 
-// clearMuteNote takes session id's note away; the pill goes back to its
-// size (the live text's rule, only growing, is for the speech).
-func (a *app) clearMuteNote(id string) {
-	if a.muteNote.id != id || a.muteNote.text == "" {
+func meetingsHintText() string {
+	return i18n.T("Only your mic is recorded. Use Meetings.")
+}
+
+// showPillNote shows text in session id's pill for pillNoteTime, while it
+// records.
+func (a *app) showPillNote(id, text string) { a.showPillNoteFor(id, text, pillNoteTime) }
+
+// showPillNoteFor shows text in session id's pill for d, while it records.
+func (a *app) showPillNoteFor(id, text string, d time.Duration) {
+	if a.sess.ID != id || a.sess.State != session.Recording || a.sess.Try {
+		return // a try's page shows no pill; a recording that stopped needs no word
+	}
+	a.pillNote.seq++
+	seq := a.pillNote.seq
+	a.pillNote.id, a.pillNote.text = id, text
+	a.overlaySync()
+	a.later(d, func() {
+		if a.pillNote.seq == seq {
+			a.clearPillNote(id, "")
+		}
+	})
+}
+
+// clearPillNote takes session id's note away (only when it says text,
+// unless text is ""); the pill goes back to its size (the live text's
+// rule, only growing, is for the speech).
+func (a *app) clearPillNote(id, text string) {
+	if a.pillNote.id != id || a.pillNote.text == "" || text != "" && a.pillNote.text != text {
 		return
 	}
-	a.muteNote.id, a.muteNote.text = "", ""
+	a.pillNote.id, a.pillNote.text = "", ""
 	if a.ov.live.id == id {
 		a.ov.live.w = 0
 	}
 	a.overlaySync()
 }
 
-// pillSession is the session as the pill shows it: the output's note on
-// the live text's line while it shows (Voxt's status line comes before
-// the text).
+// pillSession is the session as the pill shows it: its note on the live
+// text's line while it shows (Voxt's status line comes before the text).
 func (a *app) pillSession() session.Snapshot {
-	s := a.sess
-	if a.muteNote.text != "" && a.muteNote.id == s.ID && s.State == session.Recording {
-		s.Partial = a.muteNote.text
-	}
-	return s
+	return pillSessionFor(a.sess, a.prefs.Overlay.HideLiveText, a.pillNote.id, a.pillNote.text)
 }

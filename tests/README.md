@@ -14,13 +14,21 @@ tests/
 │   ├── test_tts_latency_ci.py
 │   ├── test_asr_ci_multi_speaker.py
 │   ├── test_asr_ci_seedtts.py
-│   └── test_fun_asr_realtime.py
+│   ├── test_fun_asr_realtime.py
+│   └── test_haru_realtime.py
 └── unit_test/
     ├── benchmarks/
     │   ├── test_duplex_*.py
     │   ├── test_fdb_*.py
     │   ├── test_dataset_regressions.py
     │   └── test_runtime_metrics.py
+    ├── ci/
+    │   ├── test_ci_stage_suggestion.py
+    │   ├── test_ensure_hf_models.py
+    │   ├── test_pr_ci_approval.py
+    │   ├── test_pr_description.py
+    │   ├── test_pr_labeler.py
+    │   └── test_run_accelerator_unit_tests.py
     ├── cli/
     │   └── test_sglang_backend.py
     ├── client/
@@ -144,6 +152,12 @@ tests/
     │   └── test_vocoder_streaming.py
     ├── llada2_uni/
     │   └── test_request_builders.py
+    ├── miburi/
+    │   ├── test_gesture_stage.py
+    │   ├── test_miburi_config.py
+    │   ├── test_miburi_gesture_xpu.py
+    │   ├── test_miburi_loading.py
+    │   └── test_miburi_motion.py
     ├── minimax_music3/
     │   ├── test_core.py
     │   └── test_request_builders.py
@@ -152,6 +166,10 @@ tests/
     │   ├── test_paged_rollback.py
     │   ├── test_request_builders.py
     │   └── test_streaming_codec.py
+    ├── haru/
+    │   ├── test_moe_checkpoint.py
+    │   ├── test_realtime.py
+    │   └── test_runner.py
     ├── personaplex/
     │   ├── test_code2wav_stream.py
     │   ├── test_depformer.py
@@ -359,6 +377,12 @@ Relevant model CI ownership:
   and drives `/v1/realtime?intent=transcription` over a real WebSocket:
   manual commit across several rollback refreshes, server-VAD finalization
   without a commit, and recovery after a mid-decode disconnect.
+- `test_haru_realtime.py`: starts Haru-4B from `HARU_MODEL_PATH` with
+  `--enable-realtime`, so startup warmup runs, then drives `/v1/realtime` over
+  a real WebSocket twice with the same seed and reference voice: frames arrive
+  before the 400 ms unit completes, the tail pads to one unit, and the second
+  session replays the first byte for byte. Marked `accelerator`; skipped
+  without the checkpoint or `haru-speech`.
 - `utils.py`: shared fixture/helpers for talker/TTS WER CI —
   stops the upstream model server, runs `delete_gpu_process.sh --kill-orphans`, then launches
   a Qwen3-ASR router. It also owns the WER ASR concurrency constant
@@ -373,12 +397,15 @@ Relevant model CI ownership:
   benchmarks retain concurrency 32.
 - CI env alignment on the H100 repro host: `source .github/scripts/ci_env.sh`
   then `source omni/bin/activate`.
-  Omni CI (`omni-ci.yaml`) runs PR Test (`test.yaml` unit tests) after one
-  shared setup. When PR Test finishes, ASR CI, TTS CI and Omni model CI start
-  together and their stages run in parallel; MPS CI runs after them. Any CI
-  stage label runs PR Test; each other suite runs only when its stage is
-  selected (see the CI section of the pull request template). A failed or
-  skipped suite does not skip any other; only a failed setup blocks them.
+  Omni CI (`omni-ci.yaml`) runs eight CPU unit-test partitions on GitHub-hosted
+  Ubuntu VMs directly after preflight, in parallel with shared H100 setup and PR Test
+  (`test.yaml` accelerator unit tests). When PR Test finishes, ASR CI, TTS CI,
+  MPS CI and Omni model CI start independently and run in parallel without
+  waiting for the hosted CPU partitions (MPS uses `github.sha`, the merge commit
+  on a regular `pull_request` run). Any CI stage
+  label except `run-mac-ci` runs both unit-test suites; each other suite runs
+  only when its stage is selected (see the CI section of the pull request template). A failed or
+  skipped suite does not skip any other; only a failed setup blocks the H100 stages.
   Full WER sweep: `.github/scripts/run_all_wer_ci_aligned.sh` (milestones on
   stdout; details in `/tmp/wer_ci_qwen3.log` and `/tmp/wer_ci_tts.log`).
 - GPU handoff between stages: `.github/scripts/delete_gpu_process.sh --kill-orphans` (kills orphan
@@ -440,15 +467,16 @@ python3 -m pytest tests/test_model/test_ming_tp_parity_ci.py -q -s
 - CLI flag `--tts-ci-model {higgs,moss,qwen3-tts,cosyvoice3,qwen3-tts-custom-voice}`:
   select the TTS CI model preset for `test_tts_ci.py` without editing source.
   Defaults to the `TTS_CI_MODEL` environment variable, then `higgs`.
-- CLI flag `--asr-ci-model {fun,qwen3,whisper}`: select the ASR CI model preset for
+- CLI flag `--asr-ci-model {ark,fun,qwen3,whisper}`: select the ASR CI model preset for
   `test_asr_ci_seedtts.py` without editing source. Defaults to the
   `ASR_CI_MODEL` environment variable, then `fun`.
+  `ark` serves ARK-ASR's default DFlash configuration at a pinned target revision. Select it in GitHub CI with `run-ark-asr-3b`, which runs SeedTTS ASR alone, or add `run-asr-ci` to run MOSS-TD multi-speaker as well. Calibration uses two H100 workers behind the managed router, at the stage's concurrency of 96.
 - CLI flag `--omni-ci-model {qwen3-omni,minicpmo}` selects the offline Omni
   model tests. It defaults to `OMNI_CI_MODEL`, then `qwen3-omni`.
-  GitHub CI runs the Omni stage with `run-omni-ci`. The
+  GitHub CI runs the Omni stage with `run-omni-ci`, or with one of the
   mutually exclusive `run-qwen3-omni-30b-a3b-instruct` and
-  `run-minicpm-o-4.5` labels select the model; without either, the stage
-  draws one at random. A manual dispatch takes the same labels through its
+  `run-minicpm-o-4.5` labels, which also select the model; with neither,
+  the stage draws one at random. A manual dispatch takes the same labels through its
   `ci_labels` input.
   Model selection does not imply calibrated performance or quality thresholds.
   MiniCPM uses two complete one-GPU workers behind the Rust router, with
@@ -583,6 +611,16 @@ that happened to contain an older version of the test.
     builder resolved once, the CUDA Graph config it declared reads back through
     `resolution_result` and the generation batch policy accessors, and the
     encoder memory reserve is applied to the declared fraction.
+  - session unit KV admission (`test_session_row_admission.py`): a unit SGLang's
+    prefill budget refuses for KV while nothing is running or admitted is marked
+    for a `session_capacity_exhausted` end; a unit held behind other work, or
+    held back for another reason, keeps waiting.
+  - session unit KV refusal through the real scheduler, bridge, streaming
+    session and a four-page CPU KV pool (`test_session_kv_refusal.py`): the
+    refused unit leaves the waiting queue and the bridge with a
+    `session_capacity_exhausted` error, its session keeps its KV until it
+    closes, the unit queued behind it is admitted on the next pass, and the
+    session's next unit is admitted once capacity returns.
 - `unit_test/qwen3_asr/`: Qwen3-ASR unit tests:
   - pipeline config and stage factory `max_running_requests=64` default,
     async-decode default,
@@ -688,7 +726,7 @@ that happened to contain an older version of the test.
   - talker behavior, including partial-prefix startup gate, the real
     `_build_talker_request_data` propagation contract (input_ids,
     tts_pad_embed, sampling_seed, fallback chunks, thinker_done), and the
-    `_rollback_decode_prep_after_skip` idempotency contract, projected prefill
+    per-row decode readiness (a row without its next text is excluded from the step with its KV and rejoins after it), projected prefill
     tensor storage/slicing, decode feedback/text FIFO consumption, and replay
     of generated-token input embeds after decode retract
   - `test_talker_codec_coalesce.py`: CPU frame-threshold, snapshot
@@ -918,6 +956,13 @@ that happened to contain an older version of the test.
   acoustic state, vocoder batching, and streaming cleanup. CUDA Graph parity in
   `test_tail.py` is marked `accelerator`; the remaining tests run on CPU.
 
+- `unit_test/haru/`: Haru realtime admission and first-frame output over a
+  fake session client, and loading a mixture-of-experts checkpoint into a small
+  model with bias-selected experts. Runner tests cover which steps replay the
+  decode CUDA graph and how conversations borrow codec streams and prompts.
+  Tests run on CPU without model weights and require SGLang and `haru-speech`,
+  but do not start an engine.
+
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count
   contract (thinker tokens vs talker steps), streaming code2wav equivalence
   with whole-utterance decoding, and checkpoint-shim isolation across
@@ -946,13 +991,25 @@ that happened to contain an older version of the test.
   session over the WebSocket against a scripted pipeline). CPU only, no
   weights; runner and request tests need SGLang but start no engine.
 
+- `unit_test/miburi/`: MIBURI on tiny random native models: release-layout
+  checkpoint keys mapped onto the gesture LM and motion codecs (every tensor
+  loaded or named unused, weight norms folded), codec features to
+  `smplx_motion` rows, the gesture stage's session contract (one 80 ms motion
+  chunk per agent frame, idle slices in silence, batched sessions keeping the
+  codes and, up to batched rounding, the motion they have alone), and the
+  speech and gesture Session graph config. No weights; the `accelerator` cases
+  put the same tiny runtime on the device for the gesture frame's device graph
+  and its replay, a session, and the loader's weight placement.
+
 - `unit_test/llada2_uni/`: LLaDA2-Uni request lowering to the upstream
   diffusion-language-model token-array contract.
 
 - `unit_test/minimax_music3/`: MiniMax Music 3 request validation, placement,
   acoustic configuration, hidden-frame buffering, deterministic sampling,
-  attention and decoder contracts, abort handling, and relay tensor validation.
-  Kernel and CUDA Graph parity cases in `test_core.py` are marked `accelerator`.
+  attention and decoder contracts, abort handling, relay tensor validation, and
+  AR async decode committing the same frames as synchronous decode.
+  Kernel, CUDA Graph and seeded-sampler async decode parity cases in
+  `test_core.py` are marked `accelerator`.
 
 - `unit_test/preprocessing/`: Reference-audio cache identity, bit-exact cached
   resampling, audio-source resolution (including declared G.711 bytes getting
@@ -1020,7 +1077,7 @@ that happened to contain an older version of the test.
 
 ### Streaming cascade
 
-`unit_test/models/test_streaming_cascade.py`, `unit_test/pipeline/test_streaming_cascade.py`, `unit_test/serve/test_session_bridge.py`, `unit_test/serve/test_session_wire.py`, `unit_test/serve/test_realtime_turn_based.py`, `unit_test/pipeline/test_session_graph.py` and `unit_test/scheduling/test_streaming_vocoder_session.py` cover the cascade and the turn-based realtime interaction on CPU with loopback services; `test_model/test_streaming_cascade_realtime.py` runs against live services as described in the [Full Duplex Interactive Model](../docs/developer_reference/full_duplex_guide.md#streaming-cascade).
+`unit_test/models/test_streaming_cascade.py`, `unit_test/pipeline/test_streaming_cascade.py`, `unit_test/serve/test_session_bridge.py`, `unit_test/serve/test_session_wire.py`, `unit_test/serve/test_realtime_turn_based.py`, `unit_test/pipeline/test_session_graph.py` and `unit_test/scheduling/test_streaming_vocoder_session.py` cover the cascade and the turn-based realtime interaction on CPU with loopback services; `test_model/test_streaming_cascade_realtime.py` runs against live services as described in the [Full-Duplex Guide](../docs/developer_reference/full_duplex_guide.md#streaming-cascade).
 
 ```bash
 python -m pytest tests/unit_test/models/test_streaming_cascade.py tests/unit_test/pipeline/test_streaming_cascade.py tests/unit_test/serve/test_session_bridge.py tests/unit_test/serve/test_session_wire.py tests/unit_test/serve/test_realtime_turn_based.py tests/unit_test/pipeline/test_session_graph.py -q

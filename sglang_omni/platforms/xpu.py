@@ -13,6 +13,8 @@ from sglang_omni.platforms.interface import JointRopeInplaceKernel, OmniPlatform
 
 logger = logging.getLogger(__name__)
 
+XPU_JOINT_ROTARY_DIMENSIONS = (64, 80, 96, 128, 256, 512)
+
 if TYPE_CHECKING:
     from sglang.srt.configs.model_config import ModelConfig
     from sglang.srt.server_args import ServerArgs
@@ -48,7 +50,21 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
             return None
         return fused_inplace_qknorm_rope
 
-    def get_joint_rope_inplace_kernel(self) -> JointRopeInplaceKernel:
+    def get_joint_rope_inplace_kernel(
+        self, *, rotary_dimension: int | None = None
+    ) -> JointRopeInplaceKernel | None:
+        if (
+            rotary_dimension is not None
+            and rotary_dimension not in XPU_JOINT_ROTARY_DIMENSIONS
+        ):
+            logger.info(
+                f"XPU joint RoPE kernel does not support rotary dimension "
+                f"{rotary_dimension} (supported: {list(XPU_JOINT_ROTARY_DIMENSIONS)}); "
+                "using the unfused RoPE path"
+            )
+            return None
+        else:
+            pass
         from sgl_kernel.jit.rope import apply_rope_inplace
 
         return apply_rope_inplace
@@ -65,6 +81,9 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
 
     def enable_zonos2_torch_compile(self) -> bool:
         return False
+
+    def decodes_draft_synchronously(self) -> bool:
+        return True
 
     def supports_fp8_moe(self) -> bool:
         return False
@@ -96,6 +115,11 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
         return (SDPBackend.FLASH_ATTENTION, SDPBackend.MATH)
 
     def supports_graph_captured_fft(self) -> bool:
+        return False
+
+    def supports_graph_captured_gdn_extend(self) -> bool:
+        # Level Zero loses the device in chunk_gated_delta_rule_fwd_h on Drama 3's
+        # 512-token bucket, at the table's zero-length padding sequences.
         return False
 
     def supports_graph_captured_host_read(self) -> bool:

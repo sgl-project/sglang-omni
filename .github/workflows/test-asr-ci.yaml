@@ -3,11 +3,25 @@ name: ASR CI
 on:
   workflow_call:
     inputs:
+      run_multi_speaker:
+        description: Run the MOSS-TD multi-speaker job.
+        type: boolean
+        required: false
+        default: true
+      run_seedtts:
+        description: Run the SeedTTS ASR job.
+        type: boolean
+        required: false
+        default: true
       asr_ci_model:
-        description: ASR CI model preset selected by the parent omni-ci preflight.
+        description: SeedTTS ASR model preset selected by the parent omni-ci preflight.
         type: string
         required: false
         default: fun
+      exact_sha:
+        description: Verified commit SHA to check out from the parent omni-ci preflight.
+        type: string
+        required: true
       omni_ci_home:
         description: PR-scoped CI home from the parent omni-ci workflow.
         type: string
@@ -27,11 +41,12 @@ env:
   MOSS_TRANSCRIBE_DIARIZE_MODEL_PATH: OpenMOSS-Team/MOSS-Transcribe-Diarize
 
 # Invoked by omni-ci.yaml after unit tests. Restores omni only.
-# The stages share no data, so they run side by side.
+# The jobs share no data, so they run side by side.
 
 jobs:
-  stage-1-multi-speaker:
-    name: stage 1 - MOSS-TD multi-speaker
+  moss-td-multi-speaker:
+    name: MOSS-TD multi-speaker
+    if: inputs.run_multi_speaker
     runs-on: [self-hosted, h100]
     # movies800 + stream + aishell4_long + googletime on DP=2.
     timeout-minutes: 90
@@ -48,6 +63,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -62,7 +88,6 @@ jobs:
             pytest tests/test_model/test_asr_ci_multi_speaker.py -v -s -x
         env:
           HF_ENDPOINT: https://huggingface.co
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           MOSS_TRANSCRIBE_DIARIZE_MODEL_PATH: ${{ env.MOSS_TRANSCRIBE_DIARIZE_MODEL_PATH }}
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
@@ -70,14 +95,14 @@ jobs:
         if: always()
         uses: ./.github/actions/omni-post-stage
         with:
-          stage-label: ASR stage 1 (MOSS-TD multi-speaker)
+          stage-label: ASR MOSS-TD multi-speaker
           artifact-path-globs: |
             */moss_transcribe_diarize_results.json
             */moss_transcribe_diarize_stream_results.json
             */moss_transcribe_diarize_aishell4_long_results.json
             */moss_transcribe_diarize_aishell4_long90_results.json
             */moss_transcribe_diarize_googletime_results.json
-          artifact-upload-name: asr-stage-multi-speaker-results
+          artifact-upload-name: asr-stage-multi-speaker-results-attempt-${{ github.run_attempt }}
           artifact-upload-path: |
             /tmp/**/moss_transcribe_diarize_results.json
             /tmp/**/moss_transcribe_diarize_stream_results.json
@@ -86,8 +111,9 @@ jobs:
             /tmp/**/moss_transcribe_diarize_googletime_results.json
           summary-only: "true"
 
-  stage-2-seedtts:
-    name: stage 2 - SeedTTS ASR
+  seedtts:
+    name: SeedTTS ASR
+    if: inputs.run_seedtts
     runs-on: [self-hosted, h100]
     timeout-minutes: 30
     container:
@@ -103,6 +129,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -118,18 +155,17 @@ jobs:
         env:
           ASR_CI_MODEL: ${{ inputs.asr_ci_model }}
           HF_ENDPOINT: https://huggingface.co
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Post-stage cleanup
         if: always()
         uses: ./.github/actions/omni-post-stage
         with:
-          stage-label: ASR stage 2 (SeedTTS)
+          stage-label: ASR SeedTTS
           artifact-path-globs: |
             */asr_seedtts_en_results.json
             */asr_seedtts_zh_results.json
-          artifact-upload-name: asr-stage-seedtts-results
+          artifact-upload-name: asr-stage-seedtts-results-attempt-${{ github.run_attempt }}
           artifact-upload-path: |
             /tmp/**/asr_seedtts_en_results.json
             /tmp/**/asr_seedtts_zh_results.json

@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appbundle"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dictation"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 )
@@ -66,7 +67,9 @@ func (a *app) connectHelper() {
 	}
 	a.hstatus = h.sup.Status()
 	a.openSessions() // session_link.go
+	a.openMeetings() // meeting_link.go
 	a.openMute()     // mute_link.go
+	a.openLearner()  // learn_link.go
 }
 
 // startHelper starts the helper; it runs when the window opens.
@@ -94,9 +97,18 @@ func (a *app) helperStatus() helper.Status { return a.hstatus }
 // helperChanged keeps the snapshot; a helper that just became ready is
 // asked what Settings → Permissions shows.
 func (a *app) helperChanged(st helper.Status) {
-	was := a.hstatus.State
+	was, couldHear := a.hstatus.State, a.hstatus.Has(proto.MethodSpeechRecognize)
 	a.hstatus = st
+	if canHear := st.Has(proto.MethodSpeechRecognize); canHear != couldHear {
+		var h dictation.Caller
+		if canHear {
+			h = a.host.sup
+		}
+		a.dictation.SetHelper(h)
+		a.checkModels() // shell_notices.go: System dictation came or went
+	}
 	a.muteHelperChanged(was, st) // mute_link.go: a new helper undoes an earlier one's mutes first
+	a.micHelperChanged(st)       // meeting_detect.go: the watch of the apps that record
 	if st.State == helper.Ready && was != helper.Ready {
 		a.recheckPermissions() // permissions.go
 		a.hotkeysSent = ""     // a new helper has no shortcuts yet
@@ -105,7 +117,11 @@ func (a *app) helperChanged(st helper.Status) {
 		a.syncTrees()        // appenhance.go
 		a.iconsHelperReady() // appicons.go: the icons that failed, again
 		a.loadLast()
-		a.audioShown() // settings_audio.go: the microphones, if their section shows
+		a.loadDevices()      // settings_audio.go: the microphones, for Settings → Audio and the menu bar
+		if !a.speechWarmed { // once: a restarted helper loads no model again
+			a.speechWarmed = true
+			a.warmSpeech() // models_omni.go: the first session finds its model loaded
+		}
 		// The app in front until the first app.activated: the target of a
 		// session started from the menu bar.
 		helperCall(a, proto.MethodAppFrontmost, nil, 5*time.Second, func(front proto.App, err error) {
@@ -145,6 +161,11 @@ func (a *app) helperNotified(m proto.Message) {
 		a.syncCarbon(a.hotkeyPlan()) // the Carbon fallback while the tap is missing
 	case proto.MethodOutputChanged, proto.MethodOutputReleased:
 		a.muteNotified(m) // mute_link.go
+	case proto.MethodMicChanged:
+		var users proto.MicUsers
+		if m.DecodeParams(&users) == nil && a.micWatch {
+			a.micChanged(users) // meeting_detect.go
+		}
 	case proto.MethodAppActivated:
 		var front proto.App
 		if m.DecodeParams(&front) == nil {

@@ -16,13 +16,16 @@
 //
 // The fake serves every method of package proto, so whole sessions run on
 // Linux: capture.start plays a 440 Hz tone, or a recording (pcm=), in real
-// time as capture.pcm frames and capture.level; hotkey.configure installs
+// time as capture.pcm frames and capture.level, and capture.system the
+// same beside it (system=); hotkey.configure installs
 // a pretend tap and can play a script of notifications (events=, press=);
 // textio.* read a scripted selection and log what they paste (paste-log=);
+// textio.read reads a scripted field (read=) and logs its calls (read-log=);
 // browser.url answers from Browsers, app.list from Apps and Installed,
 // app.icons with Icon for those and Browsers;
 // app.configure keeps its list (no-tree=); output.* mute pretend speakers
-// and AirPods (output.go).
+// and AirPods (output.go); speech.* hear a scripted text (speech=,
+// fake_speech.go).
 // (From AudioSmith's engine/enginetest, with the helper's methods.)
 package helpertest
 
@@ -39,19 +42,29 @@ package helpertest
 //	mic=STATE        the Microphone: granted (default), denied, notDetermined, restricted;
 //	                 notDetermined becomes granted on permissions.request or capture.start
 //	deny-mic         mic=denied
+//	system-audio=S   what permissions.request {systemAudio}'s self-test finds:
+//	                 granted (default), denied, or empty as from an older helper
 //	untrusted        no Accessibility: the tap is not installed, textio fails
 //	trust-after=MS   with untrusted: Accessibility comes MS ms after the start
 //	                 (then the tap installs and hotkey.state is sent)
 //	frame-ms=N       a capture.pcm frame (and level) every N ms of wall time (default 100)
 //	pcm=PATH         capture.pcm plays this WAV (16-bit mono, any rate) or raw
 //	                 PCM16 at the requested rate, then silence
+//	system=PATH      capture.system plays this recording, as pcm= (without it a tone)
+//	no-system        an older helper: no capture.system in hello, method_not_found
+//	lost-all         when the "lost" input goes, every other input goes too
 //	events=PATH      once the tap is installed, play a script: JSON lines
 //	                 {"afterMs":N,"method":"hotkey.event","params":{…}}, any notification;
 //	                 an app.activated line also brings its app to the front (the user moved on)
 //	press=ID         once the tap is installed, binding ID fires (a trigger, with Front)
 //	front=BUNDLE     the app in front (default com.tinyspeck.slackmacgap, Slack, pid 812)
 //	selection=TEXT   textio.selection reads TEXT through Accessibility
+//	                 (a TEXT of only whitespace or U+FFFC is not read, as in the helper)
 //	copy-selection=TEXT  textio.selection reads TEXT only with allowCopy (via copy)
+//	selection-file=PATH  textio.selection reads PATH's text at each call ("" or no
+//	                 file: nothing selected; only whitespace or U+FFFC: on to the
+//	                 copy, as selection=): the user selects something else
+//	selection-log=PATH   append each textio.selection's params to PATH (JSON lines)
 //	readonly[=BUNDLE]  textio.focus: the focused element is not editable (of BUNDLE only)
 //	focus=none       textio.focus: nothing is focused (Finder's desktop)
 //	focus=secure     textio.focus: a password field (AXSecureTextField)
@@ -59,6 +72,10 @@ package helpertest
 //	paste-check=C    textio.paste with verifyMs: its check is C (unchanged, unknown; default inserted)
 //	secure-input=APP textio.paste: APP has secure event input on
 //	paste-log=PATH   append each textio.paste's params to PATH (JSON lines)
+//	read=PATH        textio.read reads a field whose states are PATH's JSON lines (Field),
+//	                 one a call, the last one staying; without it an empty field
+//	read-log=PATH    append each textio.read's params to PATH (JSON lines)
+//	garble=TEXT      textio.read answers a line cut short that holds TEXT, then exits 3
 //	delay=METHOD:MS  answer METHOD MS ms late (slow calls)
 //	no-url[=BUNDLE]  browser.url reads no URL (of BUNDLE, or of every browser)
 //	no-tree=BUNDLE   browser.url reads BUNDLE's URL only once app.configure listed
@@ -72,10 +89,26 @@ package helpertest
 //	out-unmute=MS    MS ms after a mute, the user unmutes the device
 //	crash-mute       exit 3 right after a mute (its claim stays in the journal)
 //	no-output        an older helper: no output.* in hello, method_not_found
+//	speech[=TEXT]    hello lists speech.*, and speech.recognize hears TEXT (default
+//	                 "hello from system dictation"), a word more for each speech.audio
+//	                 with audio (speech.partial), in SpeechLangs only; without it
+//	                 speech.* are method_not_found, as in an older helper
+//	speech-empty     speech.recognize hears nothing: no speech.partial, and its result
+//	                 is the empty text
+//	speech-perm=STATE  Speech Recognition, as mic=
+//	no-screen        no Screen Recording until permissions.request asks for it:
+//	                 screen.window fails with permission_denied (else it answers
+//	                 Shot(pid) for any pid but 0)
+//	clipboard-image  clipboard.image answers ClipImage (else no picture)
+//	clipboard-too-large  clipboard.image rejects the source as too large
+//	clipboard-error  clipboard.image fails
 //
 // A capture.start whose first device is "crash" exits 3 after its first
 // frame; one whose first device is "gone" fails with device_unavailable;
-// "lost" ends the recording with deviceLost after its third frame.
+// "lost" (LostInput) goes away after its third frame: the recording moves to
+// the next listed device the fake knows, else the default input
+// (capture.restarted, deviceLost), and goes on; with lost-all every input
+// goes with it and the recording ends with deviceLost.
 
 import (
 	"bufio"
@@ -114,12 +147,15 @@ func Main() {
 	os.Exit(0)
 }
 
-// Methods is what the fake implements (hello.methods): every request.
-func Methods() []string { return slices.Clone(proto.Requests) }
+// Methods is what the fake lists in hello.methods: every request but
+// speech.*, which it lists only with the speech option: the app offers
+// System dictation as a speech model wherever the helper has them, and
+// most tests have their own speech model.
+func Methods() []string { return slices.DeleteFunc(slices.Clone(proto.Requests), isSpeech) }
 
-// oldMethods are an older helper's (no-output): without output.*.
+// oldMethods are an older helper's (no-output): without output.* and mic.watch.
 func oldMethods() []string {
-	return slices.DeleteFunc(Methods(), func(m string) bool { return strings.HasPrefix(m, "output.") })
+	return slices.DeleteFunc(Methods(), func(m string) bool { return strings.HasPrefix(m, "output.") || m == proto.MethodMicWatch })
 }
 
 // Devices are the fake's audio inputs.
@@ -129,6 +165,10 @@ func Devices() []proto.CaptureDevice {
 		{ID: "AirPodsPro:input", Name: "AirPods Pro", Channels: 1, SampleRate: 24000, Transport: "bluetooth"},
 	}
 }
+
+// LostInput is the "lost" device: a USB microphone that is unplugged
+// during the recording.
+var LostInput = proto.CaptureDevice{ID: "lost", Name: "USB Microphone", Channels: 1, SampleRate: 48000, Transport: "usb"}
 
 // Apps are the apps the fake knows, by bundle id (front=).
 var Apps = map[string]proto.App{
@@ -170,22 +210,30 @@ type fake struct {
 	wmu   sync.Mutex
 	start time.Time
 
-	mu        sync.Mutex
-	hello     bool
-	mic       string
-	trusted   bool
-	bindings  int
-	installed bool
-	scripted  bool // the events= script and press= ran
-	hkActive  bool
-	hkCancel  bool                     // hotkey.configure's cancel is set (the tap installs for it alone too)
-	manual    []string                 // app.configure's manualAccessibility
-	running   map[string]bool          // capture jobs
-	cancel    map[string]bool          // asked to stop by job.cancel
-	stop      map[string]chan struct{} // closed by capture.stop
-	finished  map[string]chan struct{}
-	outSim    *OutputHelper // output.* (output.go)
-	moved     *proto.App    // the app in front since a script's app.activated
+	mu         sync.Mutex
+	hello      bool
+	mic        string
+	speechPerm string
+	trusted    bool
+	screen     bool // Screen Recording
+	// sysAudio is the System Audio Recording self-test's answer (system-audio=).
+	sysAudio   string
+	bindings   int
+	installed  bool
+	scripted   bool // the events= script and press= ran
+	hkActive   bool
+	hkGen      int64                    // the hotkey.configure generation in effect
+	hkBindings []proto.HotkeyBinding    // its bindings
+	hkCancel   bool                     // hotkey.configure's cancel is set (the tap installs for it alone too)
+	manual     []string                 // app.configure's manualAccessibility
+	running    map[string]string        // capture jobs: their method (one of each at a time)
+	cancel     map[string]bool          // asked to stop by job.cancel
+	stop       map[string]chan struct{} // closed by capture.stop
+	finished   map[string]chan struct{}
+	speech     map[string]*speechJob // speech.recognize jobs (fake_speech.go)
+	outSim     *OutputHelper         // output.* (output.go)
+	moved      *proto.App            // the app in front since a script's app.activated
+	reads      int                   // textio.read calls so far (read=)
 }
 
 // Run serves the protocol on stdin and stdout with opts (see the top of
@@ -201,11 +249,20 @@ func Run(optString string) {
 			opts[k] = v
 		}
 	}
-	f := &fake{opts: opts, out: bufio.NewWriter(os.Stdout), start: time.Now(), mic: proto.PermGranted, trusted: true,
-		running: map[string]bool{}, cancel: map[string]bool{},
-		stop: map[string]chan struct{}{}, finished: map[string]chan struct{}{}}
+	f := &fake{opts: opts, out: bufio.NewWriter(os.Stdout), start: time.Now(), mic: proto.PermGranted, speechPerm: proto.PermGranted, trusted: true, screen: true, sysAudio: proto.PermGranted,
+		running: map[string]string{}, cancel: map[string]bool{},
+		stop: map[string]chan struct{}{}, finished: map[string]chan struct{}{}, speech: map[string]*speechJob{}}
 	if v, ok := opts["mic"]; ok {
 		f.mic = v
+	}
+	if v, ok := opts["speech-perm"]; ok {
+		f.speechPerm = v
+	}
+	if f.has("no-screen") {
+		f.screen = false
+	}
+	if v, ok := opts["system-audio"]; ok {
+		f.sysAudio = v
 	}
 	if f.has("deny-mic") {
 		f.mic = proto.PermDenied
@@ -337,8 +394,12 @@ func (f *fake) serve(m proto.Message) {
 	case proto.MethodJobCancel:
 		var p proto.CancelParams
 		m.DecodeParams(&p)
+		if f.cancelSpeech(p.Job) {
+			f.result(m.ID, proto.CancelResult{Cancelled: true})
+			return
+		}
 		f.mu.Lock()
-		running := f.running[p.Job]
+		_, running := f.running[p.Job]
 		if running && !f.has("hang-cancel") {
 			f.cancel[p.Job] = true
 		}
@@ -355,24 +416,14 @@ func (f *fake) serve(m proto.Message) {
 	case proto.MethodPermissionsStatus:
 		f.result(m.ID, f.permissions())
 	case proto.MethodPermissionsRequest:
-		var p proto.PermissionsRequestParams
-		m.DecodeParams(&p)
-		switch p.Permission {
-		case proto.PermissionMicrophone:
-			f.mu.Lock()
-			if f.mic == proto.PermNotDetermined {
-				f.mic = proto.PermGranted
-			}
-			f.mu.Unlock()
-		case proto.PermissionAccessibility:
-		default:
-			f.fail(m.ID, proto.CodeBadRequest, "Unknown permission %s", p.Permission)
-			return
-		}
-		f.result(m.ID, f.permissions())
+		f.requestPermission(m)
 	case proto.MethodCaptureDevices:
 		f.result(m.ID, proto.DevicesResult{Devices: Devices()})
-	case proto.MethodCaptureStart:
+	case proto.MethodCaptureStart, proto.MethodCaptureSystem:
+		if m.Method == proto.MethodCaptureSystem && f.has("no-system") {
+			f.fail(m.ID, proto.CodeMethodNotFound, "Unknown method %s", m.Method)
+			return
+		}
 		f.startCapture(m)
 	case proto.MethodCaptureStop:
 		f.captureStop(m)
@@ -380,9 +431,13 @@ func (f *fake) serve(m proto.Message) {
 		f.hotkeys(m)
 	case proto.MethodHotkeyStatus:
 		f.result(m.ID, f.hotkeyStatus())
+	case proto.MethodHotkeyRecord:
+		f.hotkeyRecord(m)
+	case proto.MethodHotkeyCancelRecord:
+		f.result(m.ID, proto.Empty{})
 	case proto.MethodAppFrontmost:
 		f.result(m.ID, f.front())
-	case proto.MethodTextFocus, proto.MethodTextSelection, proto.MethodTextPaste:
+	case proto.MethodTextFocus, proto.MethodTextSelection, proto.MethodTextPaste, proto.MethodTextRead:
 		f.textio(m)
 	case proto.MethodBrowserURL:
 		var p proto.BrowserURLParams
@@ -429,6 +484,31 @@ func (f *fake) serve(m proto.Message) {
 		}
 		slices.SortFunc(apps, func(x, y proto.AppInfo) int { return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name)) })
 		f.result(m.ID, proto.AppListResult{Apps: apps})
+	case proto.MethodScreenWindow:
+		var p proto.ScreenWindowParams
+		m.DecodeParams(&p)
+		f.mu.Lock()
+		allowed := f.screen
+		f.mu.Unlock()
+		switch {
+		case !allowed:
+			f.failData(m.ID, proto.CodePermissionDenied, map[string]string{"permission": proto.PermissionScreenRecording}, "Voxt may not record the screen")
+		case p.PID == 0:
+			f.result(m.ID, proto.ScreenWindowResult{})
+		default:
+			f.result(m.ID, proto.ScreenWindowResult{JPEG: Shot(p.PID)})
+		}
+	case proto.MethodClipboardImage:
+		if f.has("clipboard-error") {
+			f.fail(m.ID, proto.CodeInternal, "clipboard.image failed")
+			return
+		}
+		var r proto.ClipboardImageResult
+		if f.has("clipboard-image") {
+			r.JPEG = ClipImage
+		}
+		r.TooLarge = f.has("clipboard-too-large")
+		f.result(m.ID, r)
 	case proto.MethodAppIcons:
 		var p proto.AppIconsParams
 		m.DecodeParams(&p)
@@ -445,21 +525,24 @@ func (f *fake) serve(m proto.Message) {
 			res.Icons = append(res.Icons, icon)
 		}
 		f.result(m.ID, res)
-	case proto.MethodOutputWatch, proto.MethodOutputMute, proto.MethodOutputRelease, proto.MethodOutputRecover:
+	case proto.MethodSpeechRecognize, proto.MethodSpeechAudio:
+		switch {
+		case !f.has("speech"):
+			f.fail(m.ID, proto.CodeMethodNotFound, "Unknown method %s", m.Method)
+		case m.Method == proto.MethodSpeechRecognize:
+			f.speechRecognize(m)
+		default:
+			f.speechAudio(m)
+		}
+	case proto.MethodOutputWatch, proto.MethodOutputMute, proto.MethodOutputRelease, proto.MethodOutputRecover, proto.MethodOutputPlaying:
 		if f.has("no-output") {
 			f.fail(m.ID, proto.CodeMethodNotFound, "Unknown method %s", m.Method)
 			return
 		}
 		f.output(m)
 	default:
-		f.fail(m.ID, proto.CodeMethodNotFound, "Unknown method %s", m.Method)
+		f.serveMic(m) // fake_mic.go: mic.watch, else method_not_found
 	}
-}
-
-func (f *fake) permissions() proto.PermissionsResult {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return proto.PermissionsResult{Microphone: f.mic, Accessibility: f.trusted}
 }
 
 func (f *fake) handleHello(m proto.Message) {
@@ -476,6 +559,12 @@ func (f *fake) handleHello(m proto.Message) {
 		Device: proto.Device{Name: "Fake Mac", OS: "test"}}
 	if f.has("no-output") {
 		res.Methods = oldMethods()
+	}
+	if f.has("no-system") {
+		res.Methods = slices.DeleteFunc(res.Methods, func(m string) bool { return m == proto.MethodCaptureSystem })
+	}
+	if f.has("speech") {
+		res.Methods = append(res.Methods, proto.MethodSpeechRecognize, proto.MethodSpeechAudio)
 	}
 	if f.has("mismatch") {
 		res.Protocol = 9

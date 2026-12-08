@@ -6,7 +6,7 @@ from __future__ import annotations
 import base64
 import binascii
 import math
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     AliasChoices,
@@ -19,8 +19,19 @@ from pydantic import (
     model_validator,
 )
 
+from sglang_omni.client.audio import (
+    MAX_AUDIO_OUTPUT_SAMPLE_RATE,
+    MIN_AUDIO_OUTPUT_SAMPLE_RATE,
+)
 from sglang_omni.client.types import UsageInfo
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
+
+SpeechOutputSampleRate = Annotated[
+    int,
+    Field(
+        ge=MIN_AUDIO_OUTPUT_SAMPLE_RATE, le=MAX_AUDIO_OUTPUT_SAMPLE_RATE, strict=True
+    ),
+]
 
 
 class UsageResponse(BaseModel):
@@ -54,20 +65,67 @@ class SpecTokensDetails(BaseModel):
         return data
 
 
+class TranscriptionHypothesis(BaseModel):
+    """One beam search hypothesis; cum_logprob is raw and score is length-normalized."""
+
+    text: str
+    cum_logprob: float
+    score: float
+    finish_reason: str
+
+
 class SglExt(BaseModel):
     """Response-level extension fields outside the OpenAI schema."""
 
-    spec_tokens_details: SpecTokensDetails
+    spec_tokens_details: SpecTokensDetails | None = None
+    n_best: list[TranscriptionHypothesis] | None = None
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
+
+    @model_serializer(mode="wrap")
+    def drop_unset_fields(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        data = handler(self)
+        for field_name in (
+            "spec_tokens_details",
+            "n_best",
+            "no_speech_prob",
+            "language_probability",
+        ):
+            if data.get(field_name) is None:
+                data.pop(field_name, None)
+            else:
+                pass
+        return data
 
 
 def build_sglext(
     return_spec_tokens_details: bool,
     spec_tokens_details: SpecTokensDetailsDict | None,
+    n_best: list[TranscriptionHypothesis] | None = None,
+    no_speech_prob: float | None = None,
+    language_probability: float | None = None,
 ) -> SglExt | None:
-    if return_spec_tokens_details and spec_tokens_details is not None:
-        return SglExt(spec_tokens_details=SpecTokensDetails(**spec_tokens_details))
-    else:
+    details = (
+        SpecTokensDetails(**spec_tokens_details)
+        if return_spec_tokens_details and spec_tokens_details is not None
+        else None
+    )
+    if (
+        details is None
+        and n_best is None
+        and no_speech_prob is None
+        and language_probability is None
+    ):
         return None
+    else:
+        return SglExt(
+            spec_tokens_details=details,
+            n_best=n_best,
+            no_speech_prob=no_speech_prob,
+            language_probability=language_probability,
+        )
 
 
 class ChatMessage(BaseModel):
@@ -472,6 +530,7 @@ class CreateSpeechRequest(BaseModel):
         validation_alias=AliasChoices("voice", "speaker"),
     )
     response_format: str = "wav"
+    sample_rate: SpeechOutputSampleRate | None = None
     speed: float = 1.0
     stream: bool = False
     stream_format: Literal["audio", "sse"] = "audio"
@@ -500,6 +559,9 @@ class CreateSpeechRequest(BaseModel):
     epsilon_cutoff: float | None = None
     repetition_penalty: float | None = None
     seed: int | None = None
+    prepend_silence: bool | None = None
+    condition_buckets: dict[str, int | None] | None = None
+    condition_values: dict[str, float | None] | None = None
 
     # Per-stage overrides (sglang-omni specific)
     stage_params: dict[str, dict[str, object]] | None = None
@@ -519,6 +581,7 @@ class SpeechBatchItem(BaseModel):
         validation_alias=AliasChoices("voice", "speaker"),
     )
     response_format: object = None
+    sample_rate: object = None
     speed: object = None
     stream: object = None
     task_type: object = None
@@ -540,6 +603,9 @@ class SpeechBatchItem(BaseModel):
     epsilon_cutoff: object = None
     repetition_penalty: object = None
     seed: object = None
+    prepend_silence: object = None
+    condition_buckets: object = None
+    condition_values: object = None
     stage_params: object = None
 
 
@@ -555,6 +621,7 @@ class CreateSpeechBatchRequest(BaseModel):
         validation_alias=AliasChoices("voice", "speaker"),
     )
     response_format: str = "wav"
+    sample_rate: SpeechOutputSampleRate | None = None
     speed: float = 1.0
     stream: bool = False
     task_type: str | None = None
@@ -576,6 +643,9 @@ class CreateSpeechBatchRequest(BaseModel):
     epsilon_cutoff: float | None = None
     repetition_penalty: float | None = None
     seed: int | None = None
+    prepend_silence: bool | None = None
+    condition_buckets: dict[str, int | None] | None = None
+    condition_values: dict[str, float | None] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
 
 
@@ -587,12 +657,14 @@ class SpeechBatchResult(BaseModel):
     audio_data: str | None = None
     format: str | None = None
     media_type: str | None = None
+    sample_rate: int | None = None
     finish_reason: str | None = None
+    text: str | None = None
     error: dict[str, object] | None = None
 
 
 class SpeechStreamOutcome(BaseModel):
-    """Terminal state of a finished raw PCM speech stream."""
+    """Terminal state of a finished speech audio stream."""
 
     request_id: str
     finish_reason: str
@@ -632,6 +704,7 @@ class SpeechStreamSessionConfig(BaseModel):
         validation_alias=AliasChoices("voice", "speaker"),
     )
     response_format: str = "pcm"
+    sample_rate: SpeechOutputSampleRate | None = None
     speed: float = 1.0
     stream_audio: bool = False
     split_granularity: str = "sentence"
@@ -654,6 +727,9 @@ class SpeechStreamSessionConfig(BaseModel):
     epsilon_cutoff: float | None = None
     repetition_penalty: float | None = None
     seed: int | None = None
+    prepend_silence: bool | None = None
+    condition_buckets: dict[str, int | None] | None = None
+    condition_values: dict[str, float | None] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
 
 

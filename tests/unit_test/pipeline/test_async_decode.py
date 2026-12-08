@@ -305,10 +305,11 @@ def test_base_lookahead_eligible_gates_output_history_sampling():
         params.update(overrides)
         return types.SimpleNamespace(**params)
 
-    def req(*, custom_logit_processor=None, **sampling_overrides):
+    def req(*, custom_logit_processor=None, beam_group=None, **sampling_overrides):
         return types.SimpleNamespace(
             sampling_params=sp(**sampling_overrides),
             custom_logit_processor=custom_logit_processor,
+            beam_group=beam_group,
         )
 
     def batch(*reqs):
@@ -327,6 +328,8 @@ def test_base_lookahead_eligible_gates_output_history_sampling():
     assert runner.lookahead_eligible(batch(req(presence_penalty=0.5))) is False
     assert runner.lookahead_eligible(batch(req(min_new_tokens=4))) is False
     assert runner.lookahead_eligible(batch(history_dependent)) is False
+    # A beam leader's own sample is discarded and its group commits after the step resolves.
+    assert runner.lookahead_eligible(batch(req(beam_group="group"))) is True
     # A single tainted row taints the whole batch.
     assert runner.lookahead_eligible(batch(req(), req(frequency_penalty=0.1))) is False
     assert runner.lookahead_eligible(batch(history_free, history_dependent)) is False
@@ -595,6 +598,7 @@ class StaleDecodeBatch:
         self.reqs = list(reqs)
         self.out_cache_loc = out_cache_loc
         self.forward_mode = ForwardMode.DECODE
+        self.beam_tail = None
         self.decoding_reqs = None
 
     def filter_batch(self, keep_indices=None):
@@ -710,10 +714,12 @@ class FakeBatch:
                     min_new_tokens=0,
                 ),
                 custom_logit_processor=None,
+                beam_group=None,
             )
             for _ in range(n)
         ]
         self.out_cache_loc = torch.arange(n)
+        self.beam_tail = None
 
     def copy(self):
         return self
@@ -1009,6 +1015,7 @@ class DFBatch:
 
     def __init__(self, reqs):
         self.reqs = list(reqs)
+        self.beam_tail = None
         self.forward_mode = types.SimpleNamespace(
             is_decode=lambda: True, is_extend=lambda: False
         )
@@ -1117,6 +1124,51 @@ def scaffold_async_loop(*, async_pending=None):
     return s
 
 
+def test_a_small_beam_batch_launches_behind_the_pending_step():
+    """Draining first could finish a row of the prepared batch, and a batch with beam member rows cannot drop one."""
+    greedy = DFReq("greedy")
+    beam_leader = DFReq("beam_leader")
+    running = [greedy, beam_leader]
+    # The greedy request finishes first and leaves the batch under the minimum; the beam leader then finishes in the step still pending.
+    finish_order = [greedy, beam_leader]
+    launched = []
+
+    def get_next_batch_to_run():
+        if not running:
+            s.running = False
+            return None
+        else:
+            batch = DFBatch(running)
+            batch.beam_tail = object()
+            return batch
+
+    def run_batch_launch(batch):
+        launched.append([request.name for request in batch.reqs])
+        return ("sched_output", "pending_step")
+
+    def resolve_and_process(batch, scheduler_output, device_step):
+        if finish_order:
+            request = finish_order.pop(0)
+            request.done = True
+            running.remove(request)
+        else:
+            pass
+
+    s = scaffold_async_loop()
+    s.get_next_batch_to_run = get_next_batch_to_run
+    s.run_batch_launch = run_batch_launch
+    s.resolve_and_process = resolve_and_process
+
+    s.event_loop_async_decode()
+
+    assert launched == [
+        ["greedy", "beam_leader"],
+        ["greedy", "beam_leader"],
+        ["beam_leader"],
+    ]
+    assert s.async_pending is None
+
+
 def test_async_path_launch_failure_calls_handle_batch_failure():
     failures = []
     s = scaffold_async_loop()
@@ -1207,6 +1259,7 @@ def test_drain_resolve_failure_calls_handle_batch_failure():
 
 class MixedBatch:
     def __init__(self, lens, done, lp_start_lens=None, logprob=None):
+        self.beam_tail = None
         self.forward_mode = types.SimpleNamespace(
             is_decode=lambda: False, is_extend=lambda: True
         )
@@ -1793,10 +1846,34 @@ def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
         decoding_reqs=[],
         is_prefill_only=False,
         return_logprob=False,
-        reqs=[types.SimpleNamespace(inflight_middle_chunks=0)],
+        reqs=[types.SimpleNamespace(inflight_middle_chunks=0, beam_group=None)],
     )
     assert scheduler.is_async_prefill_batch(batch)
     setattr(batch, unsupported_state, True)
+    assert not scheduler.is_async_prefill_batch(batch)
+
+
+def test_async_prefill_runs_a_beam_leader_synchronously():
+    """A beam leader's first selection spawns its member rows, which the next forward must already see."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.async_prefill = True
+    scheduler.session_bridge = None
+    scheduler.chunked_req = None
+    batch = types.SimpleNamespace(
+        forward_mode=types.SimpleNamespace(
+            is_extend=lambda: True,
+            is_target_verify=lambda: False,
+            is_draft_extend_v2=lambda: False,
+        ),
+        chunked_req=None,
+        decoding_reqs=[],
+        is_prefill_only=False,
+        return_logprob=False,
+        reqs=[
+            types.SimpleNamespace(inflight_middle_chunks=0, beam_group=None),
+            types.SimpleNamespace(inflight_middle_chunks=0, beam_group="group"),
+        ],
+    )
     assert not scheduler.is_async_prefill_batch(batch)
 
 

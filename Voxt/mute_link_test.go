@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -96,7 +98,7 @@ func TestRecordingMutesOutput(t *testing.T) {
 	if r.muted() {
 		t.Fatal("still muted after the recording")
 	}
-	if got := r.takeCues(); !slices.Equal(got, []string{"tally:audible", "wrap:audible"}) {
+	if got := r.takeCues(); !slices.Equal(got, []string{"pebble:audible", "nib:audible"}) {
 		t.Fatalf("cues %v: the start cue before the mute, the stop cue after it", got)
 	}
 	for _, end := range []session.State{session.Cancelled, session.Failed} {
@@ -170,7 +172,7 @@ func TestRecordingMuteWithoutSounds(t *testing.T) {
 	// A start cue that does not end mutes once its audible part played
 	// (startCueWait: Tally's 0.35 s, not its file's 0.45 s); one that ends
 	// after the recording stopped mutes nothing (its engage is late).
-	r.updateSettings(func(s *settings.Settings) { s.Audio.Sounds = true })
+	r.updateSettings(func(s *settings.Settings) { s.Audio.Sounds, s.Audio.StartSound = true, "tally" })
 	block := make(chan struct{})
 	defer close(block)
 	r.playSound = func(sounds.Target) { <-block }
@@ -194,25 +196,26 @@ func TestRecordingMuteWithoutSounds(t *testing.T) {
 // (not for a try, whose page shows no pill).
 func TestRecordingCannotMute(t *testing.T) {
 	r := newMuteRig(t)
+	r.prefs.Overlay.LiveLines = false // the small pill, whose sizes these are (Lines: TestLiveLinesFromStart)
 	r.fs.out.Sys.SetDefault(helpertest.Display)
 	r.feed("s1", session.Recording)
 	want := "This output device cannot be muted. Recording continues."
 	if got := r.pillSession().Partial; got != want || r.ov.mode != ovRecording || r.ov.h != layout.LiveH {
 		t.Fatalf("pill %q, mode %s, height %d", got, r.ov.mode, r.ov.h)
 	}
-	r.ft.advance(muteNoteTime)
-	if r.pillSession().Partial != "" || r.ov.h != layout.PillH || r.ov.w != layout.PillW {
+	r.ft.advance(pillNoteTime)
+	if r.pillSession().Partial != "" || r.ov.h != layout.PillH || r.ov.w != recordingPillFaceW(r.pillSession(), false) {
 		t.Fatalf("the note stays: %q %dx%d", r.pillSession().Partial, r.ov.w, r.ov.h)
 	}
 	r.feed("s1", session.Recognizing)
 	// Stopped while it shows: gone with the recording.
 	r.feed("s2", session.Recording)
 	r.feed("s2", session.Recognizing)
-	if r.muteNote.text != "" || r.pillSession().Partial != "" {
-		t.Fatalf("the note outlived the recording: %q", r.muteNote.text)
+	if r.pillNote.text != "" || r.pillSession().Partial != "" {
+		t.Fatalf("the note outlived the recording: %q", r.pillNote.text)
 	}
 	r.feed("s3", session.Recording, true)
-	if r.muteNote.text != "" {
+	if r.pillNote.text != "" {
 		t.Error("a try's note")
 	}
 	if w := r.fs.out.Sys.WriteLog(); len(w) != 0 {
@@ -303,5 +306,39 @@ func TestOutputJournalPlace(t *testing.T) {
 	}
 	if outputJournal("", cache) != "" {
 		t.Error("tests keep none")
+	}
+}
+
+// A meeting card must suppress the pill hint, including a card that
+// arrives while output.playing's answer is waiting on the UI queue.
+func TestMeetingsHintWithPendingCard(t *testing.T) {
+	a, fs, _ := newTestApp(t)
+	fs.handlers[proto.MethodOutputPlaying] = func(json.RawMessage) (any, error) {
+		return proto.OutputPlayingResult{Others: true}, nil
+	}
+	a.sess = session.Snapshot{ID: "s1", State: session.Recording, Kind: store.KindTranscribe}
+	a.ask.key = "com.electron.lark"
+	a.meetingsHint(session.Snapshot{}, a.sess)
+	if a.pillNote.text != "" || slices.Contains(fs.methods(), proto.MethodOutputPlaying) {
+		t.Fatal("a pending meeting card did not suppress the hint request")
+	}
+	a.ask.key = ""
+	var queued []func()
+	a.postQueue = func(fn func()) { queued = append(queued, fn) }
+	a.meetingsHint(session.Snapshot{}, a.sess)
+	if len(queued) != 1 {
+		t.Fatalf("output.playing queued %d answers", len(queued))
+	}
+	a.ask.key = "com.electron.lark"
+	queued[0]()
+	if a.pillNote.text != "" {
+		t.Fatal("a late output.playing answer duplicated the meeting card")
+	}
+	a.ask.key = ""
+	queued = nil
+	a.meetingsHint(session.Snapshot{}, a.sess)
+	queued[0]()
+	if a.pillNote.text != meetingsHintText() {
+		t.Fatal("the hint did not return once the card was gone")
 	}
 }

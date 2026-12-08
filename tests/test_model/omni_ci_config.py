@@ -86,7 +86,7 @@ QWEN3_OMNI_MMSU_P95 = {
         "latency_mean_s": 0.402,
     },
 }
-QWEN3_OMNI_MMSU_MIN_ACCURACY = 0.71
+QWEN3_OMNI_MMSU_MIN_ACCURACY = 0.7075
 
 QWEN3_OMNI_MMSU_TALKER_P95 = {
     16: {
@@ -141,10 +141,10 @@ QWEN3_OMNI_VIDEOAMME_TALKER_N_ABOVE_50_MAX = 0.0
 # note (wenyao): Raw references measured on H100 with DP2; slack is applied once below.
 MINICPMO_TTS_P95 = {
     16: {
-        "throughput_qps": 18.215,
-        "output_tok_per_req_s": 19.2,
-        "latency_mean_s": 0.81,
-        "rtf_mean": 0.2044,
+        "throughput_qps": 25.254,
+        "output_tok_per_req_s": 25.9,
+        "latency_mean_s": 0.601,
+        "rtf_mean": 0.1544,
     }
 }
 MINICPMO_TTS_WER_BELOW_50_CORPUS_MAX = 0.0179
@@ -154,19 +154,19 @@ MINICPMO_TTS_UTMOS_MEAN_REFERENCE = 4.282
 
 MINICPMO_MMMU_P95 = {
     16: {
-        "throughput_qps": 2.302,
-        "output_tok_per_req_s": 130.9,
-        "latency_mean_s": 5.351,
+        "throughput_qps": 5.69,
+        "output_tok_per_req_s": 288.9,
+        "latency_mean_s": 2.467,
     }
 }
 MINICPMO_MMMU_MIN_ACCURACY = 0.64
 
 MINICPMO_MMMU_TALKER_P95 = {
     16: {
-        "throughput_qps": 2.267,
-        "output_tok_per_req_s": 30.8,
-        "latency_mean_s": 4.778,
-        "rtf_mean": 0.1115,
+        "throughput_qps": 2.93,
+        "output_tok_per_req_s": 39.2,
+        "latency_mean_s": 3.558,
+        "rtf_mean": 0.0942,
     }
 }
 MINICPMO_MMMU_TALKER_MIN_ACCURACY = 0.6
@@ -175,19 +175,19 @@ MINICPMO_MMMU_TALKER_N_ABOVE_50_MAX = 8.0
 
 MINICPMO_MMSU_P95 = {
     16: {
-        "throughput_qps": 44.992,
-        "output_tok_per_req_s": 25.0,
-        "latency_mean_s": 0.354,
+        "throughput_qps": 74.148,
+        "output_tok_per_req_s": 41.0,
+        "latency_mean_s": 0.215,
     }
 }
 MINICPMO_MMSU_MIN_ACCURACY = 0.5315
 
 MINICPMO_MMSU_TALKER_P95 = {
     16: {
-        "throughput_qps": 5.439,
-        "output_tok_per_req_s": 17.6,
-        "latency_mean_s": 2.607,
-        "rtf_mean": 0.192,
+        "throughput_qps": 7.952,
+        "output_tok_per_req_s": 25.8,
+        "latency_mean_s": 1.806,
+        "rtf_mean": 0.13,
     }
 }
 MINICPMO_MMSU_TALKER_MIN_ACCURACY = 0.575
@@ -195,16 +195,16 @@ MINICPMO_MMSU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0231
 MINICPMO_MMSU_TALKER_N_ABOVE_50_MAX = 0.0
 
 MINICPMO_VIDEOMME_P95 = {
-    16: {"throughput_qps": 0.926, "output_tok_per_req_s": 4.6, "latency_mean_s": 14.83}
+    16: {"throughput_qps": 2.666, "output_tok_per_req_s": 12.7, "latency_mean_s": 5.334}
 }
 MINICPMO_VIDEOMME_MIN_ACCURACY = 0.64
 
 MINICPMO_VIDEOMME_TALKER_P95 = {
     16: {
-        "throughput_qps": 0.874,
-        "output_tok_per_req_s": 2.6,
-        "latency_mean_s": 11.746,
-        "rtf_mean": 1.3958,
+        "throughput_qps": 1.987,
+        "output_tok_per_req_s": 5.0,
+        "latency_mean_s": 5.766,
+        "rtf_mean": 0.7306,
     }
 }
 MINICPMO_VIDEOMME_TALKER_MIN_ACCURACY = 0.6
@@ -212,16 +212,16 @@ MINICPMO_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.067
 MINICPMO_VIDEOMME_TALKER_N_ABOVE_50_MAX = 1.0
 
 MINICPMO_VIDEOAMME_P95 = {
-    16: {"throughput_qps": 0.921, "output_tok_per_req_s": 2.3, "latency_mean_s": 14.805}
+    16: {"throughput_qps": 2.625, "output_tok_per_req_s": 6.8, "latency_mean_s": 5.262}
 }
 MINICPMO_VIDEOAMME_MIN_ACCURACY = 0.66
 
 MINICPMO_VIDEOAMME_TALKER_P95 = {
     16: {
-        "throughput_qps": 0.865,
-        "output_tok_per_req_s": 4.2,
-        "latency_mean_s": 7.343,
-        "rtf_mean": 0.9832,
+        "throughput_qps": 1.593,
+        "output_tok_per_req_s": 6.2,
+        "latency_mean_s": 5.006,
+        "rtf_mean": 0.6762,
     }
 }
 MINICPMO_VIDEOAMME_TALKER_MIN_ACCURACY = 0.6

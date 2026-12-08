@@ -5,13 +5,15 @@ One command for every draft: name its server config and a workload. The no-draft
 
 The summary gives, per concurrency, both sides' throughput, the gain, p95 latency and its change, first-output p95 when the client streams, the workload's accuracy metrics and failed requests; then k, the loads where the draft is worse than no draft, and per leg the startup time, KV pool, peak token usage, retractions, acceptance length and peak GPU memory. sweep.json holds the same comparison, and baseline.yaml and draft.yaml the configs each side served.
 
-Set CUDA_VISIBLE_DEVICES to one GPU that nothing else uses: after each leg the managed server ends every process still using it. Arguments after -- go to the client, such as --stream to measure first output.
+Set CUDA_VISIBLE_DEVICES to one GPU that nothing else uses. By default the sweep cleans up leftover GPU processes and waits for memory release after each leg. With --skip-gpu-cleanup it stops only the managed server and skips that wait. Peak GPU memory measures the whole device, including any other processes on it. Arguments after -- go to the client, such as --stream to measure first output.
+
+TTS workloads save generated audio at every load in every leg before starting one ASR server to score all saved audio. The ASR server uses the port after the last generation leg. Transcription is outside the TTS performance measurement and uses --asr-model-path and --asr-concurrency.
 
 Usage:
 
     CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.speculative_sweep \\
         --draft-config examples/configs/qwen3_asr_1_7b_dflash.yaml \\
-        --workload seedtts-en \\
+        --workload seedtts-en-unique-clips \\
         --output-dir results/sweep/qwen3_asr_seedtts_en
 """
 
@@ -30,11 +32,15 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from benchmarks.benchmarker.utils import managed_omni_server
+from benchmarks.eval.speculative_omni import measure_omni
+from benchmarks.eval.speculative_tts import generate_tts, measure_tts
 from benchmarks.eval.speculative_workloads import (
     HOST,
     WORKLOADS,
     AsrWorkload,
     LoadSettings,
+    OmniWorkload,
+    TtsWorkload,
     measure_asr,
     measure_transcribe_diarize,
 )
@@ -43,10 +49,17 @@ from benchmarks.metrics.speculative import (
     Leg,
     Side,
     compare,
+    read_decode_batches,
     read_server_log,
     render,
 )
+from benchmarks.tasks.asr import (
+    DEFAULT_ASR_TRANSCRIBE_CONCURRENCY,
+    QWEN3_ASR_MODEL_PATH,
+)
+from sglang_omni.cli.serve import apply_default_draft_engine_overrides
 from sglang_omni.config.manager import ConfigManager
+from sglang_omni.config.sources import patches_from_model_path_flag
 
 logger = logging.getLogger(__name__)
 
@@ -56,12 +69,17 @@ DEFAULT_CONCURRENCIES = (1, 2, 4, 8, 16, 32, 64)
 DRIVER_CLIENT_FLAGS = (
     "--host",
     "--port",
+    "--model",
     "--model-path",
+    "--serve-config",
+    "--cache",
+    "--inputs",
+    "--dataset-source",
     "--output",
     "--output-dir",
     "--concurrencies",
     "--concurrency",
-    # note (wilsonzheng0327): the transcribe-diarize client's alias of --concurrency.
+    # note (wilsonzheng0327): the omni clients' name for --concurrency.
     "--max-concurrency",
     "--repeats",
     "--warmup",
@@ -69,11 +87,37 @@ DRIVER_CLIENT_FLAGS = (
     "--use-existing-server",
     "--dataset",
     "--lang",
-    # note (wilsonzheng0327): these send a leg's requests to another server, replay saved outputs instead of sending them, or move the result files the sweep reads.
+    # note (wilsonzheng0327): this sends a leg's requests to another server.
     "--base-url",
-    "--reuse-asr-results",
-    "--asr-results-file",
-    "--speed-results-file",
+)
+OMNI_DRIVER_CLIENT_FLAGS = (
+    "--model",
+    "--modalities",
+    "--enable-audio",
+    "--save-audio",
+    "--request-rate",
+)
+TTS_DRIVER_CLIENT_FLAGS = (
+    "--model",
+    "--meta",
+    "--testset",
+    "--generate-only",
+    "--transcribe-only",
+    "--similarity-only",
+    "--utmos-only",
+    "--sustained-overshoot",
+    "--request-rate",
+    "--asr-model-path",
+    "--asr-concurrency",
+)
+TTS_SERVER_CLIENT_FLAGS = (
+    "--quantization",
+    "--max-running-requests",
+    "--max-queued-requests",
+    "--cuda-graph-max-bs",
+    "--server-config",
+    "--server-timeout",
+    "--skip-gpu-cleanup",
 )
 
 
@@ -93,10 +137,22 @@ class ServerConfigFile(BaseModel):
 
 
 def write_side_configs(
-    draft_config_path: Path, output_dir: Path, *, keep_prefix_cache: bool
+    draft_config_path: Path,
+    output_dir: Path,
+    *,
+    model_path: str,
+    keep_prefix_cache: bool,
 ) -> dict[Side, Path]:
-    """Write the draft config, and the same config with the draft switched off on every stage that runs one."""
-    resolved_config = ConfigManager.from_file(str(draft_config_path)).config
+    """Write the draft config, and the same config with the draft switched off on every stage that runs one.
+
+    Each leg launches with --model-path, so that path, not the file's, decides the draft the model gets by default.
+    """
+    manager = ConfigManager.from_file(str(draft_config_path))
+    resolved_config = apply_default_draft_engine_overrides(
+        manager.merge_config(
+            {}, extra_patches=patches_from_model_path_flag(model_path, manager.config)
+        )
+    )
     drafted_stages = [
         stage.name
         for stage in resolved_config.stages
@@ -146,15 +202,9 @@ def run_leg(
     model_path: str,
     server_config: Path,
     args: argparse.Namespace,
+    settings: LoadSettings,
 ) -> Leg:
     workload = WORKLOADS[args.workload]
-    settings = LoadSettings(
-        concurrencies=args.concurrencies,
-        repeats=args.repeats,
-        warmup=args.warmup,
-        max_samples=args.max_samples,
-        client_arguments=args.client_args,
-    )
     leg_dir = args.output_dir / name
     leg_dir.mkdir()
     server_log = leg_dir / "server.log"
@@ -165,6 +215,7 @@ def run_leg(
         host=HOST,
         log_file=server_log,
         server_config=str(server_config),
+        wait_for_gpu_release=not args.skip_gpu_cleanup,
     ):
         startup_s = time.monotonic() - started
         logger.info(f"{name}: server ready in {startup_s:.1f} s")
@@ -172,16 +223,27 @@ def run_leg(
             loads = measure_asr(
                 workload, settings, port=port, model_path=model_path, leg_dir=leg_dir
             )
+        elif isinstance(workload, OmniWorkload):
+            loads = measure_omni(
+                workload, settings, port=port, model_path=model_path, leg_dir=leg_dir
+            )
+        elif isinstance(workload, TtsWorkload):
+            generate_tts(
+                workload, settings, port=port, model_path=model_path, leg_dir=leg_dir
+            )
+            loads = []
         else:
             loads = measure_transcribe_diarize(
                 workload, settings, port=port, model_path=model_path, leg_dir=leg_dir
             )
+    server_text = server_log.read_text(errors="replace")
     return Leg(
         name=name,
         side=side,
         startup_s=startup_s,
-        server=read_server_log(server_log.read_text(errors="replace")),
+        server=read_server_log(server_text),
         loads=loads,
+        decode_batches=read_decode_batches(server_text),
     )
 
 
@@ -197,6 +259,20 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--workload", choices=list(WORKLOADS), required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--skip-gpu-cleanup",
+        action="store_true",
+        help="Stop only the managed server and skip the GPU memory release wait.",
+    )
+    parser.add_argument(
+        "--asr-model-path",
+        help="ASR model used to score saved TTS audio after all generation legs finish.",
+    )
+    parser.add_argument(
+        "--asr-concurrency",
+        type=int,
+        help="Transcription concurrency for TTS quality evaluation.",
+    )
     parser.add_argument(
         "--model-path", default=None, help="The config's model_path when omitted."
     )
@@ -227,7 +303,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--port",
         type=int,
         default=8700,
-        help="The first leg's port; each later leg takes the next.",
+        help="The first leg's port; each later leg takes the next. TTS scoring uses the port after the last leg.",
     )
     if "--" in argv:
         separator = argv.index("--")
@@ -241,10 +317,56 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         for gpu in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")
         if gpu.strip()
     ]
+    is_tts = isinstance(WORKLOADS[args.workload], TtsWorkload)
     if len(visible_gpus) != 1:
         parser.error("set CUDA_VISIBLE_DEVICES to the one GPU the sweep owns")
     elif set(args.order) != set(SIDE_BY_LETTER):
         parser.error("--order needs at least one A and one B, and no other letters")
+    elif any(value <= 0 for value in args.concurrencies):
+        parser.error("--concurrencies must contain positive integers")
+    elif len(set(args.concurrencies)) != len(args.concurrencies):
+        parser.error("--concurrencies must not contain duplicates")
+    elif args.repeats < 1:
+        parser.error("--repeats must be positive")
+    elif not is_tts and (
+        args.asr_model_path is not None or args.asr_concurrency is not None
+    ):
+        parser.error(
+            "--asr-model-path and --asr-concurrency apply only to TTS workloads"
+        )
+    elif args.asr_concurrency is not None and args.asr_concurrency < 1:
+        parser.error("--asr-concurrency must be positive")
+    elif args.max_samples is not None and args.max_samples < 1:
+        parser.error("--max-samples must be positive")
+    elif isinstance(WORKLOADS[args.workload], OmniWorkload) and any(
+        flag.startswith(argument.split("=")[0])
+        for argument in args.client_args
+        if argument.startswith("--")
+        for flag in OMNI_DRIVER_CLIENT_FLAGS
+    ):
+        parser.error(
+            "Omni client arguments must not override routing, output modality or request load"
+        )
+    elif is_tts and any(
+        flag.startswith(argument.split("=")[0])
+        for argument in args.client_args
+        if argument.startswith("--")
+        for flag in TTS_SERVER_CLIENT_FLAGS
+    ):
+        parser.error(
+            "TTS server options cannot be passed after --. Set engine options in the "
+            "--draft-config YAML under stages.<stage>.engine; select the YAML with "
+            "--draft-config. Server timeout and GPU cleanup are controlled by the sweep."
+        )
+    elif is_tts and any(
+        flag.startswith(argument.split("=")[0])
+        for argument in args.client_args
+        if argument.startswith("--")
+        for flag in TTS_DRIVER_CLIENT_FLAGS
+    ):
+        parser.error(
+            "TTS client arguments must not override sweep routing, workload, load or phase settings"
+        )
     elif any(
         # note (wilsonzheng0327): argparse expands an unambiguous prefix, so --max-conc would reach the client as --max-concurrency.
         flag.startswith(argument.split("=")[0])
@@ -254,6 +376,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ):
         parser.error(
             f"the client may not get {', '.join(DRIVER_CLIENT_FLAGS)} or an abbreviation of one: the sweep sets them itself, or they would change what it measures"
+        )
+    else:
+        pass
+    if is_tts:
+        args.asr_model_path = (
+            QWEN3_ASR_MODEL_PATH if args.asr_model_path is None else args.asr_model_path
+        )
+        args.asr_concurrency = (
+            DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
+            if args.asr_concurrency is None
+            else args.asr_concurrency
         )
     else:
         pass
@@ -277,7 +410,17 @@ def main() -> None:
         pass
     args.output_dir.mkdir(parents=True)
     config_paths = write_side_configs(
-        args.draft_config, args.output_dir, keep_prefix_cache=args.prefix_cache
+        args.draft_config,
+        args.output_dir,
+        model_path=model_path,
+        keep_prefix_cache=args.prefix_cache,
+    )
+    settings = LoadSettings(
+        concurrencies=args.concurrencies,
+        repeats=args.repeats,
+        warmup=args.warmup,
+        max_samples=args.max_samples,
+        client_arguments=args.client_args,
     )
     legs = []
     for index, letter in enumerate(args.order):
@@ -290,8 +433,32 @@ def main() -> None:
                 model_path=model_path,
                 server_config=config_paths[side],
                 args=args,
+                settings=settings,
             )
         )
+    workload = WORKLOADS[args.workload]
+    if isinstance(workload, TtsWorkload):
+        asr_port = args.port + len(args.order)
+        with managed_omni_server(
+            model_path=args.asr_model_path,
+            port=asr_port,
+            host=HOST,
+            log_file=args.output_dir / "asr_server.log",
+            wait_for_gpu_release=not args.skip_gpu_cleanup,
+        ):
+            for leg in legs:
+                logger.info(f"{leg.name}: scoring saved TTS audio")
+                leg.loads = measure_tts(
+                    workload,
+                    settings,
+                    port=asr_port,
+                    model_path=model_path,
+                    asr_model_path=args.asr_model_path,
+                    asr_concurrency=args.asr_concurrency,
+                    leg_dir=args.output_dir / leg.name,
+                )
+    else:
+        pass
     comparison = compare(legs, k_gain=K_GAIN)
     summary = render(
         comparison, legs, title=f"{args.draft_config.stem} on {args.workload}"
