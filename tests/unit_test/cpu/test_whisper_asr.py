@@ -35,13 +35,13 @@ def build_attention_arguments(
     )
 
 
-def test_whisper_accelerator_keeps_compile_and_async_decode(
+def test_whisper_accelerator_disables_compile_and_keeps_async_decode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(engine_builder, "current_platform", CUDAOmniPlatform())
     builder = whisper_builder()
 
-    assert builder.generation_defaults(dtype="float16")["enable_torch_compile"] is True
+    assert builder.generation_defaults(dtype="float16")["enable_torch_compile"] is False
     assert builder.extra_scheduler_kwargs()["enable_async_decode"] is True
 
 

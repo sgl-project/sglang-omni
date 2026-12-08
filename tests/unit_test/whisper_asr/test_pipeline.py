@@ -310,6 +310,7 @@ def test_whisper_breakable_prefill_graph_policy() -> None:
         {"disable_decode_cuda_graph": True},
         {"cuda_graph_backend_decode": "full"},
         {"cuda_graph_config": {"decode": {"backend": "full"}}},
+        {"enable_torch_compile": True},
     ],
 )
 def test_whisper_decode_graph_policy_reaches_server_args(
@@ -346,7 +347,15 @@ def test_whisper_decode_graph_policy_reaches_server_args(
     )
     resolved = resolved_view(server_args)
     assert resolved.device == platform.device_type
-    if explicit_overrides:
+    has_decode_override = any(
+        key in explicit_overrides
+        for key in (
+            "disable_decode_cuda_graph",
+            "cuda_graph_backend_decode",
+            "cuda_graph_config",
+        )
+    )
+    if has_decode_override:
         expected_decode = (
             "disabled"
             if explicit_overrides.get("disable_decode_cuda_graph") is True
@@ -356,7 +365,9 @@ def test_whisper_decode_graph_policy_reaches_server_args(
         expected_decode = "disabled" if platform.is_npu() else "full"
     assert resolved.cuda_graph_config.decode.backend == expected_decode
     assert resolved.cuda_graph_config.prefill.backend == "breakable"
-    assert resolved.enable_torch_compile is True
+    assert resolved.enable_torch_compile is bool(
+        explicit_overrides.get("enable_torch_compile", False)
+    )
     assert resolved.mem_fraction_static == 0.50
 
 
