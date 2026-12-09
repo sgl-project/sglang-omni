@@ -316,7 +316,7 @@ def execute_dual_gpu_run(
     extra_pytest_arguments: Sequence[str],
 ) -> int:
     """Run two shards across visible GPUs and follow with multi_gpu tests."""
-    shared_claim_directory = claim_directory().resolve()
+    shared_claim_directory = claim_directory()
     full_cpuset = os.environ.get("OMNI_CI_CPUSET", "").strip()
     if len(gpu_identifiers) >= 2:
         first_cpuset, second_cpuset = split_cpuset_halves(full_cpuset)

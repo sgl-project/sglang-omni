@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 import torch
-import torch.distributed as dist
 from safetensors.torch import save_file
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -54,13 +53,6 @@ SPECULATIVE_SERVER_ARGS: dict[str, dict[str, int]] = {
 }
 # Enough KV slots for one two-token turn of eight new tokens and too few for two.
 ONE_TURN_KV_SLOTS = 14
-
-
-def claim_tiny_engine_rendezvous_port() -> None:
-    if not dist.is_initialized():
-        os.environ["MASTER_PORT"] = str(claim_tcp_port())
-    else:
-        pass
 
 
 class TinyTextAdapter(ARSessionAdapter):
@@ -288,7 +280,7 @@ def create_tiny_plain_scheduler(
         disable_cuda_graph=True,
         enable_torch_compile=False,
     )
-    claim_tiny_engine_rendezvous_port()
+    os.environ["MASTER_PORT"] = str(claim_tcp_port())
     (
         tp_worker,
         tree_cache,
@@ -478,7 +470,7 @@ def create_tiny_session_scheduler(
         speculative_draft_model_path=draft_path,
         **SPECULATIVE_SERVER_ARGS.get(speculative_algorithm, {}),
     )
-    claim_tiny_engine_rendezvous_port()
+    os.environ["MASTER_PORT"] = str(claim_tcp_port())
     (
         tp_worker,
         tree_cache,

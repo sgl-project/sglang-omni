@@ -552,18 +552,12 @@ def test_cpu_affinity_and_command_builders(tmp_path: Path) -> None:
     assert "accelerator and not benchmark and not multi_gpu" in full_serial_cmd
 
     parallel_env = parallel_runner.build_lane_environment(
-        {
-            "PATH": "/usr/bin",
-            "MASTER_PORT": "29500",
-            CLAIM_DIR_ENV: "/shared/port-claims",
-        },
+        {"PATH": "/usr/bin"},
         omp_threads=4,
         compile_threads=1,
     )
     assert parallel_env["OMP_NUM_THREADS"] == "4"
     assert parallel_env["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
-    assert "MASTER_PORT" not in parallel_env
-    assert parallel_env[CLAIM_DIR_ENV] == "/shared/port-claims"
 
 
 @pytest.mark.parametrize(

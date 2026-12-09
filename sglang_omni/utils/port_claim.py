@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Cross-process localhost TCP port claims held through stable flock files."""
+"""Stable flock files reserve ports; cooperating processes in one TCP namespace share one
+claim directory and preserve its files while in use.
+
+Claims last until release or process exit. Stop legacy PID owners before switching; never run
+both allocators in one namespace.
+
+Unrelated processes can bind between the availability check and initialization.
+"""
 
 from __future__ import annotations
 
-import atexit
 import fcntl
 import os
 import socket
@@ -14,7 +20,7 @@ NCCL_PORT_BASE = 29500
 NCCL_PORT_SPAN = 400
 CLAIM_DIR_ENV = "SGLANG_OMNI_PORT_CLAIM_DIR"
 _CLAIM_DIR_NAME = "sglang-omni-port-claims"
-_HELD_CLAIMS: dict[Path, int] = {}
+_HELD_CLAIMS: dict[int, int] = {}
 
 
 def claim_tcp_port(
@@ -24,26 +30,19 @@ def claim_tcp_port(
     """Return a port in ``[base_port, base_port + span)`` that this process owns."""
     if span <= 0:
         raise ValueError(f"span must be positive, got {span}")
-    else:
-        pass
     directory = claim_directory()
     end_port = base_port + span
     for port in range(base_port, end_port):
         if try_claim(directory, port):
             return port
-        else:
-            pass
     raise RuntimeError(f"no free TCP port in [{base_port}, {end_port})")
 
 
 def release_tcp_port(port: int) -> None:
-    """Close this process's retained claim for port, if it has one."""
-    path = (claim_directory() / str(port)).resolve()
-    claim_fd = _HELD_CLAIMS.pop(path, None)
-    if claim_fd is not None:
-        os.close(claim_fd)
-    else:
-        pass
+    """Release a TCP port claim owned by this process."""
+    fd = _HELD_CLAIMS.pop(port, None)
+    if fd is not None:
+        os.close(fd)
 
 
 def claim_directory() -> Path:
@@ -57,33 +56,22 @@ def claim_directory() -> Path:
 
 
 def try_claim(directory: Path, port: int) -> bool:
-    path = (directory / str(port)).resolve()
-    if path in _HELD_CLAIMS:
+    if port in _HELD_CLAIMS:
         return False
-    else:
-        pass
-    claim_fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+    fd: int | None = os.open(directory / str(port), os.O_CREAT | os.O_RDWR, 0o644)
     try:
-        fcntl.flock(claim_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(claim_fd)
-        return False
-    except BaseException:
-        os.close(claim_fd)
-        raise
-
-    try:
-        if not port_is_bindable(port):
-            os.close(claim_fd)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
             return False
-        else:
-            pass
-    except BaseException:
-        os.close(claim_fd)
-        raise
-
-    _HELD_CLAIMS[path] = claim_fd
-    return True
+        if not port_is_bindable(port):
+            return False
+        _HELD_CLAIMS[port] = fd
+        fd = None
+        return True
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def port_is_bindable(port: int) -> bool:
@@ -97,15 +85,10 @@ def port_is_bindable(port: int) -> bool:
     return True
 
 
-def close_held_claims() -> None:
-    claim_descriptors = list(_HELD_CLAIMS.values())
+def _close_inherited_claims() -> None:  # noqa: leading-underscore
+    for fd in _HELD_CLAIMS.values():
+        os.close(fd)
     _HELD_CLAIMS.clear()
-    for claim_fd in claim_descriptors:
-        try:
-            os.close(claim_fd)
-        except OSError:
-            pass
 
 
-atexit.register(close_held_claims)
-os.register_at_fork(after_in_child=close_held_claims)
+os.register_at_fork(after_in_child=_close_inherited_claims)
