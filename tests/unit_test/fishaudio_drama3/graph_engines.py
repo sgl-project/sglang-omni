@@ -152,8 +152,8 @@ class GraphRecordingEngineBuilder(Drama3EngineBuilder):
             model_worker.model_runner.req_to_token_pool.size, torch.device(device)
         )
         sampling.sample_top_k_top_p = DrawRecorder(model, sampling.sample_top_k_top_p)
-        RadixAttention._eager_attention = eager_on_graph(
-            RadixAttention._eager_attention.__wrapped__,
+        RadixAttention._eager_attention = eager_on_graph(  # noqa: leading-underscore
+            RadixAttention._eager_attention.__wrapped__,  # noqa: leading-underscore
             on_capture=self.capture_break_recorder,
         )
         tower_prefill = model.model.tower_prefill
