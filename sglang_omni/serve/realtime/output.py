@@ -42,6 +42,9 @@ class TextFinished(ResponseEvent):
 class AudioDelta(ResponseEvent):
     item_id: str
     pcm: bytes
+    # Note (Junnan Li): A producer whose output runs on its own clock, such as audio paired with video frames, times the delta itself; otherwise the delta takes its unit's time.
+    t_start_ms: float | None = None
+    duration_ms: float | None = None
 
 
 @dataclass(frozen=True)
