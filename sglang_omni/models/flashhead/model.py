@@ -75,11 +75,13 @@ def rope_frequencies(dim: int, end: int = 1024) -> torch.Tensor:
     return torch.polar(torch.ones_like(freqs), freqs)
 
 
-def grid_rope(head_dim: int, frames: int, height: int, width: int) -> torch.Tensor:
+def grid_rope(
+    head_dim: int, frames: int, height: int, width: int
+) -> tuple[torch.Tensor, torch.Tensor]:
     half = head_dim // 2
     split = [half - 2 * (half // 3), half // 3, half // 3]
     f, h, w = (rope_frequencies(2 * n) for n in split)
-    return torch.cat(
+    rope = torch.cat(
         [
             f[:frames].view(frames, 1, 1, -1).expand(frames, height, width, -1),
             h[:height].view(1, height, 1, -1).expand(frames, height, width, -1),
@@ -87,12 +89,19 @@ def grid_rope(head_dim: int, frames: int, height: int, width: int) -> torch.Tens
         ],
         dim=-1,
     ).reshape(frames * height * width, 1, -1)
+    return rope.real.contiguous(), rope.imag.contiguous()
 
 
-def apply_rope(x: torch.Tensor, rope: torch.Tensor) -> torch.Tensor:
+def apply_rope(
+    x: torch.Tensor, rope: tuple[torch.Tensor, torch.Tensor]
+) -> torch.Tensor:
+    # Note (Junnan Li): The complex multiply written as real float64 arithmetic, so torch.compile
+    # can fuse it (Inductor cannot generate code for complex ops); the result is bit-identical.
     _, s, n, _ = x.shape
-    rotated = torch.view_as_complex(x[0].to(torch.float64).reshape(s, n, -1, 2))
-    return torch.view_as_real(rotated * rope).flatten(2).unsqueeze(0).to(x.dtype)
+    cos, sin = rope
+    a, b = x[0].to(torch.float64).reshape(s, n, -1, 2).unbind(-1)
+    rotated = torch.stack([a * cos - b * sin, a * sin + b * cos], dim=-1)
+    return rotated.flatten(2).unsqueeze(0).to(x.dtype)
 
 
 def attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
@@ -127,7 +136,9 @@ class Attention(nn.Module):
 
 
 class SelfAttention(Attention):
-    def forward(self, x: torch.Tensor, rope: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, x: torch.Tensor, rope: tuple[torch.Tensor, torch.Tensor]
+    ) -> torch.Tensor:
         b, s, _ = x.shape
         q = self.norm_q(self.q(x)).view(b, s, NUM_HEADS, -1)
         k = self.norm_k(self.k(x)).view(b, s, NUM_HEADS, -1)
@@ -169,7 +180,7 @@ class Block(nn.Module):
         x: torch.Tensor,
         context: torch.Tensor,
         t_mod: torch.Tensor,
-        rope: torch.Tensor,
+        rope: tuple[torch.Tensor, torch.Tensor],
     ) -> torch.Tensor:
         e = (self.modulation.to(dtype=t_mod.dtype) + t_mod).chunk(6, dim=1)
         x = x + self.self_attn(self.norm1(x) * (1 + e[1]) + e[0], rope) * e[2]
@@ -245,7 +256,7 @@ class FlashHeadTransformer(nn.Module):
         timestep: torch.Tensor,
         audio: torch.Tensor,
         reference: torch.Tensor,
-        rope: torch.Tensor,
+        rope: tuple[torch.Tensor, torch.Tensor],
     ) -> torch.Tensor:
         x = self.patch_embedding(torch.cat([x, reference], dim=1))
         grid = x.shape[2:]
@@ -363,7 +374,10 @@ class FlashHeadModel:
             VIDEO_SIZE // SPATIAL_STRIDE,
             VIDEO_SIZE // SPATIAL_STRIDE,
         )
-        self.rope = grid_rope(DIM // NUM_HEADS, *self.latent_shape[1:]).to(device)
+        self.rope = tuple(
+            table.to(device)
+            for table in grid_rope(DIM // NUM_HEADS, *self.latent_shape[1:])
+        )
         with torch.device("meta"):
             self.transformer = FlashHeadTransformer()
         weights = load_file(
