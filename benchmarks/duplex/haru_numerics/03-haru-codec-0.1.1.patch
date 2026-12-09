@@ -1,0 +1,21 @@
+--- a/haru/codec_triton/kernels.py
++++ b/haru/codec_triton/kernels.py
+@@ -325,7 +325,8 @@
+             a = tl.load(xb + start[:, None] * C_IN + kk[None, :])
+             acc += tl.dot(a, tl.load(w_ptr + kk[:, None] * C_OUT + o[None, :]))
+     else:
+-        for k0 in range(0, KC, BK):
++        # Pipelining both masked input loads can change replay results on Hopper.
++        for k0 in tl.range(0, KC, BK, num_stages=1):
+             kk = k0 + tl.arange(0, BK)
+             f = start[:, None] + kk[None, :] // C_IN
+             i = kk[None, :] % C_IN
+--- a/haru/__init__.py
++++ b/haru/__init__.py
+@@ -4,5 +4,5 @@
+ from .models import HaruModel, load_model
+ from .session import DuplexConfig, DuplexSession, Frame
+ 
+-__version__ = "0.1.1"
++__version__ = "0.1.1+haru.p26"
+ __all__ = ["DuplexConfig", "DuplexSession", "Frame", "HaruConfig", "HaruModel", "load_model"]
