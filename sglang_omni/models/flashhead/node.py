@@ -50,8 +50,9 @@ class FlashHeadStageConfig(ChunkRendererStageConfig):
                 f"stage {self.name} needs factory.portrait, the path of the picture to animate"
             )
         else:
+            # note (ratish): verify() reads none of a JPEG's pixel data, so the picture is decoded here and one cut short fails before any service starts.
             with Image.open(self.factory.portrait) as picture:
-                picture.verify()
+                picture.load()
 
     def session_ports(self) -> SessionPorts:
         return SessionPorts(

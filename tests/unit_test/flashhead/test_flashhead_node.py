@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 from PIL import Image, UnidentifiedImageError
@@ -124,4 +125,20 @@ def test_a_stage_without_a_readable_portrait_fails_before_launch(tmp_path):
     stage.check_launch_inputs()
     portrait.write_bytes(b"not a picture")
     with pytest.raises(UnidentifiedImageError):
+        stage.check_launch_inputs()
+
+
+def test_a_portrait_cut_short_fails_before_launch(tmp_path):
+    """A JPEG that ends inside its pixel data is refused by the launch check."""
+    stage = ConfigManager.from_file(
+        str(profile_with_speech_video(tmp_path, SPEECH_VIDEO_FACTORY))
+    ).config.stage_named(FLASHHEAD_STAGE)
+    portrait = tmp_path / "portrait.jpg"
+    pixels = np.random.default_rng(0).integers(0, 256, (256, 256, 3), dtype=np.uint8)
+    Image.fromarray(pixels).save(portrait, quality=95)
+    stage.factory.portrait = str(portrait)
+    stage.check_launch_inputs()
+    whole = portrait.read_bytes()
+    portrait.write_bytes(whole[: len(whole) // 2])
+    with pytest.raises(OSError, match="truncated"):
         stage.check_launch_inputs()
