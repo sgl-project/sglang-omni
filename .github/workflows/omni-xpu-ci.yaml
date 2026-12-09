@@ -34,7 +34,8 @@ run-name: >-
 # PR source at /workspace/sglang-omni-pr
 # and refreshes the editable install so tests always exercise PR code, runs
 # the container with ZE_AFFINITY_MASK resolved from the runner-scoped env
-# $XPU_CI_MASK (defaults to "6,7" if unset), then runs the XPU unit tests
+# $XPU_CI_MASK (defaults to "6,7" if unset), then runs the XPU unit tests and
+# the tests of each model label that resolve_ci_labels.py maps to XPU tests,
 # and unconditionally removes the container and the run-owned image tag on completion.
 # Baking a distinct $XPU_CI_MASK into each runner process on a multi-card
 # host lets several runners share the machine and claim disjoint L0 card
@@ -122,6 +123,7 @@ jobs:
       approved: ${{ steps.approval.outputs.approved }}
       exact_sha: ${{ github.event_name == 'pull_request_target' && (steps.approval.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || steps.approval.outputs.head_sha }}
       run_intel_xpu: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.plan.outputs.run_intel_xpu }}
+      intel_xpu_test_paths: ${{ steps.plan.outputs.intel_xpu_test_paths }}
     steps:
       - name: Fetch latest PR gate state
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
@@ -324,6 +326,18 @@ jobs:
               tests/unit_test/nemotron3_5_asr/test_model_runner.py \
               tests/unit_test/fishaudio_drama3/test_gdn_prefill_graph.py \
               tests/unit_test/qwen3_asr/test_encoder_cuda_graph.py -v -x
+
+      - name: Run model tests
+        if: needs.preflight.outputs.intel_xpu_test_paths != ''
+        timeout-minutes: 15
+        shell: bash
+        env:
+          INTEL_XPU_TEST_PATHS: ${{ needs.preflight.outputs.intel_xpu_test_paths }}
+        run: |
+          set -euxo pipefail
+          read -ra test_paths <<< "${INTEL_XPU_TEST_PATHS}"
+          docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
+            pytest "${test_paths[@]}" -v -x
 
       - name: Cleanup container and image
         if: always()
