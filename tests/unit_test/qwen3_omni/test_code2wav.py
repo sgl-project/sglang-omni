@@ -2672,6 +2672,8 @@ def test_eager_slot_expansion_leaves_room_for_real_decodes(
     )
     assert baseline.codec_pool is not None
     slot_bytes = baseline.codec_pool.bytes_per_slot
+    # Warm up one-time CUDA workspaces so baseline and expanded measure the same decode peak.
+    measure_decode_peak(baseline)
     baseline_workspace_bytes = measure_decode_peak(baseline)
     assert baseline_workspace_bytes > 0
     del baseline
@@ -2698,7 +2700,8 @@ def test_eager_slot_expansion_leaves_room_for_real_decodes(
             ("stage_peak_bytes", peak_bytes),
         ]
     )
-    assert slots_used > default_slots
+    assert default_slots < slots_used < target_slots
+    assert workspace_bytes > 0
     assert peak_bytes <= stage_budget_bytes, (
         f"{slots_used} slots plus eager decode used {peak_bytes} bytes against a "
         f"{stage_budget_bytes}-byte budget"

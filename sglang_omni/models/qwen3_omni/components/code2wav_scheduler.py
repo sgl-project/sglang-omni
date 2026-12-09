@@ -39,9 +39,6 @@ from sglang_omni.models.qwen3_omni.components.codec_state_pool import (
     CodecStatePool,
     CodecStateSpec,
 )
-from sglang_omni.models.qwen3_omni.components.incremental_codec import (
-    conv_stack_state_layout,
-)
 from sglang_omni.models.qwen3_omni.payload_types import NO_SPEECH, UNIT_FORMAT
 from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.event_recorder import emit as _emit_event
@@ -1459,8 +1456,9 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
 
 
 def fit_codec_state_slots(
-    model: Qwen3OmniCode2Wav,
+    spec: CodecStateSpec,
     *,
+    dtype: torch.dtype,
     device: torch.device,
     total_gpu_memory_fraction: float | None,
     model_footprint_bytes: int,
@@ -1489,18 +1487,8 @@ def fit_codec_state_slots(
     )
     # note (xiyouzhi): leave half the post-model budget for graph capture or eager activations.
     available_pool_bytes = usable_bytes // 2
-    transformer = model.pre_transformer.transformer
-    conv_histories, transconv_overlaps = conv_stack_state_layout(model)
-    spec = CodecStateSpec(
-        conv_histories=tuple(conv_histories),
-        transconv_overlaps=tuple(transconv_overlaps),
-        num_layers=len(transformer.layers),
-        num_key_value_heads=transformer.config.num_key_value_heads,
-        head_dim=transformer.layers[0].self_attn.head_dim,
-        retained_context=transformer.window_size - 1,
-    )
     available_pool_slots = available_pool_bytes // spec.bytes_per_slot(
-        ring_frames=spec.retained_context + stream_chunk_size, dtype=model.dtype
+        ring_frames=spec.retained_context + stream_chunk_size, dtype=dtype
     )
     # note (xiyouzhi): n serving slots use min(2 * n, n + max_capture_slots) pool slots.
     fitted_slots = min(
@@ -1592,7 +1580,10 @@ def create_code2wav_scheduler(
     else:
         serving_slots = requested_slots = default_codec_state_slots
     has_slot_codec = serving_slots > 0 and Qwen3OmniIncrementalCodec.supports(model)
-    is_automatic_expansion = has_slot_codec and requested_slots > serving_slots
+    incremental_codec = Qwen3OmniIncrementalCodec(model) if has_slot_codec else None
+    is_automatic_expansion = (
+        incremental_codec is not None and requested_slots > serving_slots
+    )
     if enable_cuda_graph or (
         is_automatic_expansion
         and total_gpu_memory_fraction is not None
@@ -1604,9 +1595,10 @@ def create_code2wav_scheduler(
         )
     else:
         model_footprint_bytes = 0
-    if is_automatic_expansion:
+    if incremental_codec is not None and is_automatic_expansion:
         serving_slots = fit_codec_state_slots(
-            model,
+            incremental_codec.spec,
+            dtype=model.dtype,
             device=concrete_device,
             total_gpu_memory_fraction=total_gpu_memory_fraction,
             model_footprint_bytes=model_footprint_bytes,
@@ -1633,7 +1625,6 @@ def create_code2wav_scheduler(
         )
     else:
         pass
-    incremental_codec = Qwen3OmniIncrementalCodec(model) if has_slot_codec else None
     can_rollback_expansion = (
         has_slot_codec
         and is_automatic_expansion
