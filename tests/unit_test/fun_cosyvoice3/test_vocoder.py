@@ -18,6 +18,10 @@ import torch.nn.functional as F
 
 from sglang_omni.client.client import Client
 from sglang_omni.models.fun_cosyvoice3 import stages
+from sglang_omni.models.fun_cosyvoice3.config import (
+    FUN_COSYVOICE3_DEFAULT_FLOW_CUDA_GRAPH_CAPTURE_SHAPES,
+    FunCosyVoice3PipelineConfig,
+)
 from sglang_omni.models.fun_cosyvoice3.engine_builder import FunCosyVoice3EngineBuilder
 from sglang_omni.models.fun_cosyvoice3.hift_channels_last import ChannelsLastHiftDecode
 from sglang_omni.models.fun_cosyvoice3.hift_cuda_graph import HiftDecodeCudaGraphRunner
@@ -933,6 +937,7 @@ def test_create_vocoder_executor_defaults_batch_for_real_lengths(monkeypatch) ->
         enable_flow_prefix_cuda_graph=True,
         enable_flow_whole_history_cuda_graph=True,
         enable_dit_fused_rope=False,
+        enable_hift_cuda_graph=False,
     )
 
     assert scheduler.max_batch_cost == stages.DEFAULT_FLOW_BATCH_ADMISSION_FRAMES
@@ -1118,6 +1123,10 @@ def test_vocoder_installs_fused_rope_before_compile_and_capture(
     monkeypatch.setattr(stages, "install_dit_fused_rope", install_fused_rope)
     monkeypatch.setattr(stages, "compile_dit_backbone", compile_estimator)
     monkeypatch.setattr(stages, "FlowCudaGraphRunner", RecordingGraphRunner)
+    # Force the padded DiT route: the packed route skips both
+    # `compile_dit_backbone` and `FlowCudaGraphRunner` (the compiled estimator
+    # underlies merge/solve only, not decode).
+    monkeypatch.setattr(stages, "supports_ragged_attention", lambda device: False)
     stages.create_vocoder_executor(
         "model",
         device="cuda",
@@ -1129,6 +1138,7 @@ def test_vocoder_installs_fused_rope_before_compile_and_capture(
         enable_dit_torch_compile=True,
         enable_flow_cuda_graph=True,
         flow_cuda_graph_capture_shapes=((1, 16),),
+        enable_hift_cuda_graph=False,
     )
     assert accelerator_operations == ["fusion", "compile", "graph"]
 
@@ -1167,6 +1177,7 @@ def test_vocoder_routes_fused_rope_by_device_dtype_and_flag(
         enable_dit_fused_rope=enable_fusion,
         enable_dit_torch_compile=False,
         enable_flow_cuda_graph=False,
+        enable_hift_cuda_graph=False,
     )
     expected_estimators = (
         [fake_vocoder_flow.decoder.estimator] if should_install_fused_rope else []
@@ -1206,6 +1217,7 @@ def create_scheduler_recording_native_compile(
         enable_flow_whole_history_cuda_graph=True,
         enable_dit_fused_rope=False,
         **kwargs,
+        enable_hift_cuda_graph=False,
     )
     return compiled, scheduler
 
@@ -1383,6 +1395,7 @@ def test_create_vocoder_executor_skips_the_padded_dit_startup_on_the_packed_rout
         enable_flow_prefix_cuda_graph=False,
         enable_flow_whole_history_cuda_graph=False,
         enable_hift_cuda_graph=False,
+        enable_dit_fused_rope=False,
     )
 
     assert "runner_create" not in startup_events
@@ -1460,6 +1473,7 @@ def test_create_vocoder_executor_packs_buffered_flow_only_on_ragged_attention(
         enable_hift_cuda_graph=False,
         enable_dit_torch_compile=False,
         enable_flow_estimator_trt=enable_flow_estimator_trt,
+        enable_dit_fused_rope=False,
     )
 
     assert scheduler.vocoder.flow.is_buffered_packed is is_buffered_packed
@@ -1912,6 +1926,7 @@ def test_prefix_pool_leaves_the_runtime_headroom_and_the_largest_step(
         flow_batch_admission_frames=3,
         enable_dit_torch_compile=False,
         total_gpu_memory_fraction=vocoder_fraction,
+        enable_dit_fused_rope=False,
     )
 
     assert events == [
@@ -2015,6 +2030,7 @@ def test_a_share_that_holds_no_block_serves_without_the_prefix_cache(
         enable_hift_cuda_graph=False,
         enable_dit_torch_compile=False,
         total_gpu_memory_fraction=load_bytes / 2**35,
+        enable_dit_fused_rope=False,
     )
 
     assert scheduler.vocoder.flow.prefix_pool is None
@@ -2045,6 +2061,7 @@ def test_a_cpu_vocoder_serves_without_the_default_prefix_cache(
         enable_flow_whole_history_cuda_graph=True,
         enable_hift_cuda_graph=False,
         enable_dit_torch_compile=False,
+        enable_dit_fused_rope=False,
     )
 
     assert scheduler.vocoder.flow.prefix_pool is None
@@ -2170,16 +2187,16 @@ def test_pipeline_config_sets_flow_batch_admission_by_default() -> None:
         "flow_merge_pad_budget_percent": 25.0,
         "flow_cuda_graph_capture_shapes": FUN_COSYVOICE3_DEFAULT_FLOW_CUDA_GRAPH_CAPTURE_SHAPES,
         "max_batch_size": 16,
-        "max_batch_wait_ms": 30,
+        "max_batch_wait_ms": 30.0,
         "enable_flow_cuda_graph": True,
         "enable_flow_prefix_cuda_graph": True,
         "enable_flow_whole_history_cuda_graph": True,
+        "enable_hift_cuda_graph": True,
         "enable_flow_estimator_trt": False,
         "enable_dit_fused_rope": True,
         "token_hop_len": 25,
         "token_max_hop_len": 100,
         "disable_hop_growth": False,
-        "flow_prefix_cache_gb": 24.0,
     }
 
 

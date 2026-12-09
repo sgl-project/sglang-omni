@@ -210,7 +210,9 @@ def test_fun_cosyvoice3_config_and_registry_contract() -> None:
     # they are validated eagerly rather than passing through as extras.
     assert vocoder.factory.max_batch_size == 16
     assert vocoder.factory.max_batch_wait_ms == 30
-    assert vocoder.factory.enable_dit_fused_rope is True
+    # enable_dit_fused_rope is a free-form factory extra on the generic
+    # FactoryArgs, so it passes through to the vocoder factory unvalidated.
+    assert vocoder.factory.model_extra["enable_dit_fused_rope"] is True
     assert vocoder.factory.model_extra == {
         "flow_batch_admission_frames": 8000,
         "flow_merge_max_gap_frames": 384,
@@ -221,6 +223,7 @@ def test_fun_cosyvoice3_config_and_registry_contract() -> None:
         "enable_flow_whole_history_cuda_graph": True,
         "enable_hift_cuda_graph": True,
         "enable_flow_estimator_trt": False,
+        "enable_dit_fused_rope": True,
         "token_hop_len": 25,
         "token_max_hop_len": 100,
         "disable_hop_growth": False,
@@ -259,11 +262,13 @@ def test_fun_cosyvoice3_flow_factory_overrides_use_typed_path() -> None:
         "enable_flow_cuda_graph": True,
         "enable_flow_prefix_cuda_graph": True,
         "enable_flow_whole_history_cuda_graph": True,
+        "enable_hift_cuda_graph": True,
         "enable_flow_estimator_trt": False,
+        "enable_dit_fused_rope": True,
         "token_hop_len": 25,
         "token_max_hop_len": 100,
         "disable_hop_growth": False,
-        "flow_prefix_cache_gb": 24.0,
+        "flow_prefix_cache_gb": None,
     }
     args = resolve_stage_typed_kwargs(vocoder)
     assert args["flow_batch_admission_frames"] == 4000

@@ -12,6 +12,7 @@ from sglang_omni.config import (
     StageConfig,
 )
 from sglang_omni.config.schema import stage_process_name
+from sglang_omni.platforms import current_platform
 
 _PKG = "sglang_omni.models.fun_cosyvoice3"
 
@@ -156,6 +157,7 @@ class FunCosyVoice3PipelineConfig(PipelineConfig):
                 # CUDA Graph and DiT torch.compile are on by default. TensorRT stays opt-in;
                 # stage_factory_kwargs sets the compile default.
                 enable_flow_estimator_trt=False,
+                enable_dit_fused_rope=True,
                 token_hop_len=25,
                 token_max_hop_len=100,
                 disable_hop_growth=False,
@@ -223,7 +225,7 @@ class FunCosyVoice3PipelineConfig(PipelineConfig):
         reject_conflicting_dit_accelerators(
             enable_dit_torch_compile=bool(extras.get("enable_dit_torch_compile")),
             enable_flow_estimator_trt=bool(extras.get("enable_flow_estimator_trt")),
-            enable_dit_fused_rope=vocoder.factory.enable_dit_fused_rope,
+            enable_dit_fused_rope=bool(extras.get("enable_dit_fused_rope", True)),
         )
 
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool | str]:
