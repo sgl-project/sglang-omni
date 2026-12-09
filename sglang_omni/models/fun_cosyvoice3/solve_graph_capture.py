@@ -12,7 +12,7 @@ from typing import Protocol
 
 import torch
 from sglang.srt.model_executor.runner.base_cuda_graph_runner import freeze_gc
-from sglang.srt.utils.common import get_available_gpu_memory
+from sglang.srt.utils import get_available_gpu_memory
 
 from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
 

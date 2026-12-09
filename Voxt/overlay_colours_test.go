@@ -97,11 +97,29 @@ func TestOverlayColours(t *testing.T) {
 		t.Fatalf("light face over material %+v", native.style)
 	}
 	state := buildSettingsOverlayViewState(i18n.CurrentTranslator(), a.prefs.Overlay)
-	if state.Colors != 0 || len(state.ColorsOptions) != 2 {
+	if state.Colors != 0 || len(state.ColorsOptions) != 3 {
 		t.Fatalf("settings colours %d of %q", state.Colors, state.ColorsOptions)
 	}
 
-	a.updateSettings(func(s *settings.Settings) { s.Overlay.Dark = true })
+	// wall 181: As Appearance, the default, follows a dark theme, and the
+	// system's when the theme follows the system.
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.Theme = settings.ThemeDark })
+	if !a.currentSessionOverlayLayout().DarkFace || !a.boxViewState().DarkFace {
+		t.Fatal("the overlays did not follow the dark Appearance theme")
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.Theme = settings.ThemeSystem })
+	if a.currentSessionOverlayLayout().DarkFace {
+		t.Fatal("the overlays stayed dark after the theme went back to a light system")
+	}
+	a.systemDark = true
+	a.resolveOverlayFace()
+	if !a.currentSessionOverlayLayout().DarkFace {
+		t.Fatal("the overlays did not follow the dark system")
+	}
+	a.systemDark = false
+	a.resolveOverlayFace()
+
+	a.updateSettings(func(s *settings.Settings) { s.Overlay.Face = settings.FaceDark })
 	layout = a.currentSessionOverlayLayout()
 	dark := tok(overlayTheme(layout.Palette, layout.DarkFace))
 	if !layout.DarkFace || !a.boxViewState().DarkFace {
@@ -115,7 +133,7 @@ func TestOverlayColours(t *testing.T) {
 		t.Fatalf("dark face over material %+v", native.style)
 	}
 	form := overlayForm{colors: buildSettingsOverlayViewState(i18n.CurrentTranslator(), a.prefs.Overlay).Colors}
-	if !form.overlay().Dark {
+	if form.overlay().Face != settings.FaceDark {
 		t.Fatal("the settings form should keep Dark")
 	}
 }

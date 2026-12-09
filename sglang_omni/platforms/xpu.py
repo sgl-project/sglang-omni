@@ -82,6 +82,9 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
     def enable_zonos2_torch_compile(self) -> bool:
         return False
 
+    def decodes_draft_synchronously(self) -> bool:
+        return True
+
     def supports_fp8_moe(self) -> bool:
         return False
 
@@ -112,6 +115,11 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
         return (SDPBackend.FLASH_ATTENTION, SDPBackend.MATH)
 
     def supports_graph_captured_fft(self) -> bool:
+        return False
+
+    def supports_graph_captured_gdn_extend(self) -> bool:
+        # Level Zero loses the device in chunk_gated_delta_rule_fwd_h on Drama 3's
+        # 512-token bucket, at the table's zero-length padding sequences.
         return False
 
     def supports_graph_captured_host_read(self) -> bool:

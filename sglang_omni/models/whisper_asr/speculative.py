@@ -25,8 +25,9 @@ from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.tp_worker import TpModelWorker
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
-from sglang.srt.mem_cache.kv_index_translator import KVIndexTranslator
-from sglang.srt.mem_cache.kv_loc_plan import IdSpaceKind, KVLocPlan
+from sglang.srt.mem_cache.kv.alloc.id_space import IdSpaceKind, WindowRead
+from sglang.srt.mem_cache.kv.alloc.iteration_ids import IterationIds
+from sglang.srt.mem_cache.kv.alloc.runner_ids import RunnerIds
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.model_executor.forward_batch_info import (
     CaptureHiddenMode,
@@ -43,8 +44,10 @@ from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker, EagleDraftWorkerBase
 from sglang.srt.speculative.dflash_info import DFlashVerifyInput
 from sglang.srt.speculative.eagle_info import EagleDraftInput
+from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 from sglang.srt.speculative.spec_info import SpecInput, SpeculativeAlgorithm
 from sglang.srt.speculative.spec_utils import draft_pp_context
+from sglang.srt.utils import is_flashinfer_available
 from torch import nn
 from transformers import WhisperConfig
 
@@ -63,6 +66,18 @@ from sglang_omni.models.whisper_asr.timestamp_logit_processor import (
     timestamp_state_after,
 )
 from sglang_omni.speculative.target_worker import SpeculativeTargetWorker
+
+if is_flashinfer_available():
+    from flashinfer import (
+        BatchPrefillWithPagedKVCacheWrapper,
+        BatchPrefillWithRaggedKVCacheWrapper,
+    )
+    from sglang.srt.layers.attention.flashinfer_backend import (
+        FlashInferIndicesUpdaterPrefill,
+        MultiItemScoringParams,
+    )
+else:
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +150,8 @@ class WhisperDraftForCausalLM(WhisperForConditionalGeneration):
         self.start_layer = 0
         self.end_layer = int(config.decoder_layers) * 2
         self.encoder_graph_runner = None
+        # note (zhumengzhiren): the shared forward reads this, and only the target scores <|startoftranscript|>.
+        self.start_of_transcript = None
         # note (wilsonzheng0327): the worker points this at the target's encoder.
         self.target_encoder: AudioEncoder | None = None
 
@@ -158,19 +175,24 @@ class WhisperVerifyInput(DFlashVerifyInput):
     Cross-attention reads the encoder slots alone, so its lengths are not widened by the chain.
     """
 
+    kv_start_idx: torch.Tensor | None = None
+
     def generate_attn_arg_prefill(
         self,
         *,
         req_pool_indices: torch.Tensor,
         paged_kernel_lens: torch.Tensor,
         paged_kernel_lens_sum: int,
-        translator: KVIndexTranslator,
-        plan: KVLocPlan,
-        kv_start_idx: torch.Tensor | None = None,
+        runner_ids: RunnerIds,
+        plan: IterationIds,
         kv_indices_buf: torch.Tensor | None = None,
         kind: IdSpaceKind = IdSpaceKind.FULL,
+        window: WindowRead | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        assert kv_start_idx is not None, "a Whisper verify row starts at a KV column"
+        assert (
+            self.kv_start_idx is not None
+        ), "a Whisper verify row starts at a KV column"
+        assert window is None
         device = req_pool_indices.device
         batch_size = req_pool_indices.numel()
         query_indptr = torch.arange(
@@ -183,7 +205,7 @@ class WhisperVerifyInput(DFlashVerifyInput):
         # note (wilsonzheng0327): self-attention rows start past the encoder slots and
         # cross-attention rows at 0, CUDA graph padding rows included.
         kv_lengths = torch.where(
-            kv_start_idx > 0,
+            self.kv_start_idx > 0,
             paged_kernel_lens + self.draft_token_num,
             paged_kernel_lens,
         )
@@ -198,16 +220,75 @@ class WhisperVerifyInput(DFlashVerifyInput):
                 device=device,
             )
         )
-        translator.pack_read_stream(
+        runner_ids.pack_read_stream(
             plan,
             req_pool_indices=req_pool_indices,
             seq_lens=kv_lengths,
             indptr=kv_indptr,
             out=kv_indices,
-            kv_start_idx=kv_start_idx,
+            kv_start_idx=self.kv_start_idx,
             kind=kind,
         )
         return kv_indices, kv_indptr, query_indptr, None
+
+
+def wrap_call_begin_forward(updater: FlashInferIndicesUpdaterPrefill) -> None:
+    """Hand each call's KV start index to the Whisper verify input it plans."""
+    upstream_call_begin_forward = updater.call_begin_forward
+
+    # note (ratish): called once per attention wrapper with no start index; self-attention
+    # reads the row past the encoder slots, cross-attention from column 0.
+    def call_begin_forward(
+        wrapper_ragged: BatchPrefillWithRaggedKVCacheWrapper,
+        wrapper_paged: BatchPrefillWithPagedKVCacheWrapper,
+        req_pool_indices: torch.Tensor,
+        paged_kernel_lens: torch.Tensor,
+        paged_kernel_lens_sum: int,
+        seq_lens: torch.Tensor,
+        prefix_lens: torch.Tensor | None,
+        kv_start_idx: torch.Tensor,
+        kv_indptr: torch.Tensor,
+        qo_indptr: torch.Tensor,
+        use_ragged: bool,
+        spec_info: SpecInput | None,
+        use_sliding_window_kv_pool: bool = False,
+        fixed_split_size: int | None = None,
+        multi_item_params: MultiItemScoringParams | None = None,
+        cross_attention_custom_mask: torch.Tensor | None = None,
+        seq_lens_cpu: torch.Tensor | None = None,
+        custom_kv_indices: torch.Tensor | None = None,
+        window: WindowRead | None = None,
+        *,
+        plan: IterationIds,
+    ) -> None:
+        if isinstance(spec_info, WhisperVerifyInput):
+            spec_info.kv_start_idx = kv_start_idx
+        else:
+            pass
+        return upstream_call_begin_forward(
+            wrapper_ragged,
+            wrapper_paged,
+            req_pool_indices,
+            paged_kernel_lens,
+            paged_kernel_lens_sum,
+            seq_lens,
+            prefix_lens,
+            kv_start_idx,
+            kv_indptr,
+            qo_indptr,
+            use_ragged,
+            spec_info,
+            use_sliding_window_kv_pool,
+            fixed_split_size,
+            multi_item_params,
+            cross_attention_custom_mask,
+            seq_lens_cpu,
+            custom_kv_indices,
+            window,
+            plan=plan,
+        )
+
+    updater.call_begin_forward = call_begin_forward
 
 
 def check_shared_encoder(
@@ -241,28 +322,24 @@ def check_shared_encoder(
         pass
 
 
-def install_verify_graph_input(
-    target_runner: ModelRunner, draft_token_num: int
-) -> None:
+class WhisperVerifyGraphRunner(DecodeCudaGraphRunner):
     """Capture the target's verify graphs with the verify input its replays carry.
 
     SGLang captures a STANDALONE target with EAGLE's tree-mask verify input, and this worker verifies an unmasked causal chain.
     """
-    upstream_get_spec_info = DecodeCudaGraphRunner.get_spec_info
 
-    def get_spec_info(runner: DecodeCudaGraphRunner, num_tokens: int) -> SpecInput:
-        if runner.model_runner is target_runner:
-            return WhisperVerifyInput(
-                draft_token=None,
-                positions=None,
-                draft_token_num=draft_token_num,
-                custom_mask=None,
-                capture_hidden_mode=CaptureHiddenMode.NULL,
-            )
-        else:
-            return upstream_get_spec_info(runner, num_tokens)
-
-    DecodeCudaGraphRunner.get_spec_info = get_spec_info
+    def get_spec_info(
+        self,
+        num_tokens: int,
+        ragged_verify_layout: RaggedVerifyLayout | None = None,
+    ) -> SpecInput:
+        return WhisperVerifyInput(
+            draft_token=None,
+            positions=None,
+            draft_token_num=self.speculative_num_draft_tokens,
+            custom_mask=None,
+            capture_hidden_mode=CaptureHiddenMode.NULL,
+        )
 
 
 class WhisperDraftWorker(EagleDraftWorkerBase):
@@ -515,8 +592,9 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
         # note (wilsonzheng0327): the draft decodes plainly, so it captures plain
         # decode graphs rather than EAGLE draft graphs.
         self.draft_runner.spec_algorithm = SpeculativeAlgorithm.NONE
-        install_verify_graph_input(
-            target_worker.model_runner, self.speculative_num_draft_tokens
+        # note (ratish): set on this target's runner alone, so no other runner of the process captures with it and nothing outlives the runner.
+        target_worker.model_runner._decode_cuda_graph_runner_cls = (  # noqa: leading-underscore  # upstream name
+            lambda: WhisperVerifyGraphRunner
         )
         target_model = target_worker.model_runner.model
         draft_model = self.draft_runner.model
@@ -529,6 +607,13 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
         self.previous_token_ids: torch.Tensor | None = None
         self.draft_graphs: list[DraftDecodeGraph] = []
         self.timestamp_draft_graphs: list[DraftDecodeGraph] = []
+
+    def init_attention_backends(self) -> None:
+        super().init_attention_backends()
+        wrap_call_begin_forward(
+            self.target_worker.model_runner.attn_backend.indices_updater_prefill
+        )
+        wrap_call_begin_forward(self.draft_runner.attn_backend.indices_updater_prefill)
 
     def alloc_memory_pool(
         self,
@@ -751,7 +836,8 @@ class WhisperSpeculativeWorker(BaseSpecWorker):
         step = copy.copy(batch)
         step.forward_mode = forward_mode
         step.input_ids = token_ids.reshape(-1)
-        step.out_cache_loc = slots.reshape(-1)
+        # note (ratish): one column of the slot table is a strided view, and the KV write reads locations by flat offset.
+        step.out_cache_loc = slots.reshape(-1).contiguous()
         step.seq_lens = batch.seq_lens + offset
         step.seq_lens_cpu = batch.seq_lens_cpu + offset
         step.seq_lens_sum = int(step.seq_lens_cpu.sum())
