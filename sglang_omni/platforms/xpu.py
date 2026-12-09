@@ -117,6 +117,11 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
     def supports_graph_captured_fft(self) -> bool:
         return False
 
+    def supports_graph_captured_gdn_extend(self) -> bool:
+        # Level Zero loses the device in chunk_gated_delta_rule_fwd_h on Drama 3's
+        # 512-token bucket, at the table's zero-length padding sequences.
+        return False
+
     def supports_graph_captured_host_read(self) -> bool:
         # Note (siju): a host read inside a capture raises on XPU, which is what
         # the Mimi encoder's mask helper does.

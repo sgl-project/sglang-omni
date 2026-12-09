@@ -13,21 +13,33 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// peakChat counts how many of its requests run at once; each takes a
-// moment, and a summary request answers with a summary.
+// peakChat counts how many of its requests run at once: a request stays
+// until want of them do (one that waits 2 s in vain lets them all go, and
+// the peak then fails the test). A summary request answers with a summary.
 type peakChat struct {
 	mu        sync.Mutex
 	now, peak int
-	n         int
+	n, want   int
+	once      sync.Once
+	full      chan struct{}
 }
+
+func newPeakChat(want int) *peakChat { return &peakChat{want: want, full: make(chan struct{})} }
 
 func (p *peakChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
 	p.mu.Lock()
 	p.now++
 	p.n++
 	p.peak = max(p.peak, p.now)
+	if p.now >= p.want {
+		p.once.Do(func() { close(p.full) })
+	}
 	p.mu.Unlock()
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-p.full:
+	case <-time.After(2 * time.Second):
+		p.once.Do(func() { close(p.full) })
+	}
 	p.mu.Lock()
 	p.now--
 	p.mu.Unlock()
@@ -53,7 +65,7 @@ func TestCorrectionBatchesTogether(t *testing.T) {
 				segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Text: fmt.Sprintf("Box %d", i)})
 			}
 			m, _, _ := correctFixture(t, segs...)
-			chat := &peakChat{}
+			chat := newPeakChat(c.want)
 			m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
 			m.cfg.LLMIsLocal = func(string) bool { return c.local }
 			m.cfg.Together = func() int { return 3 }
@@ -75,7 +87,7 @@ func TestCorrectionBatchesTogether(t *testing.T) {
 func TestSummaryWindowsTogether(t *testing.T) {
 	transcript := strings.TrimSpace(strings.Repeat("Box ships today and the team agrees on it.\n", 200)) // 8600 characters
 	for _, together := range []int{1, 3} {
-		chat := &peakChat{}
+		chat := newPeakChat(together)
 		if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 2000, together); err != nil {
 			t.Fatal(err)
 		}

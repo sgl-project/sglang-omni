@@ -27,7 +27,7 @@ from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import StreamOutputBuilder
-from sglang_omni.utils.audio import audio_fingerprint, audio_fingerprint_int
+from sglang_omni.utils.audio import audio_fingerprint, audio_item_identity
 
 SAMPLE_RATE = 16000
 HOP_LENGTH = 160
@@ -155,10 +155,9 @@ class HySimulMTRequestBuilder:
             audio_start = len(input_ids)
             audio_item = MultimodalDataItem(
                 modality=Modality.AUDIO,
-                hash=audio_fingerprint_int(audio_fingerprint(waveform)),
                 feature=features,
             )
-            audio_item.set_pad_value()
+            audio_item.set_identity(audio_item_identity(audio_fingerprint(waveform)))
             audio_item.offsets = [(audio_start, audio_start + audio_tokens - 1)]
             input_ids.extend([audio_item.pad_value] * audio_tokens)
             input_ids.extend(

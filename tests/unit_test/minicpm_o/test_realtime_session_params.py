@@ -21,21 +21,27 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexSampling,
 )
 from sglang_omni.models.minicpm_o.native_stages import PerceptionHooks, SpeechHooks
-from sglang_omni.models.minicpm_o.session_adapters import build_realtime_deployment
+from sglang_omni.models.minicpm_o.session_adapters import (
+    DELEGATE_FUNCTION_NAME,
+    MAX_CALL_OUTPUT_CHARS,
+    build_realtime_deployment,
+)
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import CONTROL, INTERRUPT, SESSION_CONTROL, TRUNCATE
+from sglang_omni.proto.tools import ToolResponse, tool_response_chunk
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    FunctionCallFinished,
     OutputEvent,
     ResponseFinished,
     ResponseStarted,
     TextFinished,
 )
 from sglang_omni.serve.realtime.schema import JsonObject, SessionConfiguration
-from sglang_omni.serve.realtime.types import InteractionAdapter, Unit
+from sglang_omni.serve.realtime.types import InteractionAdapter, ProtocolError, Unit
 from tests.unit_test.fixtures.session_client import FakeSessionClient
 from tests.unit_test.serve.test_realtime_reference_audio import wav_reference
 
@@ -96,7 +102,9 @@ def truncate_of_turn_1(
     )
 
 
-def voice(pcm: bytes, *, end_of_turn: bool = False) -> dict[str, object]:
+def voice(
+    pcm: bytes, *, end_of_turn: bool = False, delegates: tuple[str, ...] = ()
+) -> dict[str, object]:
     return dict(
         text="",
         pcm=pcm,
@@ -104,6 +112,7 @@ def voice(pcm: bytes, *, end_of_turn: bool = False) -> dict[str, object]:
         is_listen=not pcm or end_of_turn,
         model_end_of_turn=end_of_turn,
         is_speech_cut=False,
+        delegates=list(delegates),
     )
 
 
@@ -216,7 +225,8 @@ async def open_adapter(
     coordinator: VoiceCoordinator,
 ) -> tuple[InteractionAdapter, list[OutputEvent]]:
     deployment = build_realtime_deployment(
-        Client(coordinator), MiniCPMODuplexPipelineConfig(model_path="unused")
+        Client(coordinator),
+        MiniCPMODuplexPipelineConfig(model_path="unused"),
     )
     adapter = deployment.adapter_factory()
     events: list[OutputEvent] = []
@@ -813,12 +823,78 @@ async def test_a_reply_without_a_turn_plays_when_nothing_was_cancelled() -> None
     ]
 
 
+CALL_ID = "session-call-0"
+TASK = "weather in Nanjing"
+
+
+def answer_of(call_id: str, output: str) -> tuple[TimedChunk, list[str], bool]:
+    """The control an answer to call_id sends: the output, to the thinker alone, in no turn, so no stop cancels it."""
+    return (
+        tool_response_chunk(
+            [ToolResponse(id=call_id, name="delegate", response=output)], None
+        ),
+        ["thinker"],
+        False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("call_id", "output", "param"),
+    [
+        ("session-call-1", "Sunny.", "item.call_id"),
+        (CALL_ID, " \n", "item.output"),
+        (CALL_ID, "x" * (MAX_CALL_OUTPUT_CHARS + 1), "item.output"),
+    ],
+    ids=["a_call_the_model_never_made", "a_blank_output", "an_output_past_the_bound"],
+)
+async def test_the_client_answers_a_call_once_with_an_output_the_model_can_take(
+    call_id: str, output: str, param: str
+) -> None:
+    """The session kept the call from the client, passed on an output the model cannot take or used up the call on it, or let the model read an answer twice."""
+    coordinator = VoiceCoordinator()
+    adapter, events = await open_adapter(coordinator)
+    await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=(TASK,)))
+
+    with pytest.raises(ProtocolError) as refusal:
+        await adapter.answer_call(call_id, output)
+    await adapter.answer_call(CALL_ID, "Sunny.")
+    with pytest.raises(ProtocolError) as repeat_refusal:
+        await adapter.answer_call(CALL_ID, "Sunny.")
+    await adapter.close()
+
+    assert [
+        event.call_id for event in events if isinstance(event, FunctionCallFinished)
+    ] == [CALL_ID]
+    assert (refusal.value.code, refusal.value.param) == ("invalid_request", param)
+    assert (repeat_refusal.value.code, repeat_refusal.value.param) == (
+        "invalid_request",
+        "item.call_id",
+    )
+    assert coordinator.controlled == [answer_of(CALL_ID, "Sunny.")]
+
+
 def test_the_deployment_grants_the_client_stop() -> None:
     """The adapter ends the reply on response.cancel and the model listens until the user speaks again, so a page may offer its stop button as a real stop."""
     deployment = build_realtime_deployment(
         Client(VoiceCoordinator()), MiniCPMODuplexPipelineConfig(model_path="unused")
     )
     assert deployment.capabilities.to_granted_capabilities()["supports_cancel"] is True
+
+
+def test_a_client_may_declare_the_function_the_session_calls() -> None:
+    """The session refused the delegate tool an OpenAI Realtime client declares, so such a client could not configure the session whose calls it answers."""
+    deployment = build_realtime_deployment(
+        Client(VoiceCoordinator()), MiniCPMODuplexPipelineConfig(model_path="unused")
+    )
+    negotiation = SessionNegotiation(
+        model="test", capabilities=deployment.capabilities, limits=deployment.limits
+    )
+    tool: JsonObject = {"type": "function", "name": DELEGATE_FUNCTION_NAME}
+
+    session, _ = negotiation.negotiate({}, "CREATED", {"tools": [tool]})
+
+    assert session["tools"] == [tool]
 
 
 async def open_session_params(
