@@ -16,6 +16,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/transcriptpreview"
 )
 
 func TestAppearancePalette(t *testing.T) {
@@ -556,6 +557,15 @@ func TestAppearanceFont(t *testing.T) {
 	}
 	if got := readingWeight("", 500); got != 500 {
 		t.Fatalf("readingWeight(default, 500) = %d, want 500", got)
+	}
+	serifPage := transcriptpreview.Page(transcriptpreview.Update{HTML: "<p>hello</p>"}, 13, 0, "#111111", "#0000ee", "#ffffff", wantSerif, false)
+	if !strings.Contains(serifPage, `--font:"Charter", "Songti SC", `) {
+		t.Fatalf("transcriptpreview.Page did not recognize resolved serif stack %q", wantSerif)
+	}
+	monoResolved := settings.ResolveFont(settings.FontMono)
+	monoPage := transcriptpreview.Page(transcriptpreview.Update{HTML: "<p>hello</p>"}, 13, 0, "#111111", "#0000ee", "#ffffff", monoResolved, false)
+	if !strings.Contains(monoPage, `--font:ui-monospace, `) {
+		t.Fatalf("transcriptpreview.Page did not recognize resolved mono stack %q", monoResolved)
 	}
 
 	click(t, tt, "Mono")
