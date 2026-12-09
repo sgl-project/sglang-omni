@@ -953,10 +953,6 @@ class OmniScheduler(Generic[RequestDataT]):
     def initial_disaggregation_mode(self) -> DisaggregationMode:
         return DisaggregationMode.NULL
 
-    def pd_holds_kv(self) -> bool:
-        """Report whether the stage still owns KV for disaggregated requests."""
-        return False
-
     def bind_model_runner(self, model_runner: ModelRunner[RequestDataT]) -> None:
         """Attach a custom runner and its SGLang execution-contract bridge.
 
@@ -1330,7 +1326,6 @@ class OmniScheduler(Generic[RequestDataT]):
             and self.running_batch.is_empty()
             and self.chunked_req is None
             and not self.active_request_ids()
-            and not self.pd_holds_kv()
         ):
             metrics_reporter.last_gen_throughput = 0.0
             scheduler_stats.decode_sum_seq_lens = 0

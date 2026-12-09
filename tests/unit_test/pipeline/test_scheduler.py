@@ -103,7 +103,6 @@ from sglang_omni.scheduling.omni_scheduler import (
     OmniScheduler,
     PendingDecode,
 )
-from sglang_omni.scheduling.pd_scheduler import OmniPrefillScheduler
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
@@ -520,15 +519,14 @@ def test_scheduler_idle_sleep_yields_to_pending_request_builds(
         "previous_queued_requests",
         "previous_tokens_per_second",
         "previous_decode_sequence_tokens",
-        "pending_work",
+        "has_pending_decode",
     ),
     [
-        pytest.param(1, 1, 12.5, 270, None, id="drained"),
-        pytest.param(0, 1, 0.0, 0, None, id="queue-only"),
-        pytest.param(0, 0, 12.5, 0, None, id="throughput-only"),
-        pytest.param(0, 0, 0.0, 270, None, id="sequence-length-only"),
-        pytest.param(1, 0, 12.5, 270, "decode", id="pending-decode"),
-        pytest.param(1, 0, 12.5, 270, "kv_transfer", id="pending-kv-transfer"),
+        pytest.param(1, 1, 12.5, 270, False, id="drained"),
+        pytest.param(0, 1, 0.0, 0, False, id="queue-only"),
+        pytest.param(0, 0, 12.5, 0, False, id="throughput-only"),
+        pytest.param(0, 0, 0.0, 270, False, id="sequence-length-only"),
+        pytest.param(1, 0, 12.5, 270, True, id="pending-decode"),
     ],
 )
 def test_idle_scheduler_refreshes_drained_request_metrics(
@@ -536,13 +534,10 @@ def test_idle_scheduler_refreshes_drained_request_metrics(
     previous_queued_requests: int,
     previous_tokens_per_second: float,
     previous_decode_sequence_tokens: int,
-    pending_work: Literal["decode", "kv_transfer"] | None,
+    has_pending_decode: bool,
 ) -> None:
-    """Publish zero for stale request metrics only after pending work has drained."""
-    scheduler_class = (
-        OmniPrefillScheduler if pending_work == "kv_transfer" else OmniScheduler
-    )
-    scheduler = object.__new__(scheduler_class)
+    """Publish zero for stale request metrics once the queues and batches drain."""
+    scheduler = object.__new__(OmniScheduler)
     init_sync_request_build_state(scheduler)
     scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
     scheduler.cur_batch = None
@@ -567,14 +562,12 @@ def test_idle_scheduler_refreshes_drained_request_metrics(
     )
     scheduler.new_token_ratio_tracker = Mock()
     scheduler.idle_sleeper = None
-    if pending_work == "decode":
+    if has_pending_decode:
         scheduler.async_pending = SimpleNamespace(
             batch=ScheduleBatch(
                 reqs=[make_abortable_req("pending-decode")], batch_is_full=False
             )
         )
-    elif pending_work == "kv_transfer":
-        scheduler.pd_outstanding_releases = {"pending-transfer"}
 
     published_metrics: list[tuple[int, int, float, int]] = []
 
@@ -608,7 +601,7 @@ def test_idle_scheduler_refreshes_drained_request_metrics(
     scheduler.self_check_during_idle()
 
     stats = metrics_reporter.stats
-    if pending_work is not None:
+    if has_pending_decode:
         assert published_metrics == []
         assert stats.num_running_reqs.total == previous_running_requests
         assert stats.gen_throughput == previous_tokens_per_second
