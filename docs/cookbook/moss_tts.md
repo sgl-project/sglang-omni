@@ -105,6 +105,20 @@ Both policies can be changed explicitly through the preprocessing/vocoder
 stages' `factory.*` entries when profiling another layout. Explicit `device`
 values take precedence over the GPU selected by stage placement.
 
+### Intel Xeon CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md) and run this command from the SGLang-Omni checkout. With the CPU engine enabled, all three stages run on CPU with graph capture disabled.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path OpenMOSS-Team/MOSS-TTS-v1.5 \
+  --config examples/configs/moss_tts.yaml \
+  --tts_engine.engine.max_total_tokens 8192 \
+  --port 8000
+```
+
+This example caps the KV cache capacity at 8,192 tokens. Use the same speech requests below with the CPU server.
+
 ## Synthesizing Speech
 
 ### Basic Speech
