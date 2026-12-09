@@ -219,11 +219,29 @@ AutoRound quantization provides:
 
 ## MXFP4 Thinker Experts on Intel XPU
 
-For W4A16, export only the Thinker's gate, up, and down expert projections as compressed-tensors `mxfp4-pack-quantized` with `expert_layout: split` in `quantization_config`. Keep the E8M0 scales as `uint8` tensors and leave other weights unquantized. The RTN checkpoint uses BF16 activations and does not require an AutoRound provider tag.
+Only the Thinker's routed experts are quantized. Attention, dense layers, the audio and vision encoders, Talker, and code2wav stay in BF16, so this recipe serves text only.
 
-Follow the [Intel XPU installation](../other_platforms/installation_xpu.md) and use an SGLang build with [split-expert MXFP4 support](https://github.com/sgl-project/sglang/pull/35441) and a kernel build for your XPU. The stock SGLang v0.5.23 pin does not support this layout; the recipe uses a v0.5.23-compatible backport, not an unpinned SGLang `main` checkout.
+**Checkpoint.** Export the Thinker's expert `gate_proj`, `up_proj`, and `down_proj` as compressed-tensors `mxfp4-pack-quantized` with `expert_layout: split` and group size 32. E8M0 scales must be stored as `uint8`. The loader rejects a packed tensor or byte scale that has no matching runtime parameter instead of skipping it silently.
 
-On two Intel XPUs, start with the [multi-XPU text-only launch](../other_platforms/installation_xpu.md#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel), set `--thinker.tp_size 2` and `--thinker.gpu '[0, 1]'`, and use `--thinker.engine.attention_backend intel_xpu` and `--thinker.engine.page_size 128`. Disable radix caching, overlap scheduling, and graphs with `--thinker.engine.disable_radix_cache true`, `--thinker.engine.disable_overlap_schedule true`, `--thinker.engine.disable_cuda_graph true`, and `--thinker.engine.cuda_graph_backend_prefill disabled`. Check that startup selects the packed XPU expert backend and that a text request returns a reply. This recipe does not cover Talker or speech output.
+**Activation precision.**
+
+| Checkpoint activation metadata | Intel Arc Pro B60/B70 (Xe2) | Intel CRI (Xe3P) |
+|---|---|---|
+| None (weight-only) | W4A16 grouped GEMM | W4A16 grouped GEMM |
+| Dynamic group-32 MXFP4 | W4A16 fallback | Native W4A4 grouped GEMM |
+
+**Runtime.** Follow the [Intel XPU installation](../other_platforms/installation_xpu.md) with an SGLang build that includes [sgl-project/sglang#35441](https://github.com/sgl-project/sglang/pull/35441). The pinned SGLang release does not load this layout.
+
+**Launch.** Start from the [multi-XPU text-only launch](../other_platforms/installation_xpu.md#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel) and add:
+
+```bash
+--text-only --thinker.tp_size 2 --thinker.gpu '[0, 1]' \
+--thinker.engine.attention_backend intel_xpu --thinker.engine.page_size 128 \
+--thinker.engine.disable_radix_cache true --thinker.engine.disable_overlap_schedule true \
+--thinker.engine.disable_cuda_graph true --thinker.engine.cuda_graph_backend_prefill disabled
+```
+
+At startup, check the log for `Using Intel XPU grouped GEMM for weight-only MXFP4 MoE` (W4A16) or `Using Intel XPU grouped GEMM for native MXFP4 W4A4 MoE` (W4A4), then send a text request.
 
 ## Server Readiness
 
