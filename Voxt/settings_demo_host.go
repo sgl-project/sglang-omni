@@ -243,6 +243,9 @@ func (host *meetingDemoHost) setMeetingASR(speechModelID string) {
 func (host *meetingDemoHost) setMeetingLanguage(languageCode string) {
 	host.record("setMeetingLanguage %s", languageCode)
 }
+func (host *meetingDemoHost) setMeetingSpeakers(on bool) {
+	host.record("setMeetingSpeakers %t", on)
+}
 func (host *meetingDemoHost) setMeetingLLM(languageModelID string) {
 	host.record("setMeetingLLM %s", languageModelID)
 }

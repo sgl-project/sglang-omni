@@ -792,9 +792,24 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                     if isinstance(entry, SessionControlEdgeConfig)
                 ),
             )
+        reply_owners = [
+            name
+            for name, node in self.session_nodes.items()
+            if node.kind and COMPONENTS.kind(node.kind).opens_turns
+        ]
+        reply_owner = (
+            reply_owners[0]
+            if len(reply_owners) == 1
+            and any(
+                AUDIO_FORMATS & set(formats)
+                for formats in self.session_publish.values()
+            )
+            else None
+        )
         return SessionGraph(
             shared_timeline=True,
             nodes=nodes,
+            reply_owner=reply_owner,
             publish={
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },

@@ -5,6 +5,8 @@ type meetingExportFormat string
 const (
 	meetingExportText     meetingExportFormat = "txt"
 	meetingExportMarkdown meetingExportFormat = "md"
+	// meetingExportSummary: the summary and its to-dos, as Markdown.
+	meetingExportSummary meetingExportFormat = "summary"
 )
 
 type meetingsActions interface {
@@ -24,6 +26,7 @@ type meetingsActions interface {
 	openMeetingLanguageModels()
 	openMeetingSpeechModels()
 	copyMeetingTranscript(id string)
+	copyMeetingSummary(id string)
 	saveMeetingExport(id string, format meetingExportFormat)
 	toggleMeetingPlayback(id string)
 	seekMeetingPlayback(id string, startMS int64)
