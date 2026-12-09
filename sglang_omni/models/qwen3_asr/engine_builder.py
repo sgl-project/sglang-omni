@@ -254,6 +254,9 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         self.apply_platform_attention_defaults(defaults)
         if self.mm_attention_backend is not None:
             defaults["mm_attention_backend"] = self.mm_attention_backend
+        elif current_platform.is_xpu() and not self.uses_cpu():
+            # note (siju-samuel): xpu_attn reads max_seqlen back to the host, which fails every encoder graph capture and leaves the audio tower eager.
+            defaults["mm_attention_backend"] = "triton_attn"
         else:
             sm_version = get_visible_gpu_sm_version(self.gpu_id)
             if sm_version is not None and sm_version >= 100:

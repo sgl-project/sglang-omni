@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import threading
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,6 +11,7 @@ import torch
 from sglang.srt.managers.schedule_batch import Modality, MultimodalDataItem
 
 from sglang_omni.models.qwen3_asr import sglang_model
+from sglang_omni.models.qwen3_asr.audio_lengths import qwen3_asr_num_audio_tokens
 from sglang_omni.models.qwen3_asr.encoder_cuda_graph import (
     Qwen3ASREncoderLayerStackGraphRunner,
     build_buckets,
@@ -20,6 +22,16 @@ from sglang_omni.models.qwen3_asr.encoder_cuda_graph import (
 )
 from sglang_omni.models.qwen3_asr.encoder_npu_graph import Qwen3ASREncoderNpuGraphRunner
 from sglang_omni.platforms import current_platform
+from sglang_omni.utils.port_claim import claim_tcp_port
+from tests.unit_test.fixtures.accelerator import require_device_streams
+
+MEL_BINS = 128
+# Replay matched eager exactly on Arc Pro B60; a fraction of the eager peak,
+# because an absolute budget would admit a replay that read none of the input.
+MAX_REPLAY_DIFFERENCE_FRACTION = 0.02
+# Two clips have to land further apart than that budget or a stale buffer reads
+# as a pass: at 0.05 this tower separates them by 0.7% of peak, at 1.0 by 11.6%.
+FEATURE_SCALE = 1.0
 
 
 def test_build_buckets_rejects_bad_limits():
@@ -122,8 +134,8 @@ def test_layer_stack_forwards_precomputed_attention_metadata():
     assert seen["forward_metadata"] is attention_metadata
 
 
-@pytest.fixture
-def asr_server_args():
+@contextmanager
+def override_asr_server_args() -> Iterator[None]:
     from sglang.srt.runtime_context import get_context, get_parallel
 
     if current_platform.is_rocm():
@@ -141,15 +153,13 @@ def asr_server_args():
         yield
 
 
-@pytest.mark.accelerator
-@pytest.mark.skipif(
-    current_platform.get_device_graph_backend(
-        SimpleNamespace(type=current_platform.device_type)
-    )
-    is None,
-    reason="requires an accelerator whose platform names a graph backend",
-)
-def test_graph_matches_eager_tower(asr_server_args):
+@pytest.fixture
+def asr_server_args():
+    with override_asr_server_args():
+        yield
+
+
+def seeded_audio_tower(device):
     from sglang.srt.configs.qwen3_omni import Qwen3OmniMoeAudioEncoderConfig
     from sglang.srt.distributed import (
         init_distributed_environment,
@@ -160,17 +170,16 @@ def test_graph_matches_eager_tower(asr_server_args):
         model_parallel_is_initialized,
     )
 
-    from sglang_omni.models.qwen3_asr.audio_lengths import qwen3_asr_num_audio_tokens
-    from sglang_omni.models.qwen3_asr.encoder_cuda_graph import eager_preamble
-
-    device = current_platform.device_type
     if not model_parallel_is_initialized():
+        # note (siju-samuel): the accelerator lane runs this module under xdist
+        # worksteal, so several workers build their own tower in their own
+        # process; a fixed port makes every worker after the first fail setup.
         init_distributed_environment(
             backend=get_default_distributed_backend(device),
             world_size=1,
             rank=0,
             local_rank=0,
-            distributed_init_method="tcp://127.0.0.1:29601",
+            distributed_init_method=f"tcp://127.0.0.1:{claim_tcp_port()}",
         )
         initialize_model_parallel()
     from sglang.srt.models.qwen3_omni_moe import Qwen3OmniMoeAudioEncoder
@@ -187,7 +196,6 @@ def test_graph_matches_eager_tower(asr_server_args):
     )
     torch.manual_seed(0)
     tower = Qwen3OmniMoeAudioEncoder(cfg).to(device).eval().to(torch.bfloat16)
-    tower_device = next(tower.parameters()).device
     with torch.no_grad():
         for name, prm in tower.named_parameters():
             if prm.dim() >= 2:
@@ -196,6 +204,23 @@ def test_graph_matches_eager_tower(asr_server_args):
                 prm.fill_(1.0)
             else:
                 prm.zero_()
+    return tower
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    current_platform.get_device_graph_backend(
+        SimpleNamespace(type=current_platform.device_type)
+    )
+    is None,
+    reason="requires an accelerator whose platform names a graph backend",
+)
+def test_graph_matches_eager_tower(asr_server_args):
+    from sglang_omni.models.qwen3_asr.encoder_cuda_graph import eager_preamble
+
+    device = current_platform.device_type
+    tower = seeded_audio_tower(device)
+    tower_device = next(tower.parameters()).device
 
     runner_cls = (
         Qwen3ASREncoderNpuGraphRunner
@@ -532,3 +557,245 @@ def test_host_plan_checks_eligibility_before_frontend(monkeypatch, routing):
         )
         tower.forward.assert_called_once()
         assert preamble.call_count == 0
+
+
+@pytest.fixture(scope="module")
+def graphed_model() -> Iterator[sglang_model.Qwen3ASRForConditionalGeneration]:
+    require_device_streams()
+    with override_asr_server_args():
+        model = sglang_model.Qwen3ASRForConditionalGeneration.__new__(
+            sglang_model.Qwen3ASRForConditionalGeneration
+        )
+        torch.nn.Module.__init__(model)
+        model.audio_tower = seeded_audio_tower(current_platform.device_type)
+        model.encoder_graph_runner = None
+        model.init_encoder_graphs(max_batch_size=2, max_tokens_per_clip=104)
+        yield model
+
+
+def encoder_token_count(frame_counts: list[int]) -> int:
+    return sum(qwen3_asr_num_audio_tokens(frames) for frames in frame_counts)
+
+
+def planned_and_eager_audio_embeddings(
+    model: sglang_model.Qwen3ASRForConditionalGeneration,
+    frame_counts: list[int],
+    *,
+    seed: int,
+    feature_dtype: torch.dtype = torch.bfloat16,
+    padding_frames: int = 0,
+    padding_value: float = 0.0,
+) -> tuple[torch.Tensor | None, torch.Tensor]:
+    device = next(model.audio_tower.parameters()).device
+    torch.manual_seed(seed)
+    clips = [
+        (torch.randn(1, MEL_BINS, frames) * FEATURE_SCALE).to(feature_dtype)
+        for frames in frame_counts
+    ]
+    items: list[MultimodalDataItem] = []
+    for clip, frames in zip(clips, frame_counts):
+        feature = torch.full(
+            (1, MEL_BINS, frames + padding_frames), padding_value, dtype=feature_dtype
+        )
+        feature[:, :, :frames] = clip
+        mask = torch.zeros(1, frames + padding_frames, dtype=torch.long)
+        mask[0, :frames] = 1
+        items.append(
+            MultimodalDataItem(
+                modality=Modality.AUDIO,
+                feature=feature,
+                model_specific_data={
+                    "feature_attention_mask": mask,
+                    "num_audio_tokens": qwen3_asr_num_audio_tokens(frames),
+                },
+            )
+        )
+    packed_features = (
+        torch.cat([clip[0] for clip in clips], dim=1).to(torch.bfloat16).to(device)
+    )
+    with torch.no_grad():
+        expected = model.audio_tower(
+            packed_features,
+            feature_lens=torch.tensor(frame_counts, device=device),
+        ).last_hidden_state
+        return model.planned_audio_feature(items, device), expected
+
+
+def assert_matches_eager(
+    planned_audio_embeddings: torch.Tensor | None,
+    eager_audio_embeddings: torch.Tensor,
+    token_count: int,
+) -> None:
+    assert planned_audio_embeddings is not None
+    assert planned_audio_embeddings.device == eager_audio_embeddings.device
+    assert planned_audio_embeddings.dtype == torch.bfloat16
+    assert planned_audio_embeddings.shape == eager_audio_embeddings.shape
+    assert planned_audio_embeddings.shape[:2] == (1, token_count)
+    assert torch.isfinite(planned_audio_embeddings).all()
+    peak = eager_audio_embeddings.float().abs().max().item()
+    difference = (
+        (planned_audio_embeddings.float() - eager_audio_embeddings.float())
+        .abs()
+        .max()
+        .item()
+    )
+    assert (
+        difference <= MAX_REPLAY_DIFFERENCE_FRACTION * peak
+    ), f"max|difference|={difference} against eager peak={peak}"
+
+
+@pytest.mark.accelerator
+def test_init_encoder_graphs_captures_every_bucket(
+    graphed_model: sglang_model.Qwen3ASRForConditionalGeneration,
+) -> None:
+    """A device gate here leaves the encoder eager without failing."""
+    runner = graphed_model.encoder_graph_runner
+    device = next(graphed_model.audio_tower.parameters()).device
+
+    assert isinstance(runner, Qwen3ASREncoderLayerStackGraphRunner)
+    assert isinstance(
+        runner.graph_backend, type(current_platform.get_device_graph_backend(device))
+    )
+    assert set(runner.graphs) == set(runner.buckets)
+    assert not runner.failed
+
+
+@pytest.mark.accelerator
+def test_planned_audio_feature_replays_what_the_eager_tower_computes(
+    graphed_model: sglang_model.Qwen3ASRForConditionalGeneration,
+) -> None:
+    """The host-planned encode is the path a served request takes."""
+    frame_counts = [300, 500]
+
+    planned, expected = planned_and_eager_audio_embeddings(
+        graphed_model, frame_counts, seed=0
+    )
+
+    assert_matches_eager(planned, expected, encoder_token_count(frame_counts))
+
+
+@pytest.mark.accelerator
+def test_one_captured_bucket_serves_repeated_inputs_without_leaking(
+    graphed_model: sglang_model.Qwen3ASRForConditionalGeneration,
+) -> None:
+    frame_counts = [300, 500]
+    token_count = encoder_token_count(frame_counts)
+    runner = graphed_model.encoder_graph_runner
+    graphs_before = dict(runner.graphs)
+
+    first_planned, first_expected = planned_and_eager_audio_embeddings(
+        graphed_model, frame_counts, seed=11
+    )
+    assert_matches_eager(first_planned, first_expected, token_count)
+    first_snapshot = first_planned.clone()
+    for seed in (12, 13):
+        planned, expected = planned_and_eager_audio_embeddings(
+            graphed_model, frame_counts, seed=seed
+        )
+        assert_matches_eager(planned, expected, token_count)
+        assert not torch.equal(planned, first_snapshot)
+
+    assert torch.equal(first_planned, first_snapshot)
+    assert set(runner.graphs) == set(graphs_before)
+    assert all(
+        runner.graphs[bucket] is entry for bucket, entry in graphs_before.items()
+    )
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("frames", [99, 101, 507, 799, 800, 801])
+def test_a_clip_that_fills_no_whole_chunk_or_window_matches_eager(
+    graphed_model: sglang_model.Qwen3ASRForConditionalGeneration, frames: int
+) -> None:
+    planned, expected = planned_and_eager_audio_embeddings(
+        graphed_model, [frames], seed=frames
+    )
+
+    assert_matches_eager(planned, expected, encoder_token_count([frames]))
+
+
+@pytest.mark.accelerator
+def test_the_same_token_count_split_at_other_clip_boundaries_matches_eager(
+    graphed_model: sglang_model.Qwen3ASRForConditionalGeneration,
+) -> None:
+    first_frames = [300, 500]
+    second_frames = [400, 400]
+    token_count = encoder_token_count(first_frames)
+    assert encoder_token_count(second_frames) == token_count
+
+    first_planned, first_expected = planned_and_eager_audio_embeddings(
+        graphed_model, first_frames, seed=21
+    )
+    assert_matches_eager(first_planned, first_expected, token_count)
+    first_snapshot = first_planned.clone()
+
+    second_planned, second_expected = planned_and_eager_audio_embeddings(
+        graphed_model, second_frames, seed=22
+    )
+
+    assert_matches_eager(second_planned, second_expected, token_count)
+    assert torch.equal(first_planned, first_snapshot)
+
+
+@pytest.mark.accelerator
+def test_frames_the_mask_excludes_cannot_reach_the_output(
+    graphed_model: sglang_model.Qwen3ASRForConditionalGeneration,
+) -> None:
+    frame_counts = [507]
+    quiet_padding, expected = planned_and_eager_audio_embeddings(
+        graphed_model, frame_counts, seed=31, padding_frames=93
+    )
+    loud_padding, _ = planned_and_eager_audio_embeddings(
+        graphed_model, frame_counts, seed=31, padding_frames=93, padding_value=1e4
+    )
+
+    assert_matches_eager(quiet_padding, expected, encoder_token_count(frame_counts))
+    assert torch.equal(quiet_padding, loud_padding)
+
+
+@pytest.mark.accelerator
+def test_float32_features_reach_the_bfloat16_tower(
+    graphed_model: sglang_model.Qwen3ASRForConditionalGeneration,
+) -> None:
+    frame_counts = [301]
+
+    planned, expected = planned_and_eager_audio_embeddings(
+        graphed_model, frame_counts, seed=41, feature_dtype=torch.float32
+    )
+
+    assert_matches_eager(planned, expected, encoder_token_count(frame_counts))
+
+
+@pytest.mark.accelerator
+def test_replaying_another_bucket_leaves_the_first_bucket_result_intact(
+    graphed_model: sglang_model.Qwen3ASRForConditionalGeneration,
+) -> None:
+    runner = graphed_model.encoder_graph_runner
+    small_frames = [300, 500]
+    large_frames = [799, 799]
+    small_tokens = encoder_token_count(small_frames)
+    large_tokens = encoder_token_count(large_frames)
+    assert (
+        runner.plan(small_tokens, len(small_frames))[0]
+        != runner.plan(large_tokens, len(large_frames))[0]
+    )
+
+    small_planned, small_expected = planned_and_eager_audio_embeddings(
+        graphed_model, small_frames, seed=51
+    )
+    assert_matches_eager(small_planned, small_expected, small_tokens)
+    small_snapshot = small_planned.clone()
+
+    large_planned, large_expected = planned_and_eager_audio_embeddings(
+        graphed_model, large_frames, seed=52
+    )
+    assert_matches_eager(large_planned, large_expected, large_tokens)
+    large_snapshot = large_planned.clone()
+
+    again_planned, again_expected = planned_and_eager_audio_embeddings(
+        graphed_model, small_frames, seed=53
+    )
+
+    assert_matches_eager(again_planned, again_expected, small_tokens)
+    assert torch.equal(small_planned, small_snapshot)
+    assert torch.equal(large_planned, large_snapshot)
