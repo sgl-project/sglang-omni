@@ -298,11 +298,9 @@ def speculative_request(
     request_id: str,
     *,
     speaks: bool = True,
-    inflight_middle_chunks: int = 0,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         rid=request_id,
-        inflight_middle_chunks=inflight_middle_chunks,
         omni_data=SimpleNamespace(
             stage_payload=SimpleNamespace(
                 data={},
@@ -421,9 +419,12 @@ def test_prefill_commits_the_last_prompt_row_of_each_request() -> None:
     extend_lens = [2, 3]
     prefill_hidden_rows = torch.arange(16 * 2, dtype=torch.float32).reshape(16, 2)
     runner = speculative_runner(torch.zeros(16, 2), prefill_hidden_rows)
+    middle_chunk_request = speculative_request("a")
     runner.after_speculative_step(
         SimpleNamespace(
-            reqs=[speculative_request("a", inflight_middle_chunks=1)], extend_lens=[2]
+            reqs=[middle_chunk_request],
+            extend_lens=[2],
+            chunked_req=middle_chunk_request,
         ),
         is_prefill=True,
         num_draft_tokens=4,
@@ -432,6 +433,7 @@ def test_prefill_commits_the_last_prompt_row_of_each_request() -> None:
     batch = SimpleNamespace(
         reqs=[speculative_request(request_id) for request_id in ("a", "b")],
         extend_lens=extend_lens,
+        chunked_req=None,
     )
 
     runner.after_speculative_step(batch, is_prefill=True, num_draft_tokens=4)
@@ -513,7 +515,10 @@ def admitted_thinker_request(state: MiniCPMOPipelineState) -> ThinkerRequest:
 
 
 def prefill_input_embeds(
-    runner: MiniCPMOThinkerModelRunner, request: ThinkerRequest, token_ids: list[int]
+    runner: MiniCPMOThinkerModelRunner,
+    request: ThinkerRequest,
+    token_ids: list[int],
+    chunked_req: ThinkerRequest | None = None,
 ) -> torch.Tensor:
     """The embeddings the runner composes for one extend of the request over token_ids."""
     forward_batch = SimpleNamespace(
@@ -522,7 +527,7 @@ def prefill_input_embeds(
         extend_prefix_lens_cpu=[0],
     )
     composed = runner.inject_multimodal_embeds(
-        forward_batch, SimpleNamespace(reqs=[request])
+        forward_batch, SimpleNamespace(reqs=[request], chunked_req=chunked_req)
     )
     assert composed is not None, "the extend composed no multimodal rows"
     return composed[0]
@@ -545,8 +550,9 @@ def test_a_retracted_request_reprefills_its_prompt_with_its_audio_rows() -> None
     )
     request = admitted_thinker_request(audio_state)
 
-    request.inflight_middle_chunks = 1
-    prefill_input_embeds(runner, request, list(request.origin_input_ids[:2]))
+    prefill_input_embeds(
+        runner, request, list(request.origin_input_ids[:2]), chunked_req=request
+    )
     request.reset_for_retract()
     request.init_next_round_input()
     assert torch.equal(
@@ -625,10 +631,7 @@ def test_bootstrap_advertises_seed_only_for_supported_dspark_worker(
     monkeypatch.setattr(
         "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure", infrastructure
     )
-    monkeypatch.setattr(
-        "sglang.srt.utils.hf_transformers_utils.get_tokenizer",
-        Mock(return_value=tokenizer),
-    )
+    monkeypatch.setattr(bootstrap_module, "get_tokenizer", Mock(return_value=tokenizer))
     monkeypatch.setattr(
         "sglang_omni.models.minicpm_o.thinker_model_runner.MiniCPMOThinkerModelRunner",
         Mock(return_value=runner),
@@ -686,7 +689,8 @@ def test_linear_drafts_apply_repetition_penalty_in_verify_on_cuda(
         Mock(return_value=(Mock(), None, None, None, model_config)),
     )
     monkeypatch.setattr(
-        "sglang.srt.utils.hf_transformers_utils.get_tokenizer",
+        bootstrap_module,
+        "get_tokenizer",
         Mock(return_value=Mock(convert_tokens_to_ids=Mock(return_value=1))),
     )
     monkeypatch.setattr(

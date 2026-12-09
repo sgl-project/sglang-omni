@@ -701,6 +701,37 @@ def test_each_duplex_session_optimization_turns_off_alone(
     )
 
 
+def test_speech_talker_graph_fill_fast_path_default_is_cuda_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = MiniCPMOSpeechPipelineConfig(model_path="unused")
+
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    assert (
+        config.resolved_stage_env_defaults("talker")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
+        == "1"
+    )
+    assert "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH" not in (
+        config.resolved_stage_env_defaults("thinker")
+    )
+
+    config.stage_named("talker").env["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"] = "0"
+    assert (
+        config.resolved_stage_env_defaults("talker")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
+        == "0"
+    )
+
+    del config.stage_named("talker").env["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"]
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: False)
+    assert "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH" not in (
+        config.resolved_stage_env_defaults("talker")
+    )
+
+
 @pytest.mark.parametrize(
     ("setting", "is_drafting", "served_algorithm"),
     [

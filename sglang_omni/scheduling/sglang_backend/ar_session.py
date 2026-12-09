@@ -18,7 +18,8 @@ from sglang.srt.managers.io_struct import (
 )
 from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req
 from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
-from sglang.srt.mem_cache.unified_cache.components import ComponentType
+from sglang.srt.managers.scheduler_components.request_list import IndexedReqList
+from sglang.srt.mem_cache.base_prefix_cache import window_sub_pool_of
 from sglang.srt.session.session_controller import Session, SessionController
 from sglang.srt.utils.common import ceil_align
 
@@ -61,7 +62,10 @@ logger = logging.getLogger(__name__)
 class SessionKV(RetainedKV, Protocol):
     holds_kv: bool
 
-    def get_evicted_seqlen(self, component_type: ComponentType) -> int:
+    def get_evicted_seqlen(self, sub_pool: str) -> int:
+        pass
+
+    def truncate_committed(self, end: int) -> None:
         pass
 
 
@@ -100,8 +104,7 @@ class BridgeScheduler(Protocol):
     req_to_token_pool: RequestToTokenPool
     token_to_kv_pool_allocator: TokenToKVPoolAllocator
     model_config: ModelVocabulary
-    waiting_queue: list[Req]
-    chunked_req: Req | None
+    waiting_queue: IndexedReqList
     max_running_requests: int
     max_req_len: int
 
@@ -473,8 +476,7 @@ class ARSessionBridge:
     def rewind_streaming_session(self, session_id: str, kept_token_count: int) -> None:
         """Rewind the native session to its first kept_token_count tokens, a prefix of the last unit's prompt that ends between units: the last request's generated tokens, the session's committed array lengths, its KV record and the retained spans shrink together, so the next unit extends the kept tokens without a re-prefill."""
         native_session = self.bridge_scheduler.session_controller.get(session_id)
-        [last_request_node] = native_session.req_nodes.values()
-        last_request = last_request_node.req
+        [last_request] = native_session.turns.values()
         session = self.sessions[session_id]
         # note (ruoyu): The shared token array may still hold an aborted append's tokens until the next create_req trims it, so the finished prompt's length is the committed one.
         committed_token_count = native_session.committed_origin_len
@@ -497,7 +499,7 @@ class ARSessionBridge:
             # note (bianyutong): A failed forward's release drops the session's KV record; the next input still rewinds the retained tokens.
             record = self.bridge_scheduler.tree_cache.session_records().get(session_id)
             if record is not None:
-                record.kv_committed_len = min(record.kv_committed_len, kept_token_count)
+                record.truncate_committed(kept_token_count)
             else:
                 pass
             session.embedding_spans = [
@@ -542,10 +544,10 @@ class ARSessionBridge:
         )
         session = self.sessions[unit.session_identity.id]
         history_length = retained_history_length(native_session)
-        # note (0xtoward): SGLang grants the whole max_new_tokens only while input plus output stays below max_req_len.
+        # note (ratish): the whole max_new_tokens is granted only while the forwarded tokens fit max_req_len; the last sampled token is never forwarded.
         history_capacity = (
             self.bridge_scheduler.max_req_len
-            - 1
+            + 1
             - len(adapter_request.origin_input_ids)
             - int(adapter_request.sampling_params.max_new_tokens or 0)
             - self.speculative_reserve_tokens
@@ -689,11 +691,7 @@ class ARSessionBridge:
                     self.adapter.keep_draft(
                         unit.session_identity, unit.session_request.output_ids
                     )
-                    last_request_node = streaming_session.req_nodes.get(request_id)
-                    if (
-                        last_request_node is not None
-                        and last_request_node.req is unit.session_request
-                    ):
+                    if streaming_session.turns.get(request_id) is unit.session_request:
                         # note (bianyutong): Retraction commits the unfinished draft to native history before putting it back in the queue.
                         self.rewind_streaming_session(
                             unit.session_identity.id, unit.native_offset
@@ -760,7 +758,7 @@ class ARSessionBridge:
                     session_request.session = None
                     self.bridge_scheduler.abort(request_id)
                     self.drain()
-                    session_request.finished_reason = FINISH_ABORT()
+                    session_request.finish_outside_step(FINISH_ABORT())
                 else:
                     if draft_keeps_session_kv:
                         session_request.detach_kv()
@@ -768,14 +766,9 @@ class ARSessionBridge:
                         pass
                     self.bridge_scheduler.abort(request_id)
                     self.drain()
-                    session_request.finished_reason = FINISH_ABORT()
+                    session_request.finish_outside_step(FINISH_ABORT())
                     if not draft_keeps_session_kv:
                         self.bridge_scheduler.release_request_kv_cache(session_request)
-                    else:
-                        pass
-                    # note (Junnan Li): Batch selection must filter rows and tensors together.
-                    if self.bridge_scheduler.chunked_req is session_request:
-                        self.bridge_scheduler.chunked_req = None
                     else:
                         pass
                     if session_request.omni_data is not None:
@@ -936,7 +929,7 @@ class ARSessionBridge:
         return capacity_message
 
     def count_row_reusing_requests(
-        self, waiting_queue: list[Req], free_request_rows: int
+        self, waiting_queue: IndexedReqList, free_request_rows: int
     ) -> int:
         """Count queued units that reuse their slot's row, up to the first request no free row is left for."""
         records = self.bridge_scheduler.tree_cache.session_records()
@@ -1008,7 +1001,7 @@ class ARSessionBridge:
                 session_swa_evicted_length = (
                     0
                     if record is None
-                    else int(record.get_evicted_seqlen(ComponentType.SWA))
+                    else int(record.get_evicted_seqlen(window_sub_pool_of(allocator)))
                 )
                 recorder.emit(
                     request_id=request_id,
@@ -1058,9 +1051,8 @@ class ARSessionBridge:
                 )
                 if record is not None:
                     # note (ruiling): A verify can cache the final output token; plain decode recomputes it next turn, after any history cut, so both must retain the same prefix.
-                    record.kv_committed_len = min(
-                        record.kv_committed_len,
-                        len(request.origin_input_ids) + len(request.output_ids) - 1,
+                    record.truncate_committed(
+                        len(request.origin_input_ids) + len(request.output_ids) - 1
                     )
                 else:
                     pass

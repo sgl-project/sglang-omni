@@ -285,7 +285,7 @@ def test_image_audio_commit_atomically(
         is_draft=False,
     )
     session = SimpleNamespace(unit=unit, embedding_spans=[history])
-    native = Mock(session_id=IDENTITY.id, req_nodes={})
+    native = Mock(session_id=IDENTITY.id, turns={})
     native.create_req.return_value = Mock(
         origin_input_ids=[7] * 12 + list(request.req.origin_input_ids), to_finish=None
     )

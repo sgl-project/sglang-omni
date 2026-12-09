@@ -35,8 +35,13 @@ from sglang_omni.models.arkasr.request_builders import build_suppressed_token_id
 from sglang_omni.models.arkasr.sglang_model import ArkasrForConditionalGeneration
 from sglang_omni.models.arkasr.stages import create_sglang_arkasr_executor
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
-from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
+from sglang_omni.scheduling.generation_batch_policy import (
+    CudaGraphBackend,
+    build_generation_batch_overrides,
+)
 from sglang_omni.speculative.dflash_draft import ReducedVocabularyDFlashWorker
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 
 
 def tiny_config():
@@ -496,6 +501,7 @@ def write_ark_dflash_checkpoint(directory: Path) -> None:
         (None, None, True, 1280),
     ],
 )
+@pytest.mark.parametrize("platform", ["cuda", "xpu"])
 def test_arkasr_dflash_build(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -503,14 +509,18 @@ def test_arkasr_dflash_build(
     context_length: int | None,
     fail_build: bool,
     expected_context_length: int,
+    platform: str,
 ) -> None:
-    """The draft must reach synchronous verification with enough KV space and no leaked config."""
+    """The draft must reach synchronous verification with enough KV space and no leaked config, on CUDA and on Intel XPU."""
     stub = stub_arkasr_engine_build(
         monkeypatch,
         want_cuda_graph=False,
         encoder_service=SimpleNamespace(close=lambda: None),
     )
-    monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        platforms.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: platform == "xpu")
     write_ark_dflash_checkpoint(tmp_path)
     overrides = {
         "speculative_algorithm": "DFLASH",
@@ -573,7 +583,7 @@ def test_arkasr_dflash_build(
                 "speculative_draft_model_path": "draft",
             },
             False,
-            "needs a CUDA GPU",
+            "needs a CUDA GPU or Intel XPU",
         ),
     ],
 )
@@ -589,6 +599,7 @@ def test_arkasr_rejects_unsupported_speculative_settings(
         encoder_service=SimpleNamespace(close=lambda: None),
     )
     monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: False)
     with pytest.raises(ValueError, match=message):
         create_sglang_arkasr_executor("target", server_args_overrides=overrides)
 
@@ -686,16 +697,18 @@ def test_arkasr_early_request_builds_default_on_only_with_the_draft(
         "enable_async_decode",
         "requested_wait_ms",
         "requested_workers",
+        "decodes_draft_synchronously",
         "expected_wait_ms",
         "expected_workers",
         "expected_coalesce_requests",
     ),
     [
-        (False, None, None, None, 32.0, 2, 16),
-        (True, None, None, None, 32.0, 4, 0),
-        (True, True, None, None, 32.0, 2, 16),
-        (False, None, 24.0, 3, 24.0, 3, 16),
-        (True, None, 24.0, 2, 24.0, 2, 16),
+        (False, None, None, None, False, 32.0, 2, 16),
+        (True, None, None, None, False, 32.0, 4, 0),
+        (True, True, None, None, False, 32.0, 2, 16),
+        (True, True, None, None, True, 32.0, 4, 0),
+        (False, None, 24.0, 3, False, 24.0, 3, 16),
+        (True, None, 24.0, 2, False, 24.0, 2, 16),
     ],
 )
 def test_arkasr_admission_defaults_reach_scheduler(
@@ -705,17 +718,23 @@ def test_arkasr_admission_defaults_reach_scheduler(
     enable_async_decode: bool | None,
     requested_wait_ms: float | None,
     requested_workers: int | None,
+    decodes_draft_synchronously: bool,
     expected_wait_ms: float,
     expected_workers: int,
     expected_coalesce_requests: int,
 ) -> None:
-    """Resolve admission defaults after selecting the draft; preserve explicit settings and ordinary decode defaults."""
+    """Resolve admission defaults after selecting the draft and the platform's decode mode; preserve explicit settings and ordinary decode defaults."""
     stub_arkasr_engine_build(
         monkeypatch,
         want_cuda_graph=False,
         encoder_service=SimpleNamespace(close=lambda: None),
     )
     monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        platforms.current_platform,
+        "decodes_draft_synchronously",
+        lambda: decodes_draft_synchronously,
+    )
     write_ark_dflash_checkpoint(tmp_path)
     overrides = (
         {
@@ -1173,3 +1192,61 @@ def test_ark_encoder_layer_fp16_clamp():
     assert torch.isfinite(out_bf16).all()
     # bf16 values exceed the fp16 clamp ceiling -> proves no clamp was applied.
     assert out_bf16.abs().max().item() > clamp_value
+
+
+def test_arkasr_applies_platform_attention_defaults_on_consumer_rdna(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ArkASR delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
+    monkeypatch.setattr(
+        arkasr_builder, "get_visible_gpu_sm_version", lambda gpu_id: None
+    )
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1201")
+    builder = arkasr_builder.ArkasrEngineBuilder(
+        max_running_requests=32,
+        encoder_max_batch_size=8,
+        max_new_tokens=256,
+        enable_async_decode=True,
+        async_decode_min_batch_size=2,
+        mem_fraction_static=None,
+        mm_embedding_cache_size_bytes=0,
+        enable_torch_compile=False,
+        mm_attention_backend=None,
+        request_build_max_workers=8,
+        request_build_max_pending=32,
+        prefill_coalesce_requests=16,
+        prefill_coalesce_wait_ms=32.0,
+        prefill_coalesce_when_idle=True,
+        prefill_coalesce_requires_pending_builds=True,
+    )
+    builder.gpu_id = 1
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={
+            "attention_backend": "aiter",
+            "mm_attention_backend": "aiter_attn",
+            "enable_lean_attention": True,
+        },
+    )
+
+    assert overrides["attention_backend"] == "triton"
+    assert overrides["mm_attention_backend"] == "triton_attn"
+    assert overrides["enable_lean_attention"] is False
+    assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["mm_attention_backend"] == "aiter_attn"
+    assert explicit_overrides["enable_lean_attention"] is True
+    assert queried_gpu_ids == [1, 1]
+
+    builder.device = "cpu"
+    cpu_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    assert cpu_overrides.get("attention_backend") is None
+    assert cpu_overrides.get("mm_attention_backend") is None
+    assert cpu_overrides.get("enable_lean_attention") is None
+    assert queried_gpu_ids == [1, 1]
