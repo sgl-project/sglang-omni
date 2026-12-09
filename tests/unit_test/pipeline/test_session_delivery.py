@@ -161,6 +161,68 @@ def test_an_interruption_drops_what_its_turn_still_holds(pacer):
     assert pacer.unsent and held > 0 and pacer.purge(2) == held
     assert not pacer.items and not pacer.unsent
 
+    pacer.pause(3, 102.0)
+    pacer.offer(audio(0, turn=3), 3300)
+    pacer.offer(control("turn.done", turn=3), 10)
+    assert pacer.release(102.0) == []
+    assert pacer.purge(3, presentation_only=True) == 3310
+    assert not pacer.items and not pacer.unsent
+    assert pacer.paused_turn is None
+
+    unnumbered_audio = replace(audio(0), turn=None)
+    pacer.offer(unnumbered_audio, 3300)
+    assert pacer.release(103.0) == [(unnumbered_audio, 3300)]
+
+
+def test_a_pause_returns_unsent_audio_and_resumes_the_same_pcm_in_order(pacer):
+    parts = [bytes([value]) * 3200 for value in range(1, 5)]
+    for index, payload in enumerate(parts[:3]):
+        pacer.offer(replace(audio(index * 100), payload=payload), 3300)
+    else:
+        pass
+    previously_released = pacer.release(100.0)
+    pacer.unsent.extend(previously_released)
+    pacer.pause(1, 100.2)
+    assert not pacer.unsent
+    assert list(pacer.items)[0] == previously_released[0]
+    pacer.offer(replace(audio(300), payload=parts[3]), 3300)
+
+    assert pacer.release(109.0) == []
+    assert pacer.reply_started_at == pytest.approx(100.0)
+    pacer.resume(1, 110.2)
+    resumed = pacer.release(110.2)
+
+    assert b"".join(output.payload for output, _ in resumed) == b"".join(parts)
+    assert pacer.reply_started_at == pytest.approx(110.0)
+    assert pacer.horizon_ms(110.2) == pytest.approx(450.0)
+
+
+def test_a_pause_before_first_audio_starts_the_clock_after_resume(pacer):
+    pacer.pause(3, 100.0)
+    first = replace(audio(0, turn=3), payload=b"a" * 3200)
+    pacer.offer(first, 3300)
+
+    assert pacer.release(105.0) == []
+    assert pacer.clock_turn is None
+    pacer.resume(3, 110.0)
+    released = pacer.release(110.0)
+
+    assert [output.payload for output, _ in released] == [first.payload]
+    assert pacer.reply_started_at == pytest.approx(110.0)
+
+
+@pytest.mark.asyncio
+async def test_a_held_only_pacer_waits_for_resume_without_repeating_its_timer(pacer):
+    pacer.pause(1, 100.0)
+    pacer.offer(audio(0), 3300)
+    assert pacer.release(100.0) == []
+
+    waiting = asyncio.create_task(pacer.wait())
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    pacer.resume(1, 101.0)
+    await asyncio.wait_for(waiting, 0.1)
+
 
 def test_an_input_confirmation_passes_the_held_audio_and_the_input_end_releases_it(
     pacer,
