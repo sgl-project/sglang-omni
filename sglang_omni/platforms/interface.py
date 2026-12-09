@@ -27,6 +27,7 @@ else:
 
 class AttentionDefaults(TypedDict, total=False):
     attention_backend: str
+    mm_attention_backend: str
     enable_lean_attention: bool
 
 
@@ -64,6 +65,17 @@ class RMSNormKernel(Protocol):
         weight: torch.Tensor,
         variance_epsilon: float,
     ) -> torch.Tensor: ...
+
+
+class BackendPolicyModelConfig(Protocol):
+    quantization: str | None
+
+
+class BackendPolicyServerArgs(Protocol):
+    quantization: str | None
+    attention_backend: str | None
+    prefill_attention_backend: str | None
+    decode_attention_backend: str | None
 
 
 class RMSNormCall(Protocol):
@@ -219,8 +231,8 @@ class OmniPlatform(DeviceMixin):
 
     def apply_model_worker_backend_policy(
         self,
-        server_args: ServerArgs,
-        model_config: ModelConfig,
+        server_args: BackendPolicyServerArgs,
+        model_config: BackendPolicyModelConfig,
         model_arch_override: str | None,
     ) -> str | None:
         """Apply Omni backend policy after checkpoint quantization is known."""
@@ -308,6 +320,9 @@ class OmniPlatform(DeviceMixin):
 
     def supports_graph_captured_fft(self) -> bool:
         return True
+
+    def supports_paged_fa3(self, device: torch.device) -> bool:
+        return False
 
     def supports_graph_captured_gdn_extend(self) -> bool:
         """Whether the breakable prefill graphs capture the GDN extend."""

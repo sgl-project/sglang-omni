@@ -315,8 +315,8 @@ class SeededDSparkWorker(DSparkWorkerV2):
             self.seeded_proposer.attach_draft_sampler(
                 self._draft_sampler
             )  # noqa: leading-underscore  # upstream spelling
-            self.seeded_proposer.deferred_commit = (
-                self._proposer.deferred_commit
+            self.seeded_proposer.deferred_draft_kv = (
+                self._proposer.deferred_draft_kv
             )  # noqa: leading-underscore  # upstream spelling
         else:
             pass

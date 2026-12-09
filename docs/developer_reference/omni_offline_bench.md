@@ -87,7 +87,7 @@ docker run -d --init --ipc host --cap-add=SYS_PTRACE \
     -v "$BENCH_DIR/results:/results" \
     -v "$BENCH_DIR/sglang-omni:/sglang-omni" \
     --name omni-bench \
-    hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a \
+    zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef \
     sleep infinity
 ```
 
