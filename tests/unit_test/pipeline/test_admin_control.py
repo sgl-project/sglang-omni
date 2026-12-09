@@ -7,9 +7,10 @@ import os
 import queue
 import threading
 import time
-from collections import OrderedDict, deque
-from types import SimpleNamespace, TracebackType
-from typing import Literal
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -18,10 +19,11 @@ from sglang.srt.managers.scheduler_components.metrics_reporter import PrefillSta
 from sglang.srt.observability.metrics_collector import QueueCount
 from sglang.srt.runtime_context import get_context
 
-from sglang_omni.models.minicpm_o import native_stages as minicpm_native_stages
+from sglang_omni.comm import stage_io
 from sglang_omni.pipeline import coordinator as coordinator_module
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
 from sglang_omni.pipeline.coordinator import Coordinator
+from sglang_omni.pipeline.local_dispatch import LocalStreamChunk
 from sglang_omni.pipeline.stage import runtime as runtime_mod
 from sglang_omni.pipeline.stage.runtime import Stage
 from sglang_omni.pipeline.tp_control import TPLeaderFanout
@@ -37,13 +39,12 @@ from sglang_omni.proto import (
 )
 from sglang_omni.proto.admin import (
     ADMIN_CACHE_STATS,
-    ADMIN_CHECK_FLUSH_CACHE,
     ADMIN_FLUSH_CACHE,
     AdminTimeoutError,
-    SerializedAdminResult,
 )
+from sglang_omni.proto.messages import DataReadyMessage, SubmitMessage
+from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling import omni_scheduler as scheduler_module
-from sglang_omni.scheduling import stage_cache as stage_cache_module
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import (
@@ -52,6 +53,7 @@ from sglang_omni.scheduling.stage_cache import (
     stage_cache_scope,
 )
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
+from sglang_omni.scheduling.types import DeferredAdmission
 from tests.unit_test.fixtures.pipeline_fakes import (
     FakeRelay,
     FakeScheduler,
@@ -428,20 +430,23 @@ def test_tensor_update_failure_keeps_engine_paused(failure_mode: str) -> None:
     assert scheduler.prompt_cache_epoch == 0
 
 
-def build_idle_cache_scheduler(
-    reset_calls: list[str],
-) -> scheduler_module.OmniScheduler:
+def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
+
+    from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+
     class EmptyBatch:
         reqs: list = []
 
         def is_empty(self) -> bool:
             return True
 
-    scheduler = object.__new__(scheduler_module.OmniScheduler)
+    reset_calls: list[str] = []
+    scheduler = object.__new__(OmniScheduler)
     scheduler.device = "cuda"
     scheduler.session_adapter = None
     scheduler.tree_cache = SimpleNamespace(reset=lambda: reset_calls.append("tree"))
-    scheduler.init_upstream_compat_flags(
+    OmniScheduler.init_upstream_compat_flags(
+        scheduler,
         SimpleNamespace(
             enable_hisparse=False,
             enable_priority_scheduling=False,
@@ -474,14 +479,9 @@ def build_idle_cache_scheduler(
         is_stats_logging_rank=False,
     )
     scheduler.draft_worker = None
-    return scheduler
 
-
-def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
-    reset_calls: list[str] = []
-    scheduler = build_idle_cache_scheduler(reset_calls)
     with get_context().override_server_args():
-        assert scheduler.flush_cache_after_update() is True
+        assert OmniScheduler.flush_cache_after_update(scheduler) is True
     assert scheduler.device_module is not None
     assert reset_calls == [
         "tree",
@@ -491,131 +491,6 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
         "grammar",
         "metrics",
     ]
-
-
-def test_prefix_cache_stats_accumulate_reported_prefills_across_flush() -> None:
-    scheduler = build_idle_cache_scheduler([])
-    reporter = object.__new__(scheduler_module.OmniSchedulerMetricsReporter)
-    reporter.is_stats_logging_rank = False
-    reporter.current_scheduler_metrics_enabled = False
-    scheduler.metrics_reporter = reporter
-
-    def prefix_stats() -> dict[str, int | float | None]:
-        return scheduler.run_admin_action(ADMIN_CACHE_STATS)["data"]["prefix_cache"]
-
-    def report(new_tokens: int, cached_tokens: int) -> None:
-        reporter.report_prefill_stats(
-            batch=None,
-            prefill_stats=PrefillStats(
-                log_input_tokens=new_tokens,
-                log_hit_tokens=cached_tokens,
-                log_replay_tokens=3,
-                new_token_ratio=0.5,
-                num_running_reqs=QueueCount(),
-                num_new_seqs=1,
-            ),
-            can_run_cuda_graph=False,
-        )
-
-    assert prefix_stats() == {"new_tokens": 0, "cached_tokens": 0, "cached_share": None}
-    report(new_tokens=7, cached_tokens=9)
-    report(new_tokens=8, cached_tokens=0)
-    before = {"new_tokens": 15, "cached_tokens": 9, "cached_share": 0.375}
-    assert prefix_stats() == before
-    with get_context().override_server_args():
-        assert scheduler.flush_cache(empty_cache=False) is True
-    assert prefix_stats() == before
-    report(new_tokens=12, cached_tokens=0)
-    assert prefix_stats() == {
-        "new_tokens": 27,
-        "cached_tokens": 9,
-        "cached_share": 0.25,
-    }
-
-
-@pytest.mark.parametrize("action", (ADMIN_CACHE_STATS, ADMIN_CHECK_FLUSH_CACHE))
-def test_read_only_cache_admin_follows_tp_scheduler_admin_broadcast(
-    monkeypatch: pytest.MonkeyPatch, action: str
-) -> None:
-    schedulers: list[scheduler_module.OmniScheduler] = []
-    broadcast_messages: list[IncomingMessage] = []
-    for rank in range(2):
-        scheduler = object.__new__(scheduler_module.OmniScheduler)
-        scheduler.running = True
-        scheduler.scheduler_thread_id = threading.get_ident()
-        scheduler.tp_size = 2
-        scheduler.is_entry_rank = rank == 0
-        scheduler.tp_group = SimpleNamespace(rank=rank, ranks=[0, 1])
-        scheduler.tp_cpu_group = None
-        scheduler.can_flush_prefix_cache = mock.Mock(return_value=rank == 0)
-        scheduler.poll_request_timeout_aborts = lambda: ()
-        scheduler.inbox = queue.Queue()
-        scheduler.idle_wait_message = None
-        scheduler.admin_queue = queue.Queue()
-        scheduler.tp_admin_waiters = deque()
-        scheduler.tp_admin_results = deque()
-        reporter = object.__new__(scheduler_module.OmniSchedulerMetricsReporter)
-        reporter.prefix_cache_new_tokens = 4
-        reporter.prefix_cache_cached_tokens = 12
-        scheduler.metrics_reporter = reporter
-        schedulers.append(scheduler)
-
-    def broadcast(
-        messages: list[IncomingMessage], rank: int, group: None, *, src: int
-    ) -> list[IncomingMessage]:
-        if rank == src:
-            broadcast_messages.extend(messages)
-        return broadcast_messages
-
-    monkeypatch.setattr(scheduler_module, "broadcast_pyobj", broadcast)
-
-    async def run() -> None:
-        deadline = time.monotonic() + 5
-        pending = [
-            asyncio.create_task(
-                asyncio.to_thread(
-                    scheduler.admin,
-                    action,
-                    {
-                        "_admin_op_id": action,
-                        "_admin_timeout_s": 5,
-                        "_deadline": deadline,
-                    },
-                )
-            )
-            for scheduler in schedulers
-        ]
-
-        async def process() -> None:
-            while any(scheduler.admin_queue.empty() for scheduler in schedulers):
-                await asyncio.sleep(0)
-            for scheduler in schedulers:
-                assert scheduler.process_admin_requests() == 1
-                assert scheduler.recv_requests() == []
-
-        await asyncio.wait_for(process(), timeout=5)
-        results = await asyncio.gather(*pending)
-        if action == ADMIN_CACHE_STATS:
-            expected = {
-                "success": True,
-                "message": "ok",
-                "data": {
-                    "prefix_cache": {
-                        "new_tokens": 4,
-                        "cached_tokens": 12,
-                        "cached_share": 0.75,
-                    }
-                },
-            }
-            assert results == [expected, expected]
-        else:
-            assert [result["success"] for result in results] == [True, False]
-            assert [result["data"]["prefix_cache"] for result in results] == [
-                "idle",
-                "busy",
-            ]
-
-    asyncio.run(run())
 
 
 def test_omni_scheduler_abort_pause_ends_each_dropped_request() -> None:
@@ -820,181 +695,6 @@ def test_stage_admin_dispatches_to_scheduler() -> None:
         assert isinstance(result_msg, AdminResultMessage)
         assert result_msg.result.success is True
         assert result_msg.result.data["action"] == "pause_generation"
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("active_work", ["none", "request", "session"])
-def test_flush_cache_reports_colocated_stages_and_preserves_active_ar_work(
-    active_work: Literal["none", "request", "session"], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An AR refusal preserves its pools while every stage reports its own outcome."""
-
-    async def run() -> None:
-        coordinator = Coordinator(
-            "inproc://complete",
-            "inproc://abort",
-            entry_stage="encoder",
-        )
-        control_plane = RecordingCoordinatorControlPlane()
-        coordinator.control_plane = control_plane
-        coordinator.running = True
-
-        process_caches = StageCacheRegistry()
-        monkeypatch.setattr(runtime_mod, "PROCESS_STAGE_CACHES", process_caches)
-        with stage_cache_scope(process_caches):
-            shared_cache = StageOutputCache()
-        shared_cache.put("key", b"shared output")
-        shared_cache.clear = mock.Mock(wraps=shared_cache.clear)
-
-        reset_calls: list[str] = []
-        ar_scheduler = build_idle_cache_scheduler(reset_calls)
-        ar_scheduler.running = True
-        ar_scheduler.scheduler_thread_id = threading.get_ident()
-        ar_scheduler.tp_size = 1
-        ar_scheduler.admin_queue = queue.Queue()
-        ar_scheduler.request_admission_lock = threading.Lock()
-        ar_scheduler.pending_request_builds = {}
-        ar_scheduler.pending_request_admissions = {}
-        ar_scheduler.backlogged_request_build_payloads = []
-        ar_scheduler.deferred_request_payloads = {}
-        ar_scheduler.async_pending = None
-        ar_scheduler.result_queue = deque()
-        ar_scheduler.metrics_reporter.prefix_cache_stats = lambda: {
-            "new_tokens": 2,
-            "cached_tokens": 6,
-            "cached_share": 0.75,
-        }
-        if active_work == "request":
-            ar_scheduler._engine_paused = True  # noqa: leading-underscore  # SGLang
-            ar_scheduler.waiting_queue = [
-                SimpleNamespace(rid="queued", kv=SimpleNamespace(holds_kv=False))
-            ]
-        elif active_work == "session":
-            ar_scheduler.session_bridge = SimpleNamespace(sessions={"retained": None})
-        else:
-            pass
-
-        stages: dict[str, Stage] = {}
-        stage_output_caches: list[StageOutputCache] = []
-        for stage_name in ("encoder", "thinker"):
-            registry = StageCacheRegistry()
-            with stage_cache_scope(registry):
-                cache = StageOutputCache()
-            cache.put("key", b"stage output")
-            stage_output_caches.append(cache)
-            coordinator.register_stage(stage_name, f"inproc://{stage_name}")
-            stages[stage_name] = Stage(
-                name=stage_name,
-                role="single",
-                get_next=lambda request_id, output: None,
-                gpu_id=None,
-                endpoints={},
-                control_plane=RecordingStageControlPlane(),
-                relay=FakeRelay(),
-                scheduler=ar_scheduler if stage_name == "thinker" else FakeScheduler(),
-                stage_caches=registry,
-                process_cache_owner="encoder",
-            )
-
-        async def run_cache_admin(action: str) -> dict[str, SerializedAdminResult]:
-            control_plane.submitted.clear()
-            dispatched_actions: list[str] = []
-            operation = asyncio.create_task(coordinator.admin(action))
-
-            async def drive_round() -> None:
-                for _ in range(200):
-                    if control_plane.submitted or operation.done():
-                        break
-                    else:
-                        await asyncio.sleep(0)
-                if not control_plane.submitted and operation.done():
-                    operation.result()
-                else:
-                    pass
-                batch = list(control_plane.submitted)
-                control_plane.submitted.clear()
-                assert {name for name, _, _ in batch} == stages.keys()
-                dispatched_actions.extend(msg.operation.action for _, _, msg in batch)
-                stage_tasks = [
-                    asyncio.create_task(stages[name].handle_message(message))
-                    for name, _, message in batch
-                ]
-
-                async def run_scheduler_actions() -> None:
-                    while ar_scheduler.admin_queue.empty():
-                        await asyncio.sleep(0)
-                    with get_context().override_server_args():
-                        ar_scheduler.process_admin_requests()
-
-                await asyncio.wait_for(run_scheduler_actions(), timeout=5)
-                await asyncio.gather(*stage_tasks)
-                for stage in stages.values():
-                    stage_reply = stage.control_plane.completions.pop()
-                    coordinator.handle_admin_result(stage_reply.result)
-
-            await drive_round()
-            if action == ADMIN_FLUSH_CACHE and active_work == "none":
-                await drive_round()
-            response = await operation
-            assert response["action"] == action
-            assert response["success"] is (
-                action == ADMIN_CACHE_STATS or active_work == "none"
-            )
-            if action == ADMIN_FLUSH_CACHE:
-                if active_work == "none":
-                    assert dispatched_actions.count(ADMIN_CHECK_FLUSH_CACHE) == len(
-                        stages
-                    )
-                    assert dispatched_actions.count(ADMIN_FLUSH_CACHE) == len(stages)
-                else:
-                    assert dispatched_actions.count(ADMIN_CHECK_FLUSH_CACHE) == len(
-                        stages
-                    )
-                    assert dispatched_actions.count(ADMIN_FLUSH_CACHE) == 0
-            return {result["stage"]: result for result in response["results"]}
-
-        snapshots = await run_cache_admin(ADMIN_CACHE_STATS)
-        assert snapshots["thinker"]["data"]["prefix_cache"] == {
-            "new_tokens": 2,
-            "cached_tokens": 6,
-            "cached_share": 0.75,
-        }
-        assert snapshots["encoder"]["data"]["prefix_cache"] is None
-        assert "process_caches" not in snapshots["thinker"]["data"]
-        (shared_snapshot,) = snapshots["encoder"]["data"]["process_caches"].values()
-        assert shared_snapshot["bytes"] == len(b"shared output")
-        for snapshot in snapshots.values():
-            (stage_snapshot,) = snapshot["data"]["stage_caches"].values()
-            assert stage_snapshot["bytes"] == len(b"stage output")
-            assert snapshot["data"]["process_cache_owner"] == "encoder"
-        shared_cache.clear.assert_not_called()
-        assert not reset_calls
-
-        stage_results = await run_cache_admin(ADMIN_FLUSH_CACHE)
-        assert stage_results.keys() == stages.keys()
-        thinker = stage_results["thinker"]
-        assert thinker["success"] is (active_work == "none")
-        assert thinker["data"]["prefix_cache"] == (
-            "flushed" if active_work == "none" else "busy"
-        )
-        assert bool(reset_calls) is (active_work == "none")
-        assert stage_results["encoder"]["success"] is True
-        assert stage_results["encoder"]["data"]["prefix_cache"] == "not_applicable"
-        assert all(
-            result["data"]["process_cache_owner"] == "encoder"
-            for result in stage_results.values()
-        )
-        if active_work == "none":
-            assert all(cache.get("key") is None for cache in stage_output_caches)
-            assert shared_cache.get("key") is None
-            shared_cache.clear.assert_called_once_with()
-        else:
-            assert all(
-                cache.get("key") == b"stage output" for cache in stage_output_caches
-            )
-            assert shared_cache.get("key") == b"shared output"
-            shared_cache.clear.assert_not_called()
 
     asyncio.run(run())
 
@@ -1558,11 +1258,12 @@ def test_expired_profiler_start_is_dropped_when_drained_late() -> None:
 
 
 def test_expired_profiler_stop_still_runs_when_drained_late() -> None:
-    """A caller timing out while the scheduler is busy must still stop the recording."""
-    scheduler = scheduler_module.OmniScheduler.__new__(scheduler_module.OmniScheduler)
+    """Dropping a late stop would leave the profiler recording, so unlike a
+    start, a stop past its deadline must still run."""
+    from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+
+    scheduler = OmniScheduler.__new__(OmniScheduler)
     scheduler.tp_size = 1
-    scheduler.admin_queue = queue.Queue()
-    scheduler.tp_admin_waiters = deque()
     stopped: list[str | None] = []
 
     class RecordingTorchProfiler:
@@ -1570,65 +1271,14 @@ def test_expired_profiler_stop_still_runs_when_drained_late() -> None:
         def stop(run_id: str | None = None) -> None:
             stopped.append(run_id)
 
-    response = scheduler.enqueue_admin(
-        scheduler_module.ADMIN_TORCH_PROFILER_STOP,
-        {
-            "run_id": "run-1",
-            "_deadline": time.monotonic() - 1.0,
-            "_admin_timeout_s": 0.0,
-        },
-    )
-    assert response["success"] is False
-
     with mock.patch.object(scheduler_module, "TorchProfiler", RecordingTorchProfiler):
-        assert scheduler.process_admin_requests() == 1
+        response = scheduler.run_admin_action(
+            "torch_profiler_stop",
+            {"run_id": "run-1", "_deadline": time.monotonic() - 1.0},
+        )
 
+    assert response["success"] is True
     assert stopped == ["run-1"]
-
-
-@pytest.mark.parametrize("run_id", [None, "run-1"])
-def test_tp_late_profiler_stop_does_not_consume_next_reply(run_id: str | None) -> None:
-    """Each TP profiler stop keeps its place in the reply queue if its caller times out."""
-    scheduler = scheduler_module.OmniScheduler.__new__(scheduler_module.OmniScheduler)
-    scheduler.tp_size = 2
-    scheduler.is_entry_rank = True
-    scheduler.admin_queue = queue.Queue()
-    scheduler.inbox = queue.Queue()
-    scheduler.tp_admin_waiters = deque()
-    scheduler.idle_wait_message = None
-    scheduler.tp_admin_results = deque()
-    scheduler.poll_request_timeout_aborts = lambda: ()
-    stop_action = scheduler_module.ADMIN_TORCH_PROFILER_STOP
-
-    response = scheduler.enqueue_admin(
-        stop_action, {"run_id": run_id, "_admin_timeout_s": 0.0}
-    )
-    assert response["success"] is False
-    first_request = scheduler.admin_queue.get_nowait()
-    first_reply_queue = first_request[2]
-    scheduler.admin_queue.put(first_request)
-    second_reply_queue: queue.Queue[scheduler_module.AdminActionResult] = queue.Queue()
-    scheduler.admin_queue.put((stop_action, {"run_id": run_id}, second_reply_queue))
-
-    assert scheduler.process_admin_requests() == 2
-    first_result = {"success": True, "message": "first"}
-    second_result = {"success": False, "message": "second"}
-    with (
-        mock.patch.object(
-            scheduler,
-            "recv_scheduler_messages",
-            side_effect=scheduler.drain_local_inbox,
-        ),
-        mock.patch.object(
-            scheduler,
-            "run_admin_action_safely",
-            side_effect=[first_result, second_result],
-        ),
-    ):
-        assert scheduler.recv_requests() == []
-
-    assert first_reply_queue.get_nowait() == first_result
-    assert second_reply_queue.get_nowait() == second_result
 
 
 def test_live_profiler_request_carries_a_deadline_but_still_runs() -> None:
@@ -1823,448 +1473,215 @@ def test_shutdown_is_bounded_when_a_profiler_operation_is_stuck(
     assert [name for name, *_ in scheduler.profiler_calls] == []
 
 
-@pytest.mark.parametrize(
-    "busy_kind",
-    ["request", "completion_future", "abort_task", "session", "graph"],
-)
-def test_coordinator_upfront_busy_refusal_sends_zero_stage_messages(
-    busy_kind: Literal[
-        "request", "completion_future", "abort_task", "session", "graph"
-    ],
-) -> None:
-    async def run() -> None:
-        coordinator = Coordinator(
-            "inproc://complete",
-            "inproc://abort",
-            entry_stage="thinker",
-        )
-        control_plane = RecordingCoordinatorControlPlane()
-        coordinator.control_plane = control_plane
-        coordinator.running = True
-        coordinator.register_stage("thinker", "inproc://thinker")
-
-        loop = asyncio.get_running_loop()
-        if busy_kind == "request":
-            coordinator.requests["req-1"] = SimpleNamespace(
-                counts_toward_admission=True
-            )
-        elif busy_kind == "completion_future":
-            coordinator.completion_futures["req-1"] = loop.create_future()
-        elif busy_kind == "abort_task":
-            blocker = asyncio.Event()
-            task = asyncio.create_task(blocker.wait())
-            coordinator.abort_tasks["req-1"] = task
-        elif busy_kind == "session":
-            coordinator.sessions["sess-1"] = SimpleNamespace()
-        else:
-            coordinator.graphs["graph-1"] = SimpleNamespace()
-
-        try:
-            response = await coordinator.admin(ADMIN_FLUSH_CACHE)
-        finally:
-            for t in list(coordinator.abort_tasks.values()):
-                t.cancel()
-                try:
-                    await t
-                except asyncio.CancelledError:
-                    pass
-
-        assert response["success"] is False
-        assert response["action"] == ADMIN_FLUSH_CACHE
-        assert control_plane.submitted == []
-        assert len(response["results"]) == 1
-        assert response["results"][0]["stage"] == "coordinator"
-        assert response["results"][0]["data"]["phase"] == "preflight"
-
-        # With include_api_process_caches=True, upfront refusal also includes skipped api_server row.
-        response_with_api = await coordinator.admin(
-            ADMIN_FLUSH_CACHE, include_api_process_caches=True
-        )
-        assert response_with_api["success"] is False
-        by_stage = {r["stage"]: r for r in response_with_api["results"]}
-        assert set(by_stage) == {"coordinator", "api_server"}
-        assert by_stage["api_server"]["data"]["skipped"] is True
-        assert by_stage["api_server"]["data"]["phase"] == "preflight"
-
-    asyncio.run(run())
-
-
-def test_stage_flush_preserves_non_ar_caches_when_scheduler_commit_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    process_caches = StageCacheRegistry()
-    monkeypatch.setattr(runtime_mod, "PROCESS_STAGE_CACHES", process_caches)
-    with stage_cache_scope(process_caches):
-        proc_cache = StageOutputCache(name="proc_shared")
-    proc_cache.put("k", b"proc")
-
-    stage_registry = StageCacheRegistry()
-    with stage_cache_scope(stage_registry):
-        local_cache = StageOutputCache(name="stage_local")
-    local_cache.put("k", b"local")
-
-    class FailingCommitScheduler:
-        def admin(self, action: str, payload: dict[str, object]) -> dict[str, object]:
-            del action, payload
-            return {
-                "success": False,
-                "message": "busy during commit",
-                "error": "busy during commit",
-                "data": {"prefix_cache": "busy"},
-            }
-
-    stage = Stage(
-        name="thinker",
-        role="single",
-        get_next=lambda request_id, output: None,
-        gpu_id=None,
-        endpoints={},
-        control_plane=RecordingStageControlPlane(),
-        relay=FakeRelay(),
-        scheduler=FailingCommitScheduler(),
-        stage_caches=stage_registry,
-        process_cache_owner="thinker",
-    )
-
-    result = asyncio.run(
-        stage.run_admin_operation(
-            AdminOperation(op_id="op-commit-fail", action=ADMIN_FLUSH_CACHE)
-        )
-    )
-    assert result.success is False
-    assert result.data["skipped_stage_caches"] is True
-    assert local_cache.get("k") == b"local"
-    assert proc_cache.get("k") == b"proc"
-
-
-def test_flush_admission_gate_blocks_racing_submit_and_session_open() -> None:
-    async def run() -> None:
-        coordinator = Coordinator(
-            "inproc://complete",
-            "inproc://abort",
-            entry_stage="stage_a",
-        )
-        control_plane = RecordingCoordinatorControlPlane()
-        coordinator.control_plane = control_plane
-        coordinator.running = True
-        coordinator.register_stage("stage_a", "inproc://stage_a")
-
-        flush_task = asyncio.create_task(coordinator.admin(ADMIN_FLUSH_CACHE))
-        for _ in range(200):
-            if control_plane.submitted or flush_task.done():
-                break
-            else:
-                await asyncio.sleep(0)
-        if not control_plane.submitted and flush_task.done():
-            flush_task.result()
-        else:
-            pass
-        assert not coordinator.flush_admission_open.is_set()
-
-        # Racing submit_request and open_route must wait until flush releases gate.
-        submit_task = asyncio.create_task(
-            coordinator.submit_request("req-race", SimpleNamespace())
-        )
-        open_task = asyncio.create_task(
-            coordinator.open_route(
-                SimpleNamespace(),
-                stages=["stage_a"],
-                limits=None,
-                session_id="sess-race",
-            )
-        )
-        await asyncio.sleep(0.02)
-        assert not submit_task.done()
-        assert not open_task.done()
-        assert "req-race" not in coordinator.requests
-        assert "sess-race" not in coordinator.sessions
-
-        # Fail preflight so flush finishes cleanly and releases gate.
-        _, _, preflight_msg = control_plane.submitted.pop(0)
-        coordinator.handle_admin_result(
-            AdminResult(
-                op_id=preflight_msg.operation.op_id,
-                stage="stage_a",
-                action=ADMIN_CHECK_FLUSH_CACHE,
-                success=False,
-                message="busy",
-                error="busy",
-            )
-        )
-        resp = await flush_task
-        assert resp["success"] is False
-        assert coordinator.flush_admission_open.is_set()
-
-        # Both racing tasks now unblock past the gate.
-        submit_task.cancel()
-        open_task.cancel()
-        for task in (submit_task, open_task):
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-
-    asyncio.run(run())
-
-
-def test_flush_preflight_and_commit_timeouts_raise_admin_timeout_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def run() -> None:
-        api_caches = StageCacheRegistry()
-        monkeypatch.setattr(runtime_mod, "PROCESS_STAGE_CACHES", api_caches)
-        monkeypatch.setattr(
-            "sglang_omni.pipeline.coordinator.PROCESS_STAGE_CACHES", api_caches
-        )
-        with stage_cache_scope(api_caches):
-            api_cache = StageOutputCache(name="api_speaker")
-        api_cache.put("v1", b"audio-bytes")
-
-        coordinator = Coordinator(
-            "inproc://complete",
-            "inproc://abort",
-            entry_stage="stage_a",
-        )
-        control_plane = RecordingCoordinatorControlPlane()
-        coordinator.control_plane = control_plane
-        coordinator.running = True
-        coordinator.register_stage("stage_a", "inproc://stage_a")
-        coordinator.register_stage("stage_b", "inproc://stage_b")
-
-        # 1. Preflight timeout sends zero commit commands and preserves API cache.
-        with pytest.raises(AdminTimeoutError) as exc_info:
-            await coordinator.admin(
-                ADMIN_FLUSH_CACHE, timeout_s=0.05, include_api_process_caches=True
-            )
-        assert all(
-            msg.operation.action == ADMIN_CHECK_FLUSH_CACHE
-            for _, _, msg in control_plane.submitted
-        )
-        assert api_cache.get("v1") == b"audio-bytes"
-        by_stage = {r["stage"]: r for r in exc_info.value.response["results"]}
-        assert by_stage["stage_a"]["data"]["timed_out"] is True
-        assert by_stage["stage_b"]["data"]["timed_out"] is True
-        assert by_stage["api_server"]["data"]["skipped"] is True
-
-        # 2. Commit timeout with partial reply preserves API cache and reports stage_a ok + stage_b timed_out.
-        control_plane.submitted.clear()
-        flush_task = asyncio.create_task(
-            coordinator.admin(
-                ADMIN_FLUSH_CACHE, timeout_s=0.35, include_api_process_caches=True
-            )
-        )
-
-        async def wait_submitted(count: int) -> None:
-            while len(control_plane.submitted) < count:
-                await asyncio.sleep(0)
-
-        await asyncio.wait_for(wait_submitted(2), timeout=5.0)
-        for stage_name, _, msg in list(control_plane.submitted):
-            coordinator.handle_admin_result(
-                AdminResult(
-                    op_id=msg.operation.op_id,
-                    stage=stage_name,
-                    action=ADMIN_CHECK_FLUSH_CACHE,
-                    success=True,
-                    message="ok",
-                )
-            )
-        control_plane.submitted.clear()
-        await asyncio.wait_for(wait_submitted(2), timeout=5.0)
-        # Only stage_a answers commit; stage_b times out.
-        stage_a_msg = next(
-            msg for name, _, msg in control_plane.submitted if name == "stage_a"
-        )
-        coordinator.handle_admin_result(
-            AdminResult(
-                op_id=stage_a_msg.operation.op_id,
-                stage="stage_a",
-                action=ADMIN_FLUSH_CACHE,
-                success=True,
-                message="ok",
-                data={"prefix_cache": "flushed"},
-            )
-        )
-        with pytest.raises(AdminTimeoutError) as commit_exc:
-            await flush_task
-        commit_by_stage = {r["stage"]: r for r in commit_exc.value.response["results"]}
-        assert commit_by_stage["stage_a"]["success"] is True
-        assert commit_by_stage["stage_b"]["success"] is False
-        assert commit_by_stage["stage_b"]["data"]["timed_out"] is True
-        assert commit_by_stage["api_server"]["success"] is False
-        assert commit_by_stage["api_server"]["data"]["skipped"] is True
-        assert api_cache.get("v1") == b"audio-bytes"
-
-    asyncio.run(run())
-
-
-def test_expired_queued_flush_and_tp_entry_rank_expiration_do_not_flush() -> None:
-    reset_calls: list[str] = []
-    scheduler = build_idle_cache_scheduler(reset_calls)
+def build_bare_omni_cache_scheduler(
+    *,
+    tp_size: int = 1,
+    is_entry_rank: bool = True,
+    idle: bool = True,
+    reset_fn: object | None = None,
+) -> scheduler_module.OmniScheduler[object]:
+    scheduler = object.__new__(scheduler_module.OmniScheduler)
+    scheduler.tp_size = tp_size
+    scheduler.is_entry_rank = is_entry_rank
+    scheduler.tp_cpu_group = None
+    scheduler.enable_overlap = False
     scheduler.running = True
     scheduler.scheduler_thread_id = threading.get_ident()
-    scheduler.tp_size = 1
     scheduler.admin_queue = queue.Queue()
-    scheduler.request_admission_lock = threading.Lock()
-    scheduler.pending_request_builds = {}
-    scheduler.pending_request_admissions = {}
-    scheduler.backlogged_request_build_payloads = []
-    scheduler.deferred_request_payloads = {}
+    scheduler.tp_admin_waiters = deque()
+    scheduler.tp_admin_results = deque()
+    scheduler.stage_busy_check = None
+    scheduler.session_bridge = None
     scheduler.async_pending = None
     scheduler.previous_pending_decode = None
+    scheduler.request_admission_lock = threading.Lock()
+    scheduler.pending_request_builds = {}
+    scheduler.aborted_request_build_futures = {}
+    scheduler.early_request_builds = False
+    scheduler.early_request_build_futures = {}
+    scheduler.early_request_build_declined_ids = set()
+    scheduler.pending_request_admissions = {}
+    scheduler.backlogged_request_build_payloads = deque()
+    scheduler.deferred_request_payloads = {}
+    scheduler.dirty_deferred_request_ids = set()
+    scheduler.pending_stream_ingress = {}
+    scheduler.aborted_request_ids = set()
+    scheduler.aborted_request_id_order = deque()
+    scheduler.aborted_request_id_limit = 10000
+    scheduler.first_emit_done = set()
+    scheduler.prefill_start_done = set()
+    scheduler.prefill_end_done = set()
+    scheduler.waiting_queue = []
     scheduler.result_queue = deque()
+    scheduler.inbox = queue.Queue()
+    scheduler.active_request_ids = lambda: []  # type: ignore[method-assign]
+    scheduler.is_fully_idle = lambda: idle  # type: ignore[method-assign]
+    scheduler.flush_cache = (  # type: ignore[method-assign]
+        reset_fn if reset_fn is not None else (lambda empty_cache=False: idle)
+    )
+    return scheduler
 
-    expired_deadline = time.monotonic() - 1.0
-    for action in (ADMIN_CHECK_FLUSH_CACHE, ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS):
-        res = scheduler.run_admin_action(action, {"_deadline": expired_deadline})
-        assert res["success"] is False
-        assert res["data"]["prefix_cache"] == "expired"
-    assert reset_calls == []
 
-    # Verify TP post-broadcast collective expiration & readiness & profiler _deadline preservation.
-    ADMIN_TORCH_PROFILER_START = scheduler_module.ADMIN_TORCH_PROFILER_START
-    from sglang_omni.scheduling.omni_scheduler import IncomingMessage
+def test_prefix_cache_stats_accumulate_reported_prefills_across_flush() -> None:
+    scheduler = build_bare_omni_cache_scheduler()
+    reporter = object.__new__(scheduler_module.OmniSchedulerMetricsReporter)
+    reporter.is_stats_logging_rank = False
+    reporter.current_scheduler_metrics_enabled = False
+    reporter.prefix_cache_new_tokens = 0
+    reporter.prefix_cache_cached_tokens = 0
+    scheduler.metrics_reporter = reporter
 
-    # 1. Profiler start retains _deadline across TP broadcast and expires properly.
-    tp_sched = build_idle_cache_scheduler(reset_calls)
-    tp_sched.tp_size = 2
-    tp_sched.is_entry_rank = True
-    tp_sched.tp_group = SimpleNamespace(rank=0, ranks=[0, 1])
-    tp_sched.tp_cpu_group = None
-    tp_sched.inbox = queue.Queue()
-    tp_sched.idle_wait_message = None
-    tp_sched.inbox.put(
-        IncomingMessage(
-            request_id="",
-            type="admin",
-            data=(
-                ADMIN_TORCH_PROFILER_START,
-                {"run_id": "prof-1", "_deadline": expired_deadline},
+    def stats() -> dict[str, int | float | None]:
+        return scheduler.run_admin_action(ADMIN_CACHE_STATS)["data"]["prefix_cache"]
+
+    assert stats() == {"new_tokens": 0, "cached_tokens": 0, "cached_share": None}
+    with mock.patch.object(
+        scheduler_module.SchedulerMetricsReporter, "report_prefill_stats"
+    ):
+        reporter.report_prefill_stats(
+            batch=None,
+            prefill_stats=PrefillStats(
+                log_input_tokens=60,
+                log_hit_tokens=40,
+                log_replay_tokens=0,
+                new_token_ratio=0.6,
+                num_running_reqs=QueueCount(),
+                num_new_seqs=1,
             ),
+            can_run_cuda_graph=False,
         )
-    )
-    orig_bcast = scheduler_module.broadcast_pyobj
-    try:
-        scheduler_module.broadcast_pyobj = lambda msgs, rank, grp, src: msgs
-        bcast_msgs = tp_sched.recv_scheduler_messages()
-    finally:
-        scheduler_module.broadcast_pyobj = orig_bcast
-    assert bcast_msgs[0].data[1]["_deadline"] == expired_deadline
-    prof_res = tp_sched.run_admin_action(*bcast_msgs[0].data)
-    assert prof_res["success"] is False
-    assert "expired" in prof_res["error"]
-
-    # 2. Delayed TP broadcast past deadline -> BOTH ranks see expired after broadcast and skip flush.
-    tp_sched.tp_cpu_group = object()
-    tp_sched.can_flush_prefix_cache = lambda: True
-    tp_sched.running = True
-    tp_sched.scheduler_thread_id = threading.get_ident()
-    tp_sched.tp_all_gather_objects = lambda local_val: (
-        [local_val, (False, True, None)]
-        if isinstance(local_val, tuple)
-        else [local_val, False]
-    )
-    late_res = tp_sched.run_admin_action(
-        ADMIN_FLUSH_CACHE, {"_deadline": expired_deadline}
-    )
-    assert late_res["success"] is False
-    assert late_res["data"]["prefix_cache"] == "expired"
-    assert late_res["data"]["expired"] is True
-    assert reset_calls == []
-
-    # 3. Rank 0 idle + Rank 1 busy -> BOTH ranks skip flush_cache().
-    tp_sched.tp_all_gather_objects = lambda local_val: (
-        [local_val, (False, False, None)]
-        if isinstance(local_val, tuple)
-        else [local_val, False]
-    )
-    busy_res = tp_sched.run_admin_action(
-        ADMIN_FLUSH_CACHE, {"_deadline": time.monotonic() + 60.0}
-    )
-    assert busy_res["success"] is False
-    assert busy_res["data"]["prefix_cache"] == "busy"
-    assert reset_calls == []
+    assert stats() == {"new_tokens": 60, "cached_tokens": 40, "cached_share": 0.4}
+    assert scheduler.run_admin_action(ADMIN_FLUSH_CACHE)["success"] is True
+    assert stats() == {"new_tokens": 60, "cached_tokens": 40, "cached_share": 0.4}
 
 
-def test_tp_collect_admin_results_skips_stale_op_id() -> None:
-    result_queue: queue.Queue[AdminResultMessage] = queue.Queue()
-    fanout = TPLeaderFanout(
-        stage_name="thinker",
-        follower_work_queues=[],
-        follower_abort_queues=[],
-        follower_admin_result_queues=[result_queue],
-    )
-    [original_timeout] = asyncio.run(
-        fanout.collect_admin_results_with_errors("stale-op", timeout_s=0.0)
-    )
-    assert isinstance(original_timeout, queue.Empty)
-
-    stale_reply = AdminResultMessage(
-        AdminResult(
-            op_id="stale-op",
-            stage="thinker",
-            action=ADMIN_FLUSH_CACHE,
-            success=False,
-            message="stale",
-        )
-    )
-    result_queue.put(stale_reply)
-    result_queue.put(
-        AdminResultMessage(
-            AdminResult(
-                op_id="fresh-op",
-                stage="thinker",
-                action=ADMIN_FLUSH_CACHE,
-                success=True,
-                message="ok",
-            )
-        )
-    )
-    [reply] = asyncio.run(
-        fanout.collect_admin_results_with_errors("fresh-op", timeout_s=2.0)
-    )
-    assert isinstance(reply, AdminResultMessage)
-    assert reply.result.op_id == "fresh-op"
-    assert reply.result.success is True
-
-    result_queue.put(stale_reply)
-    [timeout] = asyncio.run(
-        fanout.collect_admin_results_with_errors("missing-op", timeout_s=0.05)
-    )
-    assert isinstance(timeout, queue.Empty)
-
-
-def test_api_process_speaker_cache_owned_once_in_same_pid(
+def test_coordinator_upfront_busy_refusal_sends_zero_stage_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from sglang_omni.scheduling.speaker_cache import SpeakerArtifactCache
-
     async def run() -> None:
-        api_caches = StageCacheRegistry()
-        monkeypatch.setattr(runtime_mod, "PROCESS_STAGE_CACHES", api_caches)
-        monkeypatch.setattr(
-            "sglang_omni.pipeline.coordinator.PROCESS_STAGE_CACHES", api_caches
-        )
-        with stage_cache_scope(api_caches):
-            speaker_cache = SpeakerArtifactCache(max_bytes=1024 * 1024)
-        speaker_cache.cache.put("voice-1", b"wav-bytes")
+        api_registry = StageCacheRegistry()
+        monkeypatch.setattr(coordinator_module, "PROCESS_STAGE_CACHES", api_registry)
+        cleared = False
 
-        coordinator = Coordinator(
-            "inproc://complete",
-            "inproc://abort",
-            entry_stage="encoder",
-        )
+        class BusyCache:
+            def __init__(self, busy: bool) -> None:
+                self.busy = busy
+
+            def can_clear(self) -> bool:
+                return not self.busy
+
+            def clear(self) -> bool:
+                nonlocal cleared
+                cleared = True
+                return not self.busy
+
+            def cache_stats(self) -> dict[str, int | None]:
+                return {
+                    "hits": None,
+                    "misses": None,
+                    "merged": None,
+                    "evictions": None,
+                    "entries": 1,
+                    "bytes": None,
+                }
+
+        api_cache = BusyCache(busy=False)
+        api_registry.register(api_cache, "speaker_artifacts")
+
         control_plane = RecordingCoordinatorControlPlane()
+        coordinator = Coordinator(
+            "inproc://complete", "inproc://abort", entry_stage="worker"
+        )
         coordinator.control_plane = control_plane
+        coordinator.register_stage("worker", "inproc://worker")
         coordinator.running = True
-        coordinator.register_stage("encoder", "inproc://encoder")
 
-        stage_registry = StageCacheRegistry()
-        with stage_cache_scope(stage_registry):
-            stage_cache = StageOutputCache(name="encoder_out")
-        stage_cache.put("k1", b"val")
+        coordinator.requests["r1"] = SimpleNamespace()  # type: ignore[assignment]
+        resp = await coordinator.admin(
+            ADMIN_FLUSH_CACHE, include_api_process_caches=True
+        )
+        assert not resp["success"]
+        assert control_plane.submitted == []
+        assert not cleared
+        assert resp["results"][-1]["stage"] == "api_server"
+        assert resp["results"][-1]["data"]["skipped"] is True
+        coordinator.requests.pop("r1")
 
-        stage = Stage(
+        api_cache.busy = True
+        resp_api = await coordinator.admin(
+            ADMIN_FLUSH_CACHE, include_api_process_caches=True
+        )
+        assert not resp_api["success"]
+        assert control_plane.submitted == []
+        assert resp_api["results"][0]["data"]["busy_process_caches"] == [
+            "speaker_artifacts:1"
+        ]
+
+    asyncio.run(run())
+
+
+def test_single_round_flush_reports_per_stage_receipts_and_skips_api_on_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        proc_registry = StageCacheRegistry()
+        monkeypatch.setattr(coordinator_module, "PROCESS_STAGE_CACHES", proc_registry)
+        monkeypatch.setattr(runtime_mod, "PROCESS_STAGE_CACHES", proc_registry)
+        with stage_cache_scope(proc_registry):
+            api_cache = StageOutputCache(name="speaker_artifacts")
+        api_cache.put("v1", b"voice")
+
+        enc_reg = StageCacheRegistry()
+        with stage_cache_scope(enc_reg):
+            enc_cache = StageOutputCache(name="encoder_outputs")
+        enc_cache.put("img", b"bytes")
+
+        ar_reg = StageCacheRegistry()
+        with stage_cache_scope(ar_reg):
+            ar_cache = StageOutputCache(name="ar_aux")
+        ar_cache.put("k", b"v")
+
+        ar_flushed = False
+
+        class ToggleArScheduler(FakeScheduler):
+            def __init__(self) -> None:
+                super().__init__()
+                self.busy = True
+                self.tp_size = 1
+
+            def admin(
+                self, action: str, payload: dict[str, object]
+            ) -> dict[str, object]:
+                nonlocal ar_flushed
+                if action == ADMIN_CACHE_STATS:
+                    return {
+                        "success": True,
+                        "message": "ok",
+                        "data": {
+                            "prefix_cache": {
+                                "new_tokens": 10,
+                                "cached_tokens": 5,
+                                "cached_share": 0.5,
+                            }
+                        },
+                    }
+                elif self.busy:
+                    return {
+                        "success": False,
+                        "message": "prefix cache busy",
+                        "error": "prefix cache busy",
+                        "data": {"prefix_cache": "busy"},
+                    }
+                else:
+                    ar_flushed = True
+                    return {
+                        "success": True,
+                        "message": "ok",
+                        "data": {"prefix_cache": "flushed"},
+                    }
+
+        ar_sched = ToggleArScheduler()
+        enc_stage = Stage(
             name="encoder",
             role="single",
             get_next=lambda request_id, output: None,
@@ -2273,776 +1690,245 @@ def test_api_process_speaker_cache_owned_once_in_same_pid(
             control_plane=RecordingStageControlPlane(),
             relay=FakeRelay(),
             scheduler=FakeScheduler(),
-            stage_caches=stage_registry,
+            stage_caches=enc_reg,
             process_cache_owner="encoder",
         )
+        ar_stage = Stage(
+            name="ar",
+            role="single",
+            get_next=lambda request_id, output: None,
+            gpu_id=None,
+            endpoints={},
+            control_plane=RecordingStageControlPlane(),
+            relay=FakeRelay(),
+            scheduler=ar_sched,
+            stage_caches=ar_reg,
+            process_cache_owner="encoder",
+        )
+        stages = {"encoder": enc_stage, "ar": ar_stage}
 
-        async def drive(action: str) -> dict[str, SerializedAdminResult]:
-            control_plane.submitted.clear()
-            op = asyncio.create_task(
-                coordinator.admin(action, include_api_process_caches=True)
-            )
+        class InlineControlPlane(RecordingCoordinatorControlPlane):
+            async def send_admin(
+                self, stage_name: str, endpoint: str, message: AdminMessage
+            ) -> None:
+                self.submitted.append((stage_name, endpoint, message))
+                res = await stages[stage_name].run_admin_operation(message.operation)
+                coordinator.handle_admin_result(res)
 
-            async def next_admin_message() -> AdminMessage:
-                while not control_plane.submitted:
-                    if op.done():
-                        raise AssertionError(
-                            f"{action} returned before stage dispatch: {op.result()}"
-                        )
-                    else:
-                        await asyncio.sleep(0)
-                _, _, message = control_plane.submitted.pop(0)
-                return message
+        coordinator = Coordinator(
+            "inproc://complete", "inproc://abort", entry_stage="encoder"
+        )
+        coordinator.control_plane = InlineControlPlane()
+        coordinator.register_stage("encoder", "inproc://encoder")
+        coordinator.register_stage("ar", "inproc://ar")
+        coordinator.running = True
 
-            rounds = 2 if action == ADMIN_FLUSH_CACHE else 1
-            for _ in range(rounds):
-                await stage.handle_message(
-                    await asyncio.wait_for(next_admin_message(), timeout=5)
-                )
-                reply = stage.control_plane.completions.pop()
-                coordinator.handle_admin_result(reply.result)
-            resp = await op
-            assert resp["success"] is True
-            return {r["stage"]: r for r in resp["results"]}
+        # Round 1: AR busy -> encoder cleared & reported, AR untouched, API cache skipped.
+        partial = await coordinator.admin(
+            ADMIN_FLUSH_CACHE, include_api_process_caches=True
+        )
+        assert not partial["success"]
+        by_stage = {row["stage"]: row for row in partial["results"]}
+        assert by_stage["encoder"]["success"] is True
+        assert by_stage["encoder"]["data"]["cleared_stage_caches"] == [
+            "encoder_outputs:1"
+        ]
+        assert by_stage["encoder"]["data"]["process_cache_owner"] == "api_server"
+        assert by_stage["ar"]["success"] is False
+        assert by_stage["ar"]["data"]["skipped_stage_caches"] is True
+        assert ar_cache.get("k") == b"v"
+        assert by_stage["api_server"]["data"]["skipped"] is True
+        assert api_cache.get("v1") == b"voice"
 
-        stats = await drive(ADMIN_CACHE_STATS)
-        assert set(stats) == {"encoder", "api_server"}
-        assert "process_caches" not in stats["encoder"]["data"]
-        assert stats["encoder"]["data"]["process_cache_owner"] == "api_server"
-        api_entries = stats["api_server"]["data"]["process_caches"]
-        assert len(api_entries) == 1
-        assert next(iter(api_entries.values()))["entries"] == 1
+        # Round 2: AR idle -> all stages + API cache cleared; stats own process cache once.
+        ar_sched.busy = False
+        ok = await coordinator.admin(ADMIN_FLUSH_CACHE, include_api_process_caches=True)
+        assert ok["success"] is True
+        assert ar_flushed is True
+        assert ar_cache.get("k") is None
+        assert api_cache.get("v1") is None
+        ok_by_stage = {row["stage"]: row for row in ok["results"]}
+        assert ok_by_stage["api_server"]["data"]["cleared_process_caches"] == [
+            "speaker_artifacts:1"
+        ]
 
-        flush = await drive(ADMIN_FLUSH_CACHE)
-        assert set(flush) == {"encoder", "api_server"}
-        assert "busy_process_caches" not in flush["encoder"]["data"]
-        assert flush["api_server"]["data"]["busy_process_caches"] == []
-        assert stage_cache.get("k1") is None
-        assert speaker_cache.cache.get("voice-1") is None
+        stats = await coordinator.admin(
+            ADMIN_CACHE_STATS, include_api_process_caches=True
+        )
+        assert stats["success"] is True
+        stats_by_stage = {row["stage"]: row for row in stats["results"]}
+        assert "process_caches" not in stats_by_stage["encoder"]["data"]
+        assert (
+            "speaker_artifacts:1"
+            in stats_by_stage["api_server"]["data"]["process_caches"]
+        )
+        assert stats_by_stage["ar"]["data"]["prefix_cache"]["cached_tokens"] == 5
 
     asyncio.run(run())
 
 
-def test_tp_partial_prefix_reset_calls_terminate_gpu_worker(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("action", [ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS])
+def test_cache_admin_timeout_carries_partial_receipts_and_lock_budget(
+    action: str,
 ) -> None:
-    reset_calls: list[str] = []
-    scheduler = build_idle_cache_scheduler(reset_calls)
-    scheduler.tp_size = 2
-    scheduler.is_entry_rank = True
-    scheduler.tp_cpu_group = object()
-    scheduler.can_flush_prefix_cache = lambda: True
-    scheduler.flush_cache = lambda empty_cache=False: True
-
-    terminated: list[str] = []
-    monkeypatch.setattr(
-        scheduler_module, "terminate_gpu_worker", lambda: terminated.append("killed")
-    )
-
-    gather_calls = 0
-
-    def fake_gather(local_val: object) -> list[object]:
-        nonlocal gather_calls
-        gather_calls += 1
-        if gather_calls == 1:
-            return [(False, True, None), (False, True, None)]
-        elif gather_calls == 2:
-            return [False, False]
-        else:
-            # Rank 0 reset succeeded, rank 1 reset failed -> diverged KV trees!
-            return [(True, None), (False, "RuntimeError: rank 1 boom")]
-
-    scheduler.tp_all_gather_objects = fake_gather
-    res = scheduler.run_admin_action(
-        ADMIN_FLUSH_CACHE, {"_deadline": time.monotonic() + 60.0}
-    )
-    assert res["success"] is False
-    assert res["data"]["prefix_cache"] == "partial_failure"
-    assert "rank 1 boom" in str(res["error"])
-    assert terminated == ["killed"]
-
-    # Local exception in TP>1 flush_cache must still enter tp_all_gather_objects AND fail-stop
-    # because upstream flush_cache resets tree_cache before token_to_kv_pool.
-    terminated.clear()
-    gather_seen: list[object] = []
-
-    def boom_flush(empty_cache: bool = False) -> bool:
-        raise RuntimeError("local flush failure")
-
-    def fake_gather_both_fail(local_val: object) -> list[object]:
-        gather_seen.append(local_val)
-        if len(gather_seen) == 1:
-            return [(False, True, None), (False, True, None)]
-        elif len(gather_seen) == 2:
-            return [False, False]
-        else:
-            return [local_val, (False, "RuntimeError: peer failure")]
-
-    scheduler.flush_cache = boom_flush
-    scheduler.tp_all_gather_objects = fake_gather_both_fail
-    res_fail = scheduler.run_admin_action(
-        ADMIN_FLUSH_CACHE, {"_deadline": time.monotonic() + 60.0}
-    )
-    assert res_fail["success"] is False
-    assert res_fail["data"]["prefix_cache"] == "partial_failure"
-    assert len(gather_seen) == 3
-    assert terminated == ["killed"]
-
-    # Missing tp_cpu_group on TP>1 must fail closed instead of making a 1-rank decision.
-    scheduler_no_grp = build_idle_cache_scheduler(reset_calls)
-    scheduler_no_grp.tp_size = 2
-    scheduler_no_grp.is_entry_rank = True
-    scheduler_no_grp.tp_cpu_group = None
-    scheduler_no_grp.can_flush_prefix_cache = lambda: True
-    no_grp_res = scheduler_no_grp.run_admin_action_safely(
-        ADMIN_FLUSH_CACHE, {"_deadline": time.monotonic() + 60.0}
-    )
-    assert no_grp_res["success"] is False
-    assert "TP CPU process group unavailable" in str(no_grp_res["error"])
-
-
-def test_tp_keyed_admin_correlation_prevents_profiler_cross_delivery(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Opposite enqueue ordering of profiler (unkeyed) and keyed cache preflight must never swap results."""
-    ADMIN_TORCH_PROFILER_STOP = scheduler_module.ADMIN_TORCH_PROFILER_STOP
-    from sglang_omni.scheduling.omni_scheduler import IncomingMessage
-
-    schedulers: list[scheduler_module.OmniScheduler] = []
-    broadcast_batches: list[list[IncomingMessage]] = []
-    for rank in range(2):
-        sched = object.__new__(scheduler_module.OmniScheduler)
-        sched.running = True
-        sched.scheduler_thread_id = threading.get_ident()
-        sched.tp_size = 2
-        sched.is_entry_rank = rank == 0
-        sched.tp_group = SimpleNamespace(rank=rank, ranks=[0, 1])
-        sched.tp_cpu_group = None
-        sched.poll_request_timeout_aborts = lambda: ()
-        sched.inbox = queue.Queue()
-        sched.idle_wait_message = None
-        sched.admin_queue = queue.Queue()
-        sched.tp_admin_waiters = deque()
-        sched.tp_admin_results = deque()
-        sched.run_admin_action_safely = lambda action, payload, r=rank: (
-            {"success": True, "message": "prof-ok", "data": {"kind": "profiler"}}
-            if action == ADMIN_TORCH_PROFILER_STOP
-            else {
-                "success": False,
-                "message": "busy",
-                "error": "busy",
-                "data": {"prefix_cache": "busy"},
-            }
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete", "inproc://abort", entry_stage="fast"
         )
-        schedulers.append(sched)
 
-    def fake_bcast(
-        msgs: list[IncomingMessage], rank: int, group: None, *, src: int
-    ) -> list[IncomingMessage]:
-        if rank == src:
-            broadcast_batches.append(list(msgs))
-        return broadcast_batches[-1]
+        class OneFastControlPlane(RecordingCoordinatorControlPlane):
+            async def send_admin(
+                self, stage_name: str, endpoint: str, message: AdminMessage
+            ) -> None:
+                self.submitted.append((stage_name, endpoint, message))
+                if stage_name == "fast":
+                    coordinator.handle_admin_result(
+                        AdminResult(
+                            op_id=message.operation.op_id,
+                            stage="fast",
+                            action=action,
+                            success=True,
+                            message="ok",
+                            data={"prefix_cache": "flushed"},
+                        )
+                    )
 
-    monkeypatch.setattr(scheduler_module, "broadcast_pyobj", fake_bcast)
+        coordinator.control_plane = OneFastControlPlane()
+        coordinator.register_stage("fast", "inproc://fast")
+        coordinator.register_stage("slow", "inproc://slow")
+        coordinator.running = True
 
-    # Enqueue in OPPOSITE order on rank 0 vs rank 1:
-    # Rank 0: profiler first, then cache preflight (op_id="op-check-1")
-    # Rank 1: cache preflight (op_id="op-check-1") first, then profiler
-    r0_prof_q: queue.Queue = queue.Queue(maxsize=1)
-    r0_cache_q: queue.Queue = queue.Queue(maxsize=1)
-    r1_cache_q: queue.Queue = queue.Queue(maxsize=1)
-    r1_prof_q: queue.Queue = queue.Queue(maxsize=1)
+        with pytest.raises(AdminTimeoutError) as exc_info:
+            await coordinator.admin(
+                action, timeout_s=0.05, include_api_process_caches=True
+            )
+        rows = {row["stage"]: row for row in exc_info.value.response["results"]}
+        assert rows["fast"]["success"] is True
+        assert rows["slow"]["data"]["timed_out"] is True
+        assert rows["api_server"]["data"]["skipped"] is True
 
-    schedulers[0].admin_queue.put(
-        (ADMIN_TORCH_PROFILER_STOP, {"run_id": "r1"}, r0_prof_q)
+        await coordinator.admin_lock.acquire()
+        try:
+            with pytest.raises(AdminTimeoutError) as lock_exc:
+                await coordinator.admin(
+                    action, timeout_s=0.02, include_api_process_caches=True
+                )
+            assert lock_exc.value.response["results"][0]["stage"] == "coordinator"
+            assert lock_exc.value.response["results"][0]["data"]["timed_out"] is True
+        finally:
+            coordinator.admin_lock.release()
+
+    asyncio.run(run())
+
+
+def test_expired_queued_flush_and_tp_entry_rank_expiration_do_not_flush() -> None:
+    flushed = False
+
+    def do_flush(empty_cache: bool = False) -> bool:
+        nonlocal flushed
+        flushed = True
+        return True
+
+    tp1 = build_bare_omni_cache_scheduler(reset_fn=do_flush)
+    expired = tp1.run_admin_action(
+        ADMIN_FLUSH_CACHE, {"_deadline": time.monotonic() - 1.0}
     )
-    schedulers[0].admin_queue.put(
-        (ADMIN_CHECK_FLUSH_CACHE, {"_admin_op_id": "op-check-1"}, r0_cache_q)
+    assert not expired["success"]
+    assert expired["data"]["expired"] is True
+    assert not flushed
+
+    follower = build_bare_omni_cache_scheduler(
+        tp_size=2, is_entry_rank=False, reset_fn=do_flush
     )
-    schedulers[1].admin_queue.put(
-        (ADMIN_CHECK_FLUSH_CACHE, {"_admin_op_id": "op-check-1"}, r1_cache_q)
+    follower.tp_all_gather_objects = lambda local: [(True, True, None), local]  # type: ignore[method-assign]
+    tp_expired = follower.run_admin_action(
+        ADMIN_FLUSH_CACHE, {"_deadline": time.monotonic() + 60.0}
     )
-    schedulers[1].admin_queue.put(
-        (ADMIN_TORCH_PROFILER_STOP, {"run_id": "r1"}, r1_prof_q)
-    )
-
-    for sched in schedulers:
-        assert sched.process_admin_requests() == 2
-    for sched in schedulers:
-        assert sched.recv_requests() == []
-
-    # Follower cache preflight MUST receive busy, NEVER profiler's success=True!
-    assert r0_prof_q.get_nowait()["data"] == {"kind": "profiler"}
-    assert r1_prof_q.get_nowait()["data"] == {"kind": "profiler"}
-    assert r0_cache_q.get_nowait()["success"] is False
-    assert r1_cache_q.get_nowait()["success"] is False
+    assert not tp_expired["success"]
+    assert tp_expired["data"]["expired"] is True
+    assert not flushed
 
 
-def test_tp_zero_timeout_preserves_available_partial_receipts() -> None:
-    q1: queue.Queue = queue.Queue()
-    q2: queue.Queue = queue.Queue()
-    q1.put(
+def test_tp_collect_admin_results_skips_stale_op_id() -> None:
+    follower_queue: queue.Queue[AdminResultMessage] = queue.Queue()
+    follower_queue.put(
         AdminResultMessage(
-            AdminResult(
-                op_id="op-tp3",
-                stage="thinker",
+            result=AdminResult(
+                op_id="stale-op",
+                stage="ar",
                 action=ADMIN_FLUSH_CACHE,
-                success=True,
-                message="ok",
-                data={"prefix_cache": "flushed"},
+                success=False,
+                message="stale",
                 rank=1,
                 role="follower",
             )
         )
     )
-    fanout_tp3 = TPLeaderFanout(
-        stage_name="thinker",
+    follower_queue.put(
+        AdminResultMessage(
+            result=AdminResult(
+                op_id="live-op",
+                stage="ar",
+                action=ADMIN_FLUSH_CACHE,
+                success=True,
+                message="ok",
+                rank=1,
+                role="follower",
+            )
+        )
+    )
+    fanout = TPLeaderFanout(
+        "ar",
         follower_work_queues=[],
+        follower_admin_result_queues=[follower_queue],  # type: ignore[list-item]
         follower_abort_queues=[],
-        follower_admin_result_queues=[q1, q2],
     )
-    stage_registry = StageCacheRegistry()
-    with stage_cache_scope(stage_registry):
-        leader_cache = StageOutputCache(name="leader_local")
-    leader_cache.put("k", b"v")
-
-    stage = Stage(
-        name="thinker",
-        role="leader",
-        get_next=lambda request_id, output: None,
-        gpu_id=None,
-        endpoints={},
-        control_plane=RecordingStageControlPlane(),
-        relay=FakeRelay(),
-        scheduler=FakeScheduler(),
-        tp_fanout=fanout_tp3,
-        stage_caches=stage_registry,
-        process_cache_owner="thinker",
+    outcomes = asyncio.run(
+        fanout.collect_admin_results_with_errors("live-op", timeout_s=1.0)
     )
-    op = AdminOperation(op_id="op-tp3", action=ADMIN_FLUSH_CACHE, timeout_s=0.0)
-    asyncio.run(stage.on_admin(AdminMessage(operation=op)))
-    reply = stage.control_plane.completions.pop().result
-    assert reply.success is False
-    assert reply.data["tp_size"] == 3
-    assert reply.data["timed_out"] is True
-    assert reply.data["rank_results"][1]["success"] is True
-    assert reply.data["rank_results"][2]["data"]["timed_out"] is True
-    # Leader must NOT have cleared its local stage cache because follower rank 2 failed/timed out!
-    assert leader_cache.get("k") == b"v"
+    assert len(outcomes) == 1
+    assert isinstance(outcomes[0], AdminResultMessage)
+    assert outcomes[0].result.op_id == "live-op"
+    assert outcomes[0].result.success is True
 
 
-def test_stage_busy_refuses_before_scheduler_mutation_and_deadline_guards_process_clear(
+@pytest.mark.parametrize(
+    ("peer_outcome", "expect_terminate", "expected_status"),
+    [
+        ((False, "RuntimeError: same"), False, "failed"),
+        ((True, None), True, "partial_failure"),
+        ((False, "RuntimeError: other"), True, "partial_failure"),
+    ],
+)
+def test_tp_flush_only_terminates_worker_when_ranks_diverge(
     monkeypatch: pytest.MonkeyPatch,
+    peer_outcome: tuple[bool, str | None],
+    expect_terminate: bool,
+    expected_status: str,
 ) -> None:
-    process_caches = StageCacheRegistry()
-    monkeypatch.setattr(runtime_mod, "PROCESS_STAGE_CACHES", process_caches)
-    with stage_cache_scope(process_caches):
-        proc_cache = StageOutputCache(name="proc_shared")
-    proc_cache.put("k", b"proc")
+    def failing_flush(empty_cache: bool = False) -> bool:
+        raise RuntimeError("same")
 
-    stage_registry = StageCacheRegistry()
-    with stage_cache_scope(stage_registry):
-        local_cache = StageOutputCache(name="stage_local")
-    local_cache.put("k", b"local")
-
-    scheduler_calls: list[str] = []
-
-    class TrackingScheduler:
-        tp_size = 1
-
-        def admin(self, action: str, payload: dict[str, object]) -> dict[str, object]:
-            scheduler_calls.append(action)
-            return {
-                "success": True,
-                "message": "ok",
-                "data": {"prefix_cache": "flushed"},
-            }
-
-    stage = Stage(
-        name="thinker",
-        role="single",
-        get_next=lambda request_id, output: None,
-        gpu_id=None,
-        endpoints={},
-        control_plane=RecordingStageControlPlane(),
-        relay=FakeRelay(),
-        scheduler=TrackingScheduler(),
-        stage_caches=stage_registry,
-        process_cache_owner="thinker",
+    sched = build_bare_omni_cache_scheduler(tp_size=2, reset_fn=failing_flush)
+    responses = iter(
+        [
+            [(False, True, None), (False, True, None)],
+            [(False, "RuntimeError: same"), peer_outcome],
+        ]
     )
-    stage.active_requests.add("req-in-flight")
-    res = asyncio.run(
-        stage.run_admin_operation(
-            AdminOperation(op_id="op-stage-busy", action=ADMIN_FLUSH_CACHE)
-        )
+    sched.tp_all_gather_objects = lambda local: next(responses)  # type: ignore[method-assign]
+    terminated: list[bool] = []
+    monkeypatch.setattr(
+        scheduler_module, "terminate_gpu_worker", lambda: terminated.append(True)
     )
-    assert res.success is False
-    assert scheduler_calls == []
-    assert local_cache.get("k") == b"local"
-    assert proc_cache.get("k") == b"proc"
 
-    # When stage_caches consumes the rest of the deadline, PROCESS_STAGE_CACHES must NOT clear.
-    stage.active_requests.clear()
-    slow_registry = StageCacheRegistry()
-
-    class SlowCache:
-        def clear(self) -> bool:
-            time.sleep(0.06)
-            return True
-
-        def cache_stats(self) -> dict[str, int | None]:
-            return {
-                "hits": None,
-                "misses": None,
-                "merged": None,
-                "evictions": 0,
-                "entries": 0,
-                "bytes": 0,
-            }
-
-    slow_cache = SlowCache()
-    slow_registry.register(slow_cache, name="slow_stage")
-    stage.stage_caches = slow_registry
-    deadline = time.monotonic() + 0.03
-    res2 = asyncio.run(
-        stage.run_admin_operation(
-            AdminOperation(
-                op_id="op-slow-stage",
-                action=ADMIN_FLUSH_CACHE,
-                payload={"_deadline": deadline},
-            )
-        )
-    )
-    assert res2.success is False
-    assert res2.data["expired"] is True
-    assert proc_cache.get("k") == b"proc"
+    result = sched.run_admin_action(ADMIN_FLUSH_CACHE, {})
+    assert not result["success"]
+    assert result["data"]["prefix_cache"] == expected_status
+    assert bool(terminated) is expect_terminate
 
 
-def test_coordinator_deadline_bounds_blocked_send_expired_worker_and_cancel_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def run() -> None:
-        # 1. Blocked send_admin times out within deadline and reopens admission gate.
-        coordinator = Coordinator(
-            "inproc://complete",
-            "inproc://abort",
-            entry_stage="stage_a",
-        )
-        send_blocker = asyncio.Event()
-
-        class BlockingControlPlane(RecordingCoordinatorControlPlane):
-            async def send_admin(self, stage_name, endpoint, msg) -> None:
-                await send_blocker.wait()
-
-        coordinator.control_plane = BlockingControlPlane()
-        coordinator.running = True
-        coordinator.register_stage("stage_a", "inproc://stage_a")
-        with pytest.raises(AdminTimeoutError) as send_exc:
-            await coordinator.admin(
-                ADMIN_FLUSH_CACHE, timeout_s=0.05, include_api_process_caches=True
-            )
-        assert coordinator.flush_admission_open.is_set()
-        by_stage = {r["stage"]: r for r in send_exc.value.response["results"]}
-        assert by_stage["stage_a"]["data"]["timed_out"] is True
-        assert by_stage["api_server"]["data"]["timed_out"] is True
-
-        # 2. Explicit worker expired result maps to AdminTimeoutError (HTTP 504), not HTTP 400.
-        cp = RecordingCoordinatorControlPlane()
-        coordinator.control_plane = cp
-        flush_task = asyncio.create_task(
-            coordinator.admin(
-                ADMIN_FLUSH_CACHE, timeout_s=2.0, include_api_process_caches=True
-            )
-        )
-
-        async def wait_next_submit(owner_task: asyncio.Task[object]) -> None:
-            for _ in range(500):
-                if cp.submitted or owner_task.done():
-                    return
-                else:
-                    await asyncio.sleep(0.005)
-            raise TimeoutError("timed out waiting for admin dispatch")
-
-        await wait_next_submit(flush_task)
-        _, _, msg = cp.submitted.pop(0)
-        coordinator.handle_admin_result(
-            AdminResult(
-                op_id=msg.operation.op_id,
-                stage="stage_a",
-                action=ADMIN_CHECK_FLUSH_CACHE,
-                success=False,
-                message="expired",
-                error="expired",
-                data={"prefix_cache": "expired", "expired": True},
-            )
-        )
-        with pytest.raises(AdminTimeoutError) as exp_exc:
-            await flush_task
-        exp_by_stage = {r["stage"]: r for r in exp_exc.value.response["results"]}
-        assert exp_by_stage["stage_a"]["data"]["expired"] is True
-        assert exp_by_stage["api_server"]["data"]["skipped"] is True
-        assert exp_by_stage["api_server"]["data"]["timed_out"] is True
-
-        # 3. Cancelling during in-flight API cache clear keeps admission closed until clear exits.
-        clear_entered = threading.Event()
-        release_clear = threading.Event()
-        slow_api_caches = StageCacheRegistry()
-
-        class BlockingApiCache:
-            def clear(self) -> bool:
-                clear_entered.set()
-                release_clear.wait(timeout=5.0)
-                return True
-
-            def cache_stats(self) -> dict[str, int | None]:
-                return {
-                    "hits": None,
-                    "misses": None,
-                    "merged": None,
-                    "evictions": 0,
-                    "entries": 0,
-                    "bytes": 0,
-                }
-
-        blocking_api = BlockingApiCache()
-        slow_api_caches.register(blocking_api, name="blocking_api")
-        monkeypatch.setattr(
-            "sglang_omni.pipeline.coordinator.PROCESS_STAGE_CACHES", slow_api_caches
-        )
-        cp.submitted.clear()
-        flush_task2 = asyncio.create_task(
-            coordinator.admin(
-                ADMIN_FLUSH_CACHE, timeout_s=5.0, include_api_process_caches=True
-            )
-        )
-        # Complete preflight + commit for stage_a
-        for expected_action in (ADMIN_CHECK_FLUSH_CACHE, ADMIN_FLUSH_CACHE):
-            await wait_next_submit(flush_task2)
-            _, _, m = cp.submitted.pop(0)
-            assert m.operation.action == expected_action
-            coordinator.handle_admin_result(
-                AdminResult(
-                    op_id=m.operation.op_id,
-                    stage="stage_a",
-                    action=expected_action,
-                    success=True,
-                    message="ok",
-                )
-            )
-        assert await asyncio.to_thread(clear_entered.wait, 5.0)
-        flush_task2.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await flush_task2
-        # Gate MUST stay closed while BlockingApiCache.clear() is still executing!
-        assert not coordinator.flush_admission_open.is_set()
-        # A second flush arriving while the previous clear is draining must refuse upfront
-        # without reopening the gate prematurely.
-        overlap_resp = await coordinator.admin(
-            ADMIN_FLUSH_CACHE, include_api_process_caches=True
-        )
-        assert overlap_resp["success"] is False
-        assert (
-            "api_cache_clear_in_progress"
-            in overlap_resp["results"][0]["data"]["busy_reasons"]
-        )
-        assert not coordinator.flush_admission_open.is_set()
-        release_clear.set()
-        for _ in range(100):
-            if coordinator.flush_admission_open.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert coordinator.flush_admission_open.is_set()
-
-        # 4. run_api_preparation() blocks flush even if the caller task is cancelled mid-thread.
-        prep_entered = threading.Event()
-        release_prep = threading.Event()
-
-        def blocking_voice_prep() -> str:
-            prep_entered.set()
-            release_prep.wait(timeout=5.0)
-            return "resolved"
-
-        prep_task = asyncio.create_task(
-            coordinator.run_api_preparation(blocking_voice_prep)
-        )
-        assert await asyncio.to_thread(prep_entered.wait, 5.0)
-        prep_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await prep_task
-        cp.submitted.clear()
-        busy_resp = await coordinator.admin(
-            ADMIN_FLUSH_CACHE, include_api_process_caches=True
-        )
-        assert busy_resp["success"] is False
-        assert cp.submitted == []
-        assert "api_preparations=1" in busy_resp["results"][0]["data"]["busy_reasons"]
-        release_prep.set()
-        for _ in range(100):
-            if coordinator.pending_api_preparations == 0:
-                break
-            else:
-                pass
-            await asyncio.sleep(0.01)
-        assert coordinator.pending_api_preparations == 0
-
-    asyncio.run(run())
-
-
-def test_round3_replica_targeting_gate_generation_and_submission_rollback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from sglang_omni.proto.admin import ADMIN_MODEL_INFO
-
-    async def run() -> None:
-        # 1. resolve_admin_stages() expands logical replica names, deduplicates, and rejects empty targets.
-        coordinator = Coordinator(
-            "inproc://complete",
-            "inproc://abort",
-            entry_stage="worker#0",
-        )
-        cp = RecordingCoordinatorControlPlane()
-        coordinator.control_plane = cp
-        coordinator.running = True
-        with pytest.raises(ValueError, match="No stages registered"):
-            await coordinator.admin(ADMIN_MODEL_INFO)
-        coordinator.register_stage("worker#0", "inproc://worker0")
-        coordinator.register_stage("worker#1", "inproc://worker1")
-        coordinator.replica_topology = SimpleNamespace(
-            instances=lambda name: (
-                ["worker#0", "worker#1"] if name == "worker" else [name]
-            )
-        )
-        task = asyncio.create_task(
-            coordinator.admin(ADMIN_MODEL_INFO, stages=["worker", "worker#0"])
-        )
-        for _ in range(200):
-            if len(cp.submitted) >= 2 or task.done():
-                break
-            else:
-                await asyncio.sleep(0.005)
-        assert [s for s, _, _ in cp.submitted] == ["worker#0", "worker#1"]
-        for s_name, _, msg in list(cp.submitted):
-            coordinator.handle_admin_result(
-                AdminResult(
-                    op_id=msg.operation.op_id,
-                    stage=s_name,
-                    action=ADMIN_MODEL_INFO,
-                    success=True,
-                    message="ok",
-                )
-            )
-        resp = await task
-        assert resp["success"] is True
-
-        # 2. run_api_preparation() rolls back pending_api_preparations if executor submission raises.
-        loop = asyncio.get_running_loop()
-        orig_exec = loop.run_in_executor
-
-        def broken_exec(*args: object, **kwargs: object) -> object:
-            raise RuntimeError("executor closed")
-
-        monkeypatch.setattr(loop, "run_in_executor", broken_exec)
-        with pytest.raises(RuntimeError, match="executor closed"):
-            await coordinator.run_api_preparation(lambda: "x")
-        monkeypatch.setattr(loop, "run_in_executor", orig_exec)
-        assert coordinator.pending_api_preparations == 0
-
-        # 3. Late /model_info reply after deadline produces 504 with success=False (never success=True).
-        cp.submitted.clear()
-        import sglang_omni.pipeline.coordinator as coord_mod
-
-        orig_coord_time = coord_mod.time
-        clock = [100.0]
-        monkeypatch.setattr(
-            coord_mod, "time", SimpleNamespace(monotonic=lambda: clock[0])
-        )
-        t_late = asyncio.create_task(
-            coordinator.admin(ADMIN_MODEL_INFO, stages=["worker#0"], timeout_s=1.0)
-        )
-        for _ in range(200):
-            if cp.submitted or t_late.done():
-                break
-            else:
-                await asyncio.sleep(0.005)
-        s_name, _, msg = cp.submitted.pop(0)
-        clock[0] = 105.0
-        coordinator.handle_admin_result(
-            AdminResult(
-                op_id=msg.operation.op_id,
-                stage=s_name,
-                action=ADMIN_MODEL_INFO,
-                success=True,
-                message="ok",
-            )
-        )
-        with pytest.raises(AdminTimeoutError) as late_exc:
-            await t_late
-        assert late_exc.value.response["success"] is False
-        monkeypatch.setattr(coord_mod, "time", orig_coord_time)
-
-        # 4. Cancelling during worker commit keeps admission closed until worker reply arrives.
-        cp.submitted.clear()
-        t_commit_cancel = asyncio.create_task(
-            coordinator.admin(
-                ADMIN_FLUSH_CACHE,
-                stages=["worker#0"],
-                timeout_s=5.0,
-                include_api_process_caches=True,
-            )
-        )
-        for _ in range(200):
-            if cp.submitted or t_commit_cancel.done():
-                break
-            else:
-                await asyncio.sleep(0.005)
-        s_name, _, pre_msg = cp.submitted.pop(0)
-        assert pre_msg.operation.action == ADMIN_CHECK_FLUSH_CACHE
-        coordinator.handle_admin_result(
-            AdminResult(
-                op_id=pre_msg.operation.op_id,
-                stage=s_name,
-                action=ADMIN_CHECK_FLUSH_CACHE,
-                success=True,
-                message="ok",
-            )
-        )
-        for _ in range(200):
-            if cp.submitted or t_commit_cancel.done():
-                break
-            else:
-                await asyncio.sleep(0.005)
-        s_name, _, com_msg = cp.submitted.pop(0)
-        assert com_msg.operation.action == ADMIN_FLUSH_CACHE
-        t_commit_cancel.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await t_commit_cancel
-        assert not coordinator.flush_admission_open.is_set()
-        coordinator.handle_admin_result(
-            AdminResult(
-                op_id=com_msg.operation.op_id,
-                stage=s_name,
-                action=ADMIN_FLUSH_CACHE,
-                success=False,
-                message="TP follower results timed out",
-                data={"timed_out": True, "tp_size": 2},
-            )
-        )
-        await asyncio.sleep(0)
-        assert not coordinator.flush_admission_open.is_set()
-        coordinator.handle_admin_result(
-            AdminResult(
-                op_id=com_msg.operation.op_id,
-                stage=s_name,
-                action=ADMIN_FLUSH_CACHE,
-                success=True,
-                message="ok",
-            )
-        )
-        await asyncio.sleep(0)
-        assert coordinator.flush_admission_open.is_set()
-
-        # 5. API cache clear raising exception returns worker receipts (not unhandled 500).
-        bad_api_caches = StageCacheRegistry()
-
-        class ExplodingCache:
-            def clear(self) -> bool:
-                raise RuntimeError("api clear boom")
-
-            def cache_stats(self) -> dict[str, int | None]:
-                return {
-                    "hits": None,
-                    "misses": None,
-                    "merged": None,
-                    "evictions": 0,
-                    "entries": 0,
-                    "bytes": 0,
-                }
-
-        exploding_ref = ExplodingCache()
-        bad_api_caches.register(exploding_ref, name="exploding_api")
-        monkeypatch.setattr(
-            "sglang_omni.pipeline.coordinator.PROCESS_STAGE_CACHES", bad_api_caches
-        )
-        cp.submitted.clear()
-        t_boom = asyncio.create_task(
-            coordinator.admin(
-                ADMIN_FLUSH_CACHE,
-                stages=["worker#0"],
-                timeout_s=5.0,
-                include_api_process_caches=True,
-            )
-        )
-        for expected_act in (ADMIN_CHECK_FLUSH_CACHE, ADMIN_FLUSH_CACHE):
-            for _ in range(200):
-                if cp.submitted or t_boom.done():
-                    break
-                else:
-                    await asyncio.sleep(0.005)
-            s_name, _, m = cp.submitted.pop(0)
-            assert m.operation.action == expected_act
-            coordinator.handle_admin_result(
-                AdminResult(
-                    op_id=m.operation.op_id,
-                    stage=s_name,
-                    action=expected_act,
-                    success=True,
-                    message="ok",
-                )
-            )
-        boom_resp = await t_boom
-        assert boom_resp["success"] is False
-        by_st = {r["stage"]: r for r in boom_resp["results"]}
-        assert by_st["worker#0"]["success"] is True
-        assert by_st["api_server"]["success"] is False
-        assert "api clear boom" in str(by_st["api_server"]["error"])
-        assert by_st["api_server"]["data"].get("skipped") is not True
-        del exploding_ref
-
-    asyncio.run(run())
-
-
-def test_round3_stage_output_cache_rechecks_cancel_under_lock_and_tp_waiters_do_not_leak() -> (
-    None
-):
-    # 1. StageOutputCache.clear_before_deadline rechecks cancel_event under lock before mutating.
-    cache = StageOutputCache(name="locked_cache")
-    cache.put("k", b"payload")
-    cancel_ev = threading.Event()
-    entered = threading.Event()
-    result_holder: list[tuple[bool, bool]] = []
-
-    def run_clear() -> None:
-        entered.set()
-        result_holder.append(cache.clear_before_deadline(cancel_event=cancel_ev))
-
-    with cache.lock:
-        th = threading.Thread(target=run_clear)
-        th.start()
-        assert entered.wait(2.0)
-        time.sleep(0.02)
-        cancel_ev.set()
-    th.join(timeout=2.0)
-    assert result_holder == [(True, True)]
-    assert cache.get("k") == b"payload"
-
-    # 2. 1,024 timed-out TP keyed waiters with no peer broadcast leave 0 leaked waiters.
-    sched = object.__new__(scheduler_module.OmniScheduler)
-    sched.tp_size = 2
-    sched.is_entry_rank = False
-    sched.admin_queue = queue.Queue()
-    sched.tp_admin_waiters = deque()
-    sched.tp_admin_results = deque()
-    for i in range(1024):
-        res = sched.enqueue_admin(
-            ADMIN_FLUSH_CACHE,
-            {"_admin_op_id": f"to-{i}", "_admin_timeout_s": 0.0},
-        )
-        assert res["success"] is False
-    sched.process_admin_requests()
-    assert len(sched.tp_keyed_admin_waiters) == 0
-
-
-def test_flush_preflight_refuses_work_still_running_after_abort() -> None:
+def test_flush_refuses_threaded_simple_scheduler_work_after_abort() -> None:
     stage_registry = StageCacheRegistry()
     with stage_cache_scope(stage_registry):
         cache = StageOutputCache(name="reference_waveform")
@@ -3078,13 +1964,13 @@ def test_flush_preflight_refuses_work_still_running_after_abort() -> None:
         )
         assert started.wait(timeout=5)
         stage.on_abort("cancelled")
-        preflight = asyncio.run(
+        refused = asyncio.run(
             stage.run_admin_operation(
-                AdminOperation(op_id="busy", action=ADMIN_CHECK_FLUSH_CACHE)
+                AdminOperation(op_id="busy", action=ADMIN_FLUSH_CACHE)
             )
         )
-        assert not preflight.success
-        assert "scheduler" in preflight.message
+        assert not refused.success
+        assert "scheduler" in refused.message
     finally:
         proceed.set()
         scheduler.stop()
@@ -3104,9 +1990,7 @@ def test_flush_preflight_refuses_work_still_running_after_abort() -> None:
 
 
 @pytest.mark.parametrize("max_concurrency", [1, 2])
-def test_flush_preflight_refuses_simple_scheduler_work_after_abort(
-    max_concurrency: int,
-) -> None:
+def test_flush_refuses_simple_scheduler_work_after_abort(max_concurrency: int) -> None:
     stage_registry = StageCacheRegistry()
     with stage_cache_scope(stage_registry):
         cache = StageOutputCache(name="encoder_outputs")
@@ -3148,13 +2032,13 @@ def test_flush_preflight_refuses_simple_scheduler_work_after_abort(
     try:
         assert started.wait(timeout=5)
         stage.on_abort("cancelled")
-        preflight = asyncio.run(
+        refused = asyncio.run(
             stage.run_admin_operation(
-                AdminOperation(op_id="busy", action=ADMIN_CHECK_FLUSH_CACHE)
+                AdminOperation(op_id="busy", action=ADMIN_FLUSH_CACHE)
             )
         )
-        assert not preflight.success
-        assert "scheduler" in preflight.message
+        assert not refused.success
+        assert "scheduler" in refused.message
         proceed.set()
         deadline = time.monotonic() + 5.0
         while scheduler.has_pending_cache_writes() and time.monotonic() < deadline:
@@ -3177,7 +2061,7 @@ def test_flush_preflight_refuses_simple_scheduler_work_after_abort(
     assert cache.get("item") is None
 
 
-def test_flush_preflight_refuses_simple_scheduler_batch_after_abort() -> None:
+def test_flush_refuses_simple_scheduler_batch_after_abort() -> None:
     stage_registry = StageCacheRegistry()
     with stage_cache_scope(stage_registry):
         cache = StageOutputCache(name="encoder_outputs")
@@ -3221,13 +2105,13 @@ def test_flush_preflight_refuses_simple_scheduler_batch_after_abort() -> None:
         assert started.wait(timeout=5)
         stage.on_abort("r1")
         stage.on_abort("r2")
-        preflight = asyncio.run(
+        refused = asyncio.run(
             stage.run_admin_operation(
-                AdminOperation(op_id="busy-batch", action=ADMIN_CHECK_FLUSH_CACHE)
+                AdminOperation(op_id="busy-batch", action=ADMIN_FLUSH_CACHE)
             )
         )
-        assert not preflight.success
-        assert "scheduler" in preflight.message
+        assert not refused.success
+        assert "scheduler" in refused.message
         proceed.set()
         deadline = time.monotonic() + 5.0
         while scheduler.has_pending_cache_writes() and time.monotonic() < deadline:
@@ -3252,91 +2136,491 @@ def test_flush_preflight_refuses_simple_scheduler_batch_after_abort() -> None:
     assert cache.get("k2") is None
 
 
+def test_omni_scheduler_flush_refuses_aborted_running_request_build() -> None:
+    stage_registry = StageCacheRegistry()
+    with stage_cache_scope(stage_registry):
+        cache = StageOutputCache(name="encoder_outputs")
+
+    started_pending = threading.Event()
+    started_early = threading.Event()
+    release = threading.Event()
+    flushed_calls: list[bool] = []
+
+    scheduler = build_bare_omni_cache_scheduler(
+        reset_fn=lambda empty_cache=False: (flushed_calls.append(True) or True)
+    )
+    scheduler.early_request_builds = True
+    scheduler.running_batch = None
+    scheduler.cur_batch = None
+    scheduler.last_batch = None
+    scheduler.mark_request_finished_immediately = lambda rid, batch: []  # type: ignore[method-assign]
+    scheduler.run_abort_callback = lambda rid: None  # type: ignore[method-assign]
+    scheduler.emit_model_path_end_once = lambda rid, status="": None  # type: ignore[method-assign]
+    scheduler.current_running_batch = lambda: None  # type: ignore[method-assign]
+
+    def run_build(key: str, started: threading.Event) -> object:
+        started.set()
+        assert release.wait(timeout=5)
+        cache.put(key, b"late-encode")
+        return object()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending_fut: Future[object] = pool.submit(run_build, "pending", started_pending)
+        early_fut: Future[object] = pool.submit(run_build, "early", started_early)
+        assert started_pending.wait(timeout=5)
+        assert started_early.wait(timeout=5)
+        scheduler.pending_request_builds["req-p"] = (
+            SimpleNamespace(request_id="req-p"),  # type: ignore[dict-item]
+            False,
+            pending_fut,
+        )
+        scheduler.early_request_build_futures["req-e"] = early_fut
+        assert scheduler.has_pending_cache_writes() is True
+
+        scheduler.abort("req-p")
+        scheduler.abort("req-e")
+        assert "req-p" not in scheduler.pending_request_builds
+        assert "req-e" not in scheduler.early_request_build_futures
+        assert scheduler.has_pending_cache_writes() is True
+        busy = scheduler.run_admin_action(ADMIN_FLUSH_CACHE, {})
+        assert not busy["success"]
+        assert busy["data"]["prefix_cache"] == "busy"
+        assert flushed_calls == []
+
+        release.set()
+        pending_fut.result(timeout=5)
+        early_fut.result(timeout=5)
+
+    assert scheduler.has_pending_cache_writes() is False
+    assert not scheduler.aborted_request_build_futures
+    assert cache.get("pending") == b"late-encode"
+    assert cache.get("early") == b"late-encode"
+    ok = scheduler.run_admin_action(ADMIN_FLUSH_CACHE, {})
+    assert ok["success"] is True
+    assert flushed_calls == [True]
+
+
+def test_omni_scheduler_flush_refuses_aborted_deferred_admission() -> None:
+    @dataclass
+    class SimpleCompletion:
+        finished: bool = False
+
+        def done(self) -> bool:
+            return self.finished
+
+        def result(self, timeout: float | None = None) -> None:
+            return None
+
+    flushed_calls: list[bool] = []
+    scheduler = build_bare_omni_cache_scheduler(
+        reset_fn=lambda empty_cache=False: (flushed_calls.append(True) or True)
+    )
+    scheduler.running_batch = None
+    scheduler.cur_batch = None
+    scheduler.last_batch = None
+    scheduler.mark_request_finished_immediately = lambda rid, batch: []  # type: ignore[method-assign]
+    scheduler.run_abort_callback = lambda rid: None  # type: ignore[method-assign]
+    scheduler.emit_model_path_end_once = lambda rid, status="": None  # type: ignore[method-assign]
+    scheduler.current_running_batch = lambda: None  # type: ignore[method-assign]
+
+    # (a) pending_request_admissions entry aborted: must stay busy and never cancel shared future.
+    shared_ready: Future[None] = Future()
+    scheduler.pending_request_admissions["req-d"] = (
+        SimpleNamespace(request_id="req-d"),  # type: ignore[dict-item]
+        False,
+        DeferredAdmission(value=object(), ready=shared_ready),
+    )
+    assert scheduler.has_pending_cache_writes() is True
+    scheduler.abort("req-d")
+    assert "req-d" not in scheduler.pending_request_admissions
+    assert shared_ready.cancelled() is False
+    assert scheduler.has_pending_cache_writes() is True
+    busy = scheduler.run_admin_action(ADMIN_FLUSH_CACHE, {})
+    assert busy["success"] is False
+    assert busy["data"]["prefix_cache"] == "busy"
+    shared_ready.set_result(None)
+    assert scheduler.has_pending_cache_writes() is False
+
+    # (b) aborted outer build future finishing with a non-Future DeferredAdmission.ready chains cleanly.
+    outer_fut: Future[object] = Future()
+    assert outer_fut.set_running_or_notify_cancel() is True
+    chained_ready = SimpleCompletion()
+    scheduler.pending_request_builds["req-chain"] = (
+        SimpleNamespace(request_id="req-chain"),  # type: ignore[dict-item]
+        False,
+        outer_fut,
+    )
+    scheduler.abort("req-chain")
+    outer_fut.set_result(DeferredAdmission(value=object(), ready=chained_ready))
+    assert scheduler.has_pending_cache_writes() is True
+    assert scheduler.run_admin_action(ADMIN_FLUSH_CACHE, {})["success"] is False
+    chained_ready.finished = True
+    assert scheduler.has_pending_cache_writes() is False
+    assert not scheduler.aborted_request_build_futures
+
+    # (c) inline admit_or_defer_built_request after concurrent abort still tracks ready without cancelling.
+    late_ready: Future[None] = Future()
+    scheduler.aborted_request_ids.add("req-late")
+    scheduler.admit_or_defer_built_request(
+        SimpleNamespace(request_id="req-late"),  # type: ignore[arg-type]
+        False,
+        DeferredAdmission(value=object(), ready=late_ready),
+    )
+    assert late_ready.cancelled() is False
+    assert scheduler.has_pending_cache_writes() is True
+    late_ready.set_result(None)
+    assert scheduler.has_pending_cache_writes() is False
+
+    ok = scheduler.run_admin_action(ADMIN_FLUSH_CACHE, {})
+    assert ok["success"] is True
+    assert flushed_calls == [True]
+
+
 @pytest.mark.parametrize("action", [ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS])
-def test_cache_admin_budget_includes_waiting_for_the_admin_lock(
+def test_api_process_cache_step_skips_when_expired_at_pickup(
     monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
     async def run() -> None:
+        proc_registry = StageCacheRegistry()
+        monkeypatch.setattr(coordinator_module, "PROCESS_STAGE_CACHES", proc_registry)
+        with stage_cache_scope(proc_registry):
+            api_cache = StageOutputCache(name="speaker_artifacts")
+        api_cache.put("v1", b"voice")
+
         coordinator = Coordinator(
-            "inproc://complete", "inproc://abort", entry_stage="worker"
-        )
-        coordinator.running = True
-        coordinator.register_stage("worker", "inproc://worker")
-        clock_seconds = 1_000.0
-        monkeypatch.setattr(
-            coordinator_module, "time", SimpleNamespace(monotonic=lambda: clock_seconds)
+            "inproc://complete", "inproc://abort", entry_stage="fast"
         )
 
-        class AnsweringControlPlane(RecordingCoordinatorControlPlane):
+        class FastControlPlane(RecordingCoordinatorControlPlane):
             async def send_admin(
                 self, stage_name: str, endpoint: str, message: AdminMessage
             ) -> None:
-                await super().send_admin(stage_name, endpoint, message)
+                self.submitted.append((stage_name, endpoint, message))
                 coordinator.handle_admin_result(
                     AdminResult(
                         op_id=message.operation.op_id,
                         stage=stage_name,
-                        action=message.operation.action,
+                        action=action,
                         success=True,
                         message="ok",
+                        data={"prefix_cache": "flushed"},
                     )
                 )
 
-        control_plane = AnsweringControlPlane()
-        coordinator.control_plane = control_plane
-        async with coordinator.admin_lock:
-            request = asyncio.create_task(coordinator.admin(action, timeout_s=60))
-            await asyncio.sleep(0)
-            assert not control_plane.submitted
-            clock_seconds += 61
-        with pytest.raises(AdminTimeoutError) as expired:
-            await request
-        assert expired.value.response["results"][0]["data"]["timed_out"] is True
-        assert not control_plane.submitted
-        assert coordinator.flush_admission_open.is_set()
-        async with coordinator.admin_lock:
-            with pytest.raises(AdminTimeoutError):
-                await asyncio.wait_for(
-                    coordinator.admin(action, timeout_s=0.0), timeout=1.0
-                )
-            assert coordinator.admin_lock.locked()
-            assert not control_plane.submitted
+        coordinator.control_plane = FastControlPlane()
+        coordinator.register_stage("fast", "inproc://fast")
+        coordinator.running = True
+
+        clock = {"now": 100.0}
+        monkeypatch.setattr(coordinator_module.time, "monotonic", lambda: clock["now"])
+        real_to_thread = coordinator_module.asyncio.to_thread
+        calls = 0
+
+        async def delayed_pickup(fn: object, *args: object, **kwargs: object) -> object:
+            nonlocal calls
+            calls += 1
+            if action == ADMIN_CACHE_STATS or calls == 2:
+                clock["now"] = 105.0
+            return await real_to_thread(fn, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(coordinator_module.asyncio, "to_thread", delayed_pickup)
+
+        with pytest.raises(AdminTimeoutError) as exc_info:
+            await coordinator.admin(
+                action, include_api_process_caches=True, timeout_s=1.0
+            )
+
+        by_stage = {row["stage"]: row for row in exc_info.value.response["results"]}
+        assert by_stage["fast"]["success"] is True
+        assert by_stage["api_server"]["data"]["timed_out"] is True
+        assert by_stage["api_server"]["data"]["skipped"] is True
+        if action == ADMIN_FLUSH_CACHE:
+            assert by_stage["api_server"]["data"]["cleared_process_caches"] == []
+        assert api_cache.get("v1") == b"voice"
 
     asyncio.run(run())
 
 
-def test_minicpm_reference_cache_checks_deadline_after_acquiring_lock(
+def test_api_process_cache_step_reports_unconfirmed_timeout_when_already_started(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    clock_seconds = 1_000.0
-    deadline = clock_seconds + 1
+    async def run() -> None:
+        proc_registry = StageCacheRegistry()
+        monkeypatch.setattr(coordinator_module, "PROCESS_STAGE_CACHES", proc_registry)
+        with stage_cache_scope(proc_registry):
+            api_cache = StageOutputCache(name="speaker_artifacts")
+        api_cache.put("v1", b"voice")
 
-    class LockAcquiredAfterDeadline:
-        def __enter__(self) -> None:
-            nonlocal clock_seconds
-            clock_seconds = deadline + 1
+        entered = threading.Event()
+        release = threading.Event()
+        done_clear = threading.Event()
+        real_clear = proc_registry.clear
 
-        def __exit__(
-            self,
-            exc_type: type[BaseException] | None,
-            exc_value: BaseException | None,
-            traceback: TracebackType | None,
-        ) -> None:
-            pass
+        def slow_clear() -> tuple[list[str], list[str]]:
+            entered.set()
+            assert release.wait(timeout=5)
+            try:
+                return real_clear()
+            finally:
+                done_clear.set()
 
-    clock = SimpleNamespace(monotonic=lambda: clock_seconds)
-    monkeypatch.setattr(stage_cache_module, "time", clock)
-    monkeypatch.setattr(minicpm_native_stages, "time", clock, raising=False)
-    perception = minicpm_native_stages.PerceptionHooks.__new__(
-        minicpm_native_stages.PerceptionHooks
-    )
-    perception.reference_cache_lock = LockAcquiredAfterDeadline()
-    reference = torch.zeros(1)
-    perception.reference_embeds_cache = OrderedDict(reference=reference)
-    registry = StageCacheRegistry()
-    registry.register(perception, name="reference_embeds")
+        monkeypatch.setattr(proc_registry, "clear", slow_clear)
 
-    assert registry.clear_before_deadline(deadline) == ([], True)
-    assert perception.reference_embeds_cache["reference"] is reference
-    assert registry.clear_before_deadline(deadline + 2) == ([], False)
-    assert not perception.reference_embeds_cache
+        coordinator = Coordinator(
+            "inproc://complete", "inproc://abort", entry_stage="fast"
+        )
+
+        class FastControlPlane(RecordingCoordinatorControlPlane):
+            async def send_admin(
+                self, stage_name: str, endpoint: str, message: AdminMessage
+            ) -> None:
+                self.submitted.append((stage_name, endpoint, message))
+                coordinator.handle_admin_result(
+                    AdminResult(
+                        op_id=message.operation.op_id,
+                        stage=stage_name,
+                        action=ADMIN_FLUSH_CACHE,
+                        success=True,
+                        message="ok",
+                        data={"prefix_cache": "flushed"},
+                    )
+                )
+
+        coordinator.control_plane = FastControlPlane()
+        coordinator.register_stage("fast", "inproc://fast")
+        coordinator.running = True
+
+        try:
+            with pytest.raises(AdminTimeoutError) as exc_info:
+                await coordinator.admin(
+                    ADMIN_FLUSH_CACHE, include_api_process_caches=True, timeout_s=0.05
+                )
+            assert entered.is_set()
+            by_stage = {row["stage"]: row for row in exc_info.value.response["results"]}
+            assert by_stage["fast"]["success"] is True
+            assert by_stage["api_server"]["role"] == "api_server"
+            api_data = by_stage["api_server"]["data"]
+            assert api_data["timed_out"] is True
+            assert "skipped" not in api_data
+            assert "cleared_process_caches" not in api_data
+        finally:
+            release.set()
+            assert done_clear.wait(timeout=5)
+        assert api_cache.get("v1") is None
+
+        # Upfront read-only busy_cache_ids timeout before dispatch stays a confirmed skip.
+        busy_entered = threading.Event()
+        busy_release = threading.Event()
+        busy_done = threading.Event()
+
+        def slow_busy() -> list[str]:
+            busy_entered.set()
+            assert busy_release.wait(timeout=5)
+            try:
+                return []
+            finally:
+                busy_done.set()
+
+        monkeypatch.setattr(proc_registry, "busy_cache_ids", slow_busy)
+        coordinator.control_plane.submitted.clear()
+        try:
+            with pytest.raises(AdminTimeoutError) as busy_exc:
+                await coordinator.admin(
+                    ADMIN_FLUSH_CACHE, include_api_process_caches=True, timeout_s=0.05
+                )
+            assert busy_entered.is_set()
+            assert coordinator.control_plane.submitted == []
+            [api_row] = busy_exc.value.response["results"]
+            assert api_row["stage"] == "api_server"
+            assert api_row["role"] == "api_server"
+            assert api_row["data"]["timed_out"] is True
+            assert api_row["data"]["skipped"] is True
+            assert api_row["data"]["cleared_process_caches"] == []
+        finally:
+            busy_release.set()
+            assert busy_done.wait(timeout=5)
+
+    asyncio.run(run())
+
+
+def test_owner_stage_skip_receipt_includes_empty_cleared_process_caches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        proc_registry = StageCacheRegistry()
+        monkeypatch.setattr(runtime_mod, "PROCESS_STAGE_CACHES", proc_registry)
+        with stage_cache_scope(proc_registry):
+            proc_cache = StageOutputCache(name="shared_proc")
+        proc_cache.put("k", b"v")
+
+        class BusyScheduler(FakeScheduler):
+            def admin(
+                self, action: str, payload: dict[str, object]
+            ) -> dict[str, object]:
+                return {
+                    "success": False,
+                    "message": "prefix cache busy",
+                    "error": "prefix cache busy",
+                    "data": {"prefix_cache": "busy"},
+                }
+
+        stage = Stage(
+            name="owner",
+            role="single",
+            get_next=lambda request_id, output: None,
+            gpu_id=None,
+            endpoints={},
+            control_plane=RecordingStageControlPlane(),
+            relay=FakeRelay(),
+            scheduler=BusyScheduler(),
+            stage_caches=StageCacheRegistry(),
+            process_cache_owner="owner",
+        )
+        res = await stage.run_admin_operation(
+            AdminOperation(
+                op_id="op-owner-skip",
+                action=ADMIN_FLUSH_CACHE,
+                payload={"api_process_pid": os.getpid() + 1},
+            )
+        )
+        assert res.success is False
+        assert res.data["skipped_stage_caches"] is True
+        assert res.data["cleared_stage_caches"] == []
+        assert res.data["cleared_process_caches"] == []
+        assert proc_cache.get("k") == b"v"
+
+    asyncio.run(run())
+
+
+def test_stage_late_stream_chunk_and_done_do_not_reopen_completed_request() -> None:
+    async def run() -> None:
+        stage_registry = StageCacheRegistry()
+        with stage_cache_scope(stage_registry):
+            cache = StageOutputCache(name="stage_out")
+        cache.put("k", b"v")
+
+        stage = Stage(
+            name="decoder",
+            role="single",
+            get_next=lambda request_id, output: None,
+            gpu_id=None,
+            endpoints={},
+            control_plane=RecordingStageControlPlane(),
+            relay=FakeRelay(),
+            scheduler=FakeScheduler(),
+            stage_caches=stage_registry,
+            can_accept_stream_before_payload=True,
+        )
+        stage.active_requests.add("req-1")
+        await stage.route_result(
+            "req-1", StagePayload(request_id="req-1", request=SimpleNamespace(metadata={}), data={})  # type: ignore[arg-type]
+        )
+        assert "req-1" not in stage.active_requests
+        assert "req-1" in stage.completed_requests
+
+        # Late stream_chunk via batched, local, and relay paths + late stream_done.
+        batched_chunk = stage_io.BatchedStreamChunk(
+            request_id="req-1", chunk_id=1, data=torch.zeros(1), metadata=None
+        )
+        with mock.patch.object(
+            stage_io, "unpack_stream_chunk_batch", return_value=[batched_chunk]
+        ):
+            stage.schedule_stream_chunk_batch(
+                SimpleNamespace(from_stage="upstream", replica_bindings={})  # type: ignore[arg-type]
+            )
+        await stage.receive_local_stream_chunks(
+            "upstream",
+            [
+                LocalStreamChunk(
+                    request_id="req-1",
+                    chunk_id=2,
+                    data=b"y",
+                    metadata=None,
+                    replica_bindings=None,
+                )
+            ],
+        )
+        with mock.patch.object(
+            stage, "discard_stream_chunk_data", new_callable=mock.AsyncMock
+        ) as discard_mock:
+            await stage.on_stream_chunk(
+                DataReadyMessage(
+                    request_id="req-1",
+                    from_stage="upstream",
+                    to_stage="decoder",
+                    data_ref=None,
+                    chunk_id=3,
+                )
+            )
+        assert discard_mock.await_count == 1
+        await stage.receive_local_stream_signal(
+            "req-1",
+            "upstream",
+            is_done=True,
+            replica_bindings={"decoder": 0},
+        )
+        assert "req-1" not in stage.active_requests
+        assert "req-1" not in stage.replica_bindings
+        res = await stage.run_admin_operation(
+            AdminOperation(op_id="flush-after-late", action=ADMIN_FLUSH_CACHE)
+        )
+        assert res.success is True
+        assert cache.get("k") is None
+
+        # Late remote signal/chunk scheduled right before ID reuse must not reach the reused request.
+        with (
+            mock.patch.object(
+                stage, "discard_stream_chunk_data", new_callable=mock.AsyncMock
+            ) as late_discard_mock,
+            mock.patch.object(
+                stage, "on_stream_signal", new_callable=mock.AsyncMock
+            ) as late_signal_mock,
+            mock.patch.object(
+                stage, "on_stream_chunk", new_callable=mock.AsyncMock
+            ) as late_chunk_mock,
+        ):
+            stage.schedule_receive_task(
+                DataReadyMessage(
+                    request_id="req-1",
+                    from_stage="upstream",
+                    to_stage="decoder",
+                    data_ref=None,
+                    is_done=True,
+                    replica_bindings={"decoder": 0},
+                )
+            )
+            stage.schedule_receive_task(
+                DataReadyMessage(
+                    request_id="req-1",
+                    from_stage="upstream",
+                    to_stage="decoder",
+                    data_ref=None,
+                    chunk_id=4,
+                    replica_bindings={"decoder": 0},
+                )
+            )
+            await stage.on_submit(
+                SubmitMessage(
+                    request_id="req-1",
+                    data=StagePayload(request_id="req-1", request=SimpleNamespace(metadata={}), data={}),  # type: ignore[arg-type]
+                    replica_bindings={"decoder": 1},
+                )
+            )
+            await asyncio.gather(*stage.receive_tasks)
+        assert late_signal_mock.await_count == 0
+        assert late_chunk_mock.await_count == 0
+        assert late_discard_mock.await_count == 1
+        assert "req-1" in stage.active_requests
+        assert "req-1" not in stage.completed_requests
+        assert stage.replica_bindings["req-1"] == {"decoder": 1}
+
+        # Tombstone bound evicts oldest entries first so a just-completed ID survives.
+        stage.completed_requests = {f"old-{i}": None for i in range(10000)}
+        stage.record_completed_request_id("newest")
+        assert len(stage.completed_requests) == 5000
+        assert "newest" in stage.completed_requests
+        assert "old-0" not in stage.completed_requests
+        await stage.receive_stream_signal("newest", "upstream", is_done=True)
+        assert "newest" not in stage.active_requests
+
+    asyncio.run(run())

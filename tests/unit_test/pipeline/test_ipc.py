@@ -1791,7 +1791,7 @@ def test_create_app_admin_routes_auth_precedence_and_504_timeout_payload(
                 action=ADMIN_FLUSH_CACHE,
                 success=True,
                 message="ok",
-                data={"prefix_cache": "flushed", "phase": "commit"},
+                data={"prefix_cache": "flushed"},
             ).to_dict(),
             AdminResult(
                 op_id="op-flush-timeout",
@@ -1799,32 +1799,14 @@ def test_create_app_admin_routes_auth_precedence_and_504_timeout_payload(
                 action=ADMIN_FLUSH_CACHE,
                 success=False,
                 message="stage talker timed out after 1.0s",
-                data={"timed_out": True, "phase": "commit"},
+                data={"timed_out": True},
                 error="stage talker timed out after 1.0s",
             ).to_dict(),
         ],
     }
-    partial_model_info: AdminResponse = {
-        "op_id": "op-model-timeout",
-        "action": "model_info",
-        "success": False,
-        "message": "stage thinker timed out after 1.0s",
-        "results": [
-            AdminResult(
-                op_id="op-model-timeout",
-                stage="thinker",
-                action="model_info",
-                success=False,
-                message="stage thinker timed out after 1.0s",
-                data={"timed_out": True},
-                error="stage thinker timed out after 1.0s",
-            ).to_dict(),
-        ],
-    }
     admin = AsyncMock(side_effect=AdminTimeoutError(partial_flush))
-    model_info = AsyncMock(side_effect=AdminTimeoutError(partial_model_info))
     app = create_app(
-        SimpleNamespace(admin=admin, model_info=model_info),
+        SimpleNamespace(admin=admin),
         model_name="test-model",
         admin_api_key="explicit-key",
     )
@@ -1848,15 +1830,5 @@ def test_create_app_admin_routes_auth_precedence_and_504_timeout_payload(
         assert stats_resp.status_code == 504
         assert stats_resp.json() == {"detail": partial_flush}
 
-        model_resp = client.get(
-            "/model_info", headers={"Authorization": "Bearer explicit-key"}
-        )
-        assert model_resp.status_code == 504
-        assert model_resp.json() == {"detail": partial_model_info}
         openapi = client.get("/openapi.json").json()["paths"]
-        assert (
-            openapi["/model_info"]["get"]["responses"]["504"]["content"][
-                "application/json"
-            ]["schema"]["$ref"]
-            == "#/components/schemas/AdminErrorResponse"
-        )
+        assert "504" not in openapi["/model_info"]["get"]["responses"]

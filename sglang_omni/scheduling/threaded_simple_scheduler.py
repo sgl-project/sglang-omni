@@ -235,7 +235,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         self.run_abort_callback(request_id)
 
     def has_pending_cache_writes(self) -> bool:
-        """Report compute that can still write a cache after its request was removed."""
+        """Report in-flight compute that can still write a cache."""
         with self.lock:
             return bool(self.pending or self.aborted_futures)
 

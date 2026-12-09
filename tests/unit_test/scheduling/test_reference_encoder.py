@@ -286,7 +286,7 @@ def test_lru_eviction_respects_max_bytes() -> None:
     assert counters["hits"] == 1
     assert counters["misses"] == 3
     assert counters["evictions"] == 2
-    assert registry.clear() == []
+    assert registry.clear() == ([cache_id], [])
     assert registry.cache_stats() == {cache_id: {**counters, "entries": 0, "bytes": 0}}
 
 

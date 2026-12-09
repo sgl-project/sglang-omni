@@ -84,61 +84,18 @@ until the digest completes.
 
 ## Cache Administration
 
-The worker API exposes `POST /flush_cache` and `GET /cache_stats` on every app
-built with `create_app(...)` via `register_admin`.
+The worker API exposes `POST /flush_cache` and `GET /cache_stats` on every app built with `create_app(...)` via `register_admin`.
 
-> **Security recommendation:** Set `SGLANG_OMNI_ADMIN_KEY` (or pass
-> `admin_api_key` to `create_app(...)`) in any shared or production deployment.
-> `/flush_cache` is cheap to call and costly to absorb because it drops cached
-> KV prefixes, encoder outputs, reference prompts, and speaker artifacts across
-> the server. When configured, both endpoints require
-> `Authorization: Bearer <key>`.
+> **Security recommendation:** Set `SGLANG_OMNI_ADMIN_KEY` (or pass `admin_api_key` to `create_app(...)`) in any shared or production deployment. `/flush_cache` is cheap to call and costly to absorb because it drops cached KV prefixes, encoder outputs, reference prompts, and speaker artifacts across the server. When configured, both endpoints require `Authorization: Bearer <key>`.
 
 ### `POST /flush_cache`
 
-`/flush_cache` clears the Omni scheduler's prefix cache and reusable caches registered with stages or the API server, including uploaded-voice artifacts. A successful response applies to those caches. Native engine KV caches such as Cosmos3 Reasoner's, and unregistered model caches such as Nemotron Transcribe's multimodal embedding cache, are outside this interface. A stage reports `prefix_cache: "not_applicable"` when it does not expose a prefix-cache flush.
+`/flush_cache` clears the Omni scheduler prefix cache and reusable caches registered with stages or the API server, including uploaded-voice artifacts, between idle runs (such as benchmark iterations). Native engine KV caches such as Cosmos3 Reasoner's and unregistered model caches such as Nemotron Transcribe's multimodal embedding cache are outside this interface. A stage reports `prefix_cache: "not_applicable"` when it does not expose a prefix-cache flush.
 
-- **Two-phase zero-mutation preflight refusal (`HTTP 400`):** The coordinator
-  first rejects the request if it tracks any in-flight requests, pending
-  completions, abort tasks, open sessions, session graphs, API-side
-  speech/voice preparations, or a draining prior flush. Otherwise it closes
-  new request, session, and speech-preparation admission and runs a read-only
-  preflight (`check_flush_cache`) across the API cache registry and every
-  target stage and TP rank. Stages check for computation still running after
-  a request was cancelled. Any preflight refusal
-  (`phase: "preflight"`) returns `HTTP 400` with the structured
-  `AdminResponse` under `detail` (including an `api_server` row marked
-  `skipped: true`) and leaves every cache untouched. If a stage or cache fails
-  later during commit (`phase: "commit"`), `HTTP 400` carries the per-stage
-  receipts showing which stages succeeded or failed before the error.
-- **Deadline enforcement and partial timeout receipts (`HTTP 504`):** One
-  absolute monotonic deadline includes the coordinator's admin-lock wait
-  and applies across IPC dispatch, preflight, commit entry, and cache clear
-  checks. Stage output, speaker artifact, and MiniCPM-o reference embedding
-  caches recheck the deadline after taking their cache locks. Admission stays closed while
-  an authorized API cache clear is running or while a cancelled worker commit
-  is draining up to its deadline. On TP stages, ranks coordinate readiness and
-  reset entry over the TP CPU process group (which uses the configured Gloo
-  group timeout); any partial or exception-uncertain TP prefix reset
-  fail-stops the worker rather than serving diverged KV state. If a stage, TP
-  follower, or API cache step times out or expires, the endpoint returns
-  `HTTP 504` carrying `{"detail": <AdminResponse>}` with every stage receipt
-  confirmed before the coordinator deadline (and leader-aggregated TP rank
-  receipts when received in time), timeout rows for unknown stages/ranks, and
-  an `api_server` row marked `timed_out: true` (plus `skipped: true` when API
-  cache clearing had not started). All coordinator-backed admin routes share
-  the same `HTTP 504` `AdminErrorResponse` handler and schema.
-- **Busy cache IDs:** Any cache that refuses a clear is reported by its stable
-  registry ID (`<name>:<id>`), matching the keys returned by `/cache_stats`.
+- **Up-front refusal and single-round commit (`HTTP 400`):** The coordinator first rejects the request before messaging stages if it tracks in-flight requests, pending completions, abort tasks, open sessions, session graphs, or busy API-process caches. Otherwise it dispatches one `flush_cache` round without holding an admission gate. Each stage checks its active requests, receive tasks, in-flight aborted scheduler work (including `OmniScheduler` request-build threads, `SimpleScheduler`, and `ThreadedSimpleScheduler`), and cache busy state; a busy stage refuses without clearing its own caches, and the response carries per-stage receipts (`prefix_cache`, `cleared_stage_caches`, `busy_stage_caches`, and `cleared_process_caches` / `busy_process_caches` on cache owners) showing what each stage cleared or skipped. API-process caches are cleared only when all stages succeed. New traffic can refill evicted caches immediately.
+- **Deadline enforcement and partial timeout receipts (`HTTP 504`):** One monotonic `_deadline` spans the coordinator admin-lock wait and IPC dispatch and is checked when a stage or queued scheduler action picks up the request. On TP stages, ranks agree on expiry and readiness over the TP CPU process group; uniform errors across every rank return `HTTP 400` like TP1, while only diverged TP reset outcomes (or an unavailable outcome collective) terminate the worker. Timeouts or expired actions return `HTTP 504` carrying `{"detail": <AdminResponse>}` with every stage receipt received before the deadline and timeout rows for missing stages.
+- **Busy cache IDs:** Any cache that refuses a clear is reported by its stable registry ID (`<name>:<id>`), matching the keys returned by `/cache_stats`.
 
 ### `GET /cache_stats`
 
-`/cache_stats` returns lifetime counters and current occupancy (`entries`,
-`bytes`, `evictions`, and wrapper `hits`/`misses`/`merged` where tracked;
-unavailable counters are `null`) for each stage's `stage_caches`, each worker
-process's shared `process_caches` (reported once by its `process_cache_owner`),
-and the API server process (`stage="api_server"`, `role="api_server"`). A null `prefix_cache` means that the stage does not report prefix-cache statistics. The same cache coverage applies to the statistics and flush endpoints.
-Prefix-cache counters (`new_tokens`, `cached_tokens`, `cached_share`) are
-lifetime totals that persist across `/flush_cache`; benchmark clients should
-take deltas around their measurement window. New traffic after a flush can
-refill evicted caches immediately.
+`/cache_stats` returns lifetime counters and current occupancy (`entries`, `bytes`, `evictions`, and wrapper `hits`/`misses`/`merged` where tracked; unavailable counters are `null`) for each stage's `stage_caches`, each worker process's shared `process_caches` (reported once by its `process_cache_owner`), and the API server process (`stage="api_server"`, `role="api_server"`). A null `prefix_cache` means that the stage does not report prefix-cache statistics. Prefix-cache counters (`new_tokens`, `cached_tokens`, `cached_share`) persist across `/flush_cache`; benchmark clients should take deltas around their measurement window.

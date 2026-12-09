@@ -1196,13 +1196,13 @@ def test_flush_refuses_reserved_speaker_prompts_then_clears_them_after_release(
     expected_ids = list(registry.cache_stats())
     assert expected_ids == ["prompt_cache:1"]
     assert registry.busy_cache_ids() == expected_ids
-    assert registry.clear() == expected_ids
+    assert registry.clear() == ([], expected_ids)
     model.prepare_references([b"a"])
     fake_token2wav.prepare_prompt.assert_called_once()
 
     model.release_reference("req-a")
     assert registry.busy_cache_ids() == []
-    assert registry.clear() == []
+    assert registry.clear() == (expected_ids, [])
     assert tuple(registry.cache_stats().values()) == ({**counters, "entries": 0},)
     model.prepare_references([b"a"])
     assert fake_token2wav.prepare_prompt.call_count == 2

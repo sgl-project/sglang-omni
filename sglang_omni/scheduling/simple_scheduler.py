@@ -125,7 +125,7 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
         return True
 
     def has_pending_cache_writes(self) -> bool:
-        """Report compute that can still write a cache after its request was removed."""
+        """Report in-flight compute that can still write a cache."""
         with self.abort_lock:
             return self.active_work > 0
 

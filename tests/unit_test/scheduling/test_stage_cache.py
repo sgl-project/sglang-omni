@@ -64,7 +64,7 @@ def test_stage_cache_flush_clears_live_caches_without_keeping_dead_caches() -> N
         "bytes": 6,
     }
     cache.clear = Mock(wraps=cache.clear)
-    assert registry.clear() == []
+    assert registry.clear() == ([cache_id], [])
     cache.clear.assert_called_once_with()
     assert cache.get("key") is None
     assert cache.current_bytes == 0
@@ -378,7 +378,8 @@ def test_registry_clear_and_busy_ids_match_cache_stats_keys() -> None:
     assert registry.busy_cache_ids() == ["RefusingCache:1", "RefusingCache:2"]
     assert (first.clear_calls, second.clear_calls, idle.clear_calls) == (0, 0, 0)
 
-    busy_ids = registry.clear()
+    cleared_ids, busy_ids = registry.clear()
+    assert cleared_ids == ["RefusingCache:3"]
     assert busy_ids == ["RefusingCache:1", "RefusingCache:2"]
     assert set(busy_ids) <= set(stats)
     assert (first.clear_calls, second.clear_calls, idle.clear_calls) == (1, 1, 1)

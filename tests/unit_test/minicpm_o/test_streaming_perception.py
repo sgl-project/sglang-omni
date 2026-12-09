@@ -594,7 +594,7 @@ def test_flush_reencodes_reference_without_discarding_open_session_embeddings() 
     hooks.open(first_session, request)
     first_embeddings = hooks.states[first_session].prefix_embeds
 
-    (counters,) = registry.cache_stats().values()
+    [(cache_id, counters)] = registry.cache_stats().items()
     assert counters == {
         "hits": None,
         "misses": None,
@@ -603,7 +603,7 @@ def test_flush_reencodes_reference_without_discarding_open_session_embeddings() 
         "entries": 1,
         "bytes": None,
     }
-    assert registry.clear() == []
+    assert registry.clear() == ([cache_id], [])
     assert tuple(registry.cache_stats().values()) == ({**counters, "entries": 0},)
     second_session = SessionIdentity("second")
     hooks.open(second_session, request)

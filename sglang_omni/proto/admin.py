@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 
 from typing_extensions import TypedDict
 
-ADMIN_CHECK_FLUSH_CACHE = "check_flush_cache"
 ADMIN_FLUSH_CACHE = "flush_cache"
 ADMIN_CACHE_STATS = "cache_stats"
 ADMIN_MODEL_INFO = "model_info"

@@ -743,7 +743,6 @@ class SpeechRequestValidator:
             request,
             reference_tasks=reference_tasks,
             reference_task_lock=reference_task_lock,
-            client=client,
         )
         gen_req = self.build_generate_request(
             prepared.request,
@@ -781,23 +780,15 @@ class SpeechRequestValidator:
             _ReferenceCacheKey, asyncio.Task[PreparedSpeechReferences]
         ],
         reference_task_lock: asyncio.Lock,
-        client: "Client | None" = None,
     ) -> PreparedSpeechRequest:
         updates = self.prepare_generation_updates(request)
         cache_key = batch_reference_cache_key(request)
-        coordinator = getattr(client, "coordinator", None)
-        prep_runner = getattr(coordinator, "run_api_preparation", None)
         async with reference_task_lock:
             task = reference_tasks.get(cache_key)
             if task is None:
-                if callable(prep_runner):
-                    task = asyncio.create_task(
-                        prep_runner(self.prepare_reference_fields, request)
-                    )
-                else:
-                    task = asyncio.create_task(
-                        asyncio.to_thread(self.prepare_reference_fields, request)
-                    )
+                task = asyncio.create_task(
+                    asyncio.to_thread(self.prepare_reference_fields, request)
+                )
                 reference_tasks[cache_key] = task
             else:
                 pass

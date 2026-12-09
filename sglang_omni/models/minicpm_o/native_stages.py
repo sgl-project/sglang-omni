@@ -3,7 +3,6 @@
 
 import logging
 import threading
-import time
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -118,22 +117,8 @@ class PerceptionHooks(BatchedSessionHooks):
 
     def clear(self) -> None:
         """Drop cached reference embeddings. Open sessions retain their embeddings."""
-        self.clear_before_deadline()
-
-    def clear_before_deadline(
-        self,
-        deadline: float | None = None,
-        *,
-        cancel_event: threading.Event | None = None,
-    ) -> tuple[bool, bool]:
         with self.reference_cache_lock:
-            if (cancel_event is not None and cancel_event.is_set()) or (
-                deadline is not None and time.monotonic() > deadline
-            ):
-                return (True, True)
-            else:
-                self.reference_embeds_cache.clear()
-                return (True, False)
+            self.reference_embeds_cache.clear()
 
     def cache_stats(self) -> StageCacheStats:
         with self.reference_cache_lock:

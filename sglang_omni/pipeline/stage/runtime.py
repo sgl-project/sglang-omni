@@ -70,11 +70,7 @@ from sglang_omni.proto import (
     StreamMessage,
     SubmitMessage,
 )
-from sglang_omni.proto.admin import (
-    ADMIN_CACHE_STATS,
-    ADMIN_CHECK_FLUSH_CACHE,
-    ADMIN_FLUSH_CACHE,
-)
+from sglang_omni.proto.admin import ADMIN_CACHE_STATS, ADMIN_FLUSH_CACHE
 from sglang_omni.proto.messages import StreamChunkBatchMessage
 from sglang_omni.proto.request import RoutedPayloads
 from sglang_omni.proto.session import SessionOperation, find_session_operation
@@ -279,6 +275,7 @@ class Stage:
 
         self.running = False
         self.aborted: set[str] = set()
+        self.completed_requests: dict[str, None] = {}
         self.active_requests: set[str] = set()
         self.stream_queue: StreamQueue | None = None
         self.stream_chunk_counters: dict[tuple[str, str], int] = {}
@@ -652,16 +649,31 @@ class Stage:
         self,
         msg: DataReadyMessage,
     ) -> None:
-        self.record_replica_bindings(msg.request_id, msg.replica_bindings)
-        if msg.is_done or msg.error is not None:
+        is_stream_signal = msg.is_done or msg.error is not None
+        is_stream_chunk = not is_stream_signal and msg.chunk_id is not None
+        if is_stream_signal:
+            if self.is_retired_stream_request(msg.request_id):
+                return
+            else:
+                pass
             handler = self.on_stream_signal
             label = f"stream signal {msg.request_id}:{msg.from_stage}"
-        elif msg.chunk_id is not None:
+        elif is_stream_chunk:
+            if self.is_retired_stream_request(msg.request_id):
+                self.schedule_lane_task(
+                    (msg.request_id, msg.from_stage),
+                    f"discard stream chunk {msg.request_id}:{msg.from_stage}:{msg.chunk_id}",
+                    lambda predecessor: self.discard_stream_chunk_data(msg),
+                )
+                return
+            else:
+                pass
             handler = self.on_stream_chunk
             label = f"stream chunk {msg.request_id}:{msg.from_stage}:{msg.chunk_id}"
         else:
             handler = self.on_data_ready
             label = f"data {msg.request_id}:{msg.from_stage}"
+        self.record_replica_bindings(msg.request_id, msg.replica_bindings)
         self.schedule_lane_task(
             (msg.request_id, msg.from_stage), label, partial(handler, msg)
         )
@@ -704,13 +716,13 @@ class Stage:
             return
         for chunk in chunks:
             request_id = chunk.request_id
-            self.record_replica_bindings(
-                request_id, msg.replica_bindings.get(request_id)
-            )
-            if request_id in self.aborted:
+            if self.is_retired_stream_request(request_id):
                 continue
             else:
                 pass
+            self.record_replica_bindings(
+                request_id, msg.replica_bindings.get(request_id)
+            )
             self.active_requests.add(request_id)
             lane = (request_id, msg.from_stage)
             # note (ratish): a lane with no unfinished receive work holds nothing this chunk must follow, so it goes straight to the scheduler.
@@ -734,7 +746,7 @@ class Stage:
         predecessor: asyncio.Future[None] | None,
     ) -> None:
         await self.wait_for_receive_predecessor(predecessor)
-        if chunk.request_id in self.aborted:
+        if self.is_retired_stream_request(chunk.request_id):
             return
         else:
             pass
@@ -823,6 +835,7 @@ class Stage:
             return
         else:
             pass
+        self.completed_requests.pop(request_id, None)
         self.record_replica_bindings(request_id, msg.replica_bindings)
         self.active_requests.add(request_id)
         if self.stream_queue is not None and not self.stream_queue.has(request_id):
@@ -913,7 +926,7 @@ class Stage:
     ) -> None:
         for chunk in chunks:
             request_id = chunk.request_id
-            if request_id in self.aborted:
+            if self.is_retired_stream_request(request_id):
                 continue
             else:
                 pass
@@ -941,6 +954,10 @@ class Stage:
         error: str | None = None,
         replica_bindings: dict[str, int] | None = None,
     ) -> None:
+        if self.is_retired_stream_request(request_id):
+            return
+        else:
+            pass
         self.record_replica_bindings(request_id, replica_bindings)
         await self.receive_stream_signal(
             request_id,
@@ -959,6 +976,7 @@ class Stage:
             return
         else:
             pass
+        self.completed_requests.pop(request_id, None)
         self.active_requests.add(request_id)
         if self.stream_queue is not None and not self.stream_queue.has(request_id):
             self.stream_queue.open(request_id)
@@ -991,7 +1009,7 @@ class Stage:
         predecessor: asyncio.Future[None] | None = None,
     ) -> None:
         request_id = msg.request_id
-        if request_id in self.aborted:
+        if self.is_retired_stream_request(request_id):
             await self.discard_stream_chunk_data(msg)
             return
         else:
@@ -1014,7 +1032,7 @@ class Stage:
                 await self.queue_stream_error(request_id, msg.from_stage, exc)
                 return
             await self.wait_for_receive_predecessor(predecessor)
-            if request_id in self.aborted:
+            if self.is_retired_stream_request(request_id):
                 return
             else:
                 pass
@@ -1069,7 +1087,7 @@ class Stage:
         await self.send_data_ack(msg, data_ref, success=True)
 
         await self.wait_for_receive_predecessor(predecessor)
-        if request_id in self.aborted:
+        if self.is_retired_stream_request(request_id):
             return
         else:
             pass
@@ -1131,7 +1149,7 @@ class Stage:
         from_stage: str | None,
         error: BaseException,
     ) -> None:
-        if request_id in self.aborted:
+        if self.is_retired_stream_request(request_id):
             return
         else:
             pass
@@ -1273,7 +1291,7 @@ class Stage:
         is_done: bool = False,
         error: str | None = None,
     ) -> None:
-        if request_id in self.aborted:
+        if self.is_retired_stream_request(request_id):
             return
         else:
             pass
@@ -1316,7 +1334,7 @@ class Stage:
             pass
 
     def open_pre_payload_stream_if_allowed(self, request_id: str) -> bool:
-        if self.stream_queue is None:
+        if self.stream_queue is None or self.is_retired_stream_request(request_id):
             return False
         else:
             pass
@@ -1415,13 +1433,7 @@ class Stage:
             )
             deadline = leader_payload.get("_deadline")
             if isinstance(deadline, (int, float)):
-                remaining_leader = max(0.0, float(deadline) - time.monotonic())
-                margin = (
-                    min(0.05, remaining_leader * 0.1)
-                    if remaining_leader > 0.02
-                    else 0.0
-                )
-                follower_timeout = max(0.0, remaining_leader - margin)
+                follower_timeout = max(0.0, float(deadline) - time.monotonic())
             else:
                 follower_timeout = float(
                     60.0 if operation.timeout_s is None else operation.timeout_s
@@ -1441,17 +1453,9 @@ class Stage:
                         if is_timeout
                         else f"TP follower rank {idx} failed: {outcome}"
                     )
-                    err_data: dict[str, object] = {}
-                    if is_timeout:
-                        err_data["timed_out"] = True
-                    else:
-                        pass
-                    if operation.action == ADMIN_CHECK_FLUSH_CACHE:
-                        err_data["phase"] = "preflight"
-                    elif operation.action == ADMIN_FLUSH_CACHE:
-                        err_data["phase"] = "commit"
-                    else:
-                        pass
+                    err_data: dict[str, object] = (
+                        {"timed_out": True} if is_timeout else {}
+                    )
                     follower_results.append(
                         AdminResult(
                             op_id=operation.op_id,
@@ -1480,16 +1484,14 @@ class Stage:
                         local.success = False
                         local.error = str(exc)
                         local.message = str(exc)
-                        local.data.setdefault("phase", "commit")
                         local.data["process_cache_owner"] = (
                             self.effective_process_cache_owner(leader_payload)
                         )
                 else:
-                    local.data.setdefault("phase", "commit")
                     local.data["process_cache_owner"] = (
                         self.effective_process_cache_owner(leader_payload)
                     )
-                    local.data["skipped_stage_caches"] = True
+                    self.mark_stage_caches_skipped(local.data, leader_payload)
             else:
                 pass
 
@@ -1521,7 +1523,7 @@ class Stage:
                 ),
                 data=data,
                 error=None if success else "; ".join(errors) or local.error,
-                rank=0,
+                rank=self.rank,
                 role=self.role,
             )
             await self.control_plane.send_admin_result(AdminResultMessage(result))
@@ -1531,6 +1533,16 @@ class Stage:
 
         result = await self.run_admin_operation(operation)
         await self.control_plane.send_admin_result(AdminResultMessage(result))
+
+    def mark_stage_caches_skipped(
+        self, data: dict[str, object], payload: Mapping[str, object]
+    ) -> None:
+        data["cleared_stage_caches"] = []
+        data["skipped_stage_caches"] = True
+        if self.owns_process_caches(payload):
+            data["cleared_process_caches"] = []
+        else:
+            pass
 
     def owns_process_caches(self, payload: Mapping[str, object]) -> bool:
         api_pid = payload.get("api_process_pid")
@@ -1584,20 +1596,7 @@ class Stage:
         self, operation: AdminOperation
     ) -> dict[str, object]:
         scheduler_payload = dict(operation.payload)
-        scheduler_tp_size = int(getattr(self.scheduler, "tp_size", 1) or 1)
-        if scheduler_tp_size > 1 or operation.action in (
-            ADMIN_CHECK_FLUSH_CACHE,
-            ADMIN_FLUSH_CACHE,
-            ADMIN_CACHE_STATS,
-        ):
-            scheduler_payload.setdefault("_admin_op_id", operation.op_id)
-        else:
-            pass
-        if operation.action in (
-            ADMIN_CHECK_FLUSH_CACHE,
-            ADMIN_FLUSH_CACHE,
-            ADMIN_CACHE_STATS,
-        ):
+        if operation.action in (ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS):
             if operation.timeout_s is not None and "_deadline" not in scheduler_payload:
                 scheduler_payload["_deadline"] = time.monotonic() + float(
                     operation.timeout_s
@@ -1634,8 +1633,6 @@ class Stage:
             handler = getattr(self.scheduler, "admin", None)
             scheduler_tp_size = int(getattr(self.scheduler, "tp_size", 1) or 1)
 
-            # Check stage activity and deadline BEFORE invoking a TP1 scheduler
-            # so a busy or expired stage never mutates its prefix cache first.
             if operation.action == ADMIN_FLUSH_CACHE and (
                 handler is None or scheduler_tp_size == 1
             ):
@@ -1646,32 +1643,32 @@ class Stage:
                     expired_error = (
                         "flush cache request expired before reaching stage scheduler"
                     )
+                    expired_data: dict[str, object] = {
+                        "prefix_cache": (
+                            "not_applicable" if handler is None else "expired"
+                        ),
+                        "expired": True,
+                        "process_cache_owner": self.effective_process_cache_owner(
+                            scheduler_payload
+                        ),
+                    }
+                    self.mark_stage_caches_skipped(expired_data, scheduler_payload)
                     return self.admin_result(
                         operation,
                         success=False,
                         message=expired_error,
                         error=expired_error,
-                        data={
-                            "prefix_cache": (
-                                "not_applicable" if handler is None else "expired"
-                            ),
-                            "phase": "commit",
-                            "expired": True,
-                            "skipped_stage_caches": True,
-                            "process_cache_owner": self.effective_process_cache_owner(
-                                scheduler_payload
-                            ),
-                        },
+                        data=expired_data,
                     )
                 else:
                     pass
                 pre_busy = self.stage_busy_reasons()
-                pre_busy_stage_caches = await asyncio.to_thread(
+                pre_busy_stage = await asyncio.to_thread(
                     self.stage_caches.busy_cache_ids
                 )
-                pre_busy_proc_caches: list[str] = []
+                pre_busy_proc: list[str] = []
                 if self.owns_process_caches(scheduler_payload):
-                    pre_busy_proc_caches = await asyncio.to_thread(
+                    pre_busy_proc = await asyncio.to_thread(
                         PROCESS_STAGE_CACHES.busy_cache_ids
                     )
                 else:
@@ -1681,11 +1678,9 @@ class Stage:
                     pre_errors.append(f"stage {self.name} busy ({', '.join(pre_busy)})")
                 else:
                     pass
-                pre_busy_caches = pre_busy_stage_caches + pre_busy_proc_caches
-                if pre_busy_caches:
-                    pre_errors.append(
-                        f"cached values still in use: {', '.join(pre_busy_caches)}"
-                    )
+                if pre_busy_stage or pre_busy_proc:
+                    busy_names = ", ".join(pre_busy_stage + pre_busy_proc)
+                    pre_errors.append(f"cached values still in use: {busy_names}")
                 else:
                     pass
                 if pre_errors:
@@ -1694,15 +1689,14 @@ class Stage:
                         "prefix_cache": (
                             "not_applicable" if handler is None else "skipped"
                         ),
-                        "phase": "commit",
-                        "busy_stage_caches": pre_busy_stage_caches,
-                        "skipped_stage_caches": True,
+                        "busy_stage_caches": pre_busy_stage,
                         "process_cache_owner": self.effective_process_cache_owner(
                             scheduler_payload
                         ),
                     }
+                    self.mark_stage_caches_skipped(busy_data, scheduler_payload)
                     if self.owns_process_caches(scheduler_payload):
-                        busy_data["busy_process_caches"] = pre_busy_proc_caches
+                        busy_data["busy_process_caches"] = pre_busy_proc
                     else:
                         pass
                     return self.admin_result(
@@ -1734,15 +1728,7 @@ class Stage:
                     pass
                 result = self.admin_result_from_outcome(operation, outcome)
 
-            if operation.action == ADMIN_CHECK_FLUSH_CACHE:
-                busy_reasons = self.stage_busy_reasons()
-                return await asyncio.to_thread(
-                    self.check_stage_flush_caches,
-                    result,
-                    scheduler_payload,
-                    busy_reasons,
-                )
-            elif operation.action == ADMIN_FLUSH_CACHE:
+            if operation.action == ADMIN_FLUSH_CACHE:
                 if defer_stage_cache_flush:
                     if result.success and result.data.pop("unsupported", False):
                         result.data.pop("skipped", None)
@@ -1753,7 +1739,6 @@ class Stage:
                             "prefix_cache",
                             "flushed" if result.success else "failed",
                         )
-                    result.data["phase"] = "commit"
                     result.data["process_cache_owner"] = (
                         self.effective_process_cache_owner(scheduler_payload)
                     )
@@ -1774,9 +1759,7 @@ class Stage:
                 return result
         except Exception as exc:
             logger.exception(
-                "Stage %s admin operation failed: action=%s",
-                self.name,
-                getattr(operation, "action", None),
+                f"Stage {self.name} admin operation failed: action={operation.action}"
             )
             return self.admin_result(
                 operation,
@@ -1785,73 +1768,13 @@ class Stage:
                 error=str(exc),
             )
 
-    def check_stage_flush_caches(
-        self,
-        result: AdminResult,
-        payload: Mapping[str, object],
-        stage_busy_reasons: list[str],
-    ) -> AdminResult:
-        """Read-only preflight across stage activity and cache registries."""
-        if result.success and result.data.pop("unsupported", False):
-            result.data.pop("skipped", None)
-            result.data["prefix_cache"] = "not_applicable"
-            result.message = "ok"
-        else:
-            result.data.setdefault(
-                "prefix_cache", "idle" if result.success else "failed"
-            )
-
-        result.data["phase"] = "preflight"
-        result.data["process_cache_owner"] = self.effective_process_cache_owner(payload)
-
-        deadline = payload.get("_deadline")
-        if isinstance(deadline, (int, float)) and time.monotonic() > float(deadline):
-            expired_error = "flush cache preflight expired before completing"
-            result.error = (
-                f"{result.error}; {expired_error}" if result.error else expired_error
-            )
-            result.message = result.error
-            result.success = False
-            result.data["expired"] = True
-            return result
-        else:
-            pass
-
-        busy_stage_caches = self.stage_caches.busy_cache_ids()
-        result.data["busy_stage_caches"] = busy_stage_caches
-        busy_process_caches: list[str] = []
-        if self.owns_process_caches(payload):
-            busy_process_caches = PROCESS_STAGE_CACHES.busy_cache_ids()
-            result.data["busy_process_caches"] = busy_process_caches
-        else:
-            pass
-
-        errors: list[str] = []
-        if stage_busy_reasons:
-            errors.append(f"stage {self.name} busy ({', '.join(stage_busy_reasons)})")
-        else:
-            pass
-        busy_caches = busy_stage_caches + busy_process_caches
-        if busy_caches:
-            errors.append(f"cached values still in use: {', '.join(busy_caches)}")
-        else:
-            pass
-        if errors:
-            combined = "; ".join(errors)
-            result.error = f"{result.error}; {combined}" if result.error else combined
-            result.message = result.error
-            result.success = False
-        else:
-            pass
-        return result
-
     def flush_stage_caches(
         self,
         result: AdminResult,
         payload: Mapping[str, object] | None = None,
         stage_busy_reasons: list[str] | None = None,
     ) -> AdminResult:
-        """Clear stage caches only after scheduler flush succeeds within deadline."""
+        """Clear stage caches after scheduler flush succeeds."""
         payload = payload or {}
         stage_busy_reasons = list(stage_busy_reasons or [])
         if result.success and result.data.pop("unsupported", False):
@@ -1863,22 +1786,9 @@ class Stage:
                 "prefix_cache", "flushed" if result.success else "failed"
             )
 
-        result.data["phase"] = "commit"
         result.data["process_cache_owner"] = self.effective_process_cache_owner(payload)
         if not result.success:
-            result.data["skipped_stage_caches"] = True
-            return result
-        else:
-            pass
-
-        deadline = payload.get("_deadline")
-        if isinstance(deadline, (int, float)) and time.monotonic() > float(deadline):
-            expired_error = "flush cache request expired before clearing stage caches"
-            result.error = expired_error
-            result.message = expired_error
-            result.success = False
-            result.data["expired"] = True
-            result.data["skipped_stage_caches"] = True
+            self.mark_stage_caches_skipped(result.data, payload)
             return result
         else:
             pass
@@ -1888,48 +1798,24 @@ class Stage:
             result.error = busy_error
             result.message = busy_error
             result.success = False
-            result.data["skipped_stage_caches"] = True
+            self.mark_stage_caches_skipped(result.data, payload)
             return result
         else:
             pass
 
-        effective_deadline = (
-            float(deadline) if isinstance(deadline, (int, float)) else None
-        )
-        busy_stage_caches, stage_expired = self.stage_caches.clear_before_deadline(
-            effective_deadline
-        )
-        result.data["busy_stage_caches"] = busy_stage_caches
-        if stage_expired:
-            expired_error = "flush cache request expired while clearing stage caches"
-            result.error = expired_error
-            result.message = expired_error
-            result.success = False
-            result.data["expired"] = True
-            return result
-        else:
-            pass
+        cleared_stage, busy_stage = self.stage_caches.clear()
+        result.data["cleared_stage_caches"] = cleared_stage
+        result.data["busy_stage_caches"] = busy_stage
 
-        busy_process_caches: list[str] = []
+        busy_proc: list[str] = []
         if self.owns_process_caches(payload):
-            busy_process_caches, proc_expired = (
-                PROCESS_STAGE_CACHES.clear_before_deadline(effective_deadline)
-            )
-            result.data["busy_process_caches"] = busy_process_caches
-            if proc_expired:
-                expired_error = (
-                    "flush cache request expired before completing process cache clear"
-                )
-                result.error = expired_error
-                result.message = expired_error
-                result.success = False
-                result.data["expired"] = True
-                return result
-            else:
-                pass
+            cleared_proc, busy_proc = PROCESS_STAGE_CACHES.clear()
+            result.data["cleared_process_caches"] = cleared_proc
+            result.data["busy_process_caches"] = busy_proc
         else:
             pass
-        busy_caches = busy_stage_caches + busy_process_caches
+
+        busy_caches = busy_stage + busy_proc
         if busy_caches:
             cache_error = f"cached values still in use: {', '.join(busy_caches)}"
             result.error = (
@@ -2093,6 +1979,7 @@ class Stage:
                         pass
                     if out.type == "admitted":
                         if out.request_id not in self.aborted:
+                            self.completed_requests.pop(out.request_id, None)
                             self.record_replica_bindings(
                                 out.request_id,
                                 (out.metadata or {}).get("replica_bindings"),
@@ -2215,10 +2102,12 @@ class Stage:
                     self.result_owner.release_result(out.data, delivered=False)
                 else:
                     pass
+                self.record_completed_request_id(out.request_id)
                 self.clear_request_state(out.request_id)
             elif out.type == "stream":
                 continue
             elif out.type == "admitted":
+                self.completed_requests.pop(out.request_id, None)
                 self.active_requests.add(out.request_id)
             elif out.type == "kv_transfer":
                 raise RuntimeError(
@@ -2307,6 +2196,10 @@ class Stage:
                 lease.release()
             else:
                 pass
+            if transfer.request_id not in self.aborted:
+                self.record_completed_request_id(transfer.request_id)
+            else:
+                pass
             self.clear_request_state(transfer.request_id)
 
     @staticmethod
@@ -2358,6 +2251,7 @@ class Stage:
         else:
             pass
         if not self.owns_external_io:
+            self.record_completed_request_id(request_id)
             self.clear_request_state(request_id)
             return
         else:
@@ -2381,6 +2275,7 @@ class Stage:
                     message, on_submitted=on_submitted
                 )
                 on_submitted()
+            self.record_completed_request_id(request_id)
             self.clear_request_state(request_id)
             return
         else:
@@ -2452,6 +2347,7 @@ class Stage:
             )
 
         if is_forwarded_at_admission:
+            self.record_completed_request_id(request_id)
             self.clear_request_state(request_id)
             return
         else:
@@ -2519,6 +2415,7 @@ class Stage:
                     pass
 
         if not routes_to_self and not keeps_state:
+            self.record_completed_request_id(request_id)
             self.clear_request_state(request_id)
         else:
             pass
@@ -3225,6 +3122,20 @@ class Stage:
 
     def record_aborted_request_id(self, request_id: str) -> None:
         self.record_bounded_request_id(self.aborted, request_id)
+
+    def record_completed_request_id(self, request_id: str) -> None:
+        self.completed_requests.pop(request_id, None)
+        self.completed_requests[request_id] = None
+        if len(self.completed_requests) > 10000:
+            excess = len(self.completed_requests) - 5000
+            it = iter(self.completed_requests)
+            for old_id in [next(it) for _ in range(excess)]:
+                self.completed_requests.pop(old_id, None)
+        else:
+            pass
+
+    def is_retired_stream_request(self, request_id: str) -> bool:
+        return request_id in self.aborted or request_id in self.completed_requests
 
     @staticmethod
     def record_bounded_request_id(ids: set[str], request_id: str) -> None:

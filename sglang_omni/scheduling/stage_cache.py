@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
@@ -71,56 +70,18 @@ class StageCacheRegistry:
                 pass
         return sorted(busy)
 
-    def clear(self) -> list[str]:
-        """Clear live caches and return the registry IDs of any that refused."""
+    def clear(self) -> tuple[list[str], list[str]]:
+        """Clear live caches and return sorted (cleared_ids, busy_ids)."""
         with self.lock:
             caches = list(self.caches.items())
-        return sorted(cache_id for cache, cache_id in caches if cache.clear() is False)
-
-    def clear_before_deadline(
-        self,
-        deadline: float | None = None,
-        *,
-        cancel_event: threading.Event | None = None,
-    ) -> tuple[list[str], bool]:
-        """Clear live caches while deadline and cancel_event permit.
-
-        Returns ``(busy_cache_ids, stopped_early)`` where ``stopped_early`` is
-        True if the deadline expired or ``cancel_event`` was set before every
-        registered cache could be cleared.
-        """
-        if (cancel_event is not None and cancel_event.is_set()) or (
-            deadline is not None and time.monotonic() > deadline
-        ):
-            return ([], True)
-        else:
-            pass
-        with self.lock:
-            caches = list(self.caches.items())
+        cleared: list[str] = []
         busy: list[str] = []
         for cache, cache_id in caches:
-            if (cancel_event is not None and cancel_event.is_set()) or (
-                deadline is not None and time.monotonic() > deadline
-            ):
-                return (sorted(busy), True)
-            else:
-                pass
-            bounded_clear = getattr(cache, "clear_before_deadline", None)
-            if callable(bounded_clear):
-                cleared_ok, stopped_early = bounded_clear(
-                    deadline, cancel_event=cancel_event
-                )
-                if stopped_early:
-                    return (sorted(busy), True)
-                elif cleared_ok is False:
-                    busy.append(cache_id)
-                else:
-                    pass
-            elif cache.clear() is False:
+            if cache.clear() is False:
                 busy.append(cache_id)
             else:
-                pass
-        return (sorted(busy), False)
+                cleared.append(cache_id)
+        return sorted(cleared), sorted(busy)
 
     def cache_stats(self) -> dict[str, StageCacheStats]:
         """Read live caches keyed by stable, registry-local cache IDs."""
@@ -327,21 +288,6 @@ class StageOutputCache(Generic[CacheInput]):
         with self.lock:
             self.cache.clear()
             self.current_bytes = 0
-
-    def clear_before_deadline(
-        self,
-        deadline: float | None = None,
-        *,
-        cancel_event: threading.Event | None = None,
-    ) -> tuple[bool, bool]:
-        with self.lock:
-            if (cancel_event is not None and cancel_event.is_set()) or (
-                deadline is not None and time.monotonic() > deadline
-            ):
-                return (True, True)
-            else:
-                self.clear()
-                return (True, False)
 
     def cache_stats(self) -> StageCacheStats:
         """Read occupancy and eviction totals with optional wrapper counters."""

@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 import os
 import threading
-import time
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -428,21 +427,6 @@ class MiniCPMOCode2Wav(nn.Module):
             else:
                 self.prompt_cache.clear()
                 return True
-
-    def clear_before_deadline(
-        self,
-        deadline: float | None = None,
-        *,
-        cancel_event: threading.Event | None = None,
-    ) -> tuple[bool, bool]:
-        """Drop cached prompts only if deadline and cancel_event permit under lock."""
-        with self.reference_lock:
-            if (cancel_event is not None and cancel_event.is_set()) or (
-                deadline is not None and time.monotonic() > deadline
-            ):
-                return (True, True)
-            else:
-                return (self.clear(), False)
 
     def cache_stats(self) -> StageCacheStats:
         with self.reference_lock:
