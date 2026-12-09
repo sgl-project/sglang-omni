@@ -15,7 +15,7 @@ from huggingface_hub import hf_hub_download
 from PIL import Image, ImageOps
 from safetensors.torch import load_file
 from torchvision.transforms.functional import center_crop
-from transformers import Wav2Vec2FeatureExtractor, Wav2Vec2Model
+from transformers import Wav2Vec2FeatureExtractor, Wav2Vec2ForCTC
 
 from sglang_omni.models.flashhead.node import (
     FPS,
@@ -413,9 +413,12 @@ class FlashHeadModel:
         self.feature_extractor = Wav2Vec2FeatureExtractor.from_pretrained(
             WAV2VEC_REPO, revision=WAV2VEC_REVISION
         )
+        # note (ratish): The checkpoint is a speech recognizer's; loaded as one with its training-time masking off, every weight has a place and no load report is printed.
         self.wav2vec = (
-            Wav2Vec2Model.from_pretrained(WAV2VEC_REPO, revision=WAV2VEC_REVISION)
-            .to(device)
+            Wav2Vec2ForCTC.from_pretrained(
+                WAV2VEC_REPO, revision=WAV2VEC_REVISION, mask_time_prob=0.0
+            )
+            .wav2vec2.to(device)
             .eval()
             .requires_grad_(False)
         )
