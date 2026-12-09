@@ -164,6 +164,7 @@ def cascade_profile(profile_name: str) -> StreamingCascadePipelineConfig:
 
 def test_deployment_capability_requires_an_audio_reply_without_plugin_streams() -> None:
     supported = cascade_profile("nemotron-qwen3-tts")
+    camera = cascade_profile("qwen3-asr-inkling-2-mini-vivian-tts-tool")
     avatar = cascade_profile("qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk")
     generic = StreamingCascadePipelineConfig(
         model_path="unused",
@@ -173,6 +174,9 @@ def test_deployment_capability_requires_an_audio_reply_without_plugin_streams() 
 
     assert build_realtime_deployment(
         FakeSessionClient(), supported
+    ).capabilities.supports_priority_output_control
+    assert build_realtime_deployment(
+        FakeSessionClient(), camera
     ).capabilities.supports_priority_output_control
     assert not build_realtime_deployment(
         FakeSessionClient(), avatar

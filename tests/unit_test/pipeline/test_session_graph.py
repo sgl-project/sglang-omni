@@ -1596,7 +1596,7 @@ async def test_an_interrupt_preserves_scope_without_purging_dialog_appends(
 
 @pytest.mark.parametrize("client_input", [False, True])
 @pytest.mark.asyncio
-async def test_interrupt_selects_only_a_submitted_model_request(
+async def test_interrupt_selects_submitted_reply_request_ids(
     client_input: bool,
 ) -> None:
     runner = NodeOutputsRunner([])
@@ -1614,6 +1614,7 @@ async def test_interrupt_selects_only_a_submitted_model_request(
     speaker.in_flight_append = "submitted"
     speaker.next_input = 3
     speaker.submitted_appends["active-request"] = submitted
+    submitted_bytes = wire_size(submitted.to_dict())
     if client_input:
         graph.client_sequences["speaker"][submitted.seq] = 0
     queued_chunk = TimedChunk("text", 0, 0, 2, {"text": "next"}, TEXT_DELTA, turn=2)
@@ -1624,8 +1625,8 @@ async def test_interrupt_selects_only_a_submitted_model_request(
         continues=False,
     )
     speaker.pending.append(unrelated)
-    speaker.pending_count = 1
-    speaker.pending_bytes = unrelated.encoded_bytes
+    speaker.pending_count = 2
+    speaker.pending_bytes = submitted_bytes + unrelated.encoded_bytes
 
     event = control_chunk(INTERRUPT, turn=1)
     edge = ControlEdge("dialog", INTERRUPT, should_preempt=True)
@@ -1637,8 +1638,8 @@ async def test_interrupt_selects_only_a_submitted_model_request(
     ]
     assert list(speaker.pending) == [unrelated]
     assert (speaker.pending_count, speaker.pending_bytes) == (
-        1,
-        unrelated.encoded_bytes,
+        2,
+        submitted_bytes + unrelated.encoded_bytes,
     )
 
 
