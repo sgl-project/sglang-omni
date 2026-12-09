@@ -157,6 +157,14 @@ func scratchDirectory() -> URL {
     return url
 }
 
+/// Moves a take's metadata date back in time, as a launch weeks later would see it.
+func ageTake(_ id: UUID, in directory: URL, by seconds: TimeInterval) throws {
+    let url = directory.appendingPathComponent(id.uuidString).appendingPathExtension("json")
+    var take = try JSONDecoder().decode(Take.self, from: Data(contentsOf: url))
+    take.date -= seconds
+    try JSONEncoder().encode(take).write(to: url)
+}
+
 struct Harness {
     let recorder = FakeRecorder()
     let speech: FakeSpeech

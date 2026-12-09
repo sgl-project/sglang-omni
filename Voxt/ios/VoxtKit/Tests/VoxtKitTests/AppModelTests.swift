@@ -129,6 +129,19 @@ import VoxtBridge
         #expect(channel.state()?.resultID == before.resultID && channel.state()?.result == "")
     }
 
+    @Test func launchDropsExpiredTakesFromTheUnsentList() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let audio = dir.appendingPathComponent("Takes")
+        let store = TakeStore(directory: audio)
+        let expired = try store.begin(feature: .transcribe, source: "")
+        try store.append(Array(repeating: 0.5, count: 4_000)[...], to: expired.id)
+        try ageTake(expired.id, in: audio, by: 8 * 24 * 60 * 60)
+        let m = model(dir)
+        #expect(m.unsent.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: audio.path).isEmpty)
+    }
+
     @Test func clearingHistoryRemovesLastKeyboardResultFromDisk() async throws {
         let recorder = FakeRecorder()
         let channel = testChannel()

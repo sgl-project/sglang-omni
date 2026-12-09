@@ -37,6 +37,9 @@ extension Take {
 
 /// One raw 16 kHz mono PCM file per take, with its metadata beside it.
 public final class TakeStore: @unchecked Sendable {
+    /// How long a take waits for its text to be delivered before launch cleanup deletes it.
+    private static let expiry: TimeInterval = 7 * 24 * 60 * 60
+
     private let directory: URL
     private let lock = NSLock()
     private var inUse: Set<UUID> = []
@@ -120,15 +123,20 @@ public final class TakeStore: @unchecked Sendable {
     }
 
     /// At launch nothing is recording. Only takes interrupted before Stop
-    /// keep their starting feature (Transcribe for the keyboard).
+    /// keep their starting feature (Transcribe for the keyboard). A take
+    /// older than a week is deleted with its audio: too old to retry.
     public func recover() {
         lock.withLock {
-            for var take in list(cleanOrphans: true) where take.status == .recording {
-                if take.seconds == 0 {
+            for var take in list(cleanOrphans: true) {
+                if Date().timeIntervalSince(take.date) > Self.expiry {
                     remove(take.id)
-                } else {
-                    take.status = .interrupted
-                    try? write(take)
+                } else if take.status == .recording {
+                    if take.seconds == 0 {
+                        remove(take.id)
+                    } else {
+                        take.status = .interrupted
+                        try? write(take)
+                    }
                 }
             }
         }

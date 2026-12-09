@@ -274,4 +274,21 @@ import Testing
         #expect(recovered.feature == .transcribe && recovered.date == full.date)
         #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path)) == ["\(full.id).json", "\(full.id).pcm"])
     }
+
+    @Test func launchDeletesTakesOlderThanAWeek() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TakeStore(directory: dir)
+        let expired = try store.begin(feature: .transcribe, source: "")
+        let almost = try store.begin(feature: .translate, source: "")
+        let kept = try store.begin(feature: .rewrite, source: "")
+        try store.append(Array(repeating: 0.5, count: 100)[...], to: almost.id)
+        try store.mark(kept.id, .cancelled, feature: .rewrite, source: "", turns: [])
+        try ageTake(expired.id, in: dir, by: 8 * 24 * 60 * 60)
+        try ageTake(almost.id, in: dir, by: 7 * 24 * 60 * 60 - 60)
+        store.recover()
+        #expect(Set(store.takes().map(\.id)) == [almost.id, kept.id])
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path)) ==
+                ["\(almost.id).json", "\(almost.id).pcm", "\(kept.id).json", "\(kept.id).pcm"])
+    }
 }
