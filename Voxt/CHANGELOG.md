@@ -64,6 +64,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **A meeting's microphone and system audio recordings line up**: played back, a meeting no longer echoes. Even after switching to another capture mode (Subtitles, Recording) and back to Meeting, the final transcript has both tracks' speech at the right times.
 - **Recording keeps working after an update installs while Voxt runs** (Wall 168, #4882): the update removed the old Voxt at once, and macOS then refused the microphone to the Voxt still running, so every recording said Voxt had no microphone access until a restart, though System Settings showed it allowed. The old version now stays until Voxt next starts.
 - **Settings → Permissions shows whether System audio recording is allowed** (Wall 169, #4953): after Ask and Allow the row read "Asked: check System Settings", and "Unknown" again after a restart, though meetings recorded fine. macOS has no call that reads this permission, so Ask and Check again now play a short tone you do not hear and read it back: the row says Allowed or Not allowed, and Voxt remembers it. The row shows a spinner while the check runs, and macOS shows its recording indicator for a few seconds.
+- **The permission prompts show one language**: macOS asked for the microphone, system audio recording and speech recognition with English and Chinese in one text. They now show one language, English or Chinese, as macOS picks for Voxt.
 
 ### 中文
 
@@ -126,6 +127,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **会议的麦克风和系统声音录音对齐了**：回放会议不再有回音。即使中间切换到其他采集模式（字幕、录音）再切回会议模式，会后的转录稿里两个音轨的说话时间也正确。
 - **Voxt 开着时装了更新，录音不再失去麦克风权限**（许愿墙 168，#4882）：更新会马上删掉旧版 Voxt，macOS 随后拒绝仍在运行的 Voxt 使用麦克风，重启前每次录音都提示没有麦克风权限，系统设置里却显示已允许。现在旧版会留到下次启动 Voxt 时再删。
 - **设置 → 权限会显示系统音频录制是否已允许**（许愿墙 169，#4953）：点「请求授权」并允许后，这一行仍显示「已请求，请在系统设置里确认」，重启后又变回「未知」，其实会议能正常录到声音。macOS 没有读取这项权限的接口，所以现在点「请求授权」或「重新检查」时，Voxt 会播放一段听不见的提示音再把它读回来，这一行就会显示「已允许」或「未允许」，并记住结果。检查时这一行会显示加载符号，macOS 也会显示几秒录音提示。
+- **权限弹窗只说一种语言**：macOS 请求麦克风、系统音频录制和语音识别权限时，说明里英文和中文挤在一起。现在弹窗只显示一种语言：中文或英文，跟随 macOS 为 Voxt 选的语言。
 
 ## [2.1.4] - 2026-11-26
 
