@@ -282,6 +282,7 @@ The cascade composes independent speech recognition, language model and speech s
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` (voice demo) | As above | As above | As above | 1: every model on GPU 0, {ref}`the speech models started before the language model <inkling-2-mini-on-one-gpu>` | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video), MuseTalk 1.5 in process, and publishing `jpeg_frame` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` (avatar demo) | As above | As above | As above | 1: every model and the `speech_video` stage on GPU 0, the speech models started before the language model | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` | As above | As above | As above, with a `speech_video` node running the [`flashhead` stage](#stage-flashhead), FlashHead Lite in process, and publishing `jpeg_frame` | 2, as above, the `flashhead` stage on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool` | Qwen3-ASR-1.7B on 8002 | As `qwen3-asr-inkling-2-mini-vivian-tts-tool` | Fish Audio Drama 3 on 8005, cloning `voices/vivian.wav` with its transcript ({ref}`Drama 3 as the speech model <fish-audio-drama-3-as-the-speech-model>`) | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool-musetalk` | As above | As above | As above, with the `speech_video` node of `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-tts-tool` (rollback) | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1; one H200 with {ref}`other memory fractions <a-live-demo-of-the-reference-profile>` | Alignment worker on 8010 |
@@ -462,6 +463,24 @@ Drama 3 runs on GPU 1 beside ASR and the aligner, where its default memory share
 Drama 3's speech endpoint refuses `language` and reads the language from the text, so the `tts` node's `language` is empty and no sentence carries the field. Drama 3 streams 44.1 kHz audio, which the service resamples to the 24 kHz that `openai_speech` asks for.
 
 On two H100s, one job ran this profile between two runs of the Qwen3-TTS profile, each with a fresh speech service and cascade, over 3 sessions of the same 8 recorded turns in English, Chinese or both. The analysis keeps only the turns before the first recording whose pause ends the turn early, because the client times later turns against the previous clip: 9 per run, 7 in English and 2 in both languages. With either engine the first audio came a median 1.01 to 1.08 s after the end of the user's speech, 804 ms of it the server waiting for silence to end the turn. Turn by turn, Drama 3's first audio came a median 2 ms after the mean of the two Qwen3-TTS runs, and 10 ms after the second run alone, whose ASR and chat stages ran faster than the first's. The difference between the two Qwen3-TTS runs on the same turn has a standard deviation of 61 ms, so 9 turns reveal a penalty reliably only from about 70 ms. Drama 3's first packet holds less than 300 ms of audio, so its first 300 ms of audio came a median 40 ms after Qwen3-TTS's, later in 8 of the 9 turns. Drama 3's speech service was ready after 170 s, against 105 s for Qwen3-TTS; an earlier start on another node took 250 s. Each engine also spoke the run's 45 reply texts on its own, and Qwen3-ASR transcribed both alike: apart from numbers that the reply wrote in digits and Qwen3-ASR in words (once the reverse) and Chinese homophones, it misheard one English word of Qwen3-TTS and one Chinese character of Drama 3.
+
+### Priority output control
+
+`GET /v1/realtime/capabilities` advertises `supports_priority_output_control`. It is available only for a reply-owned audio graph without plugin output. The setting is admission-only, defaults to off, and sends no extension events unless the first `session.update` opts in:
+
+```json
+{"type":"session.update","event_id":"cfg-1","session":{"output_modalities":["text","audio"],"sglang":{"priority_output_control":true}}}
+```
+
+Before using the extension, verify that `session.updated.session.sglang.priority_output_control` echoes `true` and that `session.updated.session.sglang.granted.supports_priority_output_control` is `true`. The server may then send these response-scoped events:
+
+| Event | Client behavior |
+| --- | --- |
+| `sglang.output.pause` | Stop local playback consumption for this response while retaining already-queued and newly arriving PCM. |
+| `sglang.output.resume` | Continue that same response from its retained playback position. |
+| `sglang.output.stop` | Discard the response's remaining queued PCM and reject later stale PCM for it. |
+
+These server events do not replace `response.done`. They cannot recall bytes already sent or interrupt a websocket send already in progress. Speech-start, speech-stop and input-transcription events may overtake held reply output; the retained reply keeps its original order, and chunk metadata continues to describe emission order rather than a globally reordered sequence. Input EOS releases an unresolved hold so the graph can drain. A confirmed interrupt still drops the interrupted reply's queued presentation. A canonical `response.done` with `status: cancelled` ends that response's local hold even if no playback STOP arrived, and session close ends all local holds. `response.cancel` interrupts the reply owner's currently open response when its ordered control is processed. Clients should not send `sglang.output.*` events, and the browser demo does not enable or implement this extension.
 
 ## Connect a Client
 
@@ -862,7 +881,7 @@ python -m benchmarks.duplex.fdb aggregate --run-name "$RUN"
 
 The ports, the judge config and the compile caches follow the GPU index: the model port is `8097 + 10×GPU`, the judge port `30000 + 10×GPU`, the judge config is in `$FDB_WORK/judge/port-<judge port>/` and the caches in `$FDB_WORK/cache/gpu-<index>/`. The first line `generate` prints confirms them, for example `Job GPU 1: model port 8107, judge port 30010 (nccl 30011), ...`. The `unset` line matters when a shell profile sets `GPU` or a port. Never point two terminals at the same run name.
 
-`ENGINE=qwen3-omni` and `ENGINE=cascade` run one server on two GPUs, so each job needs its own pair in `CUDA_VISIBLE_DEVICES`, and `generate` refuses `--gpus` with more than one GPU; raise `--num-shards` for parallel sessions instead. `qwen3-omni` takes any pair. The bundled cascade profile pins its services with `env: {CUDA_VISIBLE_DEVICES: ...}`, the language model on GPU 0 and the speech models on GPU 1, and a service's `env` overrides the job's, so a cascade job runs on GPUs 0 and 1 whatever pair it is given unless that `env` is edited; only the forced-alignment worker, ASR and the judge follow the pair. Only the model and judge ports follow the GPU: the cascade's services (8002, 8003, 8005) and the forced-alignment worker (8010) keep fixed ports, so run one cascade job per host.
+`ENGINE=qwen3-omni` and `ENGINE=cascade` run one server on two GPUs, so each job needs its own pair in `CUDA_VISIBLE_DEVICES`, and `generate` refuses `--gpus` with more than one GPU; raise `--num-shards` for parallel sessions instead. `qwen3-omni` takes any pair. The bundled cascade profile pins its services with `env: {CUDA_VISIBLE_DEVICES: ...}`, the language model on `"0"` and the speech models on `"1"`, and those indexes count into the job's pair, so the language model runs on the first GPU of the pair and the speech models on the second, beside the forced-alignment worker. Only the model and judge ports follow the GPU: the cascade's services (8002, 8003, 8005) and the forced-alignment worker (8010) keep fixed ports, so run one cascade job per host.
 
 ### Serving metrics
 
@@ -1490,7 +1509,7 @@ Each input is a 16 kHz mono signed 16-bit PCM WAV. The command runs the cascade 
 
 ### Services and Launch Modes
 
-The server starts the profile's `services` one after another, in the order they are listed, before it starts the cascade. For each entry it first requests `http://127.0.0.1:<port>/v1/models`: a service that answers 200 is reused and left running when the server stops, and the log shows `service 'tts' already serving on :8005`. Otherwise it runs `command` with its own environment plus the entry's `env`, in the directory `sgl-omni serve` was started from, and polls the port every second for up to 600 s. A service that exits first fails the start with `service '<name>' exited with code <n> before :<port> answered`; one that does not answer in time fails it with `service '<name>' did not answer on :<port> within 600 s`. The cascade itself must then start within `SGLANG_OMNI_STARTUP_TIMEOUT` seconds (default 600).
+The server starts the profile's `services` one after another, in the order they are listed, before it starts the cascade. For each entry it first requests `http://127.0.0.1:<port>/v1/models`: a service that answers 200 is reused and left running when the server stops, and the log shows `service 'tts' already serving on :8005`. Otherwise it runs `command` with its own environment plus the entry's `env`, where a `CUDA_VISIBLE_DEVICES` counts into the server's own as {ref}`Several GPUs <several-gpus>` describes, in the directory `sgl-omni serve` was started from, and polls the port every second for up to 600 s. A service that exits first fails the start with `service '<name>' exited with code <n> before :<port> answered`; one that does not answer in time fails it with `service '<name>' did not answer on :<port> within 600 s`. The cascade itself must then start within `SGLANG_OMNI_STARTUP_TIMEOUT` seconds (default 600).
 
 While the server runs, a service it started that exits stops the server with `service '<name>' exited with code <n>`. Stopping the server sends SIGTERM to every service it started and SIGKILL to any still running 15 s later.
 
@@ -1536,7 +1555,7 @@ session_nodes:
 **Several GPUs**
 
 
-Each service picks its GPUs through `env`, as `qwen3-asr-qwen3.8-27b-vivian-tts-tool` does with `env: {CUDA_VISIBLE_DEVICES: "0"}` for the language model and `"1"` for the two speech models; a stage picks its GPU with `gpu`. A service's memory share is the `--mem-fraction-static` inside its own `command`. The cascade server has no SGLang engine stage, so `sgl-omni serve --mem-fraction-static` on a cascade profile fails with `--mem-fraction-static requires a pipeline with at least one SGLang engine stage`.
+Each service picks its GPUs through `env`, as `qwen3-asr-qwen3.8-27b-vivian-tts-tool` does with `env: {CUDA_VISIBLE_DEVICES: "0"}` for the language model and `"1"` for the two speech models; a stage picks its GPU with `gpu`. Both count into the GPUs the server was started with: under `CUDA_VISIBLE_DEVICES=4,5 sgl-omni serve ...` that profile runs the language model on GPU 4 and the speech models on GPU 5, and the log shows `starting service 'chat' with CUDA_VISIBLE_DEVICES=4: ...`. With `CUDA_VISIBLE_DEVICES` unset, the numbers are physical GPUs. A service index past the server's list fails the start with `service 'asr': GPUs [1] need 2 visible devices, but CUDA_VISIBLE_DEVICES only exposes ['4']`, once the services listed before it are up. A service value that is not a list of indexes, such as a GPU UUID or `-1`, is passed on as written, and a reused service stays on the GPUs it was started with. A service's memory share is the `--mem-fraction-static` inside its own `command`. The cascade server has no SGLang engine stage, so `sgl-omni serve --mem-fraction-static` on a cascade profile fails with `--mem-fraction-static requires a pipeline with at least one SGLang engine stage`.
 
 (the-forced-alignment-worker)=
 
@@ -1616,7 +1635,7 @@ The formats each kind consumes and produces:
 
 | Kind | Consumes | Produces |
 | --- | --- | --- |
-| `realtime_transcription`, `openai_transcription` | `pcm16`, `session` | `transcript` |
+| `realtime_transcription`, `openai_transcription`, `speaker_transcription` | `pcm16`, `session` | `transcript` |
 | `running_transcript` | `pcm16`, `session`, `text` | `transcript` |
 | `dialog` | `transcript`, `text_delta`, `session` | `messages`, `session` |
 | `openai_chat` | `messages` | `text_delta`, `session` |
@@ -1731,6 +1750,34 @@ Sends each finished utterance as a 16 kHz WAV to `<base_url>/audio/transcription
 | `response_format` | `verbose_json` or `json` | `verbose_json` | `verbose_json` reports the language heard in each utterance; `json` suits a service without it and reports none. |
 | `api_key_env` | string | `OPENAI_API_KEY` | As above. |
 | `timeout_s` | number > 0 | `120` | The request timeout. |
+
+(speaker_transcription)=
+
+**`speaker_transcription`**
+
+
+Sends each finished utterance as a 16 kHz WAV to `<base_url>/audio/transcriptions` of a MOSS-Transcribe-Diarize service and reports one final transcript whose text is one `[S01] words` line per run of one speaker and whose `segments` list each segment's `speaker`, `start_ms`, `end_ms` on the session clock and `text`. The model numbers the speakers of every request from `S01`, so the node turns each speaker's speech in the utterance into a voice embedding with a 3D-Speaker CAM++ model and gives the speaker the label of the session speaker whose voice is most similar, at a cosine similarity of `speaker_similarity` or above; any other speaker gets a new label. Labels hold for the whole session. Its transcripts carry no language, and it sends no partial transcripts.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `base_url` | string, `http://` or `https://` | required | The service, including `/v1`. |
+| `model` | string | required | The `model` form field. |
+| `speaker_model_path` | string | `csukuangfj/speaker-embedding-models` | The speaker model: a Hugging Face repository, a directory, or the ONNX file itself, whose SHA-256 must match the pinned model. The node downloads and checks it when it starts. |
+| `speaker_similarity` | number from -1 to 1 | `0.3` | Lower merges different speakers into one label; higher splits one speaker into several. |
+| `api_key_env` | string | `OPENAI_API_KEY` | As above. |
+| `timeout_s` | number > 0 | `120` | The timeout of each request. |
+
+To use it, replace the `asr` node of a profile and tell the language model what the labels mean in the `dialog` node's `system_prompt`. With `method: forced`, leave the aligner's `heard_asr_url` unset or point it at a recognizer without labels, since the words of this service's transcripts come after a label.
+
+```yaml
+  asr:
+    kind: speaker_transcription
+    inputs: [input, "vad:session"]
+    base_url: "http://127.0.0.1:8002/v1"
+    model: OpenMOSS-Team/MOSS-Transcribe-Diarize
+  dialog:
+    system_prompt: You are a helpful voice assistant talking with one or more people. Each line of a user message starts with the label of the person who said it, such as [S01], and a label names the same person for the whole conversation. Do not say the labels.
+```
 
 (running_transcript)=
 
@@ -1895,7 +1942,7 @@ The node runs the audio encoder and the backbone with SDPA and without cuDNN att
 **Stage `speech_video`**
 
 
-Declared as `speech_video: {stages: [speech_video], inputs: ["input:pcm16", "tts:pcm_f32le", "tts:session", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {speech_video: [jpeg_frame]}`; a GPU stage that animates a talking head from the agent's reply audio and publishes it on the port `("video", "jpeg_frame", {"fps", "reply_media_wait_ms", "chunk_ms", "width", "height"})`: one JPEG per frame at the configured size, stamped on the Session input timeline, with the turn of the reply audio it shows; an empty payload keeps the previous picture. The user's audio is only the node's clock: while the agent is silent the node publishes empty frames as it arrives, the Session's first one carrying the idle picture. A reply starts on the first frame `render_lead_ms` past the frame the node has reached, once a chunk of it and the look-ahead arrived, its turn ended, or its audio stopped arriving for a chunk's time; its chunks render from there as soon as the audio their window reads is in, no further ahead of the user's audio than `max_output_lead_ms`, the lead the reply's audio is delivered with, and keep rendering `tail_ms` past it. An interrupt cuts the reply at the frames the client has not shown: chunks rendered ahead from the reply's start on are taken back and the next reply starts there. The frames rendered past the cut carry no turn, so the frames that close the mouth reach the client while the cut reply's own frames are dropped. `reply_media_wait_ms` is `chunk_ms + lookahead_ms + render_lead_ms`, the latest a reply's first frame is due; the cascade playground holds the reply's audio for that frame at most that long.
+Declared as `speech_video: {stages: [speech_video], inputs: ["input:pcm16", "tts:pcm_f32le", "tts:session", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {speech_video: [jpeg_frame]}`; a GPU stage that animates a talking head from the agent's reply audio and publishes it on the port `("video", "jpeg_frame", {"fps", "reply_media_wait_ms", "chunk_ms", "width", "height"})`: one JPEG per frame at the configured size, stamped on the Session input timeline, with the turn of the reply audio it shows; an empty payload keeps the previous picture. The user's audio is only the node's clock: while the agent is silent the node publishes empty frames as it arrives, the Session's first one carrying the idle picture. A reply starts on the first frame `render_lead_ms` past the frame the node has reached, once a chunk of it and the look-ahead arrived, its turn ended, or its audio stopped arriving for a chunk's time; its chunks render from there as soon as the audio their window reads is in, no further ahead of the user's audio than `max_output_lead_ms`, the lead the reply's audio is delivered with, and keep rendering `tail_ms` past it. An interrupt cuts the reply where the user heard it end: the chunk that point falls in and the chunks rendered after it are taken back, that chunk is rendered again with the reply's audio ended there, and the next reply starts after it. The frames rendered past the cut carry no turn, so the frames that close the mouth reach the client while the cut reply's own frames are dropped. `reply_media_wait_ms` is `chunk_ms + lookahead_ms + render_lead_ms`, how long after a reply's first audio its first frame is due when that audio arrives in real time and the node has not rendered ahead of the user's audio; the cascade playground holds the reply's audio for that frame at most that long, so a frame due later starts after the voice.
 
 The stage runs MuseTalk 1.5 (`TMElyralab/MuseTalk`, MIT) in its own process on the GPU of `stages.speech_video.gpu` (default 0), with its weights from the Hugging Face repositories `TMElyralab/MuseTalk` (`musetalkV15/`), `stabilityai/sd-vae-ft-mse` and `openai/whisper-tiny`. Each chunk takes the steps of MuseTalk's realtime inference: Whisper-tiny features of the chunk's window (one second before the chunk, the chunk and the 80 ms after it, as a frame's features reach two frames to each side), one UNet step per frame on the avatar frame's latents, the VAE decoder, and the face blended back into the avatar frame through its mask. The UNet and the VAE decoder are compiled with `torch.compile` while the stage starts. The avatar's frames follow the Session's frames, so its own loop continues from chunk to chunk; the picture while the agent is silent is the avatar's first frame with its mouth redrawn from silence, and a Session's first chunk fades in from it. An error rendering or publishing a chunk fails that chunk's Session; the stage's other Sessions go on. [MuseTalk](../cookbook/musetalk.md) covers avatar preparation and launching the profile.
 
@@ -1925,6 +1972,29 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
 ```
 
 The cascade playground draws the frames in place of the orb.
+
+(stage-flashhead)=
+
+**Stage `flashhead`**
+
+Declared as `speech_video: {stages: [flashhead], inputs: ["input:pcm16", "tts:pcm_f32le", "tts:session", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {speech_video: [jpeg_frame]}`; the node places, renders ahead, interrupts and publishes as the [`speech_video` stage](#stage-speech_video) does, on the same port, with no look-ahead, so `reply_media_wait_ms` is `chunk_ms + render_lead_ms`. A chunk starts rendering `render_lead_ms` before its first frame is due, so the node renders up to `chunk_ms + render_lead_ms` ahead of the user's audio where the Session's `max_output_lead_ms` is less.
+
+The stage runs SoulX-FlashHead Lite (`Soul-AILab/SoulX-FlashHead`, Apache 2.0) in its own process on the GPU of `stages.flashhead.gpu` (default 0), with its weights from the Hugging Face repositories `Soul-AILab/SoulX-FlashHead-1_3B` (`Model_Lite/` and `VAE_LTX/`, the LTX-Video 0.9 VAE under OpenRAIL-M) and `facebook/wav2vec2-base-960h`. Each chunk takes the steps of FlashHead's streaming mode: wav2vec 2.0 features of the last 8 s of speech, resampled to 25 fps, five frames of them around each frame; four denoising steps of the 1.3B transformer over the chunk's frames after the previous chunk's last 9, whose latents it holds fixed; the LTX VAE decoder; and the colors matched to the portrait's. The latents of the chunk's last 9 frames and two generators, one for the diffusion noise and one for the sample that makes those latents, carry the Session to its next chunk, and an interrupt that takes back chunks restores them. The transformer and the VAE are compiled with `torch.compile` while the stage starts. Before a Session's first reply the picture is the portrait; after a reply it holds the reply's last rendered frame. The portrait is turned upright by its EXIF orientation, and a transparent background shows as the color stored under it. [FlashHead](../cookbook/flashhead.md) covers launching the profile.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `portrait` | string | required | The portrait image; scaled to cover 512×512 and center-cropped. |
+| `speech_sample_rate_hz` | integer > 0 | required | The rate of the speech node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `render_lead_ms` | number ≥ 0 | `960` | How far past the frame the node has reached a reply starts, so a reply's first frame is rendered when it is due. |
+| `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply, so the mouth settles before the picture holds. |
+| `max_open_sessions` | integer ≥ 1 | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
+
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` is the bundled profile; it serves two Sessions at a time:
+
+```bash
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead/launch.yaml \
+  --flashhead.factory.portrait /path/to/portrait.png --enable-realtime
+```
 
 (compatibility-and-constraints)=
 
@@ -1987,6 +2057,7 @@ Each rule is followed by the error it raises.
 - An `avatar_dir` that does not exist or has no PNG frames in `full_imgs/` — `<avatar_dir> is not a complete prepared MuseTalk avatar`.
 - An avatar whose frame height at `width` does not round to `height` — `the avatar at <avatar_dir> is <width>x<scaled height> at width <width>, not <width>x<height>`.
 - A service that exits or does not answer `/v1/models` on its port — the service errors under {ref}`Services and Launch Modes <services-and-launch-modes>`.
+- A service whose `CUDA_VISIBLE_DEVICES` index reaches past the server's list — the service error under {ref}`Several GPUs <several-gpus>`.
 - A node whose service does not answer its probe: `openai_transcription`, `openai_chat` and `openai_speech` request `<base_url>/models`, `openai_chat` then streams one token sampled with the node's settings, `realtime_transcription` requests `/v1/models` on the `http` form of its `base_url`, a forced `alignment` requests `<alignment_url>/health` and then aligns one second of silence, and an `alignment` with `heard_asr_url` requests `<heard_asr_url>/models` — `cannot reach <url>: ...` or `<url> answered <status>`, or the error of the chat token's completion, and the server stops.
 
 (rejected-in-a-realtime-session)=

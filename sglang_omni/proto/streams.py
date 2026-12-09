@@ -29,7 +29,7 @@ TEXT_DELTA = "text_delta"
 MESSAGES = "messages"
 # {"text": str, "full_text": str, "is_first_output": bool}; an ASR stage's one running text
 RUNNING_TEXT = "text"
-# {"text": str, "is_final": bool, "language"?: str, "image"?: bytes}; a final one may carry its utterance's camera frame
+# {"text": str, "is_final": bool, "language"?: str, "image"?: bytes, "segments"?: [{"speaker": str, "start_ms": float, "end_ms": float, "text": str}, ...]}; a final one may carry its utterance's camera frame; segments are on the session clock
 TRANSCRIPT_FORMAT = "transcript"
 # {"calls": [{"id": str, "name": str, "arguments": object}, ...], "language"?: str}
 TOOL_CALL = "tool_call"
@@ -47,6 +47,9 @@ SEMANTIC_VAD = "semantic_vad"
 COMMIT = "commit"  # the utterance ends here
 CONFIGURE = "configure"  # settings change; answered with CONFIGURED
 INTERRUPT = "interrupt"  # stop the reply of the chunk's turn, or the open reply
+YIELD_OUTPUT = "yield_output"
+RESUME_OUTPUT = "resume_output"
+REPLY_RETIRED = "reply.retired"
 # {"t_ms": float}; the listener heard the interrupted reply up to here
 TRUNCATE = "truncate"
 SPEECH_STARTED = "speech.started"  # {"t_ms": float}
@@ -100,6 +103,13 @@ def control_type(chunk: TimedChunk | OutputChunk) -> str | None:
         raise ValueError(
             f"a session control chunk carries a string type: {chunk!r:.300}"
         )
+
+
+def is_presentation_chunk(output: OutputChunk) -> bool:
+    """Whether a published output carries reply audio or its terminal marker."""
+    return (output.kind == "data" and output.format in AUDIO_FORMATS) or (
+        control_type(output) == TURN_DONE
+    )
 
 
 def edge_event(chunk: TimedChunk) -> str | None:
