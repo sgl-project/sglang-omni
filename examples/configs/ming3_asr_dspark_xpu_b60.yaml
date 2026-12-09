@@ -9,7 +9,8 @@
 # token for every slot. ReplaySSM verify records the draft tokens' inputs in
 # the default 16-entry ring instead, which holds DSpark's 9-token verify
 # window; 32 slots then leave 24,357 KV tokens, and 4096-token prefills keep a
-# burst of 64 concurrent 30-second clips within the card.
+# burst of 64 concurrent 30-second clips, the longest this stage receives,
+# within the card.
 
 config_cls: Ming3ASRPipelineConfig
 name: ming3-asr-dspark-xpu-b60
@@ -22,5 +23,4 @@ stages:
       speculative_draft_model_path: wirybeaver/Ming-3.0-asr-tiny-dspark
       enable_linear_replayssm_spec: true
       max_running_requests: 32
-      cuda_graph_max_bs: 32
       max_prefill_tokens: 4096

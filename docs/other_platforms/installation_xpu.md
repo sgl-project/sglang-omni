@@ -252,14 +252,13 @@ sgl-omni serve \
   --host 0.0.0.0 --port 8000
 ```
 
-Each of the config's four engine settings is what a 24 GB card needs beside the model:
+Each of the config's three engine settings is what a 24 GB card needs beside the model:
 
 - `enable_linear_replayssm_spec: true` replaces the recurrent verify's per-draft Kimi delta attention state snapshots with a per-slot ring of the draft tokens' raw inputs. The ring's default length of 16 already holds DSpark's 9-token verify window, so `linear_replayssm_cache_len` stays untouched.
-- `max_running_requests: 32` halves the request slots the verify reserves that recurrent state for. At 32 slots the KV pool is 24,357 tokens, against 170,496 for plain decoding; at the stock 64 slots even ReplaySSM starts with only the 1,708-token floor.
-- `cuda_graph_max_bs: 32` keeps the captured decode batch sizes at the new request cap instead of the stock 64, which would capture graphs no batch can reach.
-- `max_prefill_tokens: 4096` keeps a burst of 64 concurrent 30-second clips inside the card. At the stock 16,384 that burst filled the card and either hung or lost the device, at 32 and at 64 slots alike.
+- `max_running_requests: 32` halves the request slots the verify reserves that recurrent state for. At 32 slots the KV pool is 24,357 tokens, against 170,496 for plain decoding; at the stock 64 slots even ReplaySSM starts with only the 1,708-token floor. The decode graph buckets follow this cap on their own, so `cuda_graph_max_bs` stays untouched too.
+- `max_prefill_tokens: 4096` keeps a burst of 64 concurrent 30-second clips, the longest this stage receives, inside the card: three such rounds peaked at 22.75 GiB of the card's 23.91 GiB. At the stock 16,384 that burst filled the card and either hung or lost the device, at 32 and at 64 slots alike.
 
-Startup takes about 3.5 minutes on B60, most of it the target and draft verify graph captures, and the first request of each new audio length still pays the Triton tuning cost above. Sampling and `repetition_penalty` are served under this draft, as on CUDA.
+First start takes about 3.5 minutes on B60, most of it the target and draft verify graph captures, and the first request of each new audio length still pays the Triton tuning cost above; both caches are on disk, so a restart captures in seconds. Sampling and `repetition_penalty` are served under this draft, as on CUDA.
 
 ### ARK-ASR-3B (speech-to-text, single XPU)
 
