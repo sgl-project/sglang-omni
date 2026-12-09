@@ -123,8 +123,7 @@ class Results(BaseModel):
             options.get("tts") or {}
         ).get("mixture")
         return not self.partial and all(
-            load.failed == 0 and (is_soak or load.rejected == 0)
-            for load in self.loads
+            load.failed == 0 and (is_soak or load.rejected == 0) for load in self.loads
         )
 
 
