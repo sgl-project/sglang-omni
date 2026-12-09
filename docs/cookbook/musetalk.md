@@ -117,7 +117,7 @@ Set these under `stages.speech_video` in `launch.yaml`, or on the command line a
 | `max_open_sessions` | `1` | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
 | `gpu` | `0` | `0`, or `1` in the two-GPU profile | GPU of the stage process. |
 
-The `jpeg_frame` port advertises `reply_media_wait_ms = chunk_ms + 80 + render_lead_ms` (360 ms in both bundled profiles), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
+The `jpeg_frame` port advertises `reply_media_wait_ms = chunk_ms + 80 + render_lead_ms` (360 ms in both bundled profiles), how long after a reply's first audio its first frame is due when that audio arrives in real time; the playground holds a reply's audio at most that long.
 
 ## Performance
 
