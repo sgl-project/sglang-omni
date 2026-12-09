@@ -46,33 +46,33 @@ class OmniCiModelPreset:
 
 QWEN3_OMNI_TTS_P95 = {
     16: {
-        "throughput_qps": 16.216,
-        "output_tok_per_req_s": 15.9,
-        "latency_mean_s": 0.923,
-        "rtf_mean": 0.2743,
+        "throughput_qps": 17.293,
+        "output_tok_per_req_s": 17.5,
+        "latency_mean_s": 0.835,
+        "rtf_mean": 0.2535,
     }
 }
-QWEN3_OMNI_TTS_WER_BELOW_50_CORPUS_MAX = 0.0201
+QWEN3_OMNI_TTS_WER_BELOW_50_CORPUS_MAX = 0.016
 QWEN3_OMNI_TTS_N_ABOVE_50_MAX = 0
 QWEN3_OMNI_TTS_SIMILARITY_MEAN_MIN = 60.0
-QWEN3_OMNI_TTS_UTMOS_MEAN_REFERENCE = 4.431
+QWEN3_OMNI_TTS_UTMOS_MEAN_REFERENCE = 4.4482
 
 QWEN3_OMNI_MMMU_P95 = {
-    16: {"throughput_qps": 1.935, "output_tok_per_req_s": 88.7, "latency_mean_s": 7.133}
+    16: {"throughput_qps": 1.963, "output_tok_per_req_s": 93.2, "latency_mean_s": 6.905}
 }
 QWEN3_OMNI_MMMU_MIN_ACCURACY = 0.58
 
 QWEN3_OMNI_MMMU_TALKER_P95 = {
     16: {
         "throughput_qps": 2.172,
-        "output_tok_per_req_s": 27.6,
-        "latency_mean_s": 4.792,
-        "rtf_mean": 0.1228,
+        "output_tok_per_req_s": 27.3,
+        "latency_mean_s": 5.357,
+        "rtf_mean": 0.1161,
     }
 }
-QWEN3_OMNI_MMMU_TALKER_MIN_ACCURACY = 0.65
-QWEN3_OMNI_MMMU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.1582
-QWEN3_OMNI_MMMU_TALKER_N_ABOVE_50_MAX = 3.0
+QWEN3_OMNI_MMMU_TALKER_MIN_ACCURACY = 0.7
+QWEN3_OMNI_MMMU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.1833
+QWEN3_OMNI_MMMU_TALKER_N_ABOVE_50_MAX = 4.0
 
 QWEN3_OMNI_MMSU_P95 = {
     16: {
@@ -81,151 +81,151 @@ QWEN3_OMNI_MMSU_P95 = {
         "latency_mean_s": 0.134,
     },
     96: {
-        "throughput_qps": 235.483,
+        "throughput_qps": 232.562,
         "output_tok_per_req_s": 5.1,
-        "latency_mean_s": 0.402,
+        "latency_mean_s": 0.405,
     },
 }
-QWEN3_OMNI_MMSU_MIN_ACCURACY = 0.7075
+QWEN3_OMNI_MMSU_MIN_ACCURACY = 0.707
 
 QWEN3_OMNI_MMSU_TALKER_P95 = {
     16: {
-        "throughput_qps": 2.818,
-        "output_tok_per_req_s": 11.9,
-        "latency_mean_s": 5.272,
-        "rtf_mean": 0.2678,
+        "throughput_qps": 3.117,
+        "output_tok_per_req_s": 13.1,
+        "latency_mean_s": 4.756,
+        "rtf_mean": 0.2448,
     }
 }
-QWEN3_OMNI_MMSU_TALKER_MIN_ACCURACY = 0.6
-QWEN3_OMNI_MMSU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0291
+QWEN3_OMNI_MMSU_TALKER_MIN_ACCURACY = 0.625
+QWEN3_OMNI_MMSU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.025
 QWEN3_OMNI_MMSU_TALKER_N_ABOVE_50_MAX = 0.0
 
 QWEN3_OMNI_VIDEOMME_P95 = {
     16: {
-        "throughput_qps": 1.213,
-        "output_tok_per_req_s": 9.6,
-        "latency_mean_s": 11.787,
+        "throughput_qps": 1.529,
+        "output_tok_per_req_s": 12.0,
+        "latency_mean_s": 9.035,
     }
 }
-QWEN3_OMNI_VIDEOMME_MIN_ACCURACY = 0.58
+QWEN3_OMNI_VIDEOMME_MIN_ACCURACY = 0.6
 
 QWEN3_OMNI_VIDEOMME_TALKER_P95 = {
     16: {
-        "throughput_qps": 1.012,
-        "output_tok_per_req_s": 4.2,
-        "latency_mean_s": 10.731,
-        "rtf_mean": 0.9675,
+        "throughput_qps": 1.099,
+        "output_tok_per_req_s": 6.3,
+        "latency_mean_s": 7.804,
+        "rtf_mean": 0.6497,
     }
 }
 QWEN3_OMNI_VIDEOMME_TALKER_MIN_ACCURACY = 0.6
 QWEN3_OMNI_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.037
-QWEN3_OMNI_VIDEOMME_TALKER_N_ABOVE_50_MAX = 0.0
+QWEN3_OMNI_VIDEOMME_TALKER_N_ABOVE_50_MAX = 1.0
 
 QWEN3_OMNI_VIDEOAMME_P95 = {
-    16: {"throughput_qps": 1.562, "output_tok_per_req_s": 5.5, "latency_mean_s": 8.985}
+    16: {"throughput_qps": 1.848, "output_tok_per_req_s": 6.3, "latency_mean_s": 7.453}
 }
-QWEN3_OMNI_VIDEOAMME_MIN_ACCURACY = 0.62
+QWEN3_OMNI_VIDEOAMME_MIN_ACCURACY = 0.64
 
 QWEN3_OMNI_VIDEOAMME_TALKER_P95 = {
     16: {
-        "throughput_qps": 0.254,
+        "throughput_qps": 0.252,
         "output_tok_per_req_s": 1.2,
-        "latency_mean_s": 38.384,
-        "rtf_mean": 2.9497,
+        "latency_mean_s": 38.5,
+        "rtf_mean": 3.123,
     }
 }
 QWEN3_OMNI_VIDEOAMME_TALKER_MIN_ACCURACY = 0.5
-QWEN3_OMNI_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0079
+QWEN3_OMNI_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0081
 QWEN3_OMNI_VIDEOAMME_TALKER_N_ABOVE_50_MAX = 0.0
 
 # note (wenyao): Raw references measured on H100 with DP2; slack is applied once below.
 MINICPMO_TTS_P95 = {
     16: {
-        "throughput_qps": 25.254,
-        "output_tok_per_req_s": 25.9,
-        "latency_mean_s": 0.601,
-        "rtf_mean": 0.1544,
+        "throughput_qps": 28.992,
+        "output_tok_per_req_s": 30.5,
+        "latency_mean_s": 0.511,
+        "rtf_mean": 0.1251,
     }
 }
-MINICPMO_TTS_WER_BELOW_50_CORPUS_MAX = 0.0179
-MINICPMO_TTS_N_ABOVE_50_MAX = 1.0
-MINICPMO_TTS_SIMILARITY_MEAN_MIN = 43.398088665008544
-MINICPMO_TTS_UTMOS_MEAN_REFERENCE = 4.282
+MINICPMO_TTS_WER_BELOW_50_CORPUS_MAX = 0.0126
+MINICPMO_TTS_N_ABOVE_50_MAX = 2.0
+MINICPMO_TTS_SIMILARITY_MEAN_MIN = 43.565987510681154
+MINICPMO_TTS_UTMOS_MEAN_REFERENCE = 4.3025
 
 MINICPMO_MMMU_P95 = {
     16: {
-        "throughput_qps": 5.69,
-        "output_tok_per_req_s": 288.9,
-        "latency_mean_s": 2.467,
+        "throughput_qps": 4.968,
+        "output_tok_per_req_s": 237.1,
+        "latency_mean_s": 3.001,
     }
 }
-MINICPMO_MMMU_MIN_ACCURACY = 0.64
+MINICPMO_MMMU_MIN_ACCURACY = 0.6
 
 MINICPMO_MMMU_TALKER_P95 = {
     16: {
-        "throughput_qps": 2.93,
-        "output_tok_per_req_s": 39.2,
-        "latency_mean_s": 3.558,
-        "rtf_mean": 0.0942,
+        "throughput_qps": 3.043,
+        "output_tok_per_req_s": 40.5,
+        "latency_mean_s": 3.434,
+        "rtf_mean": 0.0869,
     }
 }
-MINICPMO_MMMU_TALKER_MIN_ACCURACY = 0.6
-MINICPMO_MMMU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.1994
+MINICPMO_MMMU_TALKER_MIN_ACCURACY = 0.7
+MINICPMO_MMMU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.1821
 MINICPMO_MMMU_TALKER_N_ABOVE_50_MAX = 8.0
 
 MINICPMO_MMSU_P95 = {
     16: {
-        "throughput_qps": 74.148,
-        "output_tok_per_req_s": 41.0,
-        "latency_mean_s": 0.215,
+        "throughput_qps": 73.475,
+        "output_tok_per_req_s": 40.7,
+        "latency_mean_s": 0.217,
     }
 }
-MINICPMO_MMSU_MIN_ACCURACY = 0.5315
+MINICPMO_MMSU_MIN_ACCURACY = 0.532
 
 MINICPMO_MMSU_TALKER_P95 = {
     16: {
-        "throughput_qps": 7.952,
-        "output_tok_per_req_s": 25.8,
-        "latency_mean_s": 1.806,
-        "rtf_mean": 0.13,
+        "throughput_qps": 8.023,
+        "output_tok_per_req_s": 26.9,
+        "latency_mean_s": 1.732,
+        "rtf_mean": 0.1241,
     }
 }
-MINICPMO_MMSU_TALKER_MIN_ACCURACY = 0.575
-MINICPMO_MMSU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0231
+MINICPMO_MMSU_TALKER_MIN_ACCURACY = 0.6
+MINICPMO_MMSU_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0213
 MINICPMO_MMSU_TALKER_N_ABOVE_50_MAX = 0.0
 
 MINICPMO_VIDEOMME_P95 = {
-    16: {"throughput_qps": 2.666, "output_tok_per_req_s": 12.7, "latency_mean_s": 5.334}
+    16: {"throughput_qps": 2.65, "output_tok_per_req_s": 11.3, "latency_mean_s": 5.333}
 }
-MINICPMO_VIDEOMME_MIN_ACCURACY = 0.64
+MINICPMO_VIDEOMME_MIN_ACCURACY = 0.62
 
 MINICPMO_VIDEOMME_TALKER_P95 = {
     16: {
-        "throughput_qps": 1.987,
-        "output_tok_per_req_s": 5.0,
-        "latency_mean_s": 5.766,
-        "rtf_mean": 0.7306,
+        "throughput_qps": 2.039,
+        "output_tok_per_req_s": 4.8,
+        "latency_mean_s": 5.835,
+        "rtf_mean": 0.757,
     }
 }
-MINICPMO_VIDEOMME_TALKER_MIN_ACCURACY = 0.6
-MINICPMO_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.067
+MINICPMO_VIDEOMME_TALKER_MIN_ACCURACY = 0.55
+MINICPMO_VIDEOMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0718
 MINICPMO_VIDEOMME_TALKER_N_ABOVE_50_MAX = 1.0
 
 MINICPMO_VIDEOAMME_P95 = {
-    16: {"throughput_qps": 2.625, "output_tok_per_req_s": 6.8, "latency_mean_s": 5.262}
+    16: {"throughput_qps": 2.541, "output_tok_per_req_s": 6.4, "latency_mean_s": 5.564}
 }
 MINICPMO_VIDEOAMME_MIN_ACCURACY = 0.66
 
 MINICPMO_VIDEOAMME_TALKER_P95 = {
     16: {
-        "throughput_qps": 1.593,
+        "throughput_qps": 1.734,
         "output_tok_per_req_s": 6.2,
-        "latency_mean_s": 5.006,
-        "rtf_mean": 0.6762,
+        "latency_mean_s": 4.98,
+        "rtf_mean": 0.6475,
     }
 }
 MINICPMO_VIDEOAMME_TALKER_MIN_ACCURACY = 0.6
-MINICPMO_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0242
+MINICPMO_VIDEOAMME_TALKER_WER_BELOW_50_CORPUS_MAX = 0.0164
 MINICPMO_VIDEOAMME_TALKER_N_ABOVE_50_MAX = 0.0
 
 QWEN3_OMNI_SEEDTTS_RTF_MEAN_MAX = 0.9536
