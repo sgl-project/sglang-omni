@@ -10,7 +10,6 @@ from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
 from sglang.srt.mem_cache.memory_pool import KVCache, MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 from transformers import PreTrainedTokenizerBase
 
@@ -22,6 +21,7 @@ from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
 from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_WINDOW_SETTINGS,
     DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
+    SILENCE_HYPOTHESIS_ALGORITHM,
     THINKER_CONTEXT_LENGTH,
     MiniCPMODuplexWindow,
 )
@@ -100,39 +100,26 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         )
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
-        # note (bianyutong): The thinker drafts in its own code, so the key leaves before SGLang's server args; engine.disable_speculative_decoding drops the key, so an absent key means off.
-        is_draft_enabled = overrides.pop("speculative_next_unit_draft", False)
-        if not isinstance(is_draft_enabled, bool):
-            raise ValueError(
-                "thinker.engine.speculative_next_unit_draft must be true or false "
-                f"(got {is_draft_enabled!r})"
-            )
+        # note (bianyutong): the thinker drafts in its own code, so its algorithm leaves before SGLang's server args.
+        if overrides.get("speculative_algorithm") == SILENCE_HYPOTHESIS_ALGORITHM:
+            overrides.pop("speculative_algorithm")
+            self.is_draft_enabled = True
         else:
-            self.is_draft_enabled = is_draft_enabled
+            self.is_draft_enabled = False
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
-        """With drafts on, refuse settings that would split a unit's prefill or add a draft worker, before loading weights."""
+        """With drafts on, refuse a chunked prefill, which would split a unit's prefill, before loading weights."""
         validate_generation_batch_policy(
             model_name=self.model_name,
             server_args=server_args,
             allowed_prefill_backends=self.allowed_prefill_cuda_graph_backends(),
         )
-        server_settings = resolved_view(server_args)
-        if not self.is_draft_enabled:
-            pass
-        elif server_settings.chunked_prefill_size > 0:
+        chunked_prefill_size = resolved_view(server_args).chunked_prefill_size
+        if self.is_draft_enabled and chunked_prefill_size > 0:
             raise ValueError(
                 "MiniCPM-o draft verification needs the whole unit in one prefill; "
                 "set thinker.engine.chunked_prefill_size=-1 "
-                f"(got {server_settings.chunked_prefill_size})"
-            )
-        elif not SpeculativeAlgorithm.from_string(
-            server_settings.speculative_algorithm
-        ).is_none():
-            raise ValueError(
-                "the MiniCPM-o session thinker verifies its own drafts and takes "
-                "no speculative draft worker; "
-                f"got speculative_algorithm={server_settings.speculative_algorithm}"
+                f"(got {chunked_prefill_size})"
             )
         else:
             pass

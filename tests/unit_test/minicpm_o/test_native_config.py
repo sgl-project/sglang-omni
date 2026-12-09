@@ -36,6 +36,7 @@ from sglang_omni.models.minicpm_o.hf_config import (
 )
 from sglang_omni.models.minicpm_o.native_config import (
     DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
+    SILENCE_HYPOTHESIS_ALGORITHM,
     TALKER_CONTEXT_LENGTH,
     THINKER_CONTEXT_LENGTH,
     MiniCPMODuplexPipelineConfig,
@@ -59,34 +60,21 @@ class ConfigLoaded(Exception):
     """Stop at the configuration boundary before allocating any model or GPU."""
 
 
-@pytest.mark.parametrize(
-    ("chunked_prefill_size", "speculative_algorithm", "rejection"),
-    [(4096, "NONE", "chunked_prefill_size=-1"), (-1, "EAGLE", "speculative")],
-    ids=["chunked-prefill", "speculative-draft-worker"],
-)
 def test_duplex_thinker_rejects_chunked_prefill_before_loading_weights(
-    chunked_prefill_size: int,
-    speculative_algorithm: str,
-    rejection: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With drafts on, a split prefill or a speculative draft worker is refused at the configuration boundary, before any weights load; with drafts off, neither is."""
+    """With drafts on, a split prefill is refused at the configuration boundary, before any weights load; with drafts off, it is not."""
     monkeypatch.setattr(
         engine_builder,
         "resolved_view",
-        Mock(
-            return_value=Mock(
-                chunked_prefill_size=chunked_prefill_size,
-                speculative_algorithm=speculative_algorithm,
-            )
-        ),
+        Mock(return_value=Mock(chunked_prefill_size=4096)),
     )
     monkeypatch.setattr(engine_builder, "validate_generation_batch_policy", Mock())
 
     builder = MiniCPMOThinkerEngineBuilder()
-    builder.adjust_overrides({"speculative_next_unit_draft": True})
+    builder.adjust_overrides({"speculative_algorithm": SILENCE_HYPOTHESIS_ALGORITHM})
 
-    with pytest.raises(ValueError, match=rejection):
+    with pytest.raises(ValueError, match="chunked_prefill_size=-1"):
         builder.validate_before_infrastructure(Mock())
 
     builder.adjust_overrides({})
@@ -714,47 +702,35 @@ def test_each_duplex_session_optimization_turns_off_alone(
 
 
 @pytest.mark.parametrize(
-    ("setting", "is_drafting"),
+    ("setting", "is_drafting", "served_algorithm"),
     [
-        (["--thinker.engine.disable_speculative_decoding", "false"], True),
+        ([], False, None),
+        (["--thinker.engine.disable_speculative_decoding", "false"], True, None),
         (
             [
                 "--thinker.engine.disable_speculative_decoding",
                 "false",
-                "--thinker.engine.speculative_next_unit_draft",
-                "false",
+                "--thinker.engine.speculative_algorithm",
+                "DSPARK",
             ],
             False,
+            "DSPARK",
         ),
     ],
-    ids=["speculative-on", "speculative-on-draft-off"],
+    ids=["default", "speculative-on", "another-algorithm"],
 )
-def test_the_thinker_next_unit_draft_is_off_by_default_and_follows_the_speculative_setting(
-    setting: list[str], is_drafting: bool
+def test_the_thinker_draft_is_off_by_default_and_follows_the_speculative_setting(
+    setting: list[str], is_drafting: bool, served_algorithm: str | None
 ) -> None:
+    """SGLang never receives the thinker's own algorithm, and an algorithm a launch names replaces it."""
     manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
-    default = resolve_stage_factory_args(
-        manager.config.stage_named("thinker"), manager.config
-    )["server_args_overrides"]
     config = manager.merge_config(manager.parse_extra_args(setting))
     overrides = resolve_stage_factory_args(config.stage_named("thinker"), config)[
         "server_args_overrides"
     ]
     builder = MiniCPMOThinkerEngineBuilder()
 
-    builder.adjust_overrides(default)
-    is_drafting_by_default = builder.is_draft_enabled
     builder.adjust_overrides(overrides)
 
-    assert not is_drafting_by_default
     assert builder.is_draft_enabled == is_drafting
-    assert "speculative_next_unit_draft" not in default
-    assert "speculative_next_unit_draft" not in overrides
-    assert default == overrides
-
-
-def test_a_next_unit_draft_setting_must_be_a_boolean() -> None:
-    with pytest.raises(ValueError, match="speculative_next_unit_draft"):
-        MiniCPMOThinkerEngineBuilder().adjust_overrides(
-            {"speculative_next_unit_draft": "off"}
-        )
+    assert overrides.get("speculative_algorithm") == served_algorithm
