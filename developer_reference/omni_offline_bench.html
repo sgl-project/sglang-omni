@@ -59,7 +59,7 @@
     <link rel="icon" href="../_static/logo.ico"/>
     <link rel="index" title="Index" href="../genindex.html" />
     <link rel="search" title="Search" href="../search.html" />
-    <link rel="next" title="RL Admin Control" href="rl_admin_control.html" />
+    <link rel="next" title="Omni Understanding Reference Results, May 2026" href="omni_reference_results.html" />
     <link rel="prev" title="ASR benchmark runbook" href="asr_bench.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
@@ -380,6 +380,7 @@
 <li class="toctree-l1"><a class="reference internal" href="tts_model_integration.html">TTS Model Integration</a></li>
 <li class="toctree-l1"><a class="reference internal" href="asr_bench.html">ASR benchmark runbook</a></li>
 <li class="toctree-l1 current active"><a class="current reference internal" href="#">MiniCPM-o offline benchmark runbook</a></li>
+<li class="toctree-l1"><a class="reference internal" href="omni_reference_results.html">Omni Understanding Reference Results, May 2026</a></li>
 <li class="toctree-l1"><a class="reference internal" href="rl_admin_control.html">RL Admin Control</a></li>
 <li class="toctree-l1"><a class="reference internal" href="ci_labels.html">CI Workflows and Labels</a></li>
 <li class="toctree-l1"><a class="reference internal" href="bump_version.html">Bumping the SGLang Pin</a></li>
@@ -863,15 +864,15 @@ timeout<span class="w"> </span><span class="m">1800</span><span class="w"> </spa
 </pre></div>
 </div>
 <p>Run the client. As in CI, WER is computed later from the ASR server.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-<span class="w"> </span>--model<span class="w"> </span>minicpmo<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--repo-id<span class="w"> </span>zhaochenyang20/Video_AMME_ci<span class="w"> </span>--max-samples<span class="w"> </span><span class="m">10</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--video-fps<span class="w"> </span><span class="m">2</span><span class="w"> </span>--video-max-frames<span class="w"> </span><span class="m">128</span><span class="w"> </span>--video-max-pixels<span class="w"> </span><span class="m">401408</span><span class="w"> </span>--max-tokens<span class="w"> </span><span class="m">256</span><span class="w"> </span>--temperature<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--timeout-s<span class="w"> </span><span class="m">500</span><span class="w"> </span>--max-concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span>--enable-audio<span class="w"> </span>--output-dir<span class="w"> </span><span class="s2">"</span><span class="nv">$OUT</span><span class="s2">/videoamme"</span><span class="w"> </span><span class="s">&lt;&lt;'PY'</span>
-<span class="s">import argparse, asyncio</span>
-<span class="s">from benchmarks.eval import benchmark_omni_videoamme as m</span>
-<span class="s">parser = argparse.ArgumentParser()</span>
-<span class="s">m.add_video_eval_args(parser, repo_help="")</span>
-<span class="s">cfg = m.video_eval_config_from_args(parser.parse_args())</span>
-<span class="s">asyncio.run(m.run_videoamme_eval(cfg, compute_wer=False))</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-<span class="w"> </span><span class="s">&lt;&lt;PY</span>
+<span class="s">import asyncio</span>
+<span class="s">from benchmarks.tasks.video_understanding import VideoEvalConfig, run_videoamme_eval</span>
+<span class="s">config = VideoEvalConfig(</span>
+<span class="s">    model="minicpmo", port=8000, repo_id="zhaochenyang20/Video_AMME_ci", max_samples=10,</span>
+<span class="s">    video_fps=2, video_max_frames=128, video_max_pixels=401408, max_tokens=256, temperature=0.0,</span>
+<span class="s">    timeout_s=500, max_concurrency=16, enable_audio=True, output_dir="$OUT/videoamme",</span>
+<span class="s">)</span>
+<span class="s">asyncio.run(run_videoamme_eval(config, compute_wer=False))</span>
 <span class="s">PY</span>
 </pre></div>
 </div>
@@ -1115,11 +1116,11 @@ grep<span class="w"> </span>-H<span class="w"> </span>.<span class="w"> </span><
       </div>
     </a>
     <a class="right-next"
-       href="rl_admin_control.html"
+       href="omni_reference_results.html"
        title="next page">
       <div class="prev-next-info">
         <p class="prev-next-subtitle">next</p>
-        <p class="prev-next-title">RL Admin Control</p>
+        <p class="prev-next-title">Omni Understanding Reference Results, May 2026</p>
       </div>
       <i class="fa-solid fa-angle-right"></i>
     </a>
