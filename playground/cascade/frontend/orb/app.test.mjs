@@ -20,6 +20,7 @@ function createApp(sessionOptions, capabilities = null) {
   const posted = [];
   const locks = [];
   const panelOptions = [];
+  const copied = [];
   const elements = new Map();
   const clock = { ms: 12345 };
   const documentListeners = {};
@@ -39,13 +40,16 @@ function createApp(sessionOptions, capabilities = null) {
     location: { search: "" },
     URLSearchParams,
     performance: { now: () => clock.ms },
-    navigator: { mediaDevices: { getUserMedia: async () => { throw new Error("No microphone in playback test"); } } },
+    navigator: {
+      mediaDevices: { getUserMedia: async () => { throw new Error("No microphone in playback test"); } },
+      clipboard: { writeText: async (text) => { copied.push(text); } },
+    },
     document: {
       documentElement: { dataset: {} },
       hidden: false,
       addEventListener(name, listener) { documentListeners[name] = listener; },
       getElementById: (id) => {
-        if (!elements.has(id)) elements.set(id, { dataset: {}, addEventListener() {}, setAttribute() {} });
+        if (!elements.has(id)) elements.set(id, { dataset: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute() {} });
         return elements.get(id);
       },
     },
@@ -109,6 +113,7 @@ function createApp(sessionOptions, capabilities = null) {
     locks,
     panelOptions,
     posted,
+    copied,
     clock,
     run: (source) => vm.runInContext(source, context),
     hide: () => {
@@ -138,6 +143,14 @@ test("the page has every element and every session.js export the shared settings
   const session = await import("./session.js");
   assert.ok(importedNames.length > 0);
   assert.deepEqual(importedNames.filter((name) => typeof session[name] !== "function"), []);
+});
+
+test("the card's copy button copies the blocks alone, not the card's label or the button's own text", async () => {
+  const app = createApp({});
+  app.run('ui.screenText.textContent = "lsof -i :8080"; ui.screenCopy.textContent = "Copy"; ui.screenCopy.listeners.click();');
+  await Promise.resolve();
+  assert.deepEqual(app.copied, ["lsof -i :8080"]);
+  assert.equal(app.run("ui.screenCopy.textContent"), "Copied");
 });
 
 test("the page offers no text-only replies, since its captions and truncate follow audio playback", () => {

@@ -163,13 +163,13 @@ export class DuplexSession {
   }
 
   // What the screen shows when the reply audio skips screen blocks: the played screen blocks of the latest reply
-  // that has any. A block has played once a progress point past its closing tag has played, or, after a cut, once
-  // its closing tag lies in the prefix the server's history kept, which is when that history keeps it whole, so a
-  // reply cut before or inside its block never shows it. A block the reply left open ends with the reply once it
-  // has completed.
+  // that has any, and whether a newer reply has started since. A block has played once a progress point past its
+  // closing tag has played, or, after a cut, once its closing tag lies in the prefix the server's history kept, which
+  // is when that history keeps it whole, so a reply cut before or inside its block never shows it. A block the reply
+  // left open ends with the reply once it has completed.
   get screen() {
-    if (!this.skipsScreenBlocks) return "";
-    for (const reply of [...this.replies.values()].reverse()) {
+    if (!this.skipsScreenBlocks) return { text: "", earlier: false };
+    for (const [responseId, reply] of [...this.replies.entries()].reverse()) {
       const cut = (reply.status !== null && reply.status !== "completed") || reply.stopped;
       let reachedEnd;
       if (cut && reply.keptEnd !== null) {
@@ -184,9 +184,9 @@ export class DuplexSession {
         .filter((match) => (match[2] !== undefined || reply.status === "completed") && match.index + match[0].length <= reached)
         .map((match) => match[1].trim())
         .filter(Boolean);
-      if (blocks.length) return blocks.join("\n\n");
+      if (blocks.length) return { text: blocks.join("\n\n"), earlier: responseId !== this.lastReplyId };
     }
-    return "";
+    return { text: "", earlier: false };
   }
 
   // The player's count of a reply's audio; a cut reply tells the server how much was heard.

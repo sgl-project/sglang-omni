@@ -234,13 +234,13 @@ test("the caption waits for a tag still arriving instead of showing it", () => {
 test("the screen shows a reply's blocks once a progress point past them has played, so it never runs ahead of the audio", () => {
   const { session } = openSession("Here. <screen>a</screen>", [{ textEnd: 24, audioMs: 400 }], { skipsScreenBlocks: true });
   session.played("resp_0", 400, false);
-  assert.equal(session.screen, "a");
+  assert.deepEqual(session.screen, { text: "a", earlier: false });
   // The text arrives before the first progress event, and the caption shows it whole until then.
   const text = "Run this. <screen>lsof -i :8080</screen> Then check.";
   session.handle({ type: "response.created", response: { id: "resp_1" } });
   session.handle({ type: "response.output_audio_transcript.delta", response_id: "resp_1", delta: text });
   session.handle({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: "" });
-  assert.equal(session.screen, "a");
+  assert.deepEqual(session.screen, { text: "a", earlier: true });
   // The server sums audio_ms chunk by chunk, so the last point can sit a rounding error past the player's count.
   for (const [textEnd, audioMs] of [[9, 500], [text.length, 1500.0000000000002]]) {
     session.handle({ type: "sglang.response.progress", response_id: "resp_1", item_id: "item_1", output_index: 0, content_index: 0, text_end: textEnd, audio_ms: audioMs });
@@ -248,18 +248,34 @@ test("the screen shows a reply's blocks once a progress point past them has play
   // Late in "Then check." the caption has passed the block, but no progress point past it has played.
   session.played("resp_1", 1400, false);
   assert.ok(session.captionParts("resp_1").heard.includes("Then"));
-  assert.equal(session.screen, "a");
+  assert.deepEqual(session.screen, { text: "a", earlier: true });
   session.played("resp_1", 1500, false);
-  assert.equal(session.screen, "lsof -i :8080");
+  assert.deepEqual(session.screen, { text: "lsof -i :8080", earlier: false });
+});
+
+test("a newer reply without a block leaves the earlier block on the screen marked as earlier, not as its own", () => {
+  // A reply to a Node.js question that wrote no block showed the previous reply's prime-number function under it as if it were the answer.
+  const first = "Here it is. <screen>def is_prime(n): ...</screen>";
+  const { session } = openSession(first, [{ textEnd: first.length, audioMs: 900 }], { skipsScreenBlocks: true });
+  session.played("resp_0", 900, false);
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  const text = "Download the LTS installer from the official site.";
+  session.handle({ type: "response.created", response: { id: "resp_1" } });
+  session.handle({ type: "response.output_audio_transcript.delta", response_id: "resp_1", delta: text });
+  session.handle({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: "" });
+  session.handle({ type: "sglang.response.progress", response_id: "resp_1", item_id: "item_1", output_index: 0, content_index: 0, text_end: text.length, audio_ms: 2000 });
+  session.played("resp_1", 2000, false);
+  session.handle({ type: "response.done", response: { id: "resp_1", status: "completed" } });
+  assert.deepEqual(session.screen, { text: "def is_prime(n): ...", earlier: true });
 });
 
 test("after a cut the screen shows the blocks in the prefix the server's history kept", () => {
   const text = "Run this. <screen>lsof -i :8080</screen> Then check.";
   const { session } = openSession(text, [{ textEnd: 9, audioMs: 500 }, { textEnd: text.length, audioMs: 1500 }], { skipsScreenBlocks: true });
   session.played("resp_0", 1500, true);
-  assert.equal(session.screen, "lsof -i :8080");
+  assert.equal(session.screen.text, "lsof -i :8080");
   session.handle({ type: "sglang.response.heard", response_id: "resp_0", item_id: "item_0", output_index: 0, content_index: 0, text_end: 9 });
-  assert.equal(session.screen, "");
+  assert.equal(session.screen.text, "");
 });
 
 test("a block shows once its closing tag has played or was kept, though the server reports a point at each of its lines", () => {
@@ -268,23 +284,23 @@ test("a block shows once its closing tag has played or was kept, though the serv
   const point = (textEnd) => ({ type: "sglang.response.progress", response_id: "resp_0", item_id: "item_0", output_index: 0, content_index: 0, text_end: textEnd, audio_ms: 100 });
   const { session } = openSession(text, [10, 19, 44].map((textEnd) => ({ textEnd, audioMs: 100 })), { skipsScreenBlocks: true });
   session.played("resp_0", 100, false);
-  assert.equal(session.screen, "");
+  assert.equal(session.screen.text, "");
   session.handle(point(62));
   session.handle(point(72));
-  assert.equal(session.screen, "brew install python@3.12\npython3 --version");
+  assert.equal(session.screen.text, "brew install python@3.12\npython3 --version");
   const { session: cut } = openSession(text, [10, 19, 44, 62, 72].map((textEnd) => ({ textEnd, audioMs: 100 })), { skipsScreenBlocks: true });
   cut.played("resp_0", 100, true);
   cut.handle({ type: "sglang.response.heard", response_id: "resp_0", item_id: "item_0", output_index: 0, content_index: 0, text_end: 44 });
-  assert.equal(cut.screen, "");
+  assert.equal(cut.screen.text, "");
 });
 
 test("a block the reply left open shows once the completed reply's end has played", () => {
   const text = "The steps are on screen: <screen>1. Open Settings. 2. Tap Wi-Fi.";
   const { session } = openSession(text, [35, 50, 53, text.length].map((textEnd) => ({ textEnd, audioMs: 100 })), { skipsScreenBlocks: true });
   session.played("resp_0", 100, false);
-  assert.equal(session.screen, "");
+  assert.equal(session.screen.text, "");
   session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
-  assert.equal(session.screen, "1. Open Settings. 2. Tap Wi-Fi.");
+  assert.equal(session.screen.text, "1. Open Settings. 2. Tap Wi-Fi.");
 });
 
 test("without skips_screen_blocks the caption shows a screen tag as the audio says it and the screen stays empty", () => {
@@ -294,7 +310,7 @@ test("without skips_screen_blocks the caption shows a screen tag as the audio sa
   session.played("resp_0", 2000, false);
   session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
   assert.deepEqual(session.captionParts("resp_0"), { heard: text, pending: "" });
-  assert.equal(session.screen, "");
+  assert.equal(session.screen.text, "");
 });
 
 function openGranted(interaction) {
