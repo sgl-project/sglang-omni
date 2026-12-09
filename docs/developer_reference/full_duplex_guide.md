@@ -1481,6 +1481,19 @@ Mini is selectable on a graph that contains the fused `turn_detection` node. A g
 --turn_detection.factory.silence_duration_ms 160
 ```
 
+The same selection in a launch configuration for an already-fused graph is:
+
+```yaml
+stages:
+  turn_detection:
+    factory:
+      eou_backend: p99_mini
+      eagerness: high
+      silence_duration_ms: 160
+```
+
+The Mini backend also accepts a local model file or directory and verifies either against the pinned SHA-256. A Hub path must name the pinned repository. Each ONNX step consumes 2,560 samples (160 ms), and its probability becomes available only after that step completes. This change does not qualify enabling Mini by default in bundled profiles or production.
+
 A client selects the behaviour per session with the standard field, `{"turn_detection": {"type": "semantic_vad", "eagerness": "high"}}`; `session.created` lists `semantic_vad` under `turn_control` when the graph has the fused node. A graph that opts into semantic detection declares `turn_detection` with `input:pcm16` and `input:session`, removes its `vad` node, and routes consumers and publication to `turn_detection:session`. For example, in `examples/qwen3_omni/session_h200.yaml`, replace the `vad` node with `turn_detection`, change the dialog edge to `turn_detection:session`, and publish `turn_detection: [session]`. Split graphs that feed a separate VAD node into `turn_detection` fail when the profile loads; remove that VAD node from the semantic path, let `turn_detection` read PCM and session controls directly, move VAD overrides to `stages.turn_detection.factory`, and route downstream consumers and publication through `turn_detection:session`.
 
 (speaking-styles)=
@@ -1930,7 +1943,7 @@ Declared as `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", 
 | Option | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `eou_backend` | `smart_turn` or `p99_mini` | `smart_turn` | Selects the semantic EOU model when the stage is constructed. |
-| `model_path` | string or omitted | Selected backend's pinned default | The selected model file, its directory, or its Hugging Face repository. |
+| `model_path` | string or omitted | Selected backend's pinned default | The selected model file or directory; each backend accepts its pinned Hugging Face repository. |
 | `eagerness` | `low`, `medium` or `high` | `medium` | How readily a pause ends the turn: the silence a confident, a likely and an unlikely end of turn needs. |
 | `threshold` | number 0 to 1 | `0.5` | Speech probability above which a frame is speech. |
 | `prefix_padding_ms` | integer ≥ 0 | `300` | Audio before the first speech frame that belongs to the utterance. |

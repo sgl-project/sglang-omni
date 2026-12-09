@@ -653,7 +653,11 @@ class TurnDetectionHooks(SessionHooks):
     ) -> bool:
         assert session.policy is not None
         stream = session.mini_stream
-        if stream is None or stream.score is None or stream.score_sample_index is None:
+        if (
+            stream is None
+            or stream.latest_end_of_turn_probability is None
+            or stream.latest_probability_sample_index is None
+        ):
             return False
         else:
             pass
@@ -661,9 +665,9 @@ class TurnDetectionHooks(SessionHooks):
             session.policy.immediate_silence_ms * SESSION_INPUT_SAMPLE_RATE_HZ // 1000
         )
         return (
-            stream.score >= P99_MINI_END_OF_TURN_THRESHOLD
+            stream.latest_end_of_turn_probability >= P99_MINI_END_OF_TURN_THRESHOLD
             and pause_start_sample_index
-            < stream.score_sample_index
+            < stream.latest_probability_sample_index
             <= completed_frame_end_sample_index
             and completed_frame_end_sample_index - pause_start_sample_index
             >= fast_wait_sample_count
