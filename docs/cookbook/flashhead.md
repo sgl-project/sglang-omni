@@ -87,7 +87,7 @@ Set these under `stages.flashhead` in `launch.yaml`, or on the command line as `
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
 | `render_lead_ms` | `960` | `350` | How far past the current frame a reply starts, which gives its first chunk time to render. |
 | `tail_ms` | `0` | `200` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
-| `max_open_sessions` | `1` | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
+| `max_open_sessions` | `1` | `2` | Sessions the stage holds; its one renderer draws one chunk at a time. |
 | `gpu` | `0` | `1` | GPU of the stage process. |
 
 The output is 512×512, rendered 960 ms at a time: FlashHead Lite generates 33 frames per call, the first 9 of them the previous chunk's last frames. The `jpeg_frame` port advertises `reply_media_wait_ms = 960 + render_lead_ms` (1310 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
@@ -96,4 +96,4 @@ The output is 512×512, rendered 960 ms at a time: FlashHead Lite generates 33 f
 
 - **Startup fails without a portrait.** `portrait` has no default; without `--flashhead.factory.portrait`, the `flashhead` stage fails to start and the error names the missing argument.
 - **A Session ends with an error.** An error while rendering or publishing a chunk fails that chunk's Session; the stage keeps serving its other Sessions. Check the server log for the exception.
-- **A second conversation is refused.** The bundled profile serves one Session at a time (`max_open_sessions: 1`), so a second Session is rejected with `admission_rejected` while the first is open. Close the first conversation before starting another.
+- **A third conversation is refused.** The bundled profile serves two Sessions at a time (`max_open_sessions: 2`), so a third Session is rejected with `admission_rejected` while two are open. More Sessions fit with a larger `max_open_sessions`, but their replies' frames arrive late when replies overlap.

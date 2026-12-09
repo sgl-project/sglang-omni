@@ -1943,7 +1943,7 @@ The stage runs SoulX-FlashHead Lite (`Soul-AILab/SoulX-FlashHead`, Apache 2.0) i
 | `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply, so the mouth settles before the picture holds. |
 | `max_open_sessions` | integer ≥ 1 | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
 
-`qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` is the bundled profile; it serves one Session at a time:
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` is the bundled profile; it serves two Sessions at a time:
 
 ```bash
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead/launch.yaml \
