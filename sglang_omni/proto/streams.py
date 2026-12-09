@@ -29,7 +29,7 @@ TEXT_DELTA = "text_delta"
 MESSAGES = "messages"
 # {"text": str, "full_text": str, "is_first_output": bool}; an ASR stage's one running text
 RUNNING_TEXT = "text"
-# {"text": str, "is_final": bool, "language"?: str}
+# {"text": str, "is_final": bool, "language"?: str, "image"?: bytes}; a final one may carry its utterance's camera frame
 TRANSCRIPT_FORMAT = "transcript"
 # {"calls": [{"id": str, "name": str, "arguments": object}, ...], "language"?: str}
 TOOL_CALL = "tool_call"

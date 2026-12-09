@@ -7,8 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Callable
 
-from sglang.srt.managers.mm_utils import init_mm_embedding_cache
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -298,7 +297,7 @@ class MossTranscribeDiarizeEngineBuilder(
             else:
                 pass
             overrides["disable_overlap_schedule"] = not self.enable_async_decode
-            # note (wilsonzheng0327): on SGLang 0.5.23 the compiled path makes each DFlash verify step about four times slower, while decode without a draft still gains from it.
+            # note (wilsonzheng0327): the compiled path made each DFlash verify step about four times slower, while decode without a draft still gains from it.
             overrides["enable_torch_compile"] = False
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
@@ -378,11 +377,6 @@ class MossTranscribeDiarizeEngineBuilder(
             duration_scaled_default=self.requested_max_new_tokens is None,
             audio_encoder_service=self.audio_encoder_service,
             enable_trimmed_fbank=self.enable_trimmed_fbank,
-            speculative_reserve_tokens=(
-                0
-                if self.speculative_worker_class is None or self.enable_plain_fallback
-                else get_alloc_reserve_per_decode()
-            ),
         )
 
     def extra_scheduler_kwargs(

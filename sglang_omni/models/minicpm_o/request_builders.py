@@ -296,7 +296,7 @@ def build_thinker_stream_output(
     request_id: str, req_data: SGLangARRequestData, req_output: RequestOutput
 ) -> list[OutgoingMessage]:
     """Emit one token for streaming requests after a complete prefill or decode."""
-    if req_data.req.inflight_middle_chunks > 0 or req_output.data is None:
+    if req_output.data is None:
         return []
     else:
         pass

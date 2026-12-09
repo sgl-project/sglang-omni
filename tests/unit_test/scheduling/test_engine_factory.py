@@ -799,10 +799,16 @@ class AttentionDefaultsTestBuilder(engine_factory.AsrEngineBuilder[object]):
 
 
 @pytest.mark.parametrize(
-    ("platform_type", "gcn_arch_name", "expected_backend", "expected_lean"),
+    (
+        "platform_type",
+        "gcn_arch_name",
+        "expected_backend",
+        "expected_mm_backend",
+        "expected_lean",
+    ),
     [
-        (ROCMOmniPlatform, "gfx1100", "triton", False),
-        (CUDAOmniPlatform, "gfx1100", None, None),
+        (ROCMOmniPlatform, "gfx1100", "triton", "triton_attn", False),
+        (CUDAOmniPlatform, "gfx1100", None, None, None),
     ],
 )
 def test_apply_platform_attention_defaults_by_platform_and_arch(
@@ -810,6 +816,7 @@ def test_apply_platform_attention_defaults_by_platform_and_arch(
     platform_type: type[OmniPlatform],
     gcn_arch_name: str,
     expected_backend: str | None,
+    expected_mm_backend: str | None,
     expected_lean: bool | None,
 ) -> None:
     """Shared engine builder delegates GPU attention defaults to the active platform and lets explicit overrides win."""
@@ -825,13 +832,16 @@ def test_apply_platform_attention_defaults_by_platform_and_arch(
         **builder.generation_defaults(dtype="bfloat16"),
         server_args_overrides={
             "attention_backend": "aiter",
+            "mm_attention_backend": "aiter_attn",
             "enable_lean_attention": True,
         },
     )
 
     assert overrides.get("attention_backend") == expected_backend
+    assert overrides.get("mm_attention_backend") == expected_mm_backend
     assert overrides.get("enable_lean_attention") == expected_lean
     assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["mm_attention_backend"] == "aiter_attn"
     assert explicit_overrides["enable_lean_attention"] is True
     assert queried_gpu_ids == ([1, 1] if platform_type is ROCMOmniPlatform else [])
 
@@ -851,6 +861,7 @@ def test_apply_platform_attention_defaults_skips_cpu_stage_without_probing_gpu(
     )
 
     assert overrides.get("attention_backend") is None
+    assert overrides.get("mm_attention_backend") is None
     assert overrides.get("enable_lean_attention") is None
     assert queried_gpu_ids == []
 

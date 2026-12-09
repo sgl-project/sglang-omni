@@ -30,7 +30,7 @@ What does not fit Whisper in omni:
 - Encoder CUDA graph and dense-prefill CUDA graph: unchanged. Only the leader prefills, exactly like a greedy request; member rows never prefill.
 - Draft CUDA graph: not reached (no beam on spec servers).
 - Decode CUDA graph: member rows are extra rows of the same decode forward, so the graph bucket is chosen by `reqs + member rows`. Each member row gets its leader's `encoder_lens`, so cross-attention reads the leader's encoder KV.
-- Async decode (launch-first lookahead): a batch that holds a live beam group runs synchronously, through the same `lookahead_eligible` gate that timestamped requests already use. Prefill batches with a beam leader also run synchronously. Greedy rows in such a batch lose the one-step overlap while the beam request is live. This needs a B200 measurement; a lookahead-safe version (select at launch, commit at resolve, as sglang's overlap path does) is the follow-up if the cost matters.
+- Async decode (launch-first lookahead): beam leaders are eligible. The launch half of a step selects on the device and advances the frontier, the logit-rule and repetition state and the KV remap; it queues one host copy of the selection and one of the remap behind an event (`HostCopyQueue`). The commit runs when the step resolves, tick-gated in SGLang's `commit_decode`, and reads those copies, so a group that a commit finishes has run one more step, which SGLang's coordinator discards. Nothing on the launch path reads the device: the member rows take their leader's lengths through one gather per tensor, the leader logits are kept with `index_select`, and the masks use `index_fill_`. Prefill batches with a beam leader still run synchronously.
 
 **3. Encoder cache.** One entry per request. The leader's prefill writes the cross-attention KV once; member rows alias the leader's `req_to_token` prefix (encoder slots plus decoder prompt), so there is no second encoder run, no second pre-LM cache entry, and no encoder KV copy. The decoded region is owned by the group and freed once at finish (`free_member_rows`).
 
@@ -60,11 +60,11 @@ Omni's greedy path does not apply `begin_suppress_tokens` today, while HF and op
 
 ## Admission, retraction and aborts
 
-- Request rows: a beam request takes `k` request rows, the leader's at admission and `k - 1` member rows right after its prefill. SGLang's per-candidate row check does not count the member rows of a leader admitted earlier in the same prefill pass, so a request admitted after it could leave too few rows for the spawn. While a beam group is live, omni admits through `BeamPrefillAdder`, which charges each candidate its own row plus its group's member rows.
+- Request rows: a beam request takes `k` request rows, the leader's at admission and `k - 1` member rows right after its prefill. SGLang's allocatable row count subtracts the member rows still to spawn, both of running groups and of leaders admitted earlier in the same prefill pass, so a request admitted after a leader cannot take the rows its spawn needs.
 - Decode KV: the leader row runs with `ignore_eos`, because its group decides when to stop, so on every pass after admission SGLang's adder charges it its full remaining budget; a greedy row is charged its remaining budget times `new_token_ratio`, which decays to about 0.1. Member rows are not charged. At that ratio a beam-5 group on whisper-large-v3 (448 decoder positions) is charged about 400 tokens more than a greedy request, which covers its four extra rows for transcripts up to about 100 tokens. Charging `k` times the remaining budget would charge such a group about 2,240 tokens for at most 500 used.
 - When that estimate falls short, the decode memory check counts the member rows and retraction takes greedy rows first; they are requeued and prefill again. A beam group cannot be requeued, because its members alias the leader's prompt KV and its beams live in the group, not in `output_ids`, so it is aborted only when retracting every other row is not enough. This is SGLang's own rule.
 - Aborts that free KV at once (admin aborts, batch failures) free the member rows and their shared decode KV before the leader's KV. `pause_generation(mode="retract")` ends beam requests with an admin-dropped error instead of requeueing them, as newer SGLang's `retract_all` does.
-- Priority preemption (`--enable-priority-scheduling`) never picks a beam leader, as in newer SGLang. SGLang 0.5.23 would release the leader like any request, leaving its member rows held, and requeue a group it cannot rebuild.
+- Priority preemption (`--enable-priority-scheduling`) never picks a beam leader: SGLang's adder leaves beam leaders out of the preemptible rows, since releasing one like any request would leave its member rows held and requeue a group it cannot rebuild.
 
 ## API
 
@@ -78,10 +78,10 @@ Omni's greedy path does not apply `begin_suppress_tokens` today, while HF and op
 
 ## Implementation map
 
-- `sglang_omni/scheduling/beam_search.py` (new): the selection function, the group state machine (`OmniBeamGroup`, HF finish rules), `OmniBeamCoordinator` (a subclass of SGLang's `BeamCoordinator`: validation without the encoder-decoder refusal, group creation, selection on masked log-probs, group teardown), `BeamPrefillAdder`, and the encoder-aware `append_beam_tail` / `strip_beam_tail`.
+- `sglang_omni/scheduling/beam_search.py` (new): the selection function, the group state machine (`OmniBeamGroup`, HF finish rules), `OmniBeamCoordinator` (a subclass of SGLang's `BeamCoordinator`: validation without the encoder-decoder refusal, group creation, selection on masked log-probs, group teardown), and the encoder-aware `append_beam_tail` / `strip_beam_tail`.
 - `sglang_omni/scheduling/types.py`: `BeamSearchSettings`, `BeamHypothesis` and the `BeamLogitRules` protocol, plus the request data fields.
 - `sglang_omni/models/whisper_asr/beam_rules.py` (new): per-beam suppress, begin-suppress and timestamp masks, with per-beam timestamp state.
-- `sglang_omni/scheduling/omni_scheduler.py`: install the coordinator, validate and attach the group when a built request enters the queue, admit through `BeamPrefillAdder` while a group is live, gate async lookahead and async prefill, tear groups down on immediate aborts and retracting pauses, and copy the group's results into the request data at finish.
+- `sglang_omni/scheduling/omni_scheduler.py`: install the coordinator, validate and attach the group when a built request enters the queue, gate async lookahead and async prefill, tear groups down on immediate aborts and retracting pauses, and copy the group's results into the request data at finish.
 - `sglang_omni/model_runner/base.py` and `sglang_omni/model_runner/sglang_execution.py`: capture and slice the member-row logits before sampling, and run selection plus the relay stash after sampling (the omni equivalents of SGLang's two hooks).
 - `sglang_omni/models/whisper_asr/text_streaming.py`: no partial chunks for beam requests.
 - `sglang_omni/models/whisper_asr/request_builders.py`: the params, their validation, and the N-best in the result.
