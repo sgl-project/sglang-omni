@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import ClassVar
 
 from sglang_omni.config import (
@@ -72,7 +73,67 @@ FUN_COSYVOICE3_DEFAULT_FLOW_CUDA_GRAPH_CAPTURE_SHAPES: tuple[tuple[int, int], ..
     (1, 464),
     (1, 432),
     (1, 416),
+    # c1-c4 shapes: the ladder was tuned at c16 (rows 5-16, long mels), so rows
+    # 1-4 had no short buckets and rows=2 had no shapes at all.
+    # rows=1: short buckets and the upper end
+    (1, 112),
+    (1, 320),
+    (1, 336),
+    (1, 352),
+    (1, 384),
+    (1, 512),
+    (1, 592),
+    (1, 624),
+    (1, 672),
+    (1, 736),
+    (1, 800),
+    # rows=2: previously absent entirely
+    (2, 112),
+    (2, 320),
+    (2, 336),
+    (2, 352),
+    (2, 384),
+    (2, 416),
+    (2, 432),
+    (2, 464),
+    (2, 480),
+    (2, 496),
+    (2, 512),
+    (2, 544),
+    (2, 560),
+    (2, 576),
+    (2, 592),
+    (2, 608),
+    (2, 640),
+    (2, 672),
+    (2, 736),
+    (2, 800),
+    # rows=3: short buckets
+    (3, 112),
+    (3, 320),
+    (3, 336),
+    (3, 352),
+    (3, 384),
+    # rows=4: short buckets
+    (4, 112),
+    (4, 320),
+    (4, 336),
+    (4, 352),
+    (4, 384),
+    (4, 416),
 )
+
+# Local diagnostic only: on a 6 GB card this 97-shape ladder alone fills VRAM
+# and leaves the LLM stage with a zero-memory baseline. SGLANG_OMNI_FLOW_LADDER
+# overrides with a smaller set so the engine can still boot.
+_LADDER_OVERRIDE = os.environ.get("SGLANG_OMNI_FLOW_LADDER", "").strip()
+if _LADDER_OVERRIDE:
+    FUN_COSYVOICE3_DEFAULT_FLOW_CUDA_GRAPH_CAPTURE_SHAPES = tuple(
+        tuple(int(part) for part in pair.split(":"))
+        for pair in _LADDER_OVERRIDE.split(",")
+    )
+else:
+    pass
 
 DIT_ACCELERATOR_CONFLICT = (
     "enable_flow_estimator_trt cannot be combined with "

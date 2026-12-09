@@ -130,8 +130,65 @@ def test_resident_replay_crops_to_actual_frames() -> None:
 @pytest.mark.usefixtures("cpu_autocast")
 def test_nonresident_shape_returns_none() -> None:
     runner = make_runner()
-    install(runner, (2, 496))
+    # Only (1, 416) is captured; a rows=2 request has no enclosing shape.
+    install(runner, (1, 416))
     assert runner.run(*solver_inputs(2, 1)) is None
+
+
+def test_select_capture_shape_rounds_up_on_both_dims() -> None:
+    shapes = ((1, 416), (2, 496), (3, 512))
+    assert stages.select_flow_capture_shape(shapes, 2, 352) == (2, 496)
+    assert stages.select_flow_capture_shape(shapes, 1, 112) == (1, 416)
+    assert stages.select_flow_capture_shape(shapes, 3, 480) == (3, 512)
+    assert stages.select_flow_capture_shape(shapes, 4, 480) is None
+    assert stages.select_flow_capture_shape(shapes, 2, 800) is None
+
+
+def test_select_capture_shape_prefers_smallest_area() -> None:
+    assert stages.select_flow_capture_shape(((2, 512),), 2, 400) == (2, 512)
+    # 3 * 512 = 1536 is less padded work than 5 * 496 = 2480.
+    assert stages.select_flow_capture_shape(((5, 496), (3, 512)), 2, 400) == (
+        3,
+        512,
+    )
+
+
+def test_pad_flow_rows_repeats_last_row() -> None:
+    value = torch.arange(2 * 3 * 4, dtype=torch.float32).reshape(2, 3, 4)
+    padded = stages.pad_flow_rows(value, 2, 4)
+    assert padded.shape == (4, 3, 4)
+    assert torch.equal(padded[:2], value)
+    assert torch.equal(padded[2], value[1])
+    assert torch.equal(padded[3], value[1])
+
+
+def test_pad_flow_rows_handles_two_dim_inputs() -> None:
+    value = torch.arange(2 * 5, dtype=torch.float32).reshape(2, 5)
+    padded = stages.pad_flow_rows(value, 2, 3)
+    assert padded.shape == (3, 5)
+    assert torch.equal(padded[2], value[1])
+
+
+def test_pad_flow_rows_is_identity_at_target() -> None:
+    value = torch.ones(2, 5)
+    assert stages.pad_flow_rows(value, 2, 2) is value
+
+
+@pytest.mark.usefixtures("cpu_autocast")
+def test_replay_rounds_up_rows_and_crops_back() -> None:
+    runner = make_runner()
+    install(runner, (3, 512))
+    inputs = solver_inputs(2, 352)
+    output = runner.run(*inputs)
+
+    assert output is not None
+    assert output.shape == (2, 4, 352)
+    assert torch.equal(output, inputs[0] + inputs[2] + inputs[5])
+
+    # The padded row is a duplicate of the last real row; its output is
+    # dropped by the caller's slice.
+    static = runner.graphs[(3, 512)].static_output
+    assert torch.equal(static[2], static[1])
 
 
 def test_generate_flow_does_not_retry_eager_after_replay_failure(monkeypatch) -> None:

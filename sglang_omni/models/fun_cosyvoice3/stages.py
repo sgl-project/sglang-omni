@@ -479,6 +479,55 @@ def verify_flow_cuda_graph_capture_shapes(
     return capture_shapes
 
 
+def select_flow_capture_shape(
+    captured_shapes: Iterable[tuple[int, int]],
+    rows: int,
+    bucket_mel_frame: int,
+) -> tuple[int, int] | None:
+    """Smallest captured shape that encloses both dims, or None.
+
+    Frames are zero padded and rows are repeated, so a larger graph can serve a
+    smaller request; the smallest area wastes the least work.
+    """
+    candidates = [
+        (captured_rows, captured_frames)
+        for captured_rows, captured_frames in captured_shapes
+        if captured_rows >= rows and captured_frames >= bucket_mel_frame
+    ]
+    if not candidates:
+        return None
+    else:
+        pass
+    # Note: the row/frame tie-break keeps the choice deterministic when two
+    # shapes have the same area.
+    return min(
+        candidates,
+        key=lambda shape: (shape[0] * shape[1], shape[0], shape[1]),
+    )
+
+
+def pad_flow_rows(
+    value: torch.Tensor, rows: int, target_rows: int
+) -> torch.Tensor:
+    """Repeat the last real row until target_rows.
+
+    Rows never attend to each other, so a repeated row cannot change a real
+    row's output and its own output is dropped by the caller. A repeated real
+    row is used instead of zeros because an all-zero row is degenerate input.
+    """
+    if target_rows == rows:
+        return value
+    else:
+        pass
+    if rows <= 0:
+        raise ValueError(f"pad_flow_rows needs at least one real row, got {rows}")
+    else:
+        pass
+    pad = target_rows - rows
+    tail = value[rows - 1 : rows]
+    return torch.cat([value, tail.expand(pad, *tail.shape[1:])], dim=0)
+
+
 @dataclass
 class CapturedFlowCudaGraph:
     graph: ReplayableGraph
@@ -628,24 +677,46 @@ class FlowCudaGraphRunner:
                 // FLOW_CUDA_GRAPH_FRAME_BUCKET
                 * FLOW_CUDA_GRAPH_FRAME_BUCKET
             )
-            captured = self.graphs.get((batch_size, bucket_mel_frame))
-            if captured is None:
+            # Round up on both dims: an exact match sent every uncaptured
+            # (rows, bucket) pair to the eager solve.
+            shape = select_flow_capture_shape(
+                self.graphs, batch_size, bucket_mel_frame
+            )
+            captured = None if shape is None else self.graphs[shape]
+            if shape is None or captured is None:
                 inputs = None
             else:
+                captured_rows, captured_frames = shape
                 inputs = (
-                    self.right_pad_mel_frames(
-                        noisy_mel, actual_mel_frame, bucket_mel_frame
+                    pad_flow_rows(
+                        self.right_pad_mel_frames(
+                            noisy_mel, actual_mel_frame, captured_frames
+                        ),
+                        batch_size,
+                        captured_rows,
                     ),
                     time_span,
-                    self.right_pad_mel_frames(
-                        token_condition, actual_mel_frame, bucket_mel_frame
+                    pad_flow_rows(
+                        self.right_pad_mel_frames(
+                            token_condition, actual_mel_frame, captured_frames
+                        ),
+                        batch_size,
+                        captured_rows,
                     ),
-                    self.right_pad_mel_frames(
-                        mel_mask, actual_mel_frame, bucket_mel_frame
+                    pad_flow_rows(
+                        self.right_pad_mel_frames(
+                            mel_mask, actual_mel_frame, captured_frames
+                        ),
+                        batch_size,
+                        captured_rows,
                     ),
-                    speaker_embedding,
-                    self.right_pad_mel_frames(
-                        prompt_mel, actual_mel_frame, bucket_mel_frame
+                    pad_flow_rows(speaker_embedding, batch_size, captured_rows),
+                    pad_flow_rows(
+                        self.right_pad_mel_frames(
+                            prompt_mel, actual_mel_frame, captured_frames
+                        ),
+                        batch_size,
+                        captured_rows,
                     ),
                 )
             if captured is None or inputs is None:
@@ -671,7 +742,9 @@ class FlowCudaGraphRunner:
                     ):
                         static.copy_(value)
                     captured.graph.replay()
-                    return captured.static_output[..., :actual_mel_frame].clone()
+                    return captured.static_output[
+                        :batch_size, ..., :actual_mel_frame
+                    ].clone()
 
 
 @dataclass(frozen=True)
