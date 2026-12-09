@@ -9,7 +9,7 @@ from sglang.srt.speculative.dspark_components.dspark_config import (
 )
 from transformers import Qwen3Config
 
-from sglang_omni.speculative.dspark_checkpoint import materialize_draft_checkpoint
+from sglang_omni.speculative.draft_checkpoint import materialize_draft_checkpoint
 
 
 def test_ming_draft_preserves_anchor_alignment_and_trained_heads(
