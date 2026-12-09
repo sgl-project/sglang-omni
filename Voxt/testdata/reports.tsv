@@ -92,3 +92,5 @@ report	fix	symptom	level	check
 #4926	#4926	Rewrite card says "Recognising…" while the spoken instruction is polished, and nothing when the polish fails	L	TestRewriteCardSaysThePolish
 #4930	#4930	A long translation on the answer card shows no scroll bar, so it looks cut off	L	TestAnswerCardShowsScrollThumb
 #4953	#4955	Settings → Permissions never says System audio recording is allowed: "Asked: check System Settings" after Allow, "Unknown" again after a restart	L	TestPermissionsMeetingSystemAudio
+#5158	#5158	An English word or number put right into the head-start answer of a Chinese dictation comes without the space beside the Chinese	L	TestHeadMatch
+#5158	#5158	A Chinese answer is typed with an English word or number touching a Chinese character when the language model leaves the space out	L	TestPipeline
