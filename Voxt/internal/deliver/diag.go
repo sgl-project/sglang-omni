@@ -31,6 +31,9 @@ func (r Result) Diag() string {
 	if f.Subrole != "" {
 		role += "/" + f.Subrole
 	}
+	if f.Container != "" {
+		role += " in " + f.Container
+	}
 	fmt.Fprintf(&b, "focus %s in %s (pid %d", role, orDash(name), app)
 	if f.Editable {
 		b.WriteString(", editable")

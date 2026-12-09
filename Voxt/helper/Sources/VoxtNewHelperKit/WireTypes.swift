@@ -392,9 +392,12 @@ public struct FocusResult: Codable, Sendable {
     public var selection: TextRange?
     public var valueLength: Int
     public var error: String?
+    /// The focused element's role when the rest describes the one text
+    /// field it wraps (WrappedField).
+    public var container: String?
 
     public init(pid: Int, app: App? = nil, role: String? = nil, subrole: String? = nil, editable: Bool = false, selection: TextRange? = nil,
-                valueLength: Int = 0, error: String? = nil) {
+                valueLength: Int = 0, error: String? = nil, container: String? = nil) {
         self.pid = pid
         self.app = app
         self.role = role
@@ -403,6 +406,7 @@ public struct FocusResult: Codable, Sendable {
         self.selection = selection
         self.valueLength = valueLength
         self.error = error
+        self.container = container
     }
 }
 
