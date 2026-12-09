@@ -27,7 +27,10 @@ from sglang_omni.models.musetalk.node import (
     LOOKAHEAD_FRAMES,
     render_lead_or_chunk_ms,
 )
-from sglang_omni.models.musetalk.session import ChunkGeometry, SpeechVideoHooks
+from sglang_omni.models.speech_video_common.session import (
+    ChunkGeometry,
+    SpeechVideoHooks,
+)
 from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
 from sglang_omni.scheduling.session import DEFAULT_MAX_CONCURRENCY, SessionScheduler
 from sglang_omni.utils.device import device_guard, resolve_device_spec

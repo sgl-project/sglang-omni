@@ -13,7 +13,7 @@ from PIL import Image
 from sglang_omni.models.musetalk.avatar import PreparedAvatar
 from sglang_omni.models.musetalk.model import frame_audio_features, positional_encoding
 from sglang_omni.models.musetalk.renderer import MuseTalkRenderer
-from sglang_omni.models.musetalk.session import ChunkGeometry
+from sglang_omni.models.speech_video_common.session import ChunkGeometry
 
 GEOMETRY = ChunkGeometry(
     fps=25, chunk_frames=5, context_samples=16000, lookahead_samples=1280
