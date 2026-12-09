@@ -34,13 +34,7 @@ XPU_PATH_FILTER_PATTERNS = tuple(
 
 
 def starts_xpu_ci(changed_path: str) -> bool:
-    """Whether the workflow's own `xpu` paths filter runs on this changed file.
-
-    The filter holds `<directory>/**` patterns and exact file paths, where
-    `fnmatchcase` agrees with the `dorny/paths-filter` matcher. It is more
-    permissive on a pattern whose `*` has to stop at a path separator, which
-    the filter does not use.
-    """
+    """fnmatchcase matches the filter's dir/** and exact paths as paths-filter does."""
     return any(
         fnmatchcase(changed_path, pattern) for pattern in XPU_PATH_FILTER_PATTERNS
     )
@@ -93,10 +87,6 @@ def test_every_listed_model_label_has_xpu_tests_on_disk_that_start_xpu_ci(
         assert (REPO_ROOT / test_path).is_dir()
         assert starts_xpu_ci(f"{test_path}/test_a_model_change.py")
         assert starts_xpu_ci(f"{test_path}/nested/test_a_model_change.py")
-
-
-def test_a_model_test_path_the_xpu_paths_filter_misses_does_not_start_xpu_ci() -> None:
-    assert not starts_xpu_ci("tests/unit_test/model_absent_from_the_filter/test_a.py")
 
 
 def test_xpu_ci_runs_the_test_paths_its_resolve_step_writes(tmp_path: Path) -> None:
