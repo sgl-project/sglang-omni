@@ -23,7 +23,7 @@ from benchmarks.benchmarker.conditions import (
 from benchmarks.benchmarker.data import RequestResult, raise_for_status
 from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig, SendFn
 from benchmarks.benchmarker.utils import get_wav_duration, save_json_results
-from benchmarks.dataset.mmsu import MmsuSample, normalize_text
+from benchmarks.dataset.mmsu import MmsuSample, load_mmsu_samples, normalize_text
 from benchmarks.metrics.accuracy import INDEX_TO_LETTER, extract_answer_letter
 from benchmarks.metrics.mmsu import compute_mmsu_metrics
 from benchmarks.metrics.performance import compute_speed_metrics

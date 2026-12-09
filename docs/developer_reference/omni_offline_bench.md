@@ -218,7 +218,8 @@ config = VideoEvalConfig(
     timeout_s=500, max_concurrency=16, enable_audio=True, output_dir="$OUT/videoamme",
 )
 asyncio.run(run_videoamme_eval(config, compute_wer=False))
-PY```
+PY
+```
 
 Stop the server. It must print `GPU_FREE` (memory on the GPU below 1 GiB).
 
