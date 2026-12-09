@@ -48,9 +48,12 @@ func (a *app) meetingMTDInstalled() bool {
 }
 
 // meetingMTDReady says whether meetingDiarizer would give MOSS, without
-// loading it: installed, and the meeting's language one MTD knows.
+// loading it: speaker labels on (settings.Meeting.Speakers), installed,
+// and the meeting's language one MTD knows. Off by default: with MTD the
+// system track waits for the meeting to end, so the summary came about a
+// minute later, and recognition made more errors.
 func (a *app) meetingMTDReady() bool {
-	if !a.meetingMTDInstalled() {
+	if !a.prefs.Features.Meeting.Speakers || !a.meetingMTDInstalled() {
 		return false
 	}
 	// MTD knows only zh and en: a meeting in another language keeps the
@@ -87,6 +90,26 @@ func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
 	return d, nil
 }
 
+// meetingAutomaticASR is the speech models a meeting on Automatic may
+// open, first choice first: the features' language gate, and without
+// speaker labels MTD after the others, so it is opened only when it is
+// the one model that knows the language.
+func (a *app) meetingAutomaticASR(installed []local.Model) []local.Model {
+	gated := automaticSpeechFor(a.meetingLang(), installed)
+	if a.prefs.Features.Meeting.Speakers {
+		return gated
+	}
+	var others, mtd []local.Model
+	for _, m := range gated {
+		if m.ID == models.ASRMoss {
+			mtd = append(mtd, m)
+		} else {
+			others = append(others, m)
+		}
+	}
+	return append(others, mtd...)
+}
+
 // meetingLang is the language a meeting is spoken in: its own setting,
 // else the main language's hint (#3387).
 func (a *app) meetingLang() string {
@@ -100,7 +123,7 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 		// resolver): a model the language gate keeps for the meeting's
 		// language, so a meeting in a language MTD does not know never
 		// lands on it (#4067).
-		m, ok := local.Choose(automaticSpeechFor(a.meetingLang(), a.local.Installed(local.ASR)), "")
+		m, ok := local.Choose(a.meetingAutomaticASR(a.local.Installed(local.ASR)), "")
 		if !ok {
 			return meeting.TrackASR{}, local.NotInstalledError(local.ASR, id)
 		}

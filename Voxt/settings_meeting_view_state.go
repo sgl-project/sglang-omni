@@ -28,6 +28,10 @@ type settingsMeetingViewState struct {
 	NoLLM                        bool                        `json:"no_llm"`
 	CorrectionStyle              string                      `json:"correction_style"`
 	CorrectionStyleResetDisabled bool                        `json:"correction_style_reset_disabled"`
+	// Speakers is the choice of Speaker 1–4 labels (settings.Meeting.Speakers)
+	// and what each choice costs, drawn under it as the Transcribe page
+	// draws when to clean up.
+	Speakers featureSelectViewState `json:"speakers"`
 }
 
 type settingsMeetingStateInput struct {
@@ -59,6 +63,7 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 		NoLLM:                        len(input.ReadyLLM) == 0,
 		CorrectionStyle:              input.CorrectionText,
 		CorrectionStyleResetDisabled: input.Meeting.CorrectionStyle == "" && strings.TrimSpace(input.CorrectionText) == strings.TrimSpace(meeting.DefaultCorrectionStyle),
+		Speakers:                     meetingSpeakersChoice(translator, input.Meeting.Speakers),
 	}
 	state.CaptureModeSelected = state.CaptureModeOptions[0].Label
 	for _, option := range state.CaptureModeOptions {
@@ -115,6 +120,33 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 		if code == input.Meeting.TranslateTarget {
 			state.TranslateSelected = option.Label
 		}
+	}
+	return state
+}
+
+// meetingSpeakersChoice is the meeting page's choice of Speaker 1–4
+// labels, off first: the effects are the weekly-meeting benchmark's, one
+// 52-minute meeting replayed with each setting on a remote language model.
+func meetingSpeakersChoice(translator *i18n.Translator, on bool) featureSelectViewState {
+	state := featureSelectViewState{Options: []featureOptionViewState{
+		{Label: translator.T("Off: the fastest summary"), Short: translator.T("No labels"), Value: "off",
+			Note: translator.T("Both tracks are recognised while the meeting records, so the summary is ready soon after it ends."),
+			Effects: []string{
+				translator.T("After it ends: the summary in about 20 s (19–27 s in the test)."),
+				translator.T("Recognition got 8% of the words wrong in the test, against 14% with labels."),
+				translator.T("The system audio's lines have no Speaker 1–4 labels."),
+			}},
+		{Label: translator.T("On: Speaker 1–4 labels"), Short: translator.T("Speaker labels"), Value: "on",
+			Note: translator.T("MOSS-Transcribe-Diarize recognises the system audio only after the meeting ends, so the summary comes about a minute later."),
+			Effects: []string{
+				translator.T("After it ends: about 85 s before the summary."),
+				translator.T("Recognition got 14% of the words wrong in the test, and kept fewer names and terms."),
+				translator.T("Needs MOSS-Transcribe-Diarize, and Chinese or English as the spoken language."),
+			}},
+	}}
+	state.Value = state.Options[0].Label
+	if on {
+		state.Value = state.Options[1].Label
 	}
 	return state
 }

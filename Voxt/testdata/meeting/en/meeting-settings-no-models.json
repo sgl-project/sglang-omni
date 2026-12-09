@@ -199,6 +199,36 @@
     "translate_selected": "Automatic (now: Simplified Chinese)",
     "no_llm": true,
     "correction_style": "1. Fix what recognition got wrong, from the context of the meeting: words and characters that sound like the right ones, misheard names, product names and terms (write the glossary's terms as it gives them), and the punctuation.\n2. Drop only filler sounds (um, uh, 嗯, 呃) and a single word stuttered on the spot (\"I I I\" becomes \"I\"). Keep every other word as it was said, in the language it was said in, even when it looks redundant: repeated words and phrases, false starts, and the words a speaker takes back (\"ten, no, twenty\" stays as it is). Leave numbers in the form recognition wrote them, words or digits. Do not rewrite, shorten, summarize, translate, merge, split, reorder or add anything.\n3. Leave a word you cannot make out as it is.",
-    "correction_style_reset_disabled": true
+    "correction_style_reset_disabled": true,
+    "speakers": {
+      "value": "Off: the fastest summary",
+      "options": [
+        {
+          "label": "Off: the fastest summary",
+          "value": "off",
+          "custom": false,
+          "note": "Both tracks are recognised while the meeting records, so the summary is ready soon after it ends.",
+          "short": "No labels",
+          "effects": [
+            "After it ends: the summary in about 20 s (19–27 s in the test).",
+            "Recognition got 8% of the words wrong in the test, against 14% with labels.",
+            "The system audio's lines have no Speaker 1–4 labels."
+          ]
+        },
+        {
+          "label": "On: Speaker 1–4 labels",
+          "value": "on",
+          "custom": false,
+          "note": "MOSS-Transcribe-Diarize recognises the system audio only after the meeting ends, so the summary comes about a minute later.",
+          "short": "Speaker labels",
+          "effects": [
+            "After it ends: about 85 s before the summary.",
+            "Recognition got 14% of the words wrong in the test, and kept fewer names and terms.",
+            "Needs MOSS-Transcribe-Diarize, and Chinese or English as the spoken language."
+          ]
+        }
+      ],
+      "disabled": false
+    }
   }
 }

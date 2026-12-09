@@ -43,9 +43,16 @@ func TestMeetingSpeechSettings(t *testing.T) {
 	a.navigate("/meetings")
 	a.mvUI.setOpen = true
 	frames(tt)
-	const speakerGuidance = "The language the speech model listens for. Choose one when the whole meeting is in it. For Speaker 1–4 labels, install MOSS-Transcribe-Diarize and choose Chinese or English here."
-	if !has(tt, speakerGuidance) {
-		t.Fatalf("spoken-language help does not explain speaker labels: %q", tt.Texts())
+	const speakerGuidance = "Needs MOSS-Transcribe-Diarize, and Chinese or English as the spoken language."
+	click(t, tt, "Speaker labels")
+	click(t, tt, "On: Speaker 1–4 labels")
+	if !a.lib.settings.Get().Features.Meeting.Speakers || !has(tt, speakerGuidance) {
+		t.Fatalf("speaker labels: on %t, effects %q", a.lib.settings.Get().Features.Meeting.Speakers, tt.Texts())
+	}
+	click(t, tt, "Speaker labels")
+	click(t, tt, "Off: the fastest summary")
+	if a.lib.settings.Get().Features.Meeting.Speakers || !has(tt, "After it ends: the summary in about 20 s (19–27 s in the test).") {
+		t.Fatalf("speaker labels off: on %t, effects %q", a.lib.settings.Get().Features.Meeting.Speakers, tt.Texts())
 	}
 	if !slices.Contains(tt.AccessLabels(), "Speech model for meetings") {
 		t.Fatalf("no speech model menu: %q", tt.AccessLabels())
@@ -161,7 +168,11 @@ func TestMeetingSettingsAutomaticNamesGatedModel(t *testing.T) {
 		t.Errorf("main ja: %q", got)
 	}
 	a.prefs.Features.Meeting.Lang = "zh"
+	if got := a.meetingSettingsModel().ASRSelected; got != "Automatic (now: Qwen3-ASR 1.7B (8bit))" {
+		t.Errorf("meeting zh without speaker labels: %q", got)
+	}
+	a.prefs.Features.Meeting.Speakers = true
 	if got := a.meetingSettingsModel().ASRSelected; got != "Automatic (now: MOSS-Transcribe-Diarize)" {
-		t.Errorf("meeting zh: %q", got)
+		t.Errorf("meeting zh with speaker labels: %q", got)
 	}
 }

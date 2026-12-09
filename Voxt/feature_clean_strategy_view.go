@@ -34,33 +34,40 @@ var strategyBlocks = map[string][]strategyBlock{
 }
 
 func cleanStrategyPicture(c *ui.Context, when featureSelectViewState) {
+	strategyPicture(c, "tr-clean", i18n.T("While you speak"), i18n.T("After you stop: you wait"), when, strategyBlocks, "ahead")
+}
+
+// strategyPicture draws a choice's rows under the captions of its two
+// phases (the meeting page's speaker labels use it too); ramp names the
+// option whose earlier requests each request reads again.
+func strategyPicture(c *ui.Context, key, during, after string, when featureSelectViewState, blocks map[string][]strategyBlock, ramp string) {
 	t := c.Theme()
 	k := tok(t)
 	label := px(t, 130)
-	ui.Column(c.Key("tr-clean-picture")).Gap(px(t, 4)).Children(func() {
+	ui.Column(c.Key(key + "-picture")).Gap(px(t, 4)).Children(func() {
 		ui.Row(c).Children(func() {
 			ui.Box(c).Width(label).Shrink(0)
 			ui.Row(c).Grow(1).MinWidth(0).Children(func() {
-				caption(c, i18n.T("While you speak")).Grow(strategySpeakShare).Basis(0).MinWidth(0)
-				caption(c, i18n.T("After you stop: you wait")).Grow(1 - strategySpeakShare).Basis(0).MinWidth(0)
+				caption(c, during).Grow(strategySpeakShare).Basis(0).MinWidth(0)
+				caption(c, after).Grow(1 - strategySpeakShare).Basis(0).MinWidth(0)
 			})
 		})
 		for _, option := range when.Options {
 			chosen := option.Label == when.Value
 			// The row's name is painted, not a text of its own: the choice's
 			// label is the select's option, which a click by its text finds.
-			ui.Box(c.Key("tr-clean-row-" + option.Value)).Height(px(t, 26)).Draw(func(p *ui.Painter, r ui.Rect) {
+			ui.Box(c.Key(key + "-row-" + option.Value)).Height(px(t, 26)).Draw(func(p *ui.Painter, r ui.Rect) {
 				name := k.Text3
 				if chosen {
 					name = k.Text
 				}
 				p.Text(r.X, r.Y+(r.H-px(t, fsCaption))/2-1, option.Short, px(t, fsCaption), name)
-				drawStrategy(p, ui.Rect{X: r.X + label, Y: r.Y, W: r.W - label, H: r.H}, strategyBlocks[option.Value], option.Value == "ahead", chosen, k)
+				drawStrategy(p, ui.Rect{X: r.X + label, Y: r.Y, W: r.W - label, H: r.H}, blocks[option.Value], option.Value == ramp, chosen, k)
 			})
 		}
 		if chosen := chosenOption(when); chosen != nil {
 			for i, effect := range chosen.Effects {
-				ui.Row(c.Key("tr-clean-effect-" + string(rune('a'+i)))).Gap(px(t, 6)).Children(func() {
+				ui.Row(c.Key(key + "-effect-" + string(rune('a'+i)))).Gap(px(t, 6)).Children(func() {
 					caption(c, "•").Shrink(0)
 					caption(c, effect).Grow(1).MinWidth(0)
 				})
