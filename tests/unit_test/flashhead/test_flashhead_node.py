@@ -33,6 +33,10 @@ INKLING_PROFILE = (
     ROOT
     / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml"
 )
+FLASHHEAD_PROFILE = (
+    ROOT
+    / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead/launch.yaml"
+)
 SPEECH_RATE_HZ = 24000
 IDLE = b"idle-picture"
 GEOMETRY = ChunkGeometry(
@@ -103,6 +107,24 @@ def test_without_a_render_lead_a_reply_starts_one_chunk_ahead(tmp_path):
     ).config
     (port,) = config.session_ports().plugin_output
     assert port.params["reply_media_wait_ms"] == 960 + 960
+
+
+def test_the_flashhead_profile_is_the_inkling_profile_with_a_speech_video_node_on_its_speech():
+    flashhead = yaml.safe_load(FLASHHEAD_PROFILE.read_text())
+    inkling = yaml.safe_load(INKLING_PROFILE.read_text())
+    assert flashhead.pop("stages").keys() == {FLASHHEAD_STAGE}
+    assert flashhead["session_nodes"].pop("speech_video") == SPEECH_VIDEO_NODE
+    assert flashhead["session_publish"].pop("speech_video") == [JPEG_FRAME]
+    assert flashhead.pop("model_path") == str(
+        FLASHHEAD_PROFILE.parent.relative_to(ROOT)
+    )
+    inkling.pop("model_path")
+    assert flashhead == inkling
+    config = ConfigManager.from_file(str(FLASHHEAD_PROFILE)).config
+    assert "speech_video" in config.session_graph().reading_nodes("tts", PCM_F32)
+    (port,) = config.session_ports().plugin_output
+    assert (port.params["width"], port.params["height"]) == (512, 512)
+    assert port.params["reply_media_wait_ms"] == 960 + 350
 
 
 def test_only_the_streaming_cascade_offers_the_flashhead_stage():
