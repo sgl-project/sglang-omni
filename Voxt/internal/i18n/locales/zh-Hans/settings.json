@@ -249,6 +249,7 @@
   "The language the speech model listens for. Choose one when the whole meeting is in it.": "语音识别模型按这个语言来听。整场会议都说同一种语言时，选上它。",
   "Speaker labels": "说话人标签",
   "Speaker labels in meetings": "会议的说话人标签",
+  "Speaker labels need MOSS-Transcribe-Diarize. Install it in Speech models to turn them on.": "说话人标签需要 MOSS-Transcribe-Diarize。在语音识别模型里装上它才能打开。",
   "Measured on one 52-minute meeting with a remote language model. A slower service adds 10–30 s to every choice.": "数字来自一场 52 分钟的会议，用的是远程语言模型。服务慢的话，每一项都会多等 10–30 秒。",
   "While it records": "录音时",
   "After it ends: you wait": "散会后：你在等",

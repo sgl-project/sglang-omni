@@ -207,7 +207,7 @@
           "label": "关：总结最快",
           "value": "off",
           "custom": false,
-          "note": "两条音轨都在录音时识别，散会后很快就有总结。",
+          "note": "说话人标签需要 MOSS-Transcribe-Diarize。在语音识别模型里装上它才能打开。",
           "short": "不分说话人",
           "effects": [
             "散会后：约 20 秒出总结（测试中 19–27 秒）。",

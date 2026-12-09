@@ -1,12 +1,14 @@
 package main
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -63,7 +65,7 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 		NoLLM:                        len(input.ReadyLLM) == 0,
 		CorrectionStyle:              input.CorrectionText,
 		CorrectionStyleResetDisabled: input.Meeting.CorrectionStyle == "" && strings.TrimSpace(input.CorrectionText) == strings.TrimSpace(meeting.DefaultCorrectionStyle),
-		Speakers:                     meetingSpeakersChoice(translator, input.Meeting.Speakers),
+		Speakers:                     meetingSpeakersChoice(translator, input.Meeting.Speakers, slices.ContainsFunc(input.ReadyASR, func(m local.Model) bool { return m.ID == models.ASRMoss })),
 	}
 	state.CaptureModeSelected = state.CaptureModeOptions[0].Label
 	for _, option := range state.CaptureModeOptions {
@@ -127,7 +129,8 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 // meetingSpeakersChoice is the meeting page's choice of Speaker 1–4
 // labels, off first: the effects are the weekly-meeting benchmark's, one
 // 52-minute meeting replayed with each setting on a remote language model.
-func meetingSpeakersChoice(translator *i18n.Translator, on bool) featureSelectViewState {
+// Without MTD installed the labels cannot be on: it shows off, and says why.
+func meetingSpeakersChoice(translator *i18n.Translator, on, mtd bool) featureSelectViewState {
 	state := featureSelectViewState{Options: []featureOptionViewState{
 		{Label: translator.T("Off: the fastest summary"), Short: translator.T("No labels"), Value: "off",
 			Note: translator.T("Both tracks are recognised while the meeting records, so the summary is ready soon after it ends."),
@@ -145,6 +148,10 @@ func meetingSpeakersChoice(translator *i18n.Translator, on bool) featureSelectVi
 			}},
 	}}
 	state.Value = state.Options[0].Label
+	if !mtd {
+		state.Options[0].Note = translator.T("Speaker labels need MOSS-Transcribe-Diarize. Install it in Speech models to turn them on.")
+		return state
+	}
 	if on {
 		state.Value = state.Options[1].Label
 	}

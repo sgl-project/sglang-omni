@@ -207,7 +207,7 @@
           "label": "Off: the fastest summary",
           "value": "off",
           "custom": false,
-          "note": "Both tracks are recognised while the meeting records, so the summary is ready soon after it ends.",
+          "note": "Speaker labels need MOSS-Transcribe-Diarize. Install it in Speech models to turn them on.",
           "short": "No labels",
           "effects": [
             "After it ends: the summary in about 20 s (19–27 s in the test).",

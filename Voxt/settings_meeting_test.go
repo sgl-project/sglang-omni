@@ -43,16 +43,16 @@ func TestMeetingSpeechSettings(t *testing.T) {
 	a.navigate("/meetings")
 	a.mvUI.setOpen = true
 	frames(tt)
-	const speakerGuidance = "Needs MOSS-Transcribe-Diarize, and Chinese or English as the spoken language."
+	// Without MTD installed the labels cannot be on: choosing On is saved,
+	// but the row still shows Off and says what is missing.
+	const needsMTD = "Speaker labels need MOSS-Transcribe-Diarize. Install it in Speech models to turn them on."
 	click(t, tt, "Speaker labels in meetings")
 	click(t, tt, "On: Speaker 1–4 labels")
-	if !a.lib.settings.Get().Features.Meeting.Speakers || !has(tt, speakerGuidance) {
+	if !a.lib.settings.Get().Features.Meeting.Speakers || !has(tt, needsMTD) || has(tt, "After it ends: about 85 s before the summary.") {
 		t.Fatalf("speaker labels: on %t, effects %q", a.lib.settings.Get().Features.Meeting.Speakers, tt.Texts())
 	}
-	click(t, tt, "Speaker labels in meetings")
-	click(t, tt, "Off: the fastest summary")
-	if a.lib.settings.Get().Features.Meeting.Speakers || !has(tt, "After it ends: the summary in about 20 s (19–27 s in the test).") {
-		t.Fatalf("speaker labels off: on %t, effects %q", a.lib.settings.Get().Features.Meeting.Speakers, tt.Texts())
+	if !has(tt, "After it ends: the summary in about 20 s (19–27 s in the test).") {
+		t.Fatalf("speaker labels without MTD: not shown off: %q", tt.Texts())
 	}
 	if !slices.Contains(tt.AccessLabels(), "Speech model for meetings") {
 		t.Fatalf("no speech model menu: %q", tt.AccessLabels())
