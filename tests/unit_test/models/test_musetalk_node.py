@@ -16,8 +16,8 @@ from sglang_omni.config.schema import PipelineConfig, ServiceConfig
 from sglang_omni.models.musetalk.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.musetalk.node import SPEECH_VIDEO_STAGE
 from sglang_omni.models.musetalk.session import ChunkGeometry, SpeechVideoHooks
-from sglang_omni.models.musetalk.timeline import ReplyTrack
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
+from sglang_omni.models.speech_video_common.timeline import ReplyTrack
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import ControlEdge, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
