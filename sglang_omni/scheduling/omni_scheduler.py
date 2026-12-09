@@ -21,7 +21,7 @@ import time
 import types
 from array import array
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass
@@ -32,8 +32,10 @@ from typing import Callable, Generic, Literal
 import sglang.srt.runtime_context as runtime_context
 import torch
 from sglang.srt.configs.model_config import ModelConfig
-from sglang.srt.disaggregation.utils import DisaggregationMode
+from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
+from sglang.srt.layers.cp.base import get_cp_strategy, is_cp_sharded_padded
+from sglang.srt.layers.cp.utils import from_cp_sharded
 from sglang.srt.layers.dp_attention import get_dp_tp_group
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
@@ -48,28 +50,53 @@ from sglang.srt.managers.schedule_batch import (
 )
 from sglang.srt.managers.schedule_policy import PrefillAdder
 from sglang.srt.managers.scheduler import (
-    PAUSE_WINDOWS_MAX,
     TEST_RETRACT,
     TEST_RETRACT_NO_PREFILL_BS,
     GenerationBatchResult,
 )
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
 from sglang.srt.managers.scheduler import validate_input_length
-from sglang.srt.managers.utils import allocate_distinct_stream
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.managers.scheduler_components.deferred_responses import (
+    DeferredResponses,
+)
+from sglang.srt.managers.scheduler_components.gc_freezer import GCFreezer
+from sglang.srt.managers.scheduler_components.invariant_checker import (
+    SchedulerInvariantChecker,
+)
+from sglang.srt.managers.scheduler_components.pause_state import PauseState
+from sglang.srt.managers.scheduler_components.profiler_manager import (
+    SchedulerProfilerManager,
+)
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    KeyedReqList,
+    ListKind,
+    move,
+)
+from sglang.srt.managers.scheduler_components.request_retirer import RequestRetirer
+from sglang.srt.managers.utils import allocate_distinct_stream, make_abort_req
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
-from sglang.srt.mem_cache.common import release_kv_cache
+from sglang.srt.mem_cache.kv_weight_version_tracker import KvWeightVersionTracker
 from sglang.srt.mem_cache.memory_pool import (
     HybridReqToTokenPool,
     MHATokenToKVPool,
     ReqToTokenPool,
 )
-from sglang.srt.runtime_context import get_model, get_parallel, get_serving, get_spec
+from sglang.srt.runtime_context import (
+    get_device,
+    get_model,
+    get_observability,
+    get_parallel,
+    get_serving,
+    get_spec,
+)
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
+from sglang.srt.speculative.dflash_info import DFlashVerifyInput
 from sglang.srt.speculative.dflash_utils import is_dflash_sampling_verify_available
 from sglang.srt.speculative.ragged_verify import ragged_verify_compact_enabled
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -110,7 +137,6 @@ from sglang_omni.proto.admin import (
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.session import find_session_operation
 from sglang_omni.scheduling.beam_search import (
-    BeamPrefillAdder,
     OmniBeamCoordinator,
     beam_hypotheses,
     install_encoder_beam_tail,
@@ -148,6 +174,7 @@ from sglang_omni.scheduling.types import (
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.utils.process import terminate_gpu_worker
+from sglang_omni.vendor.sglang.environ import keep_flag_values
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +304,9 @@ class OmniIpcChannels(Generic[RequestDataT]):
 class NoOpGrammarManager:
     """Stub — OmniScheduler never uses constrained decoding."""
 
-    grammar_queue: list = []
+    def __init__(self) -> None:
+        # note (ratish): the borrowed request_lists maps the grammar kind to this queue, and its readers expect a request list.
+        self.grammar_queue = IndexedReqList(ListKind.GRAMMAR)
 
     def has_waiting_grammars(self) -> bool:
         return False
@@ -304,8 +333,8 @@ class DecodeBatchState:
     """Batch ownership retained while the other decode path runs."""
 
     running_batch: ScheduleBatch
+    chunked_reqs: IndexedReqList
     last_batch: ScheduleBatch | None = None
-    chunked_request: Req | None = None
     pending_chunked_abort_request: Req | None = None
 
 
@@ -388,6 +417,7 @@ class OmniScheduler(Generic[RequestDataT]):
     enable_plain_fallback: bool = False
     speculative_steps_since_plain: int = 0
     decode_batch_states: dict[Literal["plain", "spec"], DecodeBatchState] | None = None
+    chunked_req = _Upstream.chunked_req
 
     def __init__(
         self,
@@ -531,6 +561,11 @@ class OmniScheduler(Generic[RequestDataT]):
         self.pp_size = get_parallel().pp_size
         self.attn_cp_size = get_parallel().attn_cp_size
         self.page_size = get_schedule().page_size
+        self.logical_page_size = self.page_size
+        if is_cp_sharded_padded():
+            self.logical_page_size *= get_cp_strategy().cp_size
+        else:
+            pass
         if tp_worker.speculative_worker is not None:
             enable_async_decode = resolve_speculative_async_decode(enable_async_decode)
             enable_overlap = resolve_speculative_async_decode(enable_overlap)
@@ -641,8 +676,14 @@ class OmniScheduler(Generic[RequestDataT]):
         self.token_to_kv_pool_allocator = token_to_kv_pool_allocator
 
         # Batch state
-        self.waiting_queue: list = []
+        self.waiting_queue = IndexedReqList(
+            ListKind.WAITING,
+            abort=self._abort_waiting,  # noqa: leading-underscore  # upstream scheduler contract
+        )
+        self.log_schedule_decisions = get_observability().log_schedule_decisions
         self.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
+        self.running_reqs = KeyedReqList(ListKind.DECODING)
+        self.prefill_launched_reqs = KeyedReqList(ListKind.PREFILL_LAUNCHED)
         self.cur_batch = None
         self.last_batch = None
         # Async decode (one-step lookahead): the launched-but-not-resolved
@@ -657,7 +698,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self.num_paused_reqs = 0
         self.sessions: dict = {}
         self.forward_sleep_time = None
-        self._engine_paused = False  # noqa: leading-underscore
+        self.pause_state = PauseState()
         self.admin_lock = threading.Lock()
         self.admin_queue = _queue_mod.Queue()
         self.tp_admin_waiters: deque[_queue_mod.Queue[AdminActionResult]] = deque()
@@ -671,7 +712,10 @@ class OmniScheduler(Generic[RequestDataT]):
             self.chunked_prefill_size = None
         else:
             pass
-        self.chunked_req = None
+        self.chunked_reqs = IndexedReqList(
+            ListKind.CHUNKED,
+            abort=self._abort_chunked,  # noqa: leading-underscore  # upstream scheduler contract
+        )
         self._pending_chunked_abort_req = None  # noqa: leading-underscore
         self.is_mixed_chunk = (
             self.chunked_prefill_size is not None and get_schedule().enable_mixed_chunk
@@ -713,7 +757,6 @@ class OmniScheduler(Generic[RequestDataT]):
 
         # Feature flags (all disabled)
         self.enable_lora = False
-        self.enable_pdmux = False
         self.enable_metrics = server_args.enable_metrics
         self.enable_trace = False
         self.enable_hierarchical_cache = False
@@ -773,9 +816,16 @@ class OmniScheduler(Generic[RequestDataT]):
                 )
             else:
                 self.decode_batch_states = {
-                    "spec": DecodeBatchState(running_batch=self.running_batch),
+                    "spec": DecodeBatchState(
+                        running_batch=self.running_batch,
+                        chunked_reqs=self.chunked_reqs,
+                    ),
                     "plain": DecodeBatchState(
-                        running_batch=ScheduleBatch(reqs=[], batch_is_full=False)
+                        running_batch=ScheduleBatch(reqs=[], batch_is_full=False),
+                        chunked_reqs=IndexedReqList(
+                            ListKind.CHUNKED,
+                            abort=self._abort_chunked,  # noqa: leading-underscore  # upstream scheduler contract
+                        ),
                     ),
                 }
                 if not server_args.disable_cuda_graph:
@@ -800,10 +850,6 @@ class OmniScheduler(Generic[RequestDataT]):
             elif self.pp_size != 1 or get_parallel().attn_dp_enabled:
                 raise ValueError(
                     "Speculative async decode requires PP=1 and disabled DP attention"
-                )
-            elif get_memory().enable_unified_memory:
-                raise ValueError(
-                    "Speculative async decode does not support unified memory"
                 )
             elif get_schedule().disable_overlap_schedule:
                 raise ValueError(
@@ -849,6 +895,13 @@ class OmniScheduler(Generic[RequestDataT]):
         self.abort_on_priority_when_disabled = False
 
         # Upstream processing mode; explicit Prefill remains NULL, Decode overrides.
+        self.disagg_prefill_bootstrap_queue = None
+        self.disagg_prefill_transfer_queue = IndexedReqList(
+            ListKind.PD_SENDING,
+            abort=self._abort_prefill_transfer,  # noqa: leading-underscore  # upstream scheduler contract
+        )
+        self.disagg_decode_prealloc_queue = None
+        self.disagg_decode_transfer_queue = None
         self.disaggregation_mode = self.initial_disaggregation_mode()
         self.is_hybrid_ssm = isinstance(req_to_token_pool, HybridReqToTokenPool)
         self.offload_tags: set = set()
@@ -898,8 +951,6 @@ class OmniScheduler(Generic[RequestDataT]):
         self.prefill_end_done: set[str] = set()
 
     def initial_disaggregation_mode(self) -> DisaggregationMode:
-        from sglang.srt.disaggregation.utils import DisaggregationMode
-
         return DisaggregationMode.NULL
 
     def pd_holds_kv(self) -> bool:
@@ -1035,6 +1086,8 @@ class OmniScheduler(Generic[RequestDataT]):
         self.return_health_check_ipcs = []
         self.rust_server = None
         self.enable_overlap_mlx = False
+        # note (ratish): requests arrive through the inbox only.
+        self.request_receiver = types.SimpleNamespace(has_pending=lambda: False)
 
         # Instance state upstream's Scheduler.__init__ sets. We
         # borrow upstream methods rather than inheriting, so anything they read
@@ -1064,10 +1117,9 @@ class OmniScheduler(Generic[RequestDataT]):
             self.session_bridge = ARSessionBridge(
                 self,
                 self.session_adapter,
-                speculative_reserve_tokens=get_alloc_reserve_per_decode(),
+                speculative_reserve_tokens=get_decode_reserve(),
                 draft_kv=self.session_draft_kv,
             )
-        self.dllm_manager = SimpleNamespace(any_staging_reqs=lambda: False)
         self.load_snapshot_writer = None
         self.kv_events_publisher = SimpleNamespace(
             emit_kv_metrics=lambda: None,
@@ -1092,8 +1144,11 @@ class OmniScheduler(Generic[RequestDataT]):
         from sglang.srt.managers.scheduler_components.pool_stats_observer import (
             SchedulerPoolStatsObserver,
         )
-        from sglang.srt.runtime_context import get_parallel
 
+        self.profiler_manager = SchedulerProfilerManager(
+            get_forward_ct=lambda: self.forward_ct,
+        )
+        self.scripted_scheduler_hook = None
         self.dp_attn_adapter = SchedulerDPAttnAdapter(
             model_runner=self.tp_worker.model_runner,
             req_to_token_pool=self.req_to_token_pool,
@@ -1107,37 +1162,55 @@ class OmniScheduler(Generic[RequestDataT]):
         )
         self.pool_stats_observer = SchedulerPoolStatsObserver(
             tree_cache=self.tree_cache,
+            storage=self._observed_storage(),  # noqa: leading-underscore  # upstream scheduler contract
             token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
-            req_to_token_pool=self.req_to_token_pool,
             session_controller=self.session_controller,
             hisparse_coordinator=self.hisparse_coordinator,
-            is_hybrid_swa=self.is_hybrid_swa,
-            is_hybrid_ssm=self.is_hybrid_ssm,
             enable_hisparse=self.enable_hisparse,
-            full_tokens_per_layer=self.full_tokens_per_layer,
-            swa_tokens_per_layer=self.swa_tokens_per_layer,
-            max_total_num_tokens=(
-                self.max_total_num_tokens * get_parallel().attn_dcp_size
-            ),
         )
-        empty_queue = types.SimpleNamespace(queue=[], retracted_queue=[])
+        # note (ratish): omni holds decode rows outside running_batch, so the launch check reads those batches too.
+        self.invariant_checker = SchedulerInvariantChecker(
+            disaggregation_mode=self.disaggregation_mode,
+            page_size=self.logical_page_size,
+            tree_cache=self.tree_cache,
+            token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
+            req_to_token_pool=self.req_to_token_pool,
+            pool_stats_observer=self.pool_stats_observer,
+            get_request_lists=self.request_lists,
+            get_chunked_req=lambda: self.chunked_req,
+            get_running_batches=lambda: (
+                self.running_batch,
+                *self.held_decode_batches(),
+            ),
+            get_pp_mbs=lambda: (),
+            get_skip_idle_pool_checks=lambda: (
+                self.enable_hisparse
+                or (
+                    self.disaggregation_mode == DisaggregationMode.DECODE
+                    and self.disagg_decode_transfer_queue.has_pending_deferred_releases()
+                )
+            ),
+            scheduler_stage_metrics=self.scheduler_stage_metrics,
+        )
+        self.gc_freezer = GCFreezer(
+            freeze_on_idle_secs=get_device().gc_freeze_on_idle_secs
+        )
         self.total_prefill_uncached_tokens = 0
         self.total_prefill_busy_us = 0
         self.decode_moment_totals: list[float] = [0.0] * 6
         self._prev_step = None  # noqa: leading-underscore
         self._prev_prefill_end_ts = None  # noqa: leading-underscore
         self._sched_idled = False  # noqa: leading-underscore
-        self._pause_intervals: deque[tuple[float, float]] = deque(
-            maxlen=PAUSE_WINDOWS_MAX
-        )  # noqa: leading-underscore  # upstream name
-        self._pause_started_at: float | None = (
-            None  # noqa: leading-underscore  # upstream name
-        )
         self.init_load_publisher()
+        global_tokens = self.max_total_num_tokens * self.kv_shard_widening
+        if is_cp_sharded_padded():
+            global_tokens = from_cp_sharded(global_tokens)
+        else:
+            pass
         self.load_inquirer = SchedulerLoadInquirer(
             disaggregation_mode=self.disaggregation_mode,
             server_args=self.server_args,
-            max_total_num_tokens=self.max_total_num_tokens,
+            max_total_num_tokens=global_tokens,
             max_running_requests=self.max_running_requests,
             pool_stats_observer=self.pool_stats_observer,
             tp_worker=self.tp_worker,
@@ -1151,10 +1224,8 @@ class OmniScheduler(Generic[RequestDataT]):
             get_recent_cache_hit_rate=lambda: self.metrics_reporter.recent_cache_hit_rate,
             get_stats=lambda: self.metrics_reporter.stats,
             get_chunked_req=lambda: self.chunked_req,
-            get_disagg_prefill_bootstrap_queue=lambda: empty_queue,
-            get_disagg_prefill_inflight_queue=lambda: [],
-            get_disagg_decode_prealloc_queue=lambda: empty_queue,
-            get_disagg_decode_transfer_queue=lambda: empty_queue,
+            get_request_lists=self.request_lists,
+            get_disagg_decode_prealloc_queue=lambda: self.disagg_decode_prealloc_queue,
             get_spec_total_num_accept_tokens=lambda: (
                 self.metrics_reporter.spec_total_num_accept_tokens
             ),
@@ -1166,24 +1237,47 @@ class OmniScheduler(Generic[RequestDataT]):
             ),
             get_total_prefill_busy_us=lambda: self.total_prefill_busy_us,
             get_decode_moment_totals=lambda: self.decode_moment_totals,
+            get_waiting_storage_span=self.tree_cache.waiting_storage_span,
+        )
+        self.kv_weight_version_tracker = KvWeightVersionTracker.maybe_create(
+            server_args=self.server_args,
+            model_config=self.model_config,
+            allocator=self.token_to_kv_pool_allocator,
+            req_to_token_pool=self.req_to_token_pool,
         )
         self.output_streamer = types.SimpleNamespace(
             stream_output=self.stream_output,
             _stream_output_generation=lambda reqs, return_logprob, **_kwargs: self.stream_output(
                 reqs, return_logprob
             ),
+            release_detokenize_state=lambda req: None,
         )
         self.init_beam_coordinator()
+        self.request_retirer = RequestRetirer(
+            tree_cache=self.tree_cache,
+            beam_coordinator=self.beam_coordinator,
+            hisparse_coordinator=self.hisparse_coordinator,
+            uocr_runtime=self.uocr_runtime,
+            send_abort_output=self.send_abort_output,
+            stream_output=self.output_streamer.stream_output,
+        )
+        self.deferred_responses = DeferredResponses(
+            disaggregation_mode=self.disaggregation_mode,
+            output_streamer=self.output_streamer,
+            request_retirer=self.request_retirer,
+            send_abort=lambda req, finished_reason: self.send_abort_output(
+                make_abort_req(req, finished_reason=finished_reason), req
+            ),
+        )
         self.batch_result_processor = SchedulerBatchResultProcessor(
             is_generation=self.is_generation,
             disaggregation_mode=self.disaggregation_mode,
-            enable_overlap=self.enable_overlap,
-            enable_overlap_mlx=self.enable_overlap_mlx,
             model_config=self.model_config,
             token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
             tree_cache=self.tree_cache,
             hisparse_coordinator=self.hisparse_coordinator,
             req_to_token_pool=self.req_to_token_pool,
+            kv_weight_version_tracker=self.kv_weight_version_tracker,
             decode_offload_manager=self.decode_offload_manager,
             metrics_collector=self.metrics_collector,
             metrics_reporter=self.metrics_reporter,
@@ -1196,7 +1290,11 @@ class OmniScheduler(Generic[RequestDataT]):
             ),
             output_streamer=self.output_streamer,
             beam_coordinator=self.beam_coordinator,
+            request_retirer=self.request_retirer,
             abort_request=lambda request: self.abort(request.rid),
+            uocr_runtime=self.uocr_runtime,
+            prefill_launched_reqs=self.prefill_launched_reqs,
+            still_in_batch=self.still_in_batch,
         )
 
     def init_beam_coordinator(self) -> None:
@@ -1394,7 +1492,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 or self.early_request_build_declined_ids
                 or self.backlogged_request_build_payloads
                 or self.reserved_request_build_ids
-                or self._engine_paused  # noqa: leading-underscore  # production name
+                or self.pause_state.paused
                 or request_id in self.pending_stream_ingress
                 or len(self.pending_request_builds)
                 + len(self.early_request_build_futures)
@@ -2151,7 +2249,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 )
             elif self.draft_worker is not None and not self.enable_plain_fallback:
                 # note (jiaxuan030331): request_kv_capacity_error() adds this reserve to a drafted request, and on a small KV pool max_req_len sits below the context.
-                speculative_reserve_tokens = get_alloc_reserve_per_decode()
+                speculative_reserve_tokens = get_decode_reserve()
             else:
                 speculative_reserve_tokens = 0
             error_msg = self.prepare_request_limits(
@@ -2301,7 +2399,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.beam_coordinator.attach_group(req, beam_search)
             else:
                 pass
-            self.waiting_queue.extend(row_data.req for row_data in request_rows)
+            move([row_data.req for row_data in request_rows], self.waiting_queue)
             enqueued_unit = self.active_session_unit(req_id)
             if enqueued_unit is not None:
                 enqueued_unit.is_enqueued = True
@@ -2365,7 +2463,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 0,
                 self.max_req_len
                 - len(req.origin_input_ids)
-                - 1
+                + 1
                 - speculative_reserve_tokens,
             )
             if int(req.sampling_params.max_new_tokens) > available_new_tokens:
@@ -2454,9 +2552,10 @@ class OmniScheduler(Generic[RequestDataT]):
             0
             if self.draft_worker is None
             or (self.enable_plain_fallback and decode_path == "plain")
-            else get_alloc_reserve_per_decode()
+            else get_decode_reserve()
         )
-        required_tokens = input_len + max_new_tokens + speculative_reserve_tokens
+        # note (ratish): the last sampled token is never forwarded, so it takes no row slot.
+        required_tokens = input_len + max_new_tokens - 1 + speculative_reserve_tokens
         # note (ZaneZhang-67): the bridge prices physical PureSWA growth but does not include speculative draft reserves.
         use_logical_context_limit = (
             self.draft_worker is None
@@ -2547,13 +2646,15 @@ class OmniScheduler(Generic[RequestDataT]):
             and self.draft_worker is not None
             and fallback_reason is None
         ):
-            required_tokens = len(request.origin_input_ids) + int(
-                request.sampling_params.max_new_tokens or 0
+            required_tokens = (
+                len(request.origin_input_ids)
+                + int(request.sampling_params.max_new_tokens or 0)
+                - 1
             )
             if (
                 required_tokens
                 <= self.max_req_len
-                < required_tokens + get_alloc_reserve_per_decode()
+                < required_tokens + get_decode_reserve()
             ):
                 fallback_reason = "speculative_kv_reserve"
             else:
@@ -2787,7 +2888,10 @@ class OmniScheduler(Generic[RequestDataT]):
             while len(remaining_indices) > 1:
                 request_index = remaining_indices.pop()
                 batch.release_req(
-                    request_index, len(remaining_indices), offload_kv=False
+                    request_index,
+                    len(remaining_indices),
+                    self.request_retirer,
+                    offload_kv=False,
                 )
                 retracted_requests.append(batch.reqs[request_index])
                 if batch.check_decode_mem(selected_indices=remaining_indices):
@@ -2795,15 +2899,21 @@ class OmniScheduler(Generic[RequestDataT]):
                 else:
                     pass
             batch.filter_batch(keep_indices=remaining_indices)
+            reqs_to_abort: list[Req] = []
             if len(remaining_indices) == 1 and not batch.check_decode_mem():
                 parked_rows = list(parked_requests.values())
-                self.retract_parked_decode_requests(parked_rows)
+                reqs_to_abort = self.retract_parked_decode_requests(parked_rows)
                 retracted_requests.extend(parked_rows)
             else:
                 pass
 
             for request in retracted_requests:
-                self._add_request_to_queue(request, is_retracted=True)
+                if request in reqs_to_abort:
+                    self.request_retirer.abort_retracted(
+                        request, reason=request.to_finish
+                    )
+                else:
+                    self._add_request_to_queue(request, is_retracted=True)
             updated_batch = _Upstream.update_running_batch(self, batch)
             if retracted_requests:
                 batch.batch_is_full = False
@@ -2830,19 +2940,20 @@ class OmniScheduler(Generic[RequestDataT]):
                 pass
             return updated_batch
 
-    def retract_parked_decode_requests(self, requests: list[Req]) -> None:
-        retract_all(
+    def retract_parked_decode_requests(self, requests: list[Req]) -> list[Req]:
+        """Retract the parked path's requests; return the ones to abort."""
+        reqs_to_abort = retract_all(
             reqs=requests,
-            req_to_token_pool=self.req_to_token_pool,
-            token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
             tree_cache=self.tree_cache,
-            hisparse_coordinator=self.hisparse_coordinator,
+            request_retirer=self.request_retirer,
             offload_kv=False,
         )
         parked_path = "plain" if self.decode_path == "spec" else "spec"
         self.decode_batch_states[parked_path] = DecodeBatchState(
-            running_batch=ScheduleBatch(reqs=[], batch_is_full=False)
+            running_batch=ScheduleBatch(reqs=[], batch_is_full=False),
+            chunked_reqs=self.decode_batch_states[parked_path].chunked_reqs,
         )
+        return reqs_to_abort
 
     def select_next_decode_path(self, *, force_other_path: bool = False) -> None:
         """Weight speculative turns by live rows, with at most two before plain."""
@@ -2850,8 +2961,8 @@ class OmniScheduler(Generic[RequestDataT]):
         assert decode_batch_states is not None
         decode_batch_states[self.decode_path] = DecodeBatchState(
             running_batch=self.running_batch,
+            chunked_reqs=self.chunked_reqs,
             last_batch=self.last_batch,
-            chunked_request=self.chunked_req,
             pending_chunked_abort_request=self._pending_chunked_abort_req,  # noqa: leading-underscore  # upstream scheduler contract
         )
         path_requests: dict[str, set[int]] = {"plain": set(), "spec": set()}
@@ -2863,10 +2974,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     )
                 else:
                     pass
-            if state.chunked_request is not None:
-                path_requests[path].add(id(state.chunked_request))
-            else:
-                pass
+            path_requests[path].update(id(request) for request in state.chunked_reqs)
         for request in self.waiting_queue:
             if not request.finished():
                 path_requests[request.omni_data.decode_path].add(id(request))
@@ -2896,7 +3004,7 @@ class OmniScheduler(Generic[RequestDataT]):
         selected_batch_state = decode_batch_states[self.decode_path]
         self.running_batch = selected_batch_state.running_batch
         self.last_batch = selected_batch_state.last_batch
-        self.chunked_req = selected_batch_state.chunked_request
+        self.chunked_reqs = selected_batch_state.chunked_reqs
         self._pending_chunked_abort_req = (
             selected_batch_state.pending_chunked_abort_request
         )  # noqa: leading-underscore  # upstream scheduler contract
@@ -2917,6 +3025,7 @@ class OmniScheduler(Generic[RequestDataT]):
         beam_width: int | None = None,
         running_batch: ScheduleBatch | None = None,
         num_held_rows: int = 0,
+        admitted_reqs: Sequence[Req] = (),
     ) -> int:
         if self.enable_plain_fallback:
             other_request_identities = {
@@ -2940,11 +3049,16 @@ class OmniScheduler(Generic[RequestDataT]):
                 beam_width=beam_width,
                 running_batch=running_batch,
                 num_held_rows=num_held_rows,
+                admitted_reqs=admitted_reqs,
             )
         else:
             # note (ratish): the bridge counts every queued borrower below, so the rows admitted borrowers already hold stay out of the free count.
             free_request_rows = _Upstream.get_num_allocatable_reqs(
-                self, running_bs, beam_width=beam_width, running_batch=running_batch
+                self,
+                running_bs,
+                beam_width=beam_width,
+                running_batch=running_batch,
+                admitted_reqs=admitted_reqs,
             )
             # note (Junnan Li): A unit whose session slot holds a request row reuses that row, so it does not count against the free rows.
             per_batch_limit = get_parallel().pp_max_micro_batch_size - running_bs
@@ -3066,9 +3180,7 @@ class OmniScheduler(Generic[RequestDataT]):
         return now_s - oldest_enqueue_s < self.prefill_coalesce_wait_s
 
     def get_prefill_adder_class(self) -> type[PrefillAdder]:
-        if self.beam_coordinator is not None and self.beam_coordinator.has_live_groups:
-            return BeamPrefillAdder
-        elif self.session_bridge is not None:
+        if self.session_bridge is not None:
             return SessionPrefillAdder
         else:
             return _Upstream.get_prefill_adder_class(self)
@@ -3078,20 +3190,24 @@ class OmniScheduler(Generic[RequestDataT]):
             return self.get_coalesced_batch_prefill(running_batch)
         else:
             with self.request_admission_lock:
-                parked_requests = [
-                    request
-                    for request in self.waiting_queue
-                    if request.omni_data.decode_path != self.decode_path
-                ]
-                self.waiting_queue = [
-                    request
-                    for request in self.waiting_queue
-                    if request.omni_data.decode_path == self.decode_path
-                ]
+                path_queue = IndexedReqList(
+                    ListKind.WAITING,
+                    abort=self._abort_waiting,  # noqa: leading-underscore  # upstream scheduler contract
+                )
+                move(
+                    [
+                        request
+                        for request in self.waiting_queue
+                        if request.omni_data.decode_path == self.decode_path
+                    ],
+                    path_queue,
+                )
+                waiting_queue, self.waiting_queue = self.waiting_queue, path_queue
                 try:
                     return self.get_coalesced_batch_prefill(running_batch)
                 finally:
-                    self.waiting_queue = parked_requests + self.waiting_queue
+                    self.waiting_queue = waiting_queue
+                    move(list(path_queue), waiting_queue)
 
     def get_coalesced_batch_prefill(
         self, running_batch: ScheduleBatch
@@ -3187,18 +3303,6 @@ class OmniScheduler(Generic[RequestDataT]):
             else:
                 pass
 
-    def stamp_batch_launch(self, batch) -> None:
-        """Mirror upstream per-forward bookkeeping for custom runner paths."""
-        self.forward_ct += 1
-        batch.forward_iter = self.forward_ct
-        batch.launch_ts = time.monotonic()
-        batch.after_idle_gap = self._sched_idled  # noqa: leading-underscore
-        self._sched_idled = False  # noqa: leading-underscore
-        if batch.extend_num_tokens:
-            self.processed_tokens_counter += batch.extend_num_tokens
-        else:
-            pass
-
     def _run_batch(self, batch, pp_proxy_tensors=None):
         """Run a batch through the model runner.
 
@@ -3210,21 +3314,28 @@ class OmniScheduler(Generic[RequestDataT]):
         """
         del pp_proxy_tensors
         self.emit_prefill_start_for_batch(batch)
-        self.stamp_batch_launch(batch)
-        if not batch.spec_algorithm.is_none():
-            result = self.run_speculative_batch(batch)
-            if not self.enable_overlap:
-                self.emit_prefill_end_for_batch(batch)
+        launch = self._on_step_launch(
+            batch
+        )  # noqa: leading-underscore  # upstream scheduler contract
+        try:
+            if not batch.spec_algorithm.is_none():
+                result = self.run_speculative_batch(batch)
+                if not self.enable_overlap:
+                    self.emit_prefill_end_for_batch(batch)
+                else:
+                    pass
             else:
-                pass
-            return result
-        else:
-            pass
-        sched_output = self.build_sched_output(batch)
-        mr_output = self.model_runner.execute(sched_output)
-        self.emit_prefill_end_for_batch(batch)
-        self.emit_stream_output(sched_output, mr_output)
-        return self.make_batch_result(mr_output)
+                sched_output = self.build_sched_output(batch)
+                mr_output = self.model_runner.execute(sched_output)
+                self.emit_prefill_end_for_batch(batch)
+                self.emit_stream_output(sched_output, mr_output)
+                result = self.make_batch_result(mr_output)
+        except Exception:
+            # note (ratish): a failed step never reaches result processing, where its launch is counted off.
+            batch.drop_inflight_step()
+            raise
+        result.forward_launch = launch
+        return result
 
     def hold_verify_token_logprobs(
         self, batch: ScheduleBatch, result: GenerationBatchResult
@@ -3299,8 +3410,10 @@ class OmniScheduler(Generic[RequestDataT]):
                     batch,
                     is_prefill=is_prefill,
                     num_draft_tokens=self.draft_worker.speculative_num_draft_tokens,
-                    verify_layout=getattr(
-                        batch.spec_info, "ragged_verify_layout", None
+                    verify_layout=(
+                        batch.spec_info.ragged_verify_layout
+                        if isinstance(batch.spec_info, DFlashVerifyInput)
+                        else None
                     ),
                 )
                 self.model_runner.record_speculative_output(
@@ -3310,12 +3423,9 @@ class OmniScheduler(Generic[RequestDataT]):
                 _Upstream._relay_forward_payload(
                     self, batch, future_indices, result
                 )  # noqa: leading-underscore  # native scheduler contract
-                self.copy_stream.wait_stream(self.forward_stream)
-                with self.copy_stream_ctx:
-                    result.copy_to_cpu(
-                        return_logprob=batch.return_logprob,
-                        return_hidden_states=batch.return_hidden_states,
-                    )
+                _Upstream._copy_result_to_cpu(
+                    self, result, batch
+                )  # noqa: leading-underscore  # native scheduler contract
             batch.input_ids = None
             batch.spec_info = result.next_draft_input
             batch.spec_info.future_dsa_topk_indices_available = (
@@ -3336,7 +3446,11 @@ class OmniScheduler(Generic[RequestDataT]):
             is_prefill=is_prefill,
             num_draft_tokens=self.draft_worker.speculative_num_draft_tokens,
             # note (0xtoward): the worker leaves its verify input on the batch; a compact verify's layout rides on it.
-            verify_layout=getattr(batch.spec_info, "ragged_verify_layout", None),
+            verify_layout=(
+                batch.spec_info.ragged_verify_layout
+                if isinstance(batch.spec_info, DFlashVerifyInput)
+                else None
+            ),
         )
         self.model_runner.record_speculative_output(
             batch, result, is_prefill=is_prefill
@@ -3416,9 +3530,15 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         step_messages: list[OutgoingMessage] = []
+        # note (ratish): a prompt chunk before the last one samples a token the request discards.
+        chunked_request = sched_output.chunked_request
         for sched_req in sched_output.requests:
             rid = sched_req.request_id
-            if rid in skip_rids or rid in self.aborted_request_ids:
+            if (
+                rid in skip_rids
+                or rid in self.aborted_request_ids
+                or sched_req.data.req is chunked_request
+            ):
                 continue
             else:
                 pass
@@ -3519,9 +3639,17 @@ class OmniScheduler(Generic[RequestDataT]):
         payload), without waiting. Returns ``(sched_output, pending_step)``; the
         caller holds the pending step (launch-first keeps two steps in flight)."""
         self.emit_prefill_start_for_batch(batch)
-        self.stamp_batch_launch(batch)
-        sched_output = self.build_sched_output(batch)
-        pending_step = self.model_runner.execute_launch(sched_output)
+        # note (ratish): a static pool's launch record is None, so the lookahead
+        # result carries none.
+        self._on_step_launch(
+            batch
+        )  # noqa: leading-underscore  # upstream scheduler contract
+        try:
+            sched_output = self.build_sched_output(batch)
+            pending_step = self.model_runner.execute_launch(sched_output)
+        except Exception:
+            batch.drop_inflight_step()
+            raise
         return sched_output, pending_step
 
     def run_batch_resolve(self, batch, sched_output, pending_step, skip_rids=()):
@@ -3552,10 +3680,6 @@ class OmniScheduler(Generic[RequestDataT]):
             # note (Richard Wang): session cancel needs this, and abort skips it once claimed
             if req.to_finish is None and not req.finished():
                 req.to_finish = FINISH_ABORT()
-            else:
-                pass
-            if req is self.chunked_req:
-                self.chunked_req = None
             else:
                 pass
         for req in reqs:
@@ -4004,7 +4128,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 )
             else:
                 loop_stream_context = contextlib.nullcontext()
-            with loop_stream_context:
+            with loop_stream_context, keep_flag_values():
                 if self.enable_async_decode or self.enable_overlap:
                     self.event_loop_async_decode()
                 else:
@@ -4192,17 +4316,15 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.backlogged_request_build_payloads.extend(retained)
             else:
                 pass
-            waiting_queue = []
-            for req in self.waiting_queue:
-                if req.rid == request_id:
-                    if req.beam_group is not None:
-                        self.beam_coordinator.retire_group(req)
-                    else:
-                        pass
-                    detach_request_data(req)
+            for req in [r for r in self.waiting_queue if r.rid == request_id]:
+                # note (ratish): omni reports its own aborts, so the queued request
+                # is released without the retirer's abort output.
+                if req.finished_reason is None:
+                    req.finish_outside_step(FINISH_ABORT())
                 else:
-                    waiting_queue.append(req)
-            self.waiting_queue = waiting_queue
+                    pass
+                self.release_aborted_waiting_request(req)
+                detach_request_data(req)
         if not running_abort:
             self.run_abort_callback(request_id)
         else:
@@ -4455,7 +4577,7 @@ class OmniScheduler(Generic[RequestDataT]):
             {
                 "stage_tp_rank": self.tp_rank,
                 "stage_tp_size": self.tp_size,
-                "engine_paused": self._engine_paused,  # noqa: leading-underscore
+                "engine_paused": self.pause_state.paused,
                 "waiting_queue_size": waiting_queue_size,
                 "request_build_workers": self.request_build_max_workers,
                 "request_build_pending": request_build_pending,
@@ -4485,7 +4607,7 @@ class OmniScheduler(Generic[RequestDataT]):
             pass
 
         with self.admin_lock:
-            self._engine_paused = True  # noqa: leading-underscore
+            self.pause_state.pause()
             self.last_pause_mode = mode
             self.resolve_pending_async()
             num_paused = 0
@@ -4495,13 +4617,14 @@ class OmniScheduler(Generic[RequestDataT]):
                 num_paused = self.retract_running_requests()
             else:
                 pass
+            self.pause_state.start_window()
         return {
             "success": True,
             "message": "generation paused",
             "data": {
                 "mode": mode,
                 "num_paused_requests": num_paused,
-                "engine_paused": self._engine_paused,  # noqa: leading-underscore
+                "engine_paused": self.pause_state.paused,
             },
         }
 
@@ -4513,12 +4636,12 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.empty_torch_cache()
             else:
                 pass
-            self._engine_paused = False  # noqa: leading-underscore
+            self.pause_state.resume()
             self.last_pause_mode = None
         return {
             "success": True,
             "message": "generation continued",
-            "data": {"engine_paused": self._engine_paused},  # noqa: leading-underscore
+            "data": {"engine_paused": self.pause_state.paused},
         }
 
     def admin_update_weights_from_disk(
@@ -4558,8 +4681,8 @@ class OmniScheduler(Generic[RequestDataT]):
         keep_pause = bool(payload.get("keep_pause", False))
         keep_engine_paused = keep_pause
         with self.admin_lock:
-            previous_pause_state = self._engine_paused  # noqa: leading-underscore
-            self._engine_paused = True  # noqa: leading-underscore
+            previous_pause_state = self.pause_state.paused
+            self.pause_state.pause()
             try:
                 self.resolve_pending_async()
                 num_paused = 0
@@ -4571,10 +4694,8 @@ class OmniScheduler(Generic[RequestDataT]):
                     if active_request_ids and not self.can_update_active_requests(
                         previous_pause_state
                     ):
-                        if not keep_pause:
-                            self._engine_paused = (
-                                previous_pause_state  # noqa: leading-underscore
-                            )
+                        if not keep_pause and not previous_pause_state:
+                            self.pause_state.resume()
                         else:
                             pass
                         return {
@@ -4590,7 +4711,7 @@ class OmniScheduler(Generic[RequestDataT]):
                                 "active_request_ids": active_request_ids[:16],
                                 "abort_all_requests": abort_all_requests,
                                 "pause_mode": self.last_pause_mode,
-                                "engine_paused": self._engine_paused,  # noqa: leading-underscore
+                                "engine_paused": self.pause_state.paused,
                             },
                         }
                     else:
@@ -4628,19 +4749,17 @@ class OmniScheduler(Generic[RequestDataT]):
                 else:
                     pass
             finally:
-                if keep_engine_paused:
-                    self._engine_paused = True  # noqa: leading-underscore
+                if keep_engine_paused or previous_pause_state:
+                    self.pause_state.pause()
                 else:
-                    self._engine_paused = (
-                        previous_pause_state  # noqa: leading-underscore
-                    )
+                    self.pause_state.resume()
 
         data: dict[str, object] = {
             "num_paused_requests": num_paused,
             "flush_cache": payload.get("flush_cache", True),
             "flush_success": flush_success,
             "keep_pause": keep_pause,
-            "engine_paused": self._engine_paused,  # noqa: leading-underscore
+            "engine_paused": self.pause_state.paused,
         }
         data.update(result_data)
         return {
@@ -4741,9 +4860,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 batch.batch_is_full = False
             else:
                 pass
-        self.chunked_req = None
         for state in (self.decode_batch_states or {}).values():
-            state.chunked_request = None
             state.pending_chunked_abort_request = None
         return request_ids
 
@@ -4799,9 +4916,7 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def can_update_active_requests(self, previously_paused: bool | None = None) -> bool:
         engine_paused = (
-            self._engine_paused
-            if previously_paused is None
-            else previously_paused  # noqa: leading-underscore
+            self.pause_state.paused if previously_paused is None else previously_paused
         )
         return bool(engine_paused and self.last_pause_mode == "retract")
 
@@ -4861,24 +4976,24 @@ class OmniScheduler(Generic[RequestDataT]):
         ]
         # Clearing reqs under an attached beam tail would fail the tail's row check at the next batch mutation.
         strip_encoder_beam_tail(self.running_batch)
-        retract_all(
+        reqs_to_abort = retract_all(
             reqs=retracted_requests,
-            req_to_token_pool=self.req_to_token_pool,
-            token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
             tree_cache=self.tree_cache,
-            hisparse_coordinator=self.hisparse_coordinator,
+            request_retirer=self.request_retirer,
+            offload_kv=False,
         )
         self.running_batch.reqs = []
         self.running_batch.batch_is_full = False
         self.last_batch = None
-        self.chunked_req = None
         for state in (self.decode_batch_states or {}).values():
             state.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
             state.last_batch = None
-            state.chunked_request = None
             state.pending_chunked_abort_request = None
         for request in retracted_requests:
-            self._add_request_to_queue(request)
+            if request in reqs_to_abort:
+                self.request_retirer.abort_retracted(request, reason=request.to_finish)
+            else:
+                self._add_request_to_queue(request)
         return len(retracted_requests)
 
     def flush_cache(self, empty_cache: bool = True) -> bool:
@@ -5005,7 +5120,13 @@ class OmniScheduler(Generic[RequestDataT]):
             return
         else:
             pass
-        release_kv_cache(req, self.tree_cache, checkpoint=True)
+        self.request_retirer.release(req, checkpoint=True)
+
+    def release_aborted_waiting_request(self, req: Req) -> None:
+        self.request_retirer.release(
+            req,
+            checkpoint=self.disaggregation_mode == DisaggregationMode.DECODE,
+        )
 
     # note (0xtoward): with autograd on, writes to reused buffers leak every step.
     @DynamicGradMode()
@@ -5017,11 +5138,12 @@ class OmniScheduler(Generic[RequestDataT]):
         # (which is mostly Python-side dispatch into many small CUDA kernels)
         # slows ~600x, dropping audio QPS from >10 to <0.5.
         while self.running:
+            self.increment_scheduler_iterations()
             self.process_admin_requests()
             recv_reqs = self.recv_requests()
             recv_reqs.extend(self.take_deferred_request_payloads())
             self.process_input_requests(recv_reqs)
-            if self._engine_paused:  # noqa: leading-underscore
+            if self.pause_state.paused:
                 self.process_admin_requests()
                 time.sleep(0.001)
                 continue
@@ -5062,6 +5184,7 @@ class OmniScheduler(Generic[RequestDataT]):
         """
         self.enable_skip_finishing_decode = True
         while self.running:
+            self.increment_scheduler_iterations()
             self.process_admin_requests()
             received_requests = self.recv_requests()
             if not self.running:
@@ -5070,15 +5193,21 @@ class OmniScheduler(Generic[RequestDataT]):
                 pass
             received_requests.extend(self.take_deferred_request_payloads())
             self.process_input_requests(received_requests)
-            if (
-                self._engine_paused
-            ):  # noqa: leading-underscore  # native scheduler contract
+            if self.pause_state.paused:
                 self.resolve_pending_async()
                 time.sleep(0.001)
                 continue
             else:
                 pass
 
+            process_last_batch_early = self.should_process_last_batch_early(
+                self.last_batch
+            )
+            if process_last_batch_early:
+                pending_batch, pending_result = self.result_queue.popleft()
+                self.process_batch_result(pending_batch, pending_result)
+            else:
+                pass
             # note (Haoling Pu): when the decode set stays under the minimum, the pending prefill is processed before choosing, so its first tokens stream without waiting on a launch.
             # note (Zhenning Guo): the minimum for this drain is prefill_drain_below_batch_size, which defaults to async_decode_min_batch_size if not explicitly set.
             if (
@@ -5103,21 +5232,6 @@ class OmniScheduler(Generic[RequestDataT]):
                 and self.batch_is_decode(batch)
                 and len(batch.reqs) < self.async_decode_min_batch_size
             )
-            # note (YzXiao): only result processing decrements inflight_middle_chunks; prefill hooks use it to recognize the final chunk.
-            consume_before_launch = has_pending_result and (
-                self.is_disable_overlap_for_batch(batch, last_batch=self.last_batch)
-                or (
-                    batch is not None
-                    and any(
-                        request.inflight_middle_chunks > 0 for request in batch.reqs
-                    )
-                )
-            )
-            if consume_before_launch:
-                pending_batch, pending_result = self.result_queue.popleft()
-                self.process_batch_result(pending_batch, pending_result)
-            else:
-                pass
 
             if batch is not None:
                 result = self.run_batch(batch)
@@ -5137,7 +5251,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     True  # noqa: leading-underscore  # native scheduler contract
                 )
 
-            if has_pending_result and not consume_before_launch:
+            if has_pending_result:
                 pending_batch, pending_result = self.result_queue.popleft()
                 self.process_batch_result(pending_batch, pending_result)
             else:
@@ -5174,9 +5288,7 @@ class OmniScheduler(Generic[RequestDataT]):
     def is_async_prefill_batch(self, batch: ScheduleBatch) -> bool:
         """Whether a prefill may launch without waiting for its sampled tokens.
 
-        Only whole-prompt extends qualify: a chunked or mixed batch carries
-        in-flight chunk counters the runner reads at forward time, and the
-        lagged result processing would expose them one iteration late.
+        Only whole-prompt extends qualify, never a chunked or mixed batch.
         """
         if not self.async_prefill or self.session_bridge is not None:
             return False
@@ -5193,10 +5305,18 @@ class OmniScheduler(Generic[RequestDataT]):
             and not batch.decoding_reqs
             and not batch.is_prefill_only
             and not batch.return_logprob
-            and all(req.inflight_middle_chunks <= 0 for req in batch.reqs)
             # A beam leader's first selection must land before the next forward resolves its inputs.
             and all(req.beam_group is None for req in batch.reqs)
         )
+
+    def held_decode_batches(self) -> Iterable[ScheduleBatch]:
+        """Decode batches kept outside running_batch, whose live requests are in the decoding list."""
+        # note (ratish): a parked path's prefill batch and chunked requests sit in other lists and stay out.
+        for decode_path, state in (self.decode_batch_states or {}).items():
+            if decode_path != self.decode_path:
+                yield state.running_batch
+            else:
+                pass
 
     def pending_batches(self) -> Iterable[ScheduleBatch]:
         """Expose submitted batches to request lookup and cancellation."""
@@ -5207,9 +5327,9 @@ class OmniScheduler(Generic[RequestDataT]):
                     yield state.last_batch
                 else:
                     pass
-                if state.chunked_request is not None:
+                if state.chunked_reqs:
                     yield ScheduleBatch(
-                        reqs=[state.chunked_request], batch_is_full=False
+                        reqs=list(state.chunked_reqs), batch_is_full=False
                     )
                 else:
                     pass
@@ -5251,57 +5371,35 @@ class OmniScheduler(Generic[RequestDataT]):
     def resolve_and_process(
         self, batch, sched_output, pending_step, *, is_device_ready: bool = False
     ) -> None:
-        """Resolve a launched step and feed it to process_batch_result, after
-        dropping requests that already finished in an earlier step.
+        """Resolve a launched step and process it with the requests it was launched with.
 
-        Lookahead overrun: a request that finishes at step S is still present in
-        step S+1's (already-launched) batch — its S+1 output is discarded by the
-        collect's ``_cg_was_done`` skip, but upstream process_batch_result would
-        re-free its KV. So drop reqs that were ALREADY finished in an earlier
-        step (and their next_token_ids rows) from this lagged batch.
-
-        Crucially, snapshot finished-state BEFORE the resolve: a req that
-        finishes *during* this step's collect (e.g. an EOC finish, which
-        _mark_sampler_finished sets) must be KEPT so process_batch_result emits
-        it — only reqs finished in a *prior* step are the overrun to drop.
+        A request that finished or was retracted one step earlier is still in this
+        lagged batch and emits nothing; one that finishes during this step's collect emits.
         """
         if self.session_bridge is not None and not is_device_ready:
             self.wait_async_device(batch, pending_step)
         else:
             pass
-        # A request retracted at step S is still in step S+1's lagged batch;
-        # drop it like a prior-step finish so its KV is not re-freed.
-        pre_finished = [r.finished() or r.is_retracted for r in batch.reqs]
-        # rids finished/retracted in a prior step (overrun): suppress their emit
-        skip_rids = {batch.reqs[i].rid for i, was in enumerate(pre_finished) if was}
-        result = self.run_batch_resolve(
-            batch, sched_output, pending_step, skip_rids=skip_rids
-        )
+        # note (ratish): read before the resolve, which can finish a request of this step.
+        skip_rids = {
+            request.rid
+            for request in batch.reqs
+            if request.finished() or request.is_retracted
+        }
+        try:
+            result = self.run_batch_resolve(
+                batch, sched_output, pending_step, skip_rids=skip_rids
+            )
+        except Exception:
+            batch.drop_inflight_step()
+            raise
         if result is _FAILED_BATCH_RESULT:
             return
         elif self.async_prefill and batch.forward_mode.is_extend():
             self.emit_prefill_end_for_batch(batch)
         else:
             pass
-        keep = [i for i, was_finished in enumerate(pre_finished) if not was_finished]
-        if len(keep) < len(batch.reqs):
-            if result.next_token_ids is not None and keep:
-                idx = torch.tensor(keep, device=result.next_token_ids.device)
-                result.next_token_ids = result.next_token_ids[idx]
-            else:
-                pass
-            # Drop overrun reqs from the batch. NOT filter_batch(): batch is a
-            # ScheduleBatch.copy() which omits seq_lens (it carries only the
-            # fields process_batch_result needs). process_batch_result_decode
-            # zips batch.reqs with next_token_ids and uses Req attributes (not
-            # positional batch tensors), so trimming reqs in lockstep suffices.
-            batch.reqs = [batch.reqs[i] for i in keep]
-        else:
-            pass
-        if batch.reqs:
-            self.process_batch_result(batch, result)
-        else:
-            pass
+        self.process_batch_result(batch, result)
 
     def process_owned_async(self, pending_decode: PendingDecode) -> None:
         try:
@@ -5360,8 +5458,7 @@ class OmniScheduler(Generic[RequestDataT]):
         """Drop reqs finished OR retracted by the just-completed drain from the
         stale fast-path batch, so run_batch does not forward/finalize them again
         (double-free of already-freed KV). Returns the filtered batch, or None if
-        it empties. Mirrors the finished/is_retracted pre-drop in
-        _resolve_and_process; the fast path previously dropped only finished.
+        it empties.
 
         The dropped rows' step slots need no compensating free: the batch's
         prepare already advanced req.kv.kv_committed_len over them, and the
@@ -5477,11 +5574,12 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         while self.running:
+            self.increment_scheduler_iterations()
             self.process_admin_requests()
             recv_reqs = self.recv_requests()
             recv_reqs.extend(self.take_deferred_request_payloads())
             self.process_input_requests(recv_reqs)
-            if self._engine_paused:  # noqa: leading-underscore
+            if self.pause_state.paused:
                 self.process_admin_requests()
                 self.resolve_pending_async()
                 time.sleep(0.001)

@@ -1047,11 +1047,13 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
 ) -> None:
     """SGLang drafts through per-step biases, so a mirrored head draws its shaped
     block itself while every other head keeps SGLang's sampling."""
-    forwarded_heads: list[object] = []
+    forwarded_calls: list[tuple[object, bool]] = []
     monkeypatch.setattr(
         sglang_dspark_draft,
         "sample_draft_block",
-        lambda **kwargs: forwarded_heads.append(kwargs["markov_head"])
+        lambda **kwargs: forwarded_calls.append(
+            (kwargs["markov_head"], kwargs["sharded_accept"])
+        )
         or "sglang block",
     )
     monkeypatch.setattr(dspark_worker, "mirrored_draft_sampling_installed", False)
@@ -1081,6 +1083,7 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
         device=torch.device("cpu"),
         tp_sync=None,
         greedy_draft=False,
+        sharded_accept=True,
     )
 
     mirrored_block = sglang_dspark_draft.sample_draft_block(
@@ -1094,7 +1097,7 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
     assert mirrored_block.corrected_logits is shaped_logits
     assert mirrored_block.greedy_mask.tolist() == [False]
     assert other_block == "sglang block"
-    assert forwarded_heads == [other_head]
+    assert forwarded_calls == [(other_head, True)]
 
 
 def decode_step_worker(

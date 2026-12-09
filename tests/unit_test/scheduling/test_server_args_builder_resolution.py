@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.model_executor.cuda_graph_config import Backend
-from sglang.srt.utils import common as sglang_common
+from sglang.srt.utils import device as sglang_device
 
 from sglang_omni.scheduling.generation_batch_policy import (
     get_decode_cuda_graph_max_bs,
@@ -178,12 +178,12 @@ def test_gpu_compat_env_defaults_match_sglang_flashinfer_arch(
 ) -> None:
     monkeypatch.setattr(gpu_compat, "get_compute_capability", lambda *_: capability)
     monkeypatch.setattr(
-        sglang_common.torch.cuda, "get_device_capability", lambda *_: capability
+        sglang_device.torch.cuda, "get_device_capability", lambda *_: capability
     )
-    monkeypatch.setattr(sglang_common, "is_flashinfer_available", lambda: True)
+    monkeypatch.setattr(sglang_device, "is_flashinfer_available", lambda: True)
     # note (Junnan Li): setenv registers the key, so the value set_cuda_arch writes is undone.
     monkeypatch.setenv("FLASHINFER_CUDA_ARCH_LIST", "")
-    sglang_common.set_cuda_arch()
+    sglang_device.set_cuda_arch()
 
     assert get_gpu_compat_env_defaults({"FLASHINFER_USE_CUDA_NORM": "0"}) == {
         "FLASHINFER_CUDA_ARCH_LIST": os.environ["FLASHINFER_CUDA_ARCH_LIST"]

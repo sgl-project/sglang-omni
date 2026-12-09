@@ -81,9 +81,9 @@ It cannot be pinned even as a range: every published wheel requires `flashinfer_
 
 ```bash
 git clone https://github.com/sgl-project/sglang && cd sglang
-git checkout v0.5.23   # the pinned release
+git checkout v1.0.0   # the pinned release
 cd python && cp pyproject_xpu.toml pyproject.toml
-pip install -e . --no-build-isolation --extra-index-url https://download.pytorch.org/whl/xpu
+pip install -e . --no-build-isolation --extra-index-url https://download.pytorch.org/whl/xpu --extra-index-url https://docs.sglang.io/whl/xpu/
 pip install --no-deps xgrammar==0.1.33
 ```
 
@@ -851,6 +851,68 @@ curl -fS http://127.0.0.1:8000/v1/realtime/capabilities
 
 Streaming a 10 s recording through `benchmarks/eval/miburi_gesture_session.py` returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. The conversation does not yet keep up with its own clock on this card: the speech LM decodes eagerly, because PersonaPlex captures its decode graph on CUDA only, and the longest gap between consecutive reply frames was 382 to 408 ms over those starts against the 80 ms the frame clock allows, so the client's units were refused and resent until the session caught up. Treat MIBURI on XPU as usable for offline motion generation rather than live conversation until that decode graph lands.
 
+### ELLSA 2 (body and face motion stage, single XPU)
+
+Follow the [ELLSA 2 prerequisites](../cookbook/ellsa2.md#prerequisites) to download `tsinghua-ee/ELLSA2` and the style clip from `tsinghua-ee/ELLSA2_data`. The `ellsa2_motion` stage needs no XPU-specific configuration: the generator loads in bfloat16 and runs under bfloat16 autocast as on CUDA, the motion tokenizers stay in float32, and the filterbank and the conversion of decoded rotations to SMPL-H pose run on the CPU as on CUDA. `--ellsa2_motion.gpu` selects the stage's card.
+
+The bundled profile `qwen3-asr-qwen3-tts-base-clone-motion` puts every model on one H100, and its own commands start the three services on one card with `--mem-fraction-static` 0.30, 0.15 and 0.15. A fraction is a share of one card, so on a 23.91 GiB Arc Pro B60 the profile's 0.30 leaves the chat service 7.2 GiB, under Qwen3-4B's 7.5 GiB of weights, and it refuses to start with `Loaded weights leave no GPU memory for the KV cache under --mem-fraction-static=0.3. Raise --mem-fraction-static above 0.321`. Give each service a card of its own instead, with the launcher's own placement flag and 0.60 of that card, and start all four on the profile's ports before the cascade, which reuses a service already answering on its port. `--model-name` and `--served-model-name` keep the Hub names the profile's nodes ask for while the weights come from a local copy.
+
+```bash
+python -m sglang.launch_server \
+  --model-path /path/to/Qwen3-4B-Instruct-2507 \
+  --served-model-name Qwen/Qwen3-4B-Instruct-2507 \
+  --base-gpu-id 4 --mem-fraction-static 0.60 --port 8000
+
+sgl-omni serve \
+  --model-path /path/to/Qwen3-ASR-1.7B --model-name Qwen/Qwen3-ASR-1.7B \
+  --asr.gpu 5 --mem-fraction-static 0.60 --port 8002
+
+sgl-omni serve \
+  --model-path /path/to/Qwen3-TTS-12Hz-1.7B-Base --model-name Qwen/Qwen3-TTS-12Hz-1.7B-Base \
+  --config examples/configs/qwen3_tts_1_7b.yaml \
+  --tts_engine.gpu 6 --vocoder.gpu 6 --mem-fraction-static 0.60 --port 8005
+
+PYTHONPATH=. aligner-venv/bin/python examples/streaming_cascade/alignment_worker.py \
+  --model /path/to/Qwen3-ForcedAligner-0.6B --device cpu --language English --port 8010
+```
+
+At 0.60 the three services held 17.2, 15.7 and 16.7 GiB of their cards. The forced-alignment worker has no XPU path of its own and ran on the CPU, from the venv the [cookbook](../cookbook/ellsa2.md#prerequisites) creates for it.
+
+**Launch**
+
+```bash
+export ONEDNN_PRIMITIVE_CACHE_CAPACITY=4096
+python -m sglang_omni.cli serve \
+  --config examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone-motion/launch.yaml \
+  --enable-realtime --port 8765 \
+  --ellsa2_motion.factory.model_path /path/to/ELLSA2 \
+  --ellsa2_motion.factory.data_path /path/to/ELLSA2_data \
+  --ellsa2_motion.factory.max_open_sessions 3 \
+  --ellsa2_motion.gpu 2
+```
+
+The motion decoders are convolutions whose input grows over a Session's first 13 blocks, and oneDNN keeps 1024 compiled primitives by default, fewer than those shapes need. Left at the default, one Session's blocks took 806 to 1160 ms at p95 right after the stage started, against 302 to 330 ms with 4096.
+
+**Request**
+
+```bash
+curl -fS http://127.0.0.1:8765/v1/realtime/capabilities
+```
+
+**Expected result:** The response contains `"plugin_output_ports":[{"modality":"motion","format":"smplh_flame_motion","params":{"fps":30,"follows_replies":true,"reply_media_wait_ms":1000}}]`. With the services already answering, the server was ready 60 s after launch, 12 s of it the stage's warm-up, and the stage held 2.74 GiB of weights, 3.49 GiB reserved.
+
+On one Arc Pro B60 with the stage alone, `benchmarks/eval/ellsa2_streaming.py --device xpu:0` took 216 to 237 ms per block at p50 and 302 to 330 ms at p95 for one Session, and three Sessions kept every block inside its 0.8 s (p95 585 to 659 ms) while four fell behind by 1.2 to 1.6 s, so the launch above sets `max_open_sessions` to 3; the profile's 6 was measured on an H100. A block spends 57 percent of its time in the backbone, which runs the whole sequence once per generated step, and 21 percent in the audio encoder, which re-reads the whole history; both follow the reference and are not XPU-specific. Generating a block under inference mode rather than no-grad took those p50s from 231 and 227 ms to 212 and 208 ms in interleaved pairs, about 9 percent, with the codes and rows unchanged bit for bit. With those four services and the launch above, `benchmarks/eval/ellsa2_motion_e2e.py` passed 5 of 8 spoken questions and 3 of 3 barge-ins over `/v1/realtime`, and one question over `/v1/session`. Every block carried 24 frames with contiguous stamps, no run reported an error, a reply's first motion trailed its audio by 619 to 787 ms at the median, inside the port's 1000 ms, and the closing motion came 0.64 to 0.65 s after a barge-in. The three questions that failed failed only the benchmark's reply-coverage check, because motion is published for every 0.8 s block a reply touches and so ran 0.88 to 1.60 s past replies of 4.6 to 4.8 s; whether a reply crosses that one-block tolerance depends on where its length falls against the block boundaries.
+
+Precision, measured over 12 of the 138 test clips covering every duplex and semantic category, 25 blocks each. Given the same code history, XPU float32 reproduces the CPU's logits to 7e-4 and picks the same code at every one of the 32400 decisions, and XPU bfloat16 picks the same code at 94.5 percent of them. All 1778 disagreements sit where the reference's own top-1 to top-2 margin, 0.042 at the median and 0.79 at its largest, is smaller than the largest logit difference bfloat16 produced, 1.03; where the two agree that margin is 0.484 at the median. Because each block conditions on the codes before it, those flips compound: letting each configuration feed back its own choices leaves bfloat16 agreeing with float32 on about 6 percent of codes and with itself across processes on about 24 percent, while two bfloat16 runs given the same reference history still agree on 98.7 percent.
+
+What that divergence costs in motion is not settled by these measurements. Over those clips the decoded rows keep the root and legs at rest and stay finite, and bfloat16's mean pose amplitude (35.9 degrees against 34.5 in float32), median joint velocity, 99th-percentile acceleration, block-boundary velocity step and expression scale all fall inside the spread of the float32 runs, as does the median rotation distance to the clip's recorded motion (10.9 degrees at the upper body against 11.9). Pairwise, though, a bfloat16 run sits further from float32 than two bfloat16 runs sit from each other: pooled over every frame and moving joint, p50 11.4 to 11.8 degrees against 8.2 to 9.2, p90 34.0 to 35.1 against 29.6 to 33.4, p95 46.8 to 47.2 against 41.3 to 46.0, and that ordering holds on 10 of the 12 clips, while two float32 runs are bit-identical on 10 of 12. So bfloat16's distance from float32 is the same order as its own run-to-run spread but consistently larger, and float32's is not. No one has watched these clips rendered, and nothing here was compared against the reference implementation's own outputs, so treat the distribution figures as evidence that bfloat16 does not degrade these statistics, not as evidence that the difference is imperceptible.
+
+Neither precision is bit-reproducible on this card by default: oneDNN picks GEMM reduction orders that vary run to run once the sequence passes about five blocks. Across fresh processes, float32 free-running reproduced its own codes on 10 of the 12 clips and bfloat16 on none, at 24 percent code agreement. `torch.use_deterministic_algorithms(True, warn_only=True)` made bfloat16 reproduce bit for bit on all 12 clips across fresh processes, at 358 ms per block at p50 instead of 234, so reach for it when a run must be repeatable rather than leaving it on in serving.
+
+One difference is not a precision choice. The style clip is encoded at load by the motion tokenizers, in float32 on either device, and each code is the argmin of a distance the codebook computes as the sum of two squared norms and a matrix product; the encoder's convolutions differ between CPU and XPU by up to 1.2e-3, which flips 15 of the 32400 style codes those 12 clips carry, on 4 of the 12, all of them in the FLAME codebooks and none in the body or hands. Those codes head every block's history, so a flip changes the whole conversation: holding device, precision and audio fixed and swapping only the style codes left generated codes agreeing on 12 to 82 percent, with the pose tracking for a while and then diverging (rotation distance p95 10.9 to 53.4 degrees). It accounts for 4 of the 5 clips where free-running float32 differs between CPU and XPU; the fifth is a clip float32 does not reproduce against itself. `benchmarks/eval/ellsa2_parity.py --style-codes reference` holds the style fixed, but it reads a `<group_id>_style.npy` the harness only writes by running the reference implementation on `cuda:0`, and every mode compares against that run's `<group_id>.npz`, so it takes a CUDA run's outputs and will not run on this card alone.
+
+Every figure above is from one Arc Pro B60 and torch 2.14.0+xpu; there was no CUDA card here to measure against.
+
 ### Nemotron VoiceChat (speech-to-speech, two XPUs)
 
 Follow the [Nemotron VoiceChat prerequisites](../cookbook/nemotron_voicechat.md#prerequisites)
@@ -1128,7 +1190,7 @@ so concurrent requests raise throughput almost linearly.
 The bf16 AR backbone does not fit one 24 GB card, so `tts_engine` runs with TP=2. Its joint
 RoPE is sgl-kernel's SYCL JIT kernel, which needs `icpx` on `PATH`; add the compiler directory
 alone rather than sourcing `setvars.sh`. Its fp32 MoE routing needs the `sglang-kernel-xpu`
-wheel that SGLang v0.5.23 pins (0.5.0); sgl-kernel builds older than 0.3.0 fail with
+wheel that SGLang v1.0.0 pins (0.6.0); sgl-kernel builds older than 0.3.0 fail with
 `"fused_topk_softmax_kernel" not implemented for 'Float'`.
 **Launch**
 
