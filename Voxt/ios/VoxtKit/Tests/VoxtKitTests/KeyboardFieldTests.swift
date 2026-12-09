@@ -10,8 +10,8 @@ import Testing
         Setup(state: KeyboardModelTests.alive(.ready))
     }
 
-    private func answer(_ text: String, in s: Setup) {
-        s.publish(KeyboardModelTests.alive(.done, resultID: 7, result: text, command: 1))
+    private func answer(_ text: String, message: String = "", in s: Setup) {
+        s.publish(KeyboardModelTests.alive(.done, resultID: 7, result: text, message: message, command: 1))
     }
 
     @Test func undoRemovesOnlyTheInsertedCharacters() {
@@ -111,6 +111,43 @@ import Testing
         #expect(!s.model.canUndo && s.channel!.acknowledgedResultID() == 7)
     }
 
+    @Test func undoRemovesALongAnswerThroughATruncatedReadBack() {
+        let s = ready()
+        let text = "First sentence. Second sentence. Third one."
+        s.input.reportedBefore = "Third one." // the host cut the read-back at a sentence end
+        answer(text, in: s)
+        #expect(s.input.text == text && s.model.canUndo)
+        s.model.undo()
+        #expect(s.input.text == "" && s.input.deleted == text.count && !s.model.canUndo)
+    }
+
+    @Test func undoRemovesAnAnswerThroughAReadBackCutAtALineBreak() {
+        let s = ready()
+        let text = "First line\nSecond line"
+        s.input.reportedBefore = "Second line" // the host cut the read-back at the line break
+        answer(text, in: s)
+        #expect(s.input.text == text && s.model.canUndo)
+        s.model.undo()
+        #expect(s.input.text == "" && s.input.deleted == text.count)
+    }
+
+    @Test func undoAcceptsAReadBackThatShrinksLater() {
+        let s = ready()
+        answer("Hello world", in: s)
+        #expect(s.model.canUndo)
+        s.input.reportedBefore = "world" // a later read comes back cut short
+        s.model.undo()
+        #expect(s.input.text == "" && s.input.deleted == "Hello world".count)
+    }
+
+    @Test func aReadBackThatIsNotTheAnswersTailOffersNoUndo() {
+        let s = ready()
+        s.input.reportedBefore = "Second sentence." // not the answer's own end
+        answer("First sentence. Second sentence. Third one.", in: s)
+        #expect(s.input.text == "First sentence. Second sentence. Third one.")
+        #expect(!s.model.canUndo && s.channel!.acknowledgedResultID() == 7)
+    }
+
     @Test func movedCaretStillTypesAtTheNewCaret() {
         let s = ready()
         s.input.text = "ab"
@@ -139,5 +176,28 @@ import Testing
         answer("Hello", in: s)
         #expect(s.input.text == "Hello" && s.input.typed == ["Hello"])
         #expect(!s.model.canUndo && s.channel!.acknowledgedResultID() == 7)
+    }
+
+    @Test func theCaptionState() {
+        let s = ready()
+        #expect(s.model.caption == .speak)
+        s.model.press()
+        s.model.choice = .translate
+        #expect(s.model.caption == .choosing(.translate))
+        s.model.cancel()
+        #expect(s.model.caption == .speak)
+        answer("Word", in: s)
+        #expect(s.model.caption == .undo)
+    }
+
+    @Test func aWarningShowsTheUndoBesideIt() {
+        let s = ready()
+        answer("It worked.", message: "Add the key", in: s)
+        #expect(s.input.text == "It worked." && s.model.canUndo)
+        #expect(s.model.caption == .warning("Add the key", undo: true))
+        s.publish(KeyboardModelTests.alive(.failed, resultID: 7, message: "No speech was heard.", command: 1))
+        #expect(s.model.caption == .warning("No speech was heard.", undo: true))
+        s.model.undo()
+        #expect(s.input.text == "" && s.model.caption == .warning("No speech was heard.", undo: false))
     }
 }
