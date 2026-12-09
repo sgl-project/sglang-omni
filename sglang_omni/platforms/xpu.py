@@ -18,7 +18,6 @@ XPU_JOINT_ROTARY_DIMENSIONS = (64, 80, 96, 128, 256, 512)
 if TYPE_CHECKING:
     from sglang.srt.configs.model_config import ModelConfig
     from sglang.srt.server_args import ServerArgs
-    from torch.nn.attention import SDPBackend
 
     from sglang_omni.pipeline.stage_workers import StageLaunchConfig
     from sglang_omni.platforms.device_graph import DeviceGraphBackend
@@ -85,6 +84,11 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
     def decodes_draft_synchronously(self) -> bool:
         return True
 
+    def enable_compiled_dit_flow_graph(self) -> bool:
+        # Note (polisettyvarma): on a B60 the graphs replay no faster than the
+        # compiled DiT, and capture adds ~55 s of startup and ~1.3 GiB.
+        return False
+
     def supports_fp8_moe(self) -> bool:
         return False
 
@@ -106,13 +110,6 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
         from sglang.srt.model_executor.cuda_graph_config import Backend
 
         return Backend.FULL
-
-    def get_graph_capture_sdpa_backends(self) -> tuple["SDPBackend", ...]:
-        """Efficient attention is left out: XPU reaches math before its
-        unsupported efficient branch, so naming it changes nothing."""
-        from torch.nn.attention import SDPBackend
-
-        return (SDPBackend.FLASH_ATTENTION, SDPBackend.MATH)
 
     def supports_graph_captured_fft(self) -> bool:
         return False
