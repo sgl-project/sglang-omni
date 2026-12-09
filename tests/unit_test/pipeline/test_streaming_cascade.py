@@ -204,7 +204,7 @@ async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_p
             )
         # A completed speech prompts nothing, so each utterance took one prompt, and the second read the first call's answer.
         assert len(messages) == 2
-        assert words == ["Hello", "world."] * 2
+        assert words == ["Hello", "world"] * 2
         assert [message["role"] for message in messages[1]] == [
             "system",
             "user",
@@ -214,7 +214,15 @@ async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_p
         ]
         assert messages[1][3]["content"] == '{"status": "completed"}'
         arguments = messages[1][2]["tool_calls"][0]["function"]["arguments"]
-        assert yaml.safe_load(arguments) == {"text": "Hello world."}
+        assert yaml.safe_load(arguments) == {
+            "text": "Hello world",
+            "screen": "Full details.",
+        }
+        assert [
+            (o.turn, o.payload["text"])
+            for o in session.outputs
+            if control_type(o) == "reply.screen"
+        ] == [(1, "Full details."), (2, "Full details.")]
         replies = [
             (control_type(o), o.turn)
             for o in session.outputs
@@ -233,7 +241,7 @@ async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_p
                 captions[o.turn] = captions.get(o.turn, "") + o.payload["text"]
             else:
                 pass
-        assert captions == {1: "Hello world.", 2: "Hello world."}
+        assert captions == {1: "Hello world", 2: "Hello world"}
         assert [
             request.get("tool_choice")
             for request in backend_requests
