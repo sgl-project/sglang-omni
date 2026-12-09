@@ -51,6 +51,7 @@ MAX_BUFFERED_RECEIVE_BYTES_DURING_GENERATION = (
 )
 SENTENCE_BOUNDARIES = frozenset(".!?。！？")
 CLAUSE_BOUNDARIES = frozenset(".!?。！？,，;；")
+NUMBER_SEPARATORS = frozenset(".,")
 SUPPORTED_SPLIT_GRANULARITIES = frozenset({"sentence", "clause"})
 SESSION_CONFIG_ENVELOPE_KEYS = frozenset({"type", "session"})
 
@@ -514,6 +515,17 @@ class SpeechWebSocketSession:
         segments: list[str] = []
         start = 0
         for index, char in enumerate(self.buffer):
+            # note (Dundy Pasupuleti): a separator after a digit can belong to a number such as 3.50 or 1,000, so the next character decides.
+            if char in NUMBER_SEPARATORS and self.buffer[index - 1 : index].isdigit():
+                next_char = self.buffer[index + 1 : index + 2]
+                if not next_char:
+                    break
+                elif next_char.isdigit():
+                    continue
+                else:
+                    pass
+            else:
+                pass
             if char in boundaries:
                 segment = self.buffer[start : index + 1].strip()
                 if segment:
