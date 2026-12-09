@@ -13,9 +13,6 @@ from typing_extensions import NotRequired
 
 SESSION_METADATA_KEY: Literal["omni_session"] = "omni_session"
 TENTATIVE_BARGE_IN_METADATA_KEY: Literal["tentative_barge_in"] = "tentative_barge_in"
-TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY: Literal["tentative_barge_in_context"] = (
-    "tentative_barge_in_context"
-)
 GRAPH_INPUT = "input"
 # Note (Junnan Li): msgspec encodes bytes as base64 text by default; keep them native on both sides.
 BUILTIN_TYPES = (bytes,)

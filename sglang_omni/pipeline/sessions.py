@@ -28,7 +28,6 @@ from sglang_omni.proto import OmniRequest, StreamMessage
 from sglang_omni.proto.session import (
     DEFAULT_MAX_OUTPUT_LEAD_MS,
     SESSION_METADATA_KEY,
-    TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY,
     TENTATIVE_BARGE_IN_METADATA_KEY,
     OutputChunk,
     SessionGraph,
@@ -311,16 +310,11 @@ class CoordinatorSessions:
         if isinstance(request, OmniRequest) and (
             SESSION_METADATA_KEY in request.metadata
             or TENTATIVE_BARGE_IN_METADATA_KEY in request.metadata
-            or TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY in request.metadata
         ):
             key = (
                 SESSION_METADATA_KEY
                 if SESSION_METADATA_KEY in request.metadata
-                else (
-                    TENTATIVE_BARGE_IN_METADATA_KEY
-                    if TENTATIVE_BARGE_IN_METADATA_KEY in request.metadata
-                    else TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY
-                )
+                else TENTATIVE_BARGE_IN_METADATA_KEY
             )
             raise ValueError(f"request metadata key {key!r} is reserved")
         else:

@@ -108,13 +108,7 @@ class TentativeBargeInPolicy:
         if is_complete:
             self.current_group = None
             if group.has_nonempty_final:
-                if (
-                    self.latest_confirmed_group_id is None
-                    or group.group_id > self.latest_confirmed_group_id
-                ):
-                    self.latest_confirmed_group_id = group.group_id
-                else:
-                    pass
+                self.latest_confirmed_group_id = group.group_id
             else:
                 pass
         else:

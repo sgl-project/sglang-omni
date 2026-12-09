@@ -107,7 +107,16 @@ class Node:
             OmniRequest(
                 None,
                 params=params or {},
-                metadata={TENTATIVE_BARGE_IN_METADATA_KEY: tentative_barge_in},
+                metadata=(
+                    {
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {
+                            "reply_owner": "dialog",
+                            "transcript_source": "asr",
+                        }
+                    }
+                    if tentative_barge_in
+                    else {}
+                ),
             ),
         )
 

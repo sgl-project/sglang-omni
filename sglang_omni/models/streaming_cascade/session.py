@@ -14,7 +14,6 @@ from sglang_omni.models.streaming_cascade.config import ComponentGraphConfig
 from sglang_omni.models.streaming_cascade.dialog import Dialog
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
-    TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY,
     TENTATIVE_BARGE_IN_METADATA_KEY,
     ResourceUsage,
     SessionIdentity,
@@ -50,17 +49,15 @@ class ComponentSession:
         self,
         name: str,
         settings: ComponentGraphConfig,
-        tentative_barge_in: bool = False,
         tentative_barge_in_context: TentativeBargeInContext | None = None,
     ) -> None:
         self.name = name
         self.settings = settings
         self.component = COMPONENTS.build(settings.node(name).component)
         self.component.place(settings, name)
-        self.tentative_barge_in = tentative_barge_in
         self.tentative_barge_in_context = tentative_barge_in_context
         if isinstance(self.component, Dialog):
-            self.component.tentative_barge_in = tentative_barge_in
+            self.component.tentative_barge_in = tentative_barge_in_context is not None
         else:
             pass
         self.queue: asyncio.Queue[tuple[TimedChunk, asyncio.Future[None]] | None] = (
@@ -156,11 +153,11 @@ class ComponentSession:
         )
         current = self.settings.node(self.name).component
         updated = settings.node(self.name).component
-        if self.tentative_barge_in:
-            assert self.tentative_barge_in_context is not None
+        context = self.tentative_barge_in_context
+        if context is not None:
             if not settings.supports_tentative_barge_in_contract(
-                self.tentative_barge_in_context["reply_owner"],
-                self.tentative_barge_in_context["transcript_source"],
+                context["reply_owner"],
+                context["transcript_source"],
             ):
                 raise ValueError(
                     "component configuration must preserve the admitted tentative barge-in contract"
@@ -190,7 +187,9 @@ class ComponentSession:
             replacement = COMPONENTS.build(settings.node(self.name).component)
             replacement.place(settings, self.name)
             if isinstance(replacement, Dialog):
-                replacement.tentative_barge_in = self.tentative_barge_in
+                replacement.tentative_barge_in = (
+                    self.tentative_barge_in_context is not None
+                )
             else:
                 pass
             replacement.adopt(self.component)
@@ -253,10 +252,9 @@ class ComponentHooks(SessionHooks):
             self.sessions[session_identity] = ComponentSession(
                 self.name,
                 self.settings.apply(dict(request.params)),
-                request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY) is True,
                 cast(
                     TentativeBargeInContext | None,
-                    request.metadata.get(TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY),
+                    request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY),
                 ),
             )
 

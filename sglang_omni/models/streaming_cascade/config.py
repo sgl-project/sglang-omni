@@ -566,14 +566,23 @@ class ComponentGraphConfig(BaseModel):
             return False
         else:
             pass
+        return self.transcript_sources(reply_owner) == [transcript_source]
+
+    def transcript_sources(
+        self,
+        consumer: str,
+        edges: Mapping[str, frozenset[str] | None] | None = None,
+    ) -> list[str]:
+        """The transcript producers accepted by this consumer's declared edges."""
+        consumer_edges = self.node(consumer).edges() if edges is None else edges
         produced = self.produced_formats()
         transcript_sources = [
             source
-            for source, accepted in dialog.edges().items()
+            for source, accepted in consumer_edges.items()
             if (accepted is None or TRANSCRIPT_FORMAT in accepted)
             and TRANSCRIPT_FORMAT in produced.get(source, frozenset())
         ]
-        return transcript_sources == [transcript_source]
+        return transcript_sources
 
     def apply(self, update: Mapping[str, object]) -> "ComponentGraphConfig":
         """Merge a realtime-standard update into these settings.
@@ -910,8 +919,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         boundary_source = boundary_sources[0]
         dialog = dialog_nodes[0]
         components = self.component_graph()
-        transcript_sources = self.conversation_transcript_sources(
-            graph, dialog, components
+        transcript_sources = components.transcript_sources(
+            dialog, graph.nodes[dialog].edges()
         )
         if len(transcript_sources) != 1:
             return None
@@ -983,20 +992,6 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             return None
         else:
             return sources
-
-    def conversation_transcript_sources(
-        self,
-        graph: SessionGraph,
-        dialog: str,
-        components: ComponentGraphConfig,
-    ) -> list[str]:
-        produced = components.produced_formats()
-        return [
-            source
-            for source, accepted in graph.nodes[dialog].edges().items()
-            if (accepted is None or TRANSCRIPT_FORMAT in accepted)
-            and TRANSCRIPT_FORMAT in produced.get(source, frozenset())
-        ]
 
     def component_graph(self) -> ComponentGraphConfig:
         """Validate component options, formats and publication at configuration time."""

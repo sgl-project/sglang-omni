@@ -29,7 +29,6 @@ from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest
 from sglang_omni.proto.session import (
     GRAPH_INPUT,
-    TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY,
     TENTATIVE_BARGE_IN_METADATA_KEY,
     ControlEdge,
     OutputChunk,
@@ -637,14 +636,10 @@ class SessionGraphRunner(CoordinatorSessions):
             )
         else:
             pass
-        recovery_enabled = tentative_barge_in_sources is not None
-        recovery_metadata: dict[str, object] = {
-            TENTATIVE_BARGE_IN_METADATA_KEY: recovery_enabled
-        }
-        if recovery_enabled:
+        recovery_metadata: dict[str, object] = {}
+        if tentative_barge_in_sources is not None:
             assert graph.reply_owner is not None
-            assert tentative_barge_in_sources is not None
-            recovery_metadata[TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY] = {
+            recovery_metadata[TENTATIVE_BARGE_IN_METADATA_KEY] = {
                 "reply_owner": graph.reply_owner,
                 "transcript_source": tentative_barge_in_sources.transcript_source,
             }
@@ -1296,7 +1291,7 @@ class SessionGraphRunner(CoordinatorSessions):
             if target_name in (sources.transcript_source, graph.graph.reply_owner):
                 return chunk
             else:
-                fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS
+                pass
         elif (
             source_name == sources.transcript_source
             and chunk.format == TRANSCRIPT_FORMAT
@@ -1305,15 +1300,15 @@ class SessionGraphRunner(CoordinatorSessions):
             if target_name == graph.graph.reply_owner:
                 return chunk
             else:
-                fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS
+                pass
         elif source_name == graph.graph.reply_owner and (
             chunk.format == MESSAGES
             or control_type(chunk) in (TURN_QUEUED, TURN_STARTED)
         ):
-            fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS
+            pass
         else:
             return chunk
-        if fields.isdisjoint(chunk.payload):
+        if TENTATIVE_BARGE_IN_INTERNAL_FIELDS.isdisjoint(chunk.payload):
             return chunk
         else:
             return replace(
@@ -1321,7 +1316,7 @@ class SessionGraphRunner(CoordinatorSessions):
                 payload={
                     key: value
                     for key, value in chunk.payload.items()
-                    if key not in fields
+                    if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
                 },
             )
 

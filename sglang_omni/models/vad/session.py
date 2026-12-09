@@ -219,7 +219,7 @@ class VADHooks(SessionHooks):
         self.sessions[session_identity] = DetectorSession(
             detector=self.new_detector(config),
             tentative_barge_in=(
-                request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY, False) is True
+                request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY) is not None
             ),
             is_enabled=not (
                 "turn_detection" in request.params

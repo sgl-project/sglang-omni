@@ -39,7 +39,6 @@ from sglang_omni.pipeline.tentative_barge_in import TentativeBargeInPolicy
 from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
-    TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY,
     TENTATIVE_BARGE_IN_METADATA_KEY,
     ControlEdge,
     DataEdge,
@@ -1404,7 +1403,11 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
         (
             "supported-override",
             eligible_graph,
-            OmniRequest(None, {"nodes": {"asr": {"language": "en"}}}),
+            OmniRequest(
+                None,
+                {"nodes": {"asr": {"language": "en"}}},
+                {"client_tag": "preserved"},
+            ),
             True,
             True,
         ),
@@ -1436,17 +1439,20 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             tentative_barge_in=opted_in,
         )
         runtime = runner.graphs[identity.id]
-        assert (
-            runtime.tentative_barge_in_policy is not None,
-            opened_requests[session_id].metadata[TENTATIVE_BARGE_IN_METADATA_KEY],
-        ) == (expected, expected)
+        assert (runtime.tentative_barge_in_policy is not None) is expected
         assert (runtime.tentative_barge_in_sources is not None) is expected
-        assert (
-            opened_requests[session_id].metadata.get(
-                TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY
-            )
-            == {"reply_owner": "dialog", "transcript_source": "asr"}
-        ) is expected
+        metadata = opened_requests[session_id].metadata
+        if session_id == "supported-override":
+            assert metadata["client_tag"] == "preserved"
+        else:
+            pass
+        if expected:
+            assert metadata[TENTATIVE_BARGE_IN_METADATA_KEY] == {
+                "reply_owner": "dialog",
+                "transcript_source": "asr",
+            }
+        else:
+            assert TENTATIVE_BARGE_IN_METADATA_KEY not in metadata
 
     with pytest.raises(ValueError, match="unknown cascade settings"):
         await runner.open_graph(
@@ -1456,17 +1462,6 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             session_id="invalid-settings",
             tentative_barge_in=True,
         )
-
-
-def test_component_recovery_context_metadata_remains_reserved() -> None:
-    runner = NodeOutputsRunner([])
-    request = OmniRequest(
-        None,
-        metadata={TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY: {"reply_owner": "dialog"}},
-    )
-
-    with pytest.raises(ValueError, match="reserved"):
-        runner.reject_session_metadata(request)
 
 
 def automatic_final(
@@ -1669,88 +1664,69 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
     graph.inboxes["vad"] = NodeInbox()
     graph.inboxes["asr"] = NodeInbox()
 
+    bind_reply(runner, dialog, 7)
+    runner.node_outputs = [dialog.outputs[-1][0]]
+    await runner.route_graph_outputs(graph, "dialog")
+    initial_dialog_outputs = len(dialog.outputs)
+
     runner.emit_session_output(
         boundary,
         "speech-start",
         0,
-        control_chunk(
-            SPEECH_STARTED,
-            t_ms=100,
-            **{
-                SPEECH_ID: 1,
-                TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
-                TENTATIVE_BARGE_IN_REPLY_TURN: 7,
-                TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 9,
-            },
-        ),
+        control_chunk(SPEECH_STARTED, t_ms=100, **{SPEECH_ID: 1}),
     )
     boundary_output = boundary.outputs[-1][0]
-    runner.node_outputs = [boundary_output]
-    await runner.route_graph_outputs(graph, "vad")
-    expected_public = {
+    assert boundary_output.payload == {
         "type": SPEECH_STARTED,
         "t_ms": 100,
-    }
-    expected_internal = {
-        **expected_public,
         SPEECH_ID: 1,
         TENTATIVE_BARGE_IN_GROUP_ID: 1,
-        TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
-        TENTATIVE_BARGE_IN_REPLY_TURN: 7,
-        TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 9,
+    }
+    runner.node_outputs = [boundary_output]
+    await runner.route_graph_outputs(graph, "vad")
+    internal_boundary = {"type": SPEECH_STARTED, "t_ms": 100, SPEECH_ID: 1}
+    assert graph.inboxes["asr"].queued[-1][1].payload == {
+        **internal_boundary,
+        TENTATIVE_BARGE_IN_GROUP_ID: 1,
     }
     assert (
-        boundary_output.payload
+        graph.inboxes["dialog"].queued[-1][1].payload
         == graph.inboxes["asr"].queued[-1][1].payload
-        == graph.inboxes["dialog"].queued[-1][1].payload
-        == expected_internal
     )
 
     public_boundary, _, _ = graph.outputs.get_nowait()
-    assert (
-        public_boundary.payload
-        == graph.inboxes["listener"].queued[-1][1].payload
-        == expected_public
-    )
+    public_boundary_payload = {"type": SPEECH_STARTED, "t_ms": 100}
+    assert public_boundary.payload == public_boundary_payload
+    assert graph.inboxes["listener"].queued[-1][1].payload == public_boundary_payload
 
     image = b"\xff\xd8 recovery frame"
     final = automatic_final(1, "What is the weather", "English")
-    final = replace(
-        final,
-        payload={
-            **final.payload,
-            "image": image,
-            TENTATIVE_BARGE_IN_REPLY_TURN: 7,
-            TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 9,
-        },
-    )
+    final = replace(final, payload={**final.payload, "image": image})
     runner.emit_session_output(transcript, "final", 1, final)
     transcript_output = transcript.outputs[-1][0]
     runner.node_outputs = [transcript_output]
     await runner.route_graph_outputs(graph, "asr")
     dialog_final = graph.inboxes["dialog"].queued[-1][1]
-    expected_public = {
+    assert dialog_final.payload == {
+        "text": "What is the weather",
+        "is_final": True,
+        "language": "English",
+        "image": image,
+        SPEECH_ID: 1,
+        TENTATIVE_BARGE_IN_GROUP_ID: 1,
+        TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
+        TENTATIVE_BARGE_IN_REPLY_TURN: 7,
+    }
+
+    public_transcript, _, _ = graph.outputs.get_nowait()
+    public_transcript_payload = {
         "text": "What is the weather",
         "is_final": True,
         "language": "English",
         "image": image,
     }
-    expected_internal = {
-        **expected_public,
-        SPEECH_ID: 1,
-        TENTATIVE_BARGE_IN_GROUP_ID: 1,
-        TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
-        TENTATIVE_BARGE_IN_REPLY_TURN: 7,
-        TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 9,
-    }
-    assert transcript_output.payload == dialog_final.payload == expected_internal
-
-    public_transcript, _, _ = graph.outputs.get_nowait()
-    assert (
-        public_transcript.payload
-        == graph.inboxes["listener"].queued[-1][1].payload
-        == expected_public
-    )
+    assert public_transcript.payload == public_transcript_payload
+    assert graph.inboxes["listener"].queued[-1][1].payload == public_transcript_payload
 
     automatic_dialog = build({"kind": "dialog"})
     automatic_dialog.tentative_barge_in = True
@@ -1761,32 +1737,35 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
             dialog_final,
         ],
     )
-    queued, started, _ = outputs
+    queued, started, prompt = outputs
     assert control_type(queued) == TURN_QUEUED
     assert control_type(started) == TURN_STARTED
     assert prompt.format == MESSAGES
+    assert queued.payload[TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID] == 1
+    assert started.payload[TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID] == 1
+    assert prompt.payload[TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID] == 1
 
-    private_dialog_fields = {
-        SPEECH_ID: 1,
-        TENTATIVE_BARGE_IN_GROUP_ID: 1,
-        TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
-        TENTATIVE_BARGE_IN_REPLY_TURN: 1,
-        TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 1,
-    }
-    routed_outputs = [
-        replace(event, payload={**event.payload, **private_dialog_fields})
-        for event in outputs
-    ]
-    for seq, event in enumerate(routed_outputs):
+    for seq, event in enumerate(outputs, start=initial_dialog_outputs):
         runner.emit_session_output(dialog, f"dialog-{seq}", seq, event)
     else:
         pass
 
-    runner.node_outputs = [output for output, _ in dialog.outputs]
+    runner.node_outputs = [
+        output for output, _ in list(dialog.outputs)[initial_dialog_outputs:]
+    ]
     await runner.route_graph_outputs(graph, "dialog")
 
-    public_queued, _, _ = graph.outputs.get_nowait()
-    assert public_queued.payload == {"type": TURN_QUEUED}
+    public_outputs = []
+    while not graph.outputs.empty():
+        public_outputs.append(graph.outputs.get_nowait()[0])
+    assert [control_type(output) for output in public_outputs] == [
+        TURN_QUEUED,
+        TURN_STARTED,
+    ]
+    assert all(
+        TENTATIVE_BARGE_IN_INTERNAL_FIELDS.isdisjoint(output.payload)
+        for output in public_outputs
+    )
 
     [target, delivered, *_] = runner.control_calls[0]
     assert len(runner.control_calls) == 1
@@ -1794,11 +1773,8 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
     assert delivered.turn == started.turn
     assert delivered.payload == {"type": TURN_STARTED}
 
-    expected_prompt = dict(routed_outputs[-1].payload)
-    for field in TENTATIVE_BARGE_IN_INTERNAL_FIELDS:
-        expected_prompt.pop(field, None)
-    else:
-        pass
+    expected_prompt = dict(prompt.payload)
+    expected_prompt.pop(TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID)
     image_url = "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")
     assert expected_prompt["messages"][-1]["image_url"] == image_url
     assert graph.inboxes["speaker"].queued[-1][1].payload == expected_prompt

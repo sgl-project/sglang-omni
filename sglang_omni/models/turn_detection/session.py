@@ -137,7 +137,7 @@ class TurnDetectionHooks(SessionHooks):
             detector_session=DetectorSession(
                 detector=self.new_detector(detector_config),
                 tentative_barge_in=(
-                    request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY, False) is True
+                    request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY) is not None
                 ),
                 is_enabled=mode is not None,
             ),
