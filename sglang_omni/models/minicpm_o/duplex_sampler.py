@@ -122,6 +122,10 @@ def duplex_sample_batch(
     vocab_size = undecided_logits.shape[-1]
 
     def stage_noise(rows: list[int], stage_index: int) -> torch.Tensor:
+        if all(thinker_states[row].noise_seed is None for row in rows):
+            return torch.empty(len(rows), vocab_size, device=device).exponential_()
+        else:
+            pass
         return torch.stack(
             [
                 unit_step_noise(
@@ -275,7 +279,9 @@ def verify_drafts(
         start = len(copies)
         for position in range(len(verification.draft_token_ids) + 1):
             copies.append(
-                replace(state, generated_history=list(history), is_turn_ended=is_turn_ended)
+                replace(
+                    state, generated_history=list(history), is_turn_ended=is_turn_ended
+                )
             )
             steps.append(verification.generation_step + position)
             forced.append(verification.is_listen_forced)
@@ -309,7 +315,10 @@ def verify_drafts(
         is_consistent = True
         for position in range(end - start):
             token_id = token_ids[start + position]
-            if position == len(draft_token_ids) or token_id != draft_token_ids[position]:
+            if (
+                position == len(draft_token_ids)
+                or token_id != draft_token_ids[position]
+            ):
                 break
             elif copies[start + position].generated_history[-1:] != [token_id]:
                 is_consistent = False
@@ -418,6 +427,7 @@ def unit_step_noise(
     device: torch.device,
 ) -> torch.Tensor:
     """The Exp(1) draws for one sampler stage at a session's unit and step."""
+    assert thinker_state.noise_seed is not None, "seeded noise needs a session seed"
     generator = generators.get(device)
     if generator is None:
         generator = torch.Generator(device=device)

@@ -42,7 +42,8 @@ class MiniCPMOThinkerSessionState:
     speech_detector: StatelessVAD
     drain_units_left: int = 0
     force_listen_counter: int = 0
-    noise_seed: int = 0
+    # note (bianyutong): Only a session whose drafts are verified needs the draft and the verify to share draws; None takes one unseeded draw per batch.
+    noise_seed: int | None = None
     # note (bianyutong): Audio units built so far; images and controls share the chunk sequence, so the sampler noise counts units here.
     built_unit_count: int = 0
     generated_history: list[int] = field(default_factory=list)

@@ -155,11 +155,15 @@ class ThinkerAdapter(ARSessionAdapter):
                 }
             ),
             speech_detector=StatelessVAD(),
-            noise_seed=int.from_bytes(
-                sha256(
-                    f"{self.random_seed}:{session_identity.open_index}:{session_identity.id}".encode()
-                ).digest()[:NOISE_SEED_BYTES],
-                "big",
+            noise_seed=(
+                int.from_bytes(
+                    sha256(
+                        f"{self.random_seed}:{session_identity.open_index}:{session_identity.id}".encode()
+                    ).digest()[:NOISE_SEED_BYTES],
+                    "big",
+                )
+                if self.is_draft_enabled
+                else None
             ),
         )
 
