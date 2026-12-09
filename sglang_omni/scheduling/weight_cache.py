@@ -72,18 +72,19 @@ class StagingRing:
 
     def __init__(self, device: torch.device) -> None:
         self.device = device
+        self.device_module = torch.get_device_module(device)
         self.lock = threading.Lock()
         self.buffers = [
             torch.empty(SHARD_BYTES, dtype=torch.uint8, pin_memory=True)
             for _ in range(2)
         ]
-        self.stream = torch.cuda.Stream(device=device)
-        self.events = [torch.cuda.Event() for _ in self.buffers]
+        self.stream = self.device_module.Stream(device=device)
+        self.events = [self.device_module.Event() for _ in self.buffers]
         self.next_buffer = 0
 
     def restore(self, storages: list[torch.Tensor], chunks: list[StorageChunk]) -> None:
-        compute_stream = torch.cuda.current_stream(self.device)
-        with self.lock, torch.cuda.stream(self.stream):
+        compute_stream = self.device_module.current_stream(self.device)
+        with self.lock, self.device_module.stream(self.stream):
             self.stream.wait_stream(compute_stream)
             for chunk in chunks:
                 index = self.next_buffer

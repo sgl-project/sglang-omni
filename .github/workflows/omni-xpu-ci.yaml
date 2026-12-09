@@ -98,6 +98,7 @@ jobs:
               - 'tests/unit_test/models/test_ellsa2_xpu.py'
               - 'tests/unit_test/benchmarks/test_ellsa2_parity.py'
               - 'tests/unit_test/fixtures/ellsa2.py'
+              - 'tests/unit_test/minimax_music3/test_serial_offload.py'
               - 'tests/unit_test/ming3_tts/**'
               - 'tests/unit_test/dots_tts/**'
               - 'tests/unit_test/ming3_audio/**'
@@ -318,6 +319,8 @@ jobs:
               tests/unit_test/firered_tts3/test_flow_graph.py \
               tests/unit_test/firered_tts3/test_request_builders.py \
               tests/unit_test/firered_tts3/test_vocoder.py \
+              tests/unit_test/minimax_music3/test_serial_offload.py::test_offload_cycles_release_physical_memory_and_keep_weight_addresses \
+              tests/unit_test/minimax_music3/test_serial_offload.py::test_sleep_waits_for_compute_on_another_stream \
               tests/unit_test/ming3_tts/test_ming3_tts_runtime.py \
               tests/unit_test/dots_tts/test_flow_head.py \
               tests/unit_test/dots_tts/test_tail.py \
