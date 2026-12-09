@@ -276,6 +276,7 @@ def test_cpu_bootstrap_restores_the_rank_cores_of_the_stage_thread(
         "get_cpu_ids_by_node",
         lambda: [",".join(str(cpu) for cpu in sorted(rank_cpu_ids)), "0"],
     )
+    stage_intraop_threads = torch.get_num_threads()
 
     try:
         with pytest.raises(StopAfterModelWorker):
@@ -284,8 +285,10 @@ def test_cpu_bootstrap_restores_the_rank_cores_of_the_stage_thread(
                 gpu_id=0,
             )
         assert os.sched_getaffinity(0) == rank_cpu_ids
+        assert torch.get_num_threads() <= len(rank_cpu_ids)
     finally:
         os.sched_setaffinity(0, stage_cpu_ids)
+        torch.set_num_threads(stage_intraop_threads)
 
 
 def test_cpu_model_runner_stages_unpinned_host_buffers() -> None:
