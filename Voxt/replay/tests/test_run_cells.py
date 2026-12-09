@@ -164,10 +164,104 @@ class SettleTest(unittest.TestCase):
         self.assertEqual(run_cells.settle_of(plan, {"settle_s": 0}), 0)
 
 
+class FaultTest(unittest.TestCase):
+    """run_cell with the apps, the sink and the driver replaced by fakes; the fake
+    driver writes a row per segment and exits 2 at the segment set as fault_on."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self.calls = []
+        self.fault_on = None
+        self.plan = {
+            "driver": "replay-driver",
+            "sink_app": "ReplaySink.app",
+            "settle_s": 3,
+            "systems": {
+                "app": {
+                    "app": "/Applications/App.app",
+                    "family": "other",
+                    "key": "right_option",
+                    "trigger": "toggle",
+                    "presses": 1,
+                }
+            },
+        }
+        self.manifest = [
+            {"id": f"s{i}", "wav": f"/x/s{i}.wav", "lang": "en"} for i in range(6)
+        ]
+        fakes = {
+            "default_input": lambda driver: run_cells.INPUT,
+            "input_uid": lambda driver: "BlackHole2ch_UID",
+            "quit_all": lambda plan: self.calls.append("quit"),
+            "reset_settings": lambda saved: None,
+            "configure": lambda system, block, uid: {},
+            "info": lambda app: {
+                "CFBundleIdentifier": "app",
+                "CFBundleExecutable": "App",
+            },
+            "sha256": lambda path: "0",
+            "run": lambda cmd, check=False: self.calls.append("launch"),
+            "start_sink": lambda sink_app, sink_log: self.calls.append("sink") or True,
+            "drive": self.drive,
+            "LAUNCH_WAIT_S": 0,
+        }
+        for name, fake in fakes.items():
+            patcher = patch.object(run_cells, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def drive(self, plan, system, cell_dir, manifest, out, sink_log):
+        self.calls.append(f"drive {manifest.name}")
+        finished = run_cells.finished_ids(out)
+        with out.open("a") as f:
+            for line in manifest.read_text().splitlines():
+                segment = json.loads(line)["id"]
+                if segment in finished:
+                    continue
+                fault = segment == self.fault_on
+                f.write(json.dumps({"id": segment, "driver_fault": fault}) + "\n")
+                if fault:
+                    self.fault_on = None
+                    return 2
+        return 0
+
+    def run_cell(self):
+        return run_cells.run_cell(
+            self.plan, self.root, self.manifest, "app", "en", None, []
+        )
+
+    def test_a_fault_stops_the_cell_and_the_next_start_warms_up_a_fresh_app(self):
+        self.fault_on = "s4"
+        done, message = self.run_cell()
+        self.assertFalse(done)
+        self.assertEqual(message, "4/6 segments, stopped at driver exit 2")
+        start = ["quit", "launch", "sink", "drive warmup-manifest.jsonl"]
+        self.assertEqual(self.calls, start + ["drive manifest.jsonl"])
+        self.calls.clear()
+        self.assertEqual(self.run_cell(), (True, "6/6 segments"))
+        self.assertEqual(self.calls, start + ["drive manifest.jsonl"])
+        results = self.root / "app-en/results.jsonl"
+        self.assertEqual(
+            [json.loads(line)["id"] for line in results.read_text().splitlines()],
+            ["s0", "s1", "s2", "s3", "s4", "s4", "s5"],
+        )
+
+    def test_a_fault_in_the_warm_up_measures_nothing(self):
+        self.fault_on = "s1"
+        done, message = self.run_cell()
+        self.assertFalse(done)
+        self.assertIn("warm-up", message)
+        self.assertEqual(
+            self.calls, ["quit", "launch", "sink", "drive warmup-manifest.jsonl"]
+        )
+        self.assertFalse((self.root / "app-en/results.jsonl").exists())
+
+
 @unittest.skipUnless(SINK_APP.exists(), "run ./build.sh first")
-class SinkRestartTest(unittest.TestCase):
-    """Launches the built ReplaySink.app, kills it and checks that the resume path
-    starts a new one with the same log and socket."""
+class SinkStartTest(unittest.TestCase):
+    """Launches the built ReplaySink.app the way each cell does."""
 
     def setUp(self):
         # note (luojiaxuan): sun_path holds at most 103 bytes, so the socket lives in a short directory.
@@ -183,35 +277,11 @@ class SinkRestartTest(unittest.TestCase):
             kill_and_wait(pid)
         self.dir.cleanup()
 
-    def test_a_crashed_sink_is_started_again_before_the_driver_resumes(self):
+    def test_a_started_sink_answers_until_it_crashes(self):
         self.assertTrue(run_cells.start_sink(str(SINK_APP), self.log))
-        crashed = run_cells.sink_pid(self.log)
-        ready_at_drive = []
-
-        def drive(plan, system, cell_dir, manifest, out, sink_log):
-            ready_at_drive.append(run_cells.sink_ready(sink_log))
-            if len(ready_at_drive) == 1:
-                kill_and_wait(crashed)
-                return 2
-            return 0
-
-        with patch.object(run_cells, "drive", drive):
-            done = run_cells.drive_until_done(
-                {"sink_app": str(SINK_APP)},
-                {},
-                Path(self.dir.name),
-                Path("manifest.jsonl"),
-                Path("results.jsonl"),
-                self.log,
-            )
-        self.assertTrue(done)
-        self.assertEqual(ready_at_drive, [True, True])
-        self.assertNotEqual(run_cells.sink_pid(self.log), crashed)
-        starts = [
-            json.loads(line)["event"] == "start"
-            for line in self.log.read_text().splitlines()
-        ]
-        self.assertEqual(starts.count(True), 2)
+        self.assertTrue(run_cells.sink_ready(self.log))
+        kill_and_wait(run_cells.sink_pid(self.log))
+        self.assertFalse(run_cells.sink_ready(self.log))
 
 
 def kill_and_wait(pid: int) -> None:

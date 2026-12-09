@@ -4,12 +4,13 @@ A cell is one system (a dictation app in one configuration) and one language
 block. For each cell: quit every app under test, configure the system, launch
 it, start a fresh replay-sink, play three warm-up segments that are not scored, then
 measure the block with replay-driver. A driver fault ends the driver with exit code
-2; the cell is resumed (finished segments are skipped) up to MAX_RESUMES times.
-Finished cells are skipped, so the whole plan can be started again after an
-interruption. --check validates the plan and this Mac without pressing a key;
---pilot N runs only the first cell of each system on its first N segments, to
-see that every app answers the key before the full run; --summary prints what a
-run directory holds.
+2 and stops the cell, which the plan reports as incomplete. Starting the plan again
+skips finished cells and gives an incomplete one a fresh app, sink and warm-up before
+it measures the segments that have no fault-free row, so the whole plan can be
+started again after any interruption. --check validates the plan and this Mac
+without pressing a key; --pilot N runs only the first cell of each system on its
+first N segments, to see that every app answers the key before the full run;
+--summary prints what a run directory holds.
 
     python3 run_cells.py --plan plan.json --check
     caffeinate -dimsu python3 run_cells.py --plan plan.json --root PILOT_DIR --pilot 5
@@ -78,7 +79,6 @@ BLOCKS = {"en": {"en", "none"}, "zh": {"zh", "mixed"}}
 FAMILIES = {"2x", "1x", "other"}
 INPUT = "BlackHole 2ch"
 WARMUP_SEGMENTS = 3
-MAX_RESUMES = 5
 LAUNCH_WAIT_S = 20
 SOCKET = str(Path.home() / ".replay-sink.sock")
 # note (luojiaxuan): replay-driver's stillWritingSeconds: a settle this short or shorter would make every
@@ -242,26 +242,6 @@ def drive(
         return subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT).returncode
 
 
-def drive_until_done(
-    plan: dict, system: dict, cell_dir: Path, manifest: Path, out: Path, sink_log: Path
-) -> bool:
-    """Runs the driver on manifest, resuming after a fault up to MAX_RESUMES times;
-    true once every segment has a fault-free row in out."""
-    for attempt in range(MAX_RESUMES + 1):
-        code = drive(plan, system, cell_dir, manifest, out, sink_log)
-        if code == 0:
-            return True
-        log(
-            f"{cell_dir.name}: driver exit {code} on {manifest.name}, resume {attempt + 1}"
-        )
-        # note (luojiaxuan): The fault may be a sink that crashed. A new one logs to the same file and
-        # listens on the same socket; the resumed driver reads that log from its current end.
-        if not sink_ready(sink_log) and not start_sink(plan["sink_app"], sink_log):
-            log(f"{cell_dir.name}: replay-sink did not come back, see {sink_log}")
-            return False
-    return False
-
-
 def reuse_problem(cell_dir: Path, rows: list[dict], system: dict, plan: dict) -> str:
     """Why the rows already in cell_dir were measured otherwise than this plan asks,
     or "" when they can be resumed."""
@@ -341,14 +321,18 @@ def run_cell(
     if not start_sink(plan["sink_app"], sink_log):
         return False, f"replay-sink did not answer on {SOCKET}, see {sink_log}"
 
+    # note (luojiaxuan): A driver fault can leave the app in a state the driver cannot see, such as a
+    # toggle recording it failed to stop, so the cell stops at the first one. The next start of the plan
+    # quits and relaunches the app and plays the warm-up before measuring the remaining segments.
     warmup = cell_dir / "warmup-manifest.jsonl"
     write_jsonl(warmup, rows[:WARMUP_SEGMENTS])
-    if not drive_until_done(
+    code = drive(
         plan, system, cell_dir, warmup, cell_dir / f"warmup-{stamp}.jsonl", sink_log
-    ):
-        return False, "the warm-up did not finish, so no segment was measured"
+    )
+    if code != 0:
+        return False, f"driver exit {code} in the warm-up, so no segment was measured"
     write_jsonl(cell_dir / "manifest.jsonl", rows)
-    drive_until_done(
+    code = drive(
         plan,
         system,
         cell_dir,
@@ -357,7 +341,10 @@ def run_cell(
         sink_log,
     )
     finished = finished_ids(cell_dir / "results.jsonl")
-    return finished == {r["id"] for r in rows}, f"{len(finished)}/{len(rows)} segments"
+    message = f"{len(finished)}/{len(rows)} segments"
+    if code != 0:
+        message += f", stopped at driver exit {code}"
+    return finished == {r["id"] for r in rows}, message
 
 
 def check(plan: dict, manifest: list[dict]) -> list[str]:
