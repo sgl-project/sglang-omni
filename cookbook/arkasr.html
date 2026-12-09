@@ -711,6 +711,7 @@ capacity is acceptable.</p>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
+<p>On one Intel XPU card the draft is opt-in: serve it with the explicit form below. On Arc Pro B60 it is about twice as fast as plain decoding at one concurrent request and slower from 32. On that 24 GB card it takes 23% of the KV pool (173,139 tokens against 224,562) plus a 0.82 GB draft pool, more than the 13% measured on an H200 below. On XPU the draft decodes synchronously and verifies greedily, so a request with <code class="docutils literal notranslate"><span class="pre">temperature</span></code> above 0 and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> above 1 returns HTTP 400 while the draft is on; a one-token request samples its token in the target prefill and is served. See <a class="reference internal" href="../other_platforms/installation_xpu.html#speculative-decoding-dflash-and-dspark-drafts"><span class="std std-ref">speculative decoding on XPU</span></a>.</p>
 <p>The explicit form is below; use the same draft flags when serving a local checkpoint outside the Hugging Face cache:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>AutoArk-AI/ARK-ASR-3B<span class="w"> </span><span class="se">\</span>
