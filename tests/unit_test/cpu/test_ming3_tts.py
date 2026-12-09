@@ -94,30 +94,29 @@ def test_ming3_tts_is_registered_in_a_cpu_only_image() -> None:
 
 
 @pytest.mark.parametrize("dense", [False, True])
-def test_cpu_engine_stage_caps_the_kv_pool_at_admission_capacity(
+def test_cpu_engine_stage_bounds_the_kv_pool_in_bytes(
     monkeypatch: pytest.MonkeyPatch, dense: bool
 ) -> None:
     """A CPU KV pool is sized from host RAM, so mem_fraction_static alone claimed
-    hundreds of gigabytes of a large Xeon's memory. The pool must stop at the
-    tokens admission can hold, and must keep deferring to the fraction on an
-    accelerator.
+    hundreds of gigabytes of a large Xeon's memory. The pool takes the byte
+    budget the schema makes authoritative, which a colocation plan can still
+    replace, and keeps deferring to the fraction on an accelerator.
     """
     monkeypatch.setattr(config_module, "current_platform", CPUOmniPlatform())
     engine_stage = next(
         stage for stage in default_stages(dense) if stage.name == "tts_engine"
     )
 
-    assert (
-        engine_stage.engine.max_total_tokens
-        == engine_stage.engine.max_running_requests * engine_stage.factory.max_seq_len
-    )
+    assert engine_stage.engine.kv_cache_bytes == config_module.CPU_KV_CACHE_BYTES
+    assert engine_stage.engine.mem_fraction_static is None
+    assert engine_stage.engine.max_total_tokens is None
 
     monkeypatch.setattr(config_module, "current_platform", CUDAOmniPlatform())
     accelerator_stage = next(
         stage for stage in default_stages(dense) if stage.name == "tts_engine"
     )
 
-    assert accelerator_stage.engine.max_total_tokens is None
+    assert accelerator_stage.engine.kv_cache_bytes is None
     assert accelerator_stage.engine.mem_fraction_static == 0.75
 
 
@@ -228,18 +227,20 @@ def test_cpu_engine_result_carries_latents_without_a_side_stream(
     torch.testing.assert_close(result.data["latents"], generated_latents)
 
 
-def test_cpu_bootstrap_restores_the_stage_thread_affinity(
+def test_cpu_bootstrap_restores_the_rank_cores_of_the_stage_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """SGLang binds this thread to the engine rank's first core while it builds a
     CPU worker, and every thread the stage started afterwards inherited that one
-    core, which left synthesis running on a single CPU.
+    core, which left synthesis running on a single CPU. The thread goes back to
+    the cores its own rank was assigned, not to every core the stage may use.
     """
     stage_cpu_ids = os.sched_getaffinity(0)
-    if len(stage_cpu_ids) < 2:
-        pytest.skip("this host gives the test process one core, so nothing narrows")
+    if len(stage_cpu_ids) < 3:
+        pytest.skip("this host gives the test process too few cores to narrow")
     else:
         pass
+    rank_cpu_ids = set(sorted(stage_cpu_ids)[:2])
 
     class StopAfterModelWorker(Exception):
         pass
@@ -269,6 +270,12 @@ def test_cpu_bootstrap_restores_the_stage_thread_affinity(
     monkeypatch.setattr(
         model_worker_module, "ModelWorkerConfig", lambda **keywords: keywords
     )
+    monkeypatch.delenv(bootstrap.CPU_OMP_THREADS_BIND, raising=False)
+    monkeypatch.setattr(
+        bootstrap,
+        "get_cpu_ids_by_node",
+        lambda: [",".join(str(cpu) for cpu in sorted(rank_cpu_ids)), "0"],
+    )
 
     try:
         with pytest.raises(StopAfterModelWorker):
@@ -276,7 +283,7 @@ def test_cpu_bootstrap_restores_the_stage_thread_affinity(
                 SimpleNamespace(disable_cuda_graph=True, speculative_algorithm=None),
                 gpu_id=0,
             )
-        assert os.sched_getaffinity(0) == stage_cpu_ids
+        assert os.sched_getaffinity(0) == rank_cpu_ids
     finally:
         os.sched_setaffinity(0, stage_cpu_ids)
 

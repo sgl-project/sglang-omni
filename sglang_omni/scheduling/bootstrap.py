@@ -15,6 +15,7 @@ from sglang.srt.arg_groups.model_override_base import (
 )
 from sglang.srt.runtime_context import get_context, get_schedule
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.srt.utils import get_cpu_ids_by_node
 from typing_extensions import Unpack
 
 if TYPE_CHECKING:
@@ -26,6 +27,7 @@ else:
     pass
 
 from sglang_omni.platforms import current_platform
+from sglang_omni.utils.cpu import parse_cpu_list
 from sglang_omni.utils.gpu_compat import (
     get_visible_gpu_sm_version,
     gpu_architecture_for_sm,
@@ -33,6 +35,9 @@ from sglang_omni.utils.gpu_compat import (
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
 logger = logging.getLogger(__name__)
+
+# The cores SGLang gives each CPU rank, as groups separated by a vertical bar.
+CPU_OMP_THREADS_BIND = "SGLANG_CPU_OMP_THREADS_BIND"
 
 
 def resolve_speculative_async_decode(asks_for_overlap: bool) -> bool:
@@ -202,11 +207,28 @@ def create_sglang_infrastructure(
         gpu_id=gpu_id,
         tp_rank=tp_rank,
     )
-    if stage_cpu_ids is not None:
+    if stage_cpu_ids is not None and os.sched_getaffinity(0) != stage_cpu_ids:
         # SGLang binds each OpenMP thread of a CPU engine to one core, which
         # leaves this thread on the rank's first core, and every thread the
-        # stage starts afterwards inherits that single core.
-        os.sched_setaffinity(0, stage_cpu_ids)
+        # stage starts afterwards inherits that single core. Widen it back to
+        # the cores SGLang assigned this rank, never past the mask the stage
+        # started with.
+        bind_groups = os.environ.get(CPU_OMP_THREADS_BIND, "all")
+        rank_groups = (
+            get_cpu_ids_by_node() if bind_groups == "all" else bind_groups.split("|")
+        )
+        rank_cpu_ids = (
+            stage_cpu_ids & parse_cpu_list(rank_groups[gpu_id])
+            if gpu_id < len(rank_groups)
+            else set()
+        )
+        os.sched_setaffinity(0, rank_cpu_ids or stage_cpu_ids)
+        if rank_cpu_ids and torch.get_num_threads() > len(rank_cpu_ids):
+            # A thread count derived for the whole host oversubscribes the cores
+            # this rank keeps, the same way a bound stage process caps it.
+            torch.set_num_threads(len(rank_cpu_ids))
+        else:
+            pass
     else:
         pass
 

@@ -155,7 +155,7 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
   --port 8000
 ```
 
-Three stage defaults resolve differently on CPU. The backbone runs eager, because a CPU engine records no decode or prefill graph. The KV pool stops at the tokens admission can hold, because `mem_fraction_static` would otherwise claim its share of host RAM rather than of one card's memory. The vocoder decodes one complete waveform per request, so `stream` returns that waveform in one piece instead of incremental PCM.
+Three stage defaults resolve differently on CPU. The backbone runs eager, because a CPU engine records no decode or prefill graph. The KV pool takes a 2 GiB budget through `engine.kv_cache_bytes`, because `mem_fraction_static` would otherwise claim its share of host RAM rather than of one card's memory; set `engine.kv_cache_bytes` yourself to serve longer or more concurrent requests. The vocoder decodes one complete waveform per request, so `stream` returns that waveform in one piece instead of incremental PCM.
 
 Synthesis is an order of magnitude slower than on an accelerator, since every flow-matching step runs the acoustic head's modules eagerly. See the [Ming-3.0-TTS cookbook](../cookbook/ming3_tts.md) for request parameters and voice cloning.
 

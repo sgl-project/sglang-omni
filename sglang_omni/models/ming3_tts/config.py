@@ -23,9 +23,10 @@ from sglang_omni.utils.hf import try_resolve_ming3_dense_tts
 PACKAGE = "sglang_omni.models.ming3_tts"
 MAX_SEQUENCE_LENGTH = 4096
 MAX_RUNNING_REQUESTS = 32
-# CPU derives the KV pool from host RAM, so mem_fraction_static alone reserves a
-# share of the whole machine; admission never reaches past this many tokens.
-CPU_MAX_TOTAL_TOKENS = MAX_RUNNING_REQUESTS * MAX_SEQUENCE_LENGTH
+# A CPU engine derives its KV pool from host RAM, so mem_fraction_static alone
+# reserves a share of the whole machine; these bytes hold every sequence
+# admission allows instead.
+CPU_KV_CACHE_BYTES = 2 * 1024**3
 
 
 def default_stages(dense: bool = False) -> list[StageConfig]:
@@ -75,10 +76,10 @@ def default_stages(dense: bool = False) -> list[StageConfig]:
                 enable_async_decode=dense,
             ),
             engine=EngineArgs(
-                mem_fraction_static=0.75,
+                mem_fraction_static=None if current_platform.is_cpu() else 0.75,
                 max_running_requests=MAX_RUNNING_REQUESTS,
-                max_total_tokens=(
-                    CPU_MAX_TOTAL_TOKENS if current_platform.is_cpu() else None
+                kv_cache_bytes=(
+                    CPU_KV_CACHE_BYTES if current_platform.is_cpu() else None
                 ),
                 cuda_graph_max_bs=MAX_RUNNING_REQUESTS,
                 disable_cuda_graph=False,
