@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from queue import Empty, Queue
+from queue import Empty, Queue, SimpleQueue
 from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import MagicMock, Mock
@@ -41,6 +41,9 @@ from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,
 )
+from sglang.srt.managers.scheduler_components.metrics_reporter import (
+    SchedulerMetricsReporter,
+)
 from sglang.srt.managers.scheduler_components.pause_state import PauseState
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
@@ -62,6 +65,7 @@ from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.observability.metrics_collector import QueueCount, SchedulerStats
 from sglang.srt.runtime_context import get_context, get_parallel
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -99,6 +103,7 @@ from sglang_omni.scheduling.omni_scheduler import (
     OmniScheduler,
     PendingDecode,
 )
+from sglang_omni.scheduling.pd_scheduler import OmniPrefillScheduler
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
@@ -507,6 +512,139 @@ def test_scheduler_idle_sleep_yields_to_pending_request_builds(
 
     scheduler.inbox.get.assert_not_called()
     assert sleep_calls == ([0.001, 0.0001] if follower else [0.0001])
+
+
+@pytest.mark.usefixtures("published_config")
+@pytest.mark.parametrize(
+    (
+        "previous_running_requests",
+        "previous_queued_requests",
+        "previous_tokens_per_second",
+        "previous_decode_sequence_tokens",
+        "pending_work",
+    ),
+    [
+        pytest.param(1, 1, 12.5, 270, None, id="drained"),
+        pytest.param(0, 1, 0.0, 0, None, id="queue-only"),
+        pytest.param(0, 0, 12.5, 0, None, id="throughput-only"),
+        pytest.param(0, 0, 0.0, 270, None, id="sequence-length-only"),
+        pytest.param(1, 0, 12.5, 270, "decode", id="pending-decode"),
+        pytest.param(1, 0, 12.5, 270, "pd_lease", id="released-kv-lease"),
+    ],
+)
+def test_idle_scheduler_refreshes_drained_request_metrics(
+    previous_running_requests: int,
+    previous_queued_requests: int,
+    previous_tokens_per_second: float,
+    previous_decode_sequence_tokens: int,
+    pending_work: Literal["decode", "pd_lease"] | None,
+) -> None:
+    """Refresh request and pool gauges after pending work drains."""
+    scheduler_class = (
+        OmniPrefillScheduler if pending_work == "pd_lease" else OmniScheduler
+    )
+    scheduler = object.__new__(scheduler_class)
+    init_sync_request_build_state(scheduler)
+    scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
+    scheduler.cur_batch = None
+    scheduler.last_batch = None
+    scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    scheduler.early_request_builds = False
+    scheduler.decode_batch_states = None
+    scheduler.previous_pending_decode = None
+    scheduler.enable_fpm = False
+    scheduler.enable_hierarchical_cache = False
+    scheduler.enable_unified_cache_external_linker = False
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
+    scheduler.request_receiver = SimpleNamespace(has_pending=lambda: False)
+    scheduler.uocr_runtime = None
+    scheduler.grammar_manager = omni_scheduler_module.NoOpGrammarManager()
+    scheduler.request_lists = lambda: {
+        ListKind.WAITING: scheduler.waiting_queue,
+        ListKind.GRAMMAR: scheduler.grammar_manager.grammar_queue,
+        ListKind.CHUNKED: scheduler.chunked_reqs,
+    }
+    scheduler.kv_events_publisher = SimpleNamespace(emit_kv_metrics=lambda: None)
+    scheduler.pool_stats_observer = Mock(
+        streaming_session_count=Mock(return_value=0),
+        session_held_tokens=Mock(return_value=0),
+    )
+    scheduler.new_token_ratio_tracker = Mock()
+    scheduler.idle_sleeper = None
+    lease = None
+    if pending_work == "decode":
+        scheduler.async_pending = SimpleNamespace(
+            batch=ScheduleBatch(
+                reqs=[make_abortable_req("pending-decode")], batch_is_full=False
+            )
+        )
+    elif pending_work == "pd_lease":
+        scheduler.pd_due_releases = SimpleQueue()
+        scheduler.pd_outstanding_releases = set()
+        scheduler.request_retirer = Mock()
+        lease = scheduler.lease_pd_kv(make_abortable_req("pending-release"))
+
+        def update_pool_stats(stats: SchedulerStats) -> None:
+            has_retained_tokens = bool(scheduler.pd_outstanding_releases)
+            stats.num_used_tokens = 8 if has_retained_tokens else 0
+            stats.token_usage = 0.25 if has_retained_tokens else 0.0
+
+        scheduler.pool_stats_observer.get_pool_stats.return_value = SimpleNamespace(
+            update_scheduler_stats=update_pool_stats
+        )
+
+    published_metrics: list[tuple[int, int, float, int, int, float]] = []
+
+    def record_metrics(stats: SchedulerStats) -> None:
+        published_metrics.append(
+            (
+                stats.num_running_reqs.total,
+                stats.num_queue_reqs.total,
+                stats.gen_throughput,
+                stats.decode_sum_seq_lens,
+                stats.num_used_tokens,
+                stats.token_usage,
+            )
+        )
+
+    metrics_collector = Mock(
+        last_log_time=time.perf_counter(),
+        log_stats=Mock(side_effect=record_metrics),
+    )
+    metrics_reporter = object.__new__(SchedulerMetricsReporter)
+    metrics_reporter.scheduler = scheduler
+    metrics_reporter.current_scheduler_metrics_enabled = True
+    metrics_reporter.metrics_collector = metrics_collector
+    metrics_reporter.last_gen_throughput = previous_tokens_per_second
+    metrics_reporter.stats = SchedulerStats(
+        num_running_reqs=QueueCount(total=previous_running_requests),
+        num_queue_reqs=QueueCount(total=previous_queued_requests),
+        gen_throughput=previous_tokens_per_second,
+        decode_sum_seq_lens=previous_decode_sequence_tokens,
+    )
+    scheduler.metrics_reporter = metrics_reporter
+
+    scheduler.self_check_during_idle()
+
+    stats = metrics_reporter.stats
+    if pending_work == "decode":
+        assert published_metrics == []
+        assert stats.num_running_reqs.total == previous_running_requests
+        assert stats.gen_throughput == previous_tokens_per_second
+        assert stats.decode_sum_seq_lens == previous_decode_sequence_tokens
+        return
+
+    if lease is not None:
+        lease.release()
+        scheduler.drain_due_releases()
+        scheduler.self_check_during_idle()
+
+    assert published_metrics == [(0, 0, 0.0, 0, 0, 0.0)]
+    assert metrics_reporter.last_gen_throughput == 0.0
+
+    scheduler.self_check_during_idle()
+    assert published_metrics == [(0, 0, 0.0, 0, 0, 0.0)]
 
 
 @pytest.mark.parametrize("loop_name", ["event_loop_normal", "event_loop_async_decode"])
