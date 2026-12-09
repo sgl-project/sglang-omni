@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import nullcontext
 from functools import partial
 
 import torch
@@ -26,6 +27,11 @@ from sglang.srt.models.qwen2_moe import Qwen2MoeSparseMoeBlock
 from sglang.srt.models.qwen3_5 import Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM
 from sglang.srt.runtime_context import get_schedule
 from torch import nn
+
+from sglang_omni.models.haru.gdn_norm import (
+    enable_single_row_gated_norm,
+    single_row_gdn_decode,
+)
 
 
 def biased_topk(
@@ -126,6 +132,16 @@ class HaruSGLangModel(HaruModel):
             persistent=False,
         )
         self.logits_processor: LogitsProcessor = LogitsProcessor(config)
+        self.gdn_single_row_decode_norm: bool = False
+
+    def enable_single_row_gdn_decode_norm(self) -> None:
+        for layer in self.lm.layers:
+            linear_attention = getattr(layer, "linear_attn", None)
+            if linear_attention is not None:
+                enable_single_row_gated_norm(linear_attention.norm)
+            else:
+                pass
+        self.gdn_single_row_decode_norm = True
 
     @property
     def model(self) -> Qwen3_5ForCausalLM:
@@ -145,16 +161,22 @@ class HaruSGLangModel(HaruModel):
         omni_prefill_rids: list[str] | tuple[str, ...] | None = None,
     ) -> LogitsProcessorOutput:
         # note (BeiningWu): Omni forwards request IDs with fused prefill inputs. This model carries no per-request state.
-        hidden_states = self.lm(
-            input_ids,
-            positions,
-            forward_batch,
-            input_embeds=(
-                self.frame_embeddings[: input_ids.shape[0]]
-                if forward_batch.forward_mode.is_decode()
-                else input_embeds
-            ),
-        )
+        is_decode = forward_batch.forward_mode.is_decode()
+        with (
+            single_row_gdn_decode()
+            if self.gdn_single_row_decode_norm and is_decode
+            else nullcontext()
+        ):
+            hidden_states = self.lm(
+                input_ids,
+                positions,
+                forward_batch,
+                input_embeds=(
+                    self.frame_embeddings[: input_ids.shape[0]]
+                    if is_decode
+                    else input_embeds
+                ),
+            )
         assert isinstance(hidden_states, torch.Tensor)
         return self.logits_processor(
             input_ids,
