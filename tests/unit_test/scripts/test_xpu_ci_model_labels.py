@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Iterator
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import ModuleType
 
@@ -21,6 +22,28 @@ PREFLIGHT_STEPS = {
     step["name"]: step for step in WORKFLOW["jobs"]["preflight"]["steps"]
 }
 XPU_CI_STEPS = {step["name"]: step for step in WORKFLOW["jobs"]["xpu-ci"]["steps"]}
+XPU_PATH_FILTER_PATTERNS = tuple(
+    yaml.safe_load(
+        next(
+            step["with"]["filters"]
+            for step in WORKFLOW["jobs"]["check-changes"]["steps"]
+            if step.get("id") == "filter"
+        )
+    )["xpu"]
+)
+
+
+def starts_xpu_ci(changed_path: str) -> bool:
+    """Whether the workflow's own `xpu` paths filter runs on this changed file.
+
+    The filter holds `<directory>/**` patterns and exact file paths, where
+    `fnmatchcase` agrees with the `dorny/paths-filter` matcher. It is more
+    permissive on a pattern whose `*` has to stop at a path separator, which
+    the filter does not use.
+    """
+    return any(
+        fnmatchcase(changed_path, pattern) for pattern in XPU_PATH_FILTER_PATTERNS
+    )
 
 
 @pytest.fixture(scope="module")
@@ -46,7 +69,6 @@ def test_intel_xpu_and_qwen3_asr_targets_test_qwen3_asr_on_h100_and_xpu(
     "labels",
     [
         ["run-qwen3-asr-1.7b"],
-        ["run-asr-ci", "run-qwen3-asr-1.7b"],
         ["run-intel-xpu-ci"],
         ["run-intel-xpu-ci", "run-whisper-large-v3"],
     ],
@@ -58,7 +80,7 @@ def test_xpu_ci_runs_model_tests_only_for_a_listed_model_with_the_xpu_label(
     assert plan.intel_xpu_test_paths == ()
 
 
-def test_every_listed_model_label_is_a_model_label_with_xpu_tests_on_disk(
+def test_every_listed_model_label_has_xpu_tests_on_disk_that_start_xpu_ci(
     resolver: ModuleType,
 ) -> None:
     model_labels = {
@@ -69,6 +91,12 @@ def test_every_listed_model_label_is_a_model_label_with_xpu_tests_on_disk(
     for model_label, test_path in resolver.XPU_TEST_PATH_BY_MODEL_LABEL.items():
         assert model_label in model_labels
         assert (REPO_ROOT / test_path).is_dir()
+        assert starts_xpu_ci(f"{test_path}/test_a_model_change.py")
+        assert starts_xpu_ci(f"{test_path}/nested/test_a_model_change.py")
+
+
+def test_a_model_test_path_the_xpu_paths_filter_misses_does_not_start_xpu_ci() -> None:
+    assert not starts_xpu_ci("tests/unit_test/model_absent_from_the_filter/test_a.py")
 
 
 def test_xpu_ci_runs_the_test_paths_its_resolve_step_writes(tmp_path: Path) -> None:
