@@ -46,6 +46,9 @@ _MING3_DENSE_TTS_ARCHITECTURE = "Ming3DenseTTSForConditionalGeneration"
 _MING_OMNI_TTS_ARCHITECTURE = "BailingMMNativeForConditionalGeneration"
 ZONOS3_ARCHITECTURE = "Zonos3ForCausalLM"
 ZONOS3_LAYOUT_MARKER = "lm/zonos3_mini/params.json"
+DUO_ARCHITECTURE = "DuoForRealtimeAudioVideo"
+DUO_RELEASE_MARKER = "release.json"
+DUO_RELEASE_SCHEMA = "duo-release-v1"
 
 
 def architecture_from_hf_config(hf_config: PretrainedConfig) -> str | None:
@@ -317,6 +320,30 @@ def try_resolve_arch_from_zonos3_layout(
     except (OSError, ValueError):
         return None
     return ZONOS3_ARCHITECTURE
+
+
+def try_resolve_arch_from_duo_layout(
+    model_path: str, revision: str | None = None
+) -> str | None:
+    """Resolve Duo from the release manifest its checkpoints ship instead of a config.json."""
+    marker = os.path.join(model_path, DUO_RELEASE_MARKER)
+    if os.path.isdir(model_path) and not os.path.isfile(marker):
+        return None
+    elif not os.path.isdir(model_path):
+        try:
+            marker = hf_hub_download(
+                repo_id=model_path, filename=DUO_RELEASE_MARKER, revision=revision
+            )
+        except (OSError, ValueError):
+            return None
+    else:
+        pass
+    with open(marker, encoding="utf-8") as handle:
+        release = json.load(handle)
+    if release.get("schema") == DUO_RELEASE_SCHEMA:
+        return DUO_ARCHITECTURE
+    else:
+        return None
 
 
 def try_resolve_arch_from_miburi_layout(
