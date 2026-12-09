@@ -664,7 +664,9 @@ class SessionGraphRunner(CoordinatorSessions):
             },
             client_sequences={name: {} for name in nodes},
             tentative_barge_in_policy=(
-                TentativeBargeInPolicy() if recovery_enabled else None
+                TentativeBargeInPolicy()
+                if tentative_barge_in_sources is not None
+                else None
             ),
             tentative_barge_in_sources=tentative_barge_in_sources,
         )

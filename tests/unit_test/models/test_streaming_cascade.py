@@ -1767,6 +1767,21 @@ def camera_frame(t_ms: float, image: bytes) -> TimedChunk:
             [None, b"during the speech"],
             id="commits",
         ),
+        pytest.param(
+            [
+                pcm_chunk(0),
+                control_chunk(SPEECH_STARTED, t_ms=0),
+                camera_frame(100, b"first utterance"),
+                pcm_chunk(200),
+                control_chunk(SPEECH_STOPPED),
+                pcm_chunk(300),
+                control_chunk(SPEECH_STARTED, t_ms=300),
+                pcm_chunk(400),
+                control_chunk(SPEECH_STOPPED),
+            ],
+            [b"first utterance", None],
+            id="frame-not-inherited-by-next-utterance",
+        ),
     ],
 )
 @pytest.mark.asyncio
