@@ -3201,7 +3201,7 @@ python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmar
 </tr>
 </thead>
 <tbody>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">realtime_transcription</span></code>, <code class="docutils literal notranslate"><span class="pre">openai_transcription</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">realtime_transcription</span></code>, <code class="docutils literal notranslate"><span class="pre">openai_transcription</span></code>, <code class="docutils literal notranslate"><span class="pre">speaker_transcription</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">pcm16</span></code>, <code class="docutils literal notranslate"><span class="pre">session</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">transcript</span></code></p></td>
 </tr>
@@ -3438,6 +3438,60 @@ python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmar
 </tr>
 </tbody>
 </table>
+</div>
+<p id="speaker-transcription"><strong><code class="docutils literal notranslate"><span class="pre">speaker_transcription</span></code></strong></p>
+<p>Sends each finished utterance as a 16 kHz WAV to <code class="docutils literal notranslate"><span class="pre">&lt;base_url&gt;/audio/transcriptions</span></code> of a MOSS-Transcribe-Diarize service and reports one final transcript whose text is one <code class="docutils literal notranslate"><span class="pre">[S01]</span> <span class="pre">words</span></code> line per run of one speaker and whose <code class="docutils literal notranslate"><span class="pre">segments</span></code> list each segment’s <code class="docutils literal notranslate"><span class="pre">speaker</span></code>, <code class="docutils literal notranslate"><span class="pre">start_ms</span></code>, <code class="docutils literal notranslate"><span class="pre">end_ms</span></code> on the session clock and <code class="docutils literal notranslate"><span class="pre">text</span></code>. The model numbers the speakers of every request from <code class="docutils literal notranslate"><span class="pre">S01</span></code>, so the node turns each speaker’s speech in the utterance into a voice embedding with a 3D-Speaker CAM++ model and gives the speaker the label of the session speaker whose voice is most similar, at a cosine similarity of <code class="docutils literal notranslate"><span class="pre">speaker_similarity</span></code> or above; any other speaker gets a new label. Labels hold for the whole session. Its transcripts carry no language, and it sends no partial transcripts.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Option</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Effect</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">base_url</span></code></p></td>
+<td><p>string, <code class="docutils literal notranslate"><span class="pre">http://</span></code> or <code class="docutils literal notranslate"><span class="pre">https://</span></code></p></td>
+<td><p>required</p></td>
+<td><p>The service, including <code class="docutils literal notranslate"><span class="pre">/v1</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">model</span></code></p></td>
+<td><p>string</p></td>
+<td><p>required</p></td>
+<td><p>The <code class="docutils literal notranslate"><span class="pre">model</span></code> form field.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">speaker_model_path</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">csukuangfj/speaker-embedding-models</span></code></p></td>
+<td><p>The speaker model: a Hugging Face repository, a directory, or the ONNX file itself, whose SHA-256 must match the pinned model. The node downloads and checks it when it starts.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">speaker_similarity</span></code></p></td>
+<td><p>number from -1 to 1</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.3</span></code></p></td>
+<td><p>Lower merges different speakers into one label; higher splits one speaker into several.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">api_key_env</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">OPENAI_API_KEY</span></code></p></td>
+<td><p>As above.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">timeout_s</span></code></p></td>
+<td><p>number &gt; 0</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">120</span></code></p></td>
+<td><p>The timeout of each request.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>To use it, replace the <code class="docutils literal notranslate"><span class="pre">asr</span></code> node of a profile and tell the language model what the labels mean in the <code class="docutils literal notranslate"><span class="pre">dialog</span></code> node’s <code class="docutils literal notranslate"><span class="pre">system_prompt</span></code>. With <code class="docutils literal notranslate"><span class="pre">method:</span> <span class="pre">forced</span></code>, leave the aligner’s <code class="docutils literal notranslate"><span class="pre">heard_asr_url</span></code> unset or point it at a recognizer without labels, since the words of this service’s transcripts come after a label.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">speaker_transcription</span>
+<span class="w">    </span><span class="nt">inputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">input</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"vad:session"</span><span class="p p-Indicator">]</span>
+<span class="w">    </span><span class="nt">base_url</span><span class="p">:</span><span class="w"> </span><span class="s">"http://127.0.0.1:8002/v1"</span>
+<span class="w">    </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">OpenMOSS-Team/MOSS-Transcribe-Diarize</span>
+<span class="w">  </span><span class="nt">dialog</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">system_prompt</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">You are a helpful voice assistant talking with one or more people. Each line of a user message starts with the label of the person who said it, such as [S01], and a label names the same person for the whole conversation. Do not say the labels.</span>
+</pre></div>
 </div>
 <p id="running-transcript"><strong><code class="docutils literal notranslate"><span class="pre">running_transcript</span></code></strong></p>
 <p>Turns the running text of the <code class="docutils literal notranslate"><span class="pre">asr</span></code> stage into utterances: partial transcripts while it grows, and a final one once <code class="docutils literal notranslate"><span class="pre">tail_ms</span></code> of further audio has arrived after <code class="docutils literal notranslate"><span class="pre">speech.stopped</span></code> or a <code class="docutils literal notranslate"><span class="pre">commit</span></code>. Its transcripts carry no language.</p>
