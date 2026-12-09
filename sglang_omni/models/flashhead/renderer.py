@@ -22,6 +22,7 @@ from sglang_omni.models.flashhead.model import (
 )
 from sglang_omni.models.flashhead.node import (
     CHUNK_FRAMES,
+    CHUNK_MS,
     FPS,
     GENERATED_FRAMES,
     MOTION_FRAMES,
@@ -166,12 +167,14 @@ def create_scheduler(
     logger.info(
         f"flashhead warm-up chunks: {(time.perf_counter() - start) * 1000:.1f} ms"
     )
+    render_lead_ms = render_lead_or_chunk_ms(render_lead_ms)
     return SessionScheduler(
         SpeechVideoHooks(
             renderer,
             speech_sample_rate_hz,
-            render_lead_ms=render_lead_or_chunk_ms(render_lead_ms),
-            max_output_lead_ms=max_output_lead_ms,
+            render_lead_ms=render_lead_ms,
+            # note (ratish): A chunk's frames are due from its first, so it starts rendering its render lead before that one.
+            max_output_lead_ms=max(max_output_lead_ms, CHUNK_MS + render_lead_ms),
             tail_ms=tail_ms,
             input_sample_rate_hz=input_sample_rate_hz,
         ),
