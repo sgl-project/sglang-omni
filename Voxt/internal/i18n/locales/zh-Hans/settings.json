@@ -366,7 +366,7 @@
   "Higher": "调大",
   "How many of the latest whole-text requests keep running; older ones are stopped.": "最近几次全文请求保持运行，更早的会停掉。",
   "How much the model thinks before it corrects. A model without thinking ignores this.": "模型校对前想多少。没有思考功能的模型不受影响。",
-  "How the pieces cleaned up while you speak, and a meeting's pieces corrected while it records, go to the language model.": "边说边整理的各段、会议边录边校对的各段，怎么发给语言模型。",
+  "How the pieces cleaned up while you speak go to the language model. A meeting's pieces always go each on its own.": "边说边整理的各段怎么发给语言模型。会议的各段总是每段单独发。",
   "Less to read; a block may not join up with the text before it.": "读得更少；这块可能和前文接不上。",
   "Less left after you stop; in the evaluation, very small blocks lost quality and some models wrote nonsense.": "停止后剩得少；评测里块太小会掉质量，有的模型会写出乱码。",
   "Less left after you stop; more cuts land mid-sentence.": "停止后剩得少；更多切口落在句子中间。",

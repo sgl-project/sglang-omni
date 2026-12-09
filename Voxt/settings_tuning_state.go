@@ -115,7 +115,7 @@ func tuningGroups(translator *i18n.Translator) []tuningGroup {
 				up:   translator.T("Fewer recordings are cleaned up piece by piece; more is left after you stop."),
 				down: translator.T("Shorter recordings are cleaned up piece by piece too: less wait, more requests.")},
 			{key: "clean.separate", stage: "prefill", title: translator.T("Clean up each piece on its own"), flag: func(t *settings.Tuning) *bool { return &t.Clean.SeparateParts },
-				help: translator.T("How the pieces cleaned up while you speak, and a meeting's pieces corrected while it records, go to the language model."),
+				help: translator.T("How the pieces cleaned up while you speak go to the language model. A meeting's pieces always go each on its own."),
 				up:   translator.T("Each request carries its own piece only: fewer tokens, but a correction that refers to an earlier piece is missed."),
 				down: translator.T("The pieces go as turns of one conversation, so each request also reads up to 24 earlier pieces: about 12 times the input for a 5-minute recording.")},
 			{key: "clean.carry", title: translator.T("Move a cut sentence to the next piece"), flag: func(t *settings.Tuning) *bool { return &t.Clean.CarrySentence },

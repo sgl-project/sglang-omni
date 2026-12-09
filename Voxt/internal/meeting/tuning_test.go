@@ -10,7 +10,6 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/llm/llmtest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -98,56 +97,45 @@ func (e *emptyOnceChat) Chat(ctx context.Context, req llm.Request) (llm.Response
 	return e.fixingChat.Chat(ctx, req)
 }
 
-// TestCorrectionTurnsLikeDictation: the meeting's correction sends its
-// batches as a dictation sends its parts, with the same switch
-// (settings.CleanTuning.SeparateParts): by default each batch goes on from
-// the ones before as turns of one conversation, from the pieces corrected
-// while it records to the lines left after it ends; switched on, each
-// batch goes alone. The system prompt is the same in every request, so the
+// TestCorrectionBatchesAlone: the meeting's correction asks each batch
+// on its own, also while a dictation's parts go as turns (the default):
+// with its earlier answers in view a model that does not think dropped
+// twice the words, and in the weekly-meeting benchmark took 63 times the
+// prompt tokens and kept fewer terms. The system prompt is the same in every request, so the
 // service's prompt cache keeps it. A piece whose answer was empty is asked
 // again after the meeting; the lines corrected while it recorded are not.
-func TestCorrectionTurnsLikeDictation(t *testing.T) {
-	for _, separate := range []bool{false, true} {
-		t.Run(fmt.Sprintf("separate %t", separate), func(t *testing.T) {
-			var segs []store.MeetingSegment
-			for i, text := range []string{"Box a", "Box b", "Box c", "Box d", "Box e"} {
-				segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Text: text})
-			}
-			m, repo, _ := correctFixture(t, segs...)
-			chat := &emptyOnceChat{}
-			m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
-			m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
-			m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{SeparateParts: separate} }
-			o := m.startCorrectOverlap("m")
-			m.cfg.correctOverlap = o
-			for _, text := range []string{"Box a", "Box b", "Box c"} {
-				m.feedCorrection("m", []Segment{{Text: text}})
-			}
-			if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
-				t.Fatal(err)
-			}
-			if len(chat.reqs) != 4 {
-				t.Fatalf("%d requests, want a, b, c, then a, d and e", len(chat.reqs))
-			}
-			if separate {
-				for i, req := range chat.reqs {
-					if len(req.Messages) != 2 || req.Messages[0].Content != chat.reqs[0].Messages[0].Content {
-						t.Errorf("request %d: %d messages, or a system prompt of its own", i, len(req.Messages))
-					}
-				}
-			} else {
-				llmtest.Conversation(t, chat.reqs)
-				if n := len(chat.reqs[3].Messages); n != 8 {
-					t.Errorf("the correction after the meeting carries %d messages, want the system prompt, 3 turns and its own", n)
-				}
-			}
-			_, stored, _ := repo.Meeting(context.Background(), "m")
-			for _, s := range stored {
-				if !strings.HasPrefix(s.Text, "Voxt ") {
-					t.Errorf("line %d not corrected: %q", s.Idx, s.Text)
-				}
-			}
-		})
+func TestCorrectionBatchesAlone(t *testing.T) {
+	var segs []store.MeetingSegment
+	for i, text := range []string{"Box a", "Box b", "Box c", "Box d", "Box e"} {
+		segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Text: text})
+	}
+	m, repo, _ := correctFixture(t, segs...)
+	chat := &emptyOnceChat{}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{} }
+	o := m.startCorrectOverlap("m")
+	m.cfg.correctOverlap = o
+	for _, text := range []string{"Box a", "Box b", "Box c"} {
+		m.feedCorrection("m", []Segment{{Text: text}})
+		o.take()
+	}
+	if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.reqs) != 4 {
+		t.Fatalf("%d requests, want a, b, c, then a, d and e", len(chat.reqs))
+	}
+	for i, req := range chat.reqs {
+		if len(req.Messages) != 2 || req.Messages[0].Content != chat.reqs[0].Messages[0].Content {
+			t.Errorf("request %d: %d messages, or a system prompt of its own", i, len(req.Messages))
+		}
+	}
+	_, stored, _ := repo.Meeting(context.Background(), "m")
+	for _, s := range stored {
+		if !strings.HasPrefix(s.Text, "Voxt ") {
+			t.Errorf("line %d not corrected: %q", s.Idx, s.Text)
+		}
 	}
 }
 

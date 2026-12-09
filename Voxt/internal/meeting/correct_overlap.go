@@ -35,7 +35,6 @@ type correctionOverlap struct {
 	fixed   map[string]string // recognised line text -> corrected text
 	asked   map[string]bool   // line texts already asked, or being asked
 	tail    chan struct{}     // closed when the last round asked is done: rounds go in the order asked
-	conv    conversation      // the correction's turns, which the one after the final pass goes on from
 	sum     *liveSummary      // the summary asked while it records (summary_live.go), nil for none
 }
 
@@ -130,8 +129,8 @@ func (o *correctionOverlap) markAsked(batches [][]store.MeetingSegment) {
 }
 
 // ask corrects the batches in the background, one round after another in
-// the order asked, as turns of the meeting's conversation or each as many
-// at once as the correction itself asks (corrector.at).
+// the order asked, each as many at once as the correction itself asks
+// (corrector.at).
 func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 	if len(batches) == 0 {
 		return
@@ -163,7 +162,7 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 		if cfg.Context != nil {
 			tc = cfg.Context(ctx)
 		}
-		c := &corrector{chat: chat, tc: tc, style: cfg.Settings().CorrectionStyle, tuning: cfg.tuning(), clean: cfg.clean(), together: cfg.together(), conv: &o.conv, log: cfg.Log, now: cfg.clock()}
+		c := &corrector{chat: chat, tc: tc, style: cfg.Settings().CorrectionStyle, tuning: cfg.tuning(), clean: cfg.clean(), together: cfg.together(), log: cfg.Log, now: cfg.clock()}
 		llm.Together(len(batches), c.at(), func(i int) {
 			got, err := c.batch(ctx, batches[i])
 			o.mu.Lock()

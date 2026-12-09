@@ -85,11 +85,7 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	}
 	fixed := map[int]string{}
 	var firstErr error
-	conv := &conversation{}
-	if overlap != nil {
-		conv = &overlap.conv
-	}
-	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), clean: m.cfg.clean(), together: m.cfg.together(), conv: conv, log: m.cfg.Log, now: m.cfg.clock()}
+	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), clean: m.cfg.clean(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
 	var rest []store.MeetingSegment
 	for _, s := range segs {
 		t, ok := speculative[s.Text]
@@ -133,10 +129,10 @@ type correctLine struct {
 	Text string `json:"text"`
 }
 
-// corrector asks batches of a dictation's part size (behavior.md 5.31c)
-// as a dictation asks its parts: as turns of one conversation, one after
-// another, or with settings.CleanTuning.SeparateParts each on its own,
-// together at a time.
+// corrector asks batches of a dictation's part size (behavior.md 5.31c),
+// each on its own, together at a time: as turns, the weekly-meeting
+// benchmark's 52-minute meeting took 63 times the prompt tokens, was no
+// faster, and kept fewer terms.
 type corrector struct {
 	chat     SummaryChat
 	tc       TranscriptContext
@@ -144,44 +140,18 @@ type corrector struct {
 	tuning   settings.MeetingTuning
 	clean    settings.CleanTuning // a dictation's part size and switches
 	together int
-	conv     *conversation // the turns the batches go on from; nil asks each alone
 	log      func(msg string)
 	now      func() time.Time // the meeting's clock, for the log's timing
 }
 
-// at is how many batches are asked at once: one when each goes on from
-// the answers before it.
-func (c *corrector) at() int {
-	if c.turns() {
-		return 1
-	}
-	return max(c.together, 1)
-}
+// at is how many batches are asked at once.
+func (c *corrector) at() int { return max(c.together, 1) }
 
-// turns says whether the batches go as turns of one conversation, as a
-// dictation's parts do unless settings.CleanTuning.SeparateParts, until
-// the model refuses them as too long.
-func (c *corrector) turns() bool { return c.conv != nil && !c.clean.SeparateParts && !c.conv.isFull() }
-
-// conversation is the turns of a meeting's correction: each batch's
-// message and its answer, in the order asked, from the pieces corrected
-// while it records to the lines left after it ends.
+// conversation is the turns of the summary asked while a meeting records
+// (summary_live.go): each request's message and its answer, in order.
 type conversation struct {
 	mu    sync.Mutex
 	turns []llm.Message
-	full  bool // the model refused it as too long: the batches after go alone
-}
-
-func (v *conversation) fill() {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.full = true
-}
-
-func (v *conversation) isFull() bool {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.full
 }
 
 // tooLong reports a request the model refused as longer than its context:
@@ -243,35 +213,17 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	if effort := c.tuning.CorrectThinking; effort != "" {
 		thinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: effort, Cap: true}
 	}
-	// The system prompt is the same from batch to batch, so the service's
-	// prompt cache keeps it; as turns, the batches before go between it and
-	// this one, the way a dictation's parts are sent (llm.InConversation).
+	// Each batch on its own, not as turns of one conversation as a
+	// dictation's parts go (behavior.md 5.31c). The system prompt is the
+	// same from batch to batch, so the service's prompt cache keeps it.
 	system, glossary := correctSystem(tc, text.String(), style)
-	own := []llm.Message{{Role: llm.System, Content: system}, {Role: llm.User, Content: glossary + string(user)}}
-	msgs := own
-	turns := c.turns()
-	if turns {
-		msgs = llm.InConversation(own, compose.TurnsNote(compose.English), c.conv.get())
-	}
+	msgs := []llm.Message{{Role: llm.System, Content: system}, {Role: llm.User, Content: glossary + string(user)}}
 	start := c.now()
 	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: msgs})
-	if turns && tooLong(err) {
-		// The turns before no longer fit the model's context: this batch and
-		// the ones after it go alone, as with clean.separateParts.
-		c.conv.fill()
-		if c.log != nil {
-			c.log("correction: the conversation no longer fits the model's context, the batches from here on go alone")
-		}
-		turns = false
-		resp, err = chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: own})
-	}
 	took := c.now().Sub(start).Round(time.Millisecond)
 	var got map[int]string
 	if err == nil {
 		got = parseCorrection(resp.Text, batch)
-		if turns {
-			c.conv.add(own[len(own)-1], resp.Text)
-		}
 	}
 	if c.log != nil {
 		// Lines answered shows an answer the JSON parse lost; cached shows the system prompt reused;
