@@ -953,8 +953,17 @@ async def run_server(
                 )
             finally:
                 warmup_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await warmup_task
+                try:
+                    with suppress(asyncio.CancelledError):
+                        await warmup_task
+                finally:
+                    if (
+                        realtime_deployment is not None
+                        and realtime_deployment.shutdown is not None
+                    ):
+                        await realtime_deployment.shutdown()
+                    else:
+                        pass
         finally:
             logger.info("Shutting down pipeline …")
             try:
