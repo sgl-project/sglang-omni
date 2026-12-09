@@ -52,7 +52,6 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from tests.unit_test.fishaudio_drama3.graph_fixtures import (
     CUDA_GRAPH_BATCH_SIZES,
-    PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
     ExpertPath,
     GraphEngineFacts,
     GraphEngineRun,
@@ -537,8 +536,8 @@ def run_engine(spec: GraphEngineSpec) -> GraphEngineRun:
                 "cuda_graph_bs": CUDA_GRAPH_BATCH_SIZES,
                 "cuda_graph_max_bs": max(CUDA_GRAPH_BATCH_SIZES),
                 "cuda_graph_backend_prefill": "breakable",
-                "cuda_graph_bs_prefill": PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
-                "cuda_graph_max_bs_prefill": max(PREFILL_CUDA_GRAPH_TOKEN_COUNTS),
+                "cuda_graph_bs_prefill": spec.prefill_cuda_graph_token_counts,
+                "cuda_graph_max_bs_prefill": max(spec.prefill_cuda_graph_token_counts),
             },
         )
     model = scheduler.tp_worker.model_runner.model
