@@ -136,8 +136,8 @@ func sidebarUpdateControl(c *ui.Context, state *sidebarUpdateViewState, actions 
 			Radius(px(t, 999)).
 			Center().
 			Shrink(0).
-			Label(state.Label).
-			Tooltip(state.Tooltip)
+			Label(state.Label)
+		railTooltip(c, b, state.Tooltip)
 	} else {
 		b = ui.ButtonBase(c.Key("sidebar-update-bar")).
 			FillWidth().
