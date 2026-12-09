@@ -32,6 +32,17 @@ sgl-omni serve \
   --port 8000
 ```
 
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and install the [Tekken tokenizer dependencies](#prerequisites). The generation stage and vocoder share one Ascend 910 NPU.
+
+```bash
+sgl-omni serve \
+  --model-path mistralai/Voxtral-4B-TTS-2603 \
+  --config examples/configs/voxtral_tts.yaml \
+  --port 8000
+```
+
 ## Synthesizing Speech
 
 ### Async Decode

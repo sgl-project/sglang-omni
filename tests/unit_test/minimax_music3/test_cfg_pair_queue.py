@@ -12,10 +12,14 @@ import pytest
 from sglang.srt.managers.io_struct import AbortReq
 from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
 from sglang.srt.managers.schedule_policy import CacheAgnosticPolicy
+from sglang.srt.managers.scheduler_components.request_list import move
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
 
-from sglang_omni.models.minimax_music3.scheduler import MiniMaxMusic3Scheduler
+from sglang_omni.models.minimax_music3.scheduler import (
+    PREFILL_SELECTION,
+    MiniMaxMusic3Scheduler,
+)
 from sglang_omni.models.minimax_music3.sglang_request_builder import (
     MiniMaxMusic3SGLangRequestData,
     build_sglang_minimax_request,
@@ -85,13 +89,13 @@ def test_priority_orders_all_waiting_pairs_before_capacity_admission(
     for index, request in enumerate(requests):
         request.priority = index // 2
         request.time_stats.wait_queue_entry_time = float(index // 2 + 1)
-    scheduler.waiting_queue = requests.copy()
+    move(requests, scheduler.waiting_queue)
     with get_context().override_server_args(prefill_max_requests=2):
         plan = scheduler.get_new_batch_prefill(
             ScheduleBatch(reqs=[], batch_is_full=False)
         )
     assert plan.batch_to_run.reqs == requests[2:]
-    assert scheduler.waiting_queue == requests[:2]
+    assert list(scheduler.waiting_queue) == requests[:2]
 
 
 @pytest.mark.parametrize("scheduler", [16], indirect=True)
@@ -114,11 +118,11 @@ def test_random_order_and_request_cap_preserve_pairs_until_queue_drains(
         "sglang.srt.managers.schedule_policy.random.shuffle", separate_pairs
     )
     requests = paired_requests([128] * 3, 10)
-    scheduler.waiting_queue = requests.copy()
+    move(requests, scheduler.waiting_queue)
     admitted: list[Req] = []
     with get_context().override_server_args(prefill_max_requests=prefill_max_requests):
         for _ in range(3):
-            before = scheduler.waiting_queue.copy()
+            before = list(scheduler.waiting_queue)
             if not before:
                 break
             expected_order = [
@@ -133,11 +137,28 @@ def test_random_order_and_request_cap_preserve_pairs_until_queue_drains(
             assert shuffled_queues == []
             batch_rows = prefill_max_requests - prefill_max_requests % 2
             assert plan.batch_to_run.reqs == expected_order[:batch_rows]
-            assert scheduler.waiting_queue == expected_order[batch_rows:]
+            assert list(scheduler.waiting_queue) == expected_order[batch_rows:]
             admitted.extend(plan.batch_to_run.reqs)
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
     assert len(admitted) == len(requests)
     assert set(admitted) == set(requests)
+
+
+@pytest.mark.parametrize("scheduler", [16], indirect=True)
+@pytest.mark.parametrize("queued_pairs", [1, 2, 3])
+def test_cfg_twins_share_a_prefill_batch_at_every_queue_depth(
+    scheduler: MiniMaxMusic3Scheduler,
+    monkeypatch: pytest.MonkeyPatch,
+    queued_pairs: int,
+) -> None:
+    monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
+    monkeypatch.setattr(scheduler, "get_num_allocatable_reqs", lambda count: 5)
+    requests = paired_requests([128] * queued_pairs, 10)
+    move(requests, scheduler.waiting_queue)
+    plan = scheduler.get_new_batch_prefill(ScheduleBatch(reqs=[], batch_is_full=False))
+    admitted_rows = 2 * min(queued_pairs, 2)
+    assert plan.batch_to_run.reqs == requests[:admitted_rows]
+    assert list(scheduler.waiting_queue) == requests[admitted_rows:]
 
 
 def test_abort_while_kv_deferred_removes_both_rows_before_next_admission(
@@ -145,7 +166,7 @@ def test_abort_while_kv_deferred_removes_both_rows_before_next_admission(
 ) -> None:
     """An off-thread abort missed parked rows, which returned to the waiting queue."""
     requests = paired_requests([847, 847], 9001)
-    scheduler.waiting_queue = requests.copy()
+    move(requests, scheduler.waiting_queue)
     allocated = scheduler.token_to_kv_pool_allocator.alloc(
         20000 // scheduler.page_size * scheduler.page_size
     )
@@ -163,8 +184,11 @@ def test_abort_while_kv_deferred_removes_both_rows_before_next_admission(
     def pause_after_ordering(
         scheduler: MiniMaxMusic3Scheduler, running_batch: ScheduleBatch
     ) -> NextBatchPlan:
-        scheduler.policy.calc_priority(scheduler.waiting_queue, running_batch)
-        assert scheduler.waiting_queue == []
+        scheduler.waiting_queue.reorder(
+            scheduler.policy.calc_priority(scheduler.waiting_queue, running_batch)
+        )
+        assert PREFILL_SELECTION.get().admitted_rows == 0
+        assert list(scheduler.waiting_queue) == requests
         parked.set()
         assert cancelled.wait(timeout=10)
         return NextBatchPlan(batch_to_run=None, running_batch=running_batch)
@@ -178,14 +202,14 @@ def test_abort_while_kv_deferred_removes_both_rows_before_next_admission(
         scheduler.get_new_batch_prefill(running_batch)
         cancellation.result(timeout=10)
     assert scheduler.recv_requests() == []
-    assert scheduler.waiting_queue == requests[2:]
+    assert list(scheduler.waiting_queue) == requests[2:]
     assert scheduler.aborted_request_ids == {request.rid for request in requests[:2]}
     assert scheduler.inbox.empty()
     scheduler.token_to_kv_pool_allocator.free(allocated)
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
     plan = scheduler.get_new_batch_prefill(running_batch)
     assert plan.batch_to_run.reqs == requests[2:]
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
 
 
 @pytest.mark.parametrize("scheduler", [16], indirect=True)
@@ -246,16 +270,18 @@ def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
     ]
     assert all(request.priority == requests[0].priority for request in requests)
     scheduler.policy.enable_priority_scheduling = True
-    scheduler.waiting_queue.reverse()
-    scheduler.policy.calc_priority(scheduler.waiting_queue)
-    assert scheduler.waiting_queue == requests
+    scheduler.waiting_queue.reorder(list(scheduler.waiting_queue)[::-1])
+    scheduler.waiting_queue.reorder(
+        scheduler.policy.calc_priority(scheduler.waiting_queue)
+    )
+    assert list(scheduler.waiting_queue) == requests
     monkeypatch.setenv("SGLANG_REQ_WAITING_TIMEOUT", "10")
     monkeypatch.setenv("SGLANG_REQ_RUNNING_TIMEOUT", "0")
     monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler.time.perf_counter", lambda: 112.0
     )
     assert scheduler.recv_requests() == []
-    assert scheduler.waiting_queue == requests[2:]
+    assert list(scheduler.waiting_queue) == requests[2:]
     assert scheduler.aborted_request_ids == {request.rid for request in requests[:2]}
     error = scheduler.outbox.get_nowait()
     assert error.request_id == requests[0].rid
@@ -269,7 +295,7 @@ def test_rejected_external_cfg_id_cannot_cancel_a_live_song(
 ) -> None:
     """An invalid caller id must neither abort its prefix nor lose the rejection."""
     primary, twin = paired_requests([128], 10)
-    scheduler.waiting_queue = [primary, twin]
+    move([primary, twin], scheduler.waiting_queue)
     scheduler.request_build_executor = None
     tokenizer = Mock()
     scheduler.request_builder = lambda payload: build_sglang_minimax_request(
@@ -284,7 +310,7 @@ def test_rejected_external_cfg_id_cannot_cancel_a_live_song(
     assert error.request_id == invalid.request_id
     assert "suffix is reserved" in str(error.data)
     assert scheduler.outbox.empty()
-    assert scheduler.waiting_queue == [primary, twin]
+    assert list(scheduler.waiting_queue) == [primary, twin]
     assert scheduler.aborted_request_ids == set()
     tokenizer.assert_not_called()
 
@@ -295,7 +321,7 @@ def test_upstream_abort_for_internal_row_ends_song_once(
 ) -> None:
     """An upstream failure for a known twin retires its main request visibly."""
     primary, twin = paired_requests([128], 10)
-    scheduler.waiting_queue = [primary, twin]
+    move([primary, twin], scheduler.waiting_queue)
     sender = UpstreamAbortSender(scheduler)
     sender.send_output(AbortReq(rid=twin.rid, abort_message="admission failed"), twin)
 
@@ -303,5 +329,5 @@ def test_upstream_abort_for_internal_row_ends_song_once(
     assert error.request_id == primary.rid
     assert str(error.data) == "admission failed"
     assert scheduler.outbox.empty()
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
     assert scheduler.aborted_request_ids == {primary.rid, twin.rid}

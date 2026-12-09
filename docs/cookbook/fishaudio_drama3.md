@@ -176,6 +176,8 @@ Add `"stream": true` and `"response_format": "pcm"` to either request above to r
 
 For many streams at once, see [High Concurrency](fishaudio_drama3/tuning.md#high-concurrency); under sustained load, the opt-in [incremental streaming codec](fishaudio_drama3/tuning.md#incremental-streaming-codec) reuses each stream's decoder state.
 
+In a voice conversation, the streaming cascade profile `qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool` speaks each reply with Drama 3; see {ref}`Fish Audio Drama 3 as the speech model <fish-audio-drama-3-as-the-speech-model>`.
+
 ## Common options
 
 Shared fields such as `input`, `response_format`, `stream` and the sampling controls are described in [Request Parameters](../basic_usage/tts.md#request-parameters). Drama 3 applies these defaults and model-specific fields:
