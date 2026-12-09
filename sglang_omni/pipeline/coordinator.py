@@ -234,6 +234,7 @@ class Coordinator(SessionGraphRunner):
         self.abort_tasks: dict[str, asyncio.Task[bool]] = {}
         self.admin_ops: dict[str, AdminPendingOperation] = {}
         self.admin_lock = asyncio.Lock()
+        self.next_request_generation = 0
 
         # State
         self.running = False
@@ -1150,6 +1151,8 @@ class Coordinator(SessionGraphRunner):
             metadata={"entry_stage": self.entry_stage},
         )
 
+        self.next_request_generation += 1
+        generation = self.next_request_generation
         try:
             await self.control_plane.submit_to_stage(
                 entry_instance,
@@ -1158,6 +1161,7 @@ class Coordinator(SessionGraphRunner):
                     request_id=request_id,
                     data=payload,
                     replica_bindings=replica_bindings,
+                    generation=generation,
                 ),
             )
         except Exception:

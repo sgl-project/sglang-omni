@@ -52,6 +52,7 @@ class DataReadyMessage:
     is_done: bool = False
     error: str | None = None
     replica_bindings: dict[str, int] | None = None
+    generation: int = 0
 
     def to_dict(self) -> dict[str, object]:
         require_str(self.request_id, "request_id")
@@ -106,6 +107,11 @@ class DataReadyMessage:
             d["replica_bindings"] = dict(self.replica_bindings)
         else:
             pass
+        require_non_negative_int(self.generation, "generation")
+        if self.generation > 0:
+            d["generation"] = self.generation
+        else:
+            pass
         return d
 
     @classmethod
@@ -147,6 +153,7 @@ class DataReadyMessage:
         else:
             pass
 
+        generation = require_non_negative_int(d.get("generation", 0), "generation")
         return cls(
             request_id=request_id,
             from_stage=from_stage,
@@ -156,6 +163,7 @@ class DataReadyMessage:
             is_done=is_done,
             error=error,
             replica_bindings=d.get("replica_bindings"),
+            generation=generation,
         )
 
 
@@ -175,9 +183,10 @@ class StreamChunkBatchMessage:
     tensor_bytes: list[bytes]
     pickled_metadata: bytes
     replica_bindings: dict[str, dict[str, int]]
+    generations: list[int] | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        d: dict[str, object] = {
             "type": "stream_chunk_batch",
             "from_stage": self.from_stage,
             "to_stage": self.to_stage,
@@ -189,6 +198,26 @@ class StreamChunkBatchMessage:
             "pickled_metadata": self.pickled_metadata,
             "replica_bindings": self.replica_bindings,
         }
+        if self.generations is not None:
+            if type(self.generations) is not list:
+                raise TypeError("stream chunk batch generations must be list")
+            else:
+                pass
+            if len(self.generations) != len(self.request_ids):
+                raise ValueError(
+                    "stream chunk batch generations must match request_ids length"
+                )
+            else:
+                pass
+            for generation in self.generations:
+                require_non_negative_int(generation, "generation")
+            if any(generation > 0 for generation in self.generations):
+                d["generations"] = list(self.generations)
+            else:
+                pass
+        else:
+            pass
+        return d
 
     @classmethod
     def from_dict(cls, d: Mapping[str, object]) -> "StreamChunkBatchMessage":
@@ -219,6 +248,24 @@ class StreamChunkBatchMessage:
             raise TypeError("stream chunk batch replica_bindings must be dict")
         else:
             pass
+        raw_generations = d.get("generations")
+        generations: list[int] | None = None
+        if raw_generations is not None:
+            if type(raw_generations) is not list:
+                raise TypeError("stream chunk batch generations must be list")
+            else:
+                pass
+            if len(raw_generations) != len(request_ids):
+                raise ValueError(
+                    "stream chunk batch generations must match request_ids length"
+                )
+            else:
+                pass
+            for generation in raw_generations:
+                require_non_negative_int(generation, "generation")
+            generations = raw_generations
+        else:
+            pass
         return cls(
             from_stage=require_str(d.get("from_stage"), "from_stage"),
             to_stage=require_str(d.get("to_stage"), "to_stage"),
@@ -229,6 +276,7 @@ class StreamChunkBatchMessage:
             tensor_bytes=tensor_bytes,
             pickled_metadata=pickled_metadata,
             replica_bindings=replica_bindings,
+            generations=generations,
         )
 
 
@@ -390,6 +438,7 @@ class SubmitMessage:
     request_id: str
     data: object
     replica_bindings: dict[str, int] | None = None
+    generation: int = 0
 
     def to_dict(self) -> dict[str, object]:
         data = self.data
@@ -397,9 +446,18 @@ class SubmitMessage:
             data = self.data.to_dict()
         else:
             pass
-        d = {"type": "submit", "request_id": self.request_id, "data": data}
+        d: dict[str, object] = {
+            "type": "submit",
+            "request_id": self.request_id,
+            "data": data,
+        }
         if self.replica_bindings:
             d["replica_bindings"] = dict(self.replica_bindings)
+        else:
+            pass
+        require_non_negative_int(self.generation, "generation")
+        if self.generation > 0:
+            d["generation"] = self.generation
         else:
             pass
         return d
@@ -411,10 +469,12 @@ class SubmitMessage:
             data = StagePayload.from_dict(data)
         else:
             pass
+        generation = require_non_negative_int(d.get("generation", 0), "generation")
         return cls(
             request_id=d["request_id"],
             data=data,
             replica_bindings=d.get("replica_bindings"),
+            generation=generation,
         )
 
 

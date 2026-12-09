@@ -38,15 +38,17 @@ from sglang_omni.comm import stage_io
 from sglang_omni.pipeline import coordinator as coordinator_module
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
 from sglang_omni.pipeline.coordinator import Coordinator
-from sglang_omni.pipeline.local_dispatch import LocalStreamChunk
+from sglang_omni.pipeline.local_dispatch import LocalStageDispatcher, LocalStreamChunk
 from sglang_omni.pipeline.stage import runtime as runtime_mod
 from sglang_omni.pipeline.stage.runtime import Stage
+from sglang_omni.pipeline.stage.stream_queue import StreamQueue
 from sglang_omni.pipeline.tp_control import TPLeaderFanout
 from sglang_omni.proto import (
     AdminMessage,
     AdminOperation,
     AdminResult,
     AdminResultMessage,
+    CompleteMessage,
     DataAckMessage,
     ProfilerStartMessage,
     ProfilerStopMessage,
@@ -57,16 +59,21 @@ from sglang_omni.proto.admin import (
     ADMIN_FLUSH_CACHE,
     AdminTimeoutError,
 )
-from sglang_omni.proto.messages import DataReadyMessage, SubmitMessage
-from sglang_omni.proto.request import StagePayload
+from sglang_omni.proto.messages import (
+    DataReadyMessage,
+    StreamChunkBatchMessage,
+    SubmitMessage,
+)
+from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling import omni_scheduler as scheduler_module
-from sglang_omni.scheduling.message import IncomingMessage
+from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import (
     StageCacheRegistry,
     StageOutputCache,
     stage_cache_scope,
 )
+from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeScheduler
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.scheduling.types import DeferredAdmission
 from tests.unit_test.fixtures.pipeline_fakes import (
@@ -2643,12 +2650,446 @@ def test_stage_late_stream_chunk_and_done_do_not_reopen_completed_request() -> N
         assert stage.replica_bindings["req-1"] == {"decoder": 1}
 
         # Tombstone bound evicts oldest entries first so a just-completed ID survives.
-        stage.completed_requests = {f"old-{i}": None for i in range(10000)}
+        stage.completed_requests = {f"old-{i}": 0 for i in range(10000)}
         stage.record_completed_request_id("newest")
         assert len(stage.completed_requests) == 5000
         assert "newest" in stage.completed_requests
         assert "old-0" not in stage.completed_requests
         await stage.receive_stream_signal("newest", "upstream", is_done=True)
         assert "newest" not in stage.active_requests
+
+    asyncio.run(run())
+
+
+class StreamingStageControlPlane(RecordingStageControlPlane):
+    def __init__(self, recv_endpoint: str = "inproc://stage") -> None:
+        super().__init__(recv_endpoint=recv_endpoint)
+        self.streams: list[object] = []
+
+    async def send_stream(self, msg: object) -> None:
+        self.streams.append(msg)
+
+
+class FakeDecodeTokenizer:
+    def __init__(self, vocab: dict[int, str]) -> None:
+        self.vocab = vocab
+
+    def decode(self, token_ids: list[int], skip_special_tokens: bool = True) -> str:
+        del skip_special_tokens
+        return "".join(self.vocab[token_id] for token_id in token_ids)
+
+
+def test_message_generation_round_trip_and_validation() -> None:
+    submit = SubmitMessage(request_id="req-1", data={"x": 1}, generation=3)
+    submit_dict = submit.to_dict()
+    assert submit_dict["generation"] == 3
+    assert SubmitMessage.from_dict(submit_dict).generation == 3
+    assert (
+        "generation" not in SubmitMessage(request_id="req-1", data={"x": 1}).to_dict()
+    )
+
+    signal = DataReadyMessage(
+        request_id="req-1",
+        from_stage="thinker",
+        to_stage="decode",
+        data_ref=None,
+        is_done=True,
+        generation=4,
+    )
+    signal_dict = signal.to_dict()
+    assert signal_dict["generation"] == 4
+    assert DataReadyMessage.from_dict(signal_dict).generation == 4
+    assert (
+        "generation"
+        not in DataReadyMessage(
+            request_id="req-1",
+            from_stage="thinker",
+            to_stage="decode",
+            data_ref=None,
+            is_done=True,
+        ).to_dict()
+    )
+
+    chunks = [
+        stage_io.BatchedStreamChunk(
+            request_id="req-1",
+            chunk_id=0,
+            data=torch.tensor([1]),
+            metadata=None,
+            generation=1,
+        ),
+        stage_io.BatchedStreamChunk(
+            request_id="req-1",
+            chunk_id=1,
+            data=torch.tensor([2]),
+            metadata=None,
+            generation=2,
+        ),
+    ]
+    batch_msg = stage_io.pack_stream_chunk_batch(
+        chunks, from_stage="thinker", to_stage="decode", replica_bindings={}
+    )
+    batch_dict = batch_msg.to_dict()
+    assert batch_dict["generations"] == [1, 2]
+    restored = StreamChunkBatchMessage.from_dict(batch_dict)
+    unpacked = stage_io.unpack_stream_chunk_batch(restored)
+    assert [item.generation for item in unpacked] == [1, 2]
+
+    zero_batch = stage_io.pack_stream_chunk_batch(
+        [
+            stage_io.BatchedStreamChunk(
+                request_id="req-1", chunk_id=0, data=torch.tensor([1]), metadata=None
+            )
+        ],
+        from_stage="thinker",
+        to_stage="decode",
+        replica_bindings={},
+    )
+    assert "generations" not in zero_batch.to_dict()
+    assert [
+        item.generation for item in stage_io.unpack_stream_chunk_batch(zero_batch)
+    ] == [0]
+
+    with pytest.raises(ValueError, match="generations"):
+        StreamChunkBatchMessage.from_dict({**batch_dict, "generations": [1]})
+    with pytest.raises(TypeError, match="generation"):
+        DataReadyMessage(
+            request_id="req-1",
+            from_stage="thinker",
+            to_stage="decode",
+            data_ref=None,
+            is_done=True,
+            generation=-1,
+        ).to_dict()
+
+
+def test_streaming_request_id_reuse_completes_across_coordinator_and_decode() -> None:
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="thinker",
+            terminal_stages=["decode"],
+        )
+        control_plane = RecordingCoordinatorControlPlane()
+        coordinator.control_plane = control_plane
+        coordinator.register_stage("thinker", "inproc://thinker")
+        coordinator.register_stage("decode", "inproc://decode")
+
+        decode_registry = StageCacheRegistry()
+        with stage_cache_scope(decode_registry):
+            decode_cache = StageOutputCache(name="decode_cache")
+        decode_cache.put("warm", b"value")
+
+        tokenizer = FakeDecodeTokenizer({1: "first", 2: "second"})
+        decode_scheduler = StreamingDetokenizeScheduler(
+            tokenizer=tokenizer,
+            eos_token_id=None,
+            build_result=lambda payload, is_streaming: {
+                "stream": is_streaming,
+                "round": payload.data["round"],
+            },
+        )
+        decode_control = StreamingStageControlPlane()
+        decode_stage = Stage(
+            name="decode",
+            role="single",
+            get_next=lambda request_id, output: None,
+            gpu_id=None,
+            endpoints={},
+            control_plane=decode_control,
+            relay=FakeRelay(),
+            scheduler=decode_scheduler,
+            stage_caches=decode_registry,
+            is_terminal=True,
+            can_accept_stream_before_payload=True,
+        )
+        decode_stage.stream_queue = StreamQueue()
+        thinker_control = RecordingStageControlPlane()
+        thinker_stage = Stage(
+            name="thinker",
+            role="single",
+            get_next=lambda request_id, output: "decode",
+            gpu_id=None,
+            endpoints={"decode": "inproc://decode"},
+            control_plane=thinker_control,
+            relay=FakeRelay(),
+            scheduler=FakeScheduler(),
+            stream_targets=["decode"],
+        )
+        dispatcher = LocalStageDispatcher()
+        dispatcher.register_many([thinker_stage, decode_stage])
+        thinker_stage.local_dispatcher = dispatcher
+        thinker_stage.same_process_targets = {"decode"}
+
+        def drain_decode_scheduler() -> list[OutgoingMessage]:
+            while not decode_scheduler.inbox.empty():
+                msg = decode_scheduler.inbox.get_nowait()
+                if msg.type == "new_request":
+                    decode_scheduler.on_new_request(msg.request_id, msg.data)
+                elif msg.type == "stream_chunk":
+                    decode_scheduler.on_stream_chunk(msg.request_id, msg.data)
+                elif msg.type == "stream_done":
+                    decode_scheduler.on_stream_done(msg.request_id)
+                else:
+                    pass
+            outputs: list[OutgoingMessage] = []
+            while not decode_scheduler.outbox.empty():
+                outputs.append(decode_scheduler.outbox.get_nowait())
+            return outputs
+
+        async def run_round(
+            token_id: int, label: str
+        ) -> tuple[list[str], dict[str, object]]:
+            stream = coordinator.stream(
+                "req-1",
+                OmniRequest(inputs={"round": label}, params={"stream": True}),
+            )
+            next_event_task = asyncio.create_task(anext(stream))
+            for _ in range(100):
+                if control_plane.submitted:
+                    break
+                await asyncio.sleep(0)
+            _, _, submit_msg = control_plane.submitted.pop(0)
+            await thinker_stage.on_submit(submit_msg)
+            await thinker_stage.send_stream_to_target(
+                "req-1",
+                torch.tensor([token_id]),
+                "decode",
+                metadata={"modality": "text"},
+            )
+            round_payload = StagePayload(
+                request_id="req-1",
+                request=OmniRequest(inputs={"round": label}, params={"stream": True}),
+                data={"round": label},
+            )
+            # Production order: route_result sends stream_done before the full payload.
+            await thinker_stage.route_result("req-1", round_payload)
+
+            streamed_texts: list[str] = []
+            terminal_result: dict[str, object] | None = None
+            for out in drain_decode_scheduler():
+                if out.type == "stream":
+                    await decode_stage.send_stream_to_coordinator(
+                        out.request_id, out.data, out.metadata
+                    )
+                    stream_msg = decode_control.streams.pop(0)
+                    await coordinator.handle_stream(stream_msg)
+                    evt = await next_event_task
+                    streamed_texts.append(evt.chunk["text"])
+                    next_event_task = asyncio.create_task(anext(stream))
+                elif out.type == "result":
+                    await decode_stage.route_result(out.request_id, out.data)
+                    complete_msg = decode_control.completions.pop(0)
+                    assert isinstance(complete_msg, CompleteMessage)
+                    await coordinator.handle_completion(complete_msg)
+                    evt = await next_event_task
+                    assert isinstance(evt, CompleteMessage)
+                    assert evt.success is True
+                    terminal_result = evt.result
+                else:
+                    pass
+            await stream.aclose()
+            assert terminal_result is not None
+            return streamed_texts, terminal_result
+
+        texts1, res1 = await run_round(1, "round-1")
+        assert texts1 == ["first"]
+        assert res1 == {"stream": True, "round": "round-1"}
+        assert decode_stage.completed_requests["req-1"] == 1
+        assert "req-1" not in decode_stage.active_requests
+
+        texts2, res2 = await run_round(2, "round-2")
+        assert texts2 == ["second"]
+        assert res2 == {"stream": True, "round": "round-2"}
+        assert decode_stage.completed_requests["req-1"] == 2
+        assert "req-1" not in decode_stage.active_requests
+        assert "req-1" not in decode_stage.request_generations
+
+        flush_res = await decode_stage.run_admin_operation(
+            AdminOperation(op_id="flush-after-reuse", action=ADMIN_FLUSH_CACHE)
+        )
+        assert flush_res.success is True
+        assert decode_cache.get("warm") is None
+
+    asyncio.run(run())
+
+
+def test_late_old_generation_traffic_does_not_corrupt_reused_decode_or_flush() -> None:
+    async def run() -> None:
+        decode_registry = StageCacheRegistry()
+        with stage_cache_scope(decode_registry):
+            decode_cache = StageOutputCache(name="decode_cache")
+        decode_cache.put("warm", b"value")
+
+        tokenizer = FakeDecodeTokenizer({1: "stale", 2: "fresh", 3: "-ok"})
+        decode_scheduler = StreamingDetokenizeScheduler(
+            tokenizer=tokenizer,
+            eos_token_id=None,
+            build_result=lambda payload, is_streaming: {
+                "stream": is_streaming,
+                "round": payload.data["round"],
+            },
+        )
+        decode_control = RecordingStageControlPlane()
+        decode_stage = Stage(
+            name="decode",
+            role="single",
+            get_next=lambda request_id, output: None,
+            gpu_id=None,
+            endpoints={},
+            control_plane=decode_control,
+            relay=FakeRelay(),
+            scheduler=decode_scheduler,
+            stage_caches=decode_registry,
+            can_accept_stream_before_payload=True,
+        )
+        decode_stage.stream_queue = StreamQueue()
+
+        # Round 1 (generation=1) completed normally.
+        decode_stage.record_request_generation("req-1", 1)
+        decode_stage.active_requests.add("req-1")
+        await decode_stage.route_result(
+            "req-1",
+            StagePayload(
+                request_id="req-1",
+                request=OmniRequest(inputs="r1", params={"stream": True}),
+                data={"round": 1},
+            ),
+        )
+        decode_control.completions.clear()
+        assert decode_stage.completed_requests["req-1"] == 1
+        assert "req-1" not in decode_stage.active_requests
+
+        # Round 2 (generation=2) starts pre-payload with its first chunk and replica binding.
+        await decode_stage.receive_local_stream_chunks(
+            "thinker",
+            [
+                LocalStreamChunk(
+                    request_id="req-1",
+                    chunk_id=0,
+                    data=torch.tensor([2]),
+                    metadata={"modality": "text"},
+                    replica_bindings={"decode": 1},
+                    generation=2,
+                )
+            ],
+        )
+        assert decode_stage.request_generations["req-1"] == 2
+        assert decode_stage.replica_bindings["req-1"] == {"decode": 1}
+
+        # Mixed-generation batch: gen=1 chunk must be dropped, gen=2 chunk must pass.
+        mixed_batch = stage_io.pack_stream_chunk_batch(
+            [
+                stage_io.BatchedStreamChunk(
+                    request_id="req-1",
+                    chunk_id=9,
+                    data=torch.tensor([1]),
+                    metadata={"modality": "text"},
+                    generation=1,
+                ),
+                stage_io.BatchedStreamChunk(
+                    request_id="req-1",
+                    chunk_id=1,
+                    data=torch.tensor([3]),
+                    metadata={"modality": "text"},
+                    generation=2,
+                ),
+            ],
+            from_stage="thinker",
+            to_stage="decode",
+            replica_bindings={"req-1": {"decode": 0}},
+        )
+        decode_stage.schedule_stream_chunk_batch(mixed_batch)
+
+        # Late gen=1 done signals (local and remote) and stale cleanup/failure must be ignored.
+        await decode_stage.receive_local_stream_signal(
+            "req-1",
+            "thinker",
+            is_done=True,
+            replica_bindings={"decode": 0},
+            generation=1,
+        )
+        decode_stage.schedule_receive_task(
+            DataReadyMessage(
+                request_id="req-1",
+                from_stage="thinker",
+                to_stage="decode",
+                data_ref=None,
+                is_done=True,
+                replica_bindings={"decode": 0},
+                generation=1,
+            )
+        )
+        decode_stage.clear_request_state("req-1", expected_generation=1)
+        await decode_stage.send_failure("req-1", "stale failure", expected_generation=1)
+        if decode_stage.receive_tasks:
+            await asyncio.gather(*decode_stage.receive_tasks)
+        assert "req-1" in decode_stage.active_requests
+        assert decode_stage.request_generations["req-1"] == 2
+        assert decode_stage.replica_bindings["req-1"] == {"decode": 1}
+        assert decode_control.completions == []
+
+        # Deliver Round 2's payload and gen=2 stream_done.
+        await decode_stage.receive_local_payload(
+            "req-1",
+            "thinker",
+            StagePayload(
+                request_id="req-1",
+                request=OmniRequest(inputs="r2", params={"stream": True}),
+                data={"round": 2},
+            ),
+            replica_bindings={"decode": 1},
+            generation=2,
+        )
+        while not decode_scheduler.inbox.empty():
+            msg = decode_scheduler.inbox.get_nowait()
+            if msg.type == "new_request":
+                decode_scheduler.on_new_request(msg.request_id, msg.data)
+            elif msg.type == "stream_chunk":
+                decode_scheduler.on_stream_chunk(msg.request_id, msg.data)
+            elif msg.type == "stream_done":
+                decode_scheduler.on_stream_done(msg.request_id)
+            else:
+                pass
+        # Round 2 must NOT have finalized from Round 1's late stream_done.
+        assert "req-1" in decode_scheduler.request_states
+
+        await decode_stage.receive_local_stream_signal(
+            "req-1", "thinker", is_done=True, generation=2
+        )
+        while not decode_scheduler.inbox.empty():
+            msg = decode_scheduler.inbox.get_nowait()
+            assert msg.type == "stream_done"
+            decode_scheduler.on_stream_done(msg.request_id)
+
+        streamed: list[str] = []
+        completed_payload: StagePayload | None = None
+        while not decode_scheduler.outbox.empty():
+            out = decode_scheduler.outbox.get_nowait()
+            if out.type == "stream":
+                streamed.append(out.data["text"])
+            elif out.type == "result":
+                completed_payload = out.data
+                await decode_stage.route_result(out.request_id, out.data)
+            else:
+                pass
+
+        assert "".join(streamed) == "fresh-ok"
+        assert completed_payload is not None
+        assert completed_payload.data == {"stream": True, "round": 2}
+        assert decode_stage.completed_requests["req-1"] == 2
+        assert "req-1" not in decode_stage.active_requests
+
+        # A late gen=2 signal after Round 2 completes must not reopen active_requests.
+        await decode_stage.receive_local_stream_signal(
+            "req-1", "thinker", is_done=True, generation=2
+        )
+        assert "req-1" not in decode_stage.active_requests
+        flush_res = await decode_stage.run_admin_operation(
+            AdminOperation(op_id="flush-after-late-gen", action=ADMIN_FLUSH_CACHE)
+        )
+        assert flush_res.success is True
+        assert decode_cache.get("warm") is None
 
     asyncio.run(run())
