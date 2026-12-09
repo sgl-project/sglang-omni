@@ -38,6 +38,7 @@ from sglang_omni.models.nemotron3_5_asr.config import (
     Nemotron3_5ASRPipelineConfig,
     Nemotron3_5ASRStageConfig,
 )
+from sglang_omni.models.speech_video_common.node import ChunkRendererStageConfig
 from sglang_omni.models.streaming_cascade.base import ComponentConfig
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.models.streaming_cascade.dialog import DialogConfig
@@ -862,7 +863,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             }
         elif stage_name in {VAD_STAGE, TURN_DETECTION_STAGE}:
             return {"max_open_sessions": self.max_sessions}
-        elif stage_name in {SPEECH_VIDEO_STAGE, FLASHHEAD_STAGE}:
+        elif isinstance(self.stage_named(stage_name), ChunkRendererStageConfig):
             return {
                 "max_output_lead_ms": self.max_output_lead_ms,
             }
@@ -874,10 +875,13 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
     ) -> SessionPorts | None:
         if node.kind is not None:
             return self.component_graph().ports(self.unit_ms)
-        elif node.stages[0] in {SPEECH_VIDEO_STAGE, FLASHHEAD_STAGE}:
-            return self.stage_named(node.stages[0]).session_ports()
         else:
-            return super().node_ports(name, node)
+            # note (ratish): A stage that renders a reply's picture is known by its config's type, so a model that adds one changes no branch here.
+            stage = self.stage_named(node.stages[0])
+            if isinstance(stage, ChunkRendererStageConfig):
+                return stage.session_ports()
+            else:
+                return super().node_ports(name, node)
 
 
 EntryClass = StreamingCascadePipelineConfig
