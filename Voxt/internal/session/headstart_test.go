@@ -296,7 +296,8 @@ func TestHeadStartOrdinaryPartialAfterCapture(t *testing.T) {
 }
 
 // TestHeadStartNothingEarly: nothing is asked before Stop when the user
-// turned that off, or the service limited the rate lately.
+// turned that off or chose the clean-up by turn (no head start), or the
+// service limited the rate lately.
 func TestHeadStartNothingEarly(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -304,6 +305,7 @@ func TestHeadStartNothingEarly(t *testing.T) {
 		set   func(*headSession, *settings.Settings)
 	}{
 		{"cleaned after Stop", false, func(_ *headSession, s *settings.Settings) { s.Features.Transcribe.CleanAfterStop = true }},
+		{"cleaned by turn", false, func(_ *headSession, s *settings.Settings) { s.Features.Transcribe.SetCleanWhen(settings.CleanTurns) }},
 		{"the service rests", true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -329,7 +331,7 @@ func TestHeadStartNothingEarly(t *testing.T) {
 }
 
 // TestHeadStartAsks: a live text that keeps changing while the user is
-// silent is asked about headAsks times at most, and again at Stop.
+// silent is asked about HeadAsks times at most, and again at Stop.
 func TestHeadStartAsks(t *testing.T) {
 	partials := make([]string, 400)
 	for i := range partials {
@@ -339,13 +341,13 @@ func TestHeadStartAsks(t *testing.T) {
 	h := newHeadSession(t, &fakeStreamer{partials: partials, final: partials[len(partials)-1]}, model, nil)
 	h.pause()
 	h.sent(len(partials))
-	if n := len(model.requests()); n != headAsks {
-		t.Errorf("%d requests while recording, want %d", n, headAsks)
+	if n := len(model.requests()); n != HeadAsks {
+		t.Errorf("%d requests while recording, want %d", n, HeadAsks)
 	}
 	h.m.Stop(h.id)
 	h.rec.wait(t)
 	reqs := model.requests()
-	if !slices.ContainsFunc(reqs[headAsks:], func(r llm.Request) bool { return inputOf(r) == h.streamer.final }) {
+	if !slices.ContainsFunc(reqs[HeadAsks:], func(r llm.Request) bool { return inputOf(r) == h.streamer.final }) {
 		t.Errorf("%d requests, none about the final text", len(reqs))
 	}
 }

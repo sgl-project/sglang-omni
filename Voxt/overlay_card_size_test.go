@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/ink"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -76,6 +77,12 @@ func TestCardResizesFromItsEdges(t *testing.T) {
 	open()
 	tt := hudTester(a.overlayView, layout.CardFillW(ovTestArea, a.prefs.Overlay.Margin)+2*layout.Pad, 900)
 	frames(tt)
+	// The card grows to its text as drawn at its own width (wall 176):
+	// let it settle in a window of its size before measuring the drag.
+	for range 2 {
+		tt.SetSize(a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+		frames(tt)
+	}
 	drag := func(x, y, dx, dy float32) {
 		t.Helper()
 		// The window is the card's face and its margin, as on screen: the
@@ -132,7 +139,7 @@ func TestCardLeftEdgeResizeIsNoWindowDrag(t *testing.T) {
 	a.overlaySync()
 	start, w := a.ov.frame, a.ov.w
 	previousBounds, previousDown := overlayWindowBounds, overlayPointerDown
-	overlayWindowBounds = func(*mygo.Window, bool) mygo.Rectangle { return start } // trails the resize
+	overlayWindowBounds = func(draggedWindow, bool) mygo.Rectangle { return start } // trails the resize
 	overlayPointerDown = func() bool { return true }
 	t.Cleanup(func() { overlayWindowBounds, overlayPointerDown = previousBounds, previousDown })
 	a.ov.win = new(mygo.Window) // stands in for the window, which a test does not draw
@@ -258,5 +265,50 @@ func TestClosingTheCardEndsItsResize(t *testing.T) {
 	a.endCardResize() // the next card's first frame after the press
 	if a.ov.w != w || len(a.settings.Get().Features.CardFrames) != 0 {
 		t.Errorf("after a resize cut short: the card %d wide, want %d; saved %v", a.ov.w, w, a.settings.Get().Features.CardFrames)
+	}
+}
+
+// TestCardNeverCutsItsText: in every state of the card, a finished
+// answer's text fits a card with room, however short the estimate of its
+// height: the card grows to its text as drawn. The estimate came out short
+// of a translation with emoji, and the card cut its last line in half
+// with no scroll bar (wall 176).
+func TestCardNeverCutsItsText(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	tt := cardTester(t, a)
+	a.measureHook = func(key ovSized) (float32, float32) {
+		w, h := guessText(key)
+		return w, h * 0.7
+	}
+	for _, st := range cardSteps() {
+		st.apply(a)
+		for range 3 {
+			a.overlaySync()
+			tt.SetSize(a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+			frames(tt)
+		}
+		v := a.cachedCard()
+		if a.ov.mode != ovAnswer || sessionCardGrowing(&v) {
+			continue
+		}
+		if a.ov.ui.cardScroll.MaxY > 1 && !a.ov.layout.CardScrolls {
+			t.Errorf("%s: %g of the text is past a card %d high with room to grow", st.name, a.ov.ui.cardScroll.MaxY, a.ov.h)
+		}
+	}
+}
+
+// TestFinishedCardScrollsPastItsBody: a finished answer taller than its
+// body scrolls, so its last line can be reached; clipped, it could not be
+// (wall 176). Only an answer being written clips (#3836 feedback).
+func TestFinishedCardScrollsPastItsBody(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
+	card := &sessionCardViewState{ID: "c", Blocks: []sessionCardBlock{{Kind: sessionCardBody, Text: cardLong}}}
+	tt := ui.NewTester(func(c *ui.Context) {
+		cardBody(c, "s", card, 60, layout.AnswerW, false, 1, a, local, nil)
+	}, 400, 300)
+	frames(tt)
+	if local.Overlay.cardScroll.MaxY <= 0 {
+		t.Fatal("a finished answer past its body does not scroll")
 	}
 }

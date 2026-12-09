@@ -67,21 +67,20 @@ Set `stream=true` to receive text deltas as Server-Sent Events. The server encod
 
 ## MTP decoding
 
-The checkpoint includes a multi-token prediction (MTP) layer that the decoder can use as a NEXTN draft, so decoding needs no separate draft model. MTP is off by default, and the launch above does not load it. Enable it with:
+The checkpoint includes a multi-token prediction (MTP) layer that the decoder can use as a NEXTN draft, so decoding needs no separate draft model. On CUDA, the launch above serves it by default on a GPU with at least 128 GiB of memory, such as an H200, at the revision `sglang_omni/speculative/draft_registry.py` pins. On a smaller GPU it serves without the draft, because the draft's verify state does not fit beside the weights at the default 64 slots (see below). To serve without it on any GPU:
 
 ```bash
 sgl-omni serve \
   --model-path nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B \
   --model-name nemotron-transcribe \
   --mem-fraction-static 0.85 \
-  --asr.engine.revision c17667641642c4265ff2b7037dd101b7d4567634 \
-  --asr.engine.speculative_algorithm NEXTN \
+  --asr.engine.disable_speculative_decoding true \
   --port 8000
 ```
 
-The revision pins the checkpoint whose MTP layer was validated with this integration. The decoder and the draft load from the same snapshot, so leave `speculative_draft_model_path` and `speculative_draft_model_revision` unset. The draft proposes 3 tokens per step by default (`speculative_num_steps 3`, `speculative_num_draft_tokens 4`).
+The registry pins the checkpoint revision whose MTP layer was validated with this integration. The decoder and the draft load from the same snapshot, so leave `speculative_draft_model_path` and `speculative_draft_model_revision` unset. The draft proposes 3 tokens per step by default (`speculative_num_steps 3`, `speculative_num_draft_tokens 4`).
 
-On one H100 80 GB, the launch above runs out of memory at startup: to roll the Mamba layers back after verify, SGLang keeps an fp32 SSM state per draft token for every decoder slot. Limit the decoder to 8 slots. Each request then keeps 8,996 KV tokens, in line with the 9,199 tokens per request of the default launch without the draft (64 slots):
+On one H100 80 GB, MTP at the default 64 slots runs out of memory at startup: to roll the Mamba layers back after verify, SGLang keeps an fp32 SSM state per draft token for every decoder slot, 11.7 GB at 64 slots. To use MTP there, limit the decoder to 8 slots. Each request then keeps 8,996 KV tokens, in line with the 9,199 tokens per request of the default launch without the draft (64 slots):
 
 ```bash
 sgl-omni serve \
@@ -99,7 +98,7 @@ Usage notes:
 - Keep `speculative_eagle_topk 1` and set `speculative_num_draft_tokens` to `speculative_num_steps` plus one. The MTP layer drafts a single chain, and the launch fails with the setting to change otherwise.
 - `EAGLE` is accepted as another name for `NEXTN`. Separate draft models, EAGLE3, multi-layer EAGLE, and mixed chunking are rejected at launch.
 - The launch fails if the checkpoint is missing any `llm.mtp.*` tensor the draft needs, or has one the draft cannot place.
-- To disable MTP in a config that enables it, add `--asr.engine.disable_speculative_decoding true`.
+- To disable MTP where it is on, add `--asr.engine.disable_speculative_decoding true`.
 - Send the form field `return_spec_tokens_details=true` to get `sglext.spec_tokens_details` with the acceptance statistics on `json` and `verbose_json` responses.
 
 - `--asr.engine.speculative_num_steps 7` raised the H200 speedup at concurrency 16 to 1.30x, but its rollback state takes 23.5 GB, and an H100 then starts with at most 4 slots.

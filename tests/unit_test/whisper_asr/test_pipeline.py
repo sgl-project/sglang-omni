@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import torch
 from sglang.srt.arg_groups import memory_hook
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.hardware_backend.npu import utils as npu_utils
@@ -309,6 +310,7 @@ def test_whisper_breakable_prefill_graph_policy() -> None:
         {"disable_decode_cuda_graph": True},
         {"cuda_graph_backend_decode": "full"},
         {"cuda_graph_config": {"decode": {"backend": "full"}}},
+        {"enable_torch_compile": True},
     ],
 )
 def test_whisper_decode_graph_policy_reaches_server_args(
@@ -345,7 +347,15 @@ def test_whisper_decode_graph_policy_reaches_server_args(
     )
     resolved = resolved_view(server_args)
     assert resolved.device == platform.device_type
-    if explicit_overrides:
+    has_decode_override = any(
+        key in explicit_overrides
+        for key in (
+            "disable_decode_cuda_graph",
+            "cuda_graph_backend_decode",
+            "cuda_graph_config",
+        )
+    )
+    if has_decode_override:
         expected_decode = (
             "disabled"
             if explicit_overrides.get("disable_decode_cuda_graph") is True
@@ -355,7 +365,9 @@ def test_whisper_decode_graph_policy_reaches_server_args(
         expected_decode = "disabled" if platform.is_npu() else "full"
     assert resolved.cuda_graph_config.decode.backend == expected_decode
     assert resolved.cuda_graph_config.prefill.backend == "breakable"
-    assert resolved.enable_torch_compile is True
+    assert resolved.enable_torch_compile is bool(
+        explicit_overrides.get("enable_torch_compile", False)
+    )
     assert resolved.mem_fraction_static == 0.50
 
 
@@ -494,7 +506,9 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
                 from_pretrained=lambda *args, **kwargs: fake_processor
             ),
             GenerationConfig=SimpleNamespace(
-                from_pretrained=lambda *args, **kwargs: object()
+                from_pretrained=lambda *args, **kwargs: SimpleNamespace(
+                    no_timestamps_token_id=50364, lang_to_id={"<|en|>": 50259}
+                )
             ),
         ),
     )
@@ -557,7 +571,14 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
         return server_args
 
     def fake_create_infrastructure(server_args, gpu_id, **kwargs):
-        model_worker = SimpleNamespace(model_runner=SimpleNamespace(model=object()))
+        model = SimpleNamespace(
+            model=SimpleNamespace(
+                decoder=SimpleNamespace(
+                    embed_tokens=SimpleNamespace(weight=torch.empty(0))
+                )
+            )
+        )
+        model_worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
         return True, (
             model_worker,
             object(),

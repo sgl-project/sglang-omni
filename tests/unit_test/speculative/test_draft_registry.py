@@ -15,15 +15,19 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from sglang_omni.cli import app
+from sglang_omni.cli import app, serve
 from sglang_omni.cli.config import config_app
 from sglang_omni.cli.serve import apply_default_draft_engine_overrides
 from sglang_omni.config.manager import ConfigManager, normalize_flag_key
 from sglang_omni.config.schema import EngineArgs
+from sglang_omni.models.nemotron_transcribe.config import (
+    NemotronTranscribePipelineConfig,
+)
 from sglang_omni.models.qwen3_asr.config import Qwen3ASRPipelineConfig
 from sglang_omni.models.registry import resolve_variant
 from sglang_omni.platforms import current_platform
 from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY, PinnedDraft
+from sglang_omni.utils.gpu_memory import GpuDeviceInfo
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BASH_BLOCK = re.compile(r"```(?:bash|sh|shell)\n(.*?)```", re.DOTALL)
@@ -153,11 +157,19 @@ def test_registry_pins_each_draft_and_turns_on_at_most_one_per_stage() -> None:
         if draft.is_default_on
     )
     assert all(count == 1 for count in default_on.values()), default_on
+    default_on_xpu = Counter(
+        (draft.model_path, draft.stage)
+        for draft in DRAFT_REGISTRY
+        if draft.is_default_on_xpu
+    )
+    assert all(count == 1 for count in default_on_xpu.values()), default_on_xpu
 
 
 def test_only_a_licensed_draft_is_on_by_default() -> None:
     for draft in DRAFT_REGISTRY:
-        assert draft.license is not None or not draft.is_default_on, draft
+        assert draft.license is not None or not (
+            draft.is_default_on or draft.is_default_on_xpu
+        ), draft
 
 
 def test_every_draft_flag_in_the_docs_names_one_stage_engine_key() -> None:
@@ -265,12 +277,23 @@ def test_every_draft_off_by_default_is_served_in_a_doc_or_example_config() -> No
     } <= served_drafts
 
 
-@pytest.mark.parametrize("is_cuda", [True, False])
-def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_cuda: bool
+@pytest.mark.parametrize("platform", ["cuda", "xpu", "cpu"])
+def test_each_model_launches_exactly_its_default_on_drafts_for_the_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
-    """Check CUDA draft defaults without fetching checkpoint metadata."""
-    monkeypatch.setattr(current_platform, "is_cuda", lambda: is_cuda)
+    """Check CUDA and XPU draft defaults without fetching checkpoint metadata."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: platform == "cuda")
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: platform == "xpu")
+    monkeypatch.setattr(
+        serve,
+        "get_gpu_device_info",
+        lambda gpu_id: GpuDeviceInfo(
+            logical_gpu_id=gpu_id,
+            device_id=gpu_id,
+            name="NVIDIA H200",
+            total_memory_bytes=150_754_820_096,
+        ),
+    )
     registry_paths = sorted({draft.model_path for draft in DRAFT_REGISTRY})
     # note (Haoling Pu): a near-miss path stands for a local or sibling checkpoint without a matching registry entry.
     model_paths = registry_paths + [
@@ -314,8 +337,88 @@ def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
     assert default_drafts == {
         (draft.model_path, draft.stage, frozenset(registered_keys(draft).items()))
         for draft in DRAFT_REGISTRY
-        if draft.is_default_on and is_cuda
+        if (platform == "cuda" and draft.is_default_on)
+        or (platform == "xpu" and draft.is_default_on_xpu)
     }
+
+
+@pytest.mark.parametrize(
+    ("total_memory_bytes", "serves_draft"),
+    [(150_754_820_096, True), (85_520_809_984, False), (None, False)],
+    ids=["h200", "h100", "unknown"],
+)
+def test_nemotron_transcribe_serves_its_draft_only_on_a_gpu_with_room_for_it(
+    monkeypatch: pytest.MonkeyPatch, total_memory_bytes: int | None, serves_draft: bool
+) -> None:
+    """The MTP verify state for the default 64 slots does not fit beside the weights on an 80 GB GPU, so that launch would fail to start."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        serve,
+        "get_gpu_device_info",
+        lambda gpu_id: GpuDeviceInfo(
+            logical_gpu_id=gpu_id,
+            device_id=gpu_id,
+            name=None,
+            total_memory_bytes=total_memory_bytes,
+        ),
+    )
+    (draft,) = [
+        draft
+        for draft in DRAFT_REGISTRY
+        if draft.model_path == "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B"
+    ]
+    launched = apply_default_draft_engine_overrides(
+        NemotronTranscribePipelineConfig(model_path=draft.model_path)
+    )
+    engine_keys = engine_draft_keys(launched.stage_named("asr").engine)
+    if serves_draft:
+        assert engine_keys == registered_keys(draft)
+    else:
+        assert engine_keys == {}
+
+
+@pytest.mark.parametrize(
+    ("replica_devices", "serves_draft"),
+    [(None, False), ([1], True)],
+    ids=["placed-on-80gb", "replica-on-141gb"],
+)
+def test_nemotron_transcribe_checks_the_gpu_its_replica_devices_place_it_on(
+    monkeypatch: pytest.MonkeyPatch,
+    replica_devices: list[int] | None,
+    serves_draft: bool,
+) -> None:
+    """processes.asr.replica_devices moves the stage off gpu 0 at launch, so the memory check follows it."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        serve,
+        "get_gpu_device_info",
+        lambda gpu_id: GpuDeviceInfo(
+            logical_gpu_id=gpu_id,
+            device_id=gpu_id,
+            name=None,
+            total_memory_bytes=[85_520_809_984, 150_754_820_096][gpu_id],
+        ),
+    )
+    (draft,) = [
+        draft
+        for draft in DRAFT_REGISTRY
+        if draft.model_path == "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B"
+    ]
+    launched = apply_default_draft_engine_overrides(
+        NemotronTranscribePipelineConfig(
+            model_path=draft.model_path,
+            processes=(
+                {}
+                if replica_devices is None
+                else {"asr": {"replica_devices": replica_devices}}
+            ),
+        )
+    )
+    engine_keys = engine_draft_keys(launched.stage_named("asr").engine)
+    if serves_draft:
+        assert engine_keys == registered_keys(draft)
+    else:
+        assert engine_keys == {}
 
 
 def test_a_local_directory_named_like_the_repo_serves_without_the_default_draft(
@@ -329,6 +432,22 @@ def test_a_local_directory_named_like_the_repo_serves_without_the_default_draft(
         Qwen3ASRPipelineConfig(model_path="Qwen/Qwen3-ASR-0.6B")
     )
     assert engine_draft_keys(launched.stage_named("asr").engine) == {}
+
+
+@pytest.mark.parametrize("platform", ["cuda", "xpu"])
+@pytest.mark.parametrize("device", [None, "cpu", "CPU", " cpu "])
+def test_a_stage_placed_on_the_host_cpu_serves_without_the_default_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, device: str | None
+) -> None:
+    """The accelerator host's draft would reach a CPU worker, where SGLang refuses DFlash at startup."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: platform == "cuda")
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: platform == "xpu")
+    monkeypatch.chdir(tmp_path)
+    pipeline_config = Qwen3ASRPipelineConfig(model_path="Qwen/Qwen3-ASR-1.7B")
+    pipeline_config.stage_named("asr").factory.device = device
+    launched = apply_default_draft_engine_overrides(pipeline_config)
+    draft_keys = engine_draft_keys(launched.stage_named("asr").engine)
+    assert (draft_keys == {}) is (device is not None)
 
 
 @pytest.mark.parametrize(
