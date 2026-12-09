@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol, TypedDict
 
@@ -191,12 +192,23 @@ def create_sglang_infrastructure(
         kv_cache_bytes=kv_cache_bytes,
         enable_prefill_input_embeds=enable_prefill_input_embeds,
     )
+    if current_platform.is_cpu():
+        stage_cpu_ids = os.sched_getaffinity(0)
+    else:
+        stage_cpu_ids = None
     model_worker = ModelWorker(
         config=worker_config,
         server_args=server_args,
         gpu_id=gpu_id,
         tp_rank=tp_rank,
     )
+    if stage_cpu_ids is not None:
+        # SGLang binds each OpenMP thread of a CPU engine to one core, which
+        # leaves this thread on the rank's first core, and every thread the
+        # stage starts afterwards inherits that single core.
+        os.sched_setaffinity(0, stage_cpu_ids)
+    else:
+        pass
 
     model_runner = model_worker.model_runner
     if (

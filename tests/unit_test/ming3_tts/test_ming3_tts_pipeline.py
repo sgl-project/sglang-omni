@@ -25,6 +25,7 @@ from sglang_omni.models.ming3_tts.stages import (
 from sglang_omni.models.ming3_tts.vocoder import create_vocoder_executor
 from sglang_omni.models.model_capabilities import get_model_capabilities
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.reference_encoder import ReferenceEncodeService
@@ -204,6 +205,8 @@ def test_engine_factory_picks_the_prefill_backend_the_attention_backend_can_capt
 ) -> None:
     """A prefill attention backend that cannot capture full keeps the breakable ladder."""
     checkpoint = write_mini_llama_checkpoint(tmp_path)
+    # The ladder is accelerator-only, so a CPU host would read no backend here.
+    monkeypatch.setattr(stages, "current_platform", CUDAOmniPlatform())
     monkeypatch.setattr(stages, "resolve_checkpoint", lambda path: path)
     monkeypatch.setattr(
         stages,

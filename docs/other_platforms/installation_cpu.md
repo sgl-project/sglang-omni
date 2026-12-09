@@ -142,3 +142,21 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 ```
 
 The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the [Qwen3-TTS cookbook](../cookbook/qwen3_tts.md) for request examples and other checkpoints.
+
+### Ming-3.0-TTS (text-to-speech, Intel Xeon CPU)
+
+Ming-3.0-tts-0.5B has been validated on an AMX-capable Intel Xeon CPU, for zero-shot speech and for voice cloning.
+
+Run inside the CPU environment installed above:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path inclusionAI/Ming-3.0-tts-0.5B \
+  --port 8000
+```
+
+Three stage defaults resolve differently on CPU. The backbone runs eager, because a CPU engine records no decode or prefill graph. The KV pool stops at the tokens admission can hold, because `mem_fraction_static` would otherwise claim its share of host RAM rather than of one card's memory. The vocoder decodes one complete waveform per request, so `stream` returns that waveform in one piece instead of incremental PCM.
+
+Synthesis is an order of magnitude slower than on an accelerator, since every flow-matching step runs the acoustic head's modules eagerly. See the [Ming-3.0-TTS cookbook](../cookbook/ming3_tts.md) for request parameters and voice cloning.
+
+Ming-3.0-tts-tiny does not load on a CPU engine. Its Ling V3 backbone uses linear attention, whose short convolution SGLang allocates in float32, and the CPU weight packer behind `torch.ops.sgl_kernel.causal_conv1d_weight_pack` implements bfloat16 and float16 only, so loading stops with `NotImplementedError: "causal_conv1d_fwd_kernel_impl" not implemented for 'Float'`. Serve that checkpoint on an accelerator.
