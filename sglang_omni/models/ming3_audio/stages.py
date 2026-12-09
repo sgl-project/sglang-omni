@@ -10,12 +10,12 @@ from tempfile import TemporaryDirectory
 
 import torch
 from pydantic import JsonValue
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
-from sglang.srt.utils.hf_transformers.tokenizer import get_tokenizer
 from transformers import AutoConfig
 
 from sglang_omni.models.ming3_audio.preprocessing import (
@@ -34,6 +34,7 @@ from sglang_omni.modules.ming_audio.thinker import (
     Ming3AudioMTP,
     Ming3AudioThinker,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -171,7 +172,7 @@ def prepare_draft_checkpoint(
     draft_checkpoint = materialize_draft_checkpoint(
         draft_model_path, None if revision is None else str(revision)
     )
-    # note (evanderfff123-boop): fold accepted KDA inputs from a power-of-two ring covering twice the draft block instead of keeping per-draft-token state snapshots.
+    # note (evanderfff123-boop): fold accepted KDA inputs from a power-of-two ring holding one verify window, folded at every commit, instead of keeping per-draft-token state snapshots.
     if overrides.setdefault("enable_linear_replayssm_spec", True):
         dflash_block_size = overrides.get("speculative_dflash_block_size")
         num_draft_tokens = overrides.get("speculative_num_draft_tokens")
@@ -186,7 +187,7 @@ def prepare_draft_checkpoint(
             )
             draft_width = int(draft_config["dflash_config"]["block_size"])
         overrides.setdefault(
-            "linear_replayssm_cache_len", 2 ** (2 * draft_width - 1).bit_length()
+            "linear_replayssm_cache_len", 2 ** (draft_width - 1).bit_length()
         )
     else:
         pass
@@ -369,6 +370,15 @@ def create_thinker_executor(
         return payload
 
     processor = SGLangOutputProcessor()
+    model_runner = Ming3AudioModelRunner(worker, processor)
+    if (
+        speculative_algorithm == SpeculativeAlgorithm.EAGLE
+        or speculative_algorithm.is_dflash()
+    ) and current_platform.is_cuda():
+        # note (wilsonzheng0327, 330205812): MTP verifies one topk-1 chain and DFlash verifies one linear block per request, so the shared verify penalty applies exactly.
+        model_runner.speculative_repetition_penalty_owner = "verify_logits"
+    else:
+        pass
     return OmniScheduler(
         tp_worker=worker,
         tree_cache=tree_cache,
@@ -376,7 +386,7 @@ def create_thinker_executor(
         token_to_kv_pool_allocator=token_pool,
         server_args=server_args,
         model_config=model_config,
-        model_runner=Ming3AudioModelRunner(worker, processor),
+        model_runner=model_runner,
         request_builder=build_request,
         result_adapter=build_result,
         enable_async_decode=enable_async_decode,

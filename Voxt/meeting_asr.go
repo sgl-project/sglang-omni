@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -14,10 +15,14 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 func (a *app) meetingVAD() vad.Model {
+	if a.models == nil || a.models.Dir(models.VADSilero) == "" {
+		return nil
+	}
 	a.omniMu.Lock()
 	defer a.omniMu.Unlock()
 	rt, err := a.omniRuntime()
@@ -42,21 +47,33 @@ func (a *app) meetingMTDInstalled() bool {
 	return false
 }
 
-func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
-	if !a.meetingMTDInstalled() {
-		return nil, nil
+// meetingMTDReady says whether meetingDiarizer would give MOSS, without
+// loading it: speaker labels on (settings.Meeting.Speakers), installed,
+// and the meeting's language one MTD knows. Off by default: with MTD the
+// system track waits for the meeting to end, so the summary came about a
+// minute later, and recognition made more errors.
+func (a *app) meetingMTDReady() bool {
+	if !a.prefs.Features.Meeting.Speakers || !a.meetingMTDInstalled() {
+		return false
 	}
 	// MTD knows only zh and en: a meeting in another language keeps the
 	// selected model's transcription instead of a wrong-language one. An
 	// empty hint means the language is unknown (SpeechLang stays empty on
 	// purpose, #3398), so the same call.
-	if l := cmp.Or(a.prefs.Features.Meeting.Lang, session.SpeechLang(a.prefs, i18n.Locale())); l != "" {
-		if spec, ok := omni.Lookup(models.ASRMoss); ok {
-			if _, fit := lang.Match(spec.Languages, l); !fit {
-				return nil, nil
-			}
+	l := cmp.Or(a.prefs.Features.Meeting.Lang, session.SpeechLang(a.prefs, i18n.Locale()))
+	if l == "" {
+		return false
+	}
+	if spec, ok := omni.Lookup(models.ASRMoss); ok {
+		if _, fit := lang.Match(spec.Languages, l); !fit {
+			return false
 		}
-	} else {
+	}
+	return true
+}
+
+func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
+	if !a.meetingMTDReady() {
 		return nil, nil
 	}
 	p, opened, err := a.local.ASR(ctx, models.ASRMoss)
@@ -73,14 +90,51 @@ func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
 	return d, nil
 }
 
+// meetingAutomaticASR is the speech models a meeting on Automatic may
+// open, first choice first: the features' language gate, and without
+// speaker labels MTD after the others, so it is opened only when it is
+// the one model that knows the language.
+func (a *app) meetingAutomaticASR(installed []local.Model) []local.Model {
+	gated := automaticSpeechFor(a.meetingLang(), installed)
+	if a.prefs.Features.Meeting.Speakers {
+		return gated
+	}
+	var others, mtd []local.Model
+	for _, m := range gated {
+		if m.ID == models.ASRMoss {
+			mtd = append(mtd, m)
+		} else {
+			others = append(others, m)
+		}
+	}
+	return append(others, mtd...)
+}
+
+// meetingLang is the language a meeting is spoken in: its own setting,
+// else the main language's hint (#3387).
+func (a *app) meetingLang() string {
+	return cmp.Or(a.prefs.Features.Meeting.Lang, session.SpeechLang(a.prefs, i18n.Locale()))
+}
+
 func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.TrackASR, error) {
-	id := a.prefs.Features.Meeting.ASR
+	id := strings.TrimSpace(a.prefs.Features.Meeting.ASR)
+	if id == "" {
+		// Automatic follows the features' rule (session_link.go's
+		// resolver): a model the language gate keeps for the meeting's
+		// language, so a meeting in a language MTD does not know never
+		// lands on it (#4067).
+		m, ok := local.Choose(a.meetingAutomaticASR(a.local.Installed(local.ASR)), "")
+		if !ok {
+			return meeting.TrackASR{}, local.NotInstalledError(local.ASR, id)
+		}
+		id = m.ID
+	}
 	p, _, err := a.local.ASR(ctx, id)
 	if err != nil {
 		return meeting.TrackASR{}, err
 	}
 	caps := p.Caps()
-	l := cmp.Or(a.prefs.Features.Meeting.Lang, session.SpeechLang(a.prefs, i18n.Locale()))
+	l := a.meetingLang()
 	// The dictionary terms and speech context dictation sends (#3988); a
 	// dictionary that will not read leaves the meeting without terms.
 	var hints []string
@@ -91,7 +145,15 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 	}
 	// What dictation's speechContext gives an on-device model: no service template.
 	prompt := strings.TrimSpace(a.prefs.Dictionary.SpeechContext)
-	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints}}
+	// The pieces dictation cuts a long recording into, with the same rows.
+	pieces := session.PieceTuning(a.prefs.Tuning.ASR)
+	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints, PieceTuning: pieces}}
+	if pc, ok := p.(asr.PieceCutter); ok {
+		if policy, ok := pc.Pieces(pieces); ok {
+			ta.Pieces = policy
+		}
+	}
+	ta.Script = meetingScript(a.prefs, i18n.Locale(), readingLanguages())
 	if ft, ok := p.(asr.FileTranscriber); ok && caps.File {
 		ta.File = ft
 	}
@@ -99,9 +161,24 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 		ta.Streamer = st
 	}
 	if va, ok := p.(local.VoiceActivity); ok {
-		if ms, ok := va.VAD().(vad.ModelStream); ok {
-			ta.VAD = ms
-		}
+		ta.VADModel = va.VAD()
+	}
+	if ta.VADModel == nil {
+		ta.VADModel = a.meetingVAD()
 	}
 	return ta, nil
+}
+
+// meetingScript is the script a meeting writes Chinese in, "zh-Hans" or
+// "zh-Hant" ("": the speech model's): the one its spoken language names,
+// else dictation's (#4534). With the language left to the model, Chinese
+// it hears follows the Chinese the user reads even when the main language
+// is another (11-25: an English Voxt on a Mac reading zh-Hans got 嵐 and
+// 為 in a Chinese meeting).
+func meetingScript(s settings.Settings, locale string, reads []string) string {
+	main := cmp.Or(s.Features.Meeting.Lang, session.MainLanguage(s, locale))
+	if c := lang.Canonical(main); s.Features.Meeting.Lang == "" && c != "zh" && c != "yue" {
+		main = "zh"
+	}
+	return lang.ChineseScript(main, append(slices.Clip(reads), locale))
 }

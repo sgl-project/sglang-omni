@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, TypedDict
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
@@ -23,6 +23,12 @@ if TYPE_CHECKING:
     from sglang_omni.profiler.torch_profiler import TorchProfiler
 else:
     pass
+
+
+class AttentionDefaults(TypedDict, total=False):
+    attention_backend: str
+    mm_attention_backend: str
+    enable_lean_attention: bool
 
 
 # Note(yzxiao): Joint RoPE rotates all supplied Q/K heads in place. Same-dtype
@@ -45,6 +51,13 @@ class JointRopeInplaceKernel(Protocol):
     ) -> None: ...
 
 
+# Optional platform overlap-add for one windowed [B, win_length, T] tensor; the
+# window length is frames.shape[1]. The output covers (T - 1) * hop_length +
+# win_length samples. Callers pass the signal and its window envelope separately.
+class OverlapAddImpl(Protocol):
+    def __call__(self, frames: torch.Tensor, *, hop_length: int) -> torch.Tensor: ...
+
+
 class RMSNormKernel(Protocol):
     def __call__(
         self,
@@ -52,6 +65,48 @@ class RMSNormKernel(Protocol):
         weight: torch.Tensor,
         variance_epsilon: float,
     ) -> torch.Tensor: ...
+
+
+class BackendPolicyModelConfig(Protocol):
+    quantization: str | None
+
+
+class BackendPolicyServerArgs(Protocol):
+    quantization: str | None
+    attention_backend: str | None
+    prefill_attention_backend: str | None
+    decode_attention_backend: str | None
+
+
+class RMSNormCall(Protocol):
+    """A norm call with the ``F.rms_norm`` signature.
+
+    Model code calls this shape, so the plain path is ``F.rms_norm`` itself.
+    """
+
+    def __call__(
+        self,
+        hidden_states: torch.Tensor,
+        normalized_shape: tuple[int, ...],
+        weight: torch.Tensor | None,
+        variance_epsilon: float,
+    ) -> torch.Tensor: ...
+
+
+class RMSNormAddKernel(Protocol):
+    """Fused ``residual += hidden_states`` plus RMSNorm.
+
+    Returns the normalized tensor and the updated residual sum, so the caller
+    does not issue a separate add.
+    """
+
+    def __call__(
+        self,
+        hidden_states: torch.Tensor,
+        residual: torch.Tensor,
+        weight: torch.Tensor,
+        variance_epsilon: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]: ...
 
 
 def reference_rmsnorm(
@@ -164,6 +219,11 @@ class OmniPlatform(DeviceMixin):
         """The RMS normalization kernel for a bare norm call on this device."""
         return reference_rmsnorm
 
+    def get_add_rmsnorm(self) -> RMSNormAddKernel | None:
+        """The fused residual-add RMSNorm kernel, or ``None`` when the device has
+        none; callers then add the residual before normalizing."""
+        return None
+
     def get_joint_rope_inplace_kernel(self) -> JointRopeInplaceKernel | None:
         # Note(yzxiao): None means this platform has no implementation. The
         # model decides whether this capability is required or optional.
@@ -171,8 +231,8 @@ class OmniPlatform(DeviceMixin):
 
     def apply_model_worker_backend_policy(
         self,
-        server_args: ServerArgs,
-        model_config: ModelConfig,
+        server_args: BackendPolicyServerArgs,
+        model_config: BackendPolicyModelConfig,
         model_arch_override: str | None,
     ) -> str | None:
         """Apply Omni backend policy after checkpoint quantization is known."""
@@ -237,6 +297,10 @@ class OmniPlatform(DeviceMixin):
     def enable_thinker_decode_graph(self) -> bool:
         return True
 
+    def decodes_draft_synchronously(self) -> bool:
+        """Whether a draft stage that asks for async decode decodes its draft synchronously, because speculative overlap is unsupported here."""
+        return False
+
     def enable_zonos2_torch_compile(self) -> bool:
         return True
 
@@ -245,6 +309,10 @@ class OmniPlatform(DeviceMixin):
 
     def get_decode_cuda_graph_backend(self) -> str | None:
         return None
+
+    def get_attention_defaults(self, gpu_id: int) -> AttentionDefaults:
+        """Default attention settings for a GPU stage, if needed."""
+        return {}
 
     def get_encoder_decoder_attention_backend(self) -> str | None:
         """Default backend for all attention in encoder-decoder models, if needed."""
@@ -259,6 +327,17 @@ class OmniPlatform(DeviceMixin):
 
     def supports_graph_captured_fft(self) -> bool:
         return True
+
+    def supports_paged_fa3(self, device: torch.device) -> bool:
+        return False
+
+    def supports_graph_captured_gdn_extend(self) -> bool:
+        """Whether the breakable prefill graphs capture the GDN extend."""
+        return True
+
+    def get_overlap_add_impl(self) -> "OverlapAddImpl | None":
+        """Optional platform overlap-add; None keeps the built-in fold path."""
+        return None
 
     def supports_graph_captured_host_read(self) -> bool:
         """Whether a capture tolerates a body that reads a tensor on the host."""

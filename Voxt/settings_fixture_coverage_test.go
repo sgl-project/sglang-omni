@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
@@ -26,7 +27,7 @@ func checkSettingsFixtureEnvelopes(t *testing.T, locale string, fixtures map[str
 	t.Helper()
 	for name, fixture := range fixtures {
 		states := map[string]bool{
-			"overlay": fixture.Overlay != nil, "page": fixture.Page != nil, "start": fixture.Start != nil,
+			"overlay": fixture.Overlay != nil, "page": fixture.Page != nil, "start": fixture.Start != nil, "meeting-ask": fixture.Ask != nil,
 			"history": fixture.History != nil, "history-settings": fixture.HistorySettings != nil,
 			"history-access": fixture.HistoryAccess != nil, "settings": fixture.Settings != nil,
 			"meeting-settings": fixture.MeetingSettings != nil, "shortcut-prompt": fixture.ShortcutPrompt != nil,
@@ -72,9 +73,10 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 	sectionStates := map[string]bool{
 		"general": state.General != nil, "permissions": state.Permissions != nil,
 		"models": state.Models != nil, "language-models": state.Remote != nil,
-		"audio": state.Audio != nil, "overlay": state.Overlay != nil,
+		"audio":     state.Audio != nil,
 		"shortcuts": state.Shortcuts != nil, "appearance": state.Appearance != nil,
-		"privacy": state.Privacy != nil, "storage": state.Storage != nil, "about": state.About != nil,
+		"privacy": state.Privacy != nil, "storage": state.Storage != nil,
+		"experimental": state.Experimental != nil, "about": state.About != nil,
 	}
 	for id, present := range sectionStates {
 		if want := id == sectionID; present != want {
@@ -130,10 +132,19 @@ func checkSettingsFixtureValues(t *testing.T, locale string, fixtures map[string
 		accessibilityStates[permissions.Accessibility.Allowed] = true
 	}
 	assertSettingsFixtureSet(t, locale+" accessibility states", map[bool]bool{false: true, true: true}, accessibilityStates)
+	for name, found := range map[string]string{
+		"settings-permissions-state-granted": "", "settings-permissions-system-audio-granted": proto.PermGranted,
+		"settings-permissions-system-audio-denied": proto.PermDenied, "settings-permissions-system-audio-asked": systemAudioAsked,
+	} {
+		if audio := requireSettingsDialogFixture(t, locale, fixtures, name).Permissions.SystemAudio; audio != systemAudioPermission(translator, found, false) {
+			t.Errorf("%s/%s: system audio %+v, want it as found %q", locale, name, audio, found)
+		}
+	}
 
 	checkSettingsAudioFixtures(t, locale, fixtures)
 	checkSettingsAppearanceFixtures(t, locale, fixtures)
 	checkSettingsShortcutFixtures(t, locale, fixtures)
+	checkSettingsExperimentalFixtures(t, locale, fixtures)
 	checkSettingsPrivacyFixtures(t, locale, fixtures)
 	checkSettingsStorageFixtures(t, locale, fixtures)
 	checkSettingsAboutFixtures(t, locale, fixtures)
@@ -187,9 +198,13 @@ func checkSettingsAudioFixtures(t *testing.T, locale string, fixtures map[string
 func checkSettingsAppearanceFixtures(t *testing.T, locale string, fixtures map[string]meetingFixtureState) {
 	t.Helper()
 	themes, scales := map[string]bool{}, map[float64]bool{}
-	for _, fixture := range fixtures {
+	for name, fixture := range fixtures {
 		if fixture.Settings == nil || fixture.Settings.Appearance == nil {
 			continue
+		}
+		// Overlay style's segmented controls draw empty without their options.
+		if o := fixture.Settings.Overlay; o != nil && (len(o.ColorsOptions) != 3 || len(o.AlignOptions) != 2) {
+			t.Errorf("%s/%s: overlay style has %d colour and %d alignment options, want 3 and 2", locale, name, len(o.ColorsOptions), len(o.AlignOptions))
 		}
 		appearance := fixture.Settings.Appearance
 		if appearance.Theme >= 0 && appearance.Theme < len(appearance.ThemeValues) {
@@ -219,7 +234,10 @@ func checkSettingsAppearanceFixtures(t *testing.T, locale string, fixtures map[s
 	if !variant.ReduceMotion {
 		t.Errorf("%s: appearance variant does not reduce motion", locale)
 	}
-	overlay := requireSettingsDialogFixture(t, locale, fixtures, "settings-overlay-top-live-lines").Overlay
+	if variant.Opening {
+		t.Errorf("%s: the opening's switch shows on while Reduce motion is on", locale)
+	}
+	overlay := requireSettingsDialogFixture(t, locale, fixtures, "settings-appearance-overlay-top-live-lines").Overlay
 	if overlay.Position != 1 || overlay.LiveLayout != 1 {
 		t.Errorf("%s: overlay variant has position=%d and live layout=%d", locale, overlay.Position, overlay.LiveLayout)
 	}
@@ -271,6 +289,18 @@ func checkSettingsShortcutFixtures(t *testing.T, locale string, fixtures map[str
 		return row.Feature == hotkey.Transcribe && slices.Contains(row.Problems, expectedLine)
 	}) {
 		t.Errorf("%s: family-conflict fixture lacks %q", locale, expectedLine)
+	}
+}
+
+func checkSettingsExperimentalFixtures(t *testing.T, locale string, fixtures map[string]meetingFixtureState) {
+	t.Helper()
+	translator := i18n.NewTranslator(locale)
+	experimental := requireSettingsDialogFixture(t, locale, fixtures, "settings-experimental-normal").Experimental
+	if len(experimental.Sessions) != 1 {
+		t.Fatalf("%s: experimental fixture has %d session rows, want Next session only", locale, len(experimental.Sessions))
+	}
+	if next := experimental.Sessions[0]; next.Slot != 3 || next.Title != translator.T("Next session") || next.Recorder.DisplayedKeys != "⌥Tab" {
+		t.Errorf("%s: next-session row is %+v", locale, next)
 	}
 }
 
@@ -357,7 +387,7 @@ func checkSettingsAboutFixtures(t *testing.T, locale string, fixtures map[string
 		!checkOnly.AutoCheck || checkOnly.AutoInstall || !checkOnly.Beta {
 		t.Errorf("%s: check-only updater fixture has unexpected state %+v", locale, checkOnly)
 	}
-	if checkOnly.CheckDescription != expectedDescription || checkOnly.AutomaticDescription != translator.T("Once a day. A card says when a new version is out.") ||
+	if checkOnly.CheckDescription != expectedDescription || checkOnly.AutomaticDescription != translator.T("Once a day. An Update button shows when a new version is out.") ||
 		checkOnly.BetaNote != translator.T("Betas and releases, whichever is newer.") {
 		t.Errorf("%s: check-only updater fixture has unexpected text %+v", locale, checkOnly)
 	}

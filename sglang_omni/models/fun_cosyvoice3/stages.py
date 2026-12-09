@@ -24,7 +24,7 @@ from numpy.typing import ArrayLike
 from sglang.srt.arg_groups.cuda_graph_hook import (
     generate_prefill_cuda_graph_batch_sizes,
 )
-from sglang.srt.utils.common import async_d2h, is_pin_memory_available
+from sglang.srt.utils import async_d2h, is_pin_memory_available
 from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 from x_transformers.x_transformers import apply_rotary_pos_emb
 

@@ -62,13 +62,13 @@ func (a *app) applyTray() {
 		a.loadTrayRecent()
 		return
 	}
-	setDockMenu(nil) // the Dock fallback belongs only to the iconless mode
 	if a.tray != nil {
+		a.buildTrayMenu()
 		return
 	}
 	live := a.trayShowsRecording()
-	// Voxt's microphone, a 36 px template image MyGo shows 18 pt tall
-	// (Voxt: 18×18 pt, template); while recording it has a dot.
+	// The star-free microphone is a 36 px template image shown 18 pt tall;
+	// while recording it has a dot.
 	t, err := mygo.NewTray(mygo.TrayOptions{Icon: trayicon.Icon(live), IconIsTemplate: true, ToolTip: a.trayToolTip()})
 	if err != nil {
 		a.toast(i18n.T("Could not create the menu bar icon: %v", err))
@@ -141,10 +141,19 @@ var setDockMenu = mygo.App.Dock.SetMenu
 // buildTrayMenu builds the icon's menu in the current language, and
 // shows the recording icon while a session runs.
 func (a *app) buildTrayMenu() {
-	if a.hasMenu && !a.prefs.General.MenuBar {
-		items := a.reopenMenu(func(fn func()) func(*mygo.MenuItem, *mygo.Window) {
+	if a.hasMenu {
+		// The Dock icon's menu lists the sessions and the cards to reopen
+		// too, menu bar icon or not (wall 144: people right-click the Dock).
+		act := func(fn func()) func(*mygo.MenuItem, *mygo.Window) {
 			return func(*mygo.MenuItem, *mygo.Window) { a.post(fn) }
-		})
+		}
+		items := a.sessionsMenu(act)
+		if reopen := a.reopenMenu(act); len(reopen) > 0 {
+			if len(items) > 0 {
+				items = append(items, mygo.Separator())
+			}
+			items = append(items, reopen...)
+		}
 		var menu *mygo.Menu
 		if len(items) > 0 {
 			menu = mygo.NewMenu(items)
@@ -195,10 +204,30 @@ func (a *app) trayItems() []*mygo.MenuItem {
 	if len(f.Transcribe.Hotkeys) > 0 {
 		start += "    " + uitext.HotkeyGlyphs(f.Transcribe.Hotkeys[0].Keys)
 	}
-	items := []*mygo.MenuItem{
-		{Label: start, Click: act(a.toggleTranscribe)},
-		{Label: i18n.T("Paste the last result") + "    " + uitext.HotkeyGlyphs(f.PasteLast.Keys), Click: act(func() { a.pasteLast(a.front) })},
-		{Label: i18n.T("Microphone"), Submenu: a.trayMicrophones(act)},
+	var items []*mygo.MenuItem
+	if a.bundleUpdated {
+		label := i18n.T("Restart Voxt to update")
+		if v := a.updPrefs.InstalledVersion; v != "" {
+			label = i18n.T("Restart Voxt to update (%s)", v)
+		}
+		items = append(items,
+			&mygo.MenuItem{Label: label, Click: act(a.relaunch)},
+			mygo.Separator(),
+		)
+	} else if v := a.availableUpdateVersion(); v != "" {
+		items = append(items,
+			&mygo.MenuItem{Label: i18n.T("Update available (%s)…", v), Click: act(a.checkForUpdates)},
+			mygo.Separator(),
+		)
+	}
+	items = append(items,
+		&mygo.MenuItem{Label: start, Click: act(a.toggleTranscribe)},
+		&mygo.MenuItem{Label: i18n.T("Paste the last result") + "    " + uitext.HotkeyGlyphs(f.PasteLast.Keys), Click: act(func() { a.pasteLast(a.front) })},
+		&mygo.MenuItem{Label: i18n.T("Microphone"), Submenu: a.trayMicrophones(act)},
+	)
+	if sessions := a.sessionsMenu(act); len(sessions) > 0 {
+		items = append(items, mygo.Separator())
+		items = append(items, sessions...)
 	}
 	if reopen := a.reopenMenu(act); len(reopen) > 0 {
 		items = append(items, mygo.Separator())
@@ -220,7 +249,7 @@ func (a *app) trayItems() []*mygo.MenuItem {
 	if len(a.recent) > 0 {
 		items = append(items, mygo.Separator(), &mygo.MenuItem{Label: i18n.T("Recent results"), Disabled: true})
 		for _, text := range a.recent {
-			items = append(items, &mygo.MenuItem{Label: uitext.TrayLabel(text), ToolTip: trayTip(text), Click: act(func() { a.copyRecent(text) })})
+			items = append(items, &mygo.MenuItem{Label: i18n.T("Copy: %s", uitext.TrayLabel(text)), ToolTip: trayTip(text), Click: act(func() { a.copyRecent(text, true) })})
 		}
 	}
 	items = append(items,
@@ -249,14 +278,20 @@ func (a *app) trayMicrophones(act func(func()) func(*mygo.MenuItem, *mygo.Window
 	return items
 }
 
-// copyRecent copies a recent result (the menu bar).
-func (a *app) copyRecent(text string) {
+// copyRecent copies a recent result (a session's end, the menu bar);
+// a pick in the menu bar confirms the copy, a session's copy stays
+// silent (session_link.go shows its own notice).
+func (a *app) copyRecent(text string, confirm bool) {
 	cp := a.copyText
 	if cp == nil {
 		cp = func(s string) error { return mygo.Clipboard.Write(transfer.TextData(s)) }
 	}
 	if err := cp(text); err != nil {
 		a.toast(i18n.T("Could not copy: %v", err))
+		return
+	}
+	if confirm {
+		a.toast(i18n.T("Copied"))
 	}
 }
 
@@ -282,6 +317,7 @@ func (a *app) connectWindowLife() {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
 	mygo.App.OnDidBecomeActive(func() {
 		a.post(a.recheckPermissions)
+		a.post(a.backFromSystemSettings)
 		a.post(a.familyActivated) // family.go: the family's files again (notifications are hints)
 		a.post(a.checkAnnouncements)
 	})

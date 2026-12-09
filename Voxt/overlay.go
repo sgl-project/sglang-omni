@@ -34,11 +34,14 @@ type sessionOverlayLocalUI struct {
 	lines         linesScroll
 	cardScroll    ui.ScrollState
 	cardScrollKey string
-	cardThumbs    []*ui.Bitmap
-	cardPreviews  []answerInputPreview
-	bubbleCopied  string
-	bubbleSeq     int
-	langScroll    ui.ScrollState
+	// cardThumbKey is the body and text that asked for a frame to place its thumb in.
+	cardThumbKey string
+	cardThumbs   []*ui.Bitmap
+	cardPreviews []answerInputPreview
+	bubbleCopied string
+	cardResizing bool // a resize handle of the answer card is held
+	bubbleSeq    int
+	langScroll   ui.ScrollState
 	// mdCard and mdBubble are how the card's and its bubbles' Markdown
 	// renders (overlay_card_markdown.go).
 	mdCard, mdBubble markdown.Options
@@ -53,8 +56,10 @@ type sessionOverlayLayout struct {
 	Width, Height int
 	Radius, Alpha float32
 	Palette       string
+	DarkFace      bool // note (luojiaxuan): settings.Overlay.Dark
 	ShowTime      bool
 	LiveLines     bool
+	AlignLeft     bool // settings.Overlay.Align
 	Top           bool
 	Reveal        bool
 	Measured      map[ovSized]ovMeasured
@@ -68,9 +73,13 @@ type sessionOverlayLayout struct {
 	CardScrolls bool
 }
 
+// sessionOverlayAnimation is what moves in a frame: Phase seconds in, and
+// the waveform's bars at a time as they glide (Wave; nil: straight from
+// the levels), which its drawing asks for at every frame it paints.
 type sessionOverlayAnimation struct {
 	Motion bool
 	Phase  float64
+	Wave   func(time.Time) layout.Wave
 }
 
 type sessionOverlayMeasurement struct {
@@ -102,7 +111,7 @@ func sessionOverlayView(
 	onMeasured func([]sessionOverlayMeasurement),
 	onReveal func(),
 ) {
-	context.SetTheme(overlayTheme(layoutState.Palette))
+	context.SetTheme(overlayTheme(layoutState.Palette, layoutState.DarkFace))
 	defer context.Root().Background(ui.Transparent)
 	sessionOverlayMeasure(context, state, layoutState, onMeasured)
 	if layoutState.Reveal && onReveal != nil {
@@ -117,14 +126,15 @@ func sessionOverlayView(
 	case state.Mode == ovRecording && layoutState.ShowTime:
 		context.After(250 * time.Millisecond)
 	}
-	look := pillLook{time: layoutState.ShowTime, lines: layoutState.LiveLines, scroll: &local.Overlay.lines,
-		motion: animation.Motion, phase: animation.Phase, w: layoutState.Width}
+	look := pillLook{time: layoutState.ShowTime, lines: layoutState.LiveLines, left: layoutState.AlignLeft, scroll: &local.Overlay.lines,
+		motion: animation.Motion, phase: animation.Phase, wave: animation.Wave, w: layoutState.Width}
 	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {
 		switch state.Mode {
 		case ovAnswer:
-			faceStyle(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).Children(func() {
+			face := faceStyle(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).Children(func() {
 				overlayCard(context, state, layoutState, actions, local, animation, onMeasured)
 			})
+			actions.cardHovered(face.Hovered())
 		case ovNotice:
 			overlayNotice(context, state.Notice, layoutState.Radius, layoutState.Alpha, actions)
 		default:
@@ -135,9 +145,21 @@ func sessionOverlayView(
 	})
 }
 
-// overlayTheme is the HUD's theme: the dark variant of palette.
-func overlayTheme(palette string) *ui.Theme {
+// note (luojiaxuan): overlayTheme is the HUD's theme: the light one in Voxt's blue
+// (overlayBlue, as it is: a palette's accent is toned down for text on
+// white), or with dark (settings.Overlay.Dark) the dark variant of palette.
+func overlayTheme(palette string, dark bool) *ui.Theme {
+	if !dark {
+		theme := *ui.LightTheme()
+		styleThemeTokens(&theme, overlayLightTokens)
+		return &theme
+	}
 	theme := *ui.DarkTheme()
 	styleTheme(&theme, palette)
 	return &theme
 }
+
+// note (luojiaxuan): overlayBlue is the light face's accent.
+const overlayBlue = "#0a78f2"
+
+var overlayLightTokens = makeTokens(false, paletteColors{accent: ui.Hex(overlayBlue), background: lightGreys[0]})

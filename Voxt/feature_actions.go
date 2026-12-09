@@ -21,15 +21,17 @@ type featureActions interface {
 	recordFeatureKeys(row *keyRow, event ui.InputEvent, save func(string))
 	markFeatureKeysHeard()
 	openFeatureSpeechModels()
+	downloadModelPack(id string) // a model and, for the recommended one, its draft
 	openFeatureLanguageModels()
 	selectFeatureModel(feature, kind, id string)
-	selectFeatureFallback(id string)
 	setFeatureEnhance(on bool)
 	setFeatureCleanup(on bool)
 	setFeatureStructure(on bool)
+	setFeatureCleanWhen(when string) // a settings.Clean* value
 	selectFeatureTarget(code string)
 	setFeatureTranslateCleanup(on bool)
 	setFeatureRewriteCleanup(on bool)
+	setFeatureRewritePolish(on bool)
 	setFeatureShowCard(feature string, on bool)
 	setCardSize(feature string, size int)
 	addFeatureTargetVariable()
@@ -38,5 +40,4 @@ type featureActions interface {
 	scheduleFeaturePromptSave(feature string, sequence int)
 	copyFeatureText(text string)
 	setFeatureEndWord(word string)
-	setFeatureReturnFinish(on bool)
 }

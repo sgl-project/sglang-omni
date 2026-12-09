@@ -21,9 +21,6 @@ func featureModels(c *ui.Context, feature string, state *featureModelsViewState,
 		actions.selectFeatureModel(feature, "llm", id)
 	})
 	featureModelStatus(c, state.LLMStatus, actions)
-	if state.Fallback != nil {
-		featureModelSelectRow(c, prefix+"-fallback", i18n.T("Fallback model"), i18n.T("Fallback language model for Translate"), &local.fallback, state.Fallback, actions.selectFeatureFallback)
-	}
 	for _, item := range state.After {
 		featureModelNotice(c, prefix, item, actions)
 	}
@@ -56,9 +53,10 @@ func featureModelStatus(c *ui.Context, state *featureModelStatusViewState, actio
 
 func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureActions) {
 	sectionTitle(c, i18n.T("Clean-up"))
-	enhance, cleanup, structure := state.Enhance, state.Cleanup, state.Structure
-	settingRow(c, "tr-enhance", i18n.T("Clean up with a language model"),
-		i18n.T("When off, or if the model fails, the text is typed as recognised."), func() {
+	enhance, cleanup, structure, when := state.Enhance, state.Cleanup, state.Structure, state.When.Value
+	settingRowNoteTip(c, "tr-enhance", i18n.T("Clean up with a language model"),
+		i18n.T("When off, or if the model fails, the text is typed as recognised."),
+		i18n.T("Add a prompt to translate or reformat what you said."), func() {
 			if ui.Switch(c.Key("tr-enhance-switch"), &enhance).Label(i18n.T("Clean up with a language model")).Changed() {
 				actions.setFeatureEnhance(enhance)
 			}
@@ -75,6 +73,28 @@ func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureAct
 				actions.setFeatureStructure(structure)
 			}
 		})
+	t, note := c.Theme(), ""
+	for _, option := range state.When.Options {
+		if option.Label == when {
+			note = option.Note
+		}
+	}
+	settingRowNoteTip(c, "tr-clean-when", i18n.T("When to clean up"),
+		i18n.T("A language model on this Mac, or a clean-up that sends a picture, always waits until you stop."), note, func() {
+			options := make([]string, len(state.When.Options))
+			for index, option := range state.When.Options {
+				options[index] = option.Label
+			}
+			// note (luojiaxuan): editable with the clean-up off too: an app's group can turn the clean-up on for it.
+			if ui.Select(c.Key("tr-clean-when-sel"), &when, options).Label(i18n.T("When to clean up")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
+				for _, option := range state.When.Options {
+					if option.Label == when {
+						actions.setFeatureCleanWhen(option.Value)
+					}
+				}
+			}
+		})
+	cleanStrategyPicture(c, state.When) // clean_strategy_view.go
 }
 
 func featureModelNoticeAction(actions featureActions, action string) {
@@ -104,7 +124,7 @@ func featureModelNotice(c *ui.Context, prefix string, state featureModelNoticeVi
 func featureModelSelectRow(c *ui.Context, key, title, label string, value *string, state *featureSelectViewState, save func(string)) {
 	t := c.Theme()
 	help := ""
-	if key == "tl-fallback" {
+	if key == "llm-tl-first" {
 		help = i18n.T("Used when the language model fails.")
 	}
 	if key == "tl-target" {

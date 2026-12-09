@@ -27,6 +27,7 @@ func readMeetingDemoFixture(path string) (meetingFixtureState, error) {
 	valid := fixture.Kind == "overlay" && fixture.Overlay != nil ||
 		fixture.Kind == "page" && fixture.Page != nil ||
 		fixture.Kind == "start" && fixture.Start != nil ||
+		fixture.Kind == "meeting-ask" && fixture.Ask != nil ||
 		fixture.Kind == "history" && fixture.History != nil ||
 		fixture.Kind == "history-settings" && fixture.HistorySettings != nil ||
 		fixture.Kind == "history-access" && fixture.HistoryAccess != nil ||
@@ -38,6 +39,7 @@ func readMeetingDemoFixture(path string) (meetingFixtureState, error) {
 		fixture.Kind == "appenhance" && fixture.AppEnhancement != nil ||
 		fixture.Kind == "dictionary" && fixture.Dictionary != nil ||
 		fixture.Kind == "notes" && fixture.Notes != nil ||
+		fixture.Kind == "snippets" && fixture.Snippets != nil && fixture.SnippetsUI != nil ||
 		fixture.Kind == "remote" && fixture.Remote != nil ||
 		fixture.Kind == "remote-cards" && fixture.RemoteCards != nil ||
 		fixture.Kind == "remote-dialog" && fixture.RemoteDialog != nil ||

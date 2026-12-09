@@ -13,10 +13,12 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from sglang.srt.environ import envs
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardMode, PPProxyTensors
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.dspark_components import dspark_draft as sglang_dspark_draft
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.speculative.spec_tp_sync import SpecTpSync
 from sglang.srt.utils import DynamicGradMode
 from torch._dynamo.utils import counters
@@ -1024,18 +1026,20 @@ def test_scheduler_admits_the_default_repetition_penalty_under_dspark() -> None:
     """Every default request sets repetition_penalty, which the DSpark verify applies."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
+    scheduler.draft_algorithm = SpeculativeAlgorithm.DSPARK
     scheduler.model_runner = object.__new__(FunCosyVoice3ModelRunner)
     request = SimpleNamespace(
         sampling_params=SamplingParams(repetition_penalty=1.21),
         return_hidden_states=False,
     )
 
-    assert (
-        scheduler.speculative_request_error(
-            request, SimpleNamespace(return_logprob=False)
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override("static"):
+        assert (
+            scheduler.speculative_request_error(
+                request, SimpleNamespace(return_logprob=False)
+            )
+            is None
         )
-        is None
-    )
 
 
 def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
@@ -1043,11 +1047,13 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
 ) -> None:
     """SGLang drafts through per-step biases, so a mirrored head draws its shaped
     block itself while every other head keeps SGLang's sampling."""
-    forwarded_heads: list[object] = []
+    forwarded_calls: list[tuple[object, bool]] = []
     monkeypatch.setattr(
         sglang_dspark_draft,
         "sample_draft_block",
-        lambda **kwargs: forwarded_heads.append(kwargs["markov_head"])
+        lambda **kwargs: forwarded_calls.append(
+            (kwargs["markov_head"], kwargs["sharded_accept"])
+        )
         or "sglang block",
     )
     monkeypatch.setattr(dspark_worker, "mirrored_draft_sampling_installed", False)
@@ -1077,6 +1083,7 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
         device=torch.device("cpu"),
         tp_sync=None,
         greedy_draft=False,
+        sharded_accept=True,
     )
 
     mirrored_block = sglang_dspark_draft.sample_draft_block(
@@ -1090,7 +1097,7 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
     assert mirrored_block.corrected_logits is shaped_logits
     assert mirrored_block.greedy_mask.tolist() == [False]
     assert other_block == "sglang block"
-    assert forwarded_heads == [other_head]
+    assert forwarded_calls == [(other_head, True)]
 
 
 def decode_step_worker(

@@ -105,11 +105,16 @@ func onboardingLegacyReportView(c *ui.Context, state onboardingLegacyViewState, 
 
 func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewState, actions onboardingActions) {
 	t := c.Theme()
-	badge := func(text string, ok bool) {
-		if ok {
-			statusMark(c, icons.CheckCircle, t.Success, text)
-		} else {
-			statusMark(c, icons.DangerTriangle, t.Warning, text)
+	badge := func(permission onboardingPermissionRowViewState) {
+		switch {
+		case permission.Checking:
+			statusChecking(c, permission.Text)
+		case permission.Tip != "": // System Audio Recording when its self-test could not tell
+			statusMark(c, icons.InfoCircle, tok(t).Text2, permission.Text).Tooltip(permission.Tip)
+		case permission.OK:
+			statusMark(c, icons.CheckCircle, t.Success, permission.Text)
+		default:
+			statusMark(c, icons.DangerTriangle, t.Warning, permission.Text)
 		}
 	}
 	if state.AskRequired {
@@ -122,7 +127,7 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 	sectionTitle(c, i18n.T("Required"))
 	row := func(key, title, description, privacyURL string, permission onboardingPermissionRowViewState) {
 		settingRow(c, key, title, description, func() {
-			badge(permission.Text, permission.OK)
+			badge(permission)
 			if permission.CanAsk {
 				button := ghostButton(c.Key(key+"-ask"), i18n.T("Ask"))
 				if permission.AskTooltip != "" {
@@ -142,19 +147,11 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 	row("perm-mic", i18n.T("Microphone"), "", privacyMicrophone, state.Microphone)
 	row("perm-access", i18n.T("Accessibility"), i18n.T("Lets Voxt type results, read the selected text and the browser tab's address, and use single keys like Right ⌥ as shortcuts."), privacyAccessibility, state.Access)
 	sectionTitle(c, i18n.T("Optional"))
-	settingRow(c, "perm-system-audio", i18n.T("System audio recording"), i18n.T("Lets Voxt record sound from other apps during a meeting. macOS asks the first time a meeting records system audio."), func() {
-		statusMark(c, icons.InfoCircle, tok(t).Text2, i18n.T("Unknown")).Tooltip(i18n.T("macOS does not let apps read this permission. Check it in System Settings."))
-		if ghostButton(c.Key("perm-system-audio-ask"), i18n.T("Ask")).Tooltip(i18n.T("Adds Voxt to the list in System Settings")).Clicked() {
-			actions.askPermission("systemAudio", nil)
-		}
-		if ghostIconButton(c.Key("perm-system-audio-open"), icons.SquareArrowRightUp, i18n.T("Open System Settings")).Label(i18n.T("Open System Settings")).Clicked() {
-			actions.onboardingOpenPrivacy(privacyAudioCapture)
-		}
-	})
+	row("perm-system-audio", i18n.T("System audio recording"), i18n.T("Lets Voxt record sound from other apps during a meeting. macOS asks the first time a meeting records system audio."), privacyAudioCapture, state.SystemAudio)
 	row("perm-speech", i18n.T("Speech Recognition"), i18n.T("Needed only for System dictation."), privacySpeech, state.Speech)
 	ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Margin(px(t, sp2), 0, 0, 0).Children(func() {
 		if secondaryIconButton(c.Key("perm-recheck"), icons.Refresh, i18n.T("Check again")).Label(i18n.T("Check again")).Clicked() {
-			actions.recheckPermissions()
+			actions.checkPermissionsAgain()
 		}
 		infoTip(c.Key("perm-note"), i18n.T("After changing a permission, you may need to reopen Voxt."))
 	})
@@ -174,7 +171,7 @@ func obTryStep(c *ui.Context, state onboardingTryViewState, actions onboardingAc
 		ui.Text(c, state.Shortcut.Text).FontSize(px(t, fsCaption)).Font("monospace").Padding(px(t, 2), px(t, 8)).Radius(px(t, 4)).Background(k.Hover)
 		caption(c, state.Shortcut.How)
 		if state.Shortcut.AccessibilityWarning {
-			warnLine(c, i18n.T("This shortcut works once Voxt has Accessibility access. Start works now."))
+			warnLine(c, i18n.T("This shortcut works once Voxt has Accessibility access."))
 		}
 	})
 	obKeyboard(c, state.Shortcut.Keyboard)
@@ -238,7 +235,7 @@ func obMoreStep(c *ui.Context, state onboardingMoreViewState, actions onboarding
 	feature("ob-dict", dictionaryIcon, i18n.T("Dictionary"),
 		i18n.T("Names and jargon the speech model should expect and the language model should keep as written."),
 		i18n.T("Open Dictionary"), "/dictionary")
-	sectionTitle(c, i18n.T("Your shortcuts"))
+	sectionTitle(c, i18n.T("Shortcuts"))
 	onboardingShortcutPresetPicker(c, state, actions)
 	ui.Column(c.Key("ob-keys")).Gap(px(t, sp1)).Children(func() {
 		for _, row := range state.Shortcuts {

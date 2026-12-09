@@ -7,26 +7,35 @@ import json
 import wave
 from argparse import Namespace
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import yaml
 from aiohttp import web
 from pydantic import JsonValue
 
+from benchmarks.benchmarker import run as benchmark_run
 from benchmarks.benchmarker.data import RequestResult
-from benchmarks.dataset.seedtts import SampleInput
-from benchmarks.eval import benchmark_asr_seedtts, speculative_workloads
-from benchmarks.eval.benchmark_asr_transcribe_diarize import (
-    RESULTS_FILE,
-    SPEED_RESULTS_FILE,
+from benchmarks.benchmarker.options import RunOptions
+from benchmarks.benchmarker.registry import BENCHMARKS
+from benchmarks.benchmarker.results import (
+    Distribution,
+    InputCounts,
+    RepeatResult,
+    Results,
+    Speed,
+    aggregate_repeats,
+    write_results,
 )
+from benchmarks.benchmarker.task import LoadedSamples
+from benchmarks.dataset.seedtts import SampleInput
+from benchmarks.eval import speculative_sweep, speculative_workloads
 from benchmarks.eval.speculative_sweep import parse_args, write_side_configs
 from benchmarks.eval.speculative_workloads import (
     WORKLOADS,
     LoadSettings,
-    TranscribeDiarizeWorkload,
     measure_asr,
-    measure_transcribe_diarize,
+    measure_each_concurrency,
 )
 from benchmarks.metrics.speculative import (
     AccuracyMetric,
@@ -480,6 +489,7 @@ def test_the_launched_model_path_decides_whether_the_default_draft_is_swept(
     ("payload", "status", "reference", "failed_per_repeat"),
     [
         ({"text": "hello"}, 200, "hello", 0),
+        ({"text": "hello", "finish_reason": "length"}, 200, "hello", 0),
         ({"text": ""}, 200, "hello", 0),
         ({"text": "Mhm."}, 200, "Mhm.", 0),
         ({}, 200, "hello", 2),
@@ -524,56 +534,77 @@ async def test_scoring_skips_do_not_fail_a_successful_http_sweep(
     server = web.AppRunner(application)
     await server.setup()
     await web.TCPSite(server, "127.0.0.1", 0).start()
-    monkeypatch.setattr(
-        benchmark_asr_seedtts, "_fetch_worker_snapshot", lambda host, port: {}
-    )
-    arguments = Namespace(
-        host="127.0.0.1",
-        port=server.addresses[0][1],
-        model_path="test-asr",
-        lang="en",
+    monkeypatch.setattr(benchmark_run, "fetch_worker_snapshot", lambda base_url: None)
+    options = RunOptions(
+        base_url=f"http://127.0.0.1:{server.addresses[0][1]}",
         stream=stream,
-        disable_resource_monitor=True,
-        sample_util=False,
-        save_raw_dir=str(tmp_path / "raw"),
+        monitor=False,
     )
+    loaded = LoadedSamples(
+        samples=samples,
+        unique_count=1,
+        dataset_id="example",
+        revision=None,
+        language="en",
+        extra_sample=None,
+    )
+    records = []
     try:
-        repeats = [
-            await benchmark_asr_seedtts._run_repeat(
-                arguments, samples, 1, repeat
-            )  # noqa: leading-underscore  # production entry point
-            for repeat in range(3)
-        ]
+        repeats = []
+        for repeat in range(3):
+            result, repeat_records = await benchmark_run.measure_repeat(
+                BENCHMARKS["asr/seedtts-en"],
+                loaded,
+                options,
+                model="test-asr",
+                concurrency=1,
+                warmup=0,
+                repeat=repeat,
+            )
+            repeats.append(result)
+            records.extend(repeat_records)
     finally:
         await server.cleanup()
     for repeat in repeats:
-        assert repeat["throughput_samples_per_s"] * repeat[
-            "wall_clock_s"
-        ] == pytest.approx(2 - failed_per_repeat)
-        assert repeat["failed"] == failed_per_repeat
+        assert repeat.speed.throughput_rps * repeat.wall_s == pytest.approx(
+            2 - failed_per_repeat
+        )
+        assert repeat.failed == failed_per_repeat
+        assert repeat.rejected == 0
         if failed_per_repeat:
-            assert repeat["latency_p95_s"] is None
+            assert repeat.speed.latency_s is None
         else:
-            assert repeat["latency_p95_s"] > 0
-    aggregate = benchmark_asr_seedtts._aggregate(
-        repeats
-    )  # noqa: leading-underscore  # production entry point
-    assert aggregate["failed"] == 3 * failed_per_repeat
-    assert aggregate["skipped"] == (
-        6 if failed_per_repeat or reference == "Mhm." else 3
-    )
+            assert repeat.speed.latency_s.p95 > 0
+    load = aggregate_repeats(1, repeats)
+    assert load.failed == 3 * failed_per_repeat
+    # note (wilsonzheng0327): a failed request is counted as failed, not also as skipped.
+    unscorable = 6 if reference == "Mhm." else 3
+    assert load.skipped == (0 if failed_per_repeat else unscorable)
+    assert load.scored + load.skipped + load.failed + load.rejected == load.requests
     if reference == "Mhm.":
-        assert aggregate["corpus_wer"]["mean"] is None
+        assert "accuracy.wer" not in load.aggregate
     elif payload.get("text") == "":
-        assert aggregate["corpus_wer"]["mean"] == 1.0
+        assert load.aggregate["accuracy.wer"].mean == 1.0
     else:
         pass
+
+    is_partial: list[bool] = []
 
     def write_client_payload(
         command: list[str], log_path: Path, *, check: bool
     ) -> None:
-        output = Path(command[command.index("--output") + 1])
-        output.write_text(json.dumps({"results": [aggregate]}))
+        write_results(
+            Results(
+                benchmark="asr/seedtts-en",
+                provenance={},
+                options={},
+                inputs=InputCounts(sent=2, unique=1),
+                partial=bool(is_partial),
+                loads=[load],
+                requests=records,
+            ),
+            Path(command[command.index("--output-dir") + 1]),
+        )
 
     monkeypatch.setattr(speculative_workloads, "run_client", write_client_payload)
     [measurement] = measure_asr(
@@ -590,15 +621,35 @@ async def test_scoring_skips_do_not_fail_a_successful_http_sweep(
         leg_dir=tmp_path,
     )
     comparison = compare(abba([measurement], [measurement]), k_gain=1.0)
+    # note (wilsonzheng0327): a client that stopped early has no failed request, and must still not be read as a complete load.
+    is_partial.append(True)
+    with pytest.raises(RuntimeError, match="stopped before every load finished"):
+        measure_asr(
+            WORKLOADS["seedtts-en-unique-clips"],
+            LoadSettings(
+                concurrencies=[1],
+                repeats=3,
+                warmup=False,
+                max_samples=None,
+                client_arguments=[],
+            ),
+            port=8800,
+            model_path="test-asr",
+            leg_dir=tmp_path,
+        )
     assert comparison.rows[0].baseline.failed_requests == 6 * failed_per_repeat
     assert comparison.rows[0].is_complete is (failed_per_repeat == 0)
     assert comparison.k == (None if failed_per_repeat else 1)
-    raw_records = [
-        json.loads(line)
-        for line in (tmp_path / "raw/conc1_rep0.jsonl").read_text().splitlines()
-    ]
-    assert raw_records[0]["is_transcribed"] is (failed_per_repeat == 0)
-    assert raw_records[0]["is_success"] is False
+    assert records[0]["is_transcribed"] is (failed_per_repeat == 0)
+    assert records[0]["is_success"] is False
+    assert records[0]["status"] == ("failed" if failed_per_repeat else "skipped")
+    assert records[0]["http_status"] == status
+    is_truncated = payload.get("finish_reason") == "length"
+    assert records[0]["finish_reason"] == ("length" if is_truncated else "unknown")
+    assert (load.max_token_hits, load.finish_reason_observed) == (
+        6 if is_truncated else 0,
+        None,
+    )
 
 
 def test_missing_results_and_request_errors_are_not_scoring_skips() -> None:
@@ -619,48 +670,49 @@ def test_missing_results_and_request_errors_are_not_scoring_skips() -> None:
     assert report["speed"]["failed_requests"] == 2
 
 
-def test_meeting_throughput_comes_from_the_wall_clock_not_the_rounded_rate(
+def test_meeting_sweep_reads_each_load_from_the_new_results(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The client rounds throughput_qps to 3 decimals, so two aishell4_long runs 0.4% apart both read 0.028 requests/s."""
-    wall_clocks_s = iter([716.0, 719.0])
+    """One run per concurrency, warmed up at its own size; throughput, CER and DER are the mean over its repeats."""
+    commands: list[list[str]] = []
 
     def write_client_files(command: list[str], log_path: Path, *, check: bool) -> None:
-        run_dir = Path(command[command.index("--output-dir") + 1])
-        run_dir.mkdir()
-        (run_dir / SPEED_RESULTS_FILE).write_text(
-            json.dumps(
-                {
-                    "config": {"wall_clock_s": next(wall_clocks_s)},
-                    "speed": {
-                        "total_requests": 20,
-                        "completed_requests": 20,
-                        "failed_requests": 0,
-                        "throughput_qps": 0.028,
-                        "latency_p95_s": 43.5,
-                    },
-                }
+        commands.append(command)
+        repeats = [
+            RepeatResult(
+                repeat=index,
+                wall_s=wall_s,
+                requests=20,
+                failed=0,
+                rejected=0,
+                scored=20,
+                skipped=0,
+                max_token_hits=0,
+                finish_reason_observed=None,
+                speed=Speed(throughput_rps=20 / wall_s),
+                accuracy={"cer": 0.1395, "der": 0.0999},
             )
-        )
-        (run_dir / RESULTS_FILE).write_text(
-            json.dumps(
-                {
-                    "diarization_metrics": {
-                        "cer": 0.1395,
-                        "speaker_timestamp_der": 0.0999,
-                    }
-                }
-            )
+            for index, wall_s in enumerate([716.0, 719.0], start=1)
+        ]
+        write_results(
+            Results(
+                benchmark="asr/aishell4-long",
+                provenance={},
+                options={},
+                inputs=InputCounts(sent=20, unique=20),
+                loads=[aggregate_repeats(4, repeats)],
+            ),
+            Path(command[command.index("--output-dir") + 1]),
         )
 
     monkeypatch.setattr(speculative_workloads, "run_client", write_client_files)
 
-    [measurement] = measure_transcribe_diarize(
-        TranscribeDiarizeWorkload(dataset="aishell4_long"),
+    [measurement] = measure_each_concurrency(
+        WORKLOADS["aishell4-long"],
         LoadSettings(
-            concurrencies=[1],
+            concurrencies=[4],
             repeats=2,
-            warmup=False,
+            warmup=True,
             max_samples=None,
             client_arguments=[],
         ),
@@ -669,6 +721,11 @@ def test_meeting_throughput_comes_from_the_wall_clock_not_the_rounded_rate(
         leg_dir=tmp_path,
     )
 
+    [command] = commands
+    assert command[:3] == ["benchmarks", "run", "asr/aishell4-long"]
+    assert command[command.index("--concurrency") + 1] == "4"
+    assert command[command.index("--repeats") + 1] == "2"
+    assert command[command.index("--warmup") + 1] == "4"
     assert measurement.throughput_requests_per_s == pytest.approx(
         (20 / 716.0 + 20 / 719.0) / 2
     )
@@ -744,16 +801,6 @@ def test_only_tts_workloads_accept_evaluator_options(
             [*REQUIRED, "--", "--base-url=http://127.0.0.1:8000"],
             id="client-base-url-equals",
         ),
-        pytest.param(
-            "0",
-            [*REQUIRED, "--", "--reuse-asr-results", "/tmp/old-asr.json"],
-            id="client-reused-results",
-        ),
-        pytest.param(
-            "0",
-            [*REQUIRED, "--", "--reuse", "/tmp/old-asr.json"],
-            id="client-reused-results-abbreviation",
-        ),
         pytest.param("0", [*REQUIRED, "--concurrencies", "0"], id="zero-concurrency"),
         pytest.param("0", [*REQUIRED, "--concurrencies", "1,1"], id="duplicate-load"),
         pytest.param("0", [*REQUIRED, "--repeats", "0"], id="no-measured-pass"),
@@ -773,3 +820,123 @@ def test_the_sweep_refuses_to_start_on_a_bad_setup(
 
     with pytest.raises(SystemExit):
         parse_args(argv)
+
+
+@pytest.mark.parametrize("first_output", [0.02, None])
+def test_omni_sweep_reads_accuracy_over_every_request_and_flags_missing_first_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, first_output: float | None
+) -> None:
+    """HTTP failures and unparseable answers stay in the accuracy denominator, and a load without first-text timing is incomplete."""
+
+    def run_client(command: list[str], log_path: Path, *, check: bool) -> None:
+        assert command[:3] == ["benchmarks", "run", "omni/mmmu"]
+        assert command[command.index("--model") + 1] == "target-model"
+        assert command[command.index("--base-url") + 1] == "http://127.0.0.1:18700"
+        assert command[command.index("--warmup") + 1] == "1"
+        assert "--stream" in command and "--monitor" in command
+        repeat = RepeatResult(
+            repeat=1,
+            wall_s=7.3,
+            requests=4,
+            failed=2,
+            rejected=0,
+            scored=2,
+            skipped=0,
+            max_token_hits=0,
+            finish_reason_observed=2,
+            speed=Speed(
+                throughput_rps=2 / 7.3,
+                latency_s=Distribution(p95=0.2),
+                first_output_s=(
+                    None if first_output is None else Distribution(p95=first_output)
+                ),
+            ),
+            accuracy={"accuracy": 0.25, "unparseable": 0},
+        )
+        write_results(
+            Results(
+                benchmark="omni/mmmu",
+                provenance={},
+                options={},
+                inputs=InputCounts(sent=4, unique=4),
+                loads=[aggregate_repeats(1, [repeat, repeat])],
+            ),
+            Path(command[command.index("--output-dir") + 1]),
+        )
+
+    monkeypatch.setattr(speculative_workloads, "run_client", run_client)
+    settings = LoadSettings(
+        concurrencies=[1], repeats=2, warmup=True, max_samples=4, client_arguments=[]
+    )
+    [load] = measure_each_concurrency(
+        WORKLOADS["omni-mmmu"],
+        settings,
+        port=18700,
+        model_path="target-model",
+        leg_dir=tmp_path,
+    )
+    assert (load.total_requests, load.failed_requests) == (8, 4)
+    assert load.throughput_requests_per_s == pytest.approx(2 / 7.3)
+    assert load.accuracy == {"Accuracy": 0.25}
+    assert bool(load.incomplete_reasons) is (first_output is None)
+
+
+def test_omni_sweep_keeps_shared_gpu_processes_out_of_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The shared-host switch must reach the managed server's cleanup boundary."""
+    arguments = Namespace(
+        workload="omni-mmmu", output_dir=tmp_path, skip_gpu_cleanup=True
+    )
+    with (
+        patch.object(speculative_sweep, "managed_omni_server") as server,
+        patch.object(speculative_sweep, "measure_each_concurrency", return_value=[]),
+    ):
+        server.return_value.__enter__.side_effect = lambda: (
+            tmp_path / "draft/server.log"
+        ).write_text("")
+        leg = speculative_sweep.run_leg(
+            name="draft",
+            side="draft",
+            port=18700,
+            model_path="model",
+            server_config=tmp_path / "draft.yaml",
+            args=arguments,
+            settings=LoadSettings(
+                concurrencies=[1],
+                repeats=1,
+                warmup=False,
+                max_samples=4,
+                client_arguments=[],
+            ),
+        )
+    assert leg.name == "draft"
+    assert server.call_args.kwargs["wait_for_gpu_release"] is False
+
+
+@pytest.mark.parametrize(
+    "baseline_first_output,draft_first_output,is_worse",
+    [
+        (0.020, 0.024, False),
+        (0.020, 0.025, False),
+        (0.020, 0.0251, True),
+        (0.200, 0.208, False),
+        (0.200, 0.210, False),
+        (0.200, 0.211, True),
+    ],
+)
+def test_first_output_gate_keeps_the_absolute_and_relative_allowances(
+    baseline_first_output: float,
+    draft_first_output: float,
+    is_worse: bool,
+) -> None:
+    """A first-text change within either 5 ms or 5 percent must pass the roadmap gate."""
+    comparison = compare(
+        abba(
+            [load(16, 100.0, 1.0, first_output_latency_p95_s=baseline_first_output)],
+            [load(16, 150.0, 1.0, first_output_latency_p95_s=draft_first_output)],
+        ),
+        k_gain=1.2,
+    )
+    assert comparison.worse_concurrencies == ([16] if is_worse else [])

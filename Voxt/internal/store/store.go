@@ -238,8 +238,11 @@ type DictionaryProfile struct {
 	Active bool
 }
 
-// Dictionary stores the active profile's terms.
+// Dictionary stores the active profile's terms. Lock covers a whole
+// read-modify-write sequence; every writer uses it, not only imports.
 type Dictionary interface {
+	Lock()
+	Unlock()
 	// Put inserts or replaces a term (by ID); another term in this profile
 	// with the same spelling (ignoring case) is core.ErrExists.
 	Put(ctx context.Context, t Term) error
@@ -352,6 +355,7 @@ type Meetings interface {
 	UpdateMeeting(ctx context.Context, m Meeting) error
 	AppendSegments(ctx context.Context, seq int64, segs []MeetingSegment) error
 	UpdateSegmentTranslation(ctx context.Context, seq int64, idx int, translation string) error
+	// UpdateSegmentTexts rewrites segments' text in one save; "" removes the segment.
 	UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error
 	ReplaceSegments(ctx context.Context, seq int64, src SegmentSource, segs []MeetingSegment) error
 	Meeting(ctx context.Context, id string) (Meeting, []MeetingSegment, error)

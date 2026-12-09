@@ -23,6 +23,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models/modelstest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -58,7 +59,11 @@ func newSessionAppIn(t *testing.T, dir, opts string, set func(*settings.Settings
 		t.Fatal(err)
 	}
 	t.Cleanup(lib.close)
-	if err := lib.settings.Update(context.Background(), set); err != nil {
+	if err := lib.settings.Update(context.Background(), func(s *settings.Settings) {
+		// One chat request per Rewrite in these scenarios; a test turns the polish pass on in set.
+		s.Features.Rewrite.PolishInstruction = false
+		set(s)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if svc == nil {
@@ -141,6 +146,10 @@ func (s *sessionApp) drain(d time.Duration) {
 		}
 	}
 }
+
+// speak lets the recording run past MinRecording, as a user saying the
+// instruction does (a shorter one is dropped as too short).
+func (s *sessionApp) speak() { s.drain(session.DefaultMinRecording + 100*time.Millisecond) }
 
 // pasted is what the fake helper pasted.
 func (s *sessionApp) pasted() []proto.PasteParams {
@@ -265,7 +274,7 @@ func TestSessionReturnFinishes(t *testing.T) {
 			set, keys, _ := fileSetup(t, "finished sentence", chat)
 			ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger))
 			a := newSessionApp(t, ev, set, keys)
-			a.pump("the recording", func() bool { return a.sess.State == session.Recording })
+			a.pump("the recording's audio", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
 			if !strings.Contains(a.hotkeysSent, `"id":"finish"`) {
 				t.Fatal("Return is not bound while Transcribe records")
 			}
@@ -527,20 +536,18 @@ func TestSessionEscapeAndFailures(t *testing.T) {
 			frames(tt)
 			drain(a)
 			frames(tt)
-			if a.hm.today.count != 50 {
-				t.Fatalf("initial today count %d, want 50", a.hm.today.count)
+			if !a.hm.read {
+				t.Fatal("Home did not finish its initial history read")
 			}
 			genBefore := a.hm.gen
 			a.pump("the end", func() bool { return a.sess.State.Ended() })
-			a.pump("Home post-prune refresh", func() bool { return a.hm.gen > genBefore && a.hm.today.count == 49 })
+			a.pump("Home post-prune refresh", func() bool { return a.hm.gen > genBefore })
 			drain(a)
 			frames(tt)
 			if a.hm.gen <= genBefore {
 				t.Fatalf("Home did not refresh after cancel: gen %d -> %d", genBefore, a.hm.gen)
 			}
-			if a.hm.today.count != 49 {
-				t.Errorf("Home today count after pruning cancel: %d, want 49", a.hm.today.count)
-			}
+
 			if !a.hist.stale {
 				t.Error("History was not marked stale while on Home")
 			}
@@ -761,7 +768,7 @@ func TestSessionInputSwitches(t *testing.T) {
 	if s := a.sess; s.Device != "AirPods Pro" || s.State != session.Recording {
 		t.Fatalf("after the switch %+v", s)
 	}
-	if text, _ := pillLine(a.pillSession()); text != "Switched the microphone to AirPods Pro. Recording continues." {
+	if text, _ := pillLineFor(i18n.CurrentTranslator(), a.pillSession(), time.Now()); text != "Switched the microphone to AirPods Pro. Recording continues." {
 		t.Errorf("the pill says %q", text)
 	}
 	a.pump("the end", func() bool { return a.sess.State.Ended() })

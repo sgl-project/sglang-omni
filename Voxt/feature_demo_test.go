@@ -41,7 +41,6 @@ func TestFeatureDemoActionControls(t *testing.T) {
 			host.feature.local.cancel.text = ""
 		}, steps: []historyDemoStep{{label: "Custom keys to cancel recording", text: "Control+Option+B"}, {key: ui.KeyEnter}}, want: []string{`saveFeatureCancelKeys "Control+Option+B"`}},
 		{name: "end word", fixture: "en/feature-normal", steps: []historyDemoStep{{label: "Word that ends the recording"}, {label: "over", click: true}}, want: []string{`setFeatureEndWord "over"`}},
-		{name: "return finishes", fixture: "en/feature-normal", steps: historySteps("Return finishes dictation"), want: []string{"setFeatureReturnFinish false"}},
 		{name: "custom end word", fixture: "en/feature-end-word-custom", prepare: func(host *meetingDemoHost) {
 			host.feature.local.endWord.text = ""
 			host.feature.local.endWord.edited = false
@@ -50,9 +49,10 @@ func TestFeatureDemoActionControls(t *testing.T) {
 		{name: "language models", fixture: "en/feature-models-none", steps: historySteps("Set up a language model"), want: []string{"openFeatureLanguageModels"}},
 		{name: "speech model", fixture: "en/feature-normal", steps: []historyDemoStep{{label: "Speech model for Transcribe"}, {label: "Fixture speech model", click: true}}, want: []string{`selectFeatureModel transcribe asr "fixture-speech"`}},
 		{name: "language model", fixture: "en/feature-normal", steps: []historyDemoStep{{label: "Language model for Transcribe"}, {label: "Fixture language model", click: true}}, want: []string{`selectFeatureModel transcribe llm "fixture-language"`}},
-		{name: "fallback", fixture: "en/feature-models-fallback", steps: []historyDemoStep{{label: "Fallback language model for Translate"}, {label: "Fixture language model", click: true}}, want: []string{`selectFeatureFallback "fixture-language"`}},
 		{name: "enhance", fixture: "en/feature-normal", steps: historySteps("Clean up with a language model"), want: []string{"setFeatureEnhance false"}},
 		{name: "structure", fixture: "en/feature-normal", steps: historySteps("Structure"), want: []string{"setFeatureStructure true"}},
+		{name: "clean by sentence", fixture: "en/feature-normal", steps: []historyDemoStep{{label: "When to clean up"}, {label: "Balanced: clean up finished sentences", click: true}}, want: []string{`setFeatureCleanWhen "turns"`}},
+		{name: "clean after stop, clean-up off", fixture: "en/feature-enhance-off", steps: []historyDemoStep{{label: "When to clean up"}, {label: "Fewest requests: clean up once you stop", click: true}}, want: []string{`setFeatureCleanWhen "stop"`}},
 		{name: "transcribe cleanup", fixture: "en/feature-normal", steps: historySteps("Basic clean-up"), want: []string{"setFeatureCleanup false"}},
 		{name: "translate cleanup", fixture: "en/feature-translate-normal", steps: historySteps("Basic clean-up"), want: []string{"setFeatureTranslateCleanup false"}},
 		{name: "rewrite cleanup", fixture: "en/feature-rewrite-normal", steps: historySteps("Clean up the instruction"), want: []string{"setFeatureRewriteCleanup false"}},

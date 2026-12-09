@@ -34,7 +34,7 @@ func (a *app) featureModelStatusKey(feature string) string {
 	key := fmt.Sprintf("%p/%d|%s", a.glossaryTerms, len(a.glossaryTerms), a.modelDeciding)
 	for _, input := range []featureModelStatusInput{a.featureModelStatus(local.ASR, feature, f.ASR), a.featureModelStatus(local.LLM, feature, f.LLM)} {
 		if input.Model != nil {
-			key += fmt.Sprintf("|%s %+v", input.Model.ID, input.Status)
+			key += fmt.Sprintf("|%s %+v%s", input.Model.ID, input.Status, input.PackLeft)
 		}
 		if input.Service != nil {
 			key += fmt.Sprintf("|%+v", *input.Service)
@@ -44,19 +44,30 @@ func (a *app) featureModelStatusKey(feature string) string {
 }
 
 // featureModelStatus is the model feature's picker of kind stands for:
-// the one chosen (id), else the one Automatic uses, else the recommended
-// speech model.
+// the one chosen (id), else the one Automatic uses, else the guide's
+// recommended speech model (obSpeech, gated on the main language).
 func (a *app) featureModelStatus(kind local.Kind, feature, id string) featureModelStatusInput {
 	if id == "" {
 		if model, ok := a.featureModel(kind, feature); ok {
 			id = model.ID
 		}
 	}
-	if kind == local.ASR && id == "" {
-		id = models.ASRAccurate
+	var packLeft string
+	if kind == local.ASR {
+		if _, ok := models.Lookup(id); !ok {
+			_, configured := a.setupOf(kind, id)
+			hasInstalledCatalogModel := slices.ContainsFunc(a.installed(local.ASR), func(installedModel local.Model) bool {
+				_, ok := models.Lookup(installedModel.ID)
+				return ok
+			})
+			if !configured && !hasInstalledCatalogModel {
+				id = a.obSpeech()
+				packLeft = a.obDownloadLeft()
+			}
+		}
 	}
 	if model, ok := models.Lookup(id); ok && local.Kind(model.Kind) == kind && !model.Retired {
-		return featureModelStatusInput{Model: &model, Status: a.modelStatus[model.ID]}
+		return featureModelStatusInput{Model: &model, Status: a.modelStatus[model.ID], PackLeft: packLeft}
 	}
 	setup, configured := a.setupOf(kind, id)
 	if !configured {
@@ -97,23 +108,38 @@ func (a *app) syncFeatureModelControls(input featureModelsStateInput) {
 	f := featureOf(input.Settings, input.Feature)
 	optionsA, automaticA := modelOptions(input.ReadyASR, input.ShownASR)
 	optionsL, automaticL := modelOptions(input.ReadyLLM, input.ReadyLLM)
-	fallback := input.Settings.Features.Translate.Fallback
-	seen := strings.Join([]string{f.ASR, f.LLM, fallback, strings.Join(optionsA, "\x00"), strings.Join(optionsL, "\x00")}, "\x01")
+	seen := strings.Join([]string{f.ASR, f.LLM, strings.Join(optionsA, "\x00"), strings.Join(optionsL, "\x00")}, "\x01")
 	local := input.Local
 	if local.svcSeen == seen {
 		return
 	}
 	local.svcSeen = seen
-	fallbackOptions := []string{i18n.T("None")}
 	local.asr = modelLabel(input.ReadyASR, f.ASR, automaticA)
 	local.llm = modelLabel(input.ReadyLLM, f.LLM, automaticL)
-	local.fallback = modelLabel(input.ReadyLLM, fallback, fallbackOptions[0])
 }
 
 func (a *app) featureEndWordModel() *featureEndWordViewState {
 	model, ok := a.featureModel(local.ASR, hotkey.Transcribe)
 	input := featureEndWordStateInput{Current: a.prefs.Features.EndWord, Streaming: ok && model.Stream, Local: &a.fui(hotkey.Transcribe).endWord}
 	return buildFeatureEndWordViewState(i18n.CurrentTranslator(), input)
+}
+
+// featurePackDownloads is the feature settings' actions: downloading the
+// recommended speech model beside a feature's picker fetches its
+// catalogue draft too, as the guide's pack does, so Faster transcription
+// is on from the first download (#4069). Another model's download stays
+// the model alone, as in the Speech models section.
+type featurePackDownloads struct{ featureActions }
+
+func (actions featurePackDownloads) downloadModel(id string) { actions.downloadModelPack(id) }
+
+func (a *app) downloadModelPack(id string) {
+	a.downloadModel(id)
+	if id == a.obSpeech() {
+		if mod, ok := models.Lookup(id); ok && mod.Draft != "" {
+			a.downloadModel(mod.Draft)
+		}
+	}
 }
 
 func (a *app) openFeatureSpeechModels() {
@@ -152,12 +178,12 @@ func (a *app) setFeatureStructure(on bool) {
 	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.Structure = on })
 }
 
-func (a *app) setFeatureEndWord(word string) {
-	a.setEndWord(normalizeFeatureEndWord(word))
+func (a *app) setFeatureCleanWhen(when string) {
+	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.SetCleanWhen(when) })
 }
 
-func (a *app) setFeatureReturnFinish(on bool) {
-	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.ReturnFinishes = on })
+func (a *app) setFeatureEndWord(word string) {
+	a.setEndWord(normalizeFeatureEndWord(word))
 }
 
 func (a *app) setEndWord(word string) {

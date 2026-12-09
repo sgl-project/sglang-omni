@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
@@ -14,8 +15,12 @@ import (
 func TestMeetingSettingsModeKey(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.prefs.Features.Meeting.Mode = "subtitles"
-	if a.meetingSettingsKey() != "subtitles|0" {
+	if a.meetingSettingsKey() != "subtitles|0|0|0" {
 		t.Fatalf("mode key %q", a.meetingSettingsKey())
+	}
+	a.prefs.Features.Meeting.NoDetect, a.prefs.Features.Meeting.AutoStart = true, true
+	if a.meetingSettingsKey() != "subtitles|0|1|1" {
+		t.Fatalf("the key does not follow the detection's switches: %q", a.meetingSettingsKey())
 	}
 }
 
@@ -23,7 +28,7 @@ func TestMeetingFeatureLabels(t *testing.T) {
 	if uitext.FeaturePrefix(hotkey.Meeting) != "mt" {
 		t.Fatal("prefix")
 	}
-	if uitext.FeatureTitle(hotkey.Meeting) == "" {
+	if uitext.FeatureTitleFor(i18n.CurrentTranslator(), hotkey.Meeting) == "" {
 		t.Fatal("title")
 	}
 }
@@ -38,6 +43,17 @@ func TestMeetingSpeechSettings(t *testing.T) {
 	a.navigate("/meetings")
 	a.mvUI.setOpen = true
 	frames(tt)
+	// Without MTD installed the labels cannot be on: choosing On is saved,
+	// but the row still shows Off and says what is missing.
+	const needsMTD = "Speaker labels need MOSS-Transcribe-Diarize. Install it in Speech models to turn them on."
+	click(t, tt, "Speaker labels in meetings")
+	click(t, tt, "On: Speaker 1–4 labels")
+	if !a.lib.settings.Get().Features.Meeting.Speakers || !has(tt, needsMTD) || has(tt, "After it ends: about 85 s before the summary.") {
+		t.Fatalf("speaker labels: on %t, effects %q", a.lib.settings.Get().Features.Meeting.Speakers, tt.Texts())
+	}
+	if !has(tt, "After it ends: the summary in about 20 s (19–27 s in the test).") {
+		t.Fatalf("speaker labels without MTD: not shown off: %q", tt.Texts())
+	}
 	if !slices.Contains(tt.AccessLabels(), "Speech model for meetings") {
 		t.Fatalf("no speech model menu: %q", tt.AccessLabels())
 	}
@@ -137,5 +153,26 @@ func TestMeetingSpeechSettingsNoModel(t *testing.T) {
 	}
 	if !has(tt, "Automatic") {
 		t.Fatalf("no Automatic label: %q", tt.Texts())
+	}
+}
+
+// TestMeetingSettingsAutomaticNamesGatedModel: the menu's
+// "Automatic (now: …)" names the model a meeting on Automatic opens —
+// the language gate's first for the meeting's language, not the first
+// installed (#4067).
+func TestMeetingSettingsAutomaticNamesGatedModel(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.local = &meetingGateLocal{}
+	a.prefs.General.MainLanguage = "ja"
+	if got := a.meetingSettingsModel().ASRSelected; got != "Automatic (now: Qwen3-ASR 1.7B (8bit))" {
+		t.Errorf("main ja: %q", got)
+	}
+	a.prefs.Features.Meeting.Lang = "zh"
+	if got := a.meetingSettingsModel().ASRSelected; got != "Automatic (now: Qwen3-ASR 1.7B (8bit))" {
+		t.Errorf("meeting zh without speaker labels: %q", got)
+	}
+	a.prefs.Features.Meeting.Speakers = true
+	if got := a.meetingSettingsModel().ASRSelected; got != "Automatic (now: MOSS-Transcribe-Diarize)" {
+		t.Errorf("meeting zh with speaker labels: %q", got)
 	}
 }

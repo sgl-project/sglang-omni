@@ -33,6 +33,23 @@ type meetingSummaryViewState struct {
 	Title   string   `json:"title"`
 	Body    string   `json:"body"`
 	Todos   []string `json:"todos"`
+	// Pending: the meeting just ended and its summary is being written.
+	Pending bool `json:"pending,omitempty"`
+	// Draft is the summary as the model writes it (meetings_summary_typing.go),
+	// kept until the written one is read back.
+	Draft *meetingSummaryDraft `json:"draft,omitempty"`
+}
+
+type meetingSummaryDraft struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+// meetingWork is what the app is still doing with a meeting that ended: the
+// detail shows a spinner and the time since the meeting ended.
+type meetingWork struct {
+	Doing string    `json:"doing"` // "finishing" the recording or writing its "summary"
+	Since time.Time `json:"since,omitzero"`
 }
 
 type meetingChatViewState struct {
@@ -68,6 +85,7 @@ type meetingDetailViewState struct {
 	Loading        bool                      `json:"loading"`
 	Error          string                    `json:"error"`
 	Correcting     bool                      `json:"correcting"`
+	Working        *meetingWork              `json:"working,omitempty"`
 	Answering      bool                      `json:"answering"`
 	CanUseLLM      bool                      `json:"can_use_llm"`
 	ShowMore       bool                      `json:"show_more"`
@@ -114,9 +132,11 @@ type meetingDetailStateInput struct {
 	Error         string
 	CanUseLLM     bool
 	MeetingActive bool
-	AudioReady    bool
-	MTDInstalled  bool // the diarizer that labels the other side as Speaker 1–4
-	Playback      meetingPlaybackStateInput
+	// FinishingSince: when this meeting began finishing, while it does.
+	FinishingSince time.Time
+	AudioReady     bool
+	MTDInstalled   bool // the diarizer that labels the other side as Speaker 1–4
+	Playback       meetingPlaybackStateInput
 }
 
 type meetingsViewStateInput struct {
@@ -180,8 +200,9 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		ID: stored.ID, Title: meetingDisplayTitle(translator, stored), Meta: meetingMeta(translator, stored),
 		Loading: input.Loading, Error: input.Error, Correcting: input.Correcting,
 		Answering: input.Answering, CanUseLLM: input.CanUseLLM,
-		ShowMore:       stored.Status == store.MeetingDone || stored.Audio != "",
-		CanReprocess:   stored.Status == store.MeetingDone,
+		// Transcribing again needs the recording, which a finished meeting
+		// keeps only in Recording mode or with Save each recording on.
+		CanReprocess:   stored.Status == store.MeetingDone && stored.Audio != "",
 		CanCorrect:     stored.Status == store.MeetingDone && input.CanUseLLM && !input.Correcting,
 		CanRevealAudio: stored.Audio != "",
 		CanContinue:    stored.Status == store.MeetingInterrupted || stored.Status == store.MeetingFinishing,
@@ -191,6 +212,11 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		Playback: meetingPlaybackViewState{
 			Available: input.AudioReady, Playing: input.Playback.Playing, Highlight: input.Playback.Highlight,
 		},
+	}
+	// The menu shows only with something in it.
+	state.ShowMore = state.CanReprocess || state.CanCorrect || state.CanRevealAudio
+	if !input.FinishingSince.IsZero() {
+		state.Working = &meetingWork{Doing: "finishing", Since: input.FinishingSince}
 	}
 	if input.Playback.Position > 0 || input.Playback.Playing {
 		state.Playback.PositionText = meeting.FormatPlaybackTime(input.Playback.Position)
@@ -229,7 +255,8 @@ func meetingDisplayTitle(translator *i18n.Translator, stored store.Meeting) stri
 	if stored.Title != "" {
 		return stored.Title
 	}
-	return translator.T("Untitled meeting")
+	// Named by its start until the summary names it: never "Untitled".
+	return translator.T("Meeting at %s", stored.CreatedAt.Format("15:04"))
 }
 
 func meetingStatusLabel(translator *i18n.Translator, status store.MeetingStatus) string {

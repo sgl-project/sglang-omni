@@ -427,7 +427,9 @@ func TestMigrateShortcuts(t *testing.T) {
 		"rewrite":{"hotkeys":[{"keys":"Fn+Control","trigger":"tap"}]},
 		"pasteLast":{"keys":"Control+Command+V","trigger":"tap"}}}`
 	s, err := Migrate([]byte(old))
-	if err != nil || !reflect.DeepEqual(s.Features, Defaults().Features) || s.Version != Version {
+	want := Defaults().Features
+	want.Meeting.Speakers = true // kept for an existing install (version 8)
+	if err != nil || !reflect.DeepEqual(s.Features, want) || s.Version != Version {
 		t.Fatalf("old defaults: %+v %v", s.Features, err)
 	}
 	chosen := `{"version":3,"features":{
@@ -697,24 +699,34 @@ func TestDictionaryNotesUpgrade(t *testing.T) {
 	}
 }
 
-// TestReturnFinishesDefault: Return finishes dictation by default and for
-// a document saved before the setting existed; an explicit choice survives.
+// TestReturnFinishesDefault: Return finishes a recording by default and
+// for a document saved before the setting existed; an explicit choice
+// survives. The switch was Transcribe's until it covered every feature:
+// its choice carries over, and the new field wins once it is written.
 func TestReturnFinishesDefault(t *testing.T) {
-	if !Defaults().Features.Transcribe.ReturnFinishes {
-		t.Fatal("Return does not finish dictation by default")
+	if !Defaults().Features.ReturnFinishes {
+		t.Fatal("Return does not finish a recording by default")
 	}
 	old, err := Migrate([]byte(`{"version":4,"features":{"transcribe":{"hotkeys":[{"keys":"RightOption","trigger":"tap"}]}}}`))
-	if err != nil || !old.Features.Transcribe.ReturnFinishes {
-		t.Fatalf("old document: %v %v", old.Features.Transcribe.ReturnFinishes, err)
+	if err != nil || !old.Features.ReturnFinishes {
+		t.Fatalf("old document: %v %v", old.Features.ReturnFinishes, err)
 	}
 	for _, on := range []bool{false, true} {
 		s := Defaults()
-		s.Features.Transcribe.ReturnFinishes = on
+		s.Features.ReturnFinishes = on
 		data, _ := json.Marshal(s)
 		back, err := Migrate(data)
-		if err != nil || back.Features.Transcribe.ReturnFinishes != on {
-			t.Errorf("%v round trip: %v %v", on, back.Features.Transcribe.ReturnFinishes, err)
+		if err != nil || back.Features.ReturnFinishes != on {
+			t.Errorf("%v round trip: %v %v", on, back.Features.ReturnFinishes, err)
 		}
+	}
+	off, err := Migrate([]byte(`{"version":5,"features":{"transcribe":{"returnFinishes":false}}}`))
+	if err != nil || off.Features.ReturnFinishes {
+		t.Errorf("Transcribe's switch turned off: %v %v", off.Features.ReturnFinishes, err)
+	}
+	both, err := Migrate([]byte(`{"version":5,"features":{"returnFinishes":true,"transcribe":{"returnFinishes":false}}}`))
+	if err != nil || !both.Features.ReturnFinishes {
+		t.Errorf("the shortcuts' switch on over Transcribe's old one: %v %v", both.Features.ReturnFinishes, err)
 	}
 }
 
@@ -733,5 +745,50 @@ func TestStrictShortcutsDefault(t *testing.T) {
 	data, _ := json.Marshal(s)
 	if back, err := Migrate(data); err != nil || !back.Features.StrictShortcuts {
 		t.Errorf("round trip: %v %v", back.Features.StrictShortcuts, err)
+	}
+}
+
+// TestLearnOnForFreshInstalls: Learn from my corrections is on for a new
+// install and saved when off; a document from before version 7, which
+// left it out when off, keeps it off, and one that had it on keeps it on.
+func TestLearnOnForFreshInstalls(t *testing.T) {
+	if s, err := Migrate(nil); err != nil || !s.Dictionary.Learn {
+		t.Fatalf("fresh install: learn %t %v", s.Dictionary.Learn, err)
+	}
+	for doc, want := range map[string]bool{
+		`{"version":6,"dictionary":{"enabled":true}}`:              false,
+		`{"version":6,"dictionary":{"enabled":true,"learn":true}}`: true,
+	} {
+		if s, err := Migrate([]byte(doc)); err != nil || s.Dictionary.Learn != want {
+			t.Errorf("%s: learn %t, want %t (%v)", doc, s.Dictionary.Learn, want, err)
+		}
+	}
+	off := Defaults()
+	off.Dictionary.Learn = false
+	data, _ := json.Marshal(off)
+	if s, err := Migrate(data); err != nil || s.Dictionary.Learn {
+		t.Fatalf("turned off and saved: learn %t %v", s.Dictionary.Learn, err)
+	}
+}
+
+// TestPolishInstructionDefault: Rewrite polishes the spoken instruction
+// by default, for fresh installs and for documents saved before the
+// switch; off is written and read back (wall 162).
+func TestPolishInstructionDefault(t *testing.T) {
+	if !Defaults().Features.Rewrite.PolishInstruction {
+		t.Fatal("the spoken instruction is not polished by default")
+	}
+	old, err := Migrate([]byte(`{"version":5,"features":{"rewrite":{"cleanup":true,"showCard":true}}}`))
+	if err != nil || !old.Features.Rewrite.PolishInstruction {
+		t.Fatalf("old document: %v %v", old.Features.Rewrite.PolishInstruction, err)
+	}
+	for _, on := range []bool{false, true} {
+		s := Defaults()
+		s.Features.Rewrite.PolishInstruction = on
+		data, _ := json.Marshal(s)
+		back, err := Migrate(data)
+		if err != nil || back.Features.Rewrite.PolishInstruction != on {
+			t.Errorf("%v round trip: %v %v", on, back.Features.Rewrite.PolishInstruction, err)
+		}
 	}
 }

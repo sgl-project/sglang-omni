@@ -12,6 +12,7 @@ from sglang_omni.utils import (
     architecture_from_hf_config,
     try_resolve_arch_from_auk_layout,
     try_resolve_arch_from_cosyvoice3_layout,
+    try_resolve_arch_from_miburi_layout,
     try_resolve_arch_from_mistral_config,
     try_resolve_arch_from_nemo_config,
     try_resolve_arch_from_personaplex_layout,
@@ -77,6 +78,10 @@ def resolve_config_cls_for_model_path(model_path: str):
     else:
         pass
     if arch is None:
+        arch = try_resolve_arch_from_miburi_layout(repo_id, revision=revision)
+    else:
+        pass
+    if arch is None:
         hint = f", check that revision {revision} exists" if revision else ""
         raise ValueError(
             f"Could not resolve model architecture for {model_path!r}{hint}"
@@ -94,8 +99,16 @@ class ConfigManager:
     dynamically configure their runtime settings.
     """
 
-    def __init__(self, config: PipelineConfig | None = None):
+    def __init__(
+        self,
+        config: PipelineConfig | None = None,
+        source_patches: ConfigPatchSet | None = None,
+    ):
         self.config = config
+        # The file's own patches, so a launch can tell what the user set from a model default.
+        self.source_patches = (
+            source_patches if source_patches is not None else ConfigPatchSet()
+        )
 
     def parse_extra_args(self, args: list[str]) -> list[tuple[str, str]]:
         """Parse the CLI arguments into ordered ``(key, value)`` pairs.
@@ -192,7 +205,7 @@ class ConfigManager:
         else:
             pass
         resolved = ConfigResolver(config).resolve(patches)
-        return ConfigManager(resolved.config)
+        return ConfigManager(resolved.config, source_patches=patches)
 
 
 def normalize_flag_key(key: str) -> str:

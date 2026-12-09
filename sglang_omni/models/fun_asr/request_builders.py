@@ -34,6 +34,7 @@ from sglang_omni.scheduling.token_text_streaming import (
 )
 from sglang_omni.scheduling.types import RequestOutput
 from sglang_omni.serve.transcription_chunking import is_spaced_script
+from sglang_omni.utils.audio import audio_item_identity
 
 from .tool_funcs.audio_lengths import fun_asr_low_frame_rate_length
 
@@ -294,26 +295,47 @@ def make_fun_asr_scheduler_adapters(
         audio_duration_s = prepared.duration_s
         fingerprint = prepared.fingerprint
 
-        extracted = feature_extractor(
-            audio,
-            sampling_rate=_SAMPLE_RATE,
-            return_tensors="pt",
-            return_attention_mask=True,
-            padding="longest",
-        )
-        features = extracted["input_features"]  # [1, 560, T_lfr]
-        feature_attention_mask = extracted.get("attention_mask")
-        if feature_attention_mask is None:
-            feature_attention_mask = torch.ones(
-                (features.shape[0], features.shape[-1]), dtype=torch.long
-            )
+        cached_embedding = None
+        num_lfr_frames = None
+        num_audio_tokens = None
+        if audio_encoder_service is not None and audio_encoder_service.cache_enabled:
+            num_lfr_frames = feature_extractor.num_lfr_frames(len(audio))
+            if num_lfr_frames is not None:
+                num_audio_tokens = fun_asr_low_frame_rate_length(num_lfr_frames)
+                cached_embedding = audio_encoder_service.get_cached_embedding(
+                    fingerprint, num_audio_tokens
+                )
+            else:
+                pass
         else:
             pass
-        num_lfr_frames = int(feature_attention_mask.sum().item())
-        num_audio_tokens = fun_asr_low_frame_rate_length(num_lfr_frames)
+        if cached_embedding is not None:
+            assert num_lfr_frames is not None and num_audio_tokens is not None
+            features = None
+            feature_attention_mask = torch.ones(
+                (1, num_lfr_frames), dtype=torch.long, device="cpu"
+            )
+        else:
+            extracted = feature_extractor(
+                audio,
+                sampling_rate=_SAMPLE_RATE,
+                return_tensors="pt",
+                return_attention_mask=True,
+                padding="longest",
+            )
+            features = extracted["input_features"]  # [1, 560, T_lfr]
+            feature_attention_mask = extracted.get("attention_mask")
+            if feature_attention_mask is None:
+                feature_attention_mask = torch.ones(
+                    (features.shape[0], features.shape[-1]), dtype=torch.long
+                )
+            else:
+                pass
+            num_lfr_frames = int(feature_attention_mask.sum().item())
+            num_audio_tokens = fun_asr_low_frame_rate_length(num_lfr_frames)
         logger.debug(
             f"[fun-asr] lfr_frames={num_lfr_frames} "
-            f"num_audio_tokens={num_audio_tokens} feat_shape={tuple(features.shape)}"
+            f"num_audio_tokens={num_audio_tokens}"
         )
 
         lang_raw = params.get("language")
@@ -343,7 +365,6 @@ def make_fun_asr_scheduler_adapters(
 
         audio_item = MultimodalDataItem(
             modality=Modality.AUDIO,
-            hash=prepared.fingerprint_int,
             feature=features,
             model_specific_data={
                 "feature_attention_mask": feature_attention_mask,
@@ -352,7 +373,7 @@ def make_fun_asr_scheduler_adapters(
             },
         )
 
-        audio_item.set_pad_value()
+        audio_item.set_identity(audio_item_identity(fingerprint))
         if audio_pad_token_id not in input_ids:
             raise RuntimeError(
                 f"Fun-ASR prompt missing audio placeholder {_AUDIO_PAD!r} "
@@ -417,7 +438,12 @@ def make_fun_asr_scheduler_adapters(
         sampling_params.normalize(tokenizer=None)
 
         if audio_encoder_service is not None:
-            audio_encoder_service.encode_item(audio_item)
+            if cached_embedding is not None:
+                audio_encoder_service.attach_embedding(
+                    audio_item, cached_embedding, cache_hit=True
+                )
+            else:
+                audio_encoder_service.encode_item(audio_item)
         else:
             pass
 
