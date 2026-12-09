@@ -81,6 +81,9 @@ export class DuplexSession {
     this.closeReason = null;
     // Camera frames: one per native unit, stamped on the audio media clock.
     this.image = null;
+    // Video deployments: the next frame slot to fill and the frame that fills a slot the camera has none for.
+    this.nextSlot = 0;
+    this.lastFrame = null;
     this.frameSource = null;
     this.frameBusy = false;
     this.frameGeneration = 0;
@@ -144,6 +147,27 @@ export class DuplexSession {
     return format && format.rate ? format.rate : 24000;
   }
 
+  get outputChannels() {
+    const format = this.granted && this.granted.output_audio_format;
+    return format && format.channels ? format.channels : 1;
+  }
+
+  // First input sample of a unit; native_unit_samples is exact where native_unit_ms is rounded.
+  unitStartSample(unit) {
+    const exact = this.granted && this.granted.native_unit_samples;
+    if (exact) return Math.floor((unit * exact.numerator) / exact.denominator);
+    return Math.round((unit * this.unitMs * this.inputRate) / 1000);
+  }
+
+  // Frame slot n sits in the middle of its share of unit floor(n / framesPerUnit), clear of the unit's edges.
+  slotMs(slot) {
+    const perUnit = this.image.framesPerUnit;
+    const unit = Math.floor(slot / perUnit);
+    const start = this.unitStartSample(unit);
+    const length = this.unitStartSample(unit + 1) - start;
+    return ((start + (((slot % perUnit) + 0.5) * length) / perUnit) * 1000) / this.inputRate;
+  }
+
   emit(name, payload) {
     const listener = this.listeners[name];
     if (listener) return listener(payload);
@@ -178,7 +202,8 @@ export class DuplexSession {
     }
     this.pending = merged.slice(offset);
     this.pump();
-    this.maybeCaptureFrame();
+    if (this.image && this.image.framesPerUnit) this.maybeFillSlot();
+    else this.maybeCaptureFrame();
     return sent;
   }
 
@@ -221,6 +246,33 @@ export class DuplexSession {
       });
   }
 
+  // Every slot the microphone has passed gets the camera's latest frame, or the previous one while the camera has none;
+  // pump() holds the audio that would complete a unit until all its slots are sent.
+  maybeFillSlot() {
+    if (this.frameBusy || this.state !== "ready" || this.slotMs(this.nextSlot) > this.inputClockMs) return;
+    this.frameBusy = true;
+    const generation = this.frameGeneration;
+    const source = this.frameSource;
+    Promise.resolve()
+      .then(() => (source ? source() : null))
+      .then((frame) => {
+        if (generation !== this.frameGeneration) return;
+        this.frameBusy = false;
+        if (frame) this.lastFrame = frame;
+        if (!this.lastFrame || !this.image || this.state !== "ready") return;
+        const slot = this.nextSlot;
+        this.nextSlot += 1;
+        this.transmitFrame(this.lastFrame, this.slotMs(slot), Math.floor(slot / this.image.framesPerUnit));
+        this.pump();
+        this.maybeFillSlot();
+      })
+      .catch((error) => {
+        if (generation !== this.frameGeneration) return;
+        this.frameBusy = false;
+        this.emit("warning", `camera frame: ${error.message}`);
+      });
+  }
+
   // The server binds a frame to unit floor(t_ms / unit) and rejects it once the
   // audio completing that unit has arrived, so a grab that finished too late is dropped.
   sendFrame(frame, tMs) {
@@ -230,6 +282,10 @@ export class DuplexSession {
       this.skipFrame(unit);
       return null;
     }
+    return this.transmitFrame(frame, tMs, unit);
+  }
+
+  transmitFrame(frame, tMs, unit) {
     // seq is local (UI and trace only); the wire event carries t_ms alone.
     const seq = this.frames.length;
     const traceFrame = { seq, unit, t_ms: tMs, bytes: frame.bytes };
@@ -254,15 +310,19 @@ export class DuplexSession {
 
   queuePacket(pcm) {
     const seq = this.nextSeq++;
-    const tStartMs = (this.sentSamples * 1000) / this.inputRate;
+    const startSample = this.sentSamples;
+    const tStartMs = (startSample * 1000) / this.inputRate;
     this.sentSamples += pcm.length;
-    this.packets.push({ seq, tStartMs, samples: pcm.length, pcm, sendMs: null, eventId: null, acked: false });
+    this.packets.push({ seq, startSample, tStartMs, samples: pcm.length, pcm, sendMs: null, eventId: null, acked: false });
   }
 
   pump() {
     if (this.inputPaused || this.state !== "ready") return;
+    // A unit missing frames ends a video session, so audio stops short of the first unit whose slots are not all sent.
+    const heldFrom = this.image && this.image.framesPerUnit ? this.unitStartSample(Math.floor(this.nextSlot / this.image.framesPerUnit) + 1) : Infinity;
     for (const packet of this.packets) {
       if (packet.eventId !== null) continue;
+      if (packet.startSample + packet.samples >= heldFrom) break;
       const event = this.send("input_audio_buffer.append", {
         audio: bytesToBase64(new Uint8Array(packet.pcm.buffer, packet.pcm.byteOffset, packet.pcm.byteLength)),
         sglang: { seq: packet.seq, t_start_ms: packet.tStartMs },
@@ -339,7 +399,9 @@ export class DuplexSession {
         if (Array.isArray(modalities) && modalities.includes(IMAGE.MODALITY)) {
           const format = { ...IMAGE_DEFAULTS, ...(this.granted[IMAGE.FORMAT_FIELD] || {}) };
           const types = Array.isArray(format.types) && format.types.length ? format.types : IMAGE_DEFAULTS.types;
-          this.image = { format: types[0], maxBytes: format.max_bytes, maxShortSide: IMAGE_DEFAULTS.max_short_side };
+          // A deployment that answers with video watches the camera at its own frame rate, every frame a unit takes.
+          const framesPerUnit = (this.granted.plugin_output_ports || []).some((port) => port.modality === "video") ? format.max_frames_per_unit : null;
+          this.image = { format: types[0], maxBytes: format.max_bytes, maxShortSide: IMAGE_DEFAULTS.max_short_side, framesPerUnit };
         } else {
           this.image = null;
           this.stopFrames();

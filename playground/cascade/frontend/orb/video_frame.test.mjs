@@ -162,3 +162,47 @@ test("a frame that does not decode is reported, not dropped silently", async () 
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(errors, ["not a JPEG"]);
 });
+
+test("with the voice's played position reported, a frame shows when the voice reaches its media time", () => {
+  const now = { ms: 1000 };
+  const { frames, due } = view(now);
+  frames.voiceAt(-30, false);
+  for (const [name, tStartMs] of [["a", 0], ["b", 40], ["c", 80]]) frames.push(frame(name, tStartMs));
+  assert.equal(due(), null);
+  now.ms = 1200;
+  frames.voiceAt(0, true);
+  assert.equal(due(), "a");
+  now.ms = 1239;
+  assert.equal(due(), null);
+  now.ms = 1240;
+  assert.equal(due(), "b");
+});
+
+test("a voice that stalls holds the picture until it plays again", () => {
+  const now = { ms: 0 };
+  const { frames, due } = view(now);
+  for (const [name, tStartMs] of [["a", 0], ["b", 40], ["c", 80]]) frames.push(frame(name, tStartMs));
+  frames.voiceAt(40, true);
+  assert.equal(due(), "b");
+  frames.voiceAt(50, false);
+  now.ms = 1000;
+  assert.equal(due(), null);
+  frames.voiceAt(50, true);
+  now.ms = 1029;
+  assert.equal(due(), null);
+  now.ms = 1030;
+  assert.equal(due(), "c");
+});
+
+test("reset forgets the voice position and frames return to their own clock", () => {
+  const now = { ms: 0 };
+  const { frames, due } = view(now);
+  frames.voiceAt(-1000, false);
+  frames.reset();
+  now.ms = 500;
+  frames.push(frame("a", 0));
+  frames.push(frame("b", 40));
+  assert.equal(due(), "a");
+  now.ms = 540;
+  assert.equal(due(), "b");
+});
