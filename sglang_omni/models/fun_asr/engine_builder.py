@@ -8,8 +8,8 @@ from collections.abc import Callable
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
-from sglang.srt.managers.mm_utils import init_mm_embedding_cache
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -171,8 +171,8 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             raise ValueError(
                 "speculative_algorithm=DFLASH needs speculative_draft_model_path"
             )
-        elif not current_platform.is_cuda():
-            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU")
+        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
+            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
             # note (wilsonzheng0327): hosts without a draft never load its kernels.
             from sglang_omni.speculative.dflash_draft import (
@@ -192,7 +192,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             # note (wilsonzheng0327): async decode under a draft means speculative
             # overlap, which this runner has not opted into.
             self.enable_async_decode = False
-            # note (wilsonzheng0327): on SGLang 0.5.23 the compiled path makes the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1 by about 17%.
+            # note (wilsonzheng0327): the compiled path made the draft half as fast as no draft at concurrency 1, while without a draft it still speeds up concurrency 1 by about 17%.
             overrides["enable_torch_compile"] = False
             # note (wilsonzheng0327): the context fits a 30 s clip and the full budget
             # exactly, and a draft request must stay two verify widths below the context.
@@ -249,11 +249,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         # note (wilsonzheng0327): the reserve was sized before the server args resolved.
         if self.speculative_worker_class is None:
             pass
-        elif get_alloc_reserve_per_decode() != self.speculative_reserve_tokens:
+        elif get_decode_reserve() != self.speculative_reserve_tokens:
             raise RuntimeError(
                 f"{self.model_name} sized its context for a "
                 f"{self.speculative_reserve_tokens}-token speculative reserve, but "
-                f"the scheduler reserves {get_alloc_reserve_per_decode()}"
+                f"the scheduler reserves {get_decode_reserve()}"
             )
         else:
             pass
@@ -273,9 +273,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         else:
             pass
         model_runner = super().make_model_runner(model_worker, output_proc)
-        # note (wilsonzheng0327): the shared verify penalty is validated on CUDA only, where Fun-ASR's draft runs; realtime requests with a prefix set repetition_penalty.
+        # note (wilsonzheng0327, siju-samuel): the shared verify penalty is validated on CUDA and Intel XPU, where Fun-ASR's draft runs; realtime requests with a prefix set repetition_penalty.
         model_runner.speculative_repetition_penalty_owner = (
-            "verify_logits" if current_platform.is_cuda() else None
+            "verify_logits"
+            if current_platform.is_cuda() or current_platform.is_xpu()
+            else None
         )
         return model_runner
 
@@ -339,6 +341,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             "sampling_backend": "pytorch",
             "dtype": dtype,
         }
+        self.apply_platform_attention_defaults(defaults)
         if self.mm_attention_backend is not None:
             defaults["mm_attention_backend"] = self.mm_attention_backend
         else:

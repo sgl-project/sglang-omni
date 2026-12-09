@@ -118,6 +118,9 @@ def register_transcriptions(app: FastAPI) -> None:
             getattr(app.state, "architectures", None)
         )
         beam_width = form.beam_width or 1
+        returns_start_of_transcript_probabilities = (
+            form.return_no_speech_prob or form.return_language_probability
+        )
         if segment_timestamps and not adapter.supports_segment_timestamps:
             raise HTTPException(
                 status_code=400,
@@ -146,6 +149,14 @@ def register_transcriptions(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=400,
                 detail="beam_width > 1 needs temperature 0; beam search is deterministic",
+            )
+        elif returns_start_of_transcript_probabilities and form.stream:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "return_no_speech_prob and return_language_probability "
+                    "come with the final transcript; set stream=false"
+                ),
             )
         else:
             pass
@@ -224,6 +235,14 @@ def register_transcriptions(app: FastAPI) -> None:
                     detail=(
                         "beam_width > 1 does not support audio long enough to be split into "
                         "chunks, because per-chunk N-best lists do not form an N-best for the file"
+                    ),
+                )
+            elif returns_start_of_transcript_probabilities:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "return_no_speech_prob and return_language_probability do not support "
+                        "audio long enough to be split into chunks, because each chunk has its own"
                     ),
                 )
             else:
@@ -332,6 +351,9 @@ async def transcribe_planned_upload(
             segment_timestamps=segment_timestamps,
             beam_width=form.beam_width,
             beam_search_diversity_rate=form.beam_search_diversity_rate,
+            beam_search_diversity_mode=form.beam_search_diversity_mode,
+            beam_search_length_penalty=form.beam_search_length_penalty,
+            beam_search_early_stopping=form.beam_search_early_stopping,
         )
         result = await speech_to_text.complete_speech_to_text_request(
             request,
@@ -368,7 +390,17 @@ async def transcribe_planned_upload(
             response_formats=TRANSCRIPTION_RESPONSE_FORMATS,
             finish_reason=result.finish_reason,
             sglext=build_sglext(
-                form.return_spec_tokens_details, result.spec_tokens_details, n_best
+                form.return_spec_tokens_details,
+                result.spec_tokens_details,
+                n_best,
+                no_speech_prob=(
+                    result.no_speech_prob if form.return_no_speech_prob else None
+                ),
+                language_probability=(
+                    result.language_probability
+                    if form.return_language_probability
+                    else None
+                ),
             ),
         )
     else:

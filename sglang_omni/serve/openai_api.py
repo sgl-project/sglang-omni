@@ -399,6 +399,7 @@ def create_app(
                 if realtime_deployment is not None
                 else SessionLimits()
             ),
+            readiness_denial=lambda: session_readiness_denial(app),
         )
     else:
         pass
@@ -1853,6 +1854,15 @@ def realtime_unavailable_response(message: str) -> JSONResponse:
     )
 
 
+def session_readiness_denial(app: FastAPI) -> JSONResponse | None:
+    if app.state.server_status is ServerStatus.UP and app.state.client.health().get(
+        "running", False
+    ):
+        return None
+    else:
+        return realtime_unavailable_response("instance is not ready")
+
+
 def register_realtime(app: FastAPI) -> None:
     """Mount the OpenAI-compatible WebSocket Realtime endpoint."""
     from sglang_omni.audio.smart_turn import load_smart_turn
@@ -1887,8 +1897,9 @@ def register_realtime(app: FastAPI) -> None:
 
         @app.get("/v1/realtime/capabilities", response_model=None)
         async def realtime_capabilities() -> CapabilityResponse | JSONResponse:
-            if not client.health().get("running", False):
-                return realtime_unavailable_response("instance is not ready")
+            denial = session_readiness_denial(app)
+            if denial is not None:
+                return denial
             else:
                 return {
                     "model": model_name,
@@ -1901,7 +1912,10 @@ def register_realtime(app: FastAPI) -> None:
 
     @app.websocket("/v1/realtime")
     async def realtime(websocket: WebSocket) -> None:
-        if deployment is not None and len(manager.sessions) >= (
+        denial = session_readiness_denial(app)
+        if denial is not None:
+            await websocket.send_denial_response(denial)
+        elif deployment is not None and len(manager.sessions) >= (
             deployment.max_connections
         ):
             await websocket.send_denial_response(

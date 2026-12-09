@@ -110,3 +110,39 @@ func checkFeatureFixtureValues(t *testing.T, locale string, fixtures map[string]
 		}
 	}
 }
+
+// TestFeatureCleanWhenChoices: the Transcribe page offers the three times
+// to clean up, each with its note, with the stored one chosen; an old
+// document's cleanAfterStop shows as After you stop.
+func TestFeatureCleanWhenChoices(t *testing.T) {
+	translator := i18n.NewTranslator("en")
+	labels := map[string]string{
+		settings.CleanAhead: "Fastest: clean up at each pause", settings.CleanTurns: "Balanced: clean up finished sentences", settings.CleanAtStop: "Fewest requests: clean up once you stop",
+	}
+	for _, test := range []struct {
+		name string
+		set  func(*settings.Transcribe)
+		want string
+	}{
+		{"default", func(*settings.Transcribe) {}, settings.CleanAhead},
+		{"by sentence", func(tr *settings.Transcribe) { tr.SetCleanWhen(settings.CleanTurns) }, settings.CleanTurns},
+		{"old clean after stop", func(tr *settings.Transcribe) { tr.CleanAfterStop = true }, settings.CleanAtStop},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := settings.Defaults()
+			test.set(&s.Features.Transcribe)
+			when := buildFeatureModelsViewState(translator, featureModelsStateInput{Feature: hotkey.Transcribe, Settings: s}).Cleanup.When
+			if len(when.Options) != 3 {
+				t.Fatalf("options %+v", when.Options)
+			}
+			for _, option := range when.Options {
+				if option.Label != labels[option.Value] || option.Note == "" {
+					t.Errorf("option %+v", option)
+				}
+			}
+			if when.Value != labels[test.want] {
+				t.Errorf("chosen %q, want %q", when.Value, labels[test.want])
+			}
+		})
+	}
+}

@@ -26,27 +26,13 @@ Single-device (CUDA or Ascend NPU) editing accepts one or more reference images.
 
 HTTP editing uses `img_cfg_scale=1.0` and the reference preprocessing described below. Custom image guidance is not exposed through this HTTP endpoint.
 
-Use the same explicit shared-stage configuration as #3260. Save the following as sensenova.yaml and replace the model path with your checkpoint directory:
-
-```yaml
-config_cls: Cosmos3PipelineConfig
-model_path: /path/to/SenseNova-U1.5-8B-MoT
-stages:
-  generation:
-    factory:
-      output_dir: outputs/sensenova
-      server_args_overrides:
-        enable_torch_compile: false
-```
-
-Cosmos3PipelineConfig supplies the shared native generation stage; the model path and external package select SenseNova. Automatic Omni model-path discovery is tracked in #3277.
-
-With the external package environment variable above set, start the server:
+Use the model path and external package set above. On Ascend, run `export ASCEND_RT_VISIBLE_DEVICES=0` to select the first NPU.
 
 ```bash
-python -m sglang_omni.cli serve \
-  --config sensenova.yaml \
-  --host 127.0.0.1 --port 30000 \
+python3 -m sglang_omni.cli serve \
+  --model-path "$MODEL_PATH" \
+  --host 127.0.0.1 \
+  --port 30000 \
   --skip-server-warmup
 ```
 
@@ -76,7 +62,7 @@ Editing accepts at most 64 references and rejects an edit whose estimated prefix
 
 On CUDA, the worker enables expandable segments unless `PYTORCH_CUDA_ALLOC_CONF` or `PYTORCH_ALLOC_CONF` is set. On devices that share host memory, startup sets `PYTORCH_CUDA_ALLOC_CONF` to expandable segments when that variable is unset, and it takes precedence over `PYTORCH_ALLOC_CONF`, so opt out there through `PYTORCH_CUDA_ALLOC_CONF`.
 
-On Ascend, `sgl-omni` sets `PYTORCH_NPU_ALLOC_CONF=expandable_segments:True` before starting the worker if both `PYTORCH_NPU_ALLOC_CONF` and `PYTORCH_ALLOC_CONF` are unset. To opt out, set `PYTORCH_NPU_ALLOC_CONF=expandable_segments:False` before launch.
+On Ascend, `sgl-omni` sets `PYTORCH_NPU_ALLOC_CONF=expandable_segments:True` before starting the worker if both `PYTORCH_NPU_ALLOC_CONF` and `PYTORCH_ALLOC_CONF` are unset. `torch_npu 2.10.0.post6` ignores `PYTORCH_ALLOC_CONF`. If you have set it, run `unset PYTORCH_ALLOC_CONF` and use `PYTORCH_NPU_ALLOC_CONF` to configure the allocator. To opt out, set `PYTORCH_NPU_ALLOC_CONF=expandable_segments:False` before launch.
 
 ## Cache-DiT
 

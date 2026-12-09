@@ -634,6 +634,7 @@ def build_small_dense_model() -> tuple[NEOChatModel, PreTrainedTokenizerFast]:
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 def test_dispatched_denoising_spans_two_devices(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

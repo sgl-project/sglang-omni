@@ -70,6 +70,7 @@
     .stage { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 8px 16px; min-height: 0; }
     .orb { position: relative; flex: none; width: min(58vw, 38dvh, 280px); aspect-ratio: 1; border: 0; padding: 0; background: none; cursor: pointer; border-radius: 50%; }
     .orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .motion-view { flex: none; width: min(92vw, 640px, 60dvh); aspect-ratio: 1; pointer-events: none; }
     .avatar-view { flex: none; width: min(92vw, 640px); max-height: 60dvh; object-fit: contain; border-radius: 16px; }
     /* CSS fallback when WebGL is unavailable. */
     .orb::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: linear-gradient(180deg, #edf3f0 0 45%, #74b3ab 60%, #3f7f7e 100%); }
@@ -181,6 +182,7 @@
 
   <main class="stage">
     <div id="warning" class="warning" role="alert" hidden></div>
+    <canvas id="motionView" class="motion-view" width="640" height="640" aria-label="Body motion" hidden></canvas>
     <canvas id="avatarView" class="avatar-view" aria-label="Avatar" hidden></canvas>
     <button id="orb" class="orb" type="button" aria-label="Start conversation">
       <canvas id="orbCanvas" aria-hidden="true"></canvas>
@@ -234,6 +236,8 @@
         <select id="setTurnType" aria-label="Turn detection"></select>
         <label id="silenceRow" class="field inline"><span>Silence that ends a turn (ms)</span><input id="setSilence" type="number" step="10" min="0" placeholder="default"></label>
         <label id="eagernessRow" class="field inline"><span>Eagerness</span><select id="setEagerness"><option value="">Deployment default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+        <label class="field inline"><span>Speech threshold (0 to 1)</span><input id="setThreshold" type="number" step="0.05" min="0" max="1" placeholder="default" aria-describedby="thresholdHint"></label>
+        <span id="thresholdHint" class="hint">Higher ignores more background sound.</span>
       </div>
       <details id="advanced">
         <summary>Advanced</summary>

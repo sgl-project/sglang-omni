@@ -80,12 +80,10 @@ def torch_fused_op_backend() -> Iterator[None]:
         set_fused_op_backend(previous_backend)
 
 
-def mock_cpu_device_memory(
-    monkeypatch: pytest.MonkeyPatch, free_memory_bytes: int = 4 * 1024**3
-) -> None:
+def mock_cpu_device_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     """Supply memory budget queries when SenseNova editing tests run on CPU."""
     monkeypatch.setattr(
-        torch.cpu, "mem_get_info", lambda device: (free_memory_bytes, 0), raising=False
+        torch.cpu, "mem_get_info", lambda device: (4 * 1024**3, 0), raising=False
     )
     monkeypatch.setattr(torch.cpu, "memory_reserved", lambda device: 0, raising=False)
     monkeypatch.setattr(torch.cpu, "memory_allocated", lambda device: 0, raising=False)

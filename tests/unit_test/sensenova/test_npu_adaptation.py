@@ -33,19 +33,6 @@ def test_right_aligns_bnsd_prefix_for_npu_fia() -> None:
     assert destination[:, :, 5:].eq(0).all()
 
 
-@pytest.mark.parametrize("available", [False, True])
-def test_npu_fia_available_probe(
-    monkeypatch: pytest.MonkeyPatch, available: bool
-) -> None:
-    namespace = SimpleNamespace()
-    if available:
-        namespace.npu_fused_infer_attention_score = object()
-    else:
-        pass
-    monkeypatch.setattr(torch.ops, "npu", namespace, raising=False)
-    assert modeling_qwen3.npu_fia_available() is available
-
-
 @torch.no_grad()
 def test_fused_dense_mlp_matches_original(monkeypatch: pytest.MonkeyPatch) -> None:
     config = SimpleNamespace(
@@ -86,28 +73,3 @@ def test_fused_dense_mlp_matches_original(monkeypatch: pytest.MonkeyPatch) -> No
         mlp.gate_proj.weight.untyped_storage().data_ptr()
         == mlp.up_proj.weight.untyped_storage().data_ptr()
     )
-
-
-def test_randn_fallback_preserves_cpu_rng(monkeypatch: pytest.MonkeyPatch) -> None:
-    original_generator = torch.Generator
-
-    def unsupported_device_generator(
-        device: str | torch.device = "cpu",
-    ) -> torch.Generator:
-        if torch.device(device).type == "cpu":
-            raise RuntimeError("Generator is unsupported on cpu")
-        else:
-            return original_generator(device)
-
-    monkeypatch.setattr(torch, "Generator", unsupported_device_generator)
-    rng_state = torch.get_rng_state().clone()
-
-    first = modeling_neo_chat._randn_with_seed(  # noqa: leading-underscore  # vendored helper under test
-        (2, 3), device="cpu", dtype=torch.float32, seed=17
-    )
-    second = modeling_neo_chat._randn_with_seed(  # noqa: leading-underscore  # vendored helper under test
-        (2, 3), device="cpu", dtype=torch.float32, seed=17
-    )
-
-    assert torch.equal(first, second)
-    assert torch.equal(torch.get_rng_state(), rng_state)

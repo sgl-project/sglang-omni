@@ -46,12 +46,6 @@ def make_token_text_stream_output_builder(
         else:
             pass
 
-        # note (guozhihao): suppress while chunked prefill is still on prompt tokens.
-        if req.inflight_middle_chunks > 0:
-            return []
-        else:
-            pass
-
         stage_payload = req_data.stage_payload
         if stage_payload is None:
             return []

@@ -3,14 +3,13 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from sglang.multimodal_gen.configs.pipeline_configs.base import (
-    ModelTaskType,
-    PipelineConfig,
-)
+from sglang.multimodal_gen.configs.pipeline_configs.base import PipelineConfig
 from sglang.multimodal_gen.configs.pipeline_configs.model_deployment_config import (
     ModelDeploymentConfig,
 )
+from sglang.multimodal_gen.configs.task_type import ModelTaskType
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
+from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
 
 from sglang_omni.models.sensenova_u1.native.cache_dit import (
@@ -108,6 +107,12 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
     model_precision: str = "bf16"
     should_use_guidance: bool = True
     supports_cfg_parallel: bool = False
+
+    def get_supported_task_types(self) -> tuple[ModelTaskType, ...]:
+        if current_platform.is_xpu():
+            return (ModelTaskType.T2I,)
+        else:
+            return super().get_supported_task_types()
 
     def supports_dynamic_batching(self) -> bool:
         return True

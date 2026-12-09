@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Callable
 
 import torch
 from sglang.srt.environ import envs
-from sglang.srt.managers.mm_utils import init_mm_embedding_cache
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.utils import get_hip_version, is_gfx95_supported
 from transformers import (
@@ -69,20 +69,15 @@ logger = logging.getLogger(__name__)
 
 
 QWEN3_ASR_FULL_PREFILL_MAX_REQUESTS = 32
-CONSUMER_RDNA_GCN_ARCH_PREFIXES = ("gfx11", "gfx120")
 
 
 class Qwen3ASRModelRunner(ModelRunner[Qwen3ASRRequestData]):
-    """The shared AR runner, opted into speculative overlap and, on CUDA, the shared verify repetition_penalty.
+    """The shared AR runner, opted into speculative overlap.
 
     Audio embeddings enter only at prefill, so a decode round reads nothing but the tokens the previous round left on the device.
     """
 
     supports_speculative_async_decode: bool = True
-    # note (wilsonzheng0327): the verify penalty is validated on CUDA only, so other platforms keep refusing repetition_penalty under the draft.
-    speculative_repetition_penalty_owner = (
-        "verify_logits" if current_platform.is_cuda() else None
-    )
 
 
 class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
@@ -200,9 +195,6 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
     def uses_torch_mps(self) -> bool:
         return self.device is not None and torch.device(self.device).type == "mps"
 
-    def uses_cpu(self) -> bool:
-        return self.device is not None and torch.device(self.device).type == "cpu"
-
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
 
         if self.uses_torch_mps():
@@ -259,21 +251,7 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             defaults["prefill_attention_backend"] = "triton"
         else:
             pass
-        # note (estella-z99): the ROCm attention default is AITER, whose CK kernels
-        # fail to compile for consumer RDNA, and Triton's Lean decode kernel exceeds
-        # its LDS once decode graphs for batch 16 and above are captured. A stage
-        # placed on cpu keeps the CPU attention default.
-        if (
-            current_platform.is_rocm()
-            and not self.uses_cpu()
-            and torch.cuda.get_device_properties(self.gpu_id).gcnArchName.startswith(
-                CONSUMER_RDNA_GCN_ARCH_PREFIXES
-            )
-        ):
-            defaults["attention_backend"] = "triton"
-            defaults["enable_lean_attention"] = False
-        else:
-            pass
+        self.apply_platform_attention_defaults(defaults)
         if self.mm_attention_backend is not None:
             defaults["mm_attention_backend"] = self.mm_attention_backend
         else:
@@ -301,7 +279,14 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             return self.torch_mps_model_runner
         else:
             pass
-        return Qwen3ASRModelRunner(model_worker, output_proc)
+        model_runner = Qwen3ASRModelRunner(model_worker, output_proc)
+        # note (wilsonzheng0327, siju-samuel): the verify penalty is validated on CUDA and Intel XPU only, so other platforms keep refusing repetition_penalty under the draft.
+        model_runner.speculative_repetition_penalty_owner = (
+            "verify_logits"
+            if current_platform.is_cuda() or current_platform.is_xpu()
+            else None
+        )
+        return model_runner
 
     def setup_model(
         self,
@@ -410,10 +395,10 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         # note (wilsonzheng0327): the reserve was sized before the server args resolved.
         if self.draft_checkpoint is None:
             pass
-        elif get_alloc_reserve_per_decode() != self.speculative_reserve_tokens:
+        elif get_decode_reserve() != self.speculative_reserve_tokens:
             raise RuntimeError(
                 f"Qwen3-ASR sized its context for a {self.speculative_reserve_tokens}-token "
-                f"speculative reserve, but the scheduler reserves {get_alloc_reserve_per_decode()}"
+                f"speculative reserve, but the scheduler reserves {get_decode_reserve()}"
             )
         else:
             pass
@@ -427,11 +412,16 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
                 "Qwen3-ASR speculative decoding currently supports DFLASH only"
             )
         elif (
-            not (current_platform.is_cuda() or current_platform.is_npu())
+            not (
+                current_platform.is_cuda()
+                or current_platform.is_npu()
+                or current_platform.is_xpu()
+            )
             or overrides.get("tp_size", 1) != 1
         ):
             raise ValueError(
-                "Qwen3-ASR DFlash currently requires one CUDA GPU or Ascend NPU"
+                "Qwen3-ASR DFlash currently requires one CUDA GPU, Ascend NPU "
+                "or Intel XPU"
             )
         else:
             # note (WilsonZheng0327): Draft modules import Triton kernels unavailable on Torch MPS hosts.
