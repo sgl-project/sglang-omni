@@ -17,6 +17,8 @@ from sglang_omni.utils.device import resolve_device_spec
 
 _PKG = "sglang_omni.models.higgs_tts"
 _PREPROCESS_MAX_WORKERS = 2
+# A fraction of host RAM is no KV budget; 8 GiB holds 14 sequences at 4096 tokens.
+CPU_KV_CACHE_BYTES = 8 * 1024**3
 
 
 class HiggsTtsPipelineConfig(PipelineConfig):
@@ -149,6 +151,14 @@ class HiggsTtsPipelineConfig(PipelineConfig):
 
     def model_post_init(self, __context: object = None) -> None:
         super().model_post_init(__context)
+        # A configuration rebuilt from written stages keeps what it wrote.
+        if current_platform.is_cpu() and "stages" not in self.model_fields_set:
+            tts_engine = self.stage_named("tts_engine")
+            # Async decode overlaps a device-to-host copy a CPU engine does not have.
+            tts_engine.factory.enable_async_decode = False
+            tts_engine.engine.kv_cache_bytes = CPU_KV_CACHE_BYTES
+        else:
+            pass
         stages = {stage.name: stage for stage in self.stages}
         vocoder_extra = stages["vocoder"].factory.model_extra or {}
         tts_engine_extra = stages["tts_engine"].factory.model_extra or {}

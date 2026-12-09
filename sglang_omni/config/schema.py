@@ -195,7 +195,7 @@ class EngineArgs(BaseModel):
             pass
         if self.kv_cache_bytes is not None and self.mem_fraction_static is not None:
             raise ValueError(
-                "engine.kv_cache_bytes cannot be set together with engine.mem_fraction_static; if the fraction comes from the pipeline's built-in defaults, set mem_fraction_static: null on the same stage"
+                "engine.kv_cache_bytes cannot be set together with engine.mem_fraction_static; keep exactly one (set the other to null on the same stage if it comes from the pipeline's built-in defaults)"
             )
         else:
             pass
