@@ -2,7 +2,7 @@
 
 All notable changes to Voxt. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Each version's section is its release notes: English first, then the same in Chinese under `### 中文`, with `####` headings below it (docs/release.md §2.1).
 
-## [Unreleased]
+## [2.2.0] - 2026-12-09
 
 ### Added
 - **Tune how Voxt splits and cleans up a recording** (Settings → Experimental → Speech pieces, Dictation clean-up and Meetings): every threshold of the speech pieces, the clean-up and the meeting correction now has a row with Voxt's value as its default and what raising or lowering it does. A row left at its default sends the same requests as before. Four switches go further: leave an unfinished sentence to the next piece, clean up each piece on its own instead of as one conversation, clean up as you speak with a model on this Mac, and correct a meeting during the last pass with a model on this Mac.
@@ -16,7 +16,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Several custom servers at once** (Wall 132, Language models → Add another custom service): after the first Custom (OpenAI-compatible) server, you can add more, each with its own address, model and API key. They show as Custom 2, Custom 3 and so on, can be chosen for features, and take part in Switch models when one fails.
 
 ### Changed
-- **A meeting is recognised, corrected and summarised while it records** (#5058; Settings → Experimental → Meetings → Work only after the meeting ends turns it off): as with a long dictation, each piece the speech model cuts becomes the meeting's lines and is corrected as the next turn of one conversation, and the summary is written chunk by chunk, so after you end the meeting only the rest is left. On a meeting of 5 minutes 40 seconds with DeepSeek V4.1 Flash, the summary came 7.1 s after End instead of 13.8 s. A language model on this Mac, a system track split by speaker, and the part of a track after a pause still wait for the end. The meeting correction's own batch rows are gone: it follows Dictation clean-up's piece size, Clean up each piece on its own and requests at once. Summary chunk size now counts words, a Chinese character as one; a size saved in characters by an earlier beta is read as a quarter as many words.
+- **A meeting is recognised and corrected while it records, and summarised in one request when it ends** (#5058; Settings → Experimental → Meetings → Work only after the meeting ends turns it off): each piece the speech model cuts becomes the meeting's lines and is corrected while you record, in batches of about 300 words sent each on its own, four at a time. When the meeting ends, one request summarises the whole meeting, both tracks in the order they were said; before, the summary joined windows and could leave out the microphone's track. On a 60-minute meeting the summary was saved 3.2 s after End instead of 191.7 s. A language model on this Mac, MOSS-Transcribe-Diarize on the system track, and the part of a track after a gap still wait for the end. The summary's length grows with the meeting, from 1200 to 3600 characters, and the summary card has Copy summary and Export summary. Summary chunk size now counts words, a Chinese character as one; a size saved in characters by an earlier beta is read as a quarter as many words.
+- **Speaker labels in meetings are a setting, off for new installs** (#5058, Settings → Meetings → Speaker labels): MOSS-Transcribe-Diarize labels the system audio Speaker 1–4, but it can only recognise that track after the meeting ends, so the summary comes about a minute later and recognition makes more errors. The page draws both choices with what each one costs. Voxt installed before keeps the labels on; without MOSS-Transcribe-Diarize the row shows them off.
+- **Meeting captions put the speaker's name in a column beside the text** (#4968): who said what reads at a glance, and each turn takes a line less.
 - **Translate's fallback model moved to Language models** (Language models → Translate asks first, beside Switch models when one fails): the models a failure switches to are set in one place; your choice is kept.
 - **The overlays follow the app's theme, and their light face is new** (Wall 181, Settings → Appearance → Overlay style → Colours): As Appearance, the default, gives the recording bar, the answer and Rewrite cards and the meeting window a white face while Voxt is light and the dark face while it is dark; Light and Dark keep one face. Voxt's blue marks the icons (on a soft blue disc), the waveforms, what you said and the main button (Continue, Use transcript, Send); answers sit on white cards under a bold title.
 - **Overlay style is part of Appearance** (Wall 181): its colours, alignment and the other overlay settings moved from their own page into Settings → Appearance.
@@ -36,6 +38,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Saved meeting recordings take about a tenth of the space**: once a meeting is saved, its audio is kept as M4A (AAC) instead of WAV; earlier recordings stay WAV until transcribed again.
 
 ### Fixed
+- **Silence and background noise no longer turn into words** (#4834): during pauses, or with a fan or air conditioning running, Whisper and MOSS could write "Thank you", subtitle credits or random words. Silero VAD now checks the audio first, in dictation, live previews and meetings.
+- **With Translate's card off, a translation that has to show a card stays out of the sessions** (#5095): translating a selection on a web page, which Voxt cannot replace, no longer joins the open session: that session still shows its own answer, also after a restart.
 - **Translate no longer takes over a Rewrite card** (VX-177): with sessions on and Translate's card on, a translation replaced the open Rewrite session's card and kept that session's title. It now opens a session of its own, as a Rewrite does, and the Rewrite session keeps its card. With Translate's card off, the Rewrite card stays on screen while you translate, also while its answer is still being written, as it does while you dictate; before, it disappeared until the translation ended.
 - **Rewrite polishes the spoken instruction with the next model when the first one fails**: with Switch models when one fails on, an error from the first model (an empty balance, for example) made the instruction's polish give up at once, and the card said the instruction was sent as heard, while the rewrite itself went on to the next model. The polish now moves to the next model too, and the rewrite uses the model that answered.
 - **Local Qwen3-ASR recognises a dictation that changes language** (Wall 179): with no language set, the language detected in the first stretch was sent as the hint for the later ones, so speech in another language came out translated into the first. Each stretch now detects its own language; Whisper keeps the first one as before.
@@ -80,7 +84,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **可以同时配置多个自定义服务**（许愿墙 132，语言模型 →「再添加一个自定义服务」）：配好第一个自定义（OpenAI 兼容）服务后，可以再加，每个有自己的地址、模型和 API Key。它们显示为「自定义 2」「自定义 3」等，可以给功能选用，也会参与「模型出错时依次换用其他模型」。
 
 #### 变更
-- **会议边录边识别、校对和总结**（#5058；设置 → 实验性功能 → 会议 →“会议结束后才处理”可以关掉）：和长口述一样，语音模型切出的每一段直接成为会议的行，作为同一段对话的下一轮校对，总结按块边录边写，结束会议后只剩最后一部分要处理。一场 5 分 40 秒的会议用 DeepSeek V4.1 Flash，点结束后 7.1 秒出总结，原来要 13.8 秒。本机语言模型、按说话人分开的系统声音轨道，以及暂停之后的部分，仍然等结束后处理。会议校对不再有自己的分批设置，改用“听写整理”的分块大小、“每段单独整理”和同时发出的块数。“摘要分块大小”改按词数计，一个汉字算一个词；之前测试版按字数存的值读作四分之一的词数。
+- **会议边录边识别和校对，结束后一次请求写总结**（#5058；设置 → 实验性功能 → 会议 →“会议结束后才处理”可以关掉）：语音模型切出的每一段直接成为会议的行，录音时就校对，每批约 300 词单独发出，同时发 4 批。会议结束后用一次请求总结整场会议，两条音轨按说话顺序排在一起；以前总结拼接各个分块，可能漏掉麦克风那条音轨。一场 60 分钟的会议，点结束后 3.2 秒存好总结，原来要 191.7 秒。本机语言模型、系统声音用 MOSS-Transcribe-Diarize，以及音轨中断之后的部分，仍然等结束后处理。总结长度随会议变长，从 1200 到 3600 字；总结卡片可以复制和导出总结。“摘要分块大小”改按词数计，一个汉字算一个词；之前测试版按字数存的值读作四分之一的词数。
+- **会议的说话人标签改为设置项，新安装默认关**（#5058，设置 → 会议 → 说话人标签）：MOSS-Transcribe-Diarize 给系统声音标出说话人 1–4，但它要等会议结束才能识别这条音轨，所以总结晚一分钟左右，识别错误也更多。设置页画出两个选项各自的代价。之前就装了 Voxt 的保持开；没装 MOSS-Transcribe-Diarize 时显示为关。
+- **会议字幕把说话人名字放在文字旁边的一列**（#4968）：谁说了什么一眼就能看出，每段话也少占一行。
 - **翻译的备用模型移到语言模型页**（语言模型 →“翻译先问”，在“模型出错时换一个”旁边）：备用模型的设置都在一处了，原来的选择保留。
 - **浮窗跟随应用的主题，并新增浅色样式**（许愿墙 181，设置 → 外观 → 浮窗样式 → 颜色）：默认的“跟随外观”下，Voxt 是浅色时录音条、回答和改写卡片、会议浮窗都是白底，深色时是深色浮窗；选“浅色”或“深色”就固定一种。图标（衬一个浅蓝圆底）、波形、你说的话和主按钮（继续、使用转写、发送）用 Voxt 的蓝色，回答放在白色卡片里、标题加粗。
 - **浮窗样式并入外观**（许愿墙 181）：颜色、对齐和其他浮窗设置从单独的一页移到了设置 → 外观。
@@ -100,6 +106,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **保存的会议录音只占原来约十分之一的空间**：会议保存后，录音改存为 M4A（AAC）而非 WAV；之前的录音在重新转录后才转换。
 
 #### 修复
+- **静音和背景噪音不再变成文字**（#4834）：停顿时，或者开着风扇、空调时，Whisper 和 MOSS 可能写出“谢谢观看”、字幕组署名或者乱码。现在先由 Silero VAD 检查音频，听写、实时预览和会议都一样。
+- **翻译的卡片关着时，必须显示卡片的翻译不再进入会话**（#5095）：翻译网页上的选中文字（Voxt 无法替换网页文字）时，它不再并入当前会话，那个会话仍然显示自己的回答，重启之后也一样。
 - **翻译不再占用改写卡片**（VX-177）：打开会话、翻译的卡片也开着时，译文会替换当前改写会话的卡片，还沿用那个会话的标题。现在翻译像改写一样开一个自己的会话，改写会话的卡片留着。翻译的卡片关着时，翻译过程中改写卡片留在屏幕上（改写回答还在写时也一样），和转录时一样；以前它会消失，等翻译结束才回来。
 - **第一个模型出错时，Rewrite 的口述指令也换下一个模型来润色**：打开“一个模型失败时换下一个”后，第一个模型报错（比如余额用完）时，指令润色会立刻放弃，卡片显示“指令按听到的发送”，改写本身却换了模型。现在润色也换到下一个模型，改写直接用答上来的那个模型。
 - **本机 Qwen3-ASR 能识别中途换语言的口述**（许愿墙 179）：没设语言时，第一段检测到的语言会作为后面各段的提示，说另一种语言的部分会被译成第一段的语言。现在每段各自检测语言；Whisper 仍沿用第一段的语言。
