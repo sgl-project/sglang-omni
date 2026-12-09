@@ -17,8 +17,10 @@ from sglang_omni.model_runner.prefill_inputs import (
     attach_omni_prefill_inputs,
 )
 from sglang_omni.models.minicpm_o.duplex_sampler import (
+    DraftVerification,
     build_forbidden_token_index,
     duplex_sample_batch,
+    verify_drafts,
 )
 from sglang_omni.models.minicpm_o.special_tokens import (
     MiniCPMOSpecialTokenIds,
@@ -158,6 +160,7 @@ class MiniCPMOThinkerModelRunner(OfflineThinkerModelRunner):
             logits_metadata = LogitsMetadata.from_forward_batch(forward_batch)
         else:
             logits_metadata = None
+        verifications = []
         for row in drafted_rows:
             data = requests[row].data
             draft_token_ids = data.draft_token_ids
@@ -171,27 +174,31 @@ class MiniCPMOThinkerModelRunner(OfflineThinkerModelRunner):
                 logits_metadata,
                 use_logits_buffer=False,
             )
-            for position in range(len(draft_token_ids) + 1):
-                [token_id] = duplex_sample_batch(
-                    position_logits[position : position + 1],
-                    [data.thinker_state],
-                    special_tokens=special_tokens,
-                    forbidden_token_index=self.forbidden_token_index,
-                    generation_steps=[data.generation_steps + position],
-                    listen_forced_flags=[data.is_listen_forced],
-                    unit_indices=[data.noise_unit_index],
+            verifications.append(
+                DraftVerification(
+                    position_logits=position_logits,
+                    thinker_state=data.thinker_state,
+                    draft_token_ids=list(draft_token_ids),
+                    generation_step=data.generation_steps,
+                    is_listen_forced=data.is_listen_forced,
+                    unit_index=data.noise_unit_index,
                 )
-                if (
-                    position == len(draft_token_ids)
-                    or token_id != draft_token_ids[position]
-                ):
-                    break
-                else:
-                    pass
+            )
+        if verifications:
+            # note (bianyutong): All drafted positions of the step are sampled in one call, so verification costs the step one pair of host transfers instead of a pair per position.
+            outcomes = verify_drafts(
+                verifications,
+                special_tokens=special_tokens,
+                forbidden_token_index=self.forbidden_token_index,
+            )
+        else:
+            outcomes = []
+        for row, (position, token_id) in zip(drafted_rows, outcomes, strict=True):
+            data = requests[row].data
             data.accepted_draft_count = position
             token_ids[row] = token_id
             logger.debug(
-                f"unit {data.unit_index} of {data.req.rid}: accepted {position} of {len(draft_token_ids)} drafted tokens"
+                f"unit {data.unit_index} of {data.req.rid}: accepted {position} of {len(data.draft_token_ids)} drafted tokens"
             )
         for request in requests:
             data = request.data

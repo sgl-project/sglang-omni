@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
+
 import torch
 import torch.nn.functional as F
 
@@ -206,6 +208,128 @@ def duplex_sample_batch(
             pass
         decided_token_ids[undecided_rows[candidate_position]] = candidate_token_id
     return [decided_token_ids[row] for row in range(len(thinker_states))]
+
+
+@dataclass
+class DraftVerification:
+    """One drafted unit's rows for verify_drafts: its logits at the unit's first position and after each draft, in order."""
+
+    position_logits: torch.Tensor
+    thinker_state: MiniCPMOThinkerSessionState
+    draft_token_ids: list[int]
+    generation_step: int
+    is_listen_forced: bool
+    unit_index: int
+
+
+def verify_drafts_sequential(
+    verification: DraftVerification,
+    *,
+    special_tokens: MiniCPMOSpecialTokenIds,
+    forbidden_token_index: torch.Tensor,
+) -> tuple[int, int]:
+    """(accepted drafts, token after them): each position sampled on its own after the drafts accepted before it."""
+    draft_token_ids = verification.draft_token_ids
+    for position in range(len(draft_token_ids) + 1):
+        [token_id] = duplex_sample_batch(
+            verification.position_logits[position : position + 1],
+            [verification.thinker_state],
+            special_tokens=special_tokens,
+            forbidden_token_index=forbidden_token_index,
+            generation_steps=[verification.generation_step + position],
+            listen_forced_flags=[verification.is_listen_forced],
+            unit_indices=[verification.unit_index],
+        )
+        if position == len(draft_token_ids) or token_id != draft_token_ids[position]:
+            break
+        else:
+            pass
+    return position, token_id
+
+
+def verify_drafts(
+    verifications: list[DraftVerification],
+    *,
+    special_tokens: MiniCPMOSpecialTokenIds,
+    forbidden_token_index: torch.Tensor,
+) -> list[tuple[int, int]]:
+    """verify_drafts_sequential for every drafted unit of a step in one sampler call.
+
+    Position p of a unit samples on a copy of the session state advanced as if drafts 0..p-1 were accepted, each draft
+    being the candidate the sampler recorded; that is the state the sequential walk reaches whenever it gets to p.
+    The walk then keeps the leading positions whose token equals the draft and whose recorded candidate is the draft,
+    and the first position after them; the session state becomes that position's copy. A unit whose accepted draft came
+    from another candidate (a listen the sampler rewrote) is verified again position by position.
+    """
+    rows_logits: list[torch.Tensor] = []
+    copies: list[MiniCPMOThinkerSessionState] = []
+    steps: list[int] = []
+    forced: list[bool] = []
+    units: list[int] = []
+    spans: list[tuple[int, int]] = []
+    for verification in verifications:
+        state = verification.thinker_state
+        window = state.sampling.repetition_window_size
+        history = list(state.generated_history)
+        is_turn_ended = state.is_turn_ended
+        start = len(copies)
+        for position in range(len(verification.draft_token_ids) + 1):
+            copies.append(
+                replace(state, generated_history=list(history), is_turn_ended=is_turn_ended)
+            )
+            steps.append(verification.generation_step + position)
+            forced.append(verification.is_listen_forced)
+            units.append(verification.unit_index)
+            if position < len(verification.draft_token_ids):
+                token_id = verification.draft_token_ids[position]
+                history.append(token_id)
+                del history[:-window]
+                if token_id == special_tokens.turn_eos:
+                    is_turn_ended = True
+                elif token_id not in special_tokens.chunk_terminators:
+                    is_turn_ended = False
+                else:
+                    pass
+            else:
+                pass
+        rows_logits.append(verification.position_logits)
+        spans.append((start, len(copies)))
+    token_ids = duplex_sample_batch(
+        torch.cat(rows_logits),
+        copies,
+        special_tokens=special_tokens,
+        forbidden_token_index=forbidden_token_index,
+        generation_steps=steps,
+        listen_forced_flags=forced,
+        unit_indices=units,
+    )
+    outcomes: list[tuple[int, int]] = []
+    for verification, (start, end) in zip(verifications, spans, strict=True):
+        draft_token_ids = verification.draft_token_ids
+        is_consistent = True
+        for position in range(end - start):
+            token_id = token_ids[start + position]
+            if position == len(draft_token_ids) or token_id != draft_token_ids[position]:
+                break
+            elif copies[start + position].generated_history[-1:] != [token_id]:
+                is_consistent = False
+                break
+            else:
+                pass
+        if is_consistent:
+            state = verification.thinker_state
+            state.generated_history = copies[start + position].generated_history
+            state.is_turn_ended = copies[start + position].is_turn_ended
+            outcomes.append((position, token_id))
+        else:
+            outcomes.append(
+                verify_drafts_sequential(
+                    verification,
+                    special_tokens=special_tokens,
+                    forbidden_token_index=forbidden_token_index,
+                )
+            )
+    return outcomes
 
 
 def apply_repetition_penalty(

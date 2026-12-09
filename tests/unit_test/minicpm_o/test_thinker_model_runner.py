@@ -32,7 +32,13 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
     SAMPLE_RATE,
     UNIT_SAMPLES,
 )
-from sglang_omni.models.minicpm_o.duplex_sampler import filter_top_k_top_p
+from sglang_omni.models.minicpm_o.duplex_sampler import (
+    DraftVerification,
+    build_forbidden_token_index,
+    filter_top_k_top_p,
+    verify_drafts,
+    verify_drafts_sequential,
+)
 from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_WINDOW_SETTINGS,
     MiniCPMODuplexSampling,
@@ -2813,3 +2819,84 @@ def test_an_adapter_with_drafts_off_builds_no_draft_after_a_listen_unit() -> Non
 
     assert draft_off is None
     assert draft_on is not None
+
+
+def verification_case(
+    seed: int, draft_token_ids: list[int], agree_through: int, **sampling: float | int | bool
+) -> DraftVerification:
+    """A drafted unit whose logits make the sampler agree with the drafts up to agree_through, then go anywhere (sampled or greedy)."""
+    generator = torch.Generator().manual_seed(seed)
+    rows = torch.randn(len(draft_token_ids) + 1, VOCAB_SIZE, generator=generator) * 2
+    for position, token_id in enumerate(draft_token_ids[:agree_through]):
+        rows[position, token_id] += 40.0
+    state = session_state(**sampling)
+    state.noise_seed = seed
+    state.generated_history = [PLAIN_TOKEN_ID, OTHER_TOKEN_ID]
+    state.is_turn_ended = False
+    return DraftVerification(
+        position_logits=rows,
+        thinker_state=state,
+        draft_token_ids=list(draft_token_ids),
+        generation_step=1,
+        is_listen_forced=False,
+        unit_index=seed,
+    )
+
+
+VERIFY_DRAFTS = [PLAIN_TOKEN_ID, OTHER_TOKEN_ID, SPECIAL_TOKENS.turn_eos, THIRD_TOKEN_ID, PLAIN_TOKEN_ID]
+
+
+@pytest.mark.parametrize(
+    "sampling",
+    [
+        {"greedy": True, "repetition_penalty": 1.0},
+        {"greedy": False, "repetition_penalty": 1.3, "temperature": 0.8, "top_k": 20, "top_p": 0.9},
+    ],
+    ids=["greedy", "sampled-with-penalty"],
+)
+def test_verifying_all_drafted_units_in_one_call_matches_the_per_position_walk(
+    sampling: dict[str, float | int | bool],
+) -> None:
+    """For drafts accepted fully, partly, or not at all, several units in one call give the accepted count, the next token and the session state the per-position walk gives."""
+    cases = [
+        (11, VERIFY_DRAFTS, len(VERIFY_DRAFTS)),
+        (12, VERIFY_DRAFTS, 2),
+        (13, VERIFY_DRAFTS[:3], 0),
+        (14, VERIFY_DRAFTS[:1], 1),
+        (15, VERIFY_DRAFTS, 3),
+    ]
+    forbidden = build_forbidden_token_index(SPECIAL_TOKENS, VOCAB_SIZE, torch.device("cpu"))
+    batched = [verification_case(seed, drafts, agree, **sampling) for seed, drafts, agree in cases]
+    walked = [verification_case(seed, drafts, agree, **sampling) for seed, drafts, agree in cases]
+
+    outcomes = verify_drafts(batched, special_tokens=SPECIAL_TOKENS, forbidden_token_index=forbidden)
+    expected = [
+        verify_drafts_sequential(case, special_tokens=SPECIAL_TOKENS, forbidden_token_index=forbidden)
+        for case in walked
+    ]
+
+    assert outcomes == expected
+    assert [outcome[0] for outcome in outcomes][:2] == [len(VERIFY_DRAFTS), 2]
+    for batched_case, walked_case in zip(batched, walked):
+        assert batched_case.thinker_state.generated_history == walked_case.thinker_state.generated_history
+        assert batched_case.thinker_state.is_turn_ended == walked_case.thinker_state.is_turn_ended
+
+
+def test_an_accepted_draft_from_a_rewritten_listen_is_walked_position_by_position() -> None:
+    """Mid-turn the sampler rewrites a sampled listen to tts_bos and records the listen; a tts_bos draft accepted that way is verified again by the walk, which records the same history."""
+    forbidden = build_forbidden_token_index(SPECIAL_TOKENS, VOCAB_SIZE, torch.device("cpu"))
+    drafts = [SPECIAL_TOKENS.tts_bos, PLAIN_TOKEN_ID]
+
+    def case() -> DraftVerification:
+        rows = unit_logits({SPECIAL_TOKENS.listen: 1.0}, {PLAIN_TOKEN_ID: 1.0}, {OTHER_TOKEN_ID: 1.0})
+        state = session_state()
+        state.is_turn_ended = False
+        return DraftVerification(rows, state, drafts, generation_step=1, is_listen_forced=False, unit_index=0)
+
+    batched, walked = case(), case()
+    [outcome] = verify_drafts([batched], special_tokens=SPECIAL_TOKENS, forbidden_token_index=forbidden)
+
+    assert outcome == verify_drafts_sequential(walked, special_tokens=SPECIAL_TOKENS, forbidden_token_index=forbidden)
+    assert outcome == (2, OTHER_TOKEN_ID)
+    assert batched.thinker_state.generated_history == walked.thinker_state.generated_history
+    assert batched.thinker_state.generated_history[0] == SPECIAL_TOKENS.listen
