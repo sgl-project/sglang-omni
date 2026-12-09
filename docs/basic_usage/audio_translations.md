@@ -73,3 +73,5 @@ SSE lifecycle as transcriptions: `transcript.text.delta` events, one
 `transcript.text.done` event, then `data: [DONE]`.
 
 Set the form field `return_spec_tokens_details=true` to include speculative decoding statistics in `sglext.spec_tokens_details` when the backend reports them. Buffered `json` and `verbose_json` responses include the field in the response body. Streams include it in the `transcript.text.done` event.
+
+Set `return_no_speech_prob=true` and `return_language_probability=true` to include `sglext.no_speech_prob` and `sglext.language_probability` when the backend reports them, on buffered `json` and `verbose_json` responses and on the streamed `transcript.text.done` event.

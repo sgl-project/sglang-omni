@@ -998,6 +998,16 @@ class Client:
             else:
                 pass
             chunk.spec_tokens_details = data.get("spec_tokens_details")
+            no_speech_prob = data.get("no_speech_prob")
+            chunk.no_speech_prob = (
+                no_speech_prob if isinstance(no_speech_prob, float) else None
+            )
+            language_probability = data.get("language_probability")
+            chunk.language_probability = (
+                language_probability
+                if isinstance(language_probability, float)
+                else None
+            )
             finish_reason = data.get("finish_reason")
             if finish_reason is not None:
                 chunk.finish_reason = finish_reason
