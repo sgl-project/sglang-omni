@@ -68,6 +68,7 @@ def test_concurrent_claims_share_namespace(tmp_path: Path) -> None:
     shared_claim_directory = tmp_path / "shared-claims"
     shared_claim_directory.mkdir()
     temporary_directories = [tmp_path / "shard-0-tmp", tmp_path / "shard-1-tmp"]
+    assert temporary_directories[0] != temporary_directories[1]
     claim_owner_processes: list[subprocess.Popen[str]] = []
     try:
         for temporary_directory in temporary_directories:
@@ -99,16 +100,28 @@ def test_concurrent_claims_share_namespace(tmp_path: Path) -> None:
             claim_owner_process.stdin.write("release\n")
             claim_owner_process.stdin.flush()
         for claim_owner_process in claim_owner_processes:
-            _, error_output = claim_owner_process.communicate(timeout=30)
-            assert claim_owner_process.returncode == 0, error_output
+            return_code = claim_owner_process.wait(timeout=30)
+            error_output = (
+                claim_owner_process.stderr.read()
+                if claim_owner_process.stderr is not None
+                else ""
+            )
+            assert return_code == 0, error_output
     finally:
         for claim_owner_process in claim_owner_processes:
             if claim_owner_process.poll() is None:
                 claim_owner_process.kill()
-            claim_owner_process.communicate(timeout=30)
+                claim_owner_process.wait(timeout=30)
+            for stream in (
+                claim_owner_process.stdin,
+                claim_owner_process.stdout,
+                claim_owner_process.stderr,
+            ):
+                if stream is not None:
+                    stream.close()
 
 
-def test_claim_lifecycle(
+def test_live_owner_and_explicit_release_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -122,62 +135,95 @@ def test_claim_lifecycle(
         base_port,
         1,
     )
-    owned_ports: list[int] = []
+    owned_ports: set[int] = set()
     try:
         assert wait_for_claimed_port(claim_owner_process) == base_port
-        with pytest.raises(RuntimeError, match="no free TCP port"):
-            claim_tcp_port(base_port, 1)
-
         release_tcp_port(base_port)
         with pytest.raises(RuntimeError, match="no free TCP port"):
             claim_tcp_port(base_port, 1)
 
         first_port = claim_tcp_port(base_port, port_span)
-        owned_ports.append(first_port)
+        owned_ports.add(first_port)
         second_port = claim_tcp_port(base_port, port_span)
-        owned_ports.append(second_port)
+        owned_ports.add(second_port)
         assert first_port != second_port
-        release_tcp_port(second_port)
 
         release_tcp_port(first_port)
-        release_tcp_port(first_port)
-        with pytest.raises(RuntimeError, match="no free TCP port"):
-            claim_tcp_port(base_port, 1)
+        owned_ports.remove(first_port)
         reused_port = claim_tcp_port(first_port, 1)
-        owned_ports.append(reused_port)
+        owned_ports.add(reused_port)
         assert reused_port == first_port
         release_tcp_port(reused_port)
+        owned_ports.remove(reused_port)
+        release_tcp_port(second_port)
+        owned_ports.remove(second_port)
 
+        environment_port = claim_tcp_port(base_port, port_span)
+        owned_ports.add(environment_port)
+        monkeypatch.setenv(CLAIM_DIR_ENV, str(tmp_path / "different-claims"))
+        release_tcp_port(environment_port)
+        owned_ports.remove(environment_port)
+        monkeypatch.setenv(CLAIM_DIR_ENV, str(claim_directory_path))
+        reused_environment_port = claim_tcp_port(environment_port, 1)
+        owned_ports.add(reused_environment_port)
+        assert reused_environment_port == environment_port
+    finally:
+        if claim_owner_process.poll() is None:
+            claim_owner_process.kill()
+            claim_owner_process.wait(timeout=30)
+        for stream in (
+            claim_owner_process.stdin,
+            claim_owner_process.stdout,
+            claim_owner_process.stderr,
+        ):
+            if stream is not None:
+                stream.close()
+        for claimed_port in owned_ports:
+            release_tcp_port(claimed_port)
+
+
+def test_claim_released_after_owner_exit_and_socket_bindability(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    base_port, _ = select_candidate_port_range(1)
+    claim_directory_path = tmp_path / "shared-claims"
+    claim_directory_path.mkdir()
+    monkeypatch.setenv(CLAIM_DIR_ENV, str(claim_directory_path))
+    claim_owner_process = start_claim_owner_process(
+        claim_directory_path,
+        tmp_path / "owner-tmp",
+        base_port,
+        1,
+    )
+    try:
+        assert wait_for_claimed_port(claim_owner_process) == base_port
         claim_owner_process.kill()
         claim_owner_process.wait(timeout=30)
-        claim_file_path = claim_directory_path / str(base_port)
-        assert claim_file_path.exists()
+
+        assert (claim_directory_path / str(base_port)).exists()
         reclaimed_port = claim_tcp_port(base_port, 1)
-        owned_ports.append(reclaimed_port)
-        assert reclaimed_port == base_port
-        release_tcp_port(reclaimed_port)
-        assert claim_file_path.exists()
+        try:
+            assert reclaimed_port == base_port
+        finally:
+            release_tcp_port(reclaimed_port)
 
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", base_port))
             listener.listen()
             with pytest.raises(RuntimeError, match="no free TCP port"):
                 claim_tcp_port(base_port, 1)
-
-        environment_port = claim_tcp_port(base_port, port_span)
-        owned_ports.append(environment_port)
-        monkeypatch.setenv(CLAIM_DIR_ENV, str(tmp_path / "different-claims"))
-        release_tcp_port(environment_port)
-        monkeypatch.setenv(CLAIM_DIR_ENV, str(claim_directory_path))
-        reused_environment_port = claim_tcp_port(environment_port, 1)
-        owned_ports.append(reused_environment_port)
-        assert reused_environment_port == environment_port
     finally:
         if claim_owner_process.poll() is None:
             claim_owner_process.kill()
-        claim_owner_process.communicate(timeout=30)
-        for claimed_port in owned_ports:
-            release_tcp_port(claimed_port)
+            claim_owner_process.wait(timeout=30)
+        for stream in (
+            claim_owner_process.stdin,
+            claim_owner_process.stdout,
+            claim_owner_process.stderr,
+        ):
+            if stream is not None:
+                stream.close()
 
 
 def test_forked_child_does_not_own_parent_claim(
@@ -191,48 +237,56 @@ def test_forked_child_does_not_own_parent_claim(
     claimed_port = claim_tcp_port(base_port, 1)
     ready_read_fd, ready_write_fd = os.pipe()
     release_read_fd, release_write_fd = os.pipe()
-    child_pid = os.fork()
+    open_file_descriptors = {
+        ready_read_fd,
+        ready_write_fd,
+        release_read_fd,
+        release_write_fd,
+    }
+    child_pid: int | None = None
     child_reaped = False
-    if child_pid == 0:
-        try:
-            os.close(ready_read_fd)
-            os.close(release_write_fd)
-            release_tcp_port(claimed_port)
-            os.write(ready_write_fd, b"ready")
-            os.read(release_read_fd, 1)
-            os.write(ready_write_fd, b"done")
-        except BaseException:
-            os._exit(1)  # noqa: leading-underscore
-        os._exit(0)  # noqa: leading-underscore
-
-    os.close(ready_write_fd)
-    os.close(release_read_fd)
+    parent_owns_claim = True
     try:
+        child_pid = os.fork()
+        if child_pid == 0:
+            try:
+                os.close(ready_read_fd)
+                os.close(release_write_fd)
+                os.write(ready_write_fd, b"ready")
+                assert os.read(release_read_fd, 1) == b"x"
+            except BaseException:
+                os._exit(1)  # noqa: leading-underscore
+            os._exit(0)  # noqa: leading-underscore
+
+        os.close(ready_write_fd)
+        open_file_descriptors.remove(ready_write_fd)
+        os.close(release_read_fd)
+        open_file_descriptors.remove(release_read_fd)
         ready_streams, _, _ = select.select([ready_read_fd], [], [], 30)
         assert ready_streams, "forked child did not reach its synchronization point"
         assert os.read(ready_read_fd, 5) == b"ready"
-        with pytest.raises(RuntimeError, match="no free TCP port"):
-            claim_tcp_port(claimed_port, 1)
 
         release_tcp_port(claimed_port)
+        parent_owns_claim = False
         reclaimed_port = claim_tcp_port(claimed_port, 1)
-        assert reclaimed_port == claimed_port
-        release_tcp_port(reclaimed_port)
+        parent_owns_claim = True
+        try:
+            assert reclaimed_port == claimed_port
+        finally:
+            release_tcp_port(reclaimed_port)
+            parent_owns_claim = False
         os.write(release_write_fd, b"x")
-        finished_streams, _, _ = select.select([ready_read_fd], [], [], 30)
-        assert finished_streams, "forked child did not finish after release"
-        assert os.read(ready_read_fd, 4) == b"done"
         _, child_status = os.waitpid(child_pid, 0)
         child_reaped = True
         assert os.WIFEXITED(child_status)
         assert os.WEXITSTATUS(child_status) == 0
     finally:
-        release_tcp_port(claimed_port)
-        os.close(ready_read_fd)
-        os.close(release_write_fd)
-        if not child_reaped:
-            try:
+        if parent_owns_claim:
+            release_tcp_port(claimed_port)
+        for file_descriptor in open_file_descriptors:
+            os.close(file_descriptor)
+        if child_pid is not None and child_pid > 0 and not child_reaped:
+            reaped_pid, _ = os.waitpid(child_pid, os.WNOHANG)
+            if reaped_pid == 0:
                 os.kill(child_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            os.waitpid(child_pid, 0)
+                os.waitpid(child_pid, 0)

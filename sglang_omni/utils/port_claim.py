@@ -30,11 +30,15 @@ def claim_tcp_port(
     """Return a port in ``[base_port, base_port + span)`` that this process owns."""
     if span <= 0:
         raise ValueError(f"span must be positive, got {span}")
+    else:
+        pass
     directory = claim_directory()
     end_port = base_port + span
     for port in range(base_port, end_port):
         if try_claim(directory, port):
             return port
+        else:
+            pass
     raise RuntimeError(f"no free TCP port in [{base_port}, {end_port})")
 
 
@@ -43,6 +47,8 @@ def release_tcp_port(port: int) -> None:
     fd = _HELD_CLAIMS.pop(port, None)
     if fd is not None:
         os.close(fd)
+    else:
+        pass
 
 
 def claim_directory() -> Path:
@@ -58,6 +64,8 @@ def claim_directory() -> Path:
 def try_claim(directory: Path, port: int) -> bool:
     if port in _HELD_CLAIMS:
         return False
+    else:
+        pass
     fd: int | None = os.open(directory / str(port), os.O_CREAT | os.O_RDWR, 0o644)
     try:
         try:
@@ -66,12 +74,16 @@ def try_claim(directory: Path, port: int) -> bool:
             return False
         if not port_is_bindable(port):
             return False
+        else:
+            pass
         _HELD_CLAIMS[port] = fd
         fd = None
         return True
     finally:
         if fd is not None:
             os.close(fd)
+        else:
+            pass
 
 
 def port_is_bindable(port: int) -> bool:
