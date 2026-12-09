@@ -15,8 +15,16 @@ from sglang_omni.config.schema import (
     PlacementConfig,
     StageConfig,
 )
+from sglang_omni.platforms import current_platform
 
 PACKAGE = "sglang_omni.models.ming3_asr"
+MAX_SEQUENCE_LENGTH = 8192
+MAX_RUNNING_REQUESTS = 64
+# A CPU engine derives its KV pool from host RAM, so mem_fraction_static alone
+# reserves a share of the whole machine. The byte budget is the other way to
+# size it, but it refuses hybrid checkpoints, so cap the tokens admission can
+# reach instead.
+CPU_MAX_TOTAL_TOKENS = MAX_RUNNING_REQUESTS * MAX_SEQUENCE_LENGTH
 
 
 class Ming3ASRFactoryArgs(FactoryArgs):
@@ -45,7 +53,7 @@ def default_stages() -> list[StageConfig]:
             gpu=0,
             factory_path=f"{PACKAGE}.stages.create_thinker_executor",
             factory=Ming3ASRFactoryArgs(
-                max_seq_len=8192,
+                max_seq_len=MAX_SEQUENCE_LENGTH,
                 max_new_tokens=256,
                 pre_lm_max_batch_size=8,
                 pre_lm_max_batch_wait_ms=2,
@@ -54,7 +62,10 @@ def default_stages() -> list[StageConfig]:
             ),
             engine=EngineArgs(
                 mem_fraction_static=0.75,
-                max_running_requests=64,
+                max_running_requests=MAX_RUNNING_REQUESTS,
+                max_total_tokens=(
+                    CPU_MAX_TOTAL_TOKENS if current_platform.is_cpu() else None
+                ),
                 cuda_graph_max_bs=64,
                 disable_cuda_graph=False,
                 enable_torch_compile=False,
