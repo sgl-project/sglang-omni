@@ -5,7 +5,11 @@ import io
 import numpy as np
 import pytest
 import torch
-from diffusers.models.autoencoders.vae import DiagonalGaussianDistribution
+from diffusers.models.autoencoders.vae import (
+    DecoderOutput,
+    DiagonalGaussianDistribution,
+)
+from diffusers.models.modeling_outputs import AutoencoderKLOutput
 from PIL import Image
 
 from sglang_omni.models.flashhead.model import (
@@ -181,3 +185,85 @@ def test_a_sessions_latents_do_not_depend_on_what_else_drew_random_numbers():
     again = model.encode(video, torch.Generator().manual_seed(7))
     assert torch.equal(first, again)
     assert not torch.equal(first, other)
+
+
+class TinyTransformer(torch.nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.weight = torch.nn.Parameter(
+            torch.linspace(0.5, 1.5, 4).view(1, 4, 1, 1, 1)
+        )
+
+    def forward(self, x, timestep, audio, reference, rope):
+        return torch.tanh(
+            x * self.weight
+            + reference
+            + audio.mean()
+            + timestep.view(-1, 1, 1, 1, 1) / 1000
+        )
+
+
+def tiny_decode(latents):
+    return DecoderOutput(sample=torch.tanh(latents[:, :3]).repeat_interleave(4, dim=2))
+
+
+def tiny_encode(video):
+    mean = torch.cat([video[:, :, -2:], video[:, :1, -2:] * 0.5], dim=1)
+    return AutoencoderKLOutput(
+        latent_dist=DiagonalGaussianDistribution(
+            torch.cat([mean, torch.full_like(mean, -4.0)], dim=1)
+        )
+    )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_a_sessions_chunks_do_not_change_when_another_session_replays_the_cuda_graphs_between_them():
+    device = torch.device("cuda", torch.cuda.current_device())
+    model = object.__new__(FlashHeadModel)
+    model.device = device
+    model.dtype = torch.float32
+    model.latent_shape = (4, 3, 8, 8)
+    model.rope = None
+    model.latents_mean = torch.zeros(1, 4, 1, 1, 1, device=device)
+    model.latents_std = torch.ones(1, 4, 1, 1, 1, device=device)
+    model.timesteps = [
+        shifted_timestep(torch.tensor([t], device=device)) for t in TIMESTEPS
+    ]
+    torch.compiler.reset()
+    model.transformer_forward = torch.compile(
+        TinyTransformer().to(device), mode="reduce-overhead"
+    )
+    model.vae_encode = torch.compile(tiny_encode, mode="reduce-overhead")
+    model.vae_decode = torch.compile(tiny_decode, mode="reduce-overhead")
+    torch.manual_seed(0)
+    reference_latents = torch.randn(4, 3, 8, 8, device=device)
+    colors = lab_statistics(torch.rand(1, 3, 1, 8, 8, device=device) * 2 - 1)
+    speech = {
+        name: torch.randn(1, 33, 5, 12, 768, device=device) for name in ("a", "b")
+    }
+
+    def session(seed):
+        return torch.Generator(device=device).manual_seed(seed)
+
+    def chunk(name, motion_latents, generator):
+        return model.generate(
+            speech[name], motion_latents, reference_latents, colors, generator
+        )
+
+    warm = session(0)
+    motion = reference_latents[:, :1]
+    for _ in range(3):
+        _, motion = chunk("b", motion, warm)
+    alone = session(1)
+    first_alone = chunk("a", reference_latents[:, :1], alone)
+    second_alone = chunk("a", first_alone[1], alone)
+
+    a, b = session(1), session(2)
+    first = chunk("a", reference_latents[:, :1], a)
+    other = chunk("b", reference_latents[:, :1], b)
+    second = chunk("a", first[1], a)
+    for held, expected in ((first, first_alone), (second, second_alone)):
+        assert torch.equal(held[0], expected[0])
+        assert torch.equal(held[1], expected[1])
+    assert not torch.equal(other[0], first[0])

@@ -133,10 +133,11 @@ def create_scheduler(
         0.1 * np.random.default_rng(0).standard_normal(geometry.window_samples)
     ).astype(np.float32)
     start = time.perf_counter()
-    # Note (Junnan Li): One chunk compiles every shape a Session renders, so the chunks after it, from the portrait or from a carried state, run at full speed.
-    renderer.render(None, speech)
+    # Note (Junnan Li): The first chunk compiles every shape a Session renders and the second records the CUDA graphs, so the chunks after them, from the portrait or from a carried state, run at full speed.
+    state, _ = renderer.render(None, speech)
+    renderer.render(state, speech)
     logger.info(
-        f"flashhead warm-up chunk: {(time.perf_counter() - start) * 1000:.1f} ms"
+        f"flashhead warm-up chunks: {(time.perf_counter() - start) * 1000:.1f} ms"
     )
     return SessionScheduler(
         SpeechVideoHooks(

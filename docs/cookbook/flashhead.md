@@ -55,7 +55,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --flashhead.factory.portrait /path/to/portrait.png --enable-realtime --port 8765
 ```
 
-The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `flashhead` stage compiles the transformer and the VAE with `torch.compile` and renders one warm-up chunk. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
+The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `flashhead` stage compiles the transformer and the VAE with `torch.compile`, replayed as CUDA graphs, and renders two warm-up chunks. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
 
 Check readiness in another terminal:
 

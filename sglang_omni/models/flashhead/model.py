@@ -406,9 +406,11 @@ class FlashHeadModel:
         self.timesteps = [
             shifted_timestep(torch.tensor([t], device=device)) for t in TIMESTEPS
         ]
-        self.transformer_forward = torch.compile(self.transformer)
-        self.vae_encode = torch.compile(self.vae.encode)
-        self.vae_decode = torch.compile(self.vae.decode)
+        self.transformer_forward = torch.compile(
+            self.transformer, mode="reduce-overhead"
+        )
+        self.vae_encode = torch.compile(self.vae.encode, mode="reduce-overhead")
+        self.vae_decode = torch.compile(self.vae.decode, mode="reduce-overhead")
 
     @torch.inference_mode()
     def encode(self, video: torch.Tensor, generator: torch.Generator) -> torch.Tensor:
