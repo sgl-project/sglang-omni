@@ -338,14 +338,15 @@ class Dialog(StreamComponent):
         self.emit: ChunkEmitter | None = None
         self.messages = [ChatMessage(role="system", content=config.system_prompt)]
         # Waiting utterances as (turn, transcript, language, image URL, automatic group).
-        self.waiting: deque[
-            tuple[int, str, str | None, str | None, int | None]
-        ] = deque()
+        self.waiting: deque[tuple[int, str, str | None, str | None, int | None]] = (
+            deque()
+        )
         self.tentative_barge_in = False
         self.reply_origin_group_id: int | None = None
         self.automatic_group_id: int | None = None
         self.automatic_transcript_parts: list[str] = []
         self.automatic_language: str | None = None
+        self.automatic_image_url: str | None = None
         self.unresolved_automatic_groups: set[int] = set()
         self.last_consumed_automatic_final_id = 0
         self.reply: list[str] | None = None
@@ -398,6 +399,7 @@ class Dialog(StreamComponent):
             self.automatic_group_id = previous.automatic_group_id
             self.automatic_transcript_parts = previous.automatic_transcript_parts
             self.automatic_language = previous.automatic_language
+            self.automatic_image_url = previous.automatic_image_url
             self.unresolved_automatic_groups = previous.unresolved_automatic_groups
             self.last_consumed_automatic_final_id = (
                 previous.last_consumed_automatic_final_id
@@ -435,6 +437,7 @@ class Dialog(StreamComponent):
             for _, text, _, image_url, _ in self.waiting
         )
         chars += sum(len(text) for text in self.automatic_transcript_parts)
+        chars += len(self.automatic_image_url or "")
         chars += sum(len(part) for part in self.reply or ())
         return chars * 4
 
@@ -485,7 +488,7 @@ class Dialog(StreamComponent):
             else:
                 image_url = None
             if self.tentative_barge_in and SPEECH_ID in chunk.payload:
-                self.handle_automatic_final(chunk)
+                self.handle_automatic_final(chunk, image_url)
             else:
                 self.queue_input(
                     str(chunk.payload["text"]).strip(),
@@ -567,7 +570,11 @@ class Dialog(StreamComponent):
         else:
             pass
 
-    def handle_automatic_final(self, chunk: TimedChunk) -> None:
+    def handle_automatic_final(
+        self,
+        chunk: TimedChunk,
+        image_url: str | None,
+    ) -> None:
         assert self.emit is not None
         payload = chunk.payload
         speech_id = payload[SPEECH_ID]
@@ -583,6 +590,10 @@ class Dialog(StreamComponent):
             self.automatic_transcript_parts.append(text)
             if language is not None:
                 self.automatic_language = language
+            else:
+                pass
+            if image_url is not None:
+                self.automatic_image_url = image_url
             else:
                 pass
         else:
@@ -609,15 +620,17 @@ class Dialog(StreamComponent):
         else:
             pass
         combined_language = self.automatic_language
+        combined_image_url = self.automatic_image_url
         self.automatic_group_id = None
         self.automatic_transcript_parts = []
         self.automatic_language = None
+        self.automatic_image_url = None
         self.unresolved_automatic_groups.discard(group_id)
         if combined:
             self.queue_input(
                 combined,
                 combined_language,
-                None,
+                combined_image_url,
                 origin_group_id=group_id,
             )
         else:
@@ -633,9 +646,7 @@ class Dialog(StreamComponent):
     ) -> None:
         assert self.emit is not None
         self.turns += 1
-        self.waiting.append(
-            (self.turns, text, language, image_url, origin_group_id)
-        )
+        self.waiting.append((self.turns, text, language, image_url, origin_group_id))
         fields = (
             {}
             if origin_group_id is None

@@ -11,6 +11,7 @@ from examples.streaming_cascade.run import run
 from sglang_omni.audio.vad import VADConfig
 from sglang_omni.client.client import Client
 from sglang_omni.models.streaming_cascade.base import control_chunk
+from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
 from sglang_omni.models.vad.session import VADHooks
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
 from sglang_omni.pipeline.sessions import SessionGraphRuntime
@@ -20,11 +21,14 @@ from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
     CONFIGURE,
+    IMAGE,
+    IMAGE_FRAME,
     INTERRUPT,
     PCM16,
     PCM_F32,
     RESUME_OUTPUT,
     SPEECH_ERROR,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TEXT_DELTA,
@@ -216,6 +220,12 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
     backends, confirmed: bool, tentative_tts_gate
 ) -> None:
     config, _, _, messages = backends
+    if not confirmed:
+        declaration = config.model_dump(mode="json")
+        declaration["session_nodes"]["asr"]["inputs"].append("input:image_frame")
+        config = StreamingCascadePipelineConfig.model_validate(declaration)
+    else:
+        pass
     config = config.model_copy(
         update={
             "stages": [
@@ -238,6 +248,12 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
         graph = coordinator.graphs[session.identity.id]
         sources = graph.graph.tentative_barge_in_sources
         assert sources is not None
+        if not confirmed:
+            assert graph.graph.reading_nodes("input", IMAGE_FRAME) == (
+                sources.transcript_source,
+            )
+        else:
+            pass
         output_controls: asyncio.Queue[TimedChunk] = asyncio.Queue()
         coordinator.set_output_control_sink(
             session.identity, output_controls.put_nowait
@@ -292,7 +308,38 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
             for source, chunk in held_dialog_inputs
         )
 
+        camera = b"\xff\xd8 false barge frame"
+        if not confirmed:
+            await session.append(
+                TimedChunk(
+                    IMAGE,
+                    session.clock,
+                    0,
+                    0,
+                    camera,
+                    format=IMAGE_FRAME,
+                )
+            )
+        else:
+            pass
         await session.audio()
+        if not confirmed:
+            boundary_start = next(
+                chunk
+                for source, chunk in held_dialog_inputs
+                if source == sources.speech_boundary_source
+                and control_type(chunk) == SPEECH_STARTED
+            )
+            false_final = next(
+                chunk
+                for source, chunk in held_dialog_inputs
+                if source == sources.transcript_source
+            )
+            assert false_final.payload["text"] == ""
+            assert false_final.payload["image"] == camera
+            assert false_final.payload[SPEECH_ID] == boundary_start.payload[SPEECH_ID]
+        else:
+            pass
         presentation_control = await asyncio.wait_for(output_controls.get(), 10)
         if confirmed:
             assert control_type(presentation_control) == INTERRUPT
@@ -330,6 +377,10 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
         else:
             await wait_for_output(TURN_DONE, 1)
             assert len(messages) == 1
+            assert messages[0][-1] == {
+                "role": "user",
+                "content": "Earlier question",
+            }
 
 
 @pytest.mark.asyncio

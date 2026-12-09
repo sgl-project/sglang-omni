@@ -99,6 +99,8 @@ from sglang_omni.proto.streams import (
     SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
+    TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+    TENTATIVE_BARGE_IN_GROUP_ID,
     TEXT_DELTA,
     TRANSCRIPT_FORMAT,
     TRUNCATE,
@@ -1626,7 +1628,7 @@ class CapturingUtteranceRecognizer(UtteranceRecognizer):
                 pass
         self.utterances.append(bytes(pcm))
         if self.emit_final:
-            yield transcript_chunk("captured", True)
+            yield transcript_chunk("captured", True, "English")
         else:
             return
 
@@ -1657,7 +1659,10 @@ async def test_cascade_recognizer_receives_sample_sliced_lookback_audio() -> Non
     assert all(SPEECH_ID not in output.payload for output in recognizer_outputs)
 
 
-async def automatic_utterance_input(speech_id: int = 37) -> AsyncIterator[TimedChunk]:
+async def automatic_utterance_input(
+    speech_id: int = 37,
+    image: bytes | None = None,
+) -> AsyncIterator[TimedChunk]:
     yield replace(
         control_chunk(SEGMENTATION_MODE, enabled=True),
         format=SESSION_CONTROL_INTERNAL,
@@ -1667,6 +1672,10 @@ async def automatic_utterance_input(speech_id: int = 37) -> AsyncIterator[TimedC
         format=SESSION_CONTROL_INTERNAL,
     )
     yield TimedChunk(AUDIO, 0, 20, 0, bytes(640), format=PCM16)
+    if image is not None:
+        yield camera_frame(10, image)
+    else:
+        pass
     yield replace(
         control_chunk(SPEECH_STOPPED, t_ms=20),
         format=SESSION_CONTROL_INTERNAL,
@@ -1674,12 +1683,19 @@ async def automatic_utterance_input(speech_id: int = 37) -> AsyncIterator[TimedC
 
 
 @pytest.mark.asyncio
-async def test_cascade_recognizer_carries_boundary_identity_to_automatic_final() -> (
-    None
-):
+@pytest.mark.parametrize(
+    "image",
+    [
+        pytest.param(None, id="audio-only"),
+        pytest.param(b"\x89PNG camera frame", id="camera-frame"),
+    ],
+)
+async def test_cascade_recognizer_carries_boundary_identity_to_automatic_final(
+    image: bytes | None,
+) -> None:
     recognizer = CapturingUtteranceRecognizer()
     outputs: list[TimedChunk] = []
-    await recognizer.process(automatic_utterance_input(), outputs.append)
+    await recognizer.process(automatic_utterance_input(image=image), outputs.append)
     finals = [
         output
         for output in outputs
@@ -1687,6 +1703,12 @@ async def test_cascade_recognizer_carries_boundary_identity_to_automatic_final()
     ]
     assert len(finals) == 1
     assert finals[0].payload[SPEECH_ID] == 37
+    assert finals[0].payload["text"] == "captured"
+    assert finals[0].payload["language"] == "English"
+    if image is None:
+        assert "image" not in finals[0].payload
+    else:
+        assert finals[0].payload["image"] == image
 
 
 @pytest.mark.asyncio
@@ -2659,12 +2681,19 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
 
 def test_tentative_recovery_sources_are_derived_only_for_supported_profiles():
     supported = profile_config("qwen3-asr-qwen3-tts-vivian").session_graph()
+    camera_supported = profile_config(
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool"
+    ).session_graph()
     fused = profile_config("qwen3-asr-qwen3-tts-base-clone").session_graph()
     unsupported = profile_config(
         "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk"
     ).session_graph()
 
     assert supported.tentative_barge_in_sources == TentativeBargeInSources(
+        speech_boundary_source="vad",
+        transcript_source="asr",
+    )
+    assert camera_supported.tentative_barge_in_sources == TentativeBargeInSources(
         speech_boundary_source="vad",
         transcript_source="asr",
     )
@@ -3894,6 +3923,68 @@ async def test_a_camera_frame_stays_with_its_question_until_a_newer_utterance():
     ]
     assert [image_url for _, image_url in prompts[-1][:-1]] == [None] * (
         len(prompts[-1]) - 1
+    )
+
+
+def test_incomplete_automatic_group_adopts_and_releases_its_image() -> None:
+    image = b"\x89PNG automatic frame"
+    dialog = build({"kind": "dialog"})
+    dialog.tentative_barge_in = True
+    outputs: list[TimedChunk] = []
+    dialog.emit = outputs.append
+    empty_state_bytes = dialog.state_bytes()
+
+    def group_final(
+        speech_id: int,
+        group_id: int,
+        text: str,
+        is_complete: bool,
+        frame: bytes | None = None,
+    ) -> TimedChunk:
+        transcript = transcript_chunk(
+            text,
+            True,
+            "English",
+            speech_id=speech_id,
+        )
+        fields: dict[str, int | bool | bytes] = {
+            TENTATIVE_BARGE_IN_GROUP_ID: group_id,
+            TENTATIVE_BARGE_IN_GROUP_COMPLETE: is_complete,
+        }
+        if frame is not None:
+            fields["image"] = frame
+        else:
+            pass
+        return replace(transcript, payload={**transcript.payload, **fields})
+
+    dialog.handle(group_final(1, 1, "What is the weather", False, image))
+    image_url = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+    assert dialog.state_bytes() == empty_state_bytes + 4 * (
+        len("What is the weather") + len(image_url)
+    )
+
+    replacement = build({"kind": "dialog"})
+    replacement.adopt(dialog)
+    assert replacement.state_bytes() == dialog.state_bytes()
+    replacement.handle(group_final(2, 1, "in Paris?", True))
+    replacement.respond_to_waiting()
+
+    prompts = [output for output in outputs if output.format == MESSAGES]
+    assert len(prompts) == 1
+    first_user = prompts[0].payload["messages"][-1]
+    assert first_user["content"] == "What is the weather in Paris?"
+    assert first_user["image_url"] == image_url
+
+    replacement.handle(text_chunk("It is sunny.", 1))
+    replacement.handle(control_chunk(TURN_DONE, turn=1))
+    replacement.handle(group_final(3, 2, "What about tomorrow?", True))
+    replacement.respond_to_waiting()
+
+    prompts = [output for output in outputs if output.format == MESSAGES]
+    assert len(prompts) == 2
+    assert prompts[-1].payload["messages"][-1]["content"] == "What about tomorrow?"
+    assert all(
+        "image_url" not in message for message in prompts[-1].payload["messages"]
     )
 
 
