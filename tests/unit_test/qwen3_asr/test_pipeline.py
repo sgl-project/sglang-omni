@@ -989,7 +989,7 @@ def test_qwen3_asr_async_decode_false_turns_speculative_overlap_off(
         assert builder.infra_kwargs() == {}
 
 
-# note (Xuanfei): SGLang 0.5.23's automatic attention backend for an MHA model, per SM version; tests/unit_test/scheduling/test_engine_factory.py checks the SM100 entry against real argument parsing.
+# note (Xuanfei): SGLang 1.0.0's automatic attention backend for an MHA model, per SM version; tests/unit_test/scheduling/test_engine_factory.py checks the SM100 entry against real argument parsing.
 SGLANG_AUTOMATIC_ATTENTION_BACKEND: dict[int, str] = {
     100: "trtllm_mha",
     103: "trtllm_mha",
