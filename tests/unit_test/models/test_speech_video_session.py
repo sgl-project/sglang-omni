@@ -230,7 +230,7 @@ def test_a_reply_shorter_than_a_chunk_starts_once_its_audio_went_quiet_and_rende
     assert len(renderer.windows) == 1
 
 
-def test_an_interrupt_cuts_the_reply_at_the_next_chunk_and_the_head_holds_its_last_picture(
+def test_an_interrupt_before_a_replys_first_frame_renders_its_chunk_again_without_the_reply(
     video,
 ):
     renderer, session, _ = video
@@ -240,18 +240,73 @@ def test_an_interrupt_cuts_the_reply_at_the_next_chunk_and_the_head_holds_its_la
     session.speech(2000, turn=1)
     assert renderer.rendering.wait(WAIT_S)
     session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
-    renderer.gate.set()
-    session.wait_outputs(10)
     session.user(200)
-    session.user(400)
+    renderer.gate.set()
     session.wait_outputs(15)
-    assert [turn for _, turn in session.timeline()] == [None] * 7 + [1] * 3 + [None] * 5
-    assert len(renderer.windows) == 1
-    assert all(chunk.payload == b"" for chunk in session.outputs[10:])
+    assert session.timeline()[5:] == [
+        (200 + 40 * k, None if k < 2 else 1) for k in range(5)
+    ] + [(200 + 40 * k, None) for k in range(5)]
+    assert [chunk.payload for chunk in session.outputs[10:]] == [
+        f"w2:{k}".encode() for k in range(5)
+    ]
+    assert not renderer.windows[1].any()
+    session.user(400)
+    session.wait_outputs(20)
+    assert len(renderer.windows) == 2
+    assert all(chunk.payload == b"" for chunk in session.outputs[15:])
 
 
-def test_the_frames_that_close_the_mouth_past_an_interrupted_replys_cut_carry_no_turn():
-    """The pictures rendered past an interrupted reply's cut carry no turn, so no layer drops them with the reply."""
+def test_an_interrupt_inside_a_chunk_renders_that_chunk_again_with_the_reply_ended_where_it_was_heard(
+    video,
+):
+    """A reply cut while one of its chunks is on screen has that chunk rendered again, silent from the cut on, once."""
+    renderer, session, _ = video
+    session.user(0)
+    session.wait_outputs(5)
+    session.speech(2000, turn=1)
+    session.wait_outputs(30)
+    session.user(200, ms=120)
+    session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+    session.wait_outputs(35)
+    assert session.timeline()[30:] == [(200 + 40 * k, None) for k in range(5)]
+    assert [chunk.payload for chunk in session.outputs[30:]] == [
+        f"w6:{k}".encode() for k in range(5)
+    ]
+    assert renderer.first_frames[-1] == 0
+    again = renderer.windows[-1]
+    assert np.allclose(again[2880 + 40 : 3520 - 40], 0.5, atol=0.02)
+    assert not again[3520:].any()
+    session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+    assert session.hooks.sessions[session.identity].cursor == 6400
+    assert len(renderer.windows) == 6
+
+
+def test_a_second_interrupt_waiting_with_the_first_leaves_the_reply_ended_where_it_was_heard(
+    video,
+):
+    """Two interrupts that wait for one render end the reply where the user heard it end, not at the chunk's start."""
+    renderer, session, clock = video
+    session.user(0)
+    session.wait_outputs(5)
+    session.speech(2000, turn=1)
+    session.wait_outputs(30)
+    renderer.rendering.clear()
+    renderer.gate.clear()
+    session.user(200)
+    assert renderer.rendering.wait(WAIT_S)
+    clock.now += 0.12
+    session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+    session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+    renderer.gate.set()
+    session.wait_outputs(40)
+    assert session.timeline()[35:] == [(400 + 40 * k, None) for k in range(5)]
+    again = renderer.windows[-1]
+    assert np.allclose(again[40 : 3520 - 40], 0.5, atol=0.02)
+    assert not again[3520:].any()
+
+
+def test_the_chunk_after_a_cut_closes_the_mouth_with_frames_that_carry_no_turn():
+    """With a tail, the chunk after the one a reply is cut in renders too, and its frames carry no turn, so no layer drops them with the reply."""
     renderer = ScriptedRenderer()
     hooks = SpeechVideoHooks(
         renderer,
@@ -263,20 +318,60 @@ def test_the_frames_that_close_the_mouth_past_an_interrupted_replys_cut_carry_no
     )
     session = Session(hooks)
     try:
-        renderer.gate.clear()
         session.user(0)
         session.wait_outputs(5)
         session.speech(2000, turn=1)
-        assert renderer.rendering.wait(WAIT_S)
+        session.wait_outputs(30)
+        session.user(200, ms=120)
         hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
-        renderer.gate.set()
-        session.wait_outputs(15)
-        assert session.timeline()[10:] == [(400 + 40 * k, None) for k in range(5)]
-        assert [chunk.payload for chunk in session.outputs[10:]] == [
-            f"w2:{k}".encode() for k in range(5)
-        ]
+        session.wait_outputs(40)
+        assert session.timeline()[30:] == [(200 + 40 * k, None) for k in range(10)]
+        assert not renderer.windows[-1][320 + 40 :].any()
+        session.user(320, ms=480)
+        session.wait_outputs(45)
+        assert len(renderer.windows) == 7
+        assert all(chunk.payload == b"" for chunk in session.outputs[40:])
     finally:
         stop(hooks, renderer)
+
+
+def test_a_finished_replys_audio_is_dropped_once_the_user_is_past_its_chunks(video):
+    """While the user's audio is stalled, a reply whose chunks the user is past is dropped when the next one renders."""
+    renderer, session, clock = video
+    session.user(0)
+    session.wait_outputs(5)
+    session.speech(400, turn=1)
+    session.turn_done(1)
+    session.wait_outputs(20)
+    clock.now += 5
+    session.speech(500, turn=2)
+    session.wait_outputs(25)
+    replies = session.hooks.sessions[session.identity].replies.replies
+    assert [reply.turn for reply in replies] == [2]
+
+
+def test_a_chunk_rendered_again_after_an_interrupt_keeps_the_reply_that_ended_in_it(
+    video,
+):
+    """A reply cut right after another one ends has their shared chunk rendered again with the earlier reply's audio."""
+    renderer, session, _ = video
+    renderer.gate.clear()
+    session.user(0)
+    session.wait_outputs(5)
+    session.speech(200, turn=1)
+    session.turn_done(1)
+    assert renderer.rendering.wait(WAIT_S)
+    session.speech(2000, turn=2, value=0.25)
+    renderer.gate.set()
+    session.wait_outputs(30)
+    session.user(200, ms=160)
+    session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=2))
+    session.wait_outputs(35)
+    assert session.timeline()[30:] == [(400 + 40 * k, 1) for k in range(5)]
+    assert renderer.first_frames[-1] == 5
+    again = renderer.windows[-1]
+    assert np.allclose(again[40 : 2880 - 40], 0.5, atol=0.02)
+    assert not again[2880:].any()
 
 
 def test_an_interrupt_takes_back_the_chunks_rendered_ahead_and_the_next_reply_starts_where_the_client_is(
@@ -291,14 +386,13 @@ def test_an_interrupt_takes_back_the_chunks_rendered_ahead_and_the_next_reply_st
     session.user(200)
     session.wait_outputs(35)
     session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
-    # Note (Junnan Li): The first chunk at or after 480 ms, the user's audio plus the lead, starts at 600 ms.
-    assert session.hooks.sessions[session.identity].cursor == 9600
+    assert session.hooks.sessions[session.identity].cursor == 6400
     session.speech(500, turn=2)
     session.wait_outputs(40)
     assert session.timeline()[35:] == [
-        (600 + 40 * k, None if k < 2 else 2) for k in range(5)
+        (400 + 40 * k, None if k < 2 else 2) for k in range(5)
     ]
-    assert renderer.first_frames[-1] == renderer.first_frames[2] == 10
+    assert renderer.first_frames[-1] == renderer.first_frames[1] == 5
 
 
 def test_a_reply_renders_no_further_ahead_than_the_output_lead_and_goes_on_with_the_clock():
