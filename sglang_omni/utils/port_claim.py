@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Cross-process claims for localhost TCP ports.
+"""Stable flock files reserve ports; cooperating processes in one TCP namespace share one
+claim directory and preserve its files while in use.
 
-Binding a port and then closing it is not a reservation: two model servers
-started together can observe the same free port and both try to use it.
-A claim file created with O_EXCL is the reservation. The owner keeps the
-file until it exits; a later starter skips live owners and replaces a claim
-whose pid is gone.
+Claims last until release or process exit. Stop legacy PID owners before switching; never run
+both allocators in one namespace.
+
+Unrelated processes can bind between the availability check and initialization.
 """
 
 from __future__ import annotations
 
-import atexit
+import fcntl
 import os
 import socket
 import tempfile
@@ -20,7 +20,7 @@ NCCL_PORT_BASE = 29500
 NCCL_PORT_SPAN = 400
 CLAIM_DIR_ENV = "SGLANG_OMNI_PORT_CLAIM_DIR"
 _CLAIM_DIR_NAME = "sglang-omni-port-claims"
-_HELD_CLAIM_FDS: list[int] = []
+_HELD_CLAIMS: dict[int, int] = {}
 
 
 def claim_tcp_port(
@@ -43,11 +43,11 @@ def claim_tcp_port(
 
 
 def release_tcp_port(port: int) -> None:
-    """Drop a claim created in this process. Used by tests."""
-    path = claim_directory() / str(port)
-    try:
-        path.unlink()
-    except FileNotFoundError:
+    """Release a TCP port claim owned by this process."""
+    fd = _HELD_CLAIMS.pop(port, None)
+    if fd is not None:
+        os.close(fd)
+    else:
         pass
 
 
@@ -58,79 +58,32 @@ def claim_directory() -> Path:
     else:
         directory = Path(tempfile.gettempdir()) / _CLAIM_DIR_NAME
     directory.mkdir(parents=True, exist_ok=True)
-    return directory
+    return directory.resolve()
 
 
 def try_claim(directory: Path, port: int) -> bool:
-    path = directory / str(port)
-    if path.exists() and not remove_stale_claim(path):
+    if port in _HELD_CLAIMS:
         return False
     else:
         pass
+    fd: int | None = os.open(directory / str(port), os.O_CREAT | os.O_RDWR, 0o644)
     try:
-        claim_fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
-    except FileExistsError:
-        return False
-    try:
-        bindable = port_is_bindable(port)
-    except PermissionError:
-        os.close(claim_fd)
-        path.unlink(missing_ok=True)
-        raise
-    if not bindable:
-        os.close(claim_fd)
-        path.unlink(missing_ok=True)
-        return False
-    else:
-        pass
-    os.write(claim_fd, f"{os.getpid()}\n".encode())
-    _HELD_CLAIM_FDS.append(claim_fd)
-    atexit.register(release_claim, claim_fd, path)
-    return True
-
-
-def remove_stale_claim(path: Path) -> bool:
-    """Delete a claim whose owner is dead. True when the path is gone.
-
-    An empty file is a claim whose owner has not written its pid yet, so it
-    stays. Treating it as stale lets a second process unlink it and take the
-    same port.
-    """
-    try:
-        text = path.read_text().strip()
-    except OSError:
-        return False
-    if not text:
-        return False
-    else:
-        pass
-    try:
-        owner = int(text)
-    except ValueError:
-        owner = 0
-    if process_is_alive(owner):
-        return False
-    else:
-        pass
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-    return True
-
-
-def process_is_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    else:
-        pass
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        if not port_is_bindable(port):
+            return False
+        else:
+            pass
+        _HELD_CLAIMS[port] = fd
+        fd = None
         return True
-    return True
+    finally:
+        if fd is not None:
+            os.close(fd)
+        else:
+            pass
 
 
 def port_is_bindable(port: int) -> bool:
@@ -144,12 +97,10 @@ def port_is_bindable(port: int) -> bool:
     return True
 
 
-def release_claim(claim_fd: int, path: Path) -> None:
-    try:
-        os.close(claim_fd)
-    except OSError:
-        pass
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
+def close_inherited_claims() -> None:
+    for fd in _HELD_CLAIMS.values():
+        os.close(fd)
+    _HELD_CLAIMS.clear()
+
+
+os.register_at_fork(after_in_child=close_inherited_claims)
