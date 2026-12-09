@@ -438,6 +438,9 @@ def test_fork_pull_request_with_authorized_ci_approved_and_stage_label_reports_a
     [
         (["run-lint-only"], [DOCS_ONLY_PATH]),
         (["run-mac-ci"], [TEST_ONLY_PATH]),
+        (["run-mac-ci"], [VOXT_DOCS_PATH]),
+        (["run-mac-ci"], [MLX_DOCS_PATH]),
+        (["run-mac-ci"], [".github/workflows/voxtnew-ci.yaml"]),
         (["run-mac-metal-ci"], [TEST_ONLY_PATH]),
         (["run-mac-metal-ci"], [MLX_DOCS_PATH]),
     ],
@@ -466,7 +469,8 @@ def test_non_approval_gated_labels_do_not_prompt_for_ci_approved(
     ("labels", "changed_paths"),
     [
         (["run-mac-ci"], [MLX_PATH]),
-        (["run-mac-ci"], [VOXT_DOCS_PATH]),
+        (["run-mac-ci"], ["Voxt/main.go"]),
+        (["run-mac-ci"], [".github/workflows/mac-ci.yaml"]),
         (["run-mac-metal-ci"], [MLX_PATH]),
     ],
 )

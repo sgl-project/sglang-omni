@@ -136,13 +136,13 @@ jobs:
 
       - name: Check PR CI approval
         id: approval
-        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_mac == 'true' }}
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_mac == 'true' && (steps.pr.outputs.has_native_runtime_changes == 'true' || steps.pr.outputs.has_voxt_helper_changes == 'true' || github.workflow != 'Mac CI') }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python .github/scripts/pr_ci_approval.py check-approval --github-output "${GITHUB_OUTPUT}"
 
       - name: Skip unapproved PR
-        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_mac == 'true' && steps.approval.outputs.approved != 'true' }}
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_mac == 'true' && (steps.pr.outputs.has_native_runtime_changes == 'true' || steps.pr.outputs.has_voxt_helper_changes == 'true' || github.workflow != 'Mac CI') && steps.approval.outputs.approved != 'true' }}
         env:
           HEAD_SHA: ${{ steps.approval.outputs.head_sha }}
         run: |
@@ -150,7 +150,7 @@ jobs:
           exit 1
 
       - name: Check PR lint and mergeability
-        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.approval.outputs.approved == 'true' && steps.plan.outputs.run_mac == 'true' }}
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_mac == 'true' && (steps.pr.outputs.has_native_runtime_changes == 'true' || steps.pr.outputs.has_voxt_helper_changes == 'true' || github.workflow != 'Mac CI') && steps.approval.outputs.approved == 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python .github/scripts/pr_ci_gate.py

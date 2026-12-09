@@ -222,7 +222,14 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     )
     has_target_suggestion = bool(suggestions or shared_code_targets)
     runs_omni_ci = any(not is_mlx_only_path(path) for path in changed_paths)
-    triggers_mac_ci = any(is_mlx_only_path(path) for path in changed_paths)
+    runs_mac_ci_jobs = any(
+        path == MAC_CI_WORKFLOW_PATH
+        or (
+            (path.startswith(MLX_PATH_PREFIX) or path.startswith(VOXT_PATH_PREFIX))
+            and not path.endswith(".md")
+        )
+        for path in changed_paths
+    )
     needs_mac_ci_label = any(
         is_mlx_only_path(path)
         and not (path.startswith(VOXT_PATH_PREFIX) and path.endswith(".md"))
@@ -238,7 +245,7 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     for workflow_name in selected_workflows & APPROVAL_GATED_WORKFLOWS:
         if workflow_name in {"Omni CI", "CPU CI", "XPU CI"} and not runs_omni_ci:
             continue
-        elif workflow_name == "Mac CI" and not triggers_mac_ci:
+        elif workflow_name == "Mac CI" and not runs_mac_ci_jobs:
             continue
         elif workflow_name == "Mac Metal CI" and not touches_mac_metal_paths:
             continue

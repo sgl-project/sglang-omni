@@ -543,24 +543,51 @@ def test_handle_approve_ci_matches_strict_pr_number_and_prefers_surviving_run(
 
 
 @pytest.mark.parametrize(
-    ("full_rerun_workflows", "only_approval_skipped"),
+    ("workflow_name", "path", "full_rerun_workflows", "only_approval_skipped"),
     [
-        (None, True),
-        (frozenset({"Omni CI"}), False),
+        ("Omni CI", ".github/workflows/omni-ci.yaml@refs/heads/main", None, True),
+        (
+            "Omni CI",
+            ".github/workflows/omni-ci.yaml@refs/heads/main",
+            frozenset({"Omni CI"}),
+            False,
+        ),
+        ("Mac CI", ".github/workflows/mac-ci.yaml@refs/heads/main", None, True),
+        (
+            "Mac CI",
+            ".github/workflows/mac-ci.yaml@refs/heads/main",
+            frozenset({"Mac CI"}),
+            False,
+        ),
     ],
-    ids=["approve_ci", "tag_and_rerun_ci"],
+    ids=[
+        "omni_approve_ci",
+        "omni_tag_and_rerun_ci",
+        "mac_approve_ci",
+        "mac_tag_and_rerun_ci",
+    ],
 )
 def test_rerun_matching_workflows_prefers_pull_request_target_over_legacy_pull_request(
     slash_module: ModuleType,
+    workflow_name: str,
+    path: str,
     full_rerun_workflows: frozenset[str] | None,
     only_approval_skipped: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pull_request, _ = make_pull_request(pull_number=42)
-    target_run = FakeWorkflowRun(201, workflow_id=7, event="pull_request_target")
+    target_run = FakeWorkflowRun(
+        201,
+        workflow_id=7,
+        workflow_name=workflow_name,
+        path=path,
+        event="pull_request_target",
+    )
     legacy_run = FakeWorkflowRun(
         202,
         workflow_id=7,
+        workflow_name=workflow_name,
+        path=path,
         event="pull_request",
         conclusion="success",
         created_at=COMMENT_TIME,
@@ -585,6 +612,141 @@ def test_rerun_matching_workflows_prefers_pull_request_target_over_legacy_pull_r
         outcome.rerun_count == 1
     ), "pull_request_target run must be rerun once without also rerunning legacy pull_request"
     assert (target_run.full_reruns, legacy_run.full_reruns) == (1, 0)
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "skipped"])
+@pytest.mark.parametrize("approved", [False, True], ids=["unapproved", "approved"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/voxt-nightly.yaml",
+        ".github/workflows/voxt-nightly.yaml@refs/heads/main",
+    ],
+    ids=["plain_path", "pinned_ref"],
+)
+def test_legacy_voxt_nightly_pull_request_runs_refuse_reruns(
+    slash_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    conclusion: str,
+    approved: bool,
+    path: str,
+) -> None:
+    pull_request, _ = make_pull_request()
+    if approved:
+        pull_request.add_to_labels("ci-approved")
+    else:
+        pass
+    nightly_run = FakeWorkflowRun(
+        20,
+        workflow_id=5,
+        event="pull_request",
+        conclusion=conclusion,
+        workflow_name="Voxt Nightly",
+        path=path,
+        skipped_for_approval=False,
+    )
+    repository = FakeRepository({}, [nightly_run], pull_request)
+    monkeypatch.setattr(
+        sys.modules["pr_ci_approval"], "github_api_json", repository.github_api_json
+    )
+
+    outcome = slash_module.rerun_matching_workflows(repository, pull_request)
+
+    assert outcome.rerun_count == 0
+    assert (nightly_run.full_reruns, nightly_run.failed_reruns) == (0, 0)
+    assert nightly_run.name in outcome.rejected_workflows
+    assert any("Voxt Nightly" in reason for reason in outcome.rejection_reasons)
+
+
+def test_legacy_mac_ci_pull_request_failure_refuses_rerun_failed_ci_with_reason(
+    slash_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pull_request, comment = make_pull_request()
+    pull_request.add_to_labels("ci-approved")
+    mac_run = FakeWorkflowRun(
+        30,
+        workflow_id=6,
+        event="pull_request",
+        conclusion="failure",
+        workflow_name="Mac CI",
+        path=".github/workflows/mac-ci.yaml@refs/heads/main",
+        skipped_for_approval=False,
+    )
+    repository = FakeRepository({"maintainer": "write"}, [mac_run], pull_request)
+    monkeypatch.setattr(
+        sys.modules["pr_ci_approval"], "github_api_json", repository.github_api_json
+    )
+
+    reran = slash_module.handle_rerun_failed_ci(
+        repository,
+        pull_request,
+        comment,
+        {"can_rerun_failed_ci": True},
+    )
+
+    assert reran is False
+    assert (mac_run.full_reruns, mac_run.failed_reruns) == (0, 0)
+    assert comment.reactions == ["confused"]
+    assert len(pull_request.comments) == 1
+    assert "pull_request_target" in pull_request.comments[0]
+
+
+def test_legacy_mac_ci_pull_request_success_refuses_tag_and_rerun_ci_with_reason(
+    slash_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pull_request, comment = make_pull_request()
+    mac_run = FakeWorkflowRun(
+        31,
+        workflow_id=6,
+        event="pull_request",
+        conclusion="success",
+        workflow_name="Mac CI",
+        path=".github/workflows/mac-ci.yaml@refs/heads/main",
+        skipped_for_approval=False,
+    )
+    repository = FakeRepository({"maintainer": "write"}, [mac_run], pull_request)
+    repository.get_issue = lambda number: SimpleNamespace(
+        get_comment=lambda comment_id: comment
+    )
+    monkeypatch.setattr(
+        slash_module,
+        "Github",
+        lambda auth: SimpleNamespace(get_repo=lambda name: repository),
+    )
+    monkeypatch.setattr(
+        slash_module,
+        "load_permissions",
+        lambda username: (
+            {"can_tag_run_ci_label": True, "can_rerun_failed_ci": True}
+            if username == "maintainer"
+            else None
+        ),
+    )
+    monkeypatch.setattr(slash_module.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        sys.modules["pr_ci_approval"], "github_api_json", repository.github_api_json
+    )
+    for name, value in {
+        "REPO_FULL_NAME": repository.full_name,
+        "PR_NUMBER": "42",
+        "COMMENT_ID": "1",
+        "COMMENT_BODY": "/tag-and-rerun-ci mac",
+        "COMMENT_ACTION": "created",
+        "USER_LOGIN": "maintainer",
+        "ACTOR_LOGIN": "maintainer",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    slash_module.main()
+
+    assert "run-mac-ci" in pull_request.labels
+    assert "ci-approved" in pull_request.labels
+    assert (mac_run.full_reruns, mac_run.failed_reruns) == (0, 0)
+    assert comment.reactions == ["confused"]
+    assert len(pull_request.comments) == 1
+    assert "pull_request_target" in pull_request.comments[0]
 
 
 @pytest.mark.parametrize("command", ["/approve-ci", "/tag-and-rerun-ci unit-test"])
@@ -1053,3 +1215,17 @@ def test_mac_ci_gates_jobs_and_blocks_cache_writes_on_pull_request_target(
     )
     assert "'.github/workflows/mac-ci.yaml': 'Mac CI'" in cancel_raw
     assert '"Mac CI"' in cancel_raw
+    preflight_steps = {
+        step["name"]: step for step in mac_workflow["jobs"]["preflight"]["steps"]
+    }
+    for step_name in (
+        "Check PR CI approval",
+        "Skip unapproved PR",
+        "Check PR lint and mergeability",
+    ):
+        step_condition = str(preflight_steps[step_name].get("if", ""))
+        assert (
+            "has_native_runtime_changes == 'true'" in step_condition
+            and "has_voxt_helper_changes == 'true'" in step_condition
+            and "github.workflow != 'Mac CI'" in step_condition
+        ), step_name
