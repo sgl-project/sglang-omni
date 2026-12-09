@@ -1285,40 +1285,42 @@ class SessionGraphRunner(CoordinatorSessions):
         chunk: TimedChunk | OutputChunk,
     ) -> TimedChunk | OutputChunk:
         sources = graph.tentative_barge_in_sources
-        if sources is None or not isinstance(chunk.payload, dict):
+        payload = chunk.payload
+        if sources is None or not isinstance(payload, dict):
             return chunk
-        elif (
-            source_name == sources.speech_boundary_source
-            and control_type(chunk) == SPEECH_STARTED
-        ):
-            if target_name in (sources.transcript_source, graph.graph.reply_owner):
-                return chunk
-            else:
-                pass
-        elif (
-            source_name == sources.transcript_source
-            and chunk.format == TRANSCRIPT_FORMAT
-            and chunk.payload.get("is_final") is True
-        ):
-            if target_name == graph.graph.reply_owner:
-                return chunk
-            else:
-                pass
-        elif source_name == graph.graph.reply_owner and (
-            chunk.format == MESSAGES
-            or control_type(chunk) in (TURN_QUEUED, TURN_STARTED)
-        ):
-            pass
         else:
-            return chunk
-        if TENTATIVE_BARGE_IN_INTERNAL_FIELDS.isdisjoint(chunk.payload):
+            pass
+
+        reply_owner = graph.graph.reply_owner
+        should_strip = (
+            (
+                source_name == sources.speech_boundary_source
+                and control_type(chunk) == SPEECH_STARTED
+                and target_name not in (sources.transcript_source, reply_owner)
+            )
+            or (
+                source_name == sources.transcript_source
+                and chunk.format == TRANSCRIPT_FORMAT
+                and payload["is_final"]
+                and target_name != reply_owner
+            )
+            or (
+                source_name == reply_owner
+                and (
+                    chunk.format == MESSAGES
+                    or control_type(chunk) in (TURN_QUEUED, TURN_STARTED)
+                )
+            )
+        )
+
+        if not should_strip or TENTATIVE_BARGE_IN_INTERNAL_FIELDS.isdisjoint(payload):
             return chunk
         else:
             return replace(
                 chunk,
                 payload={
                     key: value
-                    for key, value in chunk.payload.items()
+                    for key, value in payload.items()
                     if key not in TENTATIVE_BARGE_IN_INTERNAL_FIELDS
                 },
             )

@@ -154,16 +154,14 @@ class ComponentSession:
         current = self.settings.node(self.name).component
         updated = settings.node(self.name).component
         context = self.tentative_barge_in_context
-        if context is not None:
-            if not settings.supports_tentative_barge_in_contract(
-                context["reply_owner"],
-                context["transcript_source"],
-            ):
-                raise ValueError(
-                    "component configuration must preserve the admitted tentative barge-in contract"
-                )
-            else:
-                pass
+        if context is not None and not settings.supports_tentative_barge_in_contract(
+            context["reply_owner"],
+            context["transcript_source"],
+        ):
+            raise ValueError(
+                "component configuration must preserve "
+                "the admitted tentative barge-in contract"
+            )
         else:
             pass
         if current != updated and self.is_speaking:

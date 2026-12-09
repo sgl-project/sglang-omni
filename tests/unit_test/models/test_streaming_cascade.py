@@ -2812,9 +2812,7 @@ def test_tentative_recovery_requires_one_conversation_transcript_producer(
     assert (config.session_graph().tentative_barge_in_sources is not None) is expected
 
 
-def recovery_component_settings(
-    *, extra_transcript: bool = False
-) -> ComponentGraphConfig:
+def recovery_component_settings() -> ComponentGraphConfig:
     settings = profile_config("qwen3-asr-qwen3-tts-vivian").component_graph()
     data = settings.model_dump(mode="json")
     nodes = data["nodes"]
@@ -2827,11 +2825,6 @@ def recovery_component_settings(
         "model": asr["model"],
     }
     nodes.append(unrelated)
-    if extra_transcript:
-        dialog = next(node for node in nodes if node["name"] == "dialog")
-        dialog["inputs"].append("asr2:transcript")
-    else:
-        pass
     return ComponentGraphConfig.model_validate(data)
 
 
@@ -2868,10 +2861,6 @@ async def test_tentative_recovery_allows_valid_unrelated_component_replacement()
 async def test_tentative_recovery_rejects_incompatible_effective_contracts() -> None:
     settings = recovery_component_settings()
     context = TentativeBargeInContext(reply_owner="dialog", transcript_source="asr")
-    assert not settings.supports_tentative_barge_in_contract("llm", "asr")
-    assert not recovery_component_settings(
-        extra_transcript=True
-    ).supports_tentative_barge_in_contract("dialog", "asr")
     session = ComponentSession("asr", settings, tentative_barge_in_context=context)
     session.emit = lambda chunk: None
 

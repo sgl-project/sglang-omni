@@ -32,6 +32,7 @@ from sglang_omni.proto.streams import (
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TEXT_DELTA,
+    TRANSCRIPT_FORMAT,
     TRUNCATE,
     TURN_DONE,
     TURN_EMPTY,
@@ -297,15 +298,23 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
 
         hold_dialog_inputs = True
         await session.audio(payload=b"\x01" * 640)
-        assert (
-            control_type(await asyncio.wait_for(output_controls.get(), 10))
-            == YIELD_OUTPUT
-        )
+        yield_event = await asyncio.wait_for(output_controls.get(), 10)
+        assert control_type(yield_event) == YIELD_OUTPUT
+        assert yield_event.turn == 1
         assert graph.held_turn == 1
-        assert any(
-            source == sources.speech_boundary_source
-            and control_type(chunk) == SPEECH_STARTED
+        await wait_until(
+            lambda: any(
+                source == sources.speech_boundary_source
+                and control_type(chunk) == SPEECH_STARTED
+                for source, chunk in held_dialog_inputs
+            ),
+            timeout=10,
+        )
+        boundary_start = next(
+            chunk
             for source, chunk in held_dialog_inputs
+            if source == sources.speech_boundary_source
+            and control_type(chunk) == SPEECH_STARTED
         )
 
         camera = b"\xff\xd8 false barge frame"
@@ -323,24 +332,25 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
         else:
             pass
         await session.audio()
-        if not confirmed:
-            boundary_start = next(
-                chunk
-                for source, chunk in held_dialog_inputs
-                if source == sources.speech_boundary_source
-                and control_type(chunk) == SPEECH_STARTED
-            )
-            false_final = next(
-                chunk
-                for source, chunk in held_dialog_inputs
-                if source == sources.transcript_source
-            )
-            assert false_final.payload["text"] == ""
-            assert false_final.payload["image"] == camera
-            assert false_final.payload[SPEECH_ID] == boundary_start.payload[SPEECH_ID]
-        else:
-            pass
         presentation_control = await asyncio.wait_for(output_controls.get(), 10)
+        await wait_until(
+            lambda: any(
+                source == sources.transcript_source
+                and chunk.format == TRANSCRIPT_FORMAT
+                and chunk.payload["is_final"]
+                for source, chunk in held_dialog_inputs
+            ),
+            timeout=10,
+        )
+        final = next(
+            chunk
+            for source, chunk in held_dialog_inputs
+            if source == sources.transcript_source
+            and chunk.format == TRANSCRIPT_FORMAT
+            and chunk.payload["is_final"]
+        )
+        assert final.payload[SPEECH_ID] == boundary_start.payload[SPEECH_ID]
+
         if confirmed:
             assert control_type(presentation_control) == INTERRUPT
             assert 1 in graph.interrupted_output
@@ -349,7 +359,10 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
                 for output in session.outputs
             )
         else:
+            assert final.payload["text"] == ""
+            assert final.payload["image"] == camera
             assert control_type(presentation_control) == RESUME_OUTPUT
+            assert presentation_control.turn == 1
             assert graph.held_turn is None
             audio_before_resume = sum(
                 output.modality == AUDIO and output.turn == 1

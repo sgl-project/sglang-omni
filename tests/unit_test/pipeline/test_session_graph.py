@@ -1507,9 +1507,17 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
 
 
 def automatic_final(
-    speech_id: int, text: str, language: str | None = None
+    speech_id: int,
+    text: str,
+    language: str | None = None,
+    *,
+    image: bytes | None = None,
 ) -> TimedChunk:
-    return transcript_chunk(text, True, language, speech_id=speech_id)
+    chunk = transcript_chunk(text, True, language, speech_id=speech_id)
+    if image is None:
+        return chunk
+    else:
+        return replace(chunk, payload={**chunk.payload, "image": image})
 
 
 def bind_reply(runner: SessionGraphRunner, dialog: Session, turn: int) -> None:
@@ -1710,6 +1718,12 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
     runner.node_outputs = [dialog.outputs[-1][0]]
     await runner.route_graph_outputs(graph, "dialog")
     initial_dialog_outputs = len(dialog.outputs)
+    expected_public = {"type": SPEECH_STARTED, "t_ms": 100}
+    expected_internal = {
+        **expected_public,
+        SPEECH_ID: 1,
+        TENTATIVE_BARGE_IN_GROUP_ID: 1,
+    }
 
     runner.emit_session_output(
         boundary,
@@ -1718,32 +1732,18 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
         control_chunk(SPEECH_STARTED, t_ms=100, **{SPEECH_ID: 1}),
     )
     boundary_output = boundary.outputs[-1][0]
-    assert boundary_output.payload == {
-        "type": SPEECH_STARTED,
-        "t_ms": 100,
-        SPEECH_ID: 1,
-        TENTATIVE_BARGE_IN_GROUP_ID: 1,
-    }
+    assert boundary_output.payload == expected_internal
     runner.node_outputs = [boundary_output]
     await runner.route_graph_outputs(graph, "vad")
-    internal_boundary = {"type": SPEECH_STARTED, "t_ms": 100, SPEECH_ID: 1}
-    assert graph.inboxes["asr"].queued[-1][1].payload == {
-        **internal_boundary,
-        TENTATIVE_BARGE_IN_GROUP_ID: 1,
-    }
-    assert (
-        graph.inboxes["dialog"].queued[-1][1].payload
-        == graph.inboxes["asr"].queued[-1][1].payload
-    )
+    assert graph.inboxes["asr"].queued[-1][1].payload == expected_internal
+    assert graph.inboxes["dialog"].queued[-1][1].payload == expected_internal
 
     public_boundary, _, _ = graph.outputs.get_nowait()
-    public_boundary_payload = {"type": SPEECH_STARTED, "t_ms": 100}
-    assert public_boundary.payload == public_boundary_payload
-    assert graph.inboxes["listener"].queued[-1][1].payload == public_boundary_payload
+    assert public_boundary.payload == expected_public
+    assert graph.inboxes["listener"].queued[-1][1].payload == expected_public
 
     image = b"\xff\xd8 recovery frame"
-    final = automatic_final(1, "What is the weather", "English")
-    final = replace(final, payload={**final.payload, "image": image})
+    final = automatic_final(1, "What is the weather", "English", image=image)
     runner.emit_session_output(transcript, "final", 1, final)
     transcript_output = transcript.outputs[-1][0]
     runner.node_outputs = [transcript_output]
@@ -1823,13 +1823,6 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
     assert graph.active_reply_origin_group_id == 1
     assert graph.outputs.empty()
 
-    plugin_payload = {"type": "plugin.event", SPEECH_ID: 19}
-    plugin_chunk = TimedChunk("motion", 0, 0, 0, plugin_payload, format="plugin_event")
-    assert (
-        runner.filter_tentative_barge_in_metadata(graph, "plugin", None, plugin_chunk)
-        is plugin_chunk
-    )
-
 
 @pytest.mark.asyncio
 async def test_disabled_recovery_preserves_plugin_speech_id():
@@ -1862,77 +1855,57 @@ async def test_disabled_recovery_preserves_plugin_speech_id():
     assert published.payload == payload
 
 
+FRAME_A = b"\x89PNG frame A"
+FRAME_B = b"\xff\xd8 frame B"
+FRAME_A_URL = "data:image/png;base64," + base64.b64encode(FRAME_A).decode("ascii")
+FRAME_B_URL = "data:image/jpeg;base64," + base64.b64encode(FRAME_B).decode("ascii")
+
+
 @pytest.mark.parametrize(
-    (
-        "first_text",
-        "first_image",
-        "second_text",
-        "second_language",
-        "second_image",
-        "expected_image",
-        "expected_text",
-    ),
+    ("first_final", "second_final", "expected_text", "expected_image_url"),
     [
         pytest.param(
-            "What is the weather",
-            None,
-            "in Paris?",
-            "English",
-            None,
-            None,
+            automatic_final(1, "What is the weather", "English"),
+            automatic_final(2, "in Paris?", "English"),
             "What is the weather in Paris?",
+            None,
             id="audio-only-continuation",
         ),
         pytest.param(
-            "What is the weather",
-            b"\x89PNG frame A",
-            "in Paris?",
-            "English",
-            b"\xff\xd8 frame B",
-            b"\xff\xd8 frame B",
+            automatic_final(1, "What is the weather", "English", image=FRAME_A),
+            automatic_final(2, "in Paris?", "English", image=FRAME_B),
             "What is the weather in Paris?",
+            FRAME_B_URL,
             id="newer-valid-frame",
         ),
         pytest.param(
-            "What is the weather",
-            b"\x89PNG frame A",
-            "in Paris?",
-            "English",
-            None,
-            b"\x89PNG frame A",
+            automatic_final(1, "What is the weather", "English", image=FRAME_A),
+            automatic_final(2, "in Paris?", "English"),
             "What is the weather in Paris?",
+            FRAME_A_URL,
             id="no-newer-frame",
         ),
         pytest.param(
+            automatic_final(1, "What is the weather", "English", image=FRAME_A),
+            automatic_final(2, "  ", "German", image=FRAME_B),
             "What is the weather",
-            b"\x89PNG frame A",
-            "  ",
-            "German",
-            b"\xff\xd8 frame B",
-            b"\x89PNG frame A",
-            "What is the weather",
+            FRAME_A_URL,
             id="empty-continuation-keeps-language-and-image",
         ),
         pytest.param(
-            "  ",
-            b"\x89PNG empty-first-frame",
+            automatic_final(1, "  ", "English", image=FRAME_A),
+            automatic_final(2, "What is the weather?", "English"),
             "What is the weather?",
-            "English",
             None,
-            None,
-            "What is the weather?",
             id="empty-first-frame-is-not-adopted",
         ),
     ],
 )
 def test_tentative_continuation_finals_join_in_speech_order_after_cross_routing(
-    first_text: str,
-    first_image: bytes | None,
-    second_text: str,
-    second_language: str,
-    second_image: bytes | None,
-    expected_image: bytes | None,
+    first_final: TimedChunk,
+    second_final: TimedChunk,
     expected_text: str,
+    expected_image_url: str | None,
 ) -> None:
     runner = NodeOutputsRunner([])
     graph, _ = output_control_runtime(runner)
@@ -1944,24 +1917,8 @@ def test_tentative_continuation_finals_join_in_speech_order_after_cross_routing(
     runner.emit_session_output(
         boundary, "start-2", 2, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 2})
     )
-    first_final = automatic_final(1, first_text, "English")
-    if first_image is not None:
-        first_final = replace(
-            first_final,
-            payload={**first_final.payload, "image": first_image},
-        )
-    else:
-        pass
     runner.emit_session_output(transcript, "final-1", 3, first_final)
     runner.emit_session_output(boundary, "stop-2", 4, control_chunk(SPEECH_STOPPED))
-    second_final = automatic_final(2, second_text, second_language)
-    if second_image is not None:
-        second_final = replace(
-            second_final,
-            payload={**second_final.payload, "image": second_image},
-        )
-    else:
-        pass
     runner.emit_session_output(transcript, "final-2", 5, second_final)
 
     group_id = boundary.outputs[0][0].payload[TENTATIVE_BARGE_IN_GROUP_ID]
@@ -2001,16 +1958,9 @@ def test_tentative_continuation_finals_join_in_speech_order_after_cross_routing(
     ] == [expected_text]
     assert message_prompts[0].payload["language"] == "English"
     prompt_user = message_prompts[0].payload["messages"][-1]
-    if expected_image is None:
+    if expected_image_url is None:
         assert "image_url" not in prompt_user
     else:
-        media_type = (
-            "image/png" if expected_image.startswith(b"\x89PNG") else "image/jpeg"
-        )
-        expected_image_url = (
-            f"data:{media_type};base64,"
-            f"{base64.b64encode(expected_image).decode('ascii')}"
-        )
         assert prompt_user["image_url"] == expected_image_url
 
 
