@@ -626,6 +626,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-haru">Native Full Duplex: Haru</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-qwen3-omni">Turn-Based: Qwen3-Omni</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-cascade">Streaming Cascade</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#priority-output-control">Priority output control</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connect-a-client">Connect a Client</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -1467,6 +1468,34 @@ hf<span class="w"> </span>download<span class="w"> </span>thinkingmachines/Inkli
 <p>Drama 3 runs on GPU 1 beside ASR and the aligner, where its default memory shares would hold about 70 GiB, so the profile gives its engine 0.55 and its vocoder 0.10. In that share the vocoder keeps its default incremental stream decoding only while one request of <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> frames still fits beside the stream state: with Drama 3’s default of 2048 it had room for 1,280 and fell back to overlap decoding, so the profile sets 1024, about 48 s of speech. In that share non-streaming requests replay the vocoder’s CUDA graphs only up to 128 frames, not 512; the cascade streams, so it does not use them. GPU 1 held 65 GiB during the Drama 3 conversations, against 24 GiB with Qwen3-TTS, and 68 GiB with MuseTalk, after a start that peaked at 72 GiB.</p>
 <p>Drama 3’s speech endpoint refuses <code class="docutils literal notranslate"><span class="pre">language</span></code> and reads the language from the text, so the <code class="docutils literal notranslate"><span class="pre">tts</span></code> node’s <code class="docutils literal notranslate"><span class="pre">language</span></code> is empty and no sentence carries the field. Drama 3 streams 44.1 kHz audio, which the service resamples to the 24 kHz that <code class="docutils literal notranslate"><span class="pre">openai_speech</span></code> asks for.</p>
 <p>On two H100s, one job ran this profile between two runs of the Qwen3-TTS profile, each with a fresh speech service and cascade, over 3 sessions of the same 8 recorded turns in English, Chinese or both. The analysis keeps only the turns before the first recording whose pause ends the turn early, because the client times later turns against the previous clip: 9 per run, 7 in English and 2 in both languages. With either engine the first audio came a median 1.01 to 1.08 s after the end of the user’s speech, 804 ms of it the server waiting for silence to end the turn. Turn by turn, Drama 3’s first audio came a median 2 ms after the mean of the two Qwen3-TTS runs, and 10 ms after the second run alone, whose ASR and chat stages ran faster than the first’s. The difference between the two Qwen3-TTS runs on the same turn has a standard deviation of 61 ms, so 9 turns reveal a penalty reliably only from about 70 ms. Drama 3’s first packet holds less than 300 ms of audio, so its first 300 ms of audio came a median 40 ms after Qwen3-TTS’s, later in 8 of the 9 turns. Drama 3’s speech service was ready after 170 s, against 105 s for Qwen3-TTS; an earlier start on another node took 250 s. Each engine also spoke the run’s 45 reply texts on its own, and Qwen3-ASR transcribed both alike: apart from numbers that the reply wrote in digits and Qwen3-ASR in words (once the reverse) and Chinese homophones, it misheard one English word of Qwen3-TTS and one Chinese character of Drama 3.</p>
+</section>
+<section id="priority-output-control">
+<h3>Priority output control<a class="headerlink" href="#priority-output-control" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/v1/realtime/capabilities</span></code> advertises <code class="docutils literal notranslate"><span class="pre">supports_priority_output_control</span></code>. It is available only for a reply-owned audio graph without plugin output. The setting is admission-only, defaults to off, and sends no extension events unless the first <code class="docutils literal notranslate"><span class="pre">session.update</span></code> opts in:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"session.update"</span><span class="p">,</span><span class="nt">"event_id"</span><span class="p">:</span><span class="s2">"cfg-1"</span><span class="p">,</span><span class="nt">"session"</span><span class="p">:{</span><span class="nt">"output_modalities"</span><span class="p">:[</span><span class="s2">"text"</span><span class="p">,</span><span class="s2">"audio"</span><span class="p">],</span><span class="nt">"sglang"</span><span class="p">:{</span><span class="nt">"priority_output_control"</span><span class="p">:</span><span class="kc">true</span><span class="p">}}}</span>
+</pre></div>
+</div>
+<p>Before using the extension, verify that <code class="docutils literal notranslate"><span class="pre">session.updated.session.sglang.priority_output_control</span></code> echoes <code class="docutils literal notranslate"><span class="pre">true</span></code> and that <code class="docutils literal notranslate"><span class="pre">session.updated.session.sglang.granted.supports_priority_output_control</span></code> is <code class="docutils literal notranslate"><span class="pre">true</span></code>. The server may then send these response-scoped events:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Event</p></th>
+<th class="head"><p>Client behavior</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sglang.output.pause</span></code></p></td>
+<td><p>Stop local playback consumption for this response while retaining already-queued and newly arriving PCM.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sglang.output.resume</span></code></p></td>
+<td><p>Continue that same response from its retained playback position.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sglang.output.stop</span></code></p></td>
+<td><p>Discard the response’s remaining queued PCM and reject later stale PCM for it.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>These server events do not replace <code class="docutils literal notranslate"><span class="pre">response.done</span></code>. They cannot recall bytes already sent or interrupt a websocket send already in progress. Speech-start, speech-stop and input-transcription events may overtake held reply output; the retained reply keeps its original order, and chunk metadata continues to describe emission order rather than a globally reordered sequence. Input EOS releases an unresolved hold so the graph can drain. A confirmed interrupt still drops the interrupted reply’s queued presentation. A canonical <code class="docutils literal notranslate"><span class="pre">response.done</span></code> with <code class="docutils literal notranslate"><span class="pre">status:</span> <span class="pre">cancelled</span></code> ends that response’s local hold even if no playback STOP arrived, and session close ends all local holds. <code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> interrupts the reply owner’s currently open response when its ordered control is processed. Clients should not send <code class="docutils literal notranslate"><span class="pre">sglang.output.*</span></code> events, and the browser demo does not enable or implement this extension.</p>
 </section>
 </section>
 <section id="connect-a-client">
@@ -4154,6 +4183,7 @@ interruption or reply-boundary detection to VoiceChat.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-haru">Native Full Duplex: Haru</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-qwen3-omni">Turn-Based: Qwen3-Omni</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-cascade">Streaming Cascade</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#priority-output-control">Priority output control</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connect-a-client">Connect a Client</a><ul class="pst-show_toc_level nav section-nav flex-column">
