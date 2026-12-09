@@ -189,6 +189,9 @@ final class VoxtUITests: XCTestCase {
     }
 
     func test8CancelledRecordingIsKeptAndRetried() {
+        // The keyboard's banner sits above every tab; Cancel must stay reachable under it.
+        turnOnReadyKeyboard()
+        XCTAssertTrue(app.buttons["keyboard.turnOff"].waitForExistence(timeout: 5), "the keyboard banner shows")
         let record = transcribeButton()
         startRecording(record)
         sleep(2)
