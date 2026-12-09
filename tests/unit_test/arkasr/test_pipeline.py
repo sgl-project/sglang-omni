@@ -35,8 +35,13 @@ from sglang_omni.models.arkasr.request_builders import build_suppressed_token_id
 from sglang_omni.models.arkasr.sglang_model import ArkasrForConditionalGeneration
 from sglang_omni.models.arkasr.stages import create_sglang_arkasr_executor
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
-from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
+from sglang_omni.scheduling.generation_batch_policy import (
+    CudaGraphBackend,
+    build_generation_batch_overrides,
+)
 from sglang_omni.speculative.dflash_draft import ReducedVocabularyDFlashWorker
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 
 
 def tiny_config():
@@ -1173,3 +1178,61 @@ def test_ark_encoder_layer_fp16_clamp():
     assert torch.isfinite(out_bf16).all()
     # bf16 values exceed the fp16 clamp ceiling -> proves no clamp was applied.
     assert out_bf16.abs().max().item() > clamp_value
+
+
+def test_arkasr_applies_platform_attention_defaults_on_consumer_rdna(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ArkASR delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
+    monkeypatch.setattr(
+        arkasr_builder, "get_visible_gpu_sm_version", lambda gpu_id: None
+    )
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1201")
+    builder = arkasr_builder.ArkasrEngineBuilder(
+        max_running_requests=32,
+        encoder_max_batch_size=8,
+        max_new_tokens=256,
+        enable_async_decode=True,
+        async_decode_min_batch_size=2,
+        mem_fraction_static=None,
+        mm_embedding_cache_size_bytes=0,
+        enable_torch_compile=False,
+        mm_attention_backend=None,
+        request_build_max_workers=8,
+        request_build_max_pending=32,
+        prefill_coalesce_requests=16,
+        prefill_coalesce_wait_ms=32.0,
+        prefill_coalesce_when_idle=True,
+        prefill_coalesce_requires_pending_builds=True,
+    )
+    builder.gpu_id = 1
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={
+            "attention_backend": "aiter",
+            "mm_attention_backend": "aiter_attn",
+            "enable_lean_attention": True,
+        },
+    )
+
+    assert overrides["attention_backend"] == "triton"
+    assert overrides["mm_attention_backend"] == "triton_attn"
+    assert overrides["enable_lean_attention"] is False
+    assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["mm_attention_backend"] == "aiter_attn"
+    assert explicit_overrides["enable_lean_attention"] is True
+    assert queried_gpu_ids == [1, 1]
+
+    builder.device = "cpu"
+    cpu_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    assert cpu_overrides.get("attention_backend") is None
+    assert cpu_overrides.get("mm_attention_backend") is None
+    assert cpu_overrides.get("enable_lean_attention") is None
+    assert queried_gpu_ids == [1, 1]

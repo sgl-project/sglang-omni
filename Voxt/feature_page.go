@@ -16,7 +16,6 @@ type featureUI struct {
 
 	asr, llm string
 	svcSeen  string
-	fallback string
 	lang     string
 
 	prompt      string
@@ -32,23 +31,32 @@ type featureUI struct {
 	endWord     keyRow
 }
 
-func featureSettings(c *ui.Context, state *featureViewState, actions featureActions, local *featureUI, tryActions tryCardActions) {
+func featurePage(c *ui.Context, state *featureViewState, actions featureActions, local *featureUI, tryActions tryCardActions) {
+	t := c.Theme()
+	columnPageHeader(c, state.Title, nil)
 	if state.RefreshRecording {
 		c.After(250 * time.Millisecond)
 	}
-	caption(c, state.Caption)
-	featureShortcuts(c, state.Feature, &state.Shortcuts, actions, local)
-	featureModels(c, state.Feature, &state.Models, actions, local)
-	switch state.Feature {
-	case "translate":
-		translateSettings(c, &state.Prompt, actions, local)
-	case "rewrite":
-		rewriteSettings(c, &state.Prompt, actions)
-	default:
-		trEnhance(c, &state.Models.Cleanup, actions)
+	left := func() {
+		caption(c, state.Caption)
+		featureShortcuts(c, state.Feature, &state.Shortcuts, actions, local)
+		featureModels(c, state.Feature, &state.Models, actions, local)
 	}
-	cardSetting(c, state.Prefix, state.Feature, &state.Prompt.Card, actions)
-	featureRules(c, state.Prefix, state.Feature, &state.Prompt.Rules, actions, local)
-	sectionTitle(c, i18n.T("Try it"))
-	tryCard(c, &state.Try, tryActions)
+	right := func() {
+		switch state.Feature {
+		case "translate":
+			translateSettings(c, &state.Prompt, actions, local)
+		case "rewrite":
+			rewriteSettings(c, &state.Prompt, actions)
+		default:
+			trEnhance(c, &state.Models.Cleanup, actions)
+		}
+		cardSetting(c, state.Prefix, state.Feature, &state.Prompt.Card, actions)
+		featureRules(c, state.Prefix, state.Feature, &state.Prompt.Rules, actions, local)
+		sectionTitle(c, i18n.T("Try it"))
+		tryCard(c, &state.Try, tryActions)
+	}
+	ui.Scroll(c.Key(state.Prefix + "-scroll")).Grow(1).MinHeight(0).Children(func() {
+		pageColumn(c).Gap(px(t, sp3)).Children(func() { left(); right() })
+	})
 }

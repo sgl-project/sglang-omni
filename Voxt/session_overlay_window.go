@@ -6,7 +6,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // overlayState owns the session overlay's native and current-frame state.
@@ -33,8 +33,12 @@ type overlayState struct {
 		textW          map[ovSized]ovMeasured
 		area           mygo.Rectangle
 		dragged        struct{ x, y int }
+		dragging       bool // the user is moving the window (overlayDragged)
 		cardDragged    struct{ x, y int }
 		cardDraggedSet bool
+		cardHover      bool // the pointer is over the answer card: its letter keys bind
+		pointerWatch   bool // cardHovered looks again where a still pointer is (watchCardPointer)
+		resize         cardResize
 		style          mygo.VibrancyStyle
 		passThrough    bool
 		reveal         bool
@@ -64,6 +68,7 @@ type overlayState struct {
 		textW       map[ovSized]ovMeasured
 		area        mygo.Rectangle
 		dragged     struct{ x, y int }
+		dragging    bool // as ov.dragging
 		style       mygo.VibrancyStyle
 		passThrough bool
 		reveal      bool
@@ -100,11 +105,11 @@ func (a *app) later(delay time.Duration, fn func()) {
 func (a *app) overlayModeNow() overlayMode {
 	snapshot := a.sess
 	live := snapshot.State.Live() && !snapshot.Try
-	// A Transcribe leaves the card on screen (wall 116): the card keeps
+	// A run without a card leaves the card on screen (wall 116, 177): the card keeps
 	// the overlay window, the session's pill gets its own (pillModeNow).
 	// A session without a card keeps the empty card, for its session row.
 	haveCard := a.answer.open || a.bgVisible() || a.emptyCard && !a.box.open
-	card := haveCard && (!live || a.cardSessionLive() || a.bgVisible() || snapshot.Kind == store.KindTranscribe)
+	card := haveCard && (!live || a.cardSessionLive() || a.bgVisible() || a.leavesCard(snapshot.Kind, snapshot.Try))
 	switch {
 	case a.notice != nil && a.notice.over:
 		return ovNotice
@@ -129,12 +134,12 @@ func (a *app) overlayModeNow() overlayMode {
 }
 
 // pillModeNow is what the session pill's own window shows (wall 116):
-// a Transcribe session's pill or a notice while the card holds the
+// a card-less session's pill or a notice while the card holds the
 // overlay window. The card's own session (its recording, its streaming
 // answer, whatever its kind) already shows in the card, never here.
 func (a *app) pillModeNow(main overlayMode) overlayMode {
 	snapshot := a.sess
-	if live := snapshot.State.Live() && !snapshot.Try; live && main != ovRecording && main != ovWorking && snapshot.Kind == store.KindTranscribe {
+	if live := snapshot.State.Live() && !snapshot.Try; live && main != ovRecording && main != ovWorking && a.leavesCard(snapshot.Kind, false) {
 		switch {
 		case snapshot.State == session.Delivering:
 			return ovHidden
@@ -265,6 +270,7 @@ func (a *app) overlaySync() {
 		a.ov.mode, a.ov.shown = mode, false
 		a.ov.live.id, a.ov.live.w = "", 0
 		a.ov.dragged.x, a.ov.dragged.y = 0, 0
+		a.ov.dragging = false
 		if was {
 			a.overlayFadeOut()
 		}
@@ -274,6 +280,7 @@ func (a *app) overlaySync() {
 	if !was {
 		a.ov.area = a.overlayArea()
 	}
+	a.overlayDragged()
 	width, height := a.overlayFace(mode)
 	frame := a.overlayFrame(mode, width, height)
 	defer a.syncLangMenu()
@@ -340,7 +347,9 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Radius = faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h)
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay)
 	model.Palette = a.prefs.Appearance.Palette
+	model.DarkFace = a.prefs.Overlay.Dark
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
+	model.AlignLeft = a.prefs.Overlay.Align == settings.AlignLeft
 	model.Top = a.prefs.Overlay.Position == "top"
 	model.Reveal, model.Measured = a.ov.reveal, a.ov.textW
 	return model
@@ -349,6 +358,12 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	frame, area := layout.Frame(a.ov.area, a.prefs.Overlay, width, height), a.ov.area
 	frame.X, frame.Y = frame.X+a.ov.dragged.x, frame.Y+a.ov.dragged.y
+	if a.ov.dragging {
+		return frame // the user's place: back on the screen once it is let go
+	}
+	if mode == ovAnswer && a.ov.resize.edges != 0 {
+		return a.ov.resize.resizedFrame(frame) // as dragging: on the screen once let go
+	}
 	if mode != ovAnswer {
 		return a.onScreen(frame, area) // the pill keeps its own place
 	}
@@ -370,18 +385,11 @@ func (a *app) onScreen(frame, area mygo.Rectangle) mygo.Rectangle {
 	return frame
 }
 
-func (a *app) overlayDragged() {
-	bounds := a.ov.win.ContentBounds()
-	if !a.ov.shown || bounds.X == a.ov.frame.X && bounds.Y == a.ov.frame.Y {
-		return
-	}
-	a.overlayDraggedTo(bounds)
-}
-
 func (a *app) overlayDraggedTo(bounds mygo.Rectangle) {
 	a.slotPin = nil
-	frame := layout.Frame(a.ov.area, a.prefs.Overlay, a.ov.w, a.ov.h)
-	a.ov.dragged.x, a.ov.dragged.y = bounds.X-frame.X, bounds.Y-frame.Y
+	x, y := layout.Place(a.ov.area, a.prefs.Overlay, bounds.Width, bounds.Height) // the window's own size: a resize may be on its way
+	a.ov.dragged.x, a.ov.dragged.y = bounds.X-x, bounds.Y-y
+	a.ov.frame.X, a.ov.frame.Y = bounds.X, bounds.Y
 	area := ovTestArea
 	if a.overlayNative() {
 		area = mygo.Screen.DisplayMatching(bounds).WorkArea
@@ -394,8 +402,6 @@ func (a *app) overlayDraggedTo(bounds mygo.Rectangle) {
 		anchor := layout.Frame(a.ov.area, a.prefs.Overlay, width, height)
 		a.ov.dragged.x, a.ov.dragged.y = bounds.X-anchor.X, bounds.Y-anchor.Y
 		a.overlayRestyle()
-	} else {
-		a.ov.frame.X, a.ov.frame.Y = bounds.X, bounds.Y
 	}
 	if a.ov.mode == ovAnswer {
 		a.saveCardDrag()
@@ -436,7 +442,7 @@ func (a *app) syncOverlayMaterial() {
 	if a.ov.win == nil {
 		return
 	}
-	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h))
+	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h), a.prefs.Overlay.Dark)
 	if style != a.ov.style {
 		a.ov.style = style
 		a.ov.win.SetVibrancyStyle(style)
@@ -478,8 +484,13 @@ func (a *app) overlayFadeOut() {
 	a.later(2*layout.FadeStep, hide)
 }
 
+// overlayFace is the face's size for mode. While the window is dragged a guessed
+// size waits for the measured one: each frame set holds the drag up.
 func (a *app) overlayFace(mode overlayMode) (int, int) {
-	width, height, _ := a.overlaySize(mode)
+	width, height, exact := a.overlaySize(mode)
+	if a.ov.dragging && !exact && mode == a.ov.mode && a.ov.w > 0 {
+		return a.ov.w, a.ov.h
+	}
 	return width, height
 }
 
@@ -488,8 +499,14 @@ func (a *app) overlayRestyle() {
 		a.boxSync()
 	}
 	if !a.ov.shown {
+		// note (luojiaxuan): The pill window can show without the card's: while the Rewrite box
+		// holds the card (overlaySync's).
+		if a.pill.shown {
+			a.pillOverlaySync(a.ov.mode)
+		}
 		return
 	}
+	a.overlayDragged()
 	a.refreshSessionOverlay(time.Now())
 	width, height := a.overlayFace(a.ov.mode)
 	frame := a.overlayFrame(a.ov.mode, width, height)
@@ -507,6 +524,21 @@ func (a *app) overlayRestyle() {
 	}
 	a.syncOverlayMaterial()
 	a.ov.win.Invalidate()
+}
+
+// note (luojiaxuan): overlayStyleChanged applies new overlay settings to every open overlay
+// window: the card, the Rewrite box and the pill (overlayRestyle), and the
+// meeting overlay and the meeting-detected card, whose blur takes the face's
+// radius and Colours when they sync. The meeting windows stay out of
+// overlayRestyle, which runs on every measured size.
+func (a *app) overlayStyleChanged() {
+	a.overlayRestyle()
+	if a.meetOvShown {
+		a.syncMeetingOverlay()
+	}
+	if a.ask.shown {
+		a.syncMeetingAsk()
+	}
 }
 
 // invalidatePaletteOverlays redraws the overlay windows in a new palette.

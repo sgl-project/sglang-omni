@@ -305,12 +305,9 @@ func ParseSummary(raw string) (Summary, error) {
 	return Summary{Title: "Transcript Summary", Body: body, GeneratedAt: time.Now()}, nil
 }
 
-type summaryPayload struct {
-	TranscriptSummary *struct {
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		Content string `json:"content"`
-	} `json:"transcript_summary"`
+// summaryBlock is the summary a model nests under "transcript_summary";
+// some put the to-dos in there too.
+type summaryBlock struct {
 	Title     string   `json:"title"`
 	Body      string   `json:"body"`
 	Content   string   `json:"content"`
@@ -319,40 +316,25 @@ type summaryPayload struct {
 	Todos     []string `json:"todos"`
 }
 
+type summaryPayload struct {
+	TranscriptSummary *summaryBlock `json:"transcript_summary"`
+	summaryBlock
+}
+
 func summaryFromPayload(p summaryPayload) Summary {
 	block := p.TranscriptSummary
-	title := pickText(blockTitle(block), p.Title)
-	body := pickText(blockBody(block), p.Body, p.Content)
-	todos := p.TodoList
-	if len(todos) == 0 {
-		todos = p.TodoItems
+	if block == nil {
+		block = &summaryBlock{}
 	}
-	if len(todos) == 0 {
-		todos = p.Todos
+	title := pickText(block.Title, p.Title)
+	body := pickText(block.Content, block.Body, p.Body, p.Content)
+	var todos []string
+	for _, list := range [][]string{p.TodoList, p.TodoItems, p.Todos, block.TodoList, block.TodoItems, block.Todos} {
+		if todos = cleanTodos(list); len(todos) > 0 {
+			break
+		}
 	}
-	return Summary{Title: title, Body: body, Todos: cleanTodos(todos)}
-}
-
-func blockTitle(b *struct {
-	Title   string `json:"title"`
-	Body    string `json:"body"`
-	Content string `json:"content"`
-}) string {
-	if b == nil {
-		return ""
-	}
-	return strings.TrimSpace(b.Title)
-}
-
-func blockBody(b *struct {
-	Title   string `json:"title"`
-	Body    string `json:"body"`
-	Content string `json:"content"`
-}) string {
-	if b == nil {
-		return ""
-	}
-	return pickText(b.Content, b.Body)
+	return Summary{Title: title, Body: body, Todos: todos}
 }
 
 func pickText(parts ...string) string {
@@ -386,12 +368,16 @@ func normalizeSummaryPayload(text string) string {
 			t = strings.TrimSpace(strings.Join(lines, "\n"))
 		}
 	}
-	if j := extractJSONObject(t); j != "" {
+	// Only JSON replaces the text: prose that mentions {braces} stays whole.
+	if j := extractJSONObject(t); j != "" && json.Valid([]byte(j)) {
 		return j
 	}
 	return t
 }
 
+// extractJSONObject returns the first {…} object in text. A model may
+// leave the last braces out ("flash" models do): an object still open at
+// the end of the text, outside a string, is closed.
 func extractJSONObject(text string) string {
 	start := strings.IndexByte(text, '{')
 	if start < 0 {
@@ -429,6 +415,9 @@ func extractJSONObject(text string) string {
 			}
 		}
 	}
+	if depth > 0 && !inString {
+		return strings.TrimRight(text[start:], " \t\r\n,") + strings.Repeat("}", depth)
+	}
 	return ""
 }
 
@@ -439,6 +428,13 @@ type SummaryChat interface {
 
 // GenerateSummary runs a hierarchical summary over transcriptRecord (Voxt 1.x flow).
 func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string) (Summary, error) {
+	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowMax, 1)
+}
+
+// generateSummary is GenerateSummary with windows of at most window runes
+// (settings.MeetingTuning.SummaryWindowRunes), together of a round's
+// requests at once (Config.together).
+func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window, together int) (Summary, error) {
 	if chat == nil {
 		return Summary{}, fmt.Errorf("meeting: no language model")
 	}
@@ -446,40 +442,46 @@ func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLangua
 	if transcriptRecord == "" {
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
-	units := SummaryWindows(transcriptRecord, summaryWindowMax)
+	units := SummaryWindows(transcriptRecord, window)
 	if len(units) == 0 {
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
 	for {
-		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units)
+		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together)
 		if err != nil {
 			return Summary{}, err
 		}
 		if len(outputs) == 1 {
 			return ParseSummary(outputs[0])
 		}
+		// At most half a window each, so two summaries share a request and
+		// every round halves them: a long summary in a small window would
+		// otherwise stay alone in its request round after round.
+		most := min(4000, max((window-2)/2, 1))
 		units = make([]string, len(outputs))
 		for i, o := range outputs {
 			r := []rune(strings.TrimSpace(o))
-			if len(r) > 4000 {
-				r = r[:4000]
+			if len(r) > most {
+				r = r[:most]
 			}
 			units[i] = string(r)
 		}
 	}
 }
 
-func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string) ([]string, error) {
-	groups := groupSummaryUnits(units, summaryWindowMax)
-	out := make([]string, 0, len(groups))
-	for _, group := range groups {
-		chunk := strings.Join(group, "\n\n")
-		prompt := RenderSummaryPrompt(template, mainLanguage, chunk)
+func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window, together int) ([]string, error) {
+	groups := groupSummaryUnits(units, window)
+	out := make([]string, len(groups))
+	errs := make([]error, len(groups))
+	llm.Together(len(groups), together, func(i int) {
+		prompt := RenderSummaryPrompt(template, mainLanguage, strings.Join(groups[i], "\n\n"))
 		resp, err := chat.Chat(ctx, llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}})
+		out[i], errs[i] = strings.TrimSpace(resp.Text), err
+	})
+	for _, err := range errs {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, strings.TrimSpace(resp.Text))
 	}
 	return out, nil
 }

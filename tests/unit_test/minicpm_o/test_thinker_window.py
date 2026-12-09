@@ -10,6 +10,7 @@ import pytest
 import torch
 from pydantic import ValidationError
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
+from sglang.srt.managers.schedule_batch import ReqKvInfo
 from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     NoOpMHATokenToKVPool,
@@ -47,7 +48,7 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
     tokenizer = Mock(unk_token_id=0, bad_token_ids=[])
     tokenizer.convert_tokens_to_ids.side_effect = dict(
         zip(REQUIRED_SPECIAL_TOKENS, range(1, len(REQUIRED_SPECIAL_TOKENS) + 1))
-    ).__getitem__
+    ).get
     # note (0xtoward): SGLang's RotaryEmbedding imports a vLLM kernel when no GPU is visible, so the tests build its cos_sin_cache rows.
     angles = torch.outer(
         torch.arange(8192, dtype=torch.float32),
@@ -273,7 +274,7 @@ def test_cut_moves_the_kept_kv_down_the_session_row(
         )
         for layer in range(2)
     ]
-    kv = SimpleNamespace(
+    kv = ReqKvInfo(
         req_pool_idx=0,
         cache_protected_len=0,
         kv_committed_len=100,

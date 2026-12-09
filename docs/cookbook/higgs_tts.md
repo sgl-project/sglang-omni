@@ -70,6 +70,17 @@ engine and vocoder share `pipeline` on the same GPU. Custom layouts that
 combine the CUDA encoder with another CUDA stage are rejected at configuration
 validation; CPU encoding does not have this restriction.
 
+## Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). Run the server from the repository root on one Ascend 910B so it can read the [voice cloning](#voice-cloning) clips in `docs/_static/audio`.
+
+```bash
+sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+```
+
 ## Synthesizing Speech
 
 ### Zero-shot

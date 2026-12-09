@@ -100,10 +100,6 @@ func featureFixtureScenarios() []meetingFixtureScenario {
 	noModels := featureFixtureBaseInput(hotkey.Transcribe)
 	noModels.ReadyASR, noModels.ShownASR, noModels.ReadyLLM = nil, nil, nil
 	add("feature-models-none", noModels)
-	fallback := featureFixtureBaseInput(hotkey.Translate)
-	fallback.ReadyLLM = append(fallback.ReadyLLM, local.Model{Kind: local.LLM, ID: "fixture-language-fallback", Name: "Fixture fallback language model"})
-	fallback.Settings.Features.Translate.Fallback = "fixture-language-fallback"
-	add("feature-models-fallback", fallback)
 	speechModel, _ := models.Lookup(models.ASRAccurate)
 	modelDownload := featureFixtureBaseInput(hotkey.Transcribe)
 	modelDownload.ASRStatus = featureModelStatusInput{Model: &speechModel}

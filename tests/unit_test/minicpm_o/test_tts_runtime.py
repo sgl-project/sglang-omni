@@ -201,6 +201,7 @@ def test_speech_unit_pcm_and_final_markers(
             "codec_tokens": [1] * (2 * CODEC_CHUNK_SIZE),
             "speech_turn_start": False,
             "text": "hello",
+            "delegates": ["weather in Nanjing"],
             "is_speech_cut": True,
             "is_listen": False,
         },
@@ -221,6 +222,8 @@ def test_speech_unit_pcm_and_final_markers(
     chunks = [chunk for chunk, _ in outputs]
     assert b"".join(chunk.payload["pcm"] for chunk in chunks) == bytes(600)
     assert "".join(chunk.payload["text"] for chunk in chunks) == "hello"
+    assert all(not chunk.payload["delegates"] for chunk in chunks[:-1])
+    assert chunks[-1].payload["delegates"] == ["weather in Nanjing"]
     assert [chunk.seq for chunk in chunks] == [1] * len(chunks)
     assert all(chunk.turn == 0 for chunk in chunks)
     assert sum(chunk.duration_ms for chunk in chunks) == pytest.approx(12.5)

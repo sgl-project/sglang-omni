@@ -18,8 +18,14 @@ from sglang_omni.proto.session import (
     SessionLimits,
     TimedChunk,
 )
+from sglang_omni.proto.streams import PluginPort
 from sglang_omni.serve.realtime.constants import CLOSE_REASON_INTERNAL
-from sglang_omni.serve.realtime.output import AudioDelta, OutputEvent, TurnFailure
+from sglang_omni.serve.realtime.output import (
+    AudioDelta,
+    OutputEvent,
+    PluginChunk,
+    TurnFailure,
+)
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.task_cleanup import cancel_local_tasks
 from sglang_omni.serve.realtime.types import (
@@ -71,6 +77,7 @@ class CoordinatorAdapter(InteractionAdapter):
         atomic_consumption: bool = False,
         deliver_partial_audio: bool = False,
         limits: SessionLimits | None = None,
+        plugin_output_ports: tuple[PluginPort, ...] = (),
     ) -> None:
         if not atomic_consumption:
             raise ValueError("a producer atomic-consumption contract is required")
@@ -79,6 +86,9 @@ class CoordinatorAdapter(InteractionAdapter):
         self.client = client
         self.request_builder = request_builder
         self.output_converter = output_converter
+        self.plugin_outputs = {
+            (port.modality, port.format) for port in plugin_output_ports
+        }
         self.input_sample_rate_hz = input_sample_rate_hz
         self.limits = limits or SessionLimits()
         self.cleanup_timeout_s = self.limits.operation_timeout_s
@@ -132,8 +142,17 @@ class CoordinatorAdapter(InteractionAdapter):
                 if self.is_closing:
                     return
                 elif (
+                    output.kind == "data"
+                    and (output.modality, output.format) in self.plugin_outputs
+                ):
+                    # Note (Junnan Li): A node downstream of the input node publishes after the unit's input_done under a later seq, so its chunks bypass the reply. An empty eos chunk only ends its stream, which sglang.output_chunk cannot carry.
+                    if output.payload or not output.eos:
+                        await self.output_sink(PluginChunk.from_output(output, None))
+                    else:
+                        pass
+                elif (
                     self.active_unit is None
-                    or output.input_seq != self.active_unit.index
+                    or output.input_seq != self.active_unit.pipeline_sequence
                 ):
                     continue
                 elif output.kind == "input_done":
@@ -206,11 +225,15 @@ class CoordinatorAdapter(InteractionAdapter):
             pass
         self.active_unit = unit
         self.unit_completion = asyncio.get_running_loop().create_future()
+        start_ms = samples_to_ms(unit.start_sample, self.input_sample_rate_hz)
+        end_ms = samples_to_ms(
+            unit.start_sample + unit.real_samples, self.input_sample_rate_hz
+        )
         timed_chunk = TimedChunk(
             "audio",
-            samples_to_ms(unit.start_sample, self.input_sample_rate_hz),
-            samples_to_ms(unit.real_samples, self.input_sample_rate_hz),
-            unit.index,
+            start_ms,
+            end_ms - start_ms,
+            unit.pipeline_sequence,
             (
                 unit.pcm
                 if not unit.images
