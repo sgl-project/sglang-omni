@@ -555,7 +555,10 @@ class ComponentGraphConfig(BaseModel):
         return next(node for node in self.nodes if node.name == name)
 
     def supports_tentative_barge_in_contract(
-        self, reply_owner: str, transcript_source: str
+        self,
+        reply_owner: str,
+        transcript_source: str,
+        reply_admission_target: str | None = None,
     ) -> bool:
         """Whether effective component settings retain admitted recovery roles."""
         dialog = self.node(reply_owner)
@@ -566,7 +569,17 @@ class ComponentGraphConfig(BaseModel):
             return False
         else:
             pass
-        return self.transcript_sources(reply_owner) == [transcript_source]
+        if self.transcript_sources(reply_owner) != [transcript_source]:
+            return False
+        else:
+            pass
+        if (
+            reply_admission_target is not None
+            and self.node(reply_admission_target).component.kind != "openai_speech"
+        ):
+            return False
+        else:
+            return True
 
     def transcript_sources(
         self,
@@ -962,9 +975,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             return None
         else:
             pass
-        interrupt_targets = {
-            target for target, _ in graph.control_targets(dialog, INTERRUPT)
-        }
+        interrupt_controls = graph.control_targets(dialog, INTERRUPT)
+        interrupt_targets = {target for target, _ in interrupt_controls}
         if not audio_sources <= interrupt_targets:
             return None
         else:
@@ -987,7 +999,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                 pass
             speech_inputs = graph.nodes[name].edges()
             dialog_formats = speech_inputs.get(dialog, frozenset())
-            tool_call_route = dialog_formats is not None and TOOL_CALL in dialog_formats
+            tool_call_route = dialog_formats is None or TOOL_CALL in dialog_formats
             chat_text_route = any(
                 chat_source in speech_inputs
                 and (
@@ -1038,7 +1050,9 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         admission_target = sources.reply_admission_target
         if (
             admission_target is not None
-            and settings.node(admission_target).component.kind != "openai_speech"
+            and not settings.supports_tentative_barge_in_contract(
+                reply_owner, sources.transcript_source, admission_target
+            )
         ):
             return replace(sources, reply_admission_target=None)
         else:

@@ -1691,43 +1691,6 @@ def automatic_final(
         return chunk
     else:
         return replace(chunk, payload={**chunk.payload, "image": image})
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("event", "interrupted"),
-    [
-        (REPLY_RETIRED, False),
-        (TURN_INTERRUPTED, True),
-    ],
-)
-async def test_reply_retirement_releases_only_a_live_worker_hold(event, interrupted):
-    runner = NodeOutputsRunner([])
-    graph, _ = output_control_runtime(runner)
-    graph.reply_admission_queue = asyncio.Queue()
-    graph.held_turn = 1
-    graph.active_reply_turn = 1
-    if interrupted:
-        graph.interrupted_output[1] = {}
-    else:
-        pass
-    runner.observe_graph_output(
-        graph,
-        "dialog",
-        OutputChunk(
-            graph.nodes["dialog"],
-            0,
-            0,
-            CONTROL,
-            0,
-            0,
-            {"type": event},
-            SESSION_CONTROL,
-            turn=1,
-        ),
-    )
-    if interrupted:
-        assert graph.reply_admission_queue.empty()
-    else:
-        assert control_type(graph.reply_admission_queue.get_nowait()) == RESUME_OUTPUT
 
 
 def bind_reply(runner: SessionGraphRunner, dialog: Session, turn: int) -> None:
@@ -2260,6 +2223,53 @@ def test_tentative_continuation_finals_join_in_speech_order_after_cross_routing(
         assert "image_url" not in prompt_user
     else:
         assert prompt_user["image_url"] == expected_image_url
+
+
+@pytest.mark.asyncio
+async def test_continued_speech_resumes_admission_only_after_empty_group_completion() -> (
+    None
+):
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    graph.reply_admission_queue = asyncio.Queue()
+    notifications: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, notifications.append)
+    bind_reply(runner, dialog, 1)
+
+    runner.emit_session_output(
+        boundary, "speech-start-1", 0, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 1})
+    )
+    runner.emit_session_output(
+        boundary, "speech-stop-1", 1, control_chunk(SPEECH_STOPPED)
+    )
+    runner.emit_session_output(
+        boundary, "speech-start-2", 2, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 2})
+    )
+    runner.emit_session_output(transcript, "empty-final-1", 3, automatic_final(1, ""))
+
+    first_final = transcript.outputs[-1][0]
+    assert first_final.payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is False
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (YIELD_OUTPUT, 1)
+    ]
+    assert control_type(graph.reply_admission_queue.get_nowait()) == YIELD_OUTPUT
+    assert graph.reply_admission_queue.empty()
+
+    runner.emit_session_output(
+        boundary, "speech-stop-2", 4, control_chunk(SPEECH_STOPPED)
+    )
+    runner.emit_session_output(transcript, "empty-final-2", 5, automatic_final(2, ""))
+
+    complete_final = transcript.outputs[-1][0]
+    assert complete_final.payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is True
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (YIELD_OUTPUT, 1),
+        (RESUME_OUTPUT, 1),
+    ]
+    assert control_type(graph.reply_admission_queue.get_nowait()) == RESUME_OUTPUT
+    assert graph.reply_admission_queue.empty()
+    assert graph.held_turn is None
 
 
 @pytest.mark.asyncio

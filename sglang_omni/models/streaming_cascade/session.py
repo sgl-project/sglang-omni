@@ -166,6 +166,7 @@ class ComponentSession:
         if context is not None and not settings.supports_tentative_barge_in_contract(
             context["reply_owner"],
             context["transcript_source"],
+            context.get("reply_admission_target"),
         ):
             raise ValueError(
                 "component configuration must preserve "

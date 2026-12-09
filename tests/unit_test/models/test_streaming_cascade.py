@@ -2872,9 +2872,7 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
 @pytest.mark.parametrize(
     ("profile", "speech_boundary_source", "admission_target"),
     [
-        pytest.param(
-            "qwen3-asr-qwen3-tts-vivian", "vad", "tts", id="standard-cascade"
-        ),
+        pytest.param("qwen3-asr-qwen3-tts-vivian", "vad", "tts", id="standard-cascade"),
         pytest.param(
             "qwen3-asr-inkling-2-mini-vivian-tts-tool",
             "vad",
@@ -3032,7 +3030,9 @@ async def test_tentative_recovery_allows_valid_unrelated_component_replacement()
         "asr2",
         settings,
         tentative_barge_in_context=TentativeBargeInContext(
-            reply_owner="dialog", transcript_source="asr"
+            reply_owner="dialog",
+            transcript_source="asr",
+            reply_admission_target="tts",
         ),
     )
     outputs: list[TimedChunk] = []
@@ -3055,9 +3055,14 @@ async def test_tentative_recovery_allows_valid_unrelated_component_replacement()
 @pytest.mark.asyncio
 async def test_tentative_recovery_rejects_incompatible_effective_contracts() -> None:
     settings = recovery_component_settings()
-    context = TentativeBargeInContext(reply_owner="dialog", transcript_source="asr")
+    context = TentativeBargeInContext(
+        reply_owner="dialog",
+        transcript_source="asr",
+        reply_admission_target="tts",
+    )
     session = ComponentSession("asr", settings, tentative_barge_in_context=context)
     session.emit = lambda chunk: None
+    assert not settings.supports_tentative_barge_in_contract("dialog", "asr", "asr")
 
     with pytest.raises(ValueError, match="admitted tentative barge-in contract"):
         await session.configure(
@@ -3074,6 +3079,25 @@ async def test_tentative_recovery_rejects_incompatible_effective_contracts() -> 
         )
 
     await session.close()
+
+    target_session = ComponentSession(
+        "tts", settings, tentative_barge_in_context=context
+    )
+    target_session.emit = lambda chunk: None
+    with pytest.raises(ValueError):
+        await target_session.configure(
+            control_chunk(
+                CONFIGURE,
+                nodes={
+                    "tts": {
+                        "kind": "openai_transcription",
+                        "base_url": "wss://127.0.0.1:8002",
+                        "model": "test-model",
+                    }
+                },
+            )
+        )
+    await target_session.close()
 
 
 @pytest.mark.asyncio
@@ -4665,20 +4689,34 @@ def test_a_sentence_whose_script_contradicts_the_session_is_tagged_by_its_script
 
 @pytest.mark.asyncio
 async def test_openai_speech_keeps_session_admission_across_replacement():
-    spec = {"kind": "openai_speech", **HTTP_SERVICE, "language": "auto"}
-    first = build(spec)
-    first.session_language = "Chinese"
-    first.enable_reply_admission()
-    await first.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=3))
-    replacement = build({**spec, "voice": "b"})
-    replacement.adopt(first)
-    assert replacement.sentence_language("1, 2, 3.") == "Chinese"
-    assert replacement.reply_admission_enabled
-    assert replacement.reply_admission_blocked(3)
-    await replacement.apply_reply_admission(control_chunk(RESUME_OUTPUT, turn=3))
-    assert not replacement.reply_admission_blocked(3)
-    await first.close()
-    await replacement.close()
+    settings = profile_config("qwen3-asr-qwen3-tts-vivian").component_graph()
+    context = TentativeBargeInContext(
+        reply_owner="dialog",
+        transcript_source="asr",
+        reply_admission_target="tts",
+    )
+    session = ComponentSession("tts", settings, tentative_barge_in_context=context)
+    outputs: list[TimedChunk] = []
+    session.emit = outputs.append
+    original = session.component
+    original.session_language = "Chinese"
+    session.start()
+    try:
+        await original.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=3))
+        await original.apply_reply_admission(control_chunk(INTERRUPT, turn=1))
+        await session.configure(control_chunk(CONFIGURE, nodes={"tts": {"voice": "b"}}))
+
+        replacement = session.component
+        assert replacement is not original
+        assert replacement.sentence_language("1, 2, 3.") == "Chinese"
+        assert replacement.reply_admission_blocked(1)
+        assert replacement.reply_admission_blocked(3)
+        assert control_type(outputs[-1]) == CONFIGURED
+        await replacement.apply_reply_admission(control_chunk(RESUME_OUTPUT, turn=3))
+        assert not replacement.reply_admission_blocked(3)
+        assert replacement.reply_admission_blocked(1)
+    finally:
+        await session.close()
 
 
 @pytest.mark.asyncio
