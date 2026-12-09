@@ -17,8 +17,10 @@ from sglang_omni.serve.realtime.output import (
     ResponseEvent,
     ResponseFinished,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     ResponseStatus,
+    ResponseTrace,
     TextDelta,
     TextFinished,
 )
@@ -41,7 +43,8 @@ def envelope_size_bytes(envelope: Envelope) -> int:
     if isinstance(event, AudioDelta):
         return math.ceil(len(event.pcm) / 3) * 4 + ENVELOPE_BYTES
     elif isinstance(
-        event, (TextDelta, TextFinished, ResponseFinished, InputTranscription)
+        event,
+        (TextDelta, TextFinished, ResponseFinished, ResponseScreen, InputTranscription),
     ):
         return len(event.text.encode()) + ENVELOPE_BYTES
     elif isinstance(event, FunctionCallFinished):
@@ -84,11 +87,12 @@ class OutputBuffer:
 
     def enqueue(self, envelope: Envelope) -> None:
         size_bytes = envelope_size_bytes(envelope)
-        if self.queued_bytes + size_bytes > self.limits.max_output_bytes:
+        if self.queued_bytes + size_bytes <= self.limits.max_output_bytes:
+            self.append_unbounded(envelope, size_bytes)
+        elif not isinstance(envelope.event, ResponseTrace):
             raise OutputBudgetError()
         else:
             pass
-        self.append_unbounded(envelope, size_bytes)
 
     def dequeue(self) -> Envelope | None:
         if not self.queued_envelopes:
@@ -134,6 +138,7 @@ class OutputBuffer:
                 TextFinished,
                 AudioDelta,
                 ResponseProgress,
+                ResponseScreen,
                 AudioFinished,
                 ResponseFinished,
                 FunctionCallFinished,
