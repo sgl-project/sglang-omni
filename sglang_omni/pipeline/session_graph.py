@@ -205,6 +205,7 @@ class SessionGraphRunner(CoordinatorSessions):
             node_name == sources.transcript_source
             and output.format == TRANSCRIPT_FORMAT
             and output.payload["is_final"]
+            and SPEECH_ID in output.payload
         ):
             payload = output.payload
             observation = policy.transcript_final(

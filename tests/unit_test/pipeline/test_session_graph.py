@@ -55,6 +55,7 @@ from sglang_omni.proto.session import (
 )
 from sglang_omni.proto.streams import (
     AUDIO,
+    COMMIT,
     CONFIGURE,
     CONTROL,
     IMAGE,
@@ -1359,6 +1360,47 @@ def attach_tentative_barge_in_sources(
         runner.graph_node_associations[identity] = (graph.session_identity, name)
         sources.append(session)
     return sources[0], sources[1]
+
+
+@pytest.mark.asyncio
+async def test_empty_commit_without_speech_identity_keeps_ordinary_final():
+    runner = NodeOutputsRunner([])
+    graph, _ = output_control_runtime(runner)
+    _, transcript = attach_tentative_barge_in_sources(runner, graph)
+
+    notifications: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, notifications.append)
+
+    recognizer = build(
+        {
+            "kind": "openai_transcription",
+            "base_url": "http://127.0.0.1:8002/v1",
+            "model": "test-model",
+        }
+    )
+    [final] = await drain(recognizer, [control_chunk(COMMIT)])
+
+    assert final.payload == {
+        "text": "",
+        "is_final": True,
+    }
+
+    runner.emit_session_output(
+        transcript,
+        "ordinary-final",
+        0,
+        final,
+    )
+
+    [accepted] = [output for output, _ in transcript.outputs]
+    assert accepted.payload == final.payload
+    assert not notifications
+
+    dialog = build({"kind": "dialog"})
+    dialog.tentative_barge_in = True
+    outputs = await drain(dialog, [output_chunk(accepted)])
+
+    assert [control_type(output) for output in outputs] == [TURN_QUEUED, TURN_EMPTY]
 
 
 @pytest.mark.asyncio
