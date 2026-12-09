@@ -8,6 +8,7 @@ import json
 import logging
 import struct
 import wave
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -21,6 +22,20 @@ PACKET_DURATION_SECONDS = 0.08
 PACKET_BYTES = int(INPUT_RATE_HZ * PACKET_DURATION_SECONDS) * BYTES_PER_SAMPLE
 PLAYBACK_BUFFER_SECONDS = 0.3
 MIN_AUDIO_PEAK_TO_PEAK = 128
+
+
+@asynccontextmanager
+async def timeout_after(seconds: float):
+    task = asyncio.current_task()
+    if task is None:
+        raise RuntimeError("timeout_after requires a running task")
+    handle = asyncio.get_running_loop().call_later(seconds, task.cancel)
+    try:
+        yield
+    except asyncio.CancelledError as exc:
+        raise TimeoutError(f"operation timed out after {seconds}s") from exc
+    finally:
+        handle.cancel()
 
 
 def require_audio_signal(label: str, pcm: bytes | bytearray) -> None:
@@ -108,7 +123,7 @@ async def replay(arguments: argparse.Namespace) -> None:
     loop = asyncio.get_running_loop()
 
     async with (
-        asyncio.timeout(arguments.timeout_seconds),
+        timeout_after(arguments.timeout_seconds),
         connect(realtime_url(arguments.url), max_size=16 * 1024 * 1024) as websocket,
     ):
         created = json.loads(await websocket.recv())
@@ -401,9 +416,16 @@ async def replay(arguments: argparse.Namespace) -> None:
                     pass
             raise RuntimeError("WebSocket closed before input drain and session.close")
 
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(send_audio())
-            tasks.create_task(receive_events())
+        tasks = {
+            asyncio.create_task(send_audio()),
+            asyncio.create_task(receive_events()),
+        }
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        for task in done:
+            task.result()
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
     if len(user_item_ids) != 2 or not all(
         transcripts.get(item_id) for item_id in user_item_ids

@@ -36,6 +36,36 @@ def plan_only_runner(max_batch=8, max_tokens_per_clip=780):
     return r
 
 
+def test_musa_capture_boundaries_use_static_attention_metadata(monkeypatch):
+    runner = object.__new__(Qwen3ASREncoderLayerStackGraphRunner)
+    runner.device = torch.device("cpu")
+    runner.max_seqlen = 8
+    runner.max_windows_for = lambda bucket: 2
+    monkeypatch.setattr(current_platform, "is_rocm", lambda: False)
+    monkeypatch.setattr(current_platform, "is_musa", lambda: True)
+
+    cu_seqlens, metadata = runner.capture_boundaries(8)
+
+    assert cu_seqlens.tolist() == [0, 4, 8]
+    assert metadata is not None
+    assert metadata.cu_seqlens is cu_seqlens
+    assert metadata.seq_lens.tolist() == [4, 4]
+    assert metadata.max_seqlen == 8
+
+
+def test_attention_mask_is_block_diagonal_per_window():
+    runner = object.__new__(Qwen3ASREncoderLayerStackGraphRunner)
+    runner.device = torch.device("cpu")
+
+    mask = runner.attention_mask([2, 3, 1])
+
+    expected = torch.zeros(1, 6, 6, dtype=torch.bool)
+    expected[0, 0:2, 0:2] = True
+    expected[0, 2:5, 2:5] = True
+    expected[0, 5:6, 5:6] = True
+    assert torch.equal(mask, expected)
+
+
 @pytest.mark.parametrize("total,windows", [(65, 1), (260, 4), (6240, 64), (104, 1)])
 def test_plan_invariants(total, windows):
     r = plan_only_runner()
@@ -112,7 +142,9 @@ def test_layer_stack_forwards_precomputed_attention_metadata():
     hidden_states = torch.zeros(8, 4)
     cu_seqlens = torch.tensor([0, 4, 8], dtype=torch.int32)
     attention_metadata = object()
+    attention_mask = torch.ones(1, 8, 8, dtype=torch.bool)
     runner.capture_attention_metadata = attention_metadata
+    runner.capture_attention_mask = attention_mask
 
     output = runner.layer_stack(hidden_states, cu_seqlens)
 
@@ -120,6 +152,7 @@ def test_layer_stack_forwards_precomputed_attention_metadata():
     assert seen["cu_seqlens"] is cu_seqlens
     assert seen["max_seqlen"] == 104
     assert seen["forward_metadata"] is attention_metadata
+    assert seen["attention_mask"] is attention_mask
 
 
 @pytest.fixture

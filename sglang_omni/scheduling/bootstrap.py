@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Protocol, TypedDict
 
 import torch
@@ -81,21 +82,27 @@ def init_sglang_cuda_graphs(
     model_worker: "ModelWorker",
 ) -> None:
     """Initialize SGLang graphs with Omni's prefill-embedding capture view."""
-    if not model_worker.enable_prefill_input_embeds:
-        # Required even when graphs are disabled: SGLang installs its eager
-        # phase runner from init_cuda_graphs().
-        model_worker.model_runner.init_cuda_graphs()
-    else:
-        model_config = model_worker.model_config
-        original_is_multimodal = model_config.is_multimodal
-        # Attention backends have already captured the model's real modality.
-        # Only the prefill graph runner needs this temporary view so it allocates
-        # the upstream input_embeds replay buffer.
-        model_config.is_multimodal = True
-        try:
+    graph_mode = (
+        torch.inference_mode()
+        if current_platform.is_musa() or current_platform.is_rocm()
+        else nullcontext()
+    )
+    with graph_mode:
+        if not model_worker.enable_prefill_input_embeds:
+            # Required even when graphs are disabled: SGLang installs its eager
+            # phase runner from init_cuda_graphs().
             model_worker.model_runner.init_cuda_graphs()
-        finally:
-            model_config.is_multimodal = original_is_multimodal
+        else:
+            model_config = model_worker.model_config
+            original_is_multimodal = model_config.is_multimodal
+            # Attention backends have already captured the model's real modality.
+            # Only the prefill graph runner needs this temporary view so it allocates
+            # the upstream input_embeds replay buffer.
+            model_config.is_multimodal = True
+            try:
+                model_worker.model_runner.init_cuda_graphs()
+            finally:
+                model_config.is_multimodal = original_is_multimodal
     if model_worker.speculative_worker is not None:
         model_worker.speculative_worker.init_cuda_graphs()
         if get_schedule().disable_overlap_schedule:

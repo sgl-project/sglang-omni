@@ -155,6 +155,7 @@ class Qwen3TTSModelRunner(ModelRunner):
     # Qwen3-TTS logit shaping
     # ------------------------------------------------------------------
 
+    @torch.inference_mode()
     def apply_codec_suppress_tokens(
         self, logits_output: LogitsProcessorOutput, requests: list[SchedulerRequest]
     ) -> None:
@@ -288,7 +289,11 @@ class Qwen3TTSModelRunner(ModelRunner):
             req_output = outputs[sched_req.request_id]
             # note (ratish): a middle prefill chunk samples at a prompt row; SGLang drops
             # that token, so it gives no frame, feedback or stream chunk either.
-            if sched_req.data.req.inflight_middle_chunks > 0 or req_output.data is None:
+            batch = scheduler_output.batch_data
+            is_middle_chunk = (
+                batch is not None and batch.chunked_req is sched_req.data.req
+            )
+            if is_middle_chunk or req_output.data is None:
                 continue
             else:
                 pass
@@ -304,10 +309,11 @@ class Qwen3TTSModelRunner(ModelRunner):
             sched_req.data.pending_feedback_queue.append(embeds_snap[row_idx])
 
     def finalize_skip_rids(self, scheduler_output: SchedulerOutput) -> set[str]:
+        batch = scheduler_output.batch_data
         return {
             sched_req.request_id
             for sched_req in scheduler_output.requests
-            if sched_req.data.req.inflight_middle_chunks > 0
+            if batch is not None and batch.chunked_req is sched_req.data.req
         }
 
     def sample_positions(

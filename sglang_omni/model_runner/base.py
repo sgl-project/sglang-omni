@@ -10,14 +10,14 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Mapping
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeAlias
 
 import torch
 from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
-from sglang.srt.utils.common import async_h2d, is_pin_memory_available
+from sglang.srt.utils.device import async_h2d, is_pin_memory_available
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.prefill_inputs import (
@@ -1355,40 +1355,46 @@ class ModelRunner(Generic[RequestDataInput]):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> torch.Tensor:
-        self.apply_codec_suppress_tokens(logits_output, requests)
-        self.process_sampling_logits(logits_output, requests)
-        self.install_sampling_seeds(forward_batch, requests)
-        wants_rollout_logprob = any(sr.data.return_logprob for sr in requests)
-        if wants_rollout_logprob:
-            self.enable_sampler_logprobs(forward_batch, len(requests))
-        else:
-            pass
-        next_token_ids = self.tp_worker.model_runner.sample(
-            logits_output, forward_batch
+        sampling_mode = (
+            torch.inference_mode()
+            if current_platform.is_musa() or current_platform.is_rocm()
+            else nullcontext()
         )
-        if wants_rollout_logprob:
-            try:
-                next_token_logprobs = logits_output.next_token_logprobs
-            except AttributeError as exc:
-                raise RuntimeError(
-                    "Sampler did not populate next_token_logprobs when "
-                    "return_logprob is enabled"
-                ) from exc
-            if next_token_logprobs is None:
-                raise RuntimeError(
-                    "Sampler did not populate next_token_logprobs when "
-                    "return_logprob is enabled"
+        with sampling_mode:
+            self.apply_codec_suppress_tokens(logits_output, requests)
+            self.process_sampling_logits(logits_output, requests)
+            self.install_sampling_seeds(forward_batch, requests)
+            wants_rollout_logprob = any(sr.data.return_logprob for sr in requests)
+            if wants_rollout_logprob:
+                self.enable_sampler_logprobs(forward_batch, len(requests))
+            else:
+                pass
+            next_token_ids = self.tp_worker.model_runner.sample(
+                logits_output, forward_batch
+            )
+            if wants_rollout_logprob:
+                try:
+                    next_token_logprobs = logits_output.next_token_logprobs
+                except AttributeError as exc:
+                    raise RuntimeError(
+                        "Sampler did not populate next_token_logprobs when "
+                        "return_logprob is enabled"
+                    ) from exc
+                if next_token_logprobs is None:
+                    raise RuntimeError(
+                        "Sampler did not populate next_token_logprobs when "
+                        "return_logprob is enabled"
+                    )
+                else:
+                    pass
+                self.record_rollout_logprobs(
+                    next_token_logprobs,
+                    next_token_ids,
+                    requests,
                 )
             else:
                 pass
-            self.record_rollout_logprobs(
-                next_token_logprobs,
-                next_token_ids,
-                requests,
-            )
-        else:
-            pass
-        return next_token_ids
+            return next_token_ids
 
     def process_sampling_logits(
         self, logits_output: LogitsProcessorOutput, requests: list[SchedulerRequest]

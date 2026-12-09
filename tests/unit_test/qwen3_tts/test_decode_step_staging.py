@@ -60,9 +60,7 @@ def step(ids: torch.Tensor):
     requests = [
         SimpleNamespace(
             request_id=f"r{row}",
-            data=Qwen3TTSSGLangRequestData(
-                req=SimpleNamespace(inflight_middle_chunks=0)
-            ),
+            data=Qwen3TTSSGLangRequestData(req=SimpleNamespace()),
         )
         for row in range(batch_size)
     ]
@@ -92,7 +90,9 @@ def test_collect_codes_stages_the_ids_before_the_predictor_runs():
         req.request_id: RequestOutput(req.request_id, data=int(ids[row]))
         for row, req in enumerate(requests)
     }
-    runner.post_process_outputs(result, SimpleNamespace(requests=requests), outputs)
+    runner.post_process_outputs(
+        result, SimpleNamespace(requests=requests, batch_data=None), outputs
+    )
     runner.model.output_codes.zero_()
     runner.model.output_embeds.zero_()
 
@@ -108,7 +108,6 @@ def test_collect_codes_stages_the_ids_before_the_predictor_runs():
 def test_a_middle_prefill_chunk_adds_no_frame_feedback_or_stream_chunk():
     ids = torch.tensor([7, 9], dtype=torch.long)
     result, forward_batch, requests = step(ids)
-    requests[0].data.req.inflight_middle_chunks = 1
 
     def code_predictor_forward(layer0_codes, hidden, semantic_positions=None):
         runner.model.output_codes[:2] = layer0_codes + torch.arange(3)
@@ -120,7 +119,11 @@ def test_a_middle_prefill_chunk_adds_no_frame_feedback_or_stream_chunk():
         req.request_id: RequestOutput(req.request_id, data=int(ids[row]))
         for row, req in enumerate(requests)
     }
-    runner.post_process_outputs(result, SimpleNamespace(requests=requests), outputs)
+    scheduler_output = SimpleNamespace(
+        requests=requests,
+        batch_data=SimpleNamespace(chunked_req=requests[0].data.req),
+    )
+    runner.post_process_outputs(result, scheduler_output, outputs)
 
     assert requests[0].data.output_codes == []
     assert len(requests[0].data.pending_feedback_queue) == 0
@@ -132,10 +135,13 @@ def test_a_middle_prefill_chunk_adds_no_frame_feedback_or_stream_chunk():
 
 def test_a_middle_prefill_chunk_does_not_advance_its_generation_step():
     _, _, requests = step(torch.tensor([7, 9], dtype=torch.long))
-    requests[1].data.req.inflight_middle_chunks = 2
     runner = Qwen3TTSModelRunner.__new__(Qwen3TTSModelRunner)
 
-    assert runner.finalize_skip_rids(SimpleNamespace(requests=requests)) == {"r1"}
+    scheduler_output = SimpleNamespace(
+        requests=requests,
+        batch_data=SimpleNamespace(chunked_req=requests[1].data.req),
+    )
+    assert runner.finalize_skip_rids(scheduler_output) == {"r1"}
 
 
 def test_lookahead_is_never_eligible():

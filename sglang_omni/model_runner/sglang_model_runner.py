@@ -568,32 +568,35 @@ class SGLModelRunner(ModelRunner):
         self,
         forward_batch: ForwardBatch,
         pp_proxy_tensors: PPProxyTensors | None,
-        reinit_attn_backend: bool = False,
-        split_forward_count: int = 1,
     ) -> ModelRunnerOutput:
-        if (
-            self.plain_decode_runner is not None
-            and forward_batch.forward_mode.is_decode()
-            and forward_batch.spec_algorithm.is_none()
-        ):
-            forward_batch.attn_backend = self.plain_decode_runner.attn_backend
-            with forward_context(
-                ForwardContext(attn_backend=self.plain_decode_runner.attn_backend),
-                forward_batch=forward_batch,
+        # MUSA/ROCm graph capture uses inference mode so predictor graphs and
+        # SGLang's graphs can coexist. Their replay buffers are inference
+        # tensors, so every replay must run in the same mode.
+        forward_mode = (
+            torch.inference_mode()
+            if current_platform.is_musa() or current_platform.is_rocm()
+            else contextlib.nullcontext()
+        )
+        with forward_mode:
+            if (
+                self.plain_decode_runner is not None
+                and forward_batch.forward_mode.is_decode()
+                and forward_batch.spec_algorithm.is_none()
             ):
-                return self.plain_decode_runner._forward_raw(  # noqa: leading-underscore  # native forward interface
+                forward_batch.attn_backend = self.plain_decode_runner.attn_backend
+                with forward_context(
+                    ForwardContext(attn_backend=self.plain_decode_runner.attn_backend),
+                    forward_batch=forward_batch,
+                ):
+                    return self.plain_decode_runner._forward_raw(  # noqa: leading-underscore  # native forward interface
+                        forward_batch,
+                        pp_proxy_tensors,
+                    )
+            else:
+                return super()._forward_raw(  # noqa: leading-underscore  # native forward interface
                     forward_batch,
                     pp_proxy_tensors,
-                    reinit_attn_backend,
-                    split_forward_count,
                 )
-        else:
-            return super()._forward_raw(  # noqa: leading-underscore  # native forward interface
-                forward_batch,
-                pp_proxy_tensors,
-                reinit_attn_backend,
-                split_forward_count,
-            )
 
     def __init__(
         self,

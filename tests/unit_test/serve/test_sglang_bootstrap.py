@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
+import torch
 from sglang.srt.runtime_context import get_context
 
 from sglang_omni.model_runner import model_worker as model_worker_module
@@ -329,21 +330,27 @@ def test_a_construction_that_failed_after_publishing_is_not_retried(
         published.restore()
 
 
-def test_cuda_graph_init_scopes_prefill_embedding_capture_flag() -> None:
+def test_cuda_graph_init_scopes_prefill_embedding_capture_flag(monkeypatch) -> None:
     model_config = SimpleNamespace(is_multimodal=False)
     capture_values: list[bool] = []
+    inference_modes: list[bool] = []
+    monkeypatch.setattr(bootstrap.current_platform, "is_musa", lambda: True)
     model_worker = SimpleNamespace(
         speculative_worker=None,
         model_config=model_config,
         enable_prefill_input_embeds=True,
         model_runner=SimpleNamespace(
-            init_cuda_graphs=lambda: capture_values.append(model_config.is_multimodal)
+            init_cuda_graphs=lambda: (
+                capture_values.append(model_config.is_multimodal),
+                inference_modes.append(torch.is_inference_mode_enabled()),
+            )
         ),
     )
 
     bootstrap.init_sglang_cuda_graphs(model_worker)
 
     assert capture_values == [True]
+    assert inference_modes == [True]
     assert model_config.is_multimodal is False
 
 
