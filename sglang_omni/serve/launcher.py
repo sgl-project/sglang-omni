@@ -43,10 +43,7 @@ import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from sglang.srt.entrypoints.server_utils import (
-    add_prometheus_middleware,
-    set_prometheus_multiproc_dir,
-)
+from sglang.srt.entrypoints.server_utils import set_prometheus_multiproc_dir
 from sglang.srt.utils.network import NetworkAddress
 
 from sglang_omni.client import Client
@@ -62,6 +59,7 @@ from sglang_omni.profiler.event_recorder import DEFAULT_FINALIZATION_TIMEOUT_SEC
 from sglang_omni.profiler.event_recorder import get_recorder as _get_event_recorder
 from sglang_omni.profiler.profiler_control import ProfilerControlClient
 from sglang_omni.proto.messages import StreamMessage
+from sglang_omni.serve.audio_metrics import OmniMetrics, create_omni_metrics
 from sglang_omni.serve.openai_api import ServerStatus, create_app
 from sglang_omni.serve.protocol import (
     DEFAULT_TTS_BATCH_MAX_ITEMS,
@@ -734,11 +732,13 @@ async def run_server(
     export_server_port(port)
     metrics_label_writes = metrics_label_engine_writes(pipeline_config)
     serves_metrics = bool(metrics_label_writes)
+    omni_metrics: OmniMetrics | None = None
     if serves_metrics:
         pipeline_config = apply_engine_writes(pipeline_config, metrics_label_writes)
         # note (wilsonzheng0327): each stage's scheduler writes its series to this directory,
         # so it must exist before the stage processes start and import prometheus_client.
         set_prometheus_multiproc_dir()
+        omni_metrics = create_omni_metrics()
     else:
         pass
 
@@ -849,12 +849,13 @@ async def run_server(
                 architectures=[pipeline_config.architecture],
                 audio_chunking=pipeline_config.resolved_audio_chunking,
                 interleaved_output=type(pipeline_config).interleaved_output,
+                audio_metrics=omni_metrics.audio if omni_metrics is not None else None,
             )
             profiler_dir = os.environ.get("SGLANG_TORCH_PROFILER_DIR")
             profiler_ctl = ProfilerControlClient(mp_runner.stage_control_endpoints)
             mount_profiler_routes(app, profiler_ctl, profiler_dir)
-            if serves_metrics:
-                add_prometheus_middleware(app)
+            if omni_metrics is not None:
+                omni_metrics.mount(app)
             else:
                 pass
             # Added last, and refused where a stage prefix reaches Omni's own routes.

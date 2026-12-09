@@ -533,6 +533,7 @@ class Client:
             mime_type=encoded_audio.mime_type,
             format=actual_format,
             sample_rate=encoded_audio.sample_rate,
+            duration_seconds=encoded_audio.duration_seconds,
             usage=last_chunk.usage if last_chunk else None,
             spec_tokens_details=last_chunk.spec_tokens_details if last_chunk else None,
             finish_reason=(
