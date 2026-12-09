@@ -4,14 +4,17 @@
 import asyncio
 import base64
 import io
+import logging
 import secrets
 import sys
 import wave
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 
+from sglang_omni.admission import SessionCapacityExhaustedError
 from sglang_omni.client.client import Client
 from sglang_omni.models.haru.config import (
     INPUT_FRAME_SAMPLES,
@@ -38,15 +41,20 @@ from sglang_omni.serve.realtime.output import (
     TextFinished,
     TurnFailure,
 )
+from sglang_omni.serve.realtime.reference_audio import MAX_REFERENCE_AUDIO_BYTES
 from sglang_omni.serve.realtime.schema import AudioReference, SessionConfiguration
 from sglang_omni.serve.realtime.types import (
     MAX_BUFFERED_INPUT_S,
     PCM16_BYTES_PER_SAMPLE,
     Capabilities,
+    InteractionAdapter,
     OutputSink,
+    ProtocolError,
     RuntimeLimits,
     Unit,
 )
+
+logger = logging.getLogger(__name__)
 
 # Note (Junnan Li): The widest seed HaruSampling accepts.
 SEED_BITS = 63
@@ -56,9 +64,9 @@ TURN_END_QUIET_FRAMES = 15
 QUIET_FRAME_RMS = 100
 
 
-def build_session_request(
+def session_params(
     pipeline_config: HaruPipelineConfig, session_config: SessionConfiguration
-) -> OmniRequest:
+) -> dict[str, object]:
     extension = session_config.get("sglang", {})
     sampling = HaruSampling.model_validate(
         {
@@ -66,11 +74,6 @@ def build_session_request(
             **extension.get("sampling", {}),
         }
     )
-    if sampling.seed is None:
-        # Note (Junnan Li): Chosen before the request is broadcast, so every tensor-parallel rank draws the same noise.
-        sampling.seed = secrets.randbits(SEED_BITS)
-    else:
-        pass
     params: dict[str, object] = {
         **sampling.model_dump(),
         "instructions": session_config.get(
@@ -87,11 +90,24 @@ def build_session_request(
         params["reference_audio"] = reference_audio.data
     else:
         pass
+    return params
+
+
+def build_session_request(
+    pipeline_config: HaruPipelineConfig, session_config: SessionConfiguration
+) -> OmniRequest:
+    params = session_params(pipeline_config, session_config)
+    if params["seed"] is None:
+        # Chosen before the request is broadcast so all tensor-parallel ranks use it.
+        params["seed"] = secrets.randbits(SEED_BITS)
+    else:
+        pass
     return OmniRequest(inputs=None, params=params)
 
 
 class HaruOutput:
     def __init__(self) -> None:
+        self.client_session_id: str | None = None
         self.response_id: str | None = None
         self.response_number = 0
         self.transcript = ""
@@ -114,8 +130,9 @@ class HaruOutput:
         events: list[OutputEvent] = []
         if self.response_id is None:
             identity = output.session_identity
+            session_id = self.client_session_id or identity.id
             self.response_id = (
-                f"{identity.id}-o{identity.open_index}-r{self.response_number}"
+                f"{session_id}-o{identity.open_index}-r{self.response_number}"
             )
             events.append(ResponseStarted(self.response_id))
         else:
@@ -219,6 +236,28 @@ class HaruRealtimeAdapter(CoordinatorAdapter):
         await super().process(Unit(index=0, start_sample=0, pcm=b"", real_samples=0))
         self.output_sink = emit
 
+    def attach(self, session_id: str, emit: OutputSink) -> None:
+        """Bind a prepared backend session and its buffered frame to a client."""
+        assert self.session_identity is not None
+        self.output_sink = emit
+        self.haru_output.client_session_id = session_id
+        old_id = self.haru_output.response_id
+        if old_id is None:
+            return
+        else:
+            pass
+        response_id = session_id + old_id.removeprefix(self.session_identity.id)
+        self.haru_output.response_id = response_id
+        for index, event in enumerate(self.initial_events):
+            if isinstance(event, ResponseStarted):
+                self.initial_events[index] = replace(event, response_id=response_id)
+            elif isinstance(event, (AudioDelta, TextDelta)):
+                self.initial_events[index] = replace(
+                    event, response_id=response_id, item_id=response_id + "-message"
+                )
+            else:
+                pass
+
     def startup_output(self) -> tuple[OutputEvent, ...]:
         if self.publish_first_frame:
             events = tuple(self.initial_events)
@@ -257,6 +296,226 @@ class HaruRealtimeAdapter(CoordinatorAdapter):
 WARM_UP_INSTRUCTIONS = " ".join(
     ["You are a friendly voice assistant who answers briefly."] * 30
 )
+
+
+class HaruWarmSessionPool:
+    """One prepared session for the configured reference, prompt and sampling."""
+
+    def __init__(self, client: Client, pipeline_config: HaruPipelineConfig) -> None:
+        self.client = client
+        self.pipeline_config = pipeline_config
+        self.lock = asyncio.Lock()
+        self.active = 0
+        self.prepared: HaruRealtimeAdapter | None = None
+        self.params: dict[str, object] | None = None
+        self.reference = self.read_reference(pipeline_config.warm_session_reference_wav)
+        self.refill_task: asyncio.Task[None] | None = None
+        self.refilling = False
+        self.stopping = False
+
+    def new_adapter(self) -> HaruRealtimeAdapter:
+        return HaruRealtimeAdapter(self.client, self.pipeline_config)
+
+    @staticmethod
+    def read_reference(filename: str | None) -> AudioReference | None:
+        if filename is None:
+            return None
+        else:
+            pass
+        with Path(filename).open("rb") as stream:
+            audio = stream.read(MAX_REFERENCE_AUDIO_BYTES + 1)
+        if len(audio) > MAX_REFERENCE_AUDIO_BYTES:
+            raise ValueError("Haru warm-session reference exceeds the audio size limit")
+        else:
+            pass
+        return AudioReference(
+            media_type="audio/wav", data=base64.b64encode(audio).decode()
+        )
+
+    def resolve_reference(self, config: SessionConfiguration) -> SessionConfiguration:
+        extension = config.get("sglang", {})
+        if "voice" not in extension:
+            return config
+        else:
+            pass
+        if (
+            self.reference is None
+            or extension["voice"] != self.pipeline_config.warm_session_voice
+        ):
+            raise ProtocolError(
+                "not_applicable", "voice is unavailable", "session.sglang.voice"
+            )
+        else:
+            pass
+        if "reference_audio" in extension or "tts_reference_audio" in extension:
+            raise ProtocolError(
+                "invalid_request",
+                "choose a voice or a reference WAV",
+                "session.sglang.voice",
+            )
+        else:
+            pass
+        return {**config, "sglang": {**extension, "reference_audio": self.reference}}
+
+    async def prepare(self, limits: RuntimeLimits) -> None:
+        assert self.reference is not None
+        config: SessionConfiguration = {
+            "audio": {
+                "input": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE_HZ}}
+            },
+            "sglang": {"reference_audio": self.reference},
+        }
+        adapter = self.new_adapter()
+        adapter.set_limits(limits)
+
+        async def record_failure(event: OutputEvent, unit: Unit | None = None) -> None:
+            if isinstance(event, TurnFailure):
+                logger.warning("Prepared Haru session failed: %s", event.message)
+            else:
+                pass
+
+        try:
+            await adapter.open(
+                "haru-prepared-" + secrets.token_hex(16), config, record_failure
+            )
+        except BaseException:
+            await adapter.close()
+            raise
+        self.params = session_params(self.pipeline_config, config)
+        self.prepared = adapter
+        logger.info("Prepared Haru warm session")
+
+    async def acquire(
+        self, config: SessionConfiguration, fallback: HaruRealtimeAdapter
+    ) -> HaruRealtimeAdapter:
+        params = session_params(self.pipeline_config, config)
+        async with self.lock:
+            if self.active >= self.pipeline_config.max_sessions:
+                raise SessionCapacityExhaustedError("Haru has no free session slots")
+            else:
+                pass
+            if self.refill_task is not None and not self.refilling:
+                self.refill_task.cancel()
+                self.refill_task = None
+            else:
+                pass
+            prepared = self.prepared
+            if prepared is not None:
+                usable = not prepared.is_closing and prepared.reader_error is None
+                if (
+                    usable
+                    and self.params == params
+                    and prepared.limits == fallback.limits
+                ):
+                    self.prepared = None
+                    self.active += 1
+                    logger.info("Claimed Haru warm session")
+                    return prepared
+                else:
+                    pass
+                if not usable or self.active >= self.pipeline_config.max_sessions - 1:
+                    await prepared.close()
+                    self.prepared = None
+                else:
+                    pass
+            else:
+                pass
+            self.active += 1
+            return fallback
+
+    def release(self, limits: RuntimeLimits) -> None:
+        self.active -= 1
+        delay = self.pipeline_config.warm_session_refill_idle_s
+        if (
+            delay is not None
+            and self.active == 0
+            and self.prepared is None
+            and self.refill_task is None
+            and not self.stopping
+        ):
+            self.refill_task = asyncio.create_task(self.refill_when_idle(delay, limits))
+        else:
+            pass
+
+    async def refill_when_idle(self, delay: float, limits: RuntimeLimits) -> None:
+        try:
+            await asyncio.sleep(delay)
+            async with self.lock:
+                if self.active != 0 or self.prepared is not None or self.stopping:
+                    return
+                else:
+                    pass
+                self.refilling = True
+                async with asyncio.timeout(limits.session_update_timeout_s):
+                    await self.prepare(limits)
+        except Exception:
+            logger.warning("Haru warm-session refill failed", exc_info=True)
+        finally:
+            if self.refill_task is asyncio.current_task():
+                self.refilling = False
+                self.refill_task = None
+            else:
+                pass
+
+    async def shutdown(self) -> None:
+        self.stopping = True
+        refill_task = self.refill_task
+        self.refill_task = None
+        if refill_task is not None:
+            refill_task.cancel()
+            await asyncio.gather(refill_task, return_exceptions=True)
+        else:
+            pass
+        prepared = self.prepared
+        self.prepared = None
+        if prepared is not None:
+            await prepared.close()
+        else:
+            pass
+
+
+class HaruPoolAdapter(InteractionAdapter):
+    def __init__(self, pool: HaruWarmSessionPool) -> None:
+        self.pool = pool
+        self.adapter = pool.new_adapter()
+        self.acquired = False
+        self.limits = RuntimeLimits()
+
+    def set_limits(self, limits: RuntimeLimits) -> None:
+        self.limits = limits
+        self.adapter.set_limits(limits)
+
+    async def open(
+        self, session_id: str, config: SessionConfiguration, emit: OutputSink
+    ) -> None:
+        fallback = self.adapter
+        config = self.pool.resolve_reference(config)
+        self.adapter = await self.pool.acquire(config, fallback)
+        self.acquired = True
+        if self.adapter is fallback:
+            await fallback.open(session_id, config, emit)
+        else:
+            self.adapter.attach(session_id, emit)
+
+    def startup_output(self) -> tuple[OutputEvent, ...]:
+        return self.adapter.startup_output()
+
+    async def process(self, unit: Unit) -> int:
+        return await self.adapter.process(unit)
+
+    async def cancel(self) -> None:
+        await self.adapter.cancel()
+
+    async def close(self) -> None:
+        if not self.acquired:
+            return
+        else:
+            pass
+        self.acquired = False
+        try:
+            await self.adapter.close()
+        finally:
+            self.pool.release(self.limits)
 
 
 async def warm_up(
@@ -334,6 +593,29 @@ async def warm_up(
 def create_realtime_deployment(
     client: Client, pipeline_config: HaruPipelineConfig
 ) -> RealtimeDeployment:
+    limits = runtime_limits_for_pipeline(
+        pipeline_config,
+        RuntimeLimits(
+            max_input_bytes=MAX_BUFFERED_INPUT_S
+            * SAMPLE_RATE_HZ
+            * PCM16_BYTES_PER_SAMPLE,
+            # note (Haoling Pu): Haru-122B can write text on every frame for tens of minutes without going quiet, so a response's text has no cap of its own; at one text token per frame, the context length bounds it.
+            max_history_chars=sys.maxsize,
+        ),
+    )
+    pool = (
+        HaruWarmSessionPool(client, pipeline_config)
+        if pipeline_config.warm_session_reference_wav is not None
+        else None
+    )
+
+    async def startup(timeout_seconds: float) -> None:
+        await warm_up(client, pipeline_config, timeout_seconds)
+        if pool is not None:
+            await pool.prepare(limits)
+        else:
+            pass
+
     return RealtimeDeployment(
         capabilities=Capabilities(
             input_sample_rate_hz=SAMPLE_RATE_HZ,
@@ -345,19 +627,20 @@ def create_realtime_deployment(
             max_granted_modalities=2,
             sampling_parameters=tuple(HaruSampling.model_fields),
             supports_reference_audio=True,
+            voices=(
+                (pipeline_config.warm_session_voice,)
+                if pipeline_config.warm_session_voice
+                else ()
+            ),
             supports_cancel=True,
         ),
-        adapter_factory=partial(HaruRealtimeAdapter, client, pipeline_config),
-        limits=runtime_limits_for_pipeline(
-            pipeline_config,
-            RuntimeLimits(
-                max_input_bytes=MAX_BUFFERED_INPUT_S
-                * SAMPLE_RATE_HZ
-                * PCM16_BYTES_PER_SAMPLE,
-                # note (Haoling Pu): Haru-122B can write text on every frame for tens of minutes without going quiet, so a response's text has no cap of its own; at one text token per frame, the context length bounds it.
-                max_history_chars=sys.maxsize,
-            ),
+        adapter_factory=(
+            partial(HaruPoolAdapter, pool)
+            if pool is not None
+            else partial(HaruRealtimeAdapter, client, pipeline_config)
         ),
+        limits=limits,
         max_connections=pipeline_config.max_sessions,
-        warmup=partial(warm_up, client, pipeline_config),
+        warmup=startup,
+        shutdown=pool.shutdown if pool is not None else None,
     )

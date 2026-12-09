@@ -34,6 +34,7 @@ class RealtimeDeployment:
     max_connections: int = 128
     # note (Junnan Li): called once with the warmup timeout in seconds, before the server reports ready.
     warmup: Callable[[float], Awaitable[None]] | None = None
+    shutdown: Callable[[], Awaitable[None]] | None = None
 
     def __post_init__(self) -> None:
         if type(self.max_connections) is not int or self.max_connections < 1:

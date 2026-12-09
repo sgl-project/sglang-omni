@@ -2,16 +2,26 @@
 """Test Haru admission, first-frame output and audio input through realtime."""
 
 import asyncio
+import wave
 from contextlib import aclosing
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
+from sglang_omni.admission import SessionCapacityExhaustedError
 from sglang_omni.client.client import Client
-from sglang_omni.models.haru.config import INPUT_FRAME_SAMPLES, HaruPipelineConfig
+from sglang_omni.models.haru.config import (
+    INPUT_FRAME_SAMPLES,
+    SAMPLE_RATE_HZ,
+    HaruPipelineConfig,
+)
 from sglang_omni.models.haru.realtime import (
     QUIET_FRAME_RMS,
     TURN_END_QUIET_FRAMES,
     HaruOutput,
+    HaruPoolAdapter,
+    HaruWarmSessionPool,
     build_session_request,
     create_realtime_deployment,
 )
@@ -24,7 +34,7 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
 )
 from sglang_omni.serve.realtime.runtime import SessionRuntime
-from sglang_omni.serve.realtime.types import RuntimeLimits
+from sglang_omni.serve.realtime.types import ProtocolError, RuntimeLimits, Unit
 from tests.unit_test.fixtures.session_client import FakeSessionClient
 
 FRAME_PCM = bytes(2 * INPUT_FRAME_SAMPLES)
@@ -281,3 +291,215 @@ def test_a_response_ends_once_haru_has_been_quiet_for_2_s_after_speaking() -> No
     assert isinstance(events[-1], ResponseFinished)
     assert events[-1].response_id == "call-o1-r1"
     assert events[-1].text == "Again."
+
+
+@pytest.fixture
+def reference_path(tmp_path: Path) -> Path:
+    reference_path = tmp_path / "voice.wav"
+    with wave.open(str(reference_path), "wb") as reference:
+        reference.setparams((1, 2, SAMPLE_RATE_HZ, 0, "NONE", "not compressed"))
+        reference.writeframes(FRAME_PCM)
+    return reference_path
+
+
+@pytest.mark.asyncio
+async def test_warm_session_moves_the_prefilled_frame_to_the_real_client(
+    reference_path: Path,
+) -> None:
+    config = HaruPipelineConfig(
+        model_path="Haru-4B",
+        warm_session_reference_wav=str(reference_path),
+        warm_session_voice="test-voice",
+        sampling={"seed": 91, "speak_first": True},
+    )
+    coordinator = HaruSessionClient()
+    pool = HaruWarmSessionPool(Client(coordinator), config)
+    limits = RuntimeLimits()
+    await pool.prepare(limits)
+    adapter = HaruPoolAdapter(pool)
+    adapter.set_limits(limits)
+    events = []
+
+    async def emit(event, unit=None):
+        events.append(event)
+
+    try:
+        await adapter.open(
+            "real-call",
+            {
+                "audio": {
+                    "input": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE_HZ}}
+                },
+                "sglang": {"voice": "test-voice"},
+            },
+            emit,
+        )
+        started, audio, text = adapter.startup_output()
+        assert started.response_id.startswith("real-call-")
+        assert audio.response_id == text.response_id == started.response_id
+        assert audio.item_id == text.item_id == started.response_id + "-message"
+        assert not adapter.startup_output()
+        assert pool.prepared is None
+        assert len(coordinator.opened) == 1
+        assert (
+            coordinator.opened[0][0].params["reference_audio"]
+            == reference_path.read_bytes()
+        )
+        assert len(coordinator.appended) == 1
+        await adapter.process(Unit(0, 0, FRAME_PCM, INPUT_FRAME_SAMPLES))
+        assert coordinator.appended[-1].seq == 1
+        assert events[-1].response_id == started.response_id
+    finally:
+        await adapter.close()
+    assert pool.active == 0
+    with pytest.raises(ProtocolError, match="choose a voice"):
+        pool.resolve_reference(
+            {"sglang": {"voice": "test-voice", "reference_audio": pool.reference}}
+        )
+
+
+@pytest.mark.asyncio
+async def test_cold_admission_evicts_the_warm_slot_only_when_at_capacity() -> None:
+    config = HaruPipelineConfig(model_path="Haru-4B", max_sessions=2)
+    pool = HaruWarmSessionPool(Client(HaruSessionClient()), config)
+    prepared = pool.new_adapter()
+    prepared.close = AsyncMock()
+    pool.prepared = prepared
+    pool.params = {"instructions": "warm preset"}
+
+    first, second = pool.new_adapter(), pool.new_adapter()
+    assert await pool.acquire({}, first) is first
+    assert pool.prepared is prepared
+    prepared.close.assert_not_awaited()
+    assert await pool.acquire({}, second) is second
+    prepared.close.assert_awaited_once()
+    assert pool.prepared is None
+
+
+@pytest.mark.asyncio
+async def test_refill_waits_until_the_last_active_session_closes(
+    reference_path: Path,
+) -> None:
+    config = HaruPipelineConfig(
+        model_path="Haru-4B",
+        warm_session_reference_wav=str(reference_path),
+        warm_session_refill_idle_s=0.01,
+    )
+    pool = HaruWarmSessionPool(Client(HaruSessionClient()), config)
+    pool.prepare = AsyncMock()
+    pool.active = 2
+    limits = RuntimeLimits()
+
+    pool.release(limits)
+    assert pool.refill_task is None
+    pool.release(limits)
+    assert pool.refill_task is not None
+    try:
+        await pool.refill_task
+        pool.prepare.assert_awaited_once_with(limits)
+    finally:
+        await pool.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_new_call_cancels_a_pending_refill(reference_path: Path) -> None:
+    config = HaruPipelineConfig(
+        model_path="Haru-4B",
+        warm_session_reference_wav=str(reference_path),
+        warm_session_refill_idle_s=60,
+    )
+    pool = HaruWarmSessionPool(Client(HaruSessionClient()), config)
+    pool.prepare = AsyncMock()
+    pool.active = 1
+    pool.release(RuntimeLimits())
+    task = pool.refill_task
+    assert task is not None
+    try:
+        fallback = pool.new_adapter()
+        assert await pool.acquire({}, fallback) is fallback
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled()
+        assert pool.refill_task is None
+        pool.prepare.assert_not_awaited()
+    finally:
+        await pool.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_matches_claim_the_slot_once(reference_path: Path) -> None:
+    config = HaruPipelineConfig(
+        model_path="Haru-4B",
+        max_sessions=2,
+        warm_session_reference_wav=str(reference_path),
+        warm_session_voice="test-voice",
+        sampling={"seed": 91, "speak_first": True},
+    )
+    coordinator = HaruSessionClient()
+    pool = HaruWarmSessionPool(Client(coordinator), config)
+    limits = RuntimeLimits()
+    await pool.prepare(limits)
+    prepared = pool.prepared
+    assert prepared is not None
+    first, second = pool.new_adapter(), pool.new_adapter()
+    first.set_limits(limits)
+    second.set_limits(limits)
+    preset = pool.resolve_reference({"sglang": {"voice": "test-voice"}})
+
+    try:
+        admitted = await asyncio.gather(
+            pool.acquire(preset, first), pool.acquire(preset, second)
+        )
+        assert admitted.count(prepared) == 1
+        assert admitted in ([prepared, second], [first, prepared])
+        assert pool.active == 2
+        assert pool.prepared is None
+        with pytest.raises(SessionCapacityExhaustedError):
+            await pool.acquire(preset, pool.new_adapter())
+    finally:
+        await prepared.close()
+        await pool.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_close_releases_admission_even_if_backend_close_fails() -> None:
+    config = HaruPipelineConfig(model_path="Haru-4B")
+    pool = HaruWarmSessionPool(Client(HaruSessionClient()), config)
+    adapter = HaruPoolAdapter(pool)
+    adapter.adapter.open = AsyncMock()
+    adapter.adapter.close = AsyncMock(side_effect=RuntimeError("backend close failed"))
+    await adapter.open("first-call", {}, AsyncMock())
+
+    with pytest.raises(RuntimeError, match="backend close failed"):
+        await adapter.close()
+    await adapter.close()
+    adapter.adapter.close.assert_awaited_once()
+    assert pool.active == 0
+
+    fallback = pool.new_adapter()
+    assert await pool.acquire({}, fallback) is fallback
+
+
+@pytest.mark.asyncio
+async def test_shutdown_closes_an_unclaimed_session(reference_path: Path) -> None:
+    config = HaruPipelineConfig(
+        model_path="Haru-4B",
+        warm_session_reference_wav=str(reference_path),
+        warm_session_refill_idle_s=60,
+    )
+    pool = HaruWarmSessionPool(Client(HaruSessionClient()), config)
+    limits = RuntimeLimits()
+    pool.active = 1
+    pool.release(limits)
+    refill_task = pool.refill_task
+    assert refill_task is not None
+    await pool.prepare(limits)
+    prepared = pool.prepared
+    assert prepared is not None
+    prepared.close = AsyncMock(wraps=prepared.close)
+
+    await pool.shutdown()
+    await pool.shutdown()
+    assert refill_task.cancelled()
+    assert pool.refill_task is None
+    assert pool.prepared is None
+    prepared.close.assert_awaited_once()
