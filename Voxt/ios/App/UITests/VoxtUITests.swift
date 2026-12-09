@@ -50,6 +50,22 @@ final class VoxtUITests: XCTestCase {
         XCTAssertTrue(service.waitForExistence(timeout: 5))
         service.tap()
         let custom = app.buttons["Custom (OpenAI-compatible)"]
+        // The menu is taller than an iPhone SE screen.
+        if !custom.waitForExistence(timeout: 2) {
+            let ollama = app.buttons["Ollama"].firstMatch
+            let menuItem = ollama.exists ? ollama : app.buttons["OpenAI"].firstMatch
+            let f = menuItem.frame
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: f.midX, dy: f.midY + 120))
+            let end = origin.withOffset(CGVector(dx: f.midX, dy: max(40, f.midY - 120)))
+            for _ in 0..<6 {
+                if custom.exists { break }
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+            if !custom.exists {
+                print(app.debugDescription)
+            }
+        }
         XCTAssertTrue(custom.waitForExistence(timeout: 5), "the presets come from the Go core")
         custom.tap()
         replace(app.textFields["lm.baseURL"], with: server)
