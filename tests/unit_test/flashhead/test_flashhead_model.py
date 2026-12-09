@@ -13,6 +13,7 @@ from diffusers.models.modeling_outputs import AutoencoderKLOutput
 from PIL import Image
 
 from sglang_omni.models.flashhead.model import (
+    SEED,
     TIMESTEPS,
     FlashHeadModel,
     apply_rope,
@@ -125,9 +126,11 @@ class StubModel:
     def __init__(self) -> None:
         self.motion_in: list[torch.Tensor] = []
         self.noise: list[float] = []
+        self.posterior: list[float] = []
         self.audio_shapes: list[tuple[int, ...]] = []
 
-    def reference(self, picture):
+    def reference(self, picture, posterior_generator):
+        torch.rand(1, generator=posterior_generator)
         portrait = (portrait_tensor(picture).float() / 255 - 0.5) * 2
         return portrait, torch.zeros(128, 3, 16, 16)
 
@@ -136,11 +139,18 @@ class StubModel:
         return torch.full((frames, 12, 768), float(np.abs(speech).max()))
 
     def generate(
-        self, audio, motion_latents, reference_latents, portrait_colors, generator
+        self,
+        audio,
+        motion_latents,
+        reference_latents,
+        portrait_colors,
+        noise_generator,
+        posterior_generator,
     ):
         self.audio_shapes.append(tuple(audio.shape))
         self.motion_in.append(motion_latents)
-        self.noise.append(torch.rand(1, generator=generator).item())
+        self.noise.append(torch.rand(1, generator=noise_generator).item())
+        self.posterior.append(torch.rand(1, generator=posterior_generator).item())
         level = audio.max() * 2 - 1
         video = torch.full((1, 3, GENERATED_FRAMES, 512, 512), float(level))
         return video, motion_latents + 1
@@ -162,6 +172,10 @@ def test_the_renderer_starts_a_session_from_the_portrait_and_carries_its_state()
     assert model.motion_in[0].shape[1] == 1
     assert torch.equal(model.motion_in[1], model.motion_in[0] + 1)
     assert model.noise[2] == model.noise[0] != model.noise[1]
+    seeded = torch.Generator().manual_seed(SEED)
+    drawn = [torch.rand(1, generator=seeded).item() for _ in range(3)]
+    assert model.noise[:2] == drawn[:2]
+    assert model.posterior == [drawn[1], drawn[2], drawn[1]]
     assert np.asarray(Image.open(io.BytesIO(first[0]))).mean() > 250
     assert torch.equal(again.motion_latents, state.motion_latents)
 
@@ -244,11 +258,14 @@ def test_a_sessions_chunks_do_not_change_when_another_session_replays_the_cuda_g
     }
 
     def session(seed):
-        return torch.Generator(device=device).manual_seed(seed)
+        return (
+            torch.Generator(device=device).manual_seed(seed),
+            torch.Generator(device=device).manual_seed(seed + 100),
+        )
 
-    def chunk(name, motion_latents, generator):
+    def chunk(name, motion_latents, generators):
         return model.generate(
-            speech[name], motion_latents, reference_latents, colors, generator
+            speech[name], motion_latents, reference_latents, colors, *generators
         )
 
     warm = session(0)

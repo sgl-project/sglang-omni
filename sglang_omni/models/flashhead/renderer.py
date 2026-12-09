@@ -46,9 +46,10 @@ JPEG_QUALITY = 80
 
 @dataclass(frozen=True, kw_only=True)
 class FlashHeadState(RendererState):
-    # Note (Junnan Li): The motion latents and noise generator after the Session's last chunk.
+    # Note (Junnan Li): The motion latents and the generators after the Session's last chunk.
     motion_latents: torch.Tensor
-    generator_state: torch.Tensor
+    noise_generator_state: torch.Tensor
+    posterior_generator_state: torch.Tensor
 
 
 class FlashHeadRenderer(ChunkRenderer):
@@ -58,14 +59,18 @@ class FlashHeadRenderer(ChunkRenderer):
         self.model = model
         self.geometry = geometry
         with device_guard(model.device):
-            self.portrait, self.reference_latents = model.reference(portrait)
+            posterior_generator = torch.Generator(device=model.device).manual_seed(SEED)
+            self.portrait, self.reference_latents = model.reference(
+                portrait, posterior_generator
+            )
             self.portrait_colors = lab_statistics(self.portrait)
             # note (ratish): A Session starts from the portrait's first latent frame and the seed, as the official pipeline does.
             self.first_state = FlashHeadState(
                 motion_latents=self.reference_latents[:, :1],
-                generator_state=torch.Generator(device=model.device)
+                noise_generator_state=torch.Generator(device=model.device)
                 .manual_seed(SEED)
                 .get_state(),
+                posterior_generator_state=posterior_generator.get_state(),
             )
         self.audio_end = geometry.window_samples * FPS // SAMPLE_RATE_HZ
         self.audio_start = self.audio_end - GENERATED_FRAMES
@@ -91,8 +96,10 @@ class FlashHeadRenderer(ChunkRenderer):
     ) -> tuple[FlashHeadState, list[bytes]]:
         model = self.model
         with device_guard(model.device):
-            generator = torch.Generator(device=model.device)
-            generator.set_state(state.generator_state)
+            noise_generator = torch.Generator(device=model.device)
+            noise_generator.set_state(state.noise_generator_state)
+            posterior_generator = torch.Generator(device=model.device)
+            posterior_generator.set_state(state.posterior_generator_state)
             audio = audio_windows(
                 model.audio_features(speech), self.audio_start, self.audio_end
             )
@@ -101,7 +108,8 @@ class FlashHeadRenderer(ChunkRenderer):
                 state.motion_latents,
                 self.reference_latents,
                 self.portrait_colors,
-                generator,
+                noise_generator,
+                posterior_generator,
             )
             frames = ((video[0].float() + 1) / 2).clip(0, 1) * 255
             jpegs = encode_jpeg(
@@ -112,7 +120,8 @@ class FlashHeadRenderer(ChunkRenderer):
             return (
                 FlashHeadState(
                     motion_latents=motion_latents,
-                    generator_state=generator.get_state(),
+                    noise_generator_state=noise_generator.get_state(),
+                    posterior_generator_state=posterior_generator.get_state(),
                 ),
                 [
                     jpeg.tobytes()

@@ -432,14 +432,15 @@ class FlashHeadModel:
         return ((latents - self.latents_mean) / self.latents_std)[0]
 
     @torch.inference_mode()
-    def reference(self, picture: Image.Image) -> tuple[torch.Tensor, torch.Tensor]:
+    def reference(
+        self, picture: Image.Image, posterior_generator: torch.Generator
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """The portrait in [-1, 1], (1, 3, 1, H, W), and the latents of it held for a chunk's frames."""
         portrait = (
             portrait_tensor(picture).to(self.device, dtype=self.dtype) / 255 - 0.5
         ) * 2
-        generator = torch.Generator(device=self.device).manual_seed(SEED)
         return portrait, self.encode(
-            portrait.repeat(1, 1, GENERATED_FRAMES, 1, 1), generator
+            portrait.repeat(1, 1, GENERATED_FRAMES, 1, 1), posterior_generator
         )
 
     @torch.inference_mode()
@@ -473,14 +474,15 @@ class FlashHeadModel:
         motion_latents: torch.Tensor,
         reference_latents: torch.Tensor,
         portrait_colors: tuple[torch.Tensor, torch.Tensor],
-        generator: torch.Generator,
+        noise_generator: torch.Generator,
+        posterior_generator: torch.Generator,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """A chunk's frames in [-1, 1], (1, 3, frames, H, W), and the latents of its last MOTION_FRAMES."""
         latents = torch.randn(
             self.latent_shape,
             dtype=self.dtype,
             device=self.device,
-            generator=generator,
+            generator=noise_generator,
         )
         held = motion_latents.shape[1]
         for timestep, next_timestep in zip(self.timesteps[:-1], self.timesteps[1:]):
@@ -495,14 +497,18 @@ class FlashHeadModel:
             latents = (1 - next_sigma) * (
                 latents - flow * sigma
             ) + next_sigma * torch.randn(
-                latents.shape, dtype=self.dtype, device=self.device, generator=generator
+                latents.shape,
+                dtype=self.dtype,
+                device=self.device,
+                generator=noise_generator,
             )
         latents[:, :held] = motion_latents
         video = self.vae_decode(
             (latents[None] * self.latents_std + self.latents_mean)
         ).sample
         video = match_colors(video, *portrait_colors)
-        return video, self.encode(video[:, :, -MOTION_FRAMES:], generator)
+        # note (ratish): The official pipeline draws only the diffusion noise from its seeded generator, so this sample has a generator of its own and the noise keeps that order.
+        return video, self.encode(video[:, :, -MOTION_FRAMES:], posterior_generator)
 
 
 __all__ = [
