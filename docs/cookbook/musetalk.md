@@ -76,6 +76,8 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
 
 The server starts the `asr`, `tts` and `chat` services in that order, reusing a service already answering on its port, then the cascade. Each `--mem-fraction-static` is a share of the GPU memory still free when its service starts, so the memory above holds only for this order, after the alignment worker. If you start the services yourself, start them in the same order.
 
+On a shared machine, start both commands with `CUDA_VISIBLE_DEVICES` set to your GPU. The worker's `cuda:0`, the stage's `gpu: 0` and each service's `CUDA_VISIBLE_DEVICES: "0"` count into that list, so the worker, the stage and the services the server starts all run on that GPU. A service already answering on its port is reused on the GPU it was started with.
+
 In two starts, the three services were started in this order before the server, which reused them. They were ready 441 s and 446 s after they started, against 431 s and 441 s for the two-GPU profile. The `speech_video` stage compiles the MuseTalk UNet and VAE decoder with `torch.compile` and renders four warm-up chunks. With a warm compile cache, in either profile, the stage was ready 19 to 22 s after it took its GPU and the cascade 67 to 71 s after the services. A cache filled on GPU 1 does not serve GPU 0, so the first start of this profile after the two-GPU profile took 81 s for the stage and 130 s for the cascade. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
 
 On 2× H100, start the alignment worker with `--device cuda:1`, then serve `examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk/launch.yaml` with the same arguments. That profile starts `chat` before `asr` and `tts`.
@@ -132,6 +134,7 @@ At p50, the profiles differed by 8 ms in first audio and by 22.5 ms in the first
 
 ## Troubleshooting
 
-- **Startup fails without an avatar.** `avatar_dir` has no default; without `--speech_video.factory.avatar_dir`, the `speech_video` stage fails to start and the error names the missing argument.
+- **Startup fails without an avatar.** `avatar_dir` has no default; without `--speech_video.factory.avatar_dir`, the server stops before it starts a service and the error names `factory.avatar_dir`.
+- **Startup fails on the avatar's size.** The stage scales the avatar to `width` and keeps the portrait's aspect ratio, so the portrait's height at that width must round to `height`. Both are 512 by default. The server stops before it starts a service, and the error gives the avatar's size at that width. Prepare the avatar from a square portrait.
 - **A Session ends with an error.** An error while rendering or publishing a chunk fails that chunk's Session; the stage keeps serving its other Sessions. Check the server log for the exception.
 - **A second conversation is refused.** Each bundled profile serves one Session at a time (`max_open_sessions: 1`), so a second Session is rejected with `admission_rejected` while the first is open. Close the first conversation before starting another.

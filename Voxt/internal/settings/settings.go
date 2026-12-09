@@ -24,7 +24,7 @@ import (
 
 // Version is the schema version Defaults writes. Bump it when a field's
 // meaning changes, and migrate older documents in Migrate.
-const Version = 7
+const Version = 8
 
 // Settings is the whole document.
 type Settings struct {
@@ -466,6 +466,13 @@ func Migrate(data []byte) (Settings, error) {
 		}
 		_ = json.Unmarshal(data, &doc)
 		s.Dictionary.Learn = doc.Dictionary.Learn
+	}
+	if s.Version < 8 {
+		// Version 8 turns a meeting's speaker labels off by default. Before,
+		// they came with MOSS-Transcribe-Diarize once it was installed:
+		// keep that for an existing install, the new default is for fresh
+		// ones. It changes nothing until MTD is installed.
+		s.Features.Meeting.Speakers = true
 	}
 	s.Version = Version
 	return normalize(s), nil

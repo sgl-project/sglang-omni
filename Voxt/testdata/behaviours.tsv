@@ -11,7 +11,10 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPie
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTuning	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningPictures	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentence	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTurnsBounded	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionBatchesAlone	none
+Tuning the meeting summary, also while it records	L	TestSummaryWhileRecording	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionKeepsWhatWasSaid	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionLargeGlossaryInUserMessage	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEveryTuningRowTested	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPieceTuningTakesEffect	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEarlyPieceTuningTakesEffect	none
@@ -31,7 +34,18 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrecti
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsTogether	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPlanPiecesAsDictation	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalizeCutsAsDictation	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSystemTrackLiveWithoutMTD	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecePunctuationOnlyDropped	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalPassLogsItsSteps	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveSystemTrackSkipsMTD	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesForMeetings	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesLeaveTheRestToTheFinalPass	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePieceLines	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTrackPiecesReachTheMeeting	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesPlacedInTheArchive	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesStopAtAGap	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesOff	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestFeedCorrection	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningTextInTips	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanWhenShortNames	none
 Language model output limit and warm-up	L	TestOutputPerInput	none
@@ -77,6 +91,7 @@ Meeting started by mistake	L	TestFewWordsAskAndKeep	none
 Meeting started by mistake	L	TestMeetingMistakeEndToEnd	none
 Meeting speakers and clean-up	L	TestDiarizeTrackChunksAndCarriesSpeakers	none
 Meeting speakers and clean-up	L	TestCorrectTranscript	none
+Meeting speakers and clean-up	L	TestMeetingSpeakerLabelsOffByDefault	none
 Meeting speakers and clean-up	E	TestEvalMTDSpeakers	none
 Meeting detection	L	TestMeetingDetectedAsksOnce	Which real apps hold the microphone during a meeting is checked by hand only
 Meeting detection	L	TestMeetingDetectedInBrowser	Reading a real browser's tab is checked by hand only
@@ -166,4 +181,19 @@ Meeting detection	M	TestMacE2EMeetingDetectLive	Requires a prepared real Zoom mi
 Meeting detection	L	TestChatHoldSurvivesMute	Real Lark microphone ownership while muted and a shorter hold still require a joined call in docs/manual-test.md
 Meeting detection	L	TestMeetingsHintWithPendingCard	none
 Meeting detection	L	TestMeetingDetectOff	none
-Meeting summary types out	L	TestMeetingSummaryTypesOutOnce	The pace is checked on screenshots only
+Meeting summary shows as it is written	L	TestMeetingSummaryDraftShows	The fade-in is checked on screenshots only
+Meeting summary types out	L	TestSummaryReadsTheMeetingInOrder	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryPendingShowsTheTimer	The spinner and the ticking are checked on screenshots only
+Meeting detail shows the work left and how long it has taken	L	TestMeetingViewStateGolden	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingFinishingTimerStart	none
+Meeting detail shows the work left and how long it has taken	L	TestSummaryStreamsItsDraft	none
+Meeting detail shows the work left and how long it has taken	L	TestPartialSummary	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryDraftShows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWholeMeetingInOneRequest	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryFallsBackToWindows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryJoinReadsPartsAsText	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLocalModelGoesByWindows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryTakesTheLastWord	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryDropsRepeatedTodos	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLengthFollowsTheMeeting	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsWriteShort	none

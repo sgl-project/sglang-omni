@@ -156,12 +156,12 @@ func (a *app) rebuildMeetingDetail() {
 	if a.mv.translator == nil || a.mv.locale != i18n.Locale() {
 		a.mv.translator = i18n.NewTranslator(i18n.Locale())
 	}
-	a.mv.detailMTD, a.mv.detailActive = a.meetingMTDInstalled(), a.meetingActive()
+	a.mv.detailMTD, a.mv.detailActive, a.mv.detailFinishing = a.meetingMTDInstalled(), a.meetingActive(), a.meetingFinishingSince(detail.id)
 	a.mv.detailView = buildMeetingDetailViewState(a.mv.translator, meetingDetailStateInput{
 		Meeting: detail.meeting, Segments: detail.segments, Chat: detail.chat,
 		Loading: detail.loading, Answering: detail.busy, Correcting: detail.correcting,
 		Error: detail.err, CanUseLLM: len(a.installed(local.LLM)) > 0,
-		MeetingActive: a.mv.detailActive, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
+		MeetingActive: a.mv.detailActive, FinishingSince: a.mv.detailFinishing, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
 		ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
 		Playback: meetingPlaybackStateInput{
 			Position: detail.playback.pos, Playing: detail.playback.playing, Highlight: detail.playback.highlight,
@@ -222,6 +222,7 @@ func (a *app) regenerateMeetingSummary(id string) {
 		if err := a.meetMgr.GenerateMeetingSummary(context.Background(), id); err != nil {
 			a.post(func() {
 				a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: "summary: " + err.Error()})
+				a.meetingUpdated(id) // no longer being written
 			})
 			return
 		}
@@ -256,6 +257,37 @@ func (a *app) copyMeetingTranscript(id string) {
 	a.toast(i18n.T("Copied"))
 }
 
+// meetingSummaryMarkdown is meeting detail's summary as Markdown; "" with none.
+func meetingSummaryMarkdown(detail *meetingDetail) string {
+	s, ok := meeting.ParseStoredSummary(detail.meeting.Summary)
+	if !ok {
+		return ""
+	}
+	return meeting.SummaryMarkdown(s, i18n.T("To-dos"))
+}
+
+func (a *app) copyMeetingSummary(id string) {
+	detail := a.mv.detail
+	if detail == nil || detail.id != id {
+		return
+	}
+	text := meetingSummaryMarkdown(detail)
+	if text == "" {
+		return
+	}
+	var err error
+	if a.copyText != nil {
+		err = a.copyText(text)
+	} else {
+		err = mygo.Clipboard.Write(transfer.TextData(text))
+	}
+	if err != nil {
+		a.toast(i18n.T("Could not copy: %v", err))
+		return
+	}
+	a.toast(i18n.T("Copied"))
+}
+
 func (a *app) saveMeetingExport(id string, format meetingExportFormat) {
 	detail := a.mv.detail
 	if detail == nil || detail.id != id {
@@ -266,15 +298,25 @@ func (a *app) saveMeetingExport(id string, format meetingExportFormat) {
 	title := meetingTitle(detail.meeting)
 	filename := strings.NewReplacer("/", "-", ":", "-").Replace(title)
 	var name, text string
+	heading := i18n.T("Export transcript")
 	switch format {
 	case meetingExportText:
 		name, text = filename+".txt", meeting.ExportTxt(segments, names)
 	case meetingExportMarkdown:
 		name, text = filename+".md", meeting.ExportMarkdown(title, segments, names)
+		if summary := meetingSummaryMarkdown(detail); summary != "" {
+			// The summary and its to-dos first, the transcript under them.
+			text = summary + "\n\n## " + i18n.T("Transcript") + "\n\n" + meeting.ExportMarkdown("", segments, names)
+		}
+	case meetingExportSummary:
+		name, text, heading = filename+".md", meetingSummaryMarkdown(detail), i18n.T("Export summary")
 	default:
 		return
 	}
-	chooseExportFile(a, i18n.T("Export transcript"), name, func(destination string) {
+	if text == "" {
+		return
+	}
+	chooseExportFile(a, heading, name, func(destination string) {
 		a.async(func() {
 			err := os.WriteFile(destination, []byte(text), 0o644)
 			a.post(func() {
@@ -297,4 +339,13 @@ func storeSegmentsToExport(rows []store.MeetingSegment) []meeting.ExportSegment 
 		})
 	}
 	return segments
+}
+
+// meetingFinishingSince: when the meeting id began finishing, while the
+// live meeting is that one and finishing; zero otherwise.
+func (a *app) meetingFinishingSince(id string) time.Time {
+	if a.meetSnap.ID != id || a.meetSnap.State != meeting.StateFinishing {
+		return time.Time{}
+	}
+	return a.meetSnap.Since
 }

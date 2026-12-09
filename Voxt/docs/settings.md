@@ -214,9 +214,14 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 | `tuning.asr.piecesAfterSec`, `tuning.asr.pieceMinSec`, `tuning.asr.pieceMaxSec`, `tuning.asr.earlyPiecesAfterSec`, `tuning.asr.earlyPieceMinSec`, `tuning.asr.earlyPieceMaxSec`, `tuning.asr.pauseMinMS` | integers | absent or `0`: the speech model's own (60, 20, 45 s; early 20, 10, 25 s; 300 ms). Below zero is `0`; a shortest piece not below the longest keeps the model's range | Settings → Experimental → Speech pieces |
 | `tuning.clean.partWords`, `tuning.clean.partsTogether`, `tuning.clean.earlyCleanAfterSec`, `tuning.clean.liveBlockChars`, `tuning.clean.liveContextChars`, `tuning.clean.headPauseMS`, `tuning.clean.headAsks`, `tuning.clean.headKeep`, `tuning.clean.liveMaxTerms` | integers | absent or `0`: Voxt's own (300 words, 4, 45 s, 300, 300, 500 ms, 20, 3, 30 terms) | Settings → Experimental → Dictation clean-up |
 | `tuning.clean.separateParts`, `tuning.clean.carrySentence`, `tuning.clean.liveOnLocalLLM` | bools | `false` | Clean up each piece on its own; Carry an unfinished sentence to the next piece; Clean up as you speak with a model on this Mac |
-| `tuning.meeting.correctBatchLines`, `tuning.meeting.correctBatchRunes`, `tuning.meeting.summaryWindowRunes` | integers | absent or `0`: 250 lines, 20,000 and 12,000 characters | Settings → Experimental → Meetings |
+| `tuning.meeting.summaryWindowWords` | integer | absent or `0`: 3,000 words | Settings → Experimental → Meetings. The summary chunk size, used only when the model cannot take the whole meeting. The correction's parts, turns and requests at once are the dictation clean-up's: `tuning.clean.partWords`, `tuning.clean.separateParts`, `tuning.clean.partsTogether` |
 | `tuning.meeting.correctThinking` | string | `""`: `low`; `none`, `medium`, `high` | Thinking for the correction |
-| `tuning.meeting.correctTurns`, `tuning.meeting.overlapOnLocalLLM` | bools | `false` | Correct with the earlier requests; Correct during the last pass with a model on this Mac |
+| `tuning.meeting.overlapOnLocalLLM` | bool | `false` | Correct during the last pass with a model on this Mac |
+| `tuning.meeting.afterStop` | bool | `false` | Work only after the meeting ends: no correction or summary while it records |
+| `tuning.meeting.summaryChars` | integer | absent or `0`: 1,200 characters per 20 minutes of meeting, 1,200 to 3,600 | Summary length: the summary text's limit |
+| `tuning.meeting.summaryInWindows` | bool | `false` | Summarise in chunks of `summaryWindowWords`, then join, even when the model takes the whole meeting |
+| `tuning.meeting.summaryLive` | string | `""`: nothing while it records; `warm`, `notes`, `append` | Summary while recording: `warm` sends the meeting so far for one token every part, `notes` summarises each part as a turn and writes the whole summary in one more turn after the end, `append` summarises each part as a turn, only the last after the end, and joins the parts |
+| `tuning.meeting.summaryLiveMinutes` | integer | absent or `0`: 10 | Minutes per part while recording |
 
 ### Transcribe, Translate and Rewrite (their pages in the sidebar)
 
@@ -250,7 +255,7 @@ And their own fields:
 
 ### Meetings (Meetings → settings)
 
-`features.meeting` has `hotkeys`, `asr`, `llm` and `prompt` as above, and:
+`features.meeting` has `hotkeys`, `asr`, `llm` and `prompt` as above. The meeting `prompt` is the summary template; besides `{{USER_MAIN_LANGUAGE}}` and `{{TRANSCRIPT_RECORD}}` it takes `{{SUMMARY_CHARS}}`, the summary’s length limit: 1200 characters per 20 minutes of meeting, from 1200 to 3600 (a window’s summary, when the meeting goes window by window, 1200). The table lists the rest:
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
@@ -262,7 +267,7 @@ And their own fields:
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |
 | `features.meeting.collapsed` | bool | `false` | | The overlay's compact layout |
 | `features.meeting.translateTarget` | string | `""` (= `en`) | a language code | (no settings row) |
-| `features.meeting.speakers` | bool | `false` | | (no settings row) |
+| `features.meeting.speakers` | bool | `false` | `true` labels the system audio Speaker 1–4 with MOSS-Transcribe-Diarize; a document from before version 8 gets `true` | Speaker labels |
 | `features.meeting.noFinalPass` | bool | `false` | `true` skips re-recognising the meeting afterwards | (no settings row) |
 | `features.meeting.noAutoSummary` | bool | `false` | `true` skips the summary when a meeting ends | (no settings row) |
 

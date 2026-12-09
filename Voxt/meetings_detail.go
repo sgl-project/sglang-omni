@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,6 +90,14 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 		})
 	}
 	section("mt-sum", i18n.T("Summary"), func() {
+		if state.Summary.Present {
+			if iconButton(c.Key("mt-sum-copy"), icons.Copy, i18n.T("Copy summary")).Clicked() {
+				actions.copyMeetingSummary(state.ID)
+			}
+			if iconButton(c.Key("mt-sum-export"), icons.Export, i18n.T("Export summary")).Clicked() {
+				actions.saveMeetingExport(state.ID, meetingExportSummary)
+			}
+		}
 		if state.CanUseLLM && iconButton(c.Key("mt-regen"), icons.Refresh, i18n.T("Regenerate summary")).Clicked() {
 			actions.regenerateMeetingSummary(state.ID)
 		}
@@ -96,36 +105,28 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 		fillCard(c).Padding(px(t, sp3)).Gap(px(t, sp2)).Children(func() {
 			switch {
 			case state.Summary.Present:
-				summary := state.Summary
-				title, body, todos := summary.Title, summary.Body, summary.Todos
-				if summary.Typing && len(summary.Typed) >= 2 {
-					title, body, todos = summary.Typed[0], summary.Typed[1], summary.Typed[2:]
+				if title := state.Summary.Title; title != "" {
+					readingFont(summaryTitle(c, title).Selectable(), state.ReadingFont)
 				}
-				if title != "" {
-					readingFont(ui.Text(c, title).FontWeight(600).Selectable(), state.ReadingFont)
-				}
-				if body != "" {
+				if body := state.Summary.Body; body != "" {
 					readingFont(ui.Text(c, body).TextColor(colors.Text2).Selectable(), state.ReadingFont)
 				}
-				for index, todo := range todos {
-					if todo == "" {
-						break
-					}
-					ui.Row(c.Key(fmt.Sprintf("mt-todo-%d", index))).Gap(px(t, sp2)).Children(func() {
-						ui.Text(c, "•").TextColor(colors.Text3)
-						readingFont(ui.Text(c, todo).Grow(1).MinWidth(0).Selectable(), state.ReadingFont)
-					})
+				meetingTodos(c, state.Summary.Todos, state.ReadingFont)
+				if state.Working != nil && state.Working.Doing == "summary" {
+					meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
 				}
-			case state.Summary.Pending && len(state.Summary.Typed) == 2:
-				if state.Summary.Typed[0] != "" {
-					readingFont(ui.Text(c, state.Summary.Typed[0]).FontWeight(600), state.ReadingFont)
+			case state.Summary.Draft != nil:
+				if state.Summary.Draft.Title != "" {
+					readingFont(summaryTitle(c, state.Summary.Draft.Title), state.ReadingFont)
 				}
-				if state.Summary.Typed[1] != "" {
-					readingFont(ui.Text(c, state.Summary.Typed[1]).TextColor(colors.Text3), state.ReadingFont)
+				if state.Summary.Draft.Body != "" {
+					readingFont(ui.RichText(c, fadeTail(state.Summary.Draft.Body, colors.Text2)...), state.ReadingFont)
 				}
-				if state.Summary.PendingDone {
-					ui.Text(c, i18n.T("Writing the summary…")).TextColor(colors.Text3)
+				if state.Summary.Pending {
+					meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
 				}
+			case state.Summary.Pending:
+				meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
 			case state.CanUseLLM:
 				ui.Text(c, i18n.T("No summary yet.")).TextColor(colors.Text3)
 			default:
@@ -216,6 +217,9 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 		if state.Correcting {
 			caption(c, i18n.T("Correcting the transcript with the language model…"))
 		}
+		if state.Working != nil && state.Working.Doing == "finishing" {
+			meetingWorkRow(c, i18n.T("Finishing the meeting…"), state.Working)
+		}
 		if state.CanContinue {
 			ui.Row(c).Margin(px(t, sp2), 0, 0, 0).Children(func() {
 				if ui.Button(c.Key("mt-continue"), i18n.T("Continue processing")).Clicked() {
@@ -224,4 +228,67 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 			})
 		}
 	})
+}
+
+// meetingWorkRow: a spinner, what the app is doing, and the time since the
+// meeting ended, ticking each second.
+func meetingWorkRow(c *ui.Context, label string, work *meetingWork) {
+	t := c.Theme()
+	colors := tok(t)
+	ui.Row(c.Key("mt-working")).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+		ui.Spinner(c).Size(px(t, 16), px(t, 16))
+		ui.Text(c, label).TextColor(colors.Text3)
+		if work != nil && !work.Since.IsZero() {
+			took := c.Now().Sub(work.Since)
+			ui.Text(c, fmt.Sprintf("%d:%02d", int(took.Minutes()), int(took.Seconds())%60)).TextColor(colors.Text3).FontFeatures("tnum")
+			c.After(time.Second - took%time.Second)
+		}
+	})
+}
+
+// summaryTitle is a summary's title, a step larger than its body.
+func summaryTitle(c *ui.Context, title string) ui.Element {
+	return ui.Text(c, title).FontWeight(600).FontSize(c.Theme().FontSize * 1.15)
+}
+
+// meetingTodos lists a summary's to-dos under a line and their count;
+// nothing with none.
+func meetingTodos(c *ui.Context, todos []string, font string) {
+	n := slices.Index(todos, "")
+	if n < 0 {
+		n = len(todos)
+	}
+	if n == 0 {
+		return
+	}
+	t := c.Theme()
+	colors := tok(t)
+	ui.Divider(c).Margin(px(t, sp1), 0)
+	ui.Row(c).Gap(px(t, sp1)).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, icons.ClipboardList.Linear).Size(px(t, 14), px(t, 14)).TextColor(colors.Text3).Shrink(0)
+		ui.Text(c, i18n.T("To-dos")).FontWeight(600).TextColor(colors.Text2)
+		ui.Text(c, fmt.Sprint(n)).TextColor(colors.Text3).FontFeatures("tnum")
+	})
+	for index, todo := range todos[:n] {
+		ui.Row(c.Key(fmt.Sprintf("mt-todo-%d", index))).Gap(px(t, sp2)).AlignItems(ui.Start).Children(func() {
+			ui.Icon(c, icons.CheckCircle.Linear).Size(px(t, 14), px(t, 14)).TextColor(colors.Accent).Shrink(0).Margin(px(t, 2), 0, 0, 0)
+			readingFont(ui.Text(c, todo).Grow(1).MinWidth(0).Selectable(), font)
+		})
+	}
+}
+
+// summaryFadeRunes is how many of a draft's newest runes fade in.
+const summaryFadeRunes = 24
+
+// fadeTail is text as spans in color, its last summaryFadeRunes runes
+// fading in: the newest the faintest.
+func fadeTail(text string, color ui.Color) []ui.Span {
+	r := []rune(text)
+	from := max(0, len(r)-summaryFadeRunes)
+	spans := []ui.Span{{Text: string(r[:from]), Color: color}}
+	for i := from; i < len(r); i++ {
+		fresh := float32(i-from+1) / float32(len(r)-from) // 1 for the newest
+		spans = append(spans, ui.Span{Text: string(r[i]), Color: color.Alpha(1 - 0.85*fresh)})
+	}
+	return spans
 }

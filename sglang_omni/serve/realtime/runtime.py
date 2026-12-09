@@ -27,6 +27,7 @@ from sglang_omni.serve.realtime.constants import (
     CLOSE_REASON_DISCONNECT,
     CLOSE_REASON_IDLE_TIMEOUT,
     CLOSE_REASON_INTERNAL,
+    CLOSE_REASON_OUTPUT_BUDGET_EXHAUSTED,
     CLOSE_REASON_SESSION_UPDATE_TIMEOUT,
 )
 from sglang_omni.serve.realtime.control import (
@@ -43,7 +44,12 @@ from sglang_omni.serve.realtime.control import (
     Updated,
 )
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
-from sglang_omni.serve.realtime.output import OutputEvent, ResponseStatus, TurnFailure
+from sglang_omni.serve.realtime.output import (
+    OutputEvent,
+    PlaybackControl,
+    ResponseStatus,
+    TurnFailure,
+)
 from sglang_omni.serve.realtime.output_buffer import OutputBuffer
 from sglang_omni.serve.realtime.schema import (
     DEFAULT_MAX_TAIL_UNITS,
@@ -58,6 +64,7 @@ from sglang_omni.serve.realtime.types import (
     Capabilities,
     Envelope,
     InteractionAdapter,
+    OutputBudgetError,
     ProtocolError,
     RuntimeLimits,
     SessionOpenTimeoutError,
@@ -214,6 +221,23 @@ class SessionRuntime:
             self.output_buffer.emit(event, producing_unit, modalities)
             self.mark_activity()
 
+    def enqueue_playback_control(self, event: PlaybackControl) -> None:
+        if self.state != "OPEN" or self.close_task is not None:
+            return
+        else:
+            pass
+        try:
+            enqueued = self.output_buffer.enqueue_playback_control(event)
+        except OutputBudgetError as exc:
+            self.fail(str(exc), CLOSE_REASON_OUTPUT_BUDGET_EXHAUSTED)
+            return
+        else:
+            pass
+        if enqueued:
+            self.mark_activity()
+        else:
+            pass
+
     def require_open(self) -> None:
         if self.state != "OPEN":
             raise ProtocolError("invalid_state", "session is not OPEN")
@@ -297,6 +321,10 @@ class SessionRuntime:
     ) -> bool:
         """Open the adapter and clean up if admission fails."""
         try:
+            if candidate.get("sglang", {}).get("priority_output_control", False):
+                adapter.set_playback_control_sink(self.enqueue_playback_control)
+            else:
+                pass
             await asyncio.wait_for(
                 adapter.open(self.session_id, candidate, self.emit),
                 self.limits.cleanup_timeout_s,
@@ -479,6 +507,14 @@ class SessionRuntime:
             self.require_open()
             assert self.adapter is not None
             await self.adapter.truncate(item_id, audio_end_ms)
+            self.mark_activity()
+
+    async def answer_call(self, call_id: str, output: str) -> None:
+        """Hand the session the result of a function call it asked the client to run."""
+        async with self.command_lock:
+            self.require_open()
+            assert self.adapter is not None
+            await self.adapter.answer_call(call_id, output)
             self.mark_activity()
 
     async def commit(self) -> None:
