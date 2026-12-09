@@ -275,6 +275,19 @@ import Testing
         #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path)) == ["\(full.id).json", "\(full.id).pcm"])
     }
 
+    @Test func theTakesDirectoryIsExcludedFromDeviceBackups() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try TakeStore(directory: dir).begin(feature: .transcribe, source: "")
+        #expect(try dir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        // A directory from an install before this attribute: launch recovery excludes it too.
+        let old = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: old) }
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        TakeStore(directory: old).recover()
+        #expect(try old.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
     @Test func launchDeletesTakesOlderThanAWeek() throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

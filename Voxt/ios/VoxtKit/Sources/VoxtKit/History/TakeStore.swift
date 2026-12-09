@@ -48,10 +48,20 @@ public final class TakeStore: @unchecked Sendable {
 
     public init(directory: URL) { self.directory = directory }
 
+    /// The raw audio is large and private: the Takes directory stays out of
+    /// device backups, while the history beside it backs up as usual.
+    private func excludeFromBackup() {
+        var url = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+
     /// Starts a take with its feature and source.
     public func begin(feature: Feature, source: String, turns: [CoreTurn] = []) throws -> Take {
         try lock.withLock {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            excludeFromBackup()
             let take = Take(id: UUID(), date: Date(), feature: feature, source: source, turns: turns, status: .recording)
             try write(take)
             do {
@@ -127,6 +137,7 @@ public final class TakeStore: @unchecked Sendable {
     /// older than a week is deleted with its audio: too old to retry.
     public func recover() {
         lock.withLock {
+            excludeFromBackup()
             for var take in list(cleanOrphans: true) {
                 if Date().timeIntervalSince(take.date) > Self.expiry {
                     remove(take.id)
