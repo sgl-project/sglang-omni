@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 
 from sglang_omni.config.schema import ServiceConfig
+from sglang_omni.utils.gpu_memory import narrow_visible_devices
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +56,29 @@ class ServiceProcesses:
             return
         else:
             pass
-        logger.info("starting service %r: %s", service.name, " ".join(service.command))
+        environment = {**os.environ, **service.env}
+        pinned_devices = [
+            device.strip()
+            for device in service.env.get("CUDA_VISIBLE_DEVICES", "").split(",")
+        ]
+        # note (wenyao): only plain indexes are positions in the caller's list, so a GPU UUID, -1 or an empty value passes through as written.
+        if all(device.isdecimal() for device in pinned_devices):
+            try:
+                environment["CUDA_VISIBLE_DEVICES"] = narrow_visible_devices(
+                    os.environ.get("CUDA_VISIBLE_DEVICES"),
+                    [int(device) for device in pinned_devices],
+                    "CUDA_VISIBLE_DEVICES",
+                )
+            except ValueError as error:
+                raise ValueError(f"service {service.name!r}: {error}") from error
+        else:
+            pass
+        logger.info(
+            f"starting service {service.name!r} with CUDA_VISIBLE_DEVICES={environment.get('CUDA_VISIBLE_DEVICES', 'unset')}: {' '.join(service.command)}"
+        )
         process = subprocess.Popen(
             service.command,
-            env={**os.environ, **service.env},
+            env=environment,
             start_new_session=True,
         )
         self.started.append((service, process))

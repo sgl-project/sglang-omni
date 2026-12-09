@@ -51,6 +51,10 @@ HEAD_BLOCK_N = 128
 HEAD_BLOCK_K = 128
 HEAD_WARPS = 8
 HEAD_STAGES = 4
+# Four pipeline stages use 110592 to 122880 bytes of shared memory for 16 to 32 row tiles,
+# exceeding the 101376 byte opt-in shared memory limit on sm_120; three stages use 73728 to 81920 bytes.
+TIGHT_SHARED_MEMORY_HEAD_STAGES = 3
+FULL_HEAD_STAGES_SHARED_MEMORY_BYTES = 128 * 1024
 
 __all__ = [
     "HEAD_BLOCK_N",
@@ -337,6 +341,7 @@ class HeadSampling:
     counters: torch.Tensor
     split: int
     tiles: int
+    stages: int
     top_k_limit: int
     minimum_temperature: float
 
@@ -350,11 +355,19 @@ class HeadSampling:
         minimum_temperature: float,
         device: torch.device,
     ) -> HeadSampling:
+        device_properties = torch.cuda.get_device_properties(device)
+        if (
+            device_properties.shared_memory_per_block_optin
+            >= FULL_HEAD_STAGES_SHARED_MEMORY_BYTES
+        ):
+            stages = HEAD_STAGES
+        else:
+            stages = TIGHT_SHARED_MEMORY_HEAD_STAGES
         tiles = codebook_size // HEAD_BLOCK_N
         split = split_count(
             tiles,
             dim // HEAD_BLOCK_K,
-            torch.cuda.get_device_properties(device).multi_processor_count,
+            device_properties.multi_processor_count,
         )
         return cls(
             logits=torch.zeros(
@@ -373,6 +386,7 @@ class HeadSampling:
             counters=torch.zeros(tiles, dtype=torch.int32, device=device),
             split=split,
             tiles=tiles,
+            stages=stages,
             top_k_limit=top_k_limit,
             minimum_temperature=minimum_temperature,
         )
@@ -421,7 +435,7 @@ class HeadSampling:
             SELECTED=SELECTED_CANDIDATES,
             MINIMUM_TEMPERATURE=self.minimum_temperature,
             num_warps=HEAD_WARPS,
-            num_stages=HEAD_STAGES,
+            num_stages=self.stages,
         )
         head_draw_kernel[(row_count,)](
             logits,

@@ -2,6 +2,8 @@ package meeting_test
 
 import (
 	"context"
+	"fmt"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"strings"
 	"testing"
 
@@ -24,7 +26,7 @@ func (r *followUpChat) Chat(_ context.Context, req llm.Request) (llm.Response, e
 
 func TestRelevantFollowUpContextWithinLimit(t *testing.T) {
 	var lines []string
-	for i := 0; i < 40; i++ {
+	for i := 0; i < 80; i++ {
 		lines = append(lines, strings.Repeat("filler ", 120)+strings.Repeat("x", 40))
 	}
 	transcript := strings.Join(lines, "\n")
@@ -32,8 +34,22 @@ func TestRelevantFollowUpContextWithinLimit(t *testing.T) {
 	if ctx == "" {
 		t.Fatal("expected context")
 	}
-	if len([]rune(ctx)) > meeting.FollowUpWindowMax {
-		t.Fatalf("context %d runes > %d", len([]rune(ctx)), meeting.FollowUpWindowMax)
+	if n := compose.Words(ctx); n > meeting.FollowUpWindowWords {
+		t.Fatalf("context %d words > %d", n, meeting.FollowUpWindowWords)
+	}
+}
+
+// TestFollowUpReadsAChineseMeeting: a follow-up reads 3000 characters of a
+// Chinese meeting whole, as Voxt 1.x's 6000-character budget did (a word
+// budget counts each Chinese character as a word).
+func TestFollowUpReadsAChineseMeeting(t *testing.T) {
+	var lines []string
+	for i := range 100 {
+		lines = append(lines, fmt.Sprintf("对方：第%03d行我们讨论了发布计划和训练数据。", i))
+	}
+	transcript := strings.Join(lines, "\n")
+	if ctx := meeting.RelevantFollowUpContext(transcript, "预算"); !strings.Contains(ctx, "第000行") || !strings.Contains(ctx, "第099行") {
+		t.Errorf("the follow-up reads %d of %d words", compose.Words(ctx), compose.Words(transcript))
 	}
 }
 
@@ -45,8 +61,8 @@ func TestRelevantFollowUpContextSelectsRelevantWindow(t *testing.T) {
 	if !strings.Contains(ctx, "budget approval") {
 		t.Fatalf("missing relevant window: %q", ctx)
 	}
-	if len([]rune(ctx)) > meeting.FollowUpWindowMax {
-		t.Fatalf("context too long: %d", len([]rune(ctx)))
+	if n := compose.Words(ctx); n > meeting.FollowUpWindowWords {
+		t.Fatalf("context too long: %d words", n)
 	}
 }
 

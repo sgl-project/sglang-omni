@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from array import array
 from collections.abc import Iterator
 from unittest.mock import Mock
@@ -13,7 +12,6 @@ from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.swa import PureSWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
-from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.common import release_kv_cache
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool, ReqToTokenPool
 from sglang.srt.mem_cache.radix_cache import RadixCache
@@ -38,7 +36,15 @@ def test_factory_selects_evict_heap_only_for_lru() -> None:
             radix_eviction_policy=policy,
         ):
             return create_tree_cache(
-                None, Mock(spec=BaseTokenToKVPoolAllocator, device="cpu"), 1, None
+                None,
+                Mock(
+                    spec=BaseTokenToKVPoolAllocator,
+                    device="cpu",
+                    storage=None,
+                    page_size=1,
+                ),
+                1,
+                None,
             )
 
     assert type(build("lru")) is EvictHeapRadixCache
@@ -47,13 +53,6 @@ def test_factory_selects_evict_heap_only_for_lru() -> None:
 
 
 def test_factory_passes_the_eviction_policy_config_to_the_strategy() -> None:
-    if "eviction_policy_config" not in {
-        field.name for field in dataclasses.fields(CacheInitParams)
-    }:
-        pytest.skip("CacheInitParams has no eviction_policy_config")
-    else:
-        pass
-
     with get_context().override_server_args(
         disable_radix_cache=False,
         chunked_prefill_size=None,
@@ -61,7 +60,15 @@ def test_factory_passes_the_eviction_policy_config_to_the_strategy() -> None:
         radix_eviction_policy_config={"protected_threshold": 4},
     ):
         cache = create_tree_cache(
-            None, Mock(spec=BaseTokenToKVPoolAllocator, device="cpu"), 1, None
+            None,
+            Mock(
+                spec=BaseTokenToKVPoolAllocator,
+                device="cpu",
+                storage=None,
+                page_size=1,
+            ),
+            1,
+            None,
         )
 
     assert cache.eviction_strategy.protected_threshold == 4
@@ -93,7 +100,16 @@ def test_factory_serves_hybrid_state_pools_from_the_unified_cache() -> None:
         _mamba_cache_chunk_size=64,
     ):
         cache = create_tree_cache(
-            hybrid_pool, Mock(spec=BaseTokenToKVPoolAllocator, device="cpu"), 1, None
+            hybrid_pool,
+            Mock(
+                spec=BaseTokenToKVPoolAllocator,
+                device="cpu",
+                storage=None,
+                size=8,
+                page_size=1,
+            ),
+            1,
+            None,
         )
 
     assert type(cache) is UnifiedRadixCache
@@ -144,7 +160,16 @@ def test_factory_preserves_window_eviction_capability() -> None:
         enable_streaming_session=False,
     ):
         ordinary_cache = create_tree_cache(
-            None, Mock(spec=BaseTokenToKVPoolAllocator, device="cpu"), 1, None
+            None,
+            Mock(
+                spec=BaseTokenToKVPoolAllocator,
+                device="cpu",
+                storage=None,
+                size=8,
+                page_size=1,
+            ),
+            1,
+            None,
         )
     assert type(ordinary_cache) is UnifiedRadixCache
     assert not ordinary_cache.supports_swa()

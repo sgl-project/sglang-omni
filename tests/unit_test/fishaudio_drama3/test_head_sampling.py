@@ -12,6 +12,10 @@ from torch import nn
 
 from sglang_omni.models.fishaudio_drama3.audio_decoder import CODEBOOK_TOP_K
 from sglang_omni.models.fishaudio_drama3.head_sampling import (
+    FULL_HEAD_STAGES_SHARED_MEMORY_BYTES,
+    HEAD_BLOCK_N,
+    HEAD_STAGES,
+    TIGHT_SHARED_MEMORY_HEAD_STAGES,
     HeadSampling,
     head_has_forward_hooks,
     head_sampling_unsupported_reason,
@@ -227,3 +231,36 @@ def test_the_resolver_needs_a_cap_within_the_selected_candidates() -> None:
             heads=[small], top_k_limit=CODEBOOK_TOP_K, device=device
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("opt_in_shared_memory_bytes", "expected_stages"),
+    [
+        (232448, HEAD_STAGES),
+        (FULL_HEAD_STAGES_SHARED_MEMORY_BYTES, HEAD_STAGES),
+        (101376, TIGHT_SHARED_MEMORY_HEAD_STAGES),
+    ],
+)
+def test_head_sampling_allocate_selects_stages_from_shared_memory(
+    monkeypatch: pytest.MonkeyPatch,
+    opt_in_shared_memory_bytes: int,
+    expected_stages: int,
+) -> None:
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device=None: SimpleNamespace(
+            multi_processor_count=110,
+            shared_memory_per_block_optin=opt_in_shared_memory_bytes,
+        ),
+    )
+    sampler_state = HeadSampling.allocate(
+        codebook_size=CODEBOOK_SIZE,
+        dim=DIM,
+        top_k_limit=CODEBOOK_TOP_K,
+        minimum_temperature=MINIMUM_TEMPERATURE,
+        device=torch.device("cpu"),
+    )
+    assert sampler_state.stages == expected_stages
+    assert sampler_state.logits.shape == (MAX_FUSED_ROWS, CODEBOOK_SIZE)
+    assert sampler_state.counters.shape == (CODEBOOK_SIZE // HEAD_BLOCK_N,)
