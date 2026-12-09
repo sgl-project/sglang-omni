@@ -99,8 +99,9 @@ func (a *app) setMeetingLanguage(languageCode string) {
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Lang = languageCode })
 }
 
-// setMeetingSpeakers turns Speaker 1–4 labels on or off; a meeting
-// recording now keeps the choice it started with.
+// setMeetingSpeakers turns Speaker 1–4 labels on or off. A meeting that
+// is recording reads it again when it ends: turned on midway, its system
+// track is recognised again after the end.
 func (a *app) setMeetingSpeakers(on bool) {
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Speakers = on })
 }

@@ -133,14 +133,14 @@ func meetingSpeakersChoice(translator *i18n.Translator, on bool) featureSelectVi
 			Note: translator.T("Both tracks are recognised while the meeting records, so the summary is ready soon after it ends."),
 			Effects: []string{
 				translator.T("After it ends: the summary in about 20 s (19–27 s in the test)."),
-				translator.T("Recognition got %d%% of the words wrong in the test, against %d%% with labels.", 8, 14),
+				translator.T("Fewer recognition errors than with labels in the test."),
 				translator.T("The system audio's lines have no Speaker 1–4 labels."),
 			}},
 		{Label: translator.T("On: Speaker 1–4 labels"), Short: translator.T("Speaker labels"), Value: "on",
 			Note: translator.T("MOSS-Transcribe-Diarize recognises the system audio only after the meeting ends, so the summary comes about a minute later."),
 			Effects: []string{
 				translator.T("After it ends: about 85 s before the summary."),
-				translator.T("Recognition got %d%% of the words wrong in the test, and kept fewer names and terms.", 14),
+				translator.T("More recognition errors in the test, and fewer names and terms right."),
 				translator.T("Needs MOSS-Transcribe-Diarize, and Chinese or English as the spoken language."),
 			}},
 	}}

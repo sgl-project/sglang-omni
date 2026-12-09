@@ -211,7 +211,7 @@
           "short": "No labels",
           "effects": [
             "After it ends: the summary in about 20 s (19–27 s in the test).",
-            "Recognition got 8% of the words wrong in the test, against 14% with labels.",
+            "Fewer recognition errors than with labels in the test.",
             "The system audio's lines have no Speaker 1–4 labels."
           ]
         },
@@ -223,7 +223,7 @@
           "short": "Speaker labels",
           "effects": [
             "After it ends: about 85 s before the summary.",
-            "Recognition got 14% of the words wrong in the test, and kept fewer names and terms.",
+            "More recognition errors in the test, and fewer names and terms right.",
             "Needs MOSS-Transcribe-Diarize, and Chinese or English as the spoken language."
           ]
         }

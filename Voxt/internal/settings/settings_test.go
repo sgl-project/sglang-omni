@@ -427,7 +427,9 @@ func TestMigrateShortcuts(t *testing.T) {
 		"rewrite":{"hotkeys":[{"keys":"Fn+Control","trigger":"tap"}]},
 		"pasteLast":{"keys":"Control+Command+V","trigger":"tap"}}}`
 	s, err := Migrate([]byte(old))
-	if err != nil || !reflect.DeepEqual(s.Features, Defaults().Features) || s.Version != Version {
+	want := Defaults().Features
+	want.Meeting.Speakers = true // kept for an existing install (version 8)
+	if err != nil || !reflect.DeepEqual(s.Features, want) || s.Version != Version {
 		t.Fatalf("old defaults: %+v %v", s.Features, err)
 	}
 	chosen := `{"version":3,"features":{
@@ -743,6 +745,22 @@ func TestStrictShortcutsDefault(t *testing.T) {
 	data, _ := json.Marshal(s)
 	if back, err := Migrate(data); err != nil || !back.Features.StrictShortcuts {
 		t.Errorf("round trip: %v %v", back.Features.StrictShortcuts, err)
+	}
+}
+
+// TestSpeakerLabelsKeptForExistingInstalls: a meeting's speaker labels
+// are off for a new install; a document from before version 8, when MTD
+// labelled speakers once installed, keeps them on; one saved off stays off.
+func TestSpeakerLabelsKeptForExistingInstalls(t *testing.T) {
+	if s, err := Migrate(nil); err != nil || s.Features.Meeting.Speakers {
+		t.Fatalf("fresh install: speakers %t %v", s.Features.Meeting.Speakers, err)
+	}
+	if s, err := Migrate([]byte(`{"version":7}`)); err != nil || !s.Features.Meeting.Speakers {
+		t.Fatalf("version 7: speakers %t %v", s.Features.Meeting.Speakers, err)
+	}
+	data, _ := json.Marshal(Defaults())
+	if s, err := Migrate(data); err != nil || s.Features.Meeting.Speakers {
+		t.Fatalf("saved off: speakers %t %v", s.Features.Meeting.Speakers, err)
 	}
 }
 
