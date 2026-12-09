@@ -14,10 +14,10 @@ Install SGLang-Omni by following [Installation](../get_started/installation.md).
 
 The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` runs on 2× H100:
 
-| GPU | Runs |
-|---|---|
-| GPU 0 | Inkling-2-Mini (`chat`, port 8003) |
-| GPU 1 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005), the `flashhead` stage |
+| GPU | Runs | Measured memory |
+|---|---|---|
+| GPU 0 | Inkling-2-Mini (`chat`, port 8003) | 64.4 GB |
+| GPU 1 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005), the `flashhead` stage | 31.1 GB, of which 8.0 GB is the stage, and 2.6 GB for the alignment worker |
 
 Build the Inkling-2-Mini venv once and download the cascade checkpoints, as in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#streaming-cascade):
 
@@ -55,7 +55,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --flashhead.factory.portrait /path/to/portrait.png --enable-realtime --port 8765
 ```
 
-The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `flashhead` stage compiles the transformer and the VAE with `torch.compile`, replayed as CUDA graphs, and renders two warm-up chunks. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
+The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `flashhead` stage compiles the transformer and the VAE with `torch.compile`, replayed as CUDA graphs, and renders two warm-up chunks; the warm-up took about 10 s with a warm compile cache and about 52 s cold. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
 
 Check readiness in another terminal:
 
@@ -91,6 +91,17 @@ Set these under `stages.flashhead` in `launch.yaml`, or on the command line as `
 | `gpu` | `0` | `1` | GPU of the stage process. |
 
 The output is 512×512, rendered 960 ms at a time: FlashHead Lite generates 33 frames per call, the first 9 of them the previous chunk's last frames. The `jpeg_frame` port advertises `reply_media_wait_ms = 960 + render_lead_ms` (1310 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
+
+## Performance
+
+Measured on 2× H100 with the bundled profile, the `flashhead` stage sharing GPU 1 with ASR and TTS:
+
+| Metric | Value |
+|---|---|
+| Render time per 960 ms chunk (24 frames) after a reply's first | p50 77 ms, p95 78 ms, max 78 ms |
+| Render time of a reply's first chunk, beside TTS | p50 249 ms, max 314 ms |
+| First frame after the reply's first audio | 0.19–0.37 s |
+| Sessions at once with every frame in time | 2 (4 Sessions: frames up to 536 ms late) |
 
 ## Troubleshooting
 
