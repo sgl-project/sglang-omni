@@ -87,7 +87,7 @@ session_nodes:
     inputs:
       - "dialog:tool_call"
       - "input:session"
-      - {kind: control, source: dialog, event: interrupt}
+      - {kind: control, source: dialog, event: interrupt, preempt: true}
     base_url: "http://127.0.0.1:8005/v1"
     model: Qwen/Qwen3-TTS-12Hz-1.7B-Base
     reference_audio_path: examples/streaming_cascade/voices/vivian.wav

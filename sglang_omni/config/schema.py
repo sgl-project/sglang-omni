@@ -1003,6 +1003,35 @@ class PipelineConfig(BaseModel):
             },
         )
 
+    def session_append_batching_stage_factories(self) -> Mapping[str, str]:
+        """Map logical stages to factories that accept multi-chunk appends in this config."""
+        return {}
+
+    def validate_session_append_batching(self, graph: SessionGraph) -> None:
+        """Check append batching against the final stage configuration."""
+        batching_factories = self.session_append_batching_stage_factories()
+        stage_factories = {stage.name: stage.factory_path for stage in self.stages}
+        for node_name, node in graph.nodes.items():
+            if not node.should_batch_appends:
+                continue
+            else:
+                pass
+            stage_name = node.stages[0]
+            factory_path = stage_factories.get(stage_name)
+            if factory_path is None:
+                raise ValueError(
+                    f"Session node {node_name!r} sets should_batch_appends=True "
+                    f"for undefined stage {stage_name!r}"
+                )
+            elif factory_path != batching_factories.get(stage_name):
+                raise ValueError(
+                    f"Session node {node_name!r} routes to stage {stage_name!r} "
+                    f"with should_batch_appends=True, but its factory "
+                    f"{factory_path!r} is not declared to support multi-chunk appends for this stage"
+                )
+            else:
+                pass
+
     @classmethod
     def process_local_edges(cls) -> frozenset[tuple[str, str]]:
         """Pipeline edges whose stages must stay in the same process.

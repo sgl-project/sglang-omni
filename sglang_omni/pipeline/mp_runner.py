@@ -734,6 +734,12 @@ class MultiProcessPipelineRunner:
             pass
 
         try:
+            session_graph = self.config.session_graph()
+            if session_graph is not None:
+                self.config.validate_session_append_batching(session_graph)
+            else:
+                pass
+
             ctx = multiprocessing.get_context("spawn")
             self.fatal_event = asyncio.Event()
             self.fatal_error = None
@@ -776,7 +782,6 @@ class MultiProcessPipelineRunner:
                 if self.config.terminal_stages_fn
                 else None
             )
-            session_graph = self.config.session_graph()
             max_in_flight = resolve_coordinator_max_in_flight(
                 self.config,
                 logical_process_plan=prep.logical_process_plan,

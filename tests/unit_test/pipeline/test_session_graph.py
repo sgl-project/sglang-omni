@@ -8,6 +8,7 @@ import hashlib
 import random
 from dataclasses import replace
 from multiprocessing.queues import Queue
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,7 @@ from sglang_omni.pipeline.session_graph import SessionGraphRunner
 from sglang_omni.pipeline.sessions import NodeInbox, Session, SessionGraphRuntime
 from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto.messages import SubmitMessage
 from sglang_omni.proto.session import (
     ControlEdge,
     DataEdge,
@@ -28,7 +30,7 @@ from sglang_omni.proto.session import (
     SessionLimits,
     SessionNode,
     TimedChunk,
-    join_fragments,
+    find_session_operation,
     wire_size,
 )
 from sglang_omni.proto.streams import (
@@ -132,6 +134,12 @@ def test_a_marked_feedback_edge_or_a_control_edge_closes_a_cycle_without_orderin
     ("nodes", "publish", "message"),
     [
         ({"a": SessionNode(("x",), ("b",))}, {}, "unknown inputs"),
+        pytest.param(
+            {"a": SessionNode(("x", "y"), ("input",), should_batch_appends=True)},
+            {},
+            "single stage",
+            id="multi-stage-batch",
+        ),
         (
             {"a": SessionNode(("x",), ("b",)), "b": SessionNode(("y",), ("a",))},
             {},
@@ -1491,36 +1499,6 @@ def blob_unit(turn: int, size: int) -> TimedChunk:
 
 
 @pytest.mark.asyncio
-async def test_a_node_chunk_over_max_chunk_bytes_enters_its_reader_as_fragments():
-    sessions = SessionGraphRunner()
-    graph, reader = fragment_runtime(sessions, SessionLimits(max_chunk_bytes=1024))
-    unit = blob_unit(1, 5000)
-    next_seq = await sessions.append_fragments(graph, "reader", unit, 0)
-    pending = list(reader.pending)
-    assert next_seq == len(pending) > 1
-    assert [entry.chunk.seq for entry in pending] == list(range(next_seq))
-    assert [entry.continues for entry in pending] == [True] * (next_seq - 1) + [False]
-    assert all(entry.encoded_bytes <= 1024 for entry in pending)
-    restored = join_fragments([entry.chunk for entry in pending])
-    assert restored == replace(unit, seq=next_seq - 1)
-
-
-@pytest.mark.asyncio
-async def test_a_turn_interrupted_at_the_reader_takes_no_more_fragments():
-    sessions = SessionGraphRunner()
-    graph, reader = fragment_runtime(
-        sessions, SessionLimits(max_chunk_bytes=1024, max_pending_chunks=2)
-    )
-    delivery = asyncio.create_task(
-        sessions.append_fragments(graph, "reader", blob_unit(1, 5000), 0)
-    )
-    await wait_until(lambda: reader.pending_count == 2)
-    graph.interrupted_turns["reader"] = {1}
-    assert await asyncio.wait_for(delivery, OUTPUT_TIMEOUT_S) == 2
-    assert [entry.continues for entry in reader.pending] == [True, True]
-
-
-@pytest.mark.asyncio
 async def test_an_interrupt_drops_the_turns_unsent_fragments(monkeypatch):
     sessions = SessionGraphRunner()
     graph, reader = fragment_runtime(
@@ -1582,7 +1560,7 @@ class BlobWriter(SessionHooks):
 
 
 class BlobReader(SessionHooks):
-    """Each owner records the turn of every append it runs; the last answers with the digest of the blob it sees."""
+    """Record hook calls and return the blob digests seen by both owners."""
 
     def __init__(self, name: str, events: Queue[StageEvent]) -> None:
         self.name = name
@@ -1598,14 +1576,20 @@ class BlobReader(SessionHooks):
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
     ) -> StagePayload:
         self.events.put(("append", self.name, context.session_identity.id, chunk.turn))
+        digest = hashlib.sha256(chunk.payload["blob"]).hexdigest()
         if self.name == "sink":
-            digest = hashlib.sha256(chunk.payload["blob"]).hexdigest()
             context.emit(
-                TimedChunk("text", 0, 0, chunk.seq, {"digest": digest}, format="text")
+                TimedChunk(
+                    "text",
+                    0,
+                    0,
+                    chunk.seq,
+                    {**payload.data, "digest": digest},
+                    format="text",
+                )
             )
         else:
-            pass
-        payload.data = {}
+            payload.data = {"source_digest": digest}
         return payload
 
 
@@ -1617,10 +1601,12 @@ def create_blob_stage(name: str, events: Queue[StageEvent]) -> SessionScheduler:
 
 
 @pytest.mark.asyncio
-async def test_a_node_chunk_over_max_chunk_bytes_reaches_every_owner_of_its_reader_whole(
-    tmp_path,
-):
+@pytest.mark.parametrize("interrupt", [False, True], ids=["complete", "interrupted"])
+async def test_only_complete_chunks_reach_each_owner_after_fragmentation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt: bool
+) -> None:
     factory = f"{__name__}.create_blob_stage"
+    limits = SessionLimits(max_chunk_bytes=65536, max_pending_chunks=1)
     async with pipeline(
         tmp_path,
         other_terminals=("front",),
@@ -1629,37 +1615,89 @@ async def test_a_node_chunk_over_max_chunk_bytes_reaches_every_owner_of_its_read
         coordinator.session_graph = SessionGraph(
             nodes={
                 "front": SessionNode(("front",), ("input",)),
-                "relay": SessionNode(("source", "sink"), ("front:unit",)),
+                "relay": SessionNode(
+                    ("source", "sink"),
+                    ("front:unit",),
+                    controls=(ControlEdge("input", INTERRUPT),),
+                ),
             },
             publish={"relay": ("text",)},
         )
-        identity = await coordinator.open_session(
-            OmniRequest(None), limits=SessionLimits(max_chunk_bytes=65536)
-        )
+        identity = await coordinator.open_session(OmniRequest(None), limits=limits)
+        first_fragment_sent = asyncio.Event()
+        release_fragment = asyncio.Event()
+        sent_chunks: list[TimedChunk] = []
+        submit = coordinator.control_plane.submit_to_stage
+
+        async def record(stage: str, endpoint: str, message: SubmitMessage) -> None:
+            await submit(stage, endpoint, message)
+            operation = find_session_operation(message.data.request.metadata)
+            if (
+                stage == "source"
+                and operation is not None
+                and operation.operation in ("fragment", "append")
+            ):
+                sent_chunks.extend(operation.chunks)
+                if (
+                    operation.operation == "fragment"
+                    and not first_fragment_sent.is_set()
+                ):
+                    first_fragment_sent.set()
+                    await release_fragment.wait()
+
+        monkeypatch.setattr(coordinator.control_plane, "submit_to_stage", record)
         outputs = coordinator.session_outputs(identity)
         sizes = (300_000, 1000)
-        for seq, size in enumerate(sizes):
+        try:
             await coordinator.append_session(
-                identity, TimedChunk(CONTROL, 0, 0, seq, {"size": size}, format="size")
+                identity,
+                TimedChunk(CONTROL, 0, 0, 0, {"size": sizes[0]}, format="size"),
             )
-        received = []
-        while len(received) < len(sizes):
-            output = await asyncio.wait_for(anext(outputs), OUTPUT_TIMEOUT_S)
-            if output.format == "text":
-                received.append(output.payload["digest"])
+            await asyncio.wait_for(first_fragment_sent.wait(), OUTPUT_TIMEOUT_S)
+            if interrupt:
+                control = asyncio.create_task(
+                    coordinator.control_session(
+                        identity, control_chunk(INTERRUPT, turn=1)
+                    )
+                )
+                await asyncio.sleep(0)
+                release_fragment.set()
+                await asyncio.wait_for(control, OUTPUT_TIMEOUT_S)
             else:
-                pass
-        assert received == [
-            hashlib.sha256(blob_unit(turn, size).payload["blob"]).hexdigest()
-            for turn, size in enumerate(sizes, start=1)
-        ]
-        log: list[StageEvent] = []
+                release_fragment.set()
+            await coordinator.append_session(
+                identity,
+                TimedChunk(CONTROL, 0, 0, 1, {"size": sizes[1]}, format="size"),
+            )
+            expected_turns = [2] if interrupt else [1, 2]
+            for turn in expected_turns:
+                async with asyncio.timeout(OUTPUT_TIMEOUT_S):
+                    output = await anext(outputs)
+                    while output.kind == "input_done":
+                        output = await anext(outputs)
+                digest = hashlib.sha256(
+                    blob_unit(turn, sizes[turn - 1]).payload["blob"]
+                ).hexdigest()
+                assert output.format == "text"
+                assert output.payload == {"source_digest": digest, "digest": digest}
+            assert [chunk.seq for chunk in sent_chunks] == list(range(len(sent_chunks)))
+            assert all(
+                wire_size(chunk.to_dict()) <= limits.max_chunk_bytes
+                for chunk in sent_chunks
+            )
+            if interrupt:
+                assert [chunk.turn for chunk in sent_chunks] == [1, 2]
+            log: list[StageEvent] = []
 
-        def appended_turns(stage: str) -> list[int]:
-            log.extend(event_log(events))
-            return [event[3] for event in log if event[0:2] == ("append", stage)]
+            def appended_turns(stage: str) -> list[int]:
+                log.extend(event_log(events))
+                return [event[3] for event in log if event[0:2] == ("append", stage)]
 
-        await wait_until(lambda: appended_turns("sink") == [1, 2])
-        assert appended_turns("source") == [1, 2]
-        await outputs.aclose()
+            await wait_until(
+                lambda: appended_turns("source") == expected_turns
+                and appended_turns("sink") == expected_turns
+            )
+        finally:
+            release_fragment.set()
+            await outputs.aclose()
         await wait_until(lambda: not coordinator.sessions and not coordinator.graphs)
