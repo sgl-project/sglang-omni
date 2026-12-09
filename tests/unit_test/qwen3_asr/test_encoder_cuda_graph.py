@@ -178,30 +178,33 @@ def qwen3_asr_distributed_runtime(
     claimed_port: int | None = None
     owns_world = False
     owns_model_parallel = False
-    if not dist.is_initialized():
-        claimed_port = claim_tcp_port()
-        init_distributed_environment(
-            backend=get_default_distributed_backend(current_platform.device_type),
-            world_size=1,
-            rank=0,
-            local_rank=0,
-            distributed_init_method=f"tcp://127.0.0.1:{claimed_port}",
-        )
-        owns_world = True
-    else:
-        pass
-    if not model_parallel_is_initialized():
-        initialize_model_parallel()
-        owns_model_parallel = True
-    else:
-        pass
     try:
+        if not dist.is_initialized():
+            claimed_port = claim_tcp_port()
+            init_distributed_environment(
+                backend=get_default_distributed_backend(current_platform.device_type),
+                world_size=1,
+                rank=0,
+                local_rank=0,
+                distributed_init_method=f"tcp://127.0.0.1:{claimed_port}",
+            )
+            owns_world = True
+        else:
+            pass
+
+        if not model_parallel_is_initialized():
+            initialize_model_parallel()
+            owns_model_parallel = True
+        else:
+            pass
+
         yield
     finally:
         if owns_model_parallel:
             destroy_model_parallel()
         else:
             pass
+
         if owns_world:
             destroy_distributed_environment()
             assert claimed_port is not None
