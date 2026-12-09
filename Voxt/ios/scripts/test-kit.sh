@@ -20,4 +20,4 @@ if ! xcodebuild -version >/dev/null 2>&1; then
 		flags=(-Xswiftc -F"$frameworks" -Xlinker -F"$frameworks" -Xlinker -rpath -Xlinker "$frameworks")
 	[ -d "$clt/SDKs/MacOSX26.sdk" ] && export SDKROOT="$clt/SDKs/MacOSX26.sdk"
 fi
-swift test --build-system native "${flags[@]}" "$@"
+swift test --build-system native ${flags[@]+"${flags[@]}"} "$@"

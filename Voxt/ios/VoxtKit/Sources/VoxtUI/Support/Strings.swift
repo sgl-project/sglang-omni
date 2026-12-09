@@ -79,6 +79,7 @@ extension SessionProblem {
         case .missing("sign_in"): return L("This service needs a sign-in, which the iOS app does not offer yet. Choose another in Settings → Language models.")
         case .missing: return L("Choose a service in Settings → Language models.")
         case .notTranslated: return L("The language model did not translate the text.")
+        case .truncated: return L("The answer stopped at the language model's length limit.")
         case .emptyAnswer: return L("The language model returned an empty answer.")
         case .noSource: return L("Type or paste the text first.")
         case .other(let detail): return detail

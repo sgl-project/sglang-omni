@@ -89,6 +89,7 @@ import Testing
             (nil, CoreError(code: CoreError.config, message: "bad address"), .config("bad address")),
             (nil, CoreError(code: CoreError.config, message: "OpenAI needs an API key", field: "key"), .missing("key")),
             (nil, CoreError(code: CoreError.untranslated, message: "x"), .notTranslated),
+            (nil, CoreError(code: CoreError.truncated, message: "x"), .truncated),
             (nil, CoreError(code: CoreError.empty, message: "x"), .emptyAnswer),
             (nil, CoreError(code: CoreError.languageModel, message: "429"), .languageModel("429")),
         ]
@@ -159,6 +160,80 @@ import Testing
         h.recorder.finishStart()
         await stale.value
         #expect(session.state == .recording && h.recorder.cancelled == cancelsBeforeStaleReturns, "stale start must not cancel the active restart")
+    }
+
+    @Test func staleOpenCancelsRecorderWhenNewStartStillAwaitsPermission() async throws {
+        final class PermissionGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var callCount = 0
+            private var waiting: CheckedContinuation<Bool, Never>?
+            private var released = false
+            private var grantedValue = true
+
+            var isWaiting: Bool { lock.withLock { waiting != nil } }
+
+            func check() async -> Bool {
+                let immediate: Bool? = lock.withLock {
+                    callCount += 1
+                    if callCount == 1 { return true }
+                    if released { return grantedValue }
+                    return nil
+                }
+                if let immediate { return immediate }
+                return await withCheckedContinuation { continuation in
+                    let already: Bool? = lock.withLock {
+                        if released { return grantedValue }
+                        waiting = continuation
+                        return nil
+                    }
+                    if let already {
+                        continuation.resume(returning: already)
+                    }
+                }
+            }
+
+            func release(_ granted: Bool) {
+                let cont: CheckedContinuation<Bool, Never>? = lock.withLock {
+                    released = true
+                    grantedValue = granted
+                    let c = waiting
+                    waiting = nil
+                    return c
+                }
+                cont?.resume(returning: granted)
+            }
+        }
+
+        let gate = PermissionGate()
+        var h = Harness()
+        h.recorder.holds = true
+        h.microphoneAllowed = { await gate.check() }
+        let session = h.session(.transcribe)
+
+        // Start A enters recorder.start and holds.
+        let startA = Task { await session.start() }
+        for _ in 0..<2_000 where !h.recorder.isHolding {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(h.recorder.isHolding)
+        // Cancel A, then begin Start B which suspends in microphoneAllowed.
+        session.cancel()
+        let startB = Task { await session.start() }
+        for _ in 0..<2_000 where !gate.isWaiting {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(gate.isWaiting && session.state == .starting && h.recorder.cancelled == 0)
+
+        // A finishes opening the recorder while B has not opened it yet: A must close its recorder.
+        h.recorder.finishStart()
+        await startA.value
+        #expect(h.recorder.cancelled == 1, "stale open must release its recorder when B has not claimed it")
+
+        // Cancelling B before permission resolves leaves the session idle with no open recorder.
+        session.cancel()
+        gate.release(true)
+        await startB.value
+        #expect(session.state == .idle && h.recorder.started == 1 && h.recorder.cancelled == 1)
     }
 
     @Test func interruptionStopsAnActiveRecording() async {

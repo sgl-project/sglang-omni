@@ -50,6 +50,7 @@ const (
 	CodeNoText        = "no_text"
 	CodeEmpty         = "empty"
 	CodeUntranslated  = "untranslated"
+	CodeTruncated     = "truncated"
 	CodeMethod        = "method"
 	CodeParams        = "params"
 	CodeLanguageModel = "language_model"
@@ -226,6 +227,8 @@ func errorOf(ctx context.Context, err error) *Error {
 		return &Error{Code: CodeEmpty, Message: err.Error()}
 	case errors.Is(err, ErrNotTranslated):
 		return &Error{Code: CodeUntranslated, Message: err.Error()}
+	case errors.Is(err, ErrTruncated):
+		return &Error{Code: CodeTruncated, Message: err.Error()}
 	case errors.As(err, &speech):
 		var a *asr.Error
 		if errors.As(err, &a) && (a.Kind == asr.KindConfig || a.Kind == asr.KindAuth) {

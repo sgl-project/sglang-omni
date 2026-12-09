@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// Why a session ended without a result.
@@ -17,6 +18,7 @@ public enum SessionProblem: Codable, Equatable, Sendable {
     /// The speech service's settings to check.
     case speechConfig(String)
     case notTranslated
+    case truncated
     case emptyAnswer
     case noSource
     case other(String)
@@ -100,6 +102,8 @@ public final class VoiceSession: ObservableObject {
     public var settings: () -> AppSettings
     /// Optional peer check when two sessions share one microphone.
     public var microphoneBusy: (@MainActor () -> Bool)?
+    /// Called on the main actor after a new entry is written to the history store.
+    public var onHistoryChange: (() -> Void)?
     private let env: SessionEnvironment
     private var work: Task<Void, Never>?
     private var take: UUID?
@@ -113,6 +117,8 @@ public final class VoiceSession: ObservableObject {
     private var starting: UUID?
     /// stop() came while starting: the recording stops as soon as it runs.
     private var stopRequested = false
+    /// The start attempt that currently owns (or is opening) the shared recorder.
+    private var recorderOwner: UUID?
 
     public init(environment: SessionEnvironment, feature: Feature = .transcribe, settings: @escaping () -> AppSettings) {
         env = environment
@@ -155,6 +161,7 @@ public final class VoiceSession: ObservableObject {
             return
         }
         guard starting == attempt else { return }
+        recorderOwner = attempt
         do {
             try await env.recorder.start(onLevel: { [weak self] value in
                 Task { @MainActor in self?.level = value }
@@ -165,8 +172,9 @@ public final class VoiceSession: ObservableObject {
                 }
             })
             guard starting == attempt else {
-                if starting == nil && state != .recording {
-                    env.recorder.cancel() // cancelled while it opened; a newer start owns the recorder
+                if recorderOwner == attempt || (recorderOwner == nil && state != .recording) {
+                    recorderOwner = nil
+                    env.recorder.cancel() // cancelled while it opened; a newer start does not own the recorder
                 }
                 return
             }
@@ -193,6 +201,9 @@ public final class VoiceSession: ObservableObject {
                 stop()
             }
         } catch {
+            if recorderOwner == attempt {
+                recorderOwner = nil
+            }
             guard starting == attempt else { return }
             switch error as? RecorderError {
             case .microphoneDenied:
@@ -213,6 +224,7 @@ public final class VoiceSession: ObservableObject {
             return
         }
         guard state == .recording else { return }
+        recorderOwner = nil
         let recording = env.recorder.stop()
         flushing?.cancel()
         if take != nil { append(recording.samples[written...]) }
@@ -261,6 +273,7 @@ public final class VoiceSession: ObservableObject {
         stopRequested = false
         flushing?.cancel()
         if state == .recording {
+            recorderOwner = nil
             if take != nil {
                 let recording = env.recorder.stop()
                 append(recording.samples[written...])
@@ -427,6 +440,7 @@ public final class VoiceSession: ObservableObject {
                                  result: result, title: title, warning: warning, seconds: Date().timeIntervalSince(started))
         do {
             try env.history.add(entry)
+            onHistoryChange?()
             return true
         } catch {
             keepTake(.failed, problem: .other(error.localizedDescription))
@@ -482,6 +496,7 @@ public final class VoiceSession: ObservableObject {
         switch e.code {
         case CoreError.config: return e.field.map(SessionProblem.missing) ?? .config(e.message)
         case CoreError.untranslated: return .notTranslated
+        case CoreError.truncated: return .truncated
         case CoreError.empty: return .emptyAnswer
         case CoreError.noText: return .noSpeech
         case CoreError.languageModel: return .languageModel(e.message)

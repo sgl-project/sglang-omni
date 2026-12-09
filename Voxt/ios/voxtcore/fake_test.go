@@ -26,8 +26,9 @@ type fakeChat struct {
 }
 
 type fakeAnswer struct {
-	status int
-	text   string
+	status       int
+	text         string
+	finishReason string
 }
 
 type chatBody struct {
@@ -68,9 +69,13 @@ func (f *fakeChat) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"error":{"message":"refused"}}`) // the client reads the status
 		return
 	}
+	finishReason := a.finishReason
+	if finishReason == "" {
+		finishReason = "stop"
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{ // a response writer in a test
 		"model":   body.Model,
-		"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": a.text}, "finish_reason": "stop"}},
+		"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": a.text}, "finish_reason": finishReason}},
 		"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
 	})
 }

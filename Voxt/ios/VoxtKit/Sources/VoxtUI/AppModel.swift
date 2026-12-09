@@ -80,6 +80,8 @@ public final class AppModel: ObservableObject {
         session.settings = { [weak self] in self?.settings ?? loaded }
         keyboard.settings = session.settings
         retrying.settings = session.settings
+        session.onHistoryChange = { [weak self] in self?.reloadHistory() }
+        keyboard.onHistoryChange = session.onHistoryChange
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
     }

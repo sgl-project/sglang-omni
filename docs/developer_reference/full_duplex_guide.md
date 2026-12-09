@@ -71,6 +71,7 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `speech.enable_chunk_cuda_graph` | `true` | Replay the voice decoder's flow from the CUDA graphs described below; `false` decodes every chunk eagerly and skips their capture at startup |
 | `speech.gather_window_ms` | 22.5 | How long an idle speech stage waits for the other conversations' next second so it can decode them together; the wait ends once every open conversation has one. `0` decodes what is ready |
 | `stages.thinker/talker.engine.enable_torch_compile` | `false` | Compiles every decode graph batch size; adds minutes to startup |
+| `stages.thinker/talker.engine.cuda_graph_backend_prefill` | `breakable` on NVIDIA GPUs, `disabled` on other devices | Replays a prefill from the CUDA graphs that the server records at startup. The graphs cover prefills of up to 512 tokens, and a larger prefill runs eagerly. `disabled` runs every prefill eagerly |
 | `sampling` | `MiniCPMODuplexSampling` in `sglang_omni/models/minicpm_o/native_config.py` | Default sampling when a session does not set its own; `--sampling.<field>` changes one, such as `--sampling.temperature 0.5` |
 | `vision` | `MiniCPMODuplexVision` in the same file | Camera-frame limits per unit (1 s of audio); `--vision.<field>` changes one, such as `--vision.max_frames_per_unit 2` |
 | `window.sliding_window_mode` | `basic` | The checkpoint's `DuplexWindowConfig` mode: `basic` drops the oldest units of a long conversation; `off` keeps every unit and closes the session when its history fills |
@@ -194,7 +195,7 @@ The thinker and talker keep each session's KV, and its request row, between unit
 
 A client sends 16 kHz PCM16 audio and, optionally, camera frames with `sglang.input_image.append` as on {ref}`MiniCPM-o <full-duplex-protocol>`, and selects `server_vad` under `session.audio.input.turn_detection`. The reply streams as `response.output_audio.delta` at 24 kHz with its text. `sglang.sampling` in a later `session.update` applies from the next unit; `instructions` is accepted only in the first `session.update`. After an interruption, send `conversation.item.truncate` with the milliseconds of reply audio the listener heard, so the history keeps only that much of the reply; without it the whole reply generated so far stays in the history. No user transcript is published.
 
-To end turns on meaning rather than silence, add the {ref}`turn detection node <turn-detection-node>` to the config: declare `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", "input:session", "vad:session"]}` beside `vad`, let `dialog` read `turn_detection:session` in place of `vad:session`, and publish `turn_detection: [session]` in place of `vad: [session]`. The stage loads Smart Turn v3.2 from `pipecat-ai/smart-turn-v3` unless `factory.model_path` names a local copy, and clients then select `semantic_vad`.
+To end turns on meaning rather than silence, use the fused {ref}`turn detection node <turn-detection-node>`: declare `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", "input:session"]}`, remove the separate `vad` node, let `dialog` read `turn_detection:session` in place of `vad:session`, and publish `turn_detection: [session]` in place of `vad: [session]`. Move VAD options from `stages.vad.factory` to `stages.turn_detection.factory`. The stage loads Smart Turn v3.2 from `pipecat-ai/smart-turn-v3` unless `factory.model_path` names a local copy, and clients then select `semantic_vad`.
 
 (realtime-on-the-speech-pipeline)=
 
@@ -218,6 +219,8 @@ The cascade composes independent speech recognition, language model and speech s
 | --- | --- | --- | --- | --- | --- |
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video), MuseTalk 1.5 in process, and publishing `jpeg_frame` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` (avatar demo) | As above | As above | As above | 1: every model and the `speech_video` stage on GPU 0, the speech models started before the language model | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-tts-tool` (rollback) | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1; one H200 with {ref}`other memory fractions <a-live-demo-of-the-reference-profile>` | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-screen` | As above | Qwen3.8-27B on 8003, thinking off, writing what the user should read between `<screen>` and `</screen>` | As above | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-styles` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, starting every reply with a style tag such as `[calm]`, held to the styles by a `regex` | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav`, or the Vivian recording of the reply's style, with its transcript ([speaking styles](#speaking-styles)) | 2, as above | Alignment worker on 8010 |
@@ -383,8 +386,8 @@ An empty field falls back to the deployment's default, which lives here:
 | --- | --- | --- |
 | MiniCPM-o | `MiniCPMODuplexSampling` in `sglang_omni/models/minicpm_o/native_config.py`; `--sampling.<field>` changes one | No turn detection. The voice is the deployment's `reference_audio` |
 | PersonaPlex | `PersonaPlexSessionSampling` in `sglang_omni/models/personaplex/config.py` (`--sampling.<field>`); a field left unset there keeps the offline value in `sglang_omni/models/personaplex/architecture.py` and `request_builders.py` | No turn detection. Voice `NATF2` unless the deployment sets `voice` |
-| Qwen3-Omni | `QwenSessionSampling` in `sglang_omni/models/qwen3_omni/session_preprocessing.py`; the deployment has no override, only a session changes them | `silence_duration_ms` 800 from the `vad` stage in `sglang_omni/models/vad/node.py`; `--vad.factory.silence_duration_ms` changes it |
-| Streaming cascade | The profile's node options; `--session_nodes.llm.<option>` changes one. `max_tokens` is 512 in the bundled profiles, and a `temperature` the profile leaves unset is not sent, so the chat service applies its own | The `vad` stage as above unless the profile sets it: `qwen3-asr-qwen3-tts-base-clone` runs it at 160 ms as Smart Turn's candidate pause, so picking server VAD in the panel prefills 800 ms. `eagerness` `medium` from `sglang_omni/models/turn_detection/node.py`; `--turn_detection.factory.eagerness` changes it |
+| Qwen3-Omni | `QwenSessionSampling` in `sglang_omni/models/qwen3_omni/session_preprocessing.py`; the deployment has no override, only a session changes them | `silence_duration_ms` 800 from the standalone `vad` stage in `sglang_omni/models/vad/node.py`; `--vad.factory.silence_duration_ms` changes it |
+| Streaming cascade | The profile's node options; `--session_nodes.llm.<option>` changes one. `max_tokens` is 512 in the bundled profiles, and a `temperature` the profile leaves unset is not sent, so the chat service applies its own | The standalone `vad` stage as above unless the profile uses fused `turn_detection`: `qwen3-asr-qwen3-tts-base-clone` runs candidate boundaries at 160 ms, including when a client selects server VAD. `eagerness` `medium` from `sglang_omni/models/turn_detection/node.py`; `--turn_detection.factory.eagerness` changes it |
 
 (full-duplex-protocol)=
 
@@ -787,6 +790,20 @@ The benchmark client keeps its 80 ms input pacing up to about 128 sessions in on
 **MiniCPM-o 4.5 on one H100**
 
 On one H100 80 GB, a short v1.5 cohort (128 sessions of at most 16 s) met a strict gate, under 1% late units with no failed session, at 4 concurrent sessions in five runs, with a unit-lag p95 of about 420 ms. 8 sessions passed once and failed once, 16 failed, and 32 or more ran out of memory. The server ran `--max_sessions 64` with explicit memory budgets at commit `3ae4c24`; [#2869](https://github.com/sgl-project/sglang-omni/pull/2869) has the commands and the full record.
+
+(qwen3-omni-on-one-h200)=
+
+**Qwen3-Omni on one H200**
+
+On one H200 (143,771 MiB), the Qwen3-Omni session graph (`examples/qwen3_omni/session_h200.yaml` with `max_sessions` 160) at commit `376ad68c6` plus [#3623](https://github.com/sgl-project/sglang-omni/pull/3623) met the targets at N=112 and N=128 on v1.5 with the `turn-based` profile, four sessions per slot, after an unscored N=128 warm-up. Two runs recorded each level twice: in the run with 4 recorder processes all four repeats met the targets; in the run with one recorder process, one N=128 repeat had 4 input pacing violations and the other three met them. N=128 averaged 105–114 open sessions with an RTF p90 of 0.86–0.88; the delivery pacer, which sends reply audio at most 1 s ahead of real time, keeps RTF near 0.8 for as long as generation outpaces playback.
+
+The targets do not cover playback. At N=128, 13–20% of replies underrun at the default 80 ms reserve and first audio p90 is 1.1–1.7 s; at N=64 no reply underruns. The same level does better the later it runs after the warm-up, so record levels in a symmetric order such as 112, 128, 128, 112.
+
+Above N=128 the limit is the talker's KV admission, not memory: the session capacity check reserves the talker's `max_new_tokens` (4096) for every reply in flight, and at every refusal 128–129 talker replies were in flight while 1.1–6.6% of the talker pool was in use. [#4007](https://github.com/sgl-project/sglang-omni/pull/4007) changes that reservation, so this limit holds until it lands.
+
+`nvidia-smi` read 137,052–137,062 MiB on an idle fresh server and a steady peak of 141,406–141,640 MiB at N=112 and N=128, leaving 2,131–2,365 MiB free. Most of the 4,588 MiB growth is code2wav (+2,014) and the thinker's `thinker_relay` CUDA-IPC pool (+1,340 at the first request).
+
+In the 4-process run, each level was split over 4 recorder processes with disjoint `--sample-id` sets, each pinned to its own cores, and merged into one run directory for `report`; they still share the container's 20-core CPU quota with the server. A client on a separate RunPod pod was limited by the network between the pods (about 100 Mbit/s of reply audio, against 142–183 Mbit/s co-located), so those runs did not measure the server. [#3488](https://github.com/sgl-project/sglang-omni/pull/3488) has the per-level tables and the full record.
 
 (turn-latency)=
 
@@ -1298,11 +1315,11 @@ Instructions and sampling (`sglang.sampling.temperature`, `max_new_tokens_per_un
 **Turn Detection**
 
 
-Without it an utterance ends when the `vad` node hears `silence_duration_ms` of silence, so a pause to think in the middle of a sentence ends the turn and the reply answers half a sentence. A profile with a `turn_detection` node, such as `qwen3-asr-qwen3-tts-base-clone`, ends the turn only when the [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3) end-of-turn model, scoring the utterance so far at each pause the `vad` node reports, finds it complete, or when the pause outlasts the longest pause the eagerness allows. The node reads the Session input and `vad:session` and publishes `session`: its `speech.started` opens the turn and its `speech.stopped` ends it, so the recognizer, the dialog and the client read `turn_detection:session` where they read `vad:session` before, and speech that resumes inside a held pause continues the utterance instead of interrupting a reply.
+Without semantic turn detection, an utterance ends when server VAD hears `silence_duration_ms` of silence, so a pause to think in the middle of a sentence can end the turn early. A profile with the fused `turn_detection` node, such as `qwen3-asr-qwen3-tts-base-clone`, runs Silero VAD and then scores each candidate pause with the [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3) end-of-turn model. The node reads PCM and Session controls directly and publishes `session`: its `speech.started` opens the turn and its `speech.stopped` ends it, so the recognizer, dialog and client read `turn_detection:session`; speech that resumes inside a held pause continues the utterance instead of interrupting a reply.
 
-The stage loads the BSD-2 licensed `smart-turn-v3.2-gpu.onnx` from the Hugging Face repository `pipecat-ai/smart-turn-v3` through the Hugging Face cache, or from the file or directory `stages.turn_detection.factory.model_path` names, and verifies its SHA-256 at startup. The stage's `factory.eagerness` (`low`, `medium` or `high`, default `medium`) sets how readily a pause ends the turn: `high` takes a shorter silence on a confident score and gives up a held pause sooner, `low` waits longer. The profile sets the `vad` node's `silence_duration_ms` to 160, the pause the detector scores as a candidate end; a client that selects `{"type": "server_vad"}` on this profile gets the VAD's boundaries unchanged, with that pause.
+The stage loads the BSD-2 licensed `smart-turn-v3.2-gpu.onnx` from the Hugging Face repository `pipecat-ai/smart-turn-v3` through the Hugging Face cache, or from the file or directory `stages.turn_detection.factory.model_path` names, and verifies its SHA-256 at startup. The stage's `factory.eagerness` (`low`, `medium` or `high`, default `medium`) sets how readily a pause ends the turn: `high` takes a shorter silence on a confident score and gives up a held pause sooner, `low` waits longer. The profile sets the fused detector's `silence_duration_ms` to 160, the pause it scores as a candidate end; a client that selects `{"type": "server_vad"}` on this profile gets the VAD's boundaries unchanged, with that pause.
 
-A client selects the behaviour per session with the standard field, `{"turn_detection": {"type": "semantic_vad", "eagerness": "high"}}`; `session.created` lists `semantic_vad` under `turn_control` when the profile has the node. The Qwen3-Omni Session graph takes the node the same way: declare it in `examples/qwen3_omni/session_h200.yaml` beside `vad`, let `dialog` read `turn_detection:session` in place of `vad:session`, and publish `turn_detection: [session]` in place of `vad: [session]`.
+A client selects the behaviour per session with the standard field, `{"turn_detection": {"type": "semantic_vad", "eagerness": "high"}}`; `session.created` lists `semantic_vad` under `turn_control` when the graph has the fused node. A graph that opts into semantic detection declares `turn_detection` with `input:pcm16` and `input:session`, removes its `vad` node, and routes consumers and publication to `turn_detection:session`. For example, in `examples/qwen3_omni/session_h200.yaml`, replace the `vad` node with `turn_detection`, change the dialog edge to `turn_detection:session`, and publish `turn_detection: [session]`. Split graphs that feed a separate VAD node into `turn_detection` fail when the profile loads; remove that VAD node from the semantic path, let `turn_detection` read PCM and session controls directly, move VAD overrides to `stages.turn_detection.factory`, and route downstream consumers and publication through `turn_detection:session`.
 
 (speaking-styles)=
 
@@ -1516,7 +1533,7 @@ A realtime client sends its settings in `session.update`. The first `session.upd
 | `instructions` | `system_prompt` of every node that has it (the `dialog`) | Any time; applies to the next prompt. At most 65536 characters, else `instructions exceed context or have invalid type`. |
 | `sglang.sampling.temperature` | `temperature` of every node that has it (`openai_chat`), 0 to 2 | Any time; applies to the next reply, a reply in progress keeps its value. |
 | `sglang.sampling.max_new_tokens_per_unit` | `max_tokens` of `openai_chat`, at least 1 | Any time; applies to the next reply, a reply in progress keeps its value. |
-| `audio.input.turn_detection` | `type: server_vad` reaches the session's `vad` stage: `threshold`, `prefix_padding_ms`, `silence_duration_ms`; with a `turn_detection` node, `type: semantic_vad` and its `eagerness` reach that node, and `server_vad` makes it pass the VAD's boundaries through | Any time. `null` turns detection off and utterances end only at `input_audio_buffer.commit`; send it in the first `session.update` (see {ref}`Allowed, with consequences <allowed-with-consequences>`). `interrupt_response` is accepted and has no effect. |
+| `audio.input.turn_detection` | `type: server_vad` reaches the session's VAD owner: `threshold`, `prefix_padding_ms`, `silence_duration_ms`; with a fused `turn_detection` node, `type: semantic_vad` and `eagerness` reach that node, and `server_vad` makes it publish VAD boundaries directly | Any time. `null` turns detection off and utterances end only at `input_audio_buffer.commit`; send it in the first `session.update` (see {ref}`Allowed, with consequences <allowed-with-consequences>`). `interrupt_response` is accepted and has no effect. |
 | `output_modalities` | `["text", "audio"]` or `["text"]` | Any time. |
 
 The realtime endpoint takes no per-node options. A `/v1/session` client sets them, together with the standard fields, as the `params` of its open frame and later as the fields of a `configure` control:
@@ -1711,12 +1728,16 @@ Declared as `vad: {stages: [vad], inputs: [input]}`; reports `speech.started` an
 **Stage `turn_detection`**
 
 
-Declared as `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", "input:session", "vad:session"]}`; reports the turn's `speech.started` and `speech.stopped`, which the recognizer and the dialog read in place of the VAD's. A session's `turn_detection` overrides `eagerness`; set the options under `stages.turn_detection.factory` or as `--turn_detection.factory.<option>`.
+Declared as `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", "input:session"]}`; it owns Silero VAD and semantic turn decisions in one SessionScheduler, and reports the turn's `speech.started` and `speech.stopped` to recognizers and dialog. A session's `turn_detection` overrides VAD settings and `eagerness`; set the options under `stages.turn_detection.factory` or as `--turn_detection.factory.<option>`.
 
 | Option | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `model_path` | string | `pipecat-ai/smart-turn-v3` | The Smart Turn ONNX file, its directory, or the Hugging Face repository holding `smart-turn-v3.2-gpu.onnx`. |
 | `eagerness` | `low`, `medium` or `high` | `medium` | How readily a pause ends the turn: the silence a confident, a likely and an unlikely end of turn needs. |
+| `threshold` | number 0 to 1 | `0.5` | Speech probability above which a frame is speech. |
+| `prefix_padding_ms` | integer ≥ 0 | `300` | Audio before the first speech frame that belongs to the utterance. |
+| `silence_duration_ms` | integer ≥ 0 | `800` | Silence that produces a VAD candidate boundary; the profile sets `160` for semantic scoring. |
+| `background_margin_db` | number ≥ 0 or `null` | `6` | A voice this many dB quieter than the last utterance starts no speech. |
 | `max_open_sessions` | integer ≥ 1 | `16` | Sessions the node holds at once. |
 | `max_concurrency` | integer ≥ 1 | `4` | Sessions it processes at once. |
 
@@ -1726,6 +1747,42 @@ Declared as `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", 
 
 
 Declared as `asr: {stages: [asr], inputs: ["input:pcm16"]}`; runs Nemotron 3.5 streaming ASR on the GPU set by `stages.asr.gpu` (default 0) and produces the running `text` a `running_transcript` node reads.
+
+(stage-speech_video)=
+
+**Stage `speech_video`**
+
+
+Declared as `speech_video: {stages: [speech_video], inputs: ["input:pcm16", "tts:pcm_f32le", "tts:session", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {speech_video: [jpeg_frame]}`; a GPU stage that animates a talking head from the agent's reply audio and publishes it on the port `("video", "jpeg_frame", {"fps", "reply_media_wait_ms", "chunk_ms", "width", "height"})`: one JPEG per frame at the configured size, stamped on the Session input timeline, with the turn of the reply audio it shows; an empty payload keeps the previous picture. The user's audio is only the node's clock: while the agent is silent the node publishes empty frames as it arrives, the Session's first one carrying the idle picture. A reply starts on the first frame `render_lead_ms` past the frame the node has reached, once a chunk of it and the look-ahead arrived, its turn ended, or its audio stopped arriving for a chunk's time; its chunks render from there as soon as the audio their window reads is in, no further ahead of the user's audio than `max_output_lead_ms`, the lead the reply's audio is delivered with, and keep rendering `tail_ms` past it. An interrupt cuts the reply at the frames the client has not shown: chunks rendered ahead from the reply's start on are taken back and the next reply starts there. The frames rendered past the cut carry no turn, so the frames that close the mouth reach the client while the cut reply's own frames are dropped. `reply_media_wait_ms` is `chunk_ms + lookahead_ms + render_lead_ms`, the latest a reply's first frame is due; the cascade playground holds the reply's audio for that frame at most that long.
+
+The stage runs MuseTalk 1.5 (`TMElyralab/MuseTalk`, MIT) in its own process on the GPU of `stages.speech_video.gpu` (default 0), with its weights from the Hugging Face repositories `TMElyralab/MuseTalk` (`musetalkV15/`), `stabilityai/sd-vae-ft-mse` and `openai/whisper-tiny`. Each chunk takes the steps of MuseTalk's realtime inference: Whisper-tiny features of the chunk's window (one second before the chunk, the chunk and the 80 ms after it, as a frame's features reach two frames to each side), one UNet step per frame on the avatar frame's latents, the VAE decoder, and the face blended back into the avatar frame through its mask. The UNet and the VAE decoder are compiled with `torch.compile` while the stage starts. The avatar's frames follow the Session's frames, so its own loop continues from chunk to chunk; the picture while the agent is silent is the avatar's first frame with its mouth redrawn from silence, and a Session's first chunk fades in from it. An error rendering or publishing a chunk fails that chunk's Session; the stage's other Sessions go on. [MuseTalk](../cookbook/musetalk.md) covers avatar preparation and launching the profile.
+
+The avatar is a directory prepared once from a portrait video, an image or a directory of PNG frames, holding what MuseTalk's realtime mode writes with `preparation: True`: `full_imgs/`, `mask/`, `coords.pkl`, `mask_coords.pkl` and `latents.pt`. Prepare it on a GPU with
+
+```bash
+python -m sglang_omni.models.musetalk.prepare /path/to/portrait.mp4 /path/to/prepared/avatar
+```
+
+which runs MuseTalk's preparation in-process: the S3FD face detector, the DWPose landmarks, the BiSeNet face parser and the SD VAE encoder, with weights from their releases. The stage scales the avatar to `width` once at start.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `avatar_dir` | string | required | The prepared avatar. |
+| `speech_sample_rate_hz` | integer > 0 | required | The rate of the speech node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `render_lead_ms` | number ≥ 0 | `chunk_ms` | How far past the frame the node has reached a reply starts, so a reply's first frame is rendered when it is due. |
+| `width`, `height` | integers | 512, 512 | The frame size the port advertises; the avatar scaled to `width` must be `height` high. |
+| `chunk_ms` | number > 0 | `200` | A whole number of 40 ms frames. |
+| `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply, so the mouth settles before the picture holds. |
+| `max_open_sessions` | integer ≥ 1 | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
+
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` runs the avatar cascade on one H100 80 GB, and `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` runs it on two GPUs with the language model on a GPU of its own. Each serves one Session at a time:
+
+```bash
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu/launch.yaml \
+  --speech_video.factory.avatar_dir /path/to/prepared/avatar --enable-realtime
+```
+
+The cascade playground draws the frames in place of the orb.
 
 (compatibility-and-constraints)=
 
@@ -1939,14 +1996,14 @@ Control types sent into a Session are `commit` (the utterance ends here), `confi
 **VAD node**
 
 
-Voice activity detection is a stage node: `sglang_omni.models.vad` hosts one Silero detector per Session in a CPU stage of its own, `vad`, declared with `stages: [vad]`, reading the Session input's audio and controls and publishing `session`. It emits `speech.started` and `speech.stopped` controls whose `t_ms` is the boundary on the input audio timeline, `speech.started` reaching `prefix_padding_ms` before the first speech frame; `commit` resets the detector. Nodes that place utterances read it through a `vad:session` edge. Its detector defaults are the stage's `factory` options `threshold`, `prefix_padding_ms` and `silence_duration_ms`; a Session's `turn_detection` overrides them for that Session alone, at open and through `configure`.
+Voice activity detection is a stage node: `sglang_omni.models.vad` hosts one Silero detector per Session in a CPU stage of its own, `vad`, declared with `stages: [vad]`, reading the Session input's audio and controls and publishing `session`. It emits `speech.started` and `speech.stopped` controls whose `t_ms` is the boundary on the input audio timeline, `speech.started` reaching `prefix_padding_ms` before the first speech frame; `commit` resets the detector. Nodes that place utterances read it through a `vad:session` edge. This standalone stage supports server VAD only. Its detector defaults are the stage's `factory` options `threshold`, `prefix_padding_ms` and `silence_duration_ms`; a Session's `turn_detection` overrides them for that Session alone, at open and through `configure`.
 
 (turn-detection-node)=
 
 **Turn detection node**
 
 
-End-of-turn detection is a stage node beside the VAD: `sglang_omni.models.turn_detection` runs the Smart Turn v3.2 model in a CPU stage of its own, `turn_detection`, declared with `stages: [turn_detection]`, reading the Session input's audio and controls and `vad:session`, and publishing `session`. It emits the same `speech.started` and `speech.stopped` controls as the VAD, at the turn's boundaries: the VAD's `speech.started` opens a turn, and at each `speech.stopped` of the VAD the node scores the turn's audio, ending the turn after the silence that score requires, up to the longest pause of the eagerness preset; speech that resumes before then continues the turn, and `commit` forgets it. Nodes that place utterances or interrupt replies on speech read `turn_detection:session` in place of `vad:session`. The stage's `factory` options are `model_path` (`SGLANG_OMNI_SMART_TURN_MODEL_PATH` when unset) and `eagerness`; a Session's `turn_detection` selects `semantic_vad` with an `eagerness`, or `server_vad`, which passes the VAD's boundaries through, at open and through `configure`. `SessionPorts.turn_detection_types` names the `turn_detection.type` values a Session's nodes implement, and the realtime bridge offers them as `turn_control`.
+End-of-turn detection is a fused stage: `sglang_omni.models.turn_detection` owns VAD and semantic endpoint decisions, declared with `stages: [turn_detection]`, reading PCM and Session controls and publishing `session`. Semantic decisions advance on completed VAD frames, and a candidate EOU score uses only audio available through the frame that detected the candidate. Incoming PCM append boundaries do not determine semantic turn decisions; the framework's external unit size remains unchanged. The fused stage requires contiguous nonempty PCM within each enabled detector epoch and rejects timeline gaps; COMMIT and switching to manual mode reset that epoch. Server VAD publishes VAD boundaries directly without Smart Turn scoring; semantic VAD scores candidate pauses and holds speech stops while speech may resume. CONFIGURE changes settings without emitting speech boundaries or scoring audio, and the new settings apply on the next audio append. A held semantic pause survives a switch to server VAD and uses the configured server silence duration; resumed speech cancels it without a duplicate start. Eagerness changes reuse the cached pause score. `turn_detection: null` clears the pause and disables automatic endpointing; explicit COMMIT closes the utterance. Nodes that place utterances or interrupt replies read `turn_detection:session`. The stage's `factory` options include `model_path`, `eagerness`, `threshold`, `prefix_padding_ms`, `silence_duration_ms` and `background_margin_db`; `SessionPorts.turn_detection_types` names the `turn_detection.type` values a Session's nodes implement, and the realtime bridge offers them as `turn_control`.
 
 (interruption)=
 
@@ -1963,6 +2020,22 @@ An `interrupt` naming a turn that reaches a node on a control edge first drops t
 A Session delivers reply audio in real time. For every node of the Session that publishes audio, an audio chunk leaves at most `max_output_lead_ms` ahead of the wall clock since the reply's first audio left, cut at that horizon, so the client never holds more than `max_output_lead_ms` of a reply however long its first audio took; the node's later audio and its `turn.done` wait behind it, and its other chunks, such as transcripts, reply text, speech boundaries and the confirmation of each input append, pass, so the client keeps appending while the reply plays. Once the input has ended everything leaves at once. Audio leaving together, at the input's end or when delivery catches up, is joined per turn into contiguous chunks of at most `max_output_lead_ms`, so a held 40 s reply reaches the client as about 40 chunks rather than one per generated chunk. A Session that is one stage route paces its output the same way. `max_output_lead_ms` is a field of the pipeline config (default 1000); an interruption cannot take back audio the client already holds, so it bounds how long the client may keep speaking after the user started.
 
 A node's `turn.done` leaves once the wall clock reaches the end of the turn's audio, when the client has played it, and not when its last audio left. When the Session releases a node's `turn.done`, it delivers it to the nodes reading it and returns it to the node itself as a `control`, so a node can keep its reply open, and interruptible, until the client has played the reply's audio: a user who starts speaking during its last `max_output_lead_ms` still interrupts it. A `turn.interrupted` the node publishes, or an `interrupt` control naming a turn, drops what the Session still holds of that turn, its `turn.done` included. Held audio counts against the Session's `max_output_bytes`. A `reply.progress` reaches the client only from a node that publishes `session` and whose `session` no node reads, the end of the route that builds the progress: with an aligner reading the speech node's `session`, the client hears the aligner's progress and not the speech node's, and without one it hears none.
+
+(plugin-formats)=
+
+**Adding a plugin format**
+
+A new kind of output, such as an image asset, motion frames, video frames or robot events, needs no change to the framework: a format is a string constant defined in the model package that produces it, with a one-line comment on its payload, and `sglang_omni/proto/streams.py` keeps only the formats the framework or the realtime projection interprets.
+
+A node declares the formats it publishes beyond its audio as `PluginPort(modality, format, params)` values in the `plugin_output` of its `SessionPorts`, such as `PluginPort("motion", "smplx_motion", {"fps": 25})`; a stage-route node's are those of its `StageGroup.ports`, and a node of a `kind` declares none. The framework does not read `params`: they tell a client how to render the format. The pipeline's `session_ports()` lists, once each, the ports whose format their node publishes; a port its node does not publish reaches neither the graph nor the client.
+
+The node stamps a plugin stream's chunks on the Session input timeline, as such a stream, body motion or avatar video, also runs while the user speaks. A graph lists the published streams as `(node, format)` in `plugin_streams`; a `shared_timeline` graph keeps their `t_start_ms` and moves no clock by them, so a reply's start neither shifts them nor waits for them and `turn.done` never waits for them. A chunk carries the turn of the reply it shows, or none while the node listens; once a turn's interrupt reaches the node on a control edge, the Session drops the turn's chunks the node still publishes.
+
+A port whose frames show each reply, such as a talking avatar's, also declares `"reply_media_wait_ms"` in its `params`. The server times nothing by it: it tells a client that the frames of a reply carry the reply's `response_id`, and how long the reply's audio can wait for them. The cascade playground holds a reply's audio until a renderer shows the reply's first frame of such a port, or until the port's `reply_media_wait_ms` passes from the reply's first audio without one, so the voice starts with the picture when the frame shows within the wait, and without it once the wait has passed; the first word waits the node's visual latency. With several such ports the first frame any of them shows starts the audio, and the wait is the longest of theirs. A hidden page draws no frame, so it holds no audio: the held replies play when the page becomes hidden, and a reply that opens while it is hidden plays on arrival. An interrupt or a hang-up drops the held audio with the reply's frames. `playground/cascade/frontend/orb/reply_media_gate.js` implements it, and a renderer of such a format calls `mediaGate.shown(responseId)` when it shows a reply's first frame. The page's session trace keeps what ended each held reply's wait, as a `reply_media.release` row whose `cause` is `frame`, `wait` or `hidden`. A node sets `reply_media_wait_ms` from its visual latency, a block of the reply's audio and the block's compute, so a reply whose picture is late keeps its voice waiting no longer than the node ever needs.
+
+`/v1/session` forwards every published chunk as it is. `/v1/realtime` projects a chunk of a plugin output port as `{"type": "sglang.output_chunk", "response_id": str | null, "modality", "format", "t_start_ms", "duration_ms", "payload": <JSON>}`, with a bytes payload in `"payload_b64"` instead of `"payload"`; `response_id` is that of the reply of the chunk's turn, and the chunks of a cancelled reply are dropped. A published format with neither a projection nor a port fails the session. A Session with plugin ports lists them as `{"modality", "format", "params"}` under `plugin_output_ports`, in `session.sglang.granted` of `session.updated` and at the top level of the capabilities response; a Session without any sends no such key.
+
+The playground pages draw a format once `registerPluginRenderer(format, render)` in `playground/realtime/frontend/orb/session.js` or `playground/cascade/frontend/orb/session.js` names it; an unregistered format is logged once to the console and dropped. `tests/unit_test/serve/test_realtime_plugin_ports.py` exercises a fake format on CPU.
 
 (session-api)=
 

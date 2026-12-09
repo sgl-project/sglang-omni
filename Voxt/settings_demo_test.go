@@ -141,22 +141,20 @@ func settingsDemoGeneralCases() []settingsDemoCase {
 		{name: "reduce motion", fixture: "en/settings-appearance-normal", steps: historySteps("Reduce motion"), want: []string{"setReduceMotion true"}},
 		{name: "opening", fixture: "en/settings-appearance-normal", steps: historySteps("Play the opening at start"), want: []string{"setOpening false"}},
 		{name: "required permissions", fixture: "en/settings-permissions-state-not-determined", steps: historySteps("Ask for the required permissions"), want: []string{"askRequired"}},
-		{name: "recheck permissions", fixture: "en/settings-permissions-normal", steps: historySteps("Check again"), want: []string{"recheckPermissions"}},
+		{name: "recheck permissions", fixture: "en/settings-permissions-normal", steps: historySteps("Check again"), want: []string{"checkPermissionsAgain"}},
 		{name: "ask microphone", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("Microphone"), steps: historySteps("Ask"), want: []string{"requestPermission microphone"}},
 		{name: "ask accessibility", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("Lets Voxt type"), steps: historySteps("Ask"), want: []string{"requestPermission accessibility"}},
 		{name: "ask system audio", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("System audio recording"), steps: historySteps("Ask"), want: []string{"requestPermission systemAudio"}},
 		{name: "ask speech recognition", fixture: "en/settings-permissions-state-restricted", prepare: settingsDemoSearch("Speech Recognition"), steps: historySteps("Ask"), want: []string{"requestPermission speechRecognition"}},
 		{name: "open microphone permission", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("Microphone"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyMicrophone}},
 		{name: "open accessibility permission", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("Lets Voxt type"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyAccessibility}},
-		{name: "open system audio permission", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("System audio recording"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyAudioCapture}},
+		{name: "open system audio permission", fixture: "en/settings-permissions-system-audio-denied", prepare: settingsDemoSearch("System audio recording"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyAudioCapture}},
 		{name: "open speech permission", fixture: "en/settings-permissions-state-restricted", prepare: settingsDemoSearch("Speech Recognition"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacySpeech}},
 	}
 }
 
 func settingsDemoExpectedText(dialog *settingsDialogViewState) string {
 	switch {
-	case dialog.Feature != nil:
-		return dialog.Feature.Caption
 	case dialog.Audio != nil:
 		audio := dialog.Audio
 		if audio.DevicesError != "" {

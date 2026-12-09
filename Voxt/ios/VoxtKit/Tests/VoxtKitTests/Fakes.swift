@@ -165,6 +165,7 @@ struct Harness {
     let history: HistoryStore
     let takes: TakeStore?
     var allowed = true
+    var microphoneAllowed: (@Sendable () async -> Bool)?
 
     init(speech: String = "hello there", takes: TakeStore? = nil, history: HistoryStore = HistoryStore(directory: scratchDirectory())) {
         self.speech = FakeSpeech(speech)
@@ -176,8 +177,9 @@ struct Harness {
     func session(_ feature: Feature, settings: AppSettings = AppSettings()) -> VoiceSession {
         let speech = self.speech
         let allowed = self.allowed
+        let micCheck = self.microphoneAllowed ?? { allowed }
         var env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: history,
-                                     speech: { _, _ in speech }, microphoneAllowed: { allowed })
+                                     speech: { _, _ in speech }, microphoneAllowed: micCheck)
         env.takes = takes
         env.flushInterval = .milliseconds(20)
         return VoiceSession(environment: env, feature: feature, settings: { settings })

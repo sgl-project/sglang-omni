@@ -12,21 +12,6 @@
         "english": "General language menu bar login"
       },
       {
-        "id": "transcribe",
-        "title": "转录",
-        "english": "Transcribe dictation clean-up shortcut"
-      },
-      {
-        "id": "translate",
-        "title": "翻译",
-        "english": "Translate target language shortcut"
-      },
-      {
-        "id": "rewrite",
-        "title": "改写",
-        "english": "Rewrite answer shortcut"
-      },
-      {
         "id": "models",
         "title": "语音识别模型",
         "english": "Speech models download delete install recognition"
@@ -105,12 +90,11 @@
       "system_audio": {
         "permission_id": "systemAudio",
         "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
-        "status": "未知",
+        "status": "还没请求",
         "allowed": false,
-        "known": false,
-        "tip": "macOS 不让 App 读取这项权限，请在系统设置里查看。",
+        "known": true,
         "ask": true,
-        "open": true
+        "open": false
       },
       "speech_recognition": {
         "permission_id": "speechRecognition",

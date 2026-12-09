@@ -36,7 +36,9 @@ ios() { # ios <sdk>
 	xcrun --sdk "$1" --show-sdk-path >/dev/null 2>&1 ||
 		{ echo "the $1 SDK needs Xcode (xcode-select -s /Applications/Xcode.app)" >&2; exit 1; }
 	local target="arm64-apple-ios$min_ios"
-	[ "$1" = iphonesimulator ] && target="$target-simulator"
+	if [ "$1" = iphonesimulator ]; then
+		target="$target-simulator"
+	fi
 	archive "$1" ios "$(xcrun --sdk "$1" --find clang) -isysroot $(xcrun --sdk "$1" --show-sdk-path) -target $target"
 }
 
@@ -47,7 +49,10 @@ macos)
 	archive macos darwin
 	;;
 iphoneos | iphonesimulator) ios "$1" ;;
-ios) ios iphoneos && ios iphonesimulator ;;
+ios)
+	ios iphoneos
+	ios iphonesimulator
+	;;
 xcode) ios "${PLATFORM_NAME:?Xcode sets PLATFORM_NAME}" ;;
 *)
 	echo "usage: $0 [macos|iphoneos|iphonesimulator|ios|xcode]" >&2

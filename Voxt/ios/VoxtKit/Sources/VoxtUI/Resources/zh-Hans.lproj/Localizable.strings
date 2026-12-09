@@ -45,7 +45,7 @@
 "App language" = "界面语言";
 "Main language" = "主要语言";
 "Other languages I speak" = "我说的其他语言";
-"Your speech is recognised on this iPhone unless you choose a remote speech model. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain." = "除非你选择远程语音识别模型，语音都在这台 iPhone 上识别。文本只发送给你设置的语言模型；API 密钥保存在这台 iPhone 的钥匙串中。";
+"With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain." = "开启“仅在这台 iPhone 上”时，语音只在本机识别；关闭后可能经由 Apple 服务器协助识别，选择远程语音识别模型则发送给对应服务。文本只发送给你设置的语言模型；API 密钥保存在这台 iPhone 的钥匙串中。";
 "Service" = "服务";
 "API address, https://…/v1" = "API 地址，https://…/v1";
 "Model" = "模型";
@@ -90,6 +90,7 @@
 "This service needs a sign-in, which the iOS app does not offer yet. Choose another in Settings → Language models." = "这个服务需要登录，iOS 版暂不支持。请在“设置 → 语言模型”中换一个服务。";
 "Choose a service in Settings → Language models." = "请在“设置 → 语言模型”中选择服务。";
 "The language model did not translate the text." = "语言模型没有翻译这段文本。";
+"The answer stopped at the language model's length limit." = "回答达到语言模型的长度上限而中断。";
 "The language model returned an empty answer." = "语言模型返回了空回答。";
 "Type or paste the text first." = "请先输入或粘贴文本。";
 "Cancel" = "取消";
