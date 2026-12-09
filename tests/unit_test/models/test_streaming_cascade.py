@@ -160,6 +160,27 @@ async def test_speech_over_a_reply_makes_the_dialog_interrupt_before_turn_interr
 
 
 @pytest.mark.asyncio
+async def test_a_named_interrupt_for_an_old_turn_keeps_the_current_reply_open():
+    dialog = build({"kind": "dialog"})
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("first", True),
+            text_chunk("First answer.", 1),
+            control_chunk(TURN_DONE, turn=1),
+            transcript_chunk("second", True),
+            text_chunk("Second answer.", 2),
+            lambda: dialog.control(control_chunk(INTERRUPT, turn=1)),
+        ],
+    )
+
+    assert dialog.reply_turn == 2
+    assert dialog.reply is not None
+    assert INTERRUPT not in [control_type(output) for output in outputs]
+    assert TURN_INTERRUPTED not in [control_type(output) for output in outputs]
+
+
+@pytest.mark.asyncio
 async def test_a_truncate_after_turn_done_cuts_the_reply_that_was_still_playing():
     dialog = build({"kind": "dialog"})
     await drain(
@@ -1274,8 +1295,6 @@ def streamed(scheduler):
         message = scheduler.outbox.get_nowait()
         if message.type == "stream":
             messages.append((message.request_id, TimedChunk.from_dict(message.data)))
-        else:
-            pass
     return messages
 
 
@@ -1321,6 +1340,68 @@ def test_a_client_cancel_while_a_dialog_append_is_in_flight_keeps_the_session(
         scheduler, operation("later", "append", transcript_chunk("again", True))
     )
     assert later.data == {"accepted": True}
+    compute_registered(scheduler, operation("close", "close"))
+
+
+def test_an_unscoped_stop_waits_for_an_inflight_followup_and_interrupts_its_reply(
+    monkeypatch,
+):
+    """An unscoped stop waits for the append to advance Dialog to the reply it interrupts."""
+    entered, release = threading.Event(), threading.Event()
+    handle = Dialog.handle
+
+    def held_handle(dialog, chunk):
+        handle(dialog, chunk)
+        if control_type(chunk) == TURN_DONE and chunk.turn == 1:
+            entered.set()
+            release.wait(5)
+
+    monkeypatch.setattr(Dialog, "handle", held_handle)
+    identity = SessionIdentity("session")
+    scheduler, operation, start = dialog_stage(identity)
+    compute_registered(scheduler, operation("open", "open"))
+    scheduler.inbox.put(
+        IncomingMessage("read", "new_request", operation("read", "read"))
+    )
+    compute_registered(
+        scheduler, operation("question-1", "append", transcript_chunk("first", True))
+    )
+    compute_registered(scheduler, operation("reply", "append", text_chunk("answer", 1)))
+    compute_registered(
+        scheduler,
+        operation("question-2", "append", transcript_chunk("second", True)),
+    )
+    finishing = start(
+        operation("turn-done", "append", control_chunk(TURN_DONE, turn=1))
+    )
+    threads = [finishing]
+    try:
+        assert entered.wait(5)
+        append_cancelled = scheduler.append_cancel_events["turn-done"]
+        stop = start(
+            operation(
+                "client-stop",
+                "control",
+                control_chunk(INTERRUPT),
+                should_preempt=False,
+            )
+        )
+        threads.append(stop)
+        assert not append_cancelled.is_set()
+        assert stop.is_alive()
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(10)
+    assert all(not thread.is_alive() for thread in threads)
+    outputs = streamed(scheduler)
+    assert [chunk.turn for _, chunk in outputs if chunk.format == MESSAGES] == [1, 2]
+    assert [
+        (control_type(chunk), chunk.turn)
+        for _, chunk in outputs
+        if control_type(chunk) in (INTERRUPT, TURN_INTERRUPTED)
+    ] == [(INTERRUPT, 2), (TURN_INTERRUPTED, 2)]
+    assert identity in scheduler.open_sessions
     compute_registered(scheduler, operation("close", "close"))
 
 
@@ -2477,6 +2558,7 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
     assert graph.publish == {
         name: tuple(formats) for name, formats in config.session_publish.items()
     }
+    assert graph.reply_owner == "dialog"
     # note (Haoling Pu): the client shows a screen only when the server says its audio skips the blocks, since any other profile speaks a screen tag.
     camera = (
         (ImagePort(IMAGE_FRAME),)
