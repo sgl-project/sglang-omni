@@ -1274,9 +1274,10 @@ On Intel XPU, `sgl-omni serve` adds a model's published draft by default only wh
 | Fun-ASR-Nano | DFlash | opt-in | 1.34-1.36x requests/s at 1 concurrent, 0.99-1.05x at 8, 0.65-0.80x at 32 and 64 |
 | MOSS-Transcribe-Diarize | DFlash | opt-in | 1.49-1.51x requests/s at 1 concurrent, 0.74-0.75x at 8, 0.43-0.51x at 32 and 64 |
 | MOSS-Transcribe-Diarize, `-dflash2` draft | DFlash | opt-in | 1.39-1.50x requests/s at 1 concurrent, 0.76-0.77x at 8, 0.53-0.55x at 32; WER unchanged |
+| ARK-ASR-3B | DFlash | opt-in | 1.96-1.99x requests/s at 1 concurrent, 1.23-1.26x at 8, 0.92-0.94x at 32, 0.84-0.89x at 64; WER unchanged |
 | MiniCPM-o 4.5 thinker | DSpark | opt-in | 1.60-1.67x tokens/s at 1 concurrent, 1.08x at 4, 0.45-0.47x at 16 |
 
-The small-target drafts lose under load because the B60 becomes compute-bound: every request verifies a whole block, and the rejected tokens cost more than plain decoding's one token. Opt in when a stage serves few concurrent requests, for example:
+The opt-in drafts lose under load because the B60 becomes compute-bound: every request verifies a whole block, and the rejected tokens cost more than plain decoding's one token. Opt in when a stage serves few concurrent requests, for example:
 
 ```bash
 sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
@@ -1291,4 +1292,4 @@ Under a draft on XPU:
 - DFlash drafts without a candidate selector, and EAGLE-family, STANDALONE and NGRAM drafts, verify greedily on XPU. A request that samples (`temperature` above 0 with `top_k` other than 1) and asks for more than one token, so its tokens go through a draft verify, returns HTTP 400 naming `temperature` and Intel XPU rather than decoding greedily. A one-token request samples its token in the target prefill and is served. Serve without the draft to sample longer outputs. DSpark drafts, and DFlash drafts with a candidate selector such as MOSS-Transcribe-Diarize's `-dflash2`, sample as on CUDA.
 - For Qwen3-ASR, Fun-ASR-Nano and MOSS-Transcribe-Diarize, `repetition_penalty` is applied in the DFlash verify, as on CUDA. The MiniCPM-o thinker's DSpark draft refuses it on XPU with HTTP 400.
 
-The table lists every draft run on XPU. Two drafts are refused there: Whisper's STANDALONE draft and ARK-ASR-3B's DFlash draft, which still requires CUDA. Ming-3.0-ASR-Tiny's DSpark draft does not fit a 24 GB card beside the model. The other registered drafts have not been run on XPU: the Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft, Ming-3.0-audio-flash's DFlash draft, the older `yuekai/cosyvoice3_llm_dspark` Fun-CosyVoice3 draft and the NEXTN drafts.
+The table lists every draft run on XPU. One draft is refused there: Whisper's STANDALONE draft. Ming-3.0-ASR-Tiny's DSpark draft does not fit a 24 GB card beside the model. The other registered drafts have not been run on XPU: the Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft, Ming-3.0-audio-flash's DFlash draft, the older `yuekai/cosyvoice3_llm_dspark` Fun-CosyVoice3 draft and the NEXTN drafts.

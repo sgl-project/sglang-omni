@@ -501,6 +501,7 @@ def write_ark_dflash_checkpoint(directory: Path) -> None:
         (None, None, True, 1280),
     ],
 )
+@pytest.mark.parametrize("platform", ["cuda", "xpu"])
 def test_arkasr_dflash_build(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -508,14 +509,18 @@ def test_arkasr_dflash_build(
     context_length: int | None,
     fail_build: bool,
     expected_context_length: int,
+    platform: str,
 ) -> None:
-    """The draft must reach synchronous verification with enough KV space and no leaked config."""
+    """The draft must reach synchronous verification with enough KV space and no leaked config, on CUDA and on Intel XPU."""
     stub = stub_arkasr_engine_build(
         monkeypatch,
         want_cuda_graph=False,
         encoder_service=SimpleNamespace(close=lambda: None),
     )
-    monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        platforms.current_platform, "is_cuda", lambda: platform == "cuda"
+    )
+    monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: platform == "xpu")
     write_ark_dflash_checkpoint(tmp_path)
     overrides = {
         "speculative_algorithm": "DFLASH",
@@ -578,7 +583,7 @@ def test_arkasr_dflash_build(
                 "speculative_draft_model_path": "draft",
             },
             False,
-            "needs a CUDA GPU",
+            "needs a CUDA GPU or Intel XPU",
         ),
     ],
 )
@@ -594,6 +599,7 @@ def test_arkasr_rejects_unsupported_speculative_settings(
         encoder_service=SimpleNamespace(close=lambda: None),
     )
     monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: False)
     with pytest.raises(ValueError, match=message):
         create_sglang_arkasr_executor("target", server_args_overrides=overrides)
 
@@ -691,16 +697,18 @@ def test_arkasr_early_request_builds_default_on_only_with_the_draft(
         "enable_async_decode",
         "requested_wait_ms",
         "requested_workers",
+        "decodes_draft_synchronously",
         "expected_wait_ms",
         "expected_workers",
         "expected_coalesce_requests",
     ),
     [
-        (False, None, None, None, 32.0, 2, 16),
-        (True, None, None, None, 32.0, 4, 0),
-        (True, True, None, None, 32.0, 2, 16),
-        (False, None, 24.0, 3, 24.0, 3, 16),
-        (True, None, 24.0, 2, 24.0, 2, 16),
+        (False, None, None, None, False, 32.0, 2, 16),
+        (True, None, None, None, False, 32.0, 4, 0),
+        (True, True, None, None, False, 32.0, 2, 16),
+        (True, True, None, None, True, 32.0, 4, 0),
+        (False, None, 24.0, 3, False, 24.0, 3, 16),
+        (True, None, 24.0, 2, False, 24.0, 2, 16),
     ],
 )
 def test_arkasr_admission_defaults_reach_scheduler(
@@ -710,17 +718,23 @@ def test_arkasr_admission_defaults_reach_scheduler(
     enable_async_decode: bool | None,
     requested_wait_ms: float | None,
     requested_workers: int | None,
+    decodes_draft_synchronously: bool,
     expected_wait_ms: float,
     expected_workers: int,
     expected_coalesce_requests: int,
 ) -> None:
-    """Resolve admission defaults after selecting the draft; preserve explicit settings and ordinary decode defaults."""
+    """Resolve admission defaults after selecting the draft and the platform's decode mode; preserve explicit settings and ordinary decode defaults."""
     stub_arkasr_engine_build(
         monkeypatch,
         want_cuda_graph=False,
         encoder_service=SimpleNamespace(close=lambda: None),
     )
     monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        platforms.current_platform,
+        "decodes_draft_synchronously",
+        lambda: decodes_draft_synchronously,
+    )
     write_ark_dflash_checkpoint(tmp_path)
     overrides = (
         {
