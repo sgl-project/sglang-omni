@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from scripts.ci.utils import run_parallel_accelerator_pytest as parallel_runner
+from sglang_omni.utils.port_claim import CLAIM_DIR_ENV
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -551,14 +552,18 @@ def test_cpu_affinity_and_command_builders(tmp_path: Path) -> None:
     assert "accelerator and not benchmark and not multi_gpu" in full_serial_cmd
 
     parallel_env = parallel_runner.build_lane_environment(
-        {"PATH": "/usr/bin", "MASTER_PORT": "29500"},
+        {
+            "PATH": "/usr/bin",
+            "MASTER_PORT": "29500",
+            CLAIM_DIR_ENV: "/shared/port-claims",
+        },
         omp_threads=4,
         compile_threads=1,
-        clear_master_port=True,
     )
     assert parallel_env["OMP_NUM_THREADS"] == "4"
     assert parallel_env["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
     assert "MASTER_PORT" not in parallel_env
+    assert parallel_env[CLAIM_DIR_ENV] == "/shared/port-claims"
 
 
 @pytest.mark.parametrize(
@@ -633,6 +638,8 @@ def test_runner_orchestration_matrix(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("OMNI_CI_CPUSET", "0-7,16-23")
     monkeypatch.setenv("MASTER_PORT", "29500")
+    shared_claim_directory = tmp_path / "shared-port-claims"
+    monkeypatch.setenv(CLAIM_DIR_ENV, str(shared_claim_directory))
     step_summary_path = tmp_path / "step_summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(step_summary_path))
     if scenario.omni_ci_attempt is not None:
@@ -656,19 +663,23 @@ def test_runner_orchestration_matrix(
 
     assert returncode == scenario.expected_returncode
     assert tuple(recorded_lanes) == scenario.expected_lane_sequence
+    assert all(
+        "MASTER_PORT" not in environment for environment in recorded_envs.values()
+    )
+    assert all(
+        environment[CLAIM_DIR_ENV] == str(shared_claim_directory)
+        for environment in recorded_envs.values()
+    )
     if "parallel" in recorded_envs:
-        assert "MASTER_PORT" not in recorded_envs["parallel"]
         assert recorded_envs["parallel"]["OMP_NUM_THREADS"] == "4"
         assert recorded_envs["parallel"]["TORCHINDUCTOR_COMPILE_THREADS"] == "1"
     else:
         pass
     if "serial" in recorded_envs:
-        assert recorded_envs["serial"]["MASTER_PORT"] == "29500"
         assert recorded_envs["serial"]["OMP_NUM_THREADS"] == "16"
     else:
         pass
     if "full_serial" in recorded_envs:
-        assert recorded_envs["full_serial"]["MASTER_PORT"] == "29500"
         assert recorded_envs["full_serial"]["OMP_NUM_THREADS"] == "16"
     else:
         pass
@@ -798,11 +809,9 @@ def test_real_xdist_pass_fail_and_attempt_fallback(
                 "import pytest",
                 "",
                 "@pytest.mark.accelerator",
-                "def test_master_port_scoped_by_lane():",
-                "    if 'PYTEST_XDIST_WORKER' in os.environ:",
-                "        assert 'MASTER_PORT' not in os.environ",
-                "    else:",
-                "        assert os.environ.get('MASTER_PORT') == '29500'",
+                "def test_master_port_cleared_and_claim_directory_shared():",
+                "    assert 'MASTER_PORT' not in os.environ",
+                f"    assert os.environ.get('{CLAIM_DIR_ENV}') == {str(tmp_path / 'shared-port-claims')!r}",
                 "",
                 "@pytest.mark.accelerator",
                 "def test_conditional_mode():",
@@ -866,6 +875,8 @@ def test_real_xdist_pass_fail_and_attempt_fallback(
     pythonpath_entries.append(str(REPO_ROOT))
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(pythonpath_entries))
     monkeypatch.setenv("MASTER_PORT", "29500")
+    shared_claim_directory = tmp_path / "shared-port-claims"
+    monkeypatch.setenv(CLAIM_DIR_ENV, str(shared_claim_directory))
     monkeypatch.setenv("OMNI_CI_CPUSET", "0-3")
     monkeypatch.setenv("OMNI_TEST_MODE", mode)
     monkeypatch.setenv("OMNI_CI_ATTEMPT", ci_attempt)

@@ -29,6 +29,7 @@ import time
 import pytest
 import requests
 
+from sglang_omni.utils.port_claim import claim_tcp_port, release_tcp_port
 from tests.unit_test._util.process import wait_for, wait_for_process_line
 
 HF_TTS_MODEL = "bosonai/higgs-audio-v3-tts-4b"
@@ -36,7 +37,6 @@ BASE_CACHE_DIRNAME = "models--boson-sglang--higgs-audio-v3-generation-4B-base"
 INSTRUCT_CACHE_DIRNAME = "models--bosonai--higgs-audio-v3-tts-4b"
 SERVER_PORT = int(os.environ.get("OMNI_E2E_PORT", "8200"))
 BASE_REF_PORT = int(os.environ.get("OMNI_E2E_BASE_PORT", "8201"))
-MASTER_PORT = int(os.environ.get("OMNI_E2E_MASTER_PORT", "29570"))
 GROUP_NAME = "rl_e2e_weight_update_group"
 
 
@@ -193,6 +193,7 @@ def test_distributed_refit_matches_base_and_keeps_serving(tmp_path):
 
     proc_i, url_i = boot_server(HF_TTS_MODEL, SERVER_PORT, gpu=1)
     trainer = None
+    master_port = None
     try:
         instruct_ck = tts_checksums(url_i)
         target = [n for n in base_ck if base_ck.get(n) != instruct_ck.get(n)]
@@ -200,13 +201,14 @@ def test_distributed_refit_matches_base_and_keeps_serving(tmp_path):
             len(target) > 50
         ), f"base and instruct barely differ ({len(target)} params); wrong checkpoints?"
 
+        master_port = claim_tcp_port()
         manifest = str(tmp_path / "manifest.json")
         trainer = subprocess.Popen(
             [
                 sys.executable,
                 __file__,
                 "trainer",
-                str(MASTER_PORT),
+                str(master_port),
                 GROUP_NAME,
                 base_dir,
                 "body.",
@@ -228,7 +230,7 @@ def test_distributed_refit_matches_base_and_keeps_serving(tmp_path):
             f"{url_i}/init_weights_update_group",
             json={
                 "master_address": "localhost",
-                "master_port": MASTER_PORT,
+                "master_port": master_port,
                 "rank_offset": 1,
                 "world_size": 2,
                 "group_name": GROUP_NAME,
@@ -286,12 +288,20 @@ def test_distributed_refit_matches_base_and_keeps_serving(tmp_path):
         )
         assert r.status_code == 200 and r.json()["success"], r.text
     finally:
-        if trainer is not None:
-            try:
-                trainer.wait(timeout=120)
-            except Exception:
-                trainer.kill()
-        kill_server(proc_i)
+        try:
+            if trainer is not None:
+                try:
+                    trainer.wait(timeout=120)
+                except Exception:
+                    trainer.kill()
+            else:
+                pass
+            kill_server(proc_i)
+        finally:
+            if master_port is not None:
+                release_tcp_port(master_port)
+            else:
+                pass
 
 
 if __name__ == "__main__":

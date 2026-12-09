@@ -2,6 +2,7 @@
 """A tiny text session adapter, tiny Qwen3 target and draft checkpoints, and the engine runs that drive them."""
 
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Iterable
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import torch
+import torch.distributed as dist
 from safetensors.torch import save_file
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -39,6 +41,7 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
 )
 from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.utils.port_claim import claim_tcp_port
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 SPECULATIVE_SERVER_ARGS: dict[str, dict[str, int]] = {
@@ -51,6 +54,13 @@ SPECULATIVE_SERVER_ARGS: dict[str, dict[str, int]] = {
 }
 # Enough KV slots for one two-token turn of eight new tokens and too few for two.
 ONE_TURN_KV_SLOTS = 14
+
+
+def claim_tiny_engine_rendezvous_port() -> None:
+    if not dist.is_initialized():
+        os.environ["MASTER_PORT"] = str(claim_tcp_port())
+    else:
+        pass
 
 
 class TinyTextAdapter(ARSessionAdapter):
@@ -278,6 +288,7 @@ def create_tiny_plain_scheduler(
         disable_cuda_graph=True,
         enable_torch_compile=False,
     )
+    claim_tiny_engine_rendezvous_port()
     (
         tp_worker,
         tree_cache,
@@ -467,6 +478,7 @@ def create_tiny_session_scheduler(
         speculative_draft_model_path=draft_path,
         **SPECULATIVE_SERVER_ARGS.get(speculative_algorithm, {}),
     )
+    claim_tiny_engine_rendezvous_port()
     (
         tp_worker,
         tree_cache,

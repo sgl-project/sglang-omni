@@ -13,8 +13,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from sglang_omni.utils.port_claim import CLAIM_DIR_ENV, claim_directory
+
 DEFAULT_PARTITION_MODEL_PATH = Path(".github/unit_test_accelerator_durations.json")
-BASE_MASTER_PORT = 29550
 PYTEST_NO_TESTS_EXIT_CODE = 5
 SINGLE_GPU_MARKER_EXPRESSION = "accelerator and not benchmark and not multi_gpu"
 MULTI_GPU_MARKER_EXPRESSION = "accelerator and not benchmark and multi_gpu"
@@ -27,7 +28,7 @@ class ShardExecutionConfiguration:
     gpu_identifier: str
     cpuset_specification: str
     temporary_directory: Path
-    master_port: int
+    port_claim_directory: Path
     junit_report_path: Path | None
 
 
@@ -237,8 +238,9 @@ def build_shard_environment(
     shard_environment["TMPDIR"] = str(configuration.temporary_directory)
     shard_environment["TEMP"] = str(configuration.temporary_directory)
     shard_environment["TMP"] = str(configuration.temporary_directory)
+    shard_environment[CLAIM_DIR_ENV] = str(configuration.port_claim_directory)
     shard_environment["MASTER_ADDR"] = "127.0.0.1"
-    shard_environment["MASTER_PORT"] = str(configuration.master_port)
+    shard_environment.pop("MASTER_PORT", None)
     shard_environment["OMNI_CI_STAGE_LABEL"] = (
         f"unit-test-accelerator-shard-{configuration.shard_index}"
     )
@@ -250,6 +252,7 @@ def run_multi_gpu_tests(
     gpu_identifiers: Sequence[str],
     cpuset_specification: str,
     temporary_root: Path,
+    port_claim_directory: Path,
     junit_directory: Path | None,
     extra_pytest_arguments: Sequence[str],
 ) -> int:
@@ -290,8 +293,9 @@ def run_multi_gpu_tests(
     multi_environment["TMPDIR"] = str(multi_gpu_temp)
     multi_environment["TEMP"] = str(multi_gpu_temp)
     multi_environment["TMP"] = str(multi_gpu_temp)
+    multi_environment[CLAIM_DIR_ENV] = str(port_claim_directory)
     multi_environment["MASTER_ADDR"] = "127.0.0.1"
-    multi_environment["MASTER_PORT"] = str(BASE_MASTER_PORT + 2)
+    multi_environment.pop("MASTER_PORT", None)
     multi_environment["OMNI_CI_STAGE_LABEL"] = "unit-test-accelerator-multi-gpu"
 
     print("::group::unit-test-accelerator-multi-gpu", flush=True)
@@ -312,6 +316,7 @@ def execute_dual_gpu_run(
     extra_pytest_arguments: Sequence[str],
 ) -> int:
     """Run two shards across visible GPUs and follow with multi_gpu tests."""
+    shared_claim_directory = claim_directory().resolve()
     full_cpuset = os.environ.get("OMNI_CI_CPUSET", "").strip()
     if len(gpu_identifiers) >= 2:
         first_cpuset, second_cpuset = split_cpuset_halves(full_cpuset)
@@ -339,7 +344,7 @@ def execute_dual_gpu_run(
                     gpu_identifier=gpu_identifiers[shard_index],
                     cpuset_specification=cpuset_halves[shard_index],
                     temporary_directory=shard_temp,
-                    master_port=BASE_MASTER_PORT + shard_index,
+                    port_claim_directory=shared_claim_directory,
                     junit_report_path=junit_path,
                 )
                 configurations.append(configuration)
@@ -386,6 +391,7 @@ def execute_dual_gpu_run(
                 gpu_identifiers,
                 full_cpuset,
                 temporary_root,
+                shared_claim_directory,
                 junit_directory,
                 extra_pytest_arguments,
             )
@@ -411,7 +417,7 @@ def execute_dual_gpu_run(
                     gpu_identifier=single_gpu,
                     cpuset_specification=full_cpuset,
                     temporary_directory=shard_temp,
-                    master_port=BASE_MASTER_PORT + shard_index,
+                    port_claim_directory=shared_claim_directory,
                     junit_report_path=junit_path,
                 )
                 command = build_pytest_shard_command(
