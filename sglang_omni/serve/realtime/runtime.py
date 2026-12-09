@@ -143,6 +143,13 @@ class SessionRuntime:
         """Bytes from the start of the next unit to cut, including its audio already handed to the adapter."""
         return self.open_unit_samples * PCM16_BYTES_PER_SAMPLE + len(self.pending_pcm)
 
+    @property
+    def uncut_units(self) -> tuple[int, int]:
+        """Whole units not yet cut, and the bytes of the partial unit after them."""
+        return self.capabilities.split_units(
+            self.next_unit_index, self.uncut_unit_bytes
+        )
+
     def mark_ready_units(
         self, first_ready_unit_index: int, ready_unit_count: int
     ) -> None:
@@ -393,18 +400,21 @@ class SessionRuntime:
             if frame_samples is not None:
                 ready_bytes = frame_samples * PCM16_BYTES_PER_SAMPLE
                 next_ready_index = self.next_frame_sequence
-                pending_bytes_before = len(self.pending_pcm)
+                pending_unit_count_before = len(self.pending_pcm) // ready_bytes
             else:
-                ready_bytes = self.capabilities.native_unit_bytes
                 next_ready_index = self.next_unit_index
-                pending_bytes_before = self.uncut_unit_bytes
+                pending_unit_count_before = self.uncut_units[0]
             self.pending_pcm.extend(pcm)
             self.accepted_samples += len(pcm) // PCM16_BYTES_PER_SAMPLE
             self.next_append_sequence += 1
-            pending_unit_count_before = pending_bytes_before // ready_bytes
+            pending_unit_count_after = (
+                len(self.pending_pcm) // ready_bytes
+                if frame_samples is not None
+                else self.uncut_units[0]
+            )
             newly_ready_unit_count = (
-                pending_bytes_before + len(pcm)
-            ) // ready_bytes - pending_unit_count_before
+                pending_unit_count_after - pending_unit_count_before
+            )
             if newly_ready_unit_count:
                 self.mark_ready_units(
                     next_ready_index + pending_unit_count_before,
@@ -428,13 +438,17 @@ class SessionRuntime:
             pending_start_ms = self.capabilities.input_duration_ms(
                 self.accepted_samples - self.pending_samples - self.open_unit_samples
             )
-            pending_unit_offset = math.floor(
-                (t_ms - pending_start_ms) / self.capabilities.native_unit_ms
+            pending_unit_offset = self.capabilities.unit_offset_at(
+                self.next_unit_index, t_ms - pending_start_ms
             )
             unit_index = self.next_unit_index + pending_unit_offset
             pending_units = math.ceil(
                 self.uncut_unit_bytes / self.capabilities.native_unit_bytes
             )
+            if self.capabilities.native_unit_samples is not None:
+                pending_units = self.uncut_units[0] + bool(self.uncut_units[1])
+            else:
+                pass
             if "image" not in self.capabilities.input_modalities:
                 raise ProtocolError("not_supported", "image input is not granted")
             elif self.is_input_ended:
@@ -539,6 +553,8 @@ class SessionRuntime:
                 raise ProtocolError("invalid_state", "audio input already ended")
             elif self.capabilities.tail_policy == "reject" and (
                 self.uncut_unit_bytes % self.capabilities.native_unit_bytes
+                if self.capabilities.native_unit_samples is None
+                else self.uncut_units[1]
             ):
                 raise ProtocolError(
                     "invalid_state", "partial native unit; append more audio before EOS"
@@ -555,9 +571,7 @@ class SessionRuntime:
                 has_partial_unit = bool(partial_samples)
             else:
                 next_ready_index = self.next_unit_index
-                pending_unit_count, partial_bytes = divmod(
-                    self.uncut_unit_bytes, self.capabilities.native_unit_bytes
-                )
+                pending_unit_count, partial_bytes = self.uncut_units
                 has_partial_unit = bool(partial_bytes)
             if has_partial_unit:
                 self.mark_ready_units(next_ready_index + pending_unit_count, 1)
@@ -581,7 +595,7 @@ class SessionRuntime:
 
         A session forwarding partial units cuts the pending audio up to the end of its unit; any other session cuts whole units.
         """
-        unit_bytes = self.capabilities.native_unit_bytes
+        unit_bytes = self.capabilities.unit_bytes(self.next_unit_index)
         unit_pcm_bytes = min(
             unit_bytes - self.open_unit_samples * PCM16_BYTES_PER_SAMPLE,
             len(self.pending_pcm),
@@ -707,11 +721,6 @@ class SessionRuntime:
     async def pump(self) -> None:
         assert self.adapter is not None
         frame_samples = self.capabilities.native_input_frame_samples
-        ready_bytes = (
-            frame_samples * PCM16_BYTES_PER_SAMPLE
-            if frame_samples is not None
-            else self.capabilities.native_unit_bytes
-        )
         try:
             while self.state == "OPEN":
                 await self.input_ready.wait()
@@ -725,7 +734,12 @@ class SessionRuntime:
                         and (
                             not self.pending_pcm
                             if self.forwards_partial_units
-                            else len(self.pending_pcm) < ready_bytes
+                            else len(self.pending_pcm)
+                            < (
+                                frame_samples * PCM16_BYTES_PER_SAMPLE
+                                if frame_samples is not None
+                                else self.capabilities.unit_bytes(self.next_unit_index)
+                            )
                         )
                     ):
                         continue

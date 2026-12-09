@@ -53,6 +53,11 @@ class ImageFormat(TypedDict):
     max_slice_nums: int
 
 
+class UnitSamples(TypedDict):
+    numerator: int
+    denominator: int
+
+
 class TurnDetectionConfig(TypedDict, total=False):
     type: str
     threshold: float | None
@@ -193,6 +198,7 @@ class GrantedCapabilities(TypedDict, total=False):
     input_audio_format: AudioFormat
     output_audio_format: AudioFormat
     native_unit_ms: int
+    native_unit_samples: UnitSamples
     first_unit_ms: int
     microturn_ms: str | float | None
     tail_policy: TailPolicy
