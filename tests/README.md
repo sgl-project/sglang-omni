@@ -151,6 +151,14 @@ tests/
     │   ├── test_tail.py
     │   ├── test_vocoder.py
     │   └── test_vocoder_streaming.py
+    ├── duo/
+    │   ├── test_intent_planner.py
+    │   ├── test_rank_failures.py
+    │   ├── test_realization_cache.py
+    │   ├── test_realization_sequence.py
+    │   ├── test_realtime.py
+    │   ├── test_release_loading.py
+    │   └── test_session_hooks.py
     ├── llada2_uni/
     │   └── test_request_builders.py
     ├── miburi/
@@ -1001,6 +1009,16 @@ that happened to contain an older version of the test.
   speech and gesture Session graph config. No weights; the `accelerator` cases
   put the same tiny runtime on the device for the gesture frame's device graph
   and its replay, a session, and the loader's weight placement.
+
+- `unit_test/duo/`: Duo on the CPU without weights: the `/v1/realtime`
+  deployment (granted units, the `jpeg_frame` plugin port, session settings,
+  default reference and warm-up), the session hooks' unit protocol (ASR
+  windows, the decode that overlaps the next unit, the deferred clean commit,
+  failures), rank groups that fail one session and stop the stage when a rank
+  exits, release loading (the distill manifest over the base backbone, the
+  Intent adapter merge), the Realization KV window and block sequence, and the
+  Intent planner's bounded host state. The Codec's streaming video decode needs
+  the real VAE and a GPU; its parity is checked outside the unit tests.
 
 - `unit_test/llada2_uni/`: LLaDA2-Uni request lowering to the upstream
   diffusion-language-model token-array contract.
