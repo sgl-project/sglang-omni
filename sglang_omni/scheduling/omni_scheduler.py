@@ -1326,6 +1326,7 @@ class OmniScheduler(Generic[RequestDataT]):
             and self.running_batch.is_empty()
             and self.chunked_req is None
             and not self.active_request_ids()
+            and self.is_fully_idle()
         ):
             metrics_reporter.last_gen_throughput = 0.0
             scheduler_stats.decode_sum_seq_lens = 0
