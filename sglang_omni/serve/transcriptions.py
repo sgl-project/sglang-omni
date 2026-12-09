@@ -199,7 +199,7 @@ def register_transcriptions(app: FastAPI) -> None:
                 )
             else:
                 pass
-            language = await resolve_transcription_language(
+            language, replica_bindings = await resolve_transcription_language(
                 request,
                 app,
                 form,
@@ -219,6 +219,7 @@ def register_transcriptions(app: FastAPI) -> None:
                 max_new_tokens=form.max_new_tokens,
                 stream=True,
             )
+            gen_req.replica_bindings = replica_bindings
             return await speech_to_text.create_speech_to_text_streaming_response(
                 request=request,
                 client=client,
@@ -321,39 +322,44 @@ async def resolve_transcription_language(
     plan: ChunkPlan | None,
     audio_bytes: bytes,
     request_id: str,
-) -> str | None:
-    """The language the request names; when unset, the one detected in its speech."""
+) -> tuple[str | None, dict[str, int] | None]:
+    """The request's language, detected when unset, and the replicas its transcription shares with that detection."""
     adapter = speech_to_text.resolve_speech_to_text_adapter(
         getattr(app.state, "architectures", None)
     )
     if form.language or not adapter.supports_language_detection:
-        return form.language
+        return form.language, None
     elif plan is None:
+        # note (zhumengzhiren): one replica takes both requests, so the transcription finds this audio in its encoder cache.
+        replica_bindings = app.state.client.assign_replica_bindings(request_id)
         speech_bytes = audio_bytes
         content_type = form.file.content_type
     else:
         speech_spans = [span for span in plan.spans if span.has_speech]
         if not speech_spans:
-            return None
+            return None, None
         else:
             pass
+        replica_bindings = None
         # note (zhumengzhiren): one detection on the first chunk with speech, as openai-whisper detects once on the opening window, keeps the chunks in one language.
         speech_bytes = await asyncio.to_thread(plan.encode, speech_spans[0])
         content_type = "audio/wav"
+    detection_request = speech_to_text.build_language_detection_request(
+        audio_bytes=speech_bytes,
+        filename=form.file.filename,
+        content_type=content_type,
+        model=form.model or app.state.model_name,
+    )
+    detection_request.replica_bindings = replica_bindings
     result = await speech_to_text.complete_speech_to_text_request(
         request,
         app.state.client,
-        speech_to_text.build_language_detection_request(
-            audio_bytes=speech_bytes,
-            filename=form.file.filename,
-            content_type=content_type,
-            model=form.model or app.state.model_name,
-        ),
+        detection_request,
         request_id=f"{request_id}-lang",
         error_log_message="Error detecting the language for request %s",
     )
     # An English-only checkpoint has no language tokens, so it detects none.
-    return result.text.strip() or None
+    return result.text.strip() or None, replica_bindings
 
 
 async def transcribe_planned_upload(
@@ -387,7 +393,7 @@ async def transcribe_planned_upload(
         )
     else:
         pass
-    language = await resolve_transcription_language(
+    language, replica_bindings = await resolve_transcription_language(
         request,
         app,
         form,
@@ -414,6 +420,7 @@ async def transcribe_planned_upload(
             beam_search_length_penalty=form.beam_search_length_penalty,
             beam_search_early_stopping=form.beam_search_early_stopping,
         )
+        gen_req.replica_bindings = replica_bindings
         result = await speech_to_text.complete_speech_to_text_request(
             request,
             client,

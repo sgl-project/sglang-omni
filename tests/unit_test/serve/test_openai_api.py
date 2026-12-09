@@ -475,6 +475,10 @@ class SuccessfulTranscriptionClient:
     def health(self) -> dict[str, Any]:
         return {"running": True}
 
+    def assign_replica_bindings(self, request_id: str) -> dict[str, int] | None:
+        del request_id
+        return None
+
     async def completion(
         self,
         request: GenerateRequest,
@@ -4967,6 +4971,10 @@ class LanguageDetectingTranscriptionClient(SuccessfulTranscriptionClient):
         super().__init__()
         self.fail_detection = fail_detection
 
+    def assign_replica_bindings(self, request_id: str) -> dict[str, int] | None:
+        del request_id
+        return {"asr": 1}
+
     async def completion(self, request, *, request_id, audio_format="wav"):
         from sglang_omni.client import ClientError
         from sglang_omni.client.types import CompletionResult
@@ -5021,6 +5029,7 @@ def test_whisper_transcription_without_a_language_detects_it_first(
     assert transcription.extra_params.get("beam_width") == (
         5 if "beam_width" in form else None
     )
+    assert detection.replica_bindings == transcription.replica_bindings == {"asr": 1}
     if "response_format" in form:
         assert response.json()["language"] == "fr"
     elif "return_language_probability" in form:
