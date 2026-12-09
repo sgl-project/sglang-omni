@@ -375,6 +375,47 @@ REPLICA_PROFILES: tuple[ReplicaProfile, ...] = (
             "stages.vocoder.process": "vocoder",
         },
     ),
+    # note (Jiaxin Deng): measured with sglang-omni 2748ec0b3 against the model's own config. Whisper and Qwen3-ASR keep the engine's own request limits, and their 2 replicas split the GPU's memory; Drama 3 keeps each stage's B200 budget in GB and the B200 limits.
+    ReplicaProfile(
+        config_cls="WhisperASRPipelineConfig",
+        model_path="openai/whisper-large-v3",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("asr",),
+        settings={
+            "stages.asr.gpu_memory_fraction": 0.46,
+            "stages.asr.engine.mem_fraction_static": 0.966,
+            "stages.asr.engine.max_running_requests": 64,
+            "stages.asr.engine.max_total_tokens": 73816,
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Qwen3ASRPipelineConfig",
+        model_path="Qwen/Qwen3-ASR-1.7B",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("asr",),
+        settings={
+            "stages.asr.gpu_memory_fraction": 0.46,
+            "stages.asr.engine.mem_fraction_static": 0.966,
+            "stages.asr.engine.max_running_requests": 64,
+            "stages.asr.engine.max_total_tokens": 157670,
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Drama3PipelineConfig",
+        model_path="fishaudio/drama-3",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("preprocessing", "pipeline"),
+        settings={
+            "stages.tts_engine.gpu_memory_fraction": 0.3687,
+            "stages.tts_engine.engine.max_running_requests": 16,
+            "stages.tts_engine.engine.max_queued_requests": 16,
+            "stages.tts_engine.engine.cuda_graph_max_bs": 32,
+            "stages.vocoder.gpu_memory_fraction": 0.0851,
+        },
+    ),
 )
 
 
