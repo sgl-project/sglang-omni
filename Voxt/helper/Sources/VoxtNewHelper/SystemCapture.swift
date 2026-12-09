@@ -42,6 +42,36 @@ private func check(_ status: OSStatus, _ what: String) throws {
     if status != noErr { throw RPCError(Code.deviceUnavailable, "system audio: \(what) failed (\(status))") }
 }
 
+/// A process tap of plan on scope that Core Audio gave a format; none (and
+/// no tap left behind) otherwise.
+private struct ProcessTap {
+    let id: AudioObjectID
+    let uuid: UUID
+    let format: AVAudioFormat
+
+    init(_ plan: SystemTapPlan, _ scope: SystemTapScope) throws {
+        let desc = CATapDescription(monoGlobalTapButExcludeProcesses: plan.pids.compactMap(processObject))
+        desc.name = "VoxtNew system audio"
+        desc.isPrivate = plan.isPrivate
+        desc.isMixdown = plan.mixdown
+        desc.isMono = plan.mono
+        desc.isExclusive = plan.exclusive
+        desc.muteBehavior = plan.muted ? .muted : .unmuted
+        desc.deviceUID = scope.deviceUID
+        desc.stream = scope.stream
+        var tap = AudioObjectID(kAudioObjectUnknown)
+        try check(AudioHardwareCreateProcessTap(desc, &tap), "the tap")
+        var asbd = AudioStreamBasicDescription()
+        guard property(tap, kAudioTapPropertyFormat, &asbd), let tapFormat = AVAudioFormat(streamDescription: &asbd) else {
+            AudioHardwareDestroyProcessTap(tap)
+            throw RPCError(Code.deviceUnavailable, "system audio: the tap has no format")
+        }
+        id = tap
+        uuid = desc.uuid
+        format = tapFormat
+    }
+}
+
 /// One tap on the default output, from init to stop().
 final class SystemTap: @unchecked Sendable {
     let deviceID: AudioObjectID
@@ -62,23 +92,20 @@ final class SystemTap: @unchecked Sendable {
         guard let out = defaultOutput() else { throw RPCError(Code.deviceUnavailable, "No output device to record from") }
         deviceID = out.id
         outputUID = out.uid
-        let desc = CATapDescription(monoGlobalTapButExcludeProcesses: plan.pids.compactMap(processObject))
-        desc.name = "VoxtNew system audio"
-        desc.isPrivate = plan.isPrivate
-        desc.isMixdown = plan.mixdown
-        desc.isMono = plan.mono
-        desc.isExclusive = plan.exclusive
-        desc.muteBehavior = plan.muted ? .muted : .unmuted
-        desc.deviceUID = out.uid
-        var tap = AudioObjectID(kAudioObjectUnknown), agg = AudioObjectID(kAudioObjectUnknown)
-        let f: AVAudioFormat
-        do {
-            try check(AudioHardwareCreateProcessTap(desc, &tap), "the tap")
-            var asbd = AudioStreamBasicDescription()
-            guard property(tap, kAudioTapPropertyFormat, &asbd), let tf = AVAudioFormat(streamDescription: &asbd) else {
-                throw RPCError(Code.deviceUnavailable, "system audio: the tap has no format")
+        var made: ProcessTap?
+        var failure: Error = RPCError(Code.deviceUnavailable, "system audio: the tap has no format")
+        for scope in systemTapScopes(outputUID: out.uid) {
+            do {
+                made = try ProcessTap(plan, scope)
+                break
+            } catch {
+                log("system audio: no tap on \(scope.deviceUID == nil ? "every device" : "the output"), stream \(scope.stream.map(String.init) ?? "none"): \(error.localizedDescription)")
+                failure = error
             }
-            f = tf
+        }
+        guard let made else { throw failure }
+        var agg = AudioObjectID(kAudioObjectUnknown)
+        do {
             let aggregate: [String: Any] = [
                 kAudioAggregateDeviceNameKey: "VoxtNew system audio",
                 kAudioAggregateDeviceUIDKey: "voxtnew.system." + UUID().uuidString,
@@ -87,16 +114,16 @@ final class SystemTap: @unchecked Sendable {
                 kAudioAggregateDeviceIsStackedKey: false,
                 kAudioAggregateDeviceTapAutoStartKey: true,
                 kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: out.uid]],
-                kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: desc.uuid.uuidString]],
+                kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: made.uuid.uuidString]],
             ]
             try check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &agg), "the aggregate device")
         } catch {
-            if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
+            AudioHardwareDestroyProcessTap(made.id)
             throw error
         }
-        tapID = tap
+        tapID = made.id
         aggregateID = agg
-        format = f
+        format = made.format
         let block: AudioObjectPropertyListenerBlock = { _, _ in outputChanged() }
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultOutputAddress, queue, block) == noErr {
             listener = block

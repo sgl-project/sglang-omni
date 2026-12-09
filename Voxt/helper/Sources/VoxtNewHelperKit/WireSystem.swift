@@ -33,6 +33,22 @@ public struct SystemTapPlan: Equatable, Sendable {
     public var exclusive = true
 }
 
+/// Where a tap listens: the output (deviceUID), one of its streams as well
+/// (stream), or every device (neither).
+public struct SystemTapScope: Equatable, Sendable {
+    public var deviceUID: String?
+    public var stream: UInt?
+}
+
+/// The scopes SystemTap tries, in order, until Core Audio gives the tap a
+/// format. macOS 15.5 gives a tap on a device without a stream none
+/// ("Stream out of range for tap", #4939), so the output's first stream
+/// comes next, as CATapDescription's device taps name one; then every
+/// device, as Apple's sample taps.
+public func systemTapScopes(outputUID: String) -> [SystemTapScope] {
+    [SystemTapScope(deviceUID: outputUID), SystemTapScope(deviceUID: outputUID, stream: 0), SystemTapScope()]
+}
+
 /// capture.system's tap, leaving out ownPIDs (the helper and VoxtNew; 0, 1
 /// and duplicates dropped).
 public func systemTapPlan(ownPIDs: [Int32]) -> SystemTapPlan {
