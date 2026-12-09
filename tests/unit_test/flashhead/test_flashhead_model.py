@@ -29,6 +29,7 @@ from sglang_omni.models.flashhead.node import CHUNK_FRAMES, GENERATED_FRAMES
 from sglang_omni.models.flashhead.renderer import FlashHeadRenderer
 from sglang_omni.models.speech_video_common.session import ChunkGeometry
 
+EXIF_ORIENTATION = 0x0112
 GEOMETRY = ChunkGeometry(
     fps=25,
     chunk_frames=CHUNK_FRAMES,
@@ -101,6 +102,18 @@ def test_a_portrait_is_scaled_to_cover_the_square_and_center_cropped():
     assert tensor.shape == (1, 3, 1, 512, 512) and tensor.dtype == torch.uint8
     row = tensor[0, 0, 0, 256].numpy()
     assert row[256] == 255 and row[0] == 0 and row[-1] == 0
+
+
+def test_a_portrait_stored_on_its_side_is_turned_upright():
+    """A picture whose orientation tag says it is stored turned is animated the way it is shown."""
+    stored = np.zeros((300, 600, 3), dtype=np.uint8)
+    stored[:, 250:350] = 255
+    picture = Image.fromarray(stored)
+    picture.getexif()[EXIF_ORIENTATION] = 6
+    tensor = portrait_tensor(picture)
+    assert tensor.shape == (1, 3, 1, 512, 512)
+    assert tensor[0, 0, 0, 256].min() == 255
+    assert tensor[0, 0, 0, 0, 256] == 0 and tensor[0, 0, 0, -1, 256] == 0
 
 
 def test_color_matching_moves_each_frames_lab_statistics_to_the_reference():

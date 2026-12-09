@@ -12,7 +12,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from diffusers import AutoencoderKLLTXVideo
 from huggingface_hub import hf_hub_download
-from PIL import Image
+from PIL import Image, ImageOps
 from safetensors.torch import load_file
 from torchvision.transforms.functional import center_crop
 from transformers import Wav2Vec2FeatureExtractor, Wav2Vec2Model
@@ -346,9 +346,11 @@ def match_colors(
 
 def portrait_tensor(picture: Image.Image) -> torch.Tensor:
     """The portrait scaled to cover VIDEO_SIZE square and center-cropped, as uint8 (1, 3, 1, H, W)."""
-    scale = max(VIDEO_SIZE / picture.height, VIDEO_SIZE / picture.width)
-    resized = picture.convert("RGB").resize(
-        (math.ceil(scale * picture.width), math.ceil(scale * picture.height)),
+    # note (ratish): A camera stores a picture as its sensor read it and writes which way is up in a tag.
+    upright = ImageOps.exif_transpose(picture)
+    scale = max(VIDEO_SIZE / upright.height, VIDEO_SIZE / upright.width)
+    resized = upright.convert("RGB").resize(
+        (math.ceil(scale * upright.width), math.ceil(scale * upright.height)),
         resample=Image.BILINEAR,
     )
     pixels = torch.from_numpy(np.array(resized))[None].permute(0, 3, 1, 2)
