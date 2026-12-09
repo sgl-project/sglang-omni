@@ -156,6 +156,11 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 			input.Detail = meetingFixtureDetailInput()
 			input.Detail.Meeting.Status = store.MeetingInterrupted
 		}},
+		{"detail-finishing", func(input *meetingsViewStateInput) {
+			input.Detail = meetingFixtureDetailInput()
+			input.Detail.Meeting.Status = store.MeetingFinishing
+			input.Detail.MeetingActive, input.Detail.FinishingSince = true, meetingFixtureNow // the spinner and the time since finishing began
+		}},
 		{"detail-empty-no-llm", func(input *meetingsViewStateInput) {
 			stored := meetingFixtureDetailMeeting()
 			stored.Summary, stored.Chat = "", ""

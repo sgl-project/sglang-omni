@@ -173,7 +173,8 @@ func TestRequestThinkingOverrides(t *testing.T) {
 
 // TestRequestThinkingCap: a capped level (meeting proofreading's) never
 // turns on thinking that the preset's settings turn off, and still bounds
-// a model that thinks.
+// a model that thinks. Thinking turned off in the user's own ExtraBody
+// counts as off too.
 func TestRequestThinkingCap(t *testing.T) {
 	low := &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}
 	for _, c := range []struct {
@@ -190,6 +191,8 @@ func TestRequestThinkingCap(t *testing.T) {
 		{"OpenAI, effort high", "openai", "gpt-5", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "high"}}, "null", "low", "null"},
 		{"Gemini, Voxt's default", "gemini", "gemini-2.5-flash", Generation{}, "null", "none", "null"},
 		{"DashScope, Voxt's default", "dashscope", "qwen-plus", Generation{}, "null", "", "false"},
+		{"OpenAI-compatible, the user's ExtraBody disables thinking", "openai", "gpt-5", Generation{ExtraBody: map[string]any{"thinking": map[string]any{"type": "disabled"}}}, `{"type":"disabled"}`, "", "null"},
+		{"OpenAI-compatible, the user's ExtraBody sets enable_thinking false", "openai", "gpt-5", Generation{ExtraBody: map[string]any{"enable_thinking": false}}, "null", "", "false"},
 	} {
 		b := bodyFor(t, c.preset, c.model, c.g, Request{Messages: msgs("hi"), Thinking: low})
 		effort, _ := b["reasoning_effort"].(string)

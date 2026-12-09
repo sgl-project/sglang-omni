@@ -350,7 +350,7 @@ func (e *earlyClean) clean(job segJob, thinkOffUnder int) {
 		own := llmMessages(p.Output)
 		msgs := own // settings.CleanTuning.SeparateParts: each stretch on its own
 		if !r.clean().separateParts {
-			msgs = inConversation(own, p.Language, slices.Concat(turns, res.turns))
+			msgs = llm.InConversation(own, compose.TurnsNote(p.Language), slices.Concat(turns, res.turns))
 		}
 		req := llm.Request{Messages: msgs, Skill: llm.SkillTranscribeEnhance, InputChars: chars}
 		if !r.cleanupMayContinue() {
@@ -384,22 +384,6 @@ func (e *earlyClean) fail(err error) {
 		e.failed = err
 	}
 	e.mu.Unlock()
-}
-
-// inConversation is own, a part's request (its system prompt, then its
-// user message), as the next message of one conversation: the system
-// prompt says that the dictation comes as several messages
-// (compose.TurnsNote, in the prompt's language), then come the turns
-// before it, then own's user message.
-func inConversation(own []llm.Message, set string, turns []llm.Message) []llm.Message {
-	last := len(own) - 1
-	system := own[0]
-	system.Content += "\n\n" + compose.TurnsNote(set)
-	msgs := make([]llm.Message, 0, len(own)+len(turns))
-	msgs = append(msgs, system)
-	msgs = append(msgs, own[1:last]...)
-	msgs = append(msgs, turns...)
-	return append(msgs, own[last])
 }
 
 // answerTurn is a stretch's answer as a turn of the conversation: the

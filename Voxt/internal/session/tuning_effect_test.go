@@ -115,7 +115,7 @@ func TestHeadPauseTuned(t *testing.T) {
 }
 
 // TestHeadAsksTuned: with 3 asks ahead, a long recording sends 3 requests
-// while it records (TestHeadStartAsks: headAsks).
+// while it records (TestHeadStartAsks: HeadAsks).
 func TestHeadAsksTuned(t *testing.T) {
 	const asks = 3
 	partials := make([]string, 100)

@@ -353,6 +353,9 @@ func (host *meetingDemoHost) openMeetingSpeechModels()   { host.record("openMeet
 func (host *meetingDemoHost) copyMeetingTranscript(id string) {
 	host.record("copyMeetingTranscript %s", id)
 }
+func (host *meetingDemoHost) copyMeetingSummary(id string) {
+	host.record("copyMeetingSummary %s", id)
+}
 func (host *meetingDemoHost) toggleMeetingPlayback(id string) {
 	host.record("toggleMeetingPlayback %s", id)
 }

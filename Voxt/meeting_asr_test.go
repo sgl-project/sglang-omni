@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -53,10 +54,51 @@ func TestMeetingDiarizerRequiresInstalledMTD(t *testing.T) {
 	provider := &meetingDiarizerFake{}
 	a.local = &meetingMTDLocal{provider: provider}
 	a.prefs.General.MainLanguage = "en" // an unknown language keeps the selected model
+	a.prefs.Features.Meeting.Speakers = true
 	d, err = a.meetingDiarizer(context.Background())
 	if err != nil || d != provider {
 		t.Fatalf("with MTD: diarizer %v, err %v", d, err)
 	}
+}
+
+// Speaker labels are off by default: with MTD installed a meeting neither
+// diarizes nor opens MTD on Automatic while another model knows the
+// language, so both tracks are recognised while it records. In the
+// weekly-meeting benchmark MTD made the summary wait about a minute
+// longer and got 14% of the words wrong against 8%.
+func TestMeetingSpeakerLabelsOffByDefault(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprintf("speakers %t", on), func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.prefs.General.MainLanguage = "zh"
+			a.prefs.Features.Meeting.Speakers = on
+			a.local = &meetingMTDLocal{provider: &meetingDiarizerFake{}}
+			if d, err := a.meetingDiarizer(context.Background()); err != nil || (d != nil) != on {
+				t.Errorf("diarizer %v, err %v; want one %t", d, err, on)
+			}
+			l := &meetingGateLocal{}
+			a.local = l
+			if _, err := a.meetingTrackASR(context.Background(), meeting.SourceSystem); err != nil {
+				t.Fatal(err)
+			}
+			want := models.ASRAccurate
+			if on {
+				want = models.ASRMoss
+			}
+			if l.opened != want {
+				t.Errorf("Automatic opened %s, want %s", l.opened, want)
+			}
+		})
+	}
+	t.Run("MTD alone still opens", func(t *testing.T) {
+		a, _, _ := newTestApp(t)
+		a.prefs.General.MainLanguage = "zh"
+		l := &meetingMTDLocal{provider: &meetingDiarizerFake{}}
+		a.local = l
+		if _, err := a.meetingTrackASR(context.Background(), meeting.SourceSystem); err != nil {
+			t.Fatalf("the one installed model: %v", err)
+		}
+	})
 }
 
 // A meeting gives its speech model the language hint dictation gives it
@@ -142,6 +184,7 @@ func TestMeetingDiarizerLanguageGate(t *testing.T) {
 			a, _, _ := newTestApp(t)
 			a.local = &meetingMTDLocal{provider: provider}
 			a.prefs.General.MainLanguage = tc.main
+			a.prefs.Features.Meeting.Speakers = true
 			d, err := a.meetingDiarizer(context.Background())
 			if err != nil {
 				t.Fatal(err)
@@ -238,6 +281,7 @@ func TestMeetingTrackASRLanguageGate(t *testing.T) {
 			a.prefs.General.MainLanguage = tc.main
 			a.prefs.Features.Meeting.Lang = tc.meetingLang
 			a.prefs.Features.Meeting.ASR = tc.explicit
+			a.prefs.Features.Meeting.Speakers = true // MTD is first only with speaker labels (TestMeetingSpeakerLabelsOffByDefault)
 			if _, err := a.meetingTrackASR(context.Background(), meeting.SourceMic); err != nil {
 				t.Fatal(err)
 			}

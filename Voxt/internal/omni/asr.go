@@ -128,7 +128,7 @@ func (a *ASR) tuned(p asr.PieceTuning) *ASR {
 // with, p applied as a stream's PieceTuning is (asr.PieceCutter).
 func (a *ASR) Pieces(p asr.PieceTuning) (asr.Pieces, bool) {
 	t := a.tuned(p).spec.ASR
-	return asr.Pieces{Min: t.PieceMin, Max: t.PieceMax, PauseMin: t.PauseMin}, t.PiecesAfter > 0
+	return asr.Pieces{Min: t.PieceMin, Max: t.PieceMax, PauseMin: t.PauseMin, Window: t.CutWindow}, t.PiecesAfter > 0
 }
 
 // VAD is the voice activity model that comes with it, nil for none.

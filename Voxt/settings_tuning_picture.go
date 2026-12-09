@@ -38,9 +38,8 @@ const (
 	pictureRecordingSec = 180
 	pictureTextWords    = 1000
 	pictureMeetingLines = 1000
-	pictureLineChars    = 60
+	pictureLineWords    = 12
 	picturePieces       = 5
-	pictureTurnsKept    = 2 // meeting.correctTurnsKept
 )
 
 func tuningPicture(translator *i18n.Translator, group int, rows []tuningRowViewState) []tuningBarViewState {
@@ -57,7 +56,7 @@ func tuningPicture(translator *i18n.Translator, group int, rows []tuningRowViewS
 	case 1:
 		return []tuningBarViewState{partsBar(translator, num["clean.partWords"], num["clean.together"]), turnsBar(translator, on["clean.separate"])}
 	case 2:
-		return meetingBars(translator, num["meeting.lines"], num["meeting.chars"], on["meeting.turns"], num["meeting.window"])
+		return meetingBars(translator, num["meeting.window"])
 	}
 	return nil
 }
@@ -111,36 +110,14 @@ func turnsBar(translator *i18n.Translator, separate bool) tuningBarViewState {
 	return bar
 }
 
-// meetingBars is the one-hour meeting: its correction requests, each as
-// tall as what it reads (with turns, up to pictureTurnsKept requests
-// before it), and its summary windows, joined by a last step.
-func meetingBars(translator *i18n.Translator, lines, chars float64, turns bool, window float64) []tuningBarViewState {
-	per := max(min(lines, math.Floor(chars/pictureLineChars)), 1)
-	batches := int(math.Ceil(pictureMeetingLines / per))
-	correct := tuningBarViewState{Label: translator.T("Correction")}
-	read := 1.0 / (pictureTurnsKept + 1)
-	for i := range batches {
-		h := read
-		if turns {
-			h = float64(min(i, pictureTurnsKept)+1) * read
-		}
-		correct.Blocks = append(correct.Blocks, tuningBlockViewState{From: float64(i) / float64(batches), Size: 1 / float64(batches), Height: h})
+// meetingBars is the one-hour meeting's summary: one request; the
+// windows only for a model that cannot take the whole meeting.
+func meetingBars(translator *i18n.Translator, window float64) []tuningBarViewState {
+	windows := int(math.Ceil(pictureMeetingLines * pictureLineWords / max(window, 1)))
+	summary := tuningBarViewState{Label: translator.T("Summary"), Note: translator.T("The summary is written in one request."),
+		Blocks: []tuningBlockViewState{{Size: 1, Dark: true}}}
+	if windows > 1 {
+		summary.Note = translator.T("The summary is written in one request; a model that cannot take the whole meeting gets it in %d windows, then joined.", windows)
 	}
-	correct.Note = translator.T("A one-hour meeting of 1000 lines: %d correction requests.", batches)
-	if turns {
-		correct.Note = translator.T("A one-hour meeting of 1000 lines: %d correction requests, each reading the two before it too.", batches)
-	}
-	windows := int(math.Ceil(pictureMeetingLines * pictureLineChars / max(window, 1)))
-	summary := tuningBarViewState{Label: translator.T("Summary"), Note: translator.T("The summary is written in one request.")}
-	if windows == 1 {
-		summary.Blocks = []tuningBlockViewState{{Size: 1, Dark: true}}
-		return []tuningBarViewState{correct, summary}
-	}
-	share := 0.8 / float64(windows)
-	for i := range windows {
-		summary.Blocks = append(summary.Blocks, tuningBlockViewState{From: float64(i) * share, Size: share})
-	}
-	summary.Blocks = append(summary.Blocks, tuningBlockViewState{From: 0.8, Size: 0.2, Dark: true})
-	summary.Note = translator.T("The summary is written in %d windows, then joined.", windows)
-	return []tuningBarViewState{correct, summary}
+	return []tuningBarViewState{summary}
 }

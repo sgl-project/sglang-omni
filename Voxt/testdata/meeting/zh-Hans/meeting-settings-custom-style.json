@@ -215,6 +215,36 @@
     "translate_selected": "自动（现在用：英语）",
     "no_llm": false,
     "correction_style": "Keep the conversation's tone. 保留英文产品名。",
-    "correction_style_reset_disabled": false
+    "correction_style_reset_disabled": false,
+    "speakers": {
+      "value": "关：总结最快",
+      "options": [
+        {
+          "label": "关：总结最快",
+          "value": "off",
+          "custom": false,
+          "note": "说话人标签需要 MOSS-Transcribe-Diarize。在语音识别模型里装上它才能打开。",
+          "short": "不分说话人",
+          "effects": [
+            "散会后：约 20 秒出总结（测试中 19–27 秒）。",
+            "测试中识别错误比开说话人标签时少。",
+            "系统声音的行不标说话人 1–4。"
+          ]
+        },
+        {
+          "label": "开：标出说话人 1–4",
+          "value": "on",
+          "custom": false,
+          "note": "MOSS-Transcribe-Diarize 要等散会后才识别系统声音，总结会晚一分钟左右。",
+          "short": "说话人标签",
+          "effects": [
+            "散会后：约 85 秒才出总结。",
+            "测试中识别错误更多，人名和术语也认对得更少。",
+            "需要安装 MOSS-Transcribe-Diarize，说话语言选中文或英文。"
+          ]
+        }
+      ],
+      "disabled": false
+    }
   }
 }

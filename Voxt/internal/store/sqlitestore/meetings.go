@@ -127,7 +127,7 @@ func (r *meetingsRepo) UpdateSegmentTranslation(ctx context.Context, seq int64, 
 
 // UpdateSegmentTexts rewrites several segments' text atomically (a
 // correction's batches land in one save: internal/meeting's
-// CorrectTranscript).
+// CorrectTranscript). An empty text removes the segment.
 func (r *meetingsRepo) UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error {
 	if seq <= 0 {
 		return fmt.Errorf("meeting seq: %w", core.ErrInvalid)
@@ -139,6 +139,10 @@ func (r *meetingsRepo) UpdateSegmentTexts(ctx context.Context, seq int64, texts 
 	for idx, text := range texts {
 		if idx < 0 {
 			return fmt.Errorf("meeting segment: %w", core.ErrInvalid)
+		}
+		if text == "" {
+			stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM meeting_segments WHERE meeting_seq = ? AND idx = ?`, Args: []any{seq, idx}})
+			continue
 		}
 		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE meeting_segments SET text = ? WHERE meeting_seq = ? AND idx = ?`,
 			Args: []any{text, seq, idx}})

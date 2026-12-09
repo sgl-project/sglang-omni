@@ -48,7 +48,7 @@ func (a *app) meetingSettingsModel() settingsMeetingViewState {
 	meeting.AutoStart = a.meetingUI.auto
 	readyASR := a.installed(local.ASR)
 	shownASR := slices.DeleteFunc(slices.Clone(readyASR), func(model local.Model) bool { return a.modelHidden(model.ID) })
-	automaticASR, _ := local.Choose(automaticSpeechFor(a.meetingLang(), readyASR), "")
+	automaticASR, _ := local.Choose(a.meetingAutomaticASR(readyASR), "")
 	return buildSettingsMeetingViewState(i18n.CurrentTranslator(), settingsMeetingStateInput{
 		Meeting: meeting, ReadyASR: readyASR, ShownASR: shownASR, AutomaticASR: automaticASR, ReadyLLM: a.installed(local.LLM), CorrectionText: a.meetingUI.correction.text,
 		AutomaticTranslate: session.TranslateTarget(a.prefs, i18n.Locale(), ""),
@@ -97,6 +97,13 @@ func (a *app) setMeetingASR(speechModelID string) {
 
 func (a *app) setMeetingLanguage(languageCode string) {
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Lang = languageCode })
+}
+
+// setMeetingSpeakers turns Speaker 1–4 labels on or off. A meeting that
+// is recording reads it again when it ends: turned on midway, its system
+// track is recognised again after the end.
+func (a *app) setMeetingSpeakers(on bool) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Speakers = on })
 }
 
 func (a *app) setMeetingLLM(languageModelID string) {

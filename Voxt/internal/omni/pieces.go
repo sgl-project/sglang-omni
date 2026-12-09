@@ -145,7 +145,8 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 		pc.activePieceDone = nil
 		// The text so far is final: the session can start its clean-up of
 		// it instead of waiting for Stop (the Final repeats it as its prefix).
-		s.emit(asr.Event{Kind: asr.EventPiece, Text: joinParts(pc.texts)})
+		// Duration is the audio it covers, from the stream's start.
+		s.emit(asr.Event{Kind: asr.EventPiece, Text: joinParts(pc.texts), Result: asr.Result{Duration: asr.Duration(audio[:pc.done], sampleRate)}})
 		s.mu.Unlock()
 		looked = 0
 		select { // the rest may hold another piece already
@@ -191,35 +192,28 @@ func padPiece(pcm []byte, t *ASRTuning) []byte {
 }
 
 // findCut is where the next piece of pending (the audio not yet
-// recognised, PCM16) ends, in samples: the middle of the longest pause
-// of at least PauseMin between PieceMin and PieceMax into it (Silero's;
-// without it, or when it fails, none is found), else, once pending
-// reaches PieceMax, the quietest CutWindow there. False: wait for more
+// recognised, PCM16) ends, in samples (vad.PieceEnd); the speech in it is
+// Silero's, unknown without it or when it fails. False: wait for more
 // audio.
 func (s *live) findCut(planningContext context.Context, pending []byte, t ASRTuning) (int, bool) {
-	total := len(pending) / 2
-	from, to := samplesOf(t.PieceMin), min(total, samplesOf(t.PieceMax))
+	from, to := samplesOf(t.PieceMin), min(len(pending)/2, samplesOf(t.PieceMax))
 	if to <= from {
 		return 0, false
 	}
+	speech := []vad.Segment{{Start: 0, End: to - from}}
 	if s.a.vad != nil {
 		vadContext, cancel := context.WithTimeout(planningContext, 15*time.Second)
 		segs, err := s.a.vad.Speech(vadContext, pending[from*2:to*2], sampleRate)
 		cancel()
 		if err == nil {
-			if at, ok := vad.LongestPause(segs, to-from, samplesOf(t.PauseMin), to == total); ok {
-				return from + at, true
-			}
+			speech = segs
 		} else if planningContext.Err() != nil {
 			return 0, false
 		} else {
 			s.a.rt.logf("warning", "%s: looking for a pause to cut the recording at: %v", s.a.spec.ID, err)
 		}
 	}
-	if total < samplesOf(t.PieceMax) {
-		return 0, false
-	}
-	return quietest(pending, from, to, max(samplesOf(t.CutWindow), 1)), true
+	return vad.PieceEnd(pending, speech, from, samplesOf(t.PieceMax), samplesOf(t.PauseMin), samplesOf(t.CutWindow))
 }
 
 // EnableEarlyPieces changes only this stream's policy. It can shorten the

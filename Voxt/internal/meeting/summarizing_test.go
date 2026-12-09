@@ -17,7 +17,7 @@ func TestSummarizingFromDoneUntilUpdated(t *testing.T) {
 	m.cfg.Settings = func() settings.Meeting { return settings.Meeting{NoFinalPass: true} }
 	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return failingChat{}, nil }
 	updated := make(chan bool, 1)
-	m.cfg.Updated = func(id string) { updated <- m.Summarizing(id) }
+	m.cfg.Updated = func(id string) { _, ok := m.Summarizing(id); updated <- ok }
 	mt, _, err := repo.Meeting(context.Background(), "m")
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +28,7 @@ func TestSummarizingFromDoneUntilUpdated(t *testing.T) {
 	atDone := make(chan bool, 1)
 	m.Subscribe(func(Snapshot) {
 		select {
-		case atDone <- m.Summarizing(mt.ID):
+		case atDone <- summarizing(m, mt.ID):
 		default:
 		}
 	})
@@ -45,7 +45,9 @@ func TestSummarizingFromDoneUntilUpdated(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Updated never ran")
 	}
-	if m.Summarizing(mt.ID) {
+	if summarizing(m, mt.ID) {
 		t.Fatal("still summarizing after the summary failed")
 	}
 }
+
+func summarizing(m *Manager, id string) bool { _, ok := m.Summarizing(id); return ok }
