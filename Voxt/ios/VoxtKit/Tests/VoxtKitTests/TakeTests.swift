@@ -71,27 +71,27 @@ import Testing
         #expect(try store.recording(id).samples == h.recorder.stopSamples)
     }
 
-    @Test func aRetryKeepsItsAudioWhenHistoryCannotBeWritten() async throws {
+    @Test func anAnswerIsDeliveredEvenWhenHistoryCannotBeWritten() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("file")
         try Data().write(to: file)
-        let store = TakeStore(directory: dir.appendingPathComponent("Takes"))
+        let takes = dir.appendingPathComponent("Takes")
+        let store = TakeStore(directory: takes)
         let h = Harness(takes: store, history: HistoryStore(directory: file))
         let session = h.session(.transcribe)
         await session.start()
         session.cancel()
         let id = try #require(session.kept)
         await session.retry(id)
-        let take = try #require(store.takes().first)
-        #expect(session.result == "done" && h.history.entries().isEmpty)
-        #expect(take.status == .failed && take.id == id && session.kept == id)
-        guard case .other(let message) = take.problem else { Issue.record("Missing History write error"); return }
-        #expect(!message.isEmpty)
-        #expect(try store.recording(id).duration == 2)
+        #expect(session.state == .done && session.result == "done" && h.history.entries().isEmpty)
+        // The answer is on screen, so it counts as delivered: no retry banner,
+        // and the take and its audio leave nothing behind.
+        #expect(session.kept == nil && store.takes().isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: takes.path).isEmpty)
     }
 
-    @Test func aCompleteNewTakeSurvivesHistoryAndMetadataWriteFailures() async throws {
+    @Test func aDeliveredTakeIsDiscardedEvenWhenItsWritesFail() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("file")
@@ -112,14 +112,15 @@ import Testing
         try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: json.path)
         defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: json.path) }
         await session.settled()
+        // The answer was delivered: the audio is gone, and the metadata that
+        // could not be deleted is an orphan that launch recovery cleans up.
         #expect(session.result == "done" && h.history.entries().isEmpty && session.kept == nil)
-        #expect(try JSONDecoder().decode(Take.self, from: Data(contentsOf: json)).status == .recording)
+        #expect(store.takes().isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [json.lastPathComponent])
         try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: json.path)
         let reopened = TakeStore(directory: directory)
         reopened.recover()
-        let recovered = try #require(reopened.takes().first)
-        #expect(recovered.status == .interrupted && recovered.feature == .rewrite && recovered.source == "draft")
-        #expect(try reopened.recording(recovered.id).samples == samples)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
     @Test func aFailedMetadataUpdateDoesNotDeleteARetriedTake() async throws {

@@ -422,7 +422,8 @@ public final class VoiceSession: ObservableObject {
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
             warningField = answer.degraded == true ? (answer.warningField ?? "") : ""
-            if keep(speech: text, request: request), let take {
+            keep(speech: text, request: request)
+            if let take {
                 discard(take)
                 self.take = nil
             }
@@ -443,16 +444,16 @@ public final class VoiceSession: ObservableObject {
         state = .failed(problem)
     }
 
-    private func keep(speech text: String, request: ProcessRequest) -> Bool {
+    /// Records a delivered answer in the history.
+    private func keep(speech text: String, request: ProcessRequest) {
         let entry = HistoryEntry(feature: feature, speech: text, source: feature == .transcribe ? "" : (request.typed == true || feature == .rewrite ? request.text : ""),
                                  result: result, title: title, warning: warning, seconds: Date().timeIntervalSince(started))
         do {
             try env.history.add(entry)
             onHistoryChange?()
-            return true
         } catch {
-            keepTake(.failed, problem: .other(error.localizedDescription))
-            return false
+            // The answer is on screen, so it counts as delivered: a retry
+            // would type it twice. Only the history entry is lost.
         }
     }
 
