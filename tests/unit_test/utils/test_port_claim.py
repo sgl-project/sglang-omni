@@ -188,6 +188,8 @@ def test_claim_released_after_owner_exit_and_socket_bindability(
     finally:
         stop_claim_owner_process(claim_owner_process)
 
+    assert claim_owner_process.returncode == -signal.SIGKILL
+
     assert (claim_directory_path / str(base_port)).exists()
     reclaimed_port = claim_tcp_port(base_port, 1)
     try:

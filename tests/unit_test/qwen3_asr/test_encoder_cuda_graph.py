@@ -159,10 +159,8 @@ def asr_server_args():
         yield
 
 
-@pytest.fixture
-def qwen3_asr_distributed_runtime(
-    asr_server_args: None,
-) -> Generator[None, None, None]:
+@contextmanager
+def asr_distributed_runtime() -> Iterator[None]:
     import torch.distributed as dist
     from sglang.srt.distributed import (
         init_distributed_environment,
@@ -211,6 +209,14 @@ def qwen3_asr_distributed_runtime(
             release_tcp_port(claimed_port)
         else:
             pass
+
+
+@pytest.fixture
+def qwen3_asr_distributed_runtime(
+    asr_server_args: None,
+) -> Generator[None, None, None]:
+    with asr_distributed_runtime():
+        yield
 
 
 def seeded_audio_tower(device):
@@ -595,7 +601,10 @@ def test_host_plan_checks_eligibility_before_frontend(monkeypatch, routing):
 @pytest.fixture(scope="module")
 def graphed_model() -> Iterator[sglang_model.Qwen3ASRForConditionalGeneration]:
     require_device_streams()
-    with override_asr_server_args():
+    with (
+        override_asr_server_args(),
+        asr_distributed_runtime(),
+    ):
         model = sglang_model.Qwen3ASRForConditionalGeneration.__new__(
             sglang_model.Qwen3ASRForConditionalGeneration
         )
