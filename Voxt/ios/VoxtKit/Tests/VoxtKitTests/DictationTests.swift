@@ -518,9 +518,39 @@ import Testing
 final class FakeInput: TextInput {
     var typed: [String] = []
     var deleted = 0
+    var text = ""
+    var caret = 0
+    var selection: Range<Int>?
+    var id: UUID? = UUID()
+    var reportsContext = true
+    var reportedBefore: String?
 
-    func insertText(_ text: String) { typed.append(text) }
-    func deleteBackward() { deleted += 1 }
+    var documentIdentifier: UUID? { id }
+    var documentContextBeforeInput: String? {
+        reportsContext ? (reportedBefore ?? String(text.prefix(selection?.lowerBound ?? caret))) : nil
+    }
+    var documentContextAfterInput: String? {
+        reportsContext ? String(text.dropFirst(selection?.upperBound ?? caret)) : nil
+    }
+    var selectedText: String? {
+        selection.map { String(text.dropFirst($0.lowerBound).prefix($0.count)) }
+    }
+
+    func insertText(_ text: String) {
+        typed.append(text)
+        replace(selection ?? (caret..<caret), with: text)
+    }
+
+    func deleteBackward() {
+        deleted += 1
+        replace(selection ?? (max(0, caret - 1)..<caret), with: "")
+    }
+
+    private func replace(_ range: Range<Int>, with replacement: String) {
+        text = String(text.prefix(range.lowerBound)) + replacement + String(text.dropFirst(range.upperBound))
+        caret = range.lowerBound + replacement.count
+        selection = nil
+    }
 }
 
 @MainActor
