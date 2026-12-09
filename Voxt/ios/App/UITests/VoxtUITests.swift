@@ -262,6 +262,10 @@ final class VoxtUITests: XCTestCase {
         let models = app.buttons["settings.speechModels"]
         if models.exists { models.tap() }
         let remote = app.buttons["speech.remote"]
+        // A second visit finds the page scrolled down to the key; on a small screen the option is gone.
+        for _ in 0..<4 where !remote.waitForExistence(timeout: 1) {
+            app.swipeDown()
+        }
         XCTAssertTrue(remote.waitForExistence(timeout: 5), "Settings shows the remote speech option")
         remote.tap()
         replace(app.secureTextFields["speech.key"], with: key)
@@ -362,6 +366,8 @@ final class VoxtUITests: XCTestCase {
         swipeTo(row, in: app, named: "settings.keyboard")
         row.tap()
         let ready = app.switches["keyboard.ready"]
+        // Below the steps: off a small screen while the banner shows.
+        swipeTo(ready, in: app, named: "keyboard.ready")
         XCTAssertTrue(ready.waitForExistence(timeout: 5), "keyboard settings should show Ready when Voxt opens")
         if ready.value as? String == "0" {
             // As in Settings, the toggle itself is a switch inside the labelled one.
