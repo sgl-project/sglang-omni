@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from queue import Empty, Queue
+from queue import Empty, Queue, SimpleQueue
 from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import MagicMock, Mock
@@ -41,6 +41,9 @@ from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,
 )
+from sglang.srt.managers.scheduler_components.metrics_reporter import (
+    SchedulerMetricsReporter,
+)
 from sglang.srt.managers.scheduler_components.pause_state import PauseState
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
@@ -62,6 +65,7 @@ from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.observability.metrics_collector import QueueCount, SchedulerStats
 from sglang.srt.runtime_context import get_context, get_parallel
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -99,6 +103,7 @@ from sglang_omni.scheduling.omni_scheduler import (
     OmniScheduler,
     PendingDecode,
 )
+from sglang_omni.scheduling.pd_scheduler import OmniPrefillScheduler
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
@@ -507,6 +512,139 @@ def test_scheduler_idle_sleep_yields_to_pending_request_builds(
 
     scheduler.inbox.get.assert_not_called()
     assert sleep_calls == ([0.001, 0.0001] if follower else [0.0001])
+
+
+@pytest.mark.usefixtures("published_config")
+@pytest.mark.parametrize(
+    (
+        "previous_running_requests",
+        "previous_queued_requests",
+        "previous_tokens_per_second",
+        "previous_decode_sequence_tokens",
+        "pending_work",
+    ),
+    [
+        pytest.param(1, 1, 12.5, 270, None, id="drained"),
+        pytest.param(0, 1, 0.0, 0, None, id="queue-only"),
+        pytest.param(0, 0, 12.5, 0, None, id="throughput-only"),
+        pytest.param(0, 0, 0.0, 270, None, id="sequence-length-only"),
+        pytest.param(1, 0, 12.5, 270, "decode", id="pending-decode"),
+        pytest.param(1, 0, 12.5, 270, "pd_lease", id="released-kv-lease"),
+    ],
+)
+def test_idle_scheduler_refreshes_drained_request_metrics(
+    previous_running_requests: int,
+    previous_queued_requests: int,
+    previous_tokens_per_second: float,
+    previous_decode_sequence_tokens: int,
+    pending_work: Literal["decode", "pd_lease"] | None,
+) -> None:
+    """Refresh request and pool gauges after pending work drains."""
+    scheduler_class = (
+        OmniPrefillScheduler if pending_work == "pd_lease" else OmniScheduler
+    )
+    scheduler = object.__new__(scheduler_class)
+    init_sync_request_build_state(scheduler)
+    scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
+    scheduler.cur_batch = None
+    scheduler.last_batch = None
+    scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    scheduler.early_request_builds = False
+    scheduler.decode_batch_states = None
+    scheduler.previous_pending_decode = None
+    scheduler.enable_fpm = False
+    scheduler.enable_hierarchical_cache = False
+    scheduler.enable_unified_cache_external_linker = False
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
+    scheduler.request_receiver = SimpleNamespace(has_pending=lambda: False)
+    scheduler.uocr_runtime = None
+    scheduler.grammar_manager = omni_scheduler_module.NoOpGrammarManager()
+    scheduler.request_lists = lambda: {
+        ListKind.WAITING: scheduler.waiting_queue,
+        ListKind.GRAMMAR: scheduler.grammar_manager.grammar_queue,
+        ListKind.CHUNKED: scheduler.chunked_reqs,
+    }
+    scheduler.kv_events_publisher = SimpleNamespace(emit_kv_metrics=lambda: None)
+    scheduler.pool_stats_observer = Mock(
+        streaming_session_count=Mock(return_value=0),
+        session_held_tokens=Mock(return_value=0),
+    )
+    scheduler.new_token_ratio_tracker = Mock()
+    scheduler.idle_sleeper = None
+    lease = None
+    if pending_work == "decode":
+        scheduler.async_pending = SimpleNamespace(
+            batch=ScheduleBatch(
+                reqs=[make_abortable_req("pending-decode")], batch_is_full=False
+            )
+        )
+    elif pending_work == "pd_lease":
+        scheduler.pd_due_releases = SimpleQueue()
+        scheduler.pd_outstanding_releases = set()
+        scheduler.request_retirer = Mock()
+        lease = scheduler.lease_pd_kv(make_abortable_req("pending-release"))
+
+        def update_pool_stats(stats: SchedulerStats) -> None:
+            has_retained_tokens = bool(scheduler.pd_outstanding_releases)
+            stats.num_used_tokens = 8 if has_retained_tokens else 0
+            stats.token_usage = 0.25 if has_retained_tokens else 0.0
+
+        scheduler.pool_stats_observer.get_pool_stats.return_value = SimpleNamespace(
+            update_scheduler_stats=update_pool_stats
+        )
+
+    published_metrics: list[tuple[int, int, float, int, int, float]] = []
+
+    def record_metrics(stats: SchedulerStats) -> None:
+        published_metrics.append(
+            (
+                stats.num_running_reqs.total,
+                stats.num_queue_reqs.total,
+                stats.gen_throughput,
+                stats.decode_sum_seq_lens,
+                stats.num_used_tokens,
+                stats.token_usage,
+            )
+        )
+
+    metrics_collector = Mock(
+        last_log_time=time.perf_counter(),
+        log_stats=Mock(side_effect=record_metrics),
+    )
+    metrics_reporter = object.__new__(SchedulerMetricsReporter)
+    metrics_reporter.scheduler = scheduler
+    metrics_reporter.current_scheduler_metrics_enabled = True
+    metrics_reporter.metrics_collector = metrics_collector
+    metrics_reporter.last_gen_throughput = previous_tokens_per_second
+    metrics_reporter.stats = SchedulerStats(
+        num_running_reqs=QueueCount(total=previous_running_requests),
+        num_queue_reqs=QueueCount(total=previous_queued_requests),
+        gen_throughput=previous_tokens_per_second,
+        decode_sum_seq_lens=previous_decode_sequence_tokens,
+    )
+    scheduler.metrics_reporter = metrics_reporter
+
+    scheduler.self_check_during_idle()
+
+    stats = metrics_reporter.stats
+    if pending_work == "decode":
+        assert published_metrics == []
+        assert stats.num_running_reqs.total == previous_running_requests
+        assert stats.gen_throughput == previous_tokens_per_second
+        assert stats.decode_sum_seq_lens == previous_decode_sequence_tokens
+        return
+
+    if lease is not None:
+        lease.release()
+        scheduler.drain_due_releases()
+        scheduler.self_check_during_idle()
+
+    assert published_metrics == [(0, 0, 0.0, 0, 0, 0.0)]
+    assert metrics_reporter.last_gen_throughput == 0.0
+
+    scheduler.self_check_during_idle()
+    assert published_metrics == [(0, 0, 0.0, 0, 0, 0.0)]
 
 
 @pytest.mark.parametrize("loop_name", ["event_loop_normal", "event_loop_async_decode"])
@@ -1275,6 +1413,42 @@ def test_enqueue_built_request_rejects_a_prompt_without_tokens(monkeypatch) -> N
     assert aborts == ["req-empty"]
     assert list(scheduler.waiting_queue) == []
     assert "scheduler_queue_enter" not in events
+
+
+@pytest.mark.usefixtures("published_config")
+@pytest.mark.parametrize("stage", ["thinker", "talker"])
+def test_kv_capacity_error_names_its_stage_and_stays_a_bad_request(
+    stage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omni_scheduler_module, "_get_active_stage", lambda: stage)
+    monkeypatch.setattr(
+        "sglang.srt.runtime_context.get_schedule",
+        lambda: SimpleNamespace(max_total_tokens=None, mem_fraction_static=0.813),
+    )
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.draft_worker = None
+    scheduler.model_config = SimpleNamespace(context_len=8192)
+    scheduler.max_total_num_tokens = 4096
+    scheduler.max_req_len = 4095
+    scheduler.page_size = 1
+    scheduler.token_to_kv_pool_allocator = Mock()
+    scheduler.tp_worker = SimpleNamespace(kv_cache_bytes=None)
+    request = admission_req("req-long", [1] * 4080)
+    request.sampling_params = SimpleNamespace(max_new_tokens=26)
+
+    message = OmniScheduler.request_kv_capacity_error(scheduler, request)
+
+    assert message.startswith(
+        f"Request requires more tokens than the {stage} KV cache can hold "
+        "(input_tokens=4080, max_new_tokens=26, required_tokens=4105, "
+        "kv_capacity=4095)."
+    ), "the message names the stage whose KV ran out"
+    assert (
+        f"{stage}.engine." in message
+    ), "the recovery hint qualifies the engine setting with the stage"
+    assert is_bad_request_error(
+        RuntimeError(message)
+    ), "the rejection stays a bad request"
 
 
 def test_enqueue_built_request_admits_an_empty_session_append_with_history(
@@ -2773,9 +2947,27 @@ def test_speculative_reserve_rejection_names_the_reserve(monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("context_len", "pool_tokens", "max_total_tokens", "has_draft", "expected_hint"),
     [
-        (8192, 4096, 4096, False, "engine.max_total_tokens=4096 caps the KV pool"),
-        (8192, 4096, 1_000_000, False, "Current engine.mem_fraction_static is 0.813"),
-        (8192, 4096, None, False, "Current engine.mem_fraction_static is 0.813"),
+        (
+            8192,
+            4096,
+            4096,
+            False,
+            "thinker.engine.max_total_tokens=4096 caps the KV pool",
+        ),
+        (
+            8192,
+            4096,
+            1_000_000,
+            False,
+            "Current thinker.engine.mem_fraction_static is 0.813",
+        ),
+        (
+            8192,
+            4096,
+            None,
+            False,
+            "Current thinker.engine.mem_fraction_static is 0.813",
+        ),
         (8192, 151_718, None, False, "The 8192-token model context sets this limit"),
         (8192, 151_718, None, True, "a speculative draft keeps it within the draft's"),
     ],
@@ -2789,6 +2981,7 @@ def test_kv_capacity_rejection_names_the_setting_that_sets_the_limit(
     expected_hint: str,
 ) -> None:
     """A KV-capacity refusal told users to raise --thinker-mem-fraction-static, which sgl-omni serve rejects, whether engine.max_total_tokens, the model context or a speculative draft's context set the limit."""
+    monkeypatch.setattr(omni_scheduler_module, "_get_active_stage", lambda: "thinker")
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace() if has_draft else None
     monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
@@ -2824,6 +3017,7 @@ def test_streaming_pure_swa_uses_context_instead_of_physical_kv_limit(
     scheduler.model_config = SimpleNamespace(context_len=8192)
     scheduler.tp_worker = SimpleNamespace(kv_cache_bytes=1)
     scheduler.token_to_kv_pool_allocator = object.__new__(PureSWATokenToKVPoolAllocator)
+    monkeypatch.setattr(omni_scheduler_module, "_get_active_stage", lambda: "thinker")
     monkeypatch.setattr(
         "sglang.srt.runtime_context.get_schedule",
         lambda: SimpleNamespace(mem_fraction_static=0.76),

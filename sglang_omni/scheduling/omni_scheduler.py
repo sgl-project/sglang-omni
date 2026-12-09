@@ -1313,6 +1313,28 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def self_check_during_idle(self) -> None:
         self.new_token_ratio_tracker.reset()
+        metrics_reporter = self.metrics_reporter
+        scheduler_stats = metrics_reporter.stats
+        if (
+            metrics_reporter.current_scheduler_metrics_enabled
+            and (
+                scheduler_stats.num_running_reqs.total > 0
+                or scheduler_stats.num_queue_reqs.total > 0
+                or scheduler_stats.gen_throughput > 0.0
+                or scheduler_stats.decode_sum_seq_lens > 0
+            )
+            and self.running_batch.is_empty()
+            and self.chunked_req is None
+            and not self.active_request_ids()
+            and self.is_fully_idle()
+        ):
+            metrics_reporter.last_gen_throughput = 0.0
+            scheduler_stats.decode_sum_seq_lens = 0
+            metrics_reporter.metrics_collector.last_log_time = float("-inf")
+            metrics_reporter._maybe_log_idle_metrics()  # noqa: leading-underscore  # native reporter contract
+        else:
+            pass
+
         idle_sleeper = self.idle_sleeper
         if idle_sleeper is not None:
             idle_sleeper.maybe_sleep()
@@ -2568,6 +2590,7 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
 
+        stage = _get_active_stage() or "stage"
         kv_cache_bytes = getattr(
             getattr(self, "tp_worker", None), "kv_cache_bytes", None
         )
@@ -2585,26 +2608,26 @@ class OmniScheduler(Generic[RequestDataT]):
                 "KV pool; lower max_tokens or shorten the input."
             )
         elif kv_cache_bytes is not None:
-            capacity_hint = " Try raising engine.kv_cache_bytes."
+            capacity_hint = f" Try raising {stage}.engine.kv_cache_bytes."
         # note (evanderfan): SGLang caps the pool at max_total_tokens only when memory allows more, then aligns it down to a page.
         elif (
             schedule.max_total_tokens is not None
             and schedule.max_total_tokens < self.max_total_num_tokens + self.page_size
         ):
             capacity_hint = (
-                f" engine.max_total_tokens={schedule.max_total_tokens} caps the "
-                "KV pool; try raising it."
+                f" {stage}.engine.max_total_tokens={schedule.max_total_tokens} caps "
+                "the KV pool; try raising it."
             )
         elif schedule.mem_fraction_static is not None:
             capacity_hint = (
-                f" Current engine.mem_fraction_static is "
+                f" Current {stage}.engine.mem_fraction_static is "
                 f"{schedule.mem_fraction_static:.3f}; try raising it."
             )
         else:
-            capacity_hint = " Try raising engine.mem_fraction_static."
+            capacity_hint = f" Try raising {stage}.engine.mem_fraction_static."
 
         return (
-            "Request requires more tokens than the thinker KV cache can hold "
+            f"Request requires more tokens than the {stage} KV cache can hold "
             f"(input_tokens={input_len}, max_new_tokens={max_new_tokens}, "
             f"required_tokens={required_tokens}, kv_capacity={request_capacity})."
             f"{capacity_hint}"
