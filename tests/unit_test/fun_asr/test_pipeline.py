@@ -21,10 +21,15 @@ import sglang_omni.scheduling.sglang_backend as sglang_backend
 from sglang_omni.models.fun_asr import request_builders
 from sglang_omni.models.fun_asr.config import FunASRPipelineConfig
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
+from sglang_omni.scheduling.generation_batch_policy import (
+    build_generation_batch_overrides,
+)
 from sglang_omni.speculative.dflash_draft import (
     DRAFT_ARCHITECTURE,
     ReducedVocabularyDFlashWorker,
 )
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 
 
 def test_fun_asr_config_uses_batched_stage_with_64_running_requests() -> None:
@@ -754,3 +759,45 @@ def test_verify_applies_repetition_penalty_where_the_draft_runs(
     assert model_runner.speculative_repetition_penalty_owner == (
         "verify_logits" if platform in ("cuda", "xpu") else None
     )
+
+
+def test_fun_asr_applies_platform_attention_defaults_on_consumer_rdna(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fun-ASR delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
+    monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
+    monkeypatch.setattr(
+        fun_asr_builder, "get_visible_gpu_sm_version", lambda gpu_id: None
+    )
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1201")
+    builder = capture_builder(monkeypatch)
+    builder.gpu_id = 1
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={
+            "attention_backend": "aiter",
+            "mm_attention_backend": "aiter_attn",
+            "enable_lean_attention": True,
+        },
+    )
+
+    assert overrides["attention_backend"] == "triton"
+    assert overrides["mm_attention_backend"] == "triton_attn"
+    assert overrides["enable_lean_attention"] is False
+    assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["mm_attention_backend"] == "aiter_attn"
+    assert explicit_overrides["enable_lean_attention"] is True
+    assert queried_gpu_ids == [1, 1]
+
+    builder.device = "cpu"
+    cpu_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    assert cpu_overrides.get("attention_backend") is None
+    assert cpu_overrides.get("mm_attention_backend") is None
+    assert cpu_overrides.get("enable_lean_attention") is None
+    assert queried_gpu_ids == [1, 1]

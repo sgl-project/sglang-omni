@@ -185,6 +185,7 @@ def main() -> None:
         action="store_true",
         help="let the backbone's attention, and the encoder's under sdpa, use cuDNN, as the reference and ellsa2_parity do",
     )
+    parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     rows = [
@@ -206,7 +207,7 @@ def main() -> None:
         style=args.style,
         encoder_attn_implementation=args.encoder_attn_implementation,
         cudnn_attention=args.cudnn_attention,
-        device=torch.device("cuda:0"),
+        device=torch.device(args.device),
     )
     hooks = MotionHooks(models, SESSION_INPUT_SAMPLE_RATE_HZ)
     hooks.warm_up_serving_thread()

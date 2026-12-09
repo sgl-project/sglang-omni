@@ -599,8 +599,22 @@ def test_npu_musa_and_apple_platforms_take_their_device_class_operations(
 @pytest.mark.parametrize(
     ("gcn_arch_name", "expected_defaults"),
     [
-        ("gfx1100", {"attention_backend": "triton", "enable_lean_attention": False}),
-        ("gfx1201", {"attention_backend": "triton", "enable_lean_attention": False}),
+        (
+            "gfx1100",
+            {
+                "attention_backend": "triton",
+                "mm_attention_backend": "triton_attn",
+                "enable_lean_attention": False,
+            },
+        ),
+        (
+            "gfx1201",
+            {
+                "attention_backend": "triton",
+                "mm_attention_backend": "triton_attn",
+                "enable_lean_attention": False,
+            },
+        ),
         ("gfx942", {}),
         ("gfx950", {}),
         ("gfx1250", {}),
