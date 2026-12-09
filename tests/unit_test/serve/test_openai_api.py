@@ -5031,9 +5031,9 @@ def test_whisper_transcription_without_a_language_detects_it_first(
     )
     assert detection.replica_bindings == transcription.replica_bindings == {"asr": 1}
     if "response_format" in form:
-        assert response.json()["language"] == "fr"
+        assert response.json()["language"] == "french"
     elif "return_language_probability" in form:
-        assert response.json()["sglext"] == {"language": "fr"}
+        assert response.json()["sglext"] == {"language": "french"}
     else:
         pass
 
@@ -5079,11 +5079,12 @@ def test_long_audio_detects_its_language_once_on_the_first_speech() -> None:
 
     response = client.post(
         "/v1/audio/transcriptions",
-        data={"model": "asr"},
+        data={"model": "asr", "response_format": "verbose_json"},
         files={"file": ("long.wav", encode_wav(np.concatenate([floor, loud]), 16000))},
     )
 
     assert response.status_code == 200
+    assert response.json()["language"] == "french"
     (_, detection), *chunks = transcription_client.requests
     assert detection.extra_params["detect_language"] is True
     assert len(chunks) > 1
@@ -5156,11 +5157,15 @@ def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
         ({"return_no_speech_prob": "true"}, {"no_speech_prob": 0.0125}),
         (
             {"return_language_probability": "true"},
-            {"language_probability": 0.875, "language": "en"},
+            {"language_probability": 0.875, "language": "english"},
         ),
         (
             {"return_no_speech_prob": "true", "return_language_probability": "true"},
-            {"no_speech_prob": 0.0125, "language_probability": 0.875, "language": "en"},
+            {
+                "no_speech_prob": 0.0125,
+                "language_probability": 0.875,
+                "language": "english",
+            },
         ),
     ],
 )

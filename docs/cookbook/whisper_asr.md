@@ -241,7 +241,7 @@ or `translate`); it is not a public form field. The route uses the ASR stage
 default unless the pipeline is configured another way. For smoke tests, keep
 the request minimal and use `response_format=json`.
 
-Without `language`, a transcription first detects it with one extra decoder step on the same audio, which picks the most likely language as openai-whisper's `detect_language` does, and then transcribes in that language. This holds for greedy, beam and streaming requests; `verbose_json` reports the detected language, and so does `sglext.language` with `return_language_probability=true`. A long upload detects once, on the first chunk with speech, and every chunk uses that language. English-only (`*.en`) checkpoints transcribe in English. Naming `language` skips the extra step.
+Without `language`, a transcription first detects it with one extra decoder step on the same audio, which picks the most likely language as openai-whisper's `detect_language` does, and then transcribes in that language. This holds for greedy, beam and streaming requests; `verbose_json` reports the detected language, and so does `sglext.language` with `return_language_probability=true`. Requests take a code such as `fr`; responses name the language, such as `french`, as OpenAI's `verbose_json` does. A long upload detects once, on the first chunk with speech, and every chunk uses that language. English-only (`*.en`) checkpoints transcribe in English. Naming `language` skips the extra step.
 
 For both transcription and translation, `srt` and `vtt` request Whisper's
 model-derived segment timestamps. Non-streaming subtitle requests are

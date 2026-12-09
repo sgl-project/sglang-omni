@@ -6,6 +6,8 @@ from __future__ import annotations
 import logging
 import re
 
+from transformers.models.whisper.tokenization_whisper import LANGUAGES
+
 from sglang_omni.serve.protocol import (
     TranscriptionSegment,
     TranscriptionVerboseResponse,
@@ -35,6 +37,13 @@ class WhisperASRAdapter(WhisperTranscriptionAdapter):
     @property
     def supports_language_detection(self) -> bool:
         return True
+
+    def reported_language(self, language: str | None) -> str | None:
+        """The name, as OpenAI's verbose_json reports it: french for fr."""
+        if language is None:
+            return None
+        else:
+            return LANGUAGES.get(language.lower(), language.lower())
 
     def postprocess_text(self, text: str) -> str:
         return _TIMESTAMP_RE.sub("", text).strip()

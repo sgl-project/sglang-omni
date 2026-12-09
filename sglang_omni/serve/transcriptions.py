@@ -444,12 +444,13 @@ async def transcribe_planned_upload(
                 for hypothesis in result.n_best
             ]
         )
+        reported_language = adapter.reported_language(result.language or language)
         return speech_to_text.assemble_speech_to_text_response(
             text=result.text,
             response_format=form.response_format,
             endpoint_path=TRANSCRIPTIONS_ENDPOINT,
             task="transcribe",
-            language=result.language or language,
+            language=reported_language,
             audio_bytes=audio_bytes,
             architectures=getattr(app.state, "architectures", None),
             duration_s=duration_s,
@@ -468,9 +469,7 @@ async def transcribe_planned_upload(
                     else None
                 ),
                 language=(
-                    result.language or language
-                    if form.return_language_probability
-                    else None
+                    reported_language if form.return_language_probability else None
                 ),
             ),
         )
@@ -518,7 +517,7 @@ async def transcribe_planned_upload(
     return assemble_chunked_response(
         text=text,
         response_format=form.response_format,
-        language=language,
+        language=adapter.reported_language(language),
         plan=plan,
         chunk_texts=chunk_texts,
         architectures=getattr(app.state, "architectures", None),

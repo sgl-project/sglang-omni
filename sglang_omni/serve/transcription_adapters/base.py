@@ -40,6 +40,10 @@ class TranscriptionAdapter(ABC):
         """Whether a detect_language request answers with the spoken language's code."""
         return False
 
+    def reported_language(self, language: str | None) -> str | None:
+        """The form responses report a language in."""
+        return language
+
     @property
     def requires_ordered_chunk_decoding(self) -> bool:
         return False
