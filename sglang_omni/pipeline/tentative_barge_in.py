@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Session-local decisions that hold or fence replies during automatic speech."""
 
-from collections import deque
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -37,9 +36,7 @@ class TentativeBargeInPolicy:
     """Associate exact automatic speech IDs with input groups and reply turns."""
 
     current_group: TentativeSpeechGroup | None = None
-    completed_confirmed_groups: deque[TentativeSpeechGroup] = field(
-        default_factory=deque
-    )
+    latest_confirmed_group_id: int | None = None
     latest_started_speech_id: int = 0
     latest_final_speech_id: int = 0
 
@@ -111,20 +108,27 @@ class TentativeBargeInPolicy:
         if is_complete:
             self.current_group = None
             if group.has_nonempty_final:
-                self.completed_confirmed_groups.append(group)
+                if (
+                    self.latest_confirmed_group_id is None
+                    or group.group_id > self.latest_confirmed_group_id
+                ):
+                    self.latest_confirmed_group_id = group.group_id
+                else:
+                    pass
             else:
                 pass
         else:
             pass
+        has_newer_confirmed_group = self.latest_confirmed_group_id is not None and (
+            reply_origin_group_id is None
+            or self.latest_confirmed_group_id > reply_origin_group_id
+        )
         if (
             is_complete
             and not group.has_nonempty_final
             and group.reply_turn == active_reply_turn
             and active_reply_turn is not None
-            and not any(
-                confirmed.reply_turn == active_reply_turn
-                for confirmed in self.completed_confirmed_groups
-            )
+            and not has_newer_confirmed_group
         ):
             decision = RESUME_OUTPUT
         else:
@@ -146,29 +150,18 @@ class TentativeBargeInPolicy:
     def reply_opened(
         self, reply_turn: int, origin_group_id: int | None
     ) -> OutputControlDecision | None:
-        if origin_group_id is not None:
-            while (
-                self.completed_confirmed_groups
-                and self.completed_confirmed_groups[0].group_id <= origin_group_id
-            ):
-                self.completed_confirmed_groups.popleft()
+        command: OutputControlKind | None = None
+        confirmed_group_id = self.latest_confirmed_group_id
+        if confirmed_group_id is not None:
+            if origin_group_id is not None and confirmed_group_id <= origin_group_id:
+                self.latest_confirmed_group_id = None
             else:
-                pass
+                command = INTERRUPT
         else:
             pass
-        command: OutputControlKind | None = None
-        for group in self.completed_confirmed_groups:
-            group_command = self.bind_reply(group, reply_turn, origin_group_id)
-            if group_command == INTERRUPT or (
-                group_command == YIELD_OUTPUT and command is None
-            ):
-                command = group_command
-            else:
-                pass
-        if self.current_group is not None:
-            group_command = self.bind_reply(
-                self.current_group, reply_turn, origin_group_id
-            )
+        current_group = self.current_group
+        if current_group is not None:
+            group_command = self.bind_reply(current_group, reply_turn, origin_group_id)
             if group_command == INTERRUPT or (
                 group_command == YIELD_OUTPUT and command is None
             ):
@@ -183,11 +176,6 @@ class TentativeBargeInPolicy:
             return OutputControlDecision(command=command, reply_turn=reply_turn)
 
     def reply_finished(self, reply_turn: int) -> None:
-        for group in self.completed_confirmed_groups:
-            if group.reply_turn == reply_turn:
-                group.reply_turn = None
-            else:
-                pass
         if self.current_group is not None:
             if self.current_group.reply_turn == reply_turn:
                 self.current_group.reply_turn = None

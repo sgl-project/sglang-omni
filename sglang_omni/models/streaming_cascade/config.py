@@ -554,6 +554,27 @@ class ComponentGraphConfig(BaseModel):
     def node(self, name: str) -> NodeSettings:
         return next(node for node in self.nodes if node.name == name)
 
+    def supports_tentative_barge_in_contract(
+        self, reply_owner: str, transcript_source: str
+    ) -> bool:
+        """Whether effective component settings retain admitted recovery roles."""
+        dialog = self.node(reply_owner)
+        if (
+            dialog.component.kind != "dialog"
+            or self.node(transcript_source).component.kind != "openai_transcription"
+        ):
+            return False
+        else:
+            pass
+        produced = self.produced_formats()
+        transcript_sources = [
+            source
+            for source, accepted in dialog.edges().items()
+            if (accepted is None or TRANSCRIPT_FORMAT in accepted)
+            and TRANSCRIPT_FORMAT in produced.get(source, frozenset())
+        ]
+        return transcript_sources == [transcript_source]
+
     def apply(self, update: Mapping[str, object]) -> "ComponentGraphConfig":
         """Merge a realtime-standard update into these settings.
 
@@ -898,31 +919,34 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             pass
         transcript_source = transcript_sources[0]
         transcript_node = self.session_nodes.get(transcript_source)
+        required_routes = (
+            (transcript_source, boundary_source, SESSION_CONTROL),
+            (dialog, boundary_source, SESSION_CONTROL),
+            (dialog, transcript_source, TRANSCRIPT_FORMAT),
+        )
+        diverted_events = (
+            (boundary_source, SPEECH_STARTED),
+            (boundary_source, SPEECH_STOPPED),
+            (transcript_source, TRANSCRIPT_FORMAT),
+        )
         if (
             transcript_node is None
             or transcript_node.kind != "openai_transcription"
-            or not reliable_session_data_route(
-                graph, transcript_source, boundary_source, SESSION_CONTROL
+            or any(
+                not reliable_session_data_route(graph, consumer, source, format)
+                for consumer, source, format in required_routes
             )
-            or not reliable_session_data_route(
-                graph, dialog, boundary_source, SESSION_CONTROL
+            or any(
+                graph.control_targets(source, event)
+                for source, event in diverted_events
             )
-            or not reliable_session_data_route(
-                graph, dialog, transcript_source, TRANSCRIPT_FORMAT
-            )
-            or graph.control_targets(boundary_source, SPEECH_STARTED)
-            or graph.control_targets(boundary_source, SPEECH_STOPPED)
-            or graph.control_targets(transcript_source, TRANSCRIPT_FORMAT)
         ):
             return None
         else:
             pass
         if TURN_DETECTION_STAGE in graph.nodes[boundary_source].stages and (
             not reliable_session_data_route(
-                graph,
-                transcript_source,
-                boundary_source,
-                SESSION_CONTROL_INTERNAL,
+                graph, transcript_source, boundary_source, SESSION_CONTROL_INTERNAL
             )
             or graph.control_targets(boundary_source, SEGMENTATION_MODE)
         ):
@@ -953,12 +977,8 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         else:
             pass
         settings = self.component_graph().apply(params)
-        if (
-            settings.node(sources.transcript_source).component.kind
-            != "openai_transcription"
-            or settings.node(reply_owner).component.kind != "dialog"
-            or self.conversation_transcript_sources(graph, reply_owner, settings)
-            != [sources.transcript_source]
+        if not settings.supports_tentative_barge_in_contract(
+            reply_owner, sources.transcript_source
         ):
             return None
         else:

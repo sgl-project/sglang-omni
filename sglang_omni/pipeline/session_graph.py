@@ -29,6 +29,7 @@ from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest
 from sglang_omni.proto.session import (
     GRAPH_INPUT,
+    TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY,
     TENTATIVE_BARGE_IN_METADATA_KEY,
     ControlEdge,
     OutputChunk,
@@ -57,6 +58,7 @@ from sglang_omni.proto.streams import (
     SPEECH_STOPPED,
     TENTATIVE_BARGE_IN_GROUP_COMPLETE,
     TENTATIVE_BARGE_IN_GROUP_ID,
+    TENTATIVE_BARGE_IN_INTERNAL_FIELDS,
     TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TENTATIVE_BARGE_IN_REPLY_TURN,
     TRANSCRIPT_FORMAT,
@@ -636,12 +638,21 @@ class SessionGraphRunner(CoordinatorSessions):
         else:
             pass
         recovery_enabled = tentative_barge_in_sources is not None
+        recovery_metadata: dict[str, object] = {
+            TENTATIVE_BARGE_IN_METADATA_KEY: recovery_enabled
+        }
+        if recovery_enabled:
+            assert graph.reply_owner is not None
+            assert tentative_barge_in_sources is not None
+            recovery_metadata[TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY] = {
+                "reply_owner": graph.reply_owner,
+                "transcript_source": tentative_barge_in_sources.transcript_source,
+            }
+        else:
+            pass
         node_request = replace(
             request,
-            metadata={
-                **request.metadata,
-                TENTATIVE_BARGE_IN_METADATA_KEY: recovery_enabled,
-            },
+            metadata={**request.metadata, **recovery_metadata},
         )
         nodes = await self.open_graph_nodes(node_request, graph, limits, session_id)
         runtime = SessionGraphRuntime(
@@ -752,7 +763,7 @@ class SessionGraphRunner(CoordinatorSessions):
             and "turn_detection" in chunk.payload
         ):
             raise ValueError(
-                "turn_detection cannot change while tentative barge-in is enabled"
+                "turn_detection is admission-only when tentative barge-in is enabled"
             )
         elif chunk.seq != graph.next_input:
             raise ValueError("input seq must be contiguous within an open index")
@@ -1285,7 +1296,7 @@ class SessionGraphRunner(CoordinatorSessions):
             if target_name in (sources.transcript_source, graph.graph.reply_owner):
                 return chunk
             else:
-                fields = frozenset({SPEECH_ID, TENTATIVE_BARGE_IN_GROUP_ID})
+                fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS
         elif (
             source_name == sources.transcript_source
             and chunk.format == TRANSCRIPT_FORMAT
@@ -1294,19 +1305,12 @@ class SessionGraphRunner(CoordinatorSessions):
             if target_name == graph.graph.reply_owner:
                 return chunk
             else:
-                fields = frozenset(
-                    {
-                        SPEECH_ID,
-                        TENTATIVE_BARGE_IN_GROUP_ID,
-                        TENTATIVE_BARGE_IN_GROUP_COMPLETE,
-                        TENTATIVE_BARGE_IN_REPLY_TURN,
-                    }
-                )
+                fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS
         elif source_name == graph.graph.reply_owner and (
             chunk.format == MESSAGES
             or control_type(chunk) in (TURN_QUEUED, TURN_STARTED)
         ):
-            fields = frozenset({TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID})
+            fields = TENTATIVE_BARGE_IN_INTERNAL_FIELDS
         else:
             return chunk
         if fields.isdisjoint(chunk.payload):

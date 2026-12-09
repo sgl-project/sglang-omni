@@ -76,6 +76,7 @@ from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
     GRAPH_INPUT,
     SessionIdentity,
+    TentativeBargeInContext,
     TentativeBargeInSources,
     TimedChunk,
 )
@@ -83,6 +84,7 @@ from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
     CONFIGURE,
+    CONFIGURED,
     IMAGE,
     IMAGE_FRAME,
     INTERRUPT,
@@ -2724,84 +2726,222 @@ def load_recovery_profile(tmp_path: Path, data: dict) -> StreamingCascadePipelin
         ("dialog", "asr"),
     ],
 )
-def test_tentative_recovery_requires_lossless_routes(
-    tmp_path: Path, consumer: str, source: str
-) -> None:
-    data = recovery_profile_data()
-    inputs = data["session_nodes"][consumer]["inputs"]
-    inputs[inputs.index(source)] = {
-        "source": source,
-        "overflow": "drop_oldest",
-    }
-    config = load_recovery_profile(tmp_path, data)
-    assert config.session_graph().tentative_barge_in_sources is None
-
-
 @pytest.mark.parametrize(
-    ("profile", "source", "event"),
+    ("case", "expected"),
     [
-        ("qwen3-asr-qwen3-tts-vivian", "vad", SPEECH_STARTED),
-        ("qwen3-asr-qwen3-tts-vivian", "asr", TRANSCRIPT_FORMAT),
-        (
-            "qwen3-asr-qwen3-tts-base-clone",
-            "turn_detection",
-            SEGMENTATION_MODE,
-        ),
+        pytest.param("lossy-boundary-to-asr", False, id="lossy-boundary-to-asr"),
+        pytest.param("lossy-boundary-to-dialog", False, id="lossy-boundary-to-dialog"),
+        pytest.param("lossy-asr-to-dialog", False, id="lossy-asr-to-dialog"),
+        pytest.param("diverted-speech-started", False, id="diverted-speech-started"),
+        pytest.param("diverted-speech-stopped", False, id="diverted-speech-stopped"),
+        pytest.param("diverted-transcript", False, id="diverted-transcript"),
+        pytest.param("diverted-segmentation", False, id="diverted-segmentation"),
+        pytest.param("internal-only-boundary", False, id="internal-only-boundary"),
+        pytest.param("extra-conversation-transcript", False, id="extra-transcript"),
+        pytest.param("unrelated-recognizer", True, id="unrelated-recognizer"),
     ],
 )
-def test_tentative_recovery_requires_undiverted_events(
-    tmp_path: Path, profile: str, source: str, event: str
+def test_tentative_recovery_eligibility_cases(
+    tmp_path: Path, case: str, expected: bool
 ) -> None:
+    profile = (
+        "qwen3-asr-qwen3-tts-base-clone"
+        if case == "diverted-segmentation"
+        else "qwen3-asr-qwen3-tts-vivian"
+    )
     data = recovery_profile_data(profile)
-    data["session_nodes"]["llm"]["inputs"].append(
-        {"kind": "control", "source": source, "event": event}
-    )
-    config = load_recovery_profile(tmp_path, data)
-    assert config.session_graph().tentative_barge_in_sources is None
-
-
-def test_tentative_recovery_requires_public_speech_boundaries(
-    tmp_path: Path,
-) -> None:
-    data = recovery_profile_data()
-    for consumer in ("asr", "dialog"):
+    if case.startswith("lossy-"):
+        consumer, source = {
+            "lossy-boundary-to-asr": ("asr", "vad:session"),
+            "lossy-boundary-to-dialog": ("dialog", "vad:session"),
+            "lossy-asr-to-dialog": ("dialog", "asr"),
+        }[case]
         inputs = data["session_nodes"][consumer]["inputs"]
-        inputs[inputs.index("vad:session")] = "vad:session_internal"
+        inputs[inputs.index(source)] = {"source": source, "overflow": "drop_oldest"}
+    elif case.startswith("diverted-"):
+        source, event = {
+            "diverted-speech-started": ("vad", SPEECH_STARTED),
+            "diverted-speech-stopped": ("vad", SPEECH_STOPPED),
+            "diverted-transcript": ("asr", TRANSCRIPT_FORMAT),
+            "diverted-segmentation": ("turn_detection", SEGMENTATION_MODE),
+        }[case]
+        data["session_nodes"]["llm"]["inputs"].append(
+            {"kind": "control", "source": source, "event": event}
+        )
+    elif case == "internal-only-boundary":
+        for consumer in ("asr", "dialog"):
+            inputs = data["session_nodes"][consumer]["inputs"]
+            inputs[inputs.index("vad:session")] = "vad:session_internal"
+        else:
+            pass
+    elif case in ("extra-conversation-transcript", "unrelated-recognizer"):
+        nodes = data["session_nodes"]
+        nodes["asr2"] = {
+            "kind": "streaming_transcription",
+            "inputs": list(nodes["asr"]["inputs"]),
+            "base_url": "wss://127.0.0.1:8002",
+            "model": "test-model",
+        }
+        if case == "extra-conversation-transcript":
+            nodes["dialog"]["inputs"].append("asr2:transcript")
+        else:
+            pass
+    else:
+        raise AssertionError(case)
+
+    config = load_recovery_profile(tmp_path, data)
+    assert (config.session_graph().tentative_barge_in_sources is not None) is expected
+    if case in ("extra-conversation-transcript", "unrelated-recognizer"):
+        assert any(
+            stage.name == "asr2" and stage.process == "cascade"
+            for stage in config.stages
+        )
     else:
         pass
 
-    config = load_recovery_profile(tmp_path, data)
-    assert config.session_graph().tentative_barge_in_sources is None
 
-
-@pytest.mark.parametrize(
-    "feeds_dialog",
-    [True, False],
-    ids=["conversation-producer", "unrelated-recognizer"],
-)
-def test_tentative_recovery_requires_one_conversation_transcript_producer(
-    tmp_path: Path, feeds_dialog: bool
-) -> None:
-    data = recovery_profile_data()
-    nodes = data["session_nodes"]
-    nodes["asr2"] = {
+def recovery_component_settings(
+    *, extra_transcript: bool = False
+) -> ComponentGraphConfig:
+    settings = profile_config("qwen3-asr-qwen3-tts-vivian").component_graph()
+    data = settings.model_dump(mode="json")
+    nodes = data["nodes"]
+    asr = next(node for node in nodes if node["name"] == "asr")
+    unrelated = {
+        "name": "asr2",
+        "inputs": asr["inputs"],
         "kind": "streaming_transcription",
-        "inputs": list(nodes["asr"]["inputs"]),
         "base_url": "wss://127.0.0.1:8002",
-        "model": "test-model",
+        "model": asr["model"],
     }
-    if feeds_dialog:
-        nodes["dialog"]["inputs"].append("asr2:transcript")
+    nodes.append(unrelated)
+    if extra_transcript:
+        dialog = next(node for node in nodes if node["name"] == "dialog")
+        dialog["inputs"].append("asr2:transcript")
     else:
         pass
+    return ComponentGraphConfig.model_validate(data)
 
-    config = load_recovery_profile(tmp_path, data)
-    assert any(
-        stage.name == "asr2" and stage.process == "cascade" for stage in config.stages
+
+@pytest.mark.asyncio
+async def test_tentative_recovery_allows_valid_unrelated_component_replacement() -> (
+    None
+):
+    settings = recovery_component_settings()
+    session = ComponentSession(
+        "asr2",
+        settings,
+        tentative_barge_in=True,
+        tentative_barge_in_context=TentativeBargeInContext(
+            reply_owner="dialog", transcript_source="asr"
+        ),
     )
-    assert (config.session_graph().tentative_barge_in_sources is not None) == (
-        not feeds_dialog
+    session.component.can_replace = lambda: False
+    outputs: list[TimedChunk] = []
+    session.emit = outputs.append
+
+    await session.configure(
+        control_chunk(
+            CONFIGURE,
+            nodes={"asr2": {"kind": "openai_transcription", **HTTP_SERVICE}},
+        )
     )
+
+    assert session.pending_settings is not None
+    assert session.pending_settings.node("asr2").component.kind == (
+        "openai_transcription"
+    )
+    assert control_type(outputs[-1]) == CONFIGURED
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_tentative_recovery_rejects_incompatible_admitted_asr_update() -> None:
+    settings = recovery_component_settings()
+    context = TentativeBargeInContext(reply_owner="dialog", transcript_source="asr")
+    session = ComponentSession(
+        "asr", settings, tentative_barge_in=True, tentative_barge_in_context=context
+    )
+    session.emit = lambda chunk: None
+
+    with pytest.raises(ValueError, match="admitted tentative barge-in contract"):
+        await session.configure(
+            control_chunk(
+                CONFIGURE,
+                nodes={
+                    "asr": {
+                        "kind": "streaming_transcription",
+                        "base_url": "wss://127.0.0.1:8002",
+                        "model": "test-model",
+                    }
+                },
+            )
+        )
+
+    await session.close()
+
+
+def test_tentative_recovery_requires_dialog_reply_owner() -> None:
+    settings = profile_config("qwen3-asr-qwen3-tts-vivian").component_graph()
+    assert not settings.supports_tentative_barge_in_contract("llm", "asr")
+
+
+def test_tentative_recovery_rejects_a_second_conversation_transcript_source() -> None:
+    settings = recovery_component_settings(extra_transcript=True)
+    assert not settings.supports_tentative_barge_in_contract("dialog", "asr")
+
+
+@pytest.mark.asyncio
+async def test_same_kind_configuration_adopts_pending_recovery_input() -> None:
+    settings = profile_config("qwen3-asr-qwen3-tts-vivian").component_graph()
+    session = ComponentSession(
+        "dialog",
+        settings,
+        tentative_barge_in=True,
+        tentative_barge_in_context=TentativeBargeInContext(
+            reply_owner="dialog", transcript_source="asr"
+        ),
+    )
+    outputs: list[TimedChunk] = []
+    session.emit = outputs.append
+    session.start()
+
+    image = b"\x89PNG pending frame"
+    first = transcript_chunk("What is the weather", True, "English", speech_id=1)
+    first = replace(
+        first,
+        payload={
+            **first.payload,
+            "image": image,
+            TENTATIVE_BARGE_IN_GROUP_ID: 1,
+            TENTATIVE_BARGE_IN_GROUP_COMPLETE: False,
+        },
+    )
+    await session.append(first)
+
+    await session.append(control_chunk(CONFIGURE, instructions="Keep answers short."))
+    assert session.component.tentative_barge_in
+    assert session.component.config.system_prompt == "Keep answers short."
+
+    second = transcript_chunk("in Paris?", True, None, speech_id=2)
+    second = replace(
+        second,
+        payload={
+            **second.payload,
+            TENTATIVE_BARGE_IN_GROUP_ID: 1,
+            TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
+        },
+    )
+    await session.append(second)
+
+    prompt = next(output for output in outputs if output.format == MESSAGES)
+    user = prompt.payload["messages"][-1]
+    assert prompt.payload["language"] == "English"
+    assert user["content"] == "What is the weather in Paris?"
+    assert user["image_url"] == (
+        "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+    )
+    await session.close()
 
 
 ALIGNED_PROFILE = PROFILES / "qwen3-asr-qwen3-tts-vivian" / "launch.yaml"

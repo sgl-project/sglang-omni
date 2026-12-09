@@ -6,6 +6,7 @@ import threading
 from collections.abc import AsyncIterator, Callable, Coroutine
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import replace
+from typing import cast
 
 from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
@@ -13,9 +14,11 @@ from sglang_omni.models.streaming_cascade.config import ComponentGraphConfig
 from sglang_omni.models.streaming_cascade.dialog import Dialog
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY,
     TENTATIVE_BARGE_IN_METADATA_KEY,
     ResourceUsage,
     SessionIdentity,
+    TentativeBargeInContext,
     TimedChunk,
 )
 from sglang_omni.proto.streams import (
@@ -48,12 +51,14 @@ class ComponentSession:
         name: str,
         settings: ComponentGraphConfig,
         tentative_barge_in: bool = False,
+        tentative_barge_in_context: TentativeBargeInContext | None = None,
     ) -> None:
         self.name = name
         self.settings = settings
         self.component = COMPONENTS.build(settings.node(name).component)
         self.component.place(settings, name)
         self.tentative_barge_in = tentative_barge_in
+        self.tentative_barge_in_context = tentative_barge_in_context
         if isinstance(self.component, Dialog):
             self.component.tentative_barge_in = tentative_barge_in
         else:
@@ -151,11 +156,20 @@ class ComponentSession:
         )
         current = self.settings.node(self.name).component
         updated = settings.node(self.name).component
-        if self.tentative_barge_in and current.kind != updated.kind:
-            raise ValueError(
-                "component kind cannot change while tentative barge-in is enabled"
-            )
-        elif current != updated and self.is_speaking:
+        if self.tentative_barge_in:
+            assert self.tentative_barge_in_context is not None
+            if not settings.supports_tentative_barge_in_contract(
+                self.tentative_barge_in_context["reply_owner"],
+                self.tentative_barge_in_context["transcript_source"],
+            ):
+                raise ValueError(
+                    "component configuration must preserve the admitted tentative barge-in contract"
+                )
+            else:
+                pass
+        else:
+            pass
+        if current != updated and self.is_speaking:
             raise ValueError(
                 f"cannot replace {self.name!r} while speech is in progress"
             )
@@ -240,6 +254,10 @@ class ComponentHooks(SessionHooks):
                 self.name,
                 self.settings.apply(dict(request.params)),
                 request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY) is True,
+                cast(
+                    TentativeBargeInContext | None,
+                    request.metadata.get(TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY),
+                ),
             )
 
         self.call(create())

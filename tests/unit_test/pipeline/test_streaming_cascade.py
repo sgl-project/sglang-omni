@@ -31,7 +31,9 @@ from sglang_omni.proto.streams import (
     SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
+    TENTATIVE_BARGE_IN_GROUP_ID,
     TEXT_DELTA,
+    TRANSCRIPT_FORMAT,
     TRUNCATE,
     TURN_DONE,
     TURN_EMPTY,
@@ -381,6 +383,60 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
                 "role": "user",
                 "content": "Earlier question",
             }
+            assert not any(
+                control_type(output) == INTERRUPT for output in session.outputs
+            )
+            assert all(
+                1 not in graph.interrupted_turns.get(node, set())
+                for node in ("llm", "tts")
+            )
+            assert any(
+                output.modality == AUDIO and output.turn == 1
+                for output in session.outputs
+            )
+
+            previous_group_id = false_final.payload[TENTATIVE_BARGE_IN_GROUP_ID]
+            next_input_start = len(held_dialog_inputs)
+            hold_dialog_inputs = True
+            await session.audio(payload=b"\x01" * 640)
+            await session.audio()
+            await wait_until(
+                lambda: any(
+                    source == sources.transcript_source
+                    and chunk.format == TRANSCRIPT_FORMAT
+                    for source, chunk in held_dialog_inputs[next_input_start:]
+                ),
+                timeout=10,
+            )
+            next_group_inputs = held_dialog_inputs[next_input_start:]
+            next_start = next(
+                chunk
+                for source, chunk in next_group_inputs
+                if source == sources.speech_boundary_source
+                and control_type(chunk) == SPEECH_STARTED
+            )
+            next_final = next(
+                chunk
+                for source, chunk in next_group_inputs
+                if source == sources.transcript_source
+            )
+            assert next_start.payload[TENTATIVE_BARGE_IN_GROUP_ID] > previous_group_id
+            assert next_final.payload[TENTATIVE_BARGE_IN_GROUP_ID] > previous_group_id
+            assert "image" not in next_final.payload
+            hold_dialog_inputs = False
+            for source, chunk in next_group_inputs:
+                await original_put_graph_inbox(graph, "dialog", source, chunk)
+            else:
+                pass
+            await wait_until(
+                lambda: not graph.inboxes["dialog"].queued,
+                timeout=10,
+            )
+            assert len(messages) == 1
+            assert not any(
+                control_type(output) == TURN_QUEUED and output.turn != 1
+                for output in session.outputs
+            )
 
 
 @pytest.mark.asyncio

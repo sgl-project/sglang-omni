@@ -39,6 +39,7 @@ from sglang_omni.pipeline.tentative_barge_in import TentativeBargeInPolicy
 from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY,
     TENTATIVE_BARGE_IN_METADATA_KEY,
     ControlEdge,
     DataEdge,
@@ -71,7 +72,9 @@ from sglang_omni.proto.streams import (
     SPEECH_STOPPED,
     TENTATIVE_BARGE_IN_GROUP_COMPLETE,
     TENTATIVE_BARGE_IN_GROUP_ID,
+    TENTATIVE_BARGE_IN_INTERNAL_FIELDS,
     TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
+    TENTATIVE_BARGE_IN_REPLY_TURN,
     TEXT_DELTA,
     TRANSCRIPT_FORMAT,
     TURN_DONE,
@@ -1438,6 +1441,12 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             opened_requests[session_id].metadata[TENTATIVE_BARGE_IN_METADATA_KEY],
         ) == (expected, expected)
         assert (runtime.tentative_barge_in_sources is not None) is expected
+        assert (
+            opened_requests[session_id].metadata.get(
+                TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY
+            )
+            == {"reply_owner": "dialog", "transcript_source": "asr"}
+        ) is expected
 
     with pytest.raises(ValueError, match="unknown cascade settings"):
         await runner.open_graph(
@@ -1447,6 +1456,17 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             session_id="invalid-settings",
             tentative_barge_in=True,
         )
+
+
+def test_component_recovery_context_metadata_remains_reserved() -> None:
+    runner = NodeOutputsRunner([])
+    request = OmniRequest(
+        None,
+        metadata={TENTATIVE_BARGE_IN_CONTEXT_METADATA_KEY: {"reply_owner": "dialog"}},
+    )
+
+    with pytest.raises(ValueError, match="reserved"):
+        runner.reject_session_metadata(request)
 
 
 def automatic_final(
@@ -1575,6 +1595,46 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
 
 
 @pytest.mark.asyncio
+async def test_multiple_confirmed_groups_fence_older_reply_until_newer_origin_opens():
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    notifications: list[TimedChunk] = []
+    runner.set_output_control_sink(graph.session_identity, notifications.append)
+
+    for speech_id in (1, 2):
+        runner.emit_session_output(
+            boundary,
+            f"speech-start-{speech_id}",
+            speech_id,
+            control_chunk(SPEECH_STARTED, **{SPEECH_ID: speech_id}),
+        )
+        runner.emit_session_output(
+            transcript,
+            f"confirmed-final-{speech_id}",
+            speech_id,
+            automatic_final(speech_id, f"Question {speech_id}"),
+        )
+    else:
+        pass
+
+    runner.emit_session_output(
+        dialog, "delayed-older-reply", 3, messages_chunk([], 1, origin_group_id=1)
+    )
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (INTERRUPT, 1)
+    ]
+
+    runner.emit_session_output(
+        dialog, "newer-origin-reply", 4, messages_chunk([], 2, origin_group_id=2)
+    )
+    assert [(control_type(event), event.turn) for event in notifications] == [
+        (INTERRUPT, 1)
+    ]
+    assert graph.active_reply_turn == 2
+
+
+@pytest.mark.asyncio
 async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
@@ -1613,7 +1673,16 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
         boundary,
         "speech-start",
         0,
-        control_chunk(SPEECH_STARTED, t_ms=100, **{SPEECH_ID: 1}),
+        control_chunk(
+            SPEECH_STARTED,
+            t_ms=100,
+            **{
+                SPEECH_ID: 1,
+                TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
+                TENTATIVE_BARGE_IN_REPLY_TURN: 7,
+                TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 9,
+            },
+        ),
     )
     boundary_output = boundary.outputs[-1][0]
     runner.node_outputs = [boundary_output]
@@ -1626,6 +1695,9 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
         **expected_public,
         SPEECH_ID: 1,
         TENTATIVE_BARGE_IN_GROUP_ID: 1,
+        TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
+        TENTATIVE_BARGE_IN_REPLY_TURN: 7,
+        TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 9,
     }
     assert (
         boundary_output.payload
@@ -1643,7 +1715,15 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
 
     image = b"\xff\xd8 recovery frame"
     final = automatic_final(1, "What is the weather", "English")
-    final = replace(final, payload={**final.payload, "image": image})
+    final = replace(
+        final,
+        payload={
+            **final.payload,
+            "image": image,
+            TENTATIVE_BARGE_IN_REPLY_TURN: 7,
+            TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 9,
+        },
+    )
     runner.emit_session_output(transcript, "final", 1, final)
     transcript_output = transcript.outputs[-1][0]
     runner.node_outputs = [transcript_output]
@@ -1660,6 +1740,8 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
         SPEECH_ID: 1,
         TENTATIVE_BARGE_IN_GROUP_ID: 1,
         TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
+        TENTATIVE_BARGE_IN_REPLY_TURN: 7,
+        TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 9,
     }
     assert transcript_output.payload == dialog_final.payload == expected_internal
 
@@ -1679,12 +1761,23 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
             dialog_final,
         ],
     )
-    queued, started, prompt = outputs
+    queued, started, _ = outputs
     assert control_type(queued) == TURN_QUEUED
     assert control_type(started) == TURN_STARTED
     assert prompt.format == MESSAGES
 
-    for seq, event in enumerate(outputs):
+    private_dialog_fields = {
+        SPEECH_ID: 1,
+        TENTATIVE_BARGE_IN_GROUP_ID: 1,
+        TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
+        TENTATIVE_BARGE_IN_REPLY_TURN: 1,
+        TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: 1,
+    }
+    routed_outputs = [
+        replace(event, payload={**event.payload, **private_dialog_fields})
+        for event in outputs
+    ]
+    for seq, event in enumerate(routed_outputs):
         runner.emit_session_output(dialog, f"dialog-{seq}", seq, event)
     else:
         pass
@@ -1701,13 +1794,23 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
     assert delivered.turn == started.turn
     assert delivered.payload == {"type": TURN_STARTED}
 
-    expected_prompt = dict(prompt.payload)
-    assert expected_prompt.pop(TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID) == 1
+    expected_prompt = dict(routed_outputs[-1].payload)
+    for field in TENTATIVE_BARGE_IN_INTERNAL_FIELDS:
+        expected_prompt.pop(field, None)
+    else:
+        pass
     image_url = "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")
     assert expected_prompt["messages"][-1]["image_url"] == image_url
     assert graph.inboxes["speaker"].queued[-1][1].payload == expected_prompt
     assert graph.active_reply_origin_group_id == 1
     assert graph.outputs.empty()
+
+    plugin_payload = {"type": "plugin.event", SPEECH_ID: 19}
+    plugin_chunk = TimedChunk("motion", 0, 0, 0, plugin_payload, format="plugin_event")
+    assert (
+        runner.filter_tentative_barge_in_metadata(graph, "plugin", None, plugin_chunk)
+        is plugin_chunk
+    )
 
 
 @pytest.mark.asyncio
@@ -2051,7 +2154,7 @@ async def test_turn_detection_cannot_change_after_tentative_barge_in_admission()
     graph, _ = output_control_runtime(runner)
     attach_tentative_barge_in_sources(runner, graph)
 
-    with pytest.raises(ValueError, match="turn_detection cannot change"):
+    with pytest.raises(ValueError, match="turn_detection is admission-only"):
         runner.append_graph(
             graph,
             control_chunk(CONFIGURE, turn_detection={"type": "server_vad"}),

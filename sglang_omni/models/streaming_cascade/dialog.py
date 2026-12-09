@@ -8,7 +8,7 @@ import math
 import re
 from collections import deque
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
@@ -272,6 +272,14 @@ class DialogConfig(ComponentConfig):
     max_inferences_per_utterance: int = Field(default=4, gt=0)
 
 
+@dataclass
+class PendingAutomaticInput:
+    group_id: int
+    parts: list[str] = field(default_factory=list)
+    language: str | None = None
+    image_url: str | None = None
+
+
 class Dialog(StreamComponent):
     """Turns final transcripts into prompts and records the replies.
 
@@ -343,10 +351,7 @@ class Dialog(StreamComponent):
         )
         self.tentative_barge_in = False
         self.reply_origin_group_id: int | None = None
-        self.automatic_group_id: int | None = None
-        self.automatic_transcript_parts: list[str] = []
-        self.automatic_language: str | None = None
-        self.automatic_image_url: str | None = None
+        self.pending_automatic_input: PendingAutomaticInput | None = None
         self.unresolved_automatic_groups: set[int] = set()
         self.last_consumed_automatic_final_id = 0
         self.reply: list[str] | None = None
@@ -396,10 +401,7 @@ class Dialog(StreamComponent):
             self.reply_turn = previous.reply_turn
             self.reply_origin_group_id = previous.reply_origin_group_id
             self.tentative_barge_in = previous.tentative_barge_in
-            self.automatic_group_id = previous.automatic_group_id
-            self.automatic_transcript_parts = previous.automatic_transcript_parts
-            self.automatic_language = previous.automatic_language
-            self.automatic_image_url = previous.automatic_image_url
+            self.pending_automatic_input = previous.pending_automatic_input
             self.unresolved_automatic_groups = previous.unresolved_automatic_groups
             self.last_consumed_automatic_final_id = (
                 previous.last_consumed_automatic_final_id
@@ -436,8 +438,12 @@ class Dialog(StreamComponent):
             len(text) + len(image_url or "")
             for _, text, _, image_url, _ in self.waiting
         )
-        chars += sum(len(text) for text in self.automatic_transcript_parts)
-        chars += len(self.automatic_image_url or "")
+        pending = self.pending_automatic_input
+        if pending is not None:
+            chars += sum(len(text) for text in pending.parts)
+            chars += len(pending.image_url or "")
+        else:
+            pass
         chars += sum(len(part) for part in self.reply or ())
         return chars * 4
 
@@ -580,25 +586,27 @@ class Dialog(StreamComponent):
         speech_id = payload[SPEECH_ID]
         group_id = payload[TENTATIVE_BARGE_IN_GROUP_ID]
         self.last_consumed_automatic_final_id = speech_id
-        if self.automatic_group_id is None:
-            self.automatic_group_id = group_id
+        pending = self.pending_automatic_input
+        if pending is None:
+            pending = PendingAutomaticInput(group_id=group_id)
+            self.pending_automatic_input = pending
         else:
-            assert self.automatic_group_id == group_id
+            assert pending.group_id == group_id
         text = payload["text"].strip()
         language = chunk_language(chunk)
         if text:
-            self.automatic_transcript_parts.append(text)
+            pending.parts.append(text)
             if language is not None:
-                self.automatic_language = language
+                pending.language = language
             else:
                 pass
             if image_url is not None:
-                self.automatic_image_url = image_url
+                pending.image_url = image_url
             else:
                 pass
         else:
             pass
-        combined = " ".join(self.automatic_transcript_parts)
+        combined = " ".join(pending.parts)
         if len(combined) > self.config.max_text_chars:
             raise ValueError("transcript exceeds max_text_chars")
         else:
@@ -619,18 +627,13 @@ class Dialog(StreamComponent):
             return
         else:
             pass
-        combined_language = self.automatic_language
-        combined_image_url = self.automatic_image_url
-        self.automatic_group_id = None
-        self.automatic_transcript_parts = []
-        self.automatic_language = None
-        self.automatic_image_url = None
+        self.pending_automatic_input = None
         self.unresolved_automatic_groups.discard(group_id)
         if combined:
             self.queue_input(
                 combined,
-                combined_language,
-                combined_image_url,
+                pending.language,
+                pending.image_url,
                 origin_group_id=group_id,
             )
         else:
@@ -1018,10 +1021,11 @@ class Dialog(StreamComponent):
             and (origin_group_id is None or queued_group_id > origin_group_id)
             for _, _, _, _, queued_group_id in self.waiting
         )
+        pending = self.pending_automatic_input
         has_confirmed_incomplete_group = (
-            self.automatic_group_id is not None
-            and bool(self.automatic_transcript_parts)
-            and (origin_group_id is None or self.automatic_group_id > origin_group_id)
+            pending is not None
+            and bool(pending.parts)
+            and (origin_group_id is None or pending.group_id > origin_group_id)
         )
         return has_queued_input or has_confirmed_incomplete_group
 

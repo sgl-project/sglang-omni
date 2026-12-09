@@ -154,6 +154,7 @@ class UtteranceRecognizer(StreamComponent):
                     for action in self.segmenter.step(chunk):
                         current = await self.act(action, current, emit)
                     if control_type(chunk) == SPEECH_STARTED and current is not None:
+                        # Speech time bounds frames when audio opened the utterance first.
                         speech_ms = float(chunk.payload["t_ms"])
                         current.speech_start_ms = (
                             speech_ms
