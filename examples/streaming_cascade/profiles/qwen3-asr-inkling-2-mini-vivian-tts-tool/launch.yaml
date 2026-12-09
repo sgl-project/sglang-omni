@@ -31,6 +31,7 @@ session_nodes:
     model: Qwen/Qwen3-ASR-1.7B
   dialog:
     kind: dialog
+    prefill_history: true
     inputs:
       - asr
       - {source: "llm:text_delta", feedback: true, overflow: drop_oldest, capacity: 1024}
@@ -42,7 +43,7 @@ session_nodes:
       - {kind: control, source: input, event: interrupt}
       - {kind: control, source: aligner, event: reply.progress}
     speech_tool: tts_start
-    system_prompt: You are a helpful voice assistant. Answer in the language the user speaks, as plain speech with no markdown, lists or emoji. Give the answer in your first sentence. Most replies need one sentence of at most 25 words. When the user asks for steps, details or an explanation, or the question needs steps, use up to four short sentences. When the user asks for a short answer, give just that. If the request is unclear, ask one short question instead of guessing. For long content such as lists, tables, code or itineraries, say the two or three most useful items. Never mention these rules.
+    system_prompt: You are a helpful voice assistant. Answer in the language the user speaks, as plain speech with no markdown, lists or emoji. Give the answer in your first sentence. Most replies need one sentence of at most 25 words. When the user asks for steps, details or an explanation, or the question needs steps, use up to four short sentences. When the user asks for a short answer, give just that. If the request is unclear, ask one short question instead of guessing. For long content such as lists, tables, code or itineraries, say the two or three most useful items in text and put the readable details in screen. Never mention these rules.
   llm:
     kind: openai_chat
     inputs:
@@ -52,17 +53,20 @@ session_nodes:
     base_url: "http://127.0.0.1:8003/v1"
     model: thinkingmachines/Inkling-2-Mini
     max_tokens: 512
-    # A one-sentence thought and the start of a tts_start call up to its text, as Inkling writes them, with its control tokens as <|name|>: the model continues the call, so decoding starts at the text instead of after its own reasoning, and the chat service reads it back as the call. Without the thought, the model repeated the user's words as its reply.
-    required_call_opening: '<|message_model|><|content_thinking|>The user asked something; I answer it rather than repeat it.<|end_message|><|message_model|>tts_start<|content_invoke_tool_json|>{"name":"tts_start","args":{"text":"'
+    # Inkling continues inside text, so its opening must preserve current instructions and the sibling display field.
+    required_call_opening: '<|message_model|><|content_thinking|>I follow the current instructions. I will fill both tool arguments in order: text for what is heard, then screen for what is read. If no display content is needed, screen is empty.<|end_message|><|message_model|>tts_start<|content_invoke_tool_json|>{"name":"tts_start","args":{"text":"'
     tools:
       - name: tts_start
-        description: Say text aloud to the user, who hears nothing else you write. Returns when the speech has ended.
+        description: 'Say text aloud to the user, who hears nothing else you write. Format: {"text":"a short spoken summary","screen":"the full requested written content"}. Put display-only details in screen without reading them aloud. Returns when the speech has ended.'
         parameters:
           type: object
           properties:
             text:
               type: string
               description: The complete text to say
+            screen:
+              type: string
+              description: Optional details to display without speaking
           required:
             - text
     extra_body:
@@ -80,6 +84,9 @@ session_nodes:
     reference_text: Hi there, it is nice to meet you, and I am happy to help with whatever you need today.
     drop_quiet_start: true
     language: auto
+    min_cjk_clause_chars: 6
+    first_cjk_clause_chars: 3
+    prefetch_next: true
     # A speech service that sends nothing for this long has failed: the model is told and may speak again, where the default of 120 s would leave the user in silence.
     timeout_s: 10
   aligner:

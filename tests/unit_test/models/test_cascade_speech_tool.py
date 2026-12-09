@@ -36,6 +36,7 @@ from sglang_omni.proto.streams import (
     SESSION_CONTROL,
     SPEECH_ERROR,
     SPEECH_STARTED,
+    SPEECH_TEXT_COMPLETE,
     SPOKEN_TEXT_END,
     TEXT_DELTA,
     TOOL_CALL,
@@ -280,7 +281,7 @@ async def test_a_refused_call_ends_the_announced_turn_and_the_model_may_try_agai
 
 
 @pytest.mark.asyncio
-async def test_text_the_model_wrote_without_a_call_is_spoken_and_answered_as_a_call():
+async def test_text_without_a_call_neither_speaks_nor_records_an_invented_call():
     dialog = speech_dialog()
     outputs = await drain(
         dialog,
@@ -290,25 +291,21 @@ async def test_text_the_model_wrote_without_a_call_is_spoken_and_answered_as_a_c
             control_chunk(TURN_DONE, turn=1),
         ],
     )
-    assert spoken(outputs) == ["Plain answer."]
-    assert (TURN_EMPTY, 1) not in turn_events(outputs)
+    assert spoken(outputs) == []
+    assert (TURN_EMPTY, 1) in turn_events(outputs)
     assert await drain(dialog, [control_chunk(TURN_DONE, turn=1)]) == []
     assert dialog.reply is None
     assert [message.role for message in dialog.messages] == [
         "system",
         "user",
         "assistant",
-        "tool",
     ]
-    assert json.loads(dialog.messages[2].tool_calls[0].function.arguments) == {
-        "text": "Plain answer."
-    }
-    assert answers(dialog.messages) == {"call_1_text": COMPLETED}
+    assert not dialog.messages[2].tool_calls
+    assert not answers(dialog.messages)
 
 
 @pytest.mark.asyncio
-async def test_text_the_model_wrote_without_a_call_whose_speech_failed_is_followed_up():
-    """Text the model wrote without a call whose speech failed was recorded as said in full, and the model was not prompted again, so the user heard nothing more."""
+async def test_uncalled_text_does_not_consume_a_later_speech_failure():
     dialog = speech_dialog()
     outputs = await drain(
         dialog,
@@ -321,14 +318,13 @@ async def test_text_the_model_wrote_without_a_call_whose_speech_failed_is_follow
             ),
         ],
     )
-    failed = {"status": "failed", "error": "503", "heard_prefix": "One two."}
-    assert answers(dialog.messages) == {"call_1_text": failed}
-    [_, retry] = prompts(outputs)
-    assert answers(retry) == {"call_1_text": failed}
+    assert not answers(dialog.messages)
+    assert len(prompts(outputs)) == 1
+    assert not spoken(outputs)
 
 
 @pytest.mark.asyncio
-async def test_text_after_a_refused_call_is_spoken_since_nothing_was_said_yet():
+async def test_text_after_a_refused_call_cannot_start_speech():
     dialog = speech_dialog()
     outputs = await drain(
         dialog,
@@ -339,12 +335,12 @@ async def test_text_after_a_refused_call_is_spoken_since_nothing_was_said_yet():
             control_chunk(TURN_DONE, turn=2),
         ],
     )
-    assert spoken(outputs) == ["Plain answer."]
-    assert (TURN_STARTED, 2) in turn_events(outputs)
+    assert not spoken(outputs)
+    assert (TURN_STARTED, 2) not in turn_events(outputs)
 
 
 @pytest.mark.asyncio
-async def test_an_interrupted_text_without_a_call_is_cut_like_a_call():
+async def test_an_interruption_cannot_turn_plain_text_into_a_heard_call():
     dialog = speech_dialog()
     await drain(
         dialog,
@@ -357,9 +353,7 @@ async def test_an_interrupted_text_without_a_call_is_cut_like_a_call():
             control_chunk(REPLY_DELIVERED, turn=1, audio_ms=1100),
         ],
     )
-    assert answers(dialog.messages) == {
-        "call_1_text": {"status": "interrupted", "heard_prefix": "One two."}
-    }
+    assert not answers(dialog.messages)
 
 
 @pytest.mark.asyncio
@@ -1047,7 +1041,8 @@ async def test_a_speech_starts_with_its_first_words_and_ends_with_the_call():
     }
 
     outputs = await drain(dialog, [*speech_pieces(['"}']), speech_call()])
-    assert streamed(outputs) == []
+    assert streamed(outputs) == [""]
+    assert outputs[0].payload[SPEECH_TEXT_COMPLETE]
     assert completed_calls(outputs) == [SPEECH]
 
     assert await drain(dialog, [control_chunk(TURN_DONE, turn=1)]) == []
@@ -1173,6 +1168,68 @@ def spoken_pieces(texts: list[str], turn: int = 1) -> list[TimedChunk]:
     ]
     whole = ToolCall(id="call_1", name="tts_start", arguments={"text": "".join(texts)})
     return [*pieces, tool_call_chunk([whole], turn, "English")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quote_alone", [False, True])
+async def test_a_closed_text_field_speaks_without_waiting_for_the_screen_argument(
+    quote_alone,
+):
+    """A one-sentence speech stayed silent while the model wrote the screen-only argument that followed its text."""
+    dialog = speech_dialog()
+    synth = speech_synthesizer()
+    got_audio = asyncio.Event()
+    heard, events = [], []
+
+    async def speak(sentence, language, style):
+        heard.append(sentence)
+        yield np.ones(240, dtype="<f4")
+
+    synth.speak = speak
+    pieces = (
+        ['{"text":"Hello', ' there"']
+        if not quote_alone
+        else ['{"text":"Hello there', '"']
+    )
+
+    async def inputs():
+        for chunk in await drain(
+            dialog, [transcript_chunk("question", True), *speech_pieces(pieces)]
+        ):
+            if chunk.format == TOOL_CALL:
+                yield chunk
+            else:
+                pass
+        await asyncio.wait_for(got_audio.wait(), timeout=2)
+        assert TURN_DONE not in events
+        call = ToolCall(
+            id="call_1",
+            name="tts_start",
+            arguments={"text": "Hello there", "screen": "Do not speak this."},
+        )
+        for chunk in await drain(
+            dialog,
+            [
+                *speech_pieces([',"screen":"Do not speak this."}']),
+                tool_call_chunk([call], 1),
+            ],
+        ):
+            if chunk.format == TOOL_CALL:
+                yield chunk
+            else:
+                pass
+
+    try:
+        async for chunk in synth.run(inputs()):
+            events.append(control_type(chunk))
+            if chunk.format == PCM_F32:
+                got_audio.set()
+            else:
+                pass
+    finally:
+        await synth.close()
+    assert heard == ["Hello there"]
+    assert events.count(TURN_DONE) == 1
 
 
 @pytest.mark.asyncio

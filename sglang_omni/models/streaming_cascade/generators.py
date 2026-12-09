@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Generator kinds: reply text, or the tool calls the model makes, from the conversation."""
 
+import asyncio
 import json
+import logging
 import re
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Literal
@@ -15,11 +17,14 @@ from sglang_omni.models.streaming_cascade.base import (
     Replier,
     Replies,
     bearer_headers,
+    cascade_trace_enabled,
     control_chunk,
+    emit_reply_trace,
     message_dict,
     messages_of,
     probe_openai_service,
     replying,
+    stop_running,
     text_chunk,
 )
 from sglang_omni.models.streaming_cascade.synthesizers import (
@@ -27,6 +32,7 @@ from sglang_omni.models.streaming_cascade.synthesizers import (
 )
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
+    HISTORY_PREFIX,
     MESSAGES,
     REPLY_TRUNCATED,
     TEXT_DELTA,
@@ -55,6 +61,7 @@ CHAT_REQUEST_FIELDS = frozenset(
     }
 )
 WARM_UP_MESSAGES = [ChatMessage(role="user", content="Hi")]
+logger = logging.getLogger(__name__)
 
 
 class ToolFunction(BaseModel):
@@ -158,6 +165,7 @@ class OpenAIChatGenerator(Replier):
     def __init__(self, config: OpenAIChatGeneratorConfig) -> None:
         super().__init__()
         self.config = config
+        self.trace_enabled = cascade_trace_enabled()
         self.client = httpx.AsyncClient(
             timeout=config.timeout_s, headers=bearer_headers(config.api_key_env)
         )
@@ -177,9 +185,26 @@ class OpenAIChatGenerator(Replier):
     async def process(
         self, inputs: AsyncIterator[TimedChunk], emit: ChunkEmitter
     ) -> None:
+        prefill: asyncio.Task[None] | None = None
 
         async def handle(chunk: TimedChunk, replies: Replies) -> None:
-            if chunk.format == MESSAGES:
+            nonlocal prefill
+            if chunk.format == HISTORY_PREFIX:
+                if prefill is None or prefill.done():
+                    prefill = asyncio.create_task(
+                        self.prefill_history(
+                            messages_of(chunk), chunk.payload.get("tool_choice")
+                        )
+                    )
+                else:
+                    pass
+            elif chunk.format == MESSAGES:
+                if prefill is not None:
+                    prefill.cancel()
+                    await asyncio.gather(prefill, return_exceptions=True)
+                    prefill = None
+                else:
+                    pass
                 await replies.finish()
                 replies.start(
                     chunk.turn,
@@ -194,7 +219,31 @@ class OpenAIChatGenerator(Replier):
             else:
                 pass
 
-        await replying(inputs, handle, self.replies)
+        try:
+            await replying(inputs, handle, self.replies)
+        finally:
+            await stop_running([prefill])
+
+    async def prefill_history(
+        self, messages: list[ChatMessage], tool_choice: str | None
+    ) -> None:
+        # A trailing empty user keeps the prior roles and tool template identical to the real request.
+        # The assistant's tool opening follows the *real* transcript. Decoding
+        # zero tokens inside that opening would give the parser incomplete JSON.
+        if tool_choice == "required" and self.config.required_call_opening:
+            tool_choice = "auto"
+        else:
+            pass
+        body = self.request_body([*messages, ChatMessage(role="user")], tool_choice)
+        body.update(stream=False, max_tokens=0, min_tokens=0)
+        body.pop("max_completion_tokens", None)
+        try:
+            response = await self.client.post(
+                f"{self.config.base_url.rstrip('/')}/chat/completions", json=body
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as error:
+            logger.warning(f"History prefill failed: {error}")
 
     async def reply(
         self,
@@ -217,8 +266,22 @@ class OpenAIChatGenerator(Replier):
         names: dict[int, str] = {}
         arguments: dict[int, list[str]] = {}
         is_truncated = False
+        has_first_delta = False
+        if self.trace_enabled:
+            emit_reply_trace(emit, turn, "llm.start")
+        else:
+            pass
         async for choice in self.complete(messages, tool_choice):
             delta = choice.delta
+            if (
+                self.trace_enabled
+                and not has_first_delta
+                and (delta.content or delta.tool_calls)
+            ):
+                emit_reply_trace(emit, turn, "llm.first_delta")
+                has_first_delta = True
+            else:
+                pass
             if choice.finish_reason == "length":
                 is_truncated = True
             else:
@@ -279,6 +342,10 @@ class OpenAIChatGenerator(Replier):
                     )
                 else:
                     pass
+        if self.trace_enabled:
+            emit_reply_trace(emit, turn, "llm.done")
+        else:
+            pass
         if partial_tag:
             emit(text_chunk(partial_tag, turn, language, style))
         else:

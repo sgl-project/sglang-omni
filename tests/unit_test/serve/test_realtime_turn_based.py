@@ -24,6 +24,7 @@ from sglang_omni.serve.realtime.output import (
     InputTranscription,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     SpeechStarted,
     SpeechStopped,
 )
@@ -200,6 +201,12 @@ def test_speech_and_transcription_events_project_to_openai_names():
 
 
 def test_reply_progress_projects_to_a_response_event():
+    assert project_output(ResponseScreen("resp_0", "item_0", "On screen.")) == {
+        "type": "sglang.response.screen",
+        "response_id": "resp_0",
+        "item_id": "item_0",
+        "text": "On screen.",
+    }
     assert project_output(ResponseProgress("resp_0", "item_0", 4, 500.0)) == {
         "type": "sglang.response.progress",
         "response_id": "resp_0",
@@ -209,6 +216,19 @@ def test_reply_progress_projects_to_a_response_event():
         "text_end": 4,
         "audio_ms": 500.0,
     }
+
+
+def test_aligned_reply_progress_projects_both_interval_starts():
+    event = ResponseProgress("resp_0", "item_0", 4, 500, True, 0, 125, 8)
+    payload = project_output(event)
+    assert payload["aligned"] is True
+    assert payload["text_start"] == 0
+    assert payload["audio_start_ms"] == 125
+    assert payload["span_text_end"] == 8
+
+    partial = ResponseProgress("resp_0", "item_0", 4, 500, True, 0)
+    assert "text_start" not in project_output(partial)
+    assert "audio_start_ms" not in project_output(partial)
 
 
 def test_reply_heard_projects_to_a_response_event():
