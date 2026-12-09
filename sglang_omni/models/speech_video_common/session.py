@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
@@ -27,6 +28,8 @@ from sglang_omni.proto.streams import (
     control_type,
 )
 from sglang_omni.scheduling.session import ChunkEmitter, SessionContext, SessionHooks
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -494,6 +497,8 @@ class SpeechVideoHooks(SessionHooks):
                     self.wake.notify_all()
             # Note (Junnan Li): One thread renders every Session, so an error fails the Session of its chunk and the thread serves the others.
             except Exception as error:
+                # note (ratish): Only the error's text leaves the stage with the failed Session, so its traceback is logged here.
+                logger.exception(f"a chunk of {work.session_identity} failed")
                 self.fail_session(work, error)
 
 

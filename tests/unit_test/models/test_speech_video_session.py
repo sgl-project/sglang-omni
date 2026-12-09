@@ -418,7 +418,9 @@ def test_a_reply_renders_no_further_ahead_than_the_output_lead_and_goes_on_with_
         stop(hooks, renderer)
 
 
-def test_a_chunk_the_renderer_fails_fails_its_session_alone_and_the_renderer_serves_on():
+def test_a_chunk_the_renderer_fails_fails_its_session_alone_and_the_renderer_serves_on(
+    caplog,
+):
     renderer = ScriptedRenderer()
     hooks = video_hooks(renderer)
     failed = Session(hooks, "failed")
@@ -428,6 +430,7 @@ def test_a_chunk_the_renderer_fails_fails_its_session_alone_and_the_renderer_ser
         failed.speech(500, turn=1)
         failed.wait_for(lambda: failed.errors)
         assert isinstance(failed.errors[0], RuntimeError)
+        assert "out of memory" in caplog.text and "Traceback" in caplog.text
         assert [chunk.payload for chunk in failed.outputs] == [IDLE] + [b""] * 4
         other = Session(hooks, "other")
         other.user(0)
