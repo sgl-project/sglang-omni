@@ -8,7 +8,7 @@ import copy
 import sys
 from collections.abc import Iterator
 from types import SimpleNamespace
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 import msgpack
 import numpy as np
@@ -855,6 +855,7 @@ def test_flow_admission_defers_request_after_long_singleton(monkeypatch) -> None
         device="cpu",
         flow_batch_admission_frames=2000,
         enable_dit_torch_compile=False,
+        enable_dit_fused_rope=False,
     )
     long_state = make_state(prompt_tokens=0)
     long_state.audio_codes = make_codes(2200)
@@ -899,6 +900,7 @@ def test_admission_budget_below_the_first_tier_keeps_finals_eager(monkeypatch) -
         enable_hift_cuda_graph=False,
         flow_batch_admission_frames=3,
         enable_dit_torch_compile=False,
+        enable_dit_fused_rope=False,
     )
 
     mels = scheduler.vocoder.leftover_batch([scheduler.make_warmup_flow_input(2200)])
@@ -907,6 +909,40 @@ def test_admission_budget_below_the_first_tier_keeps_finals_eager(monkeypatch) -
     assert [mel.shape for mel in mels] == [
         (1, fake_flow.output_size, 2200 * fake_flow.token_mel_ratio)
     ]
+
+
+def test_create_vocoder_executor_defaults_batch_for_real_lengths(monkeypatch) -> None:
+    monkeypatch.setattr(
+        stages, "resolve_concrete_device", lambda device, gpu_id: torch.device("cpu")
+    )
+    monkeypatch.setattr(stages, "resolve_checkpoint", lambda model_path: "/checkpoint")
+    monkeypatch.setattr(stages, "patch_chunk_mask", lambda: None)
+    monkeypatch.setattr(
+        stages,
+        "load_cosyvoice3_flow_hift",
+        lambda checkpoint_dir, device, fp16, **kwargs: (
+            RunnableFakeFlow(),
+            FakeHiFT(),
+        ),
+    )
+    scheduler = stages.create_vocoder_executor(
+        "model",
+        device="cpu",
+        enable_dit_torch_compile=False,
+        flow_prefix_cache_gb=0.0,
+        enable_flow_prefix_cuda_graph=True,
+        enable_flow_whole_history_cuda_graph=True,
+        enable_dit_fused_rope=False,
+    )
+
+    assert scheduler.max_batch_cost == stages.DEFAULT_FLOW_BATCH_ADMISSION_FRAMES
+    assert (
+        scheduler.max_batch_cost // 713 >= 8
+    ), "default admission budget no longer holds a useful batch"
+    assert scheduler.max_batch_size == 16
+    assert scheduler.max_batch_wait_s == pytest.approx(0.03)
+    assert scheduler.vocoder.flow_merge_max_gap_frames == 384
+    assert scheduler.vocoder.flow_merge_pad_budget_percent == 25.0
 
 
 def test_create_vocoder_executor_threads_batch_configuration(monkeypatch) -> None:
@@ -949,6 +985,7 @@ def test_create_vocoder_executor_threads_batch_configuration(monkeypatch) -> Non
         flow_batch_admission_frames=200,
         flow_merge_max_gap_frames=0,
         flow_merge_pad_budget_percent=0,
+        enable_dit_fused_rope=False,
     )
 
     assert isinstance(scheduler, FunCosyVoice3StreamingVocoderScheduler)
@@ -997,11 +1034,200 @@ def test_create_vocoder_executor_threads_trt_flag(monkeypatch) -> None:
         max_batch_size=4,
         enable_dit_torch_compile=False,
         enable_flow_estimator_trt=True,
+        enable_dit_fused_rope=False,
     )
 
     assert captured == {
         "enable_flow_estimator_trt": True,
     }
+
+
+@pytest.fixture
+def fake_vocoder_flow(monkeypatch: pytest.MonkeyPatch) -> stages.FunCosyVoice3Flow:
+    native_flow = RunnableFakeFlow()
+    flow = stages.FunCosyVoice3Flow(
+        native_flow, packed_estimator=native_flow.packed_estimator
+    )
+
+    def load_flow_hift(
+        checkpoint_dir: str,
+        device: str,
+        fp16: bool,
+        autocast_dtype: torch.dtype | None,
+        enable_flow_estimator_trt: bool,
+    ) -> tuple[stages.FunCosyVoice3Flow, FakeHiFT]:
+        # note (wirybeaver): Factory routing is tested independently of checkpoint loading.
+        return flow, FakeHiFT()
+
+    monkeypatch.setattr(stages, "resolve_checkpoint", lambda model_path: model_path)
+    monkeypatch.setattr(stages, "patch_chunk_mask", lambda: None)
+    monkeypatch.setattr(stages, "load_cosyvoice3_flow_hift", load_flow_hift)
+    monkeypatch.setattr(
+        FunCosyVoice3StreamingVocoderScheduler, "warmup_now", lambda self: None
+    )
+    monkeypatch.setattr(
+        FunCosyVoice3StreamingVocoderScheduler,
+        "warmup_packed_dit_compile",
+        lambda self: None,
+    )
+    return flow
+
+
+def test_vocoder_installs_fused_rope_before_compile_and_capture(
+    monkeypatch: pytest.MonkeyPatch, fake_vocoder_flow: stages.FunCosyVoice3Flow
+) -> None:
+    accelerator_operations: list[Literal["fusion", "compile", "graph"]] = []
+    monkeypatch.setattr(
+        stages, "resolve_concrete_device", lambda device, gpu_id: torch.device("cuda")
+    )
+    monkeypatch.setattr(stages.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        stages.current_platform, "get_graph_capture_sdpa_backends", lambda: ()
+    )
+    monkeypatch.setattr(
+        stages.current_platform,
+        "get_device_graph_backend",
+        lambda device: SimpleNamespace(),
+    )
+    monkeypatch.setattr(stages, "supports_device_streams", lambda device: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    def install_fused_rope(estimator: torch.nn.Module) -> None:
+        assert estimator is fake_vocoder_flow.decoder.estimator
+        accelerator_operations.append("fusion")
+
+    def compile_estimator(
+        flow: stages.FunCosyVoice3Flow, autocast_dtype: torch.dtype | None
+    ) -> None:
+        assert flow is fake_vocoder_flow
+        accelerator_operations.append("compile")
+
+    class RecordingGraphRunner:
+        def __init__(
+            self,
+            flow: stages.FunCosyVoice3Flow,
+            *,
+            device: torch.device,
+            autocast_dtype: torch.dtype | None,
+        ) -> None:
+            assert flow is fake_vocoder_flow
+
+        def capture(self, shapes: tuple[tuple[int, int], ...]) -> None:
+            accelerator_operations.append("graph")
+
+    monkeypatch.setattr(stages, "install_dit_fused_rope", install_fused_rope)
+    monkeypatch.setattr(stages, "compile_dit_backbone", compile_estimator)
+    monkeypatch.setattr(stages, "FlowCudaGraphRunner", RecordingGraphRunner)
+    stages.create_vocoder_executor(
+        "model",
+        device="cuda",
+        dtype="bfloat16",
+        flow_prefix_cache_gb=0.0,
+        enable_flow_prefix_cuda_graph=False,
+        enable_flow_whole_history_cuda_graph=False,
+        enable_dit_fused_rope=True,
+        enable_dit_torch_compile=True,
+        enable_flow_cuda_graph=True,
+        flow_cuda_graph_capture_shapes=((1, 16),),
+    )
+    assert accelerator_operations == ["fusion", "compile", "graph"]
+
+
+@pytest.mark.parametrize(
+    ("device", "is_nvidia_cuda", "dtype", "enable_fusion", "should_install_fused_rope"),
+    [
+        ("cuda", True, "bfloat16", True, True),
+        ("cuda", True, "bfloat16", False, False),
+        ("cuda", True, "float16", True, False),
+        ("cpu", True, "bfloat16", True, False),
+    ],
+)
+def test_vocoder_routes_fused_rope_by_device_dtype_and_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_vocoder_flow: stages.FunCosyVoice3Flow,
+    device: Literal["cpu", "cuda"],
+    is_nvidia_cuda: bool,
+    dtype: Literal["float16", "bfloat16"],
+    enable_fusion: bool,
+    should_install_fused_rope: bool,
+) -> None:
+    installed_estimators: list[torch.nn.Module] = []
+    monkeypatch.setattr(
+        stages, "resolve_concrete_device", lambda device, gpu_id: torch.device(device)
+    )
+    monkeypatch.setattr(stages.current_platform, "is_cuda", lambda: is_nvidia_cuda)
+    monkeypatch.setattr(stages, "install_dit_fused_rope", installed_estimators.append)
+    stages.create_vocoder_executor(
+        "model",
+        device=device,
+        dtype=dtype,
+        flow_prefix_cache_gb=0.0,
+        enable_flow_prefix_cuda_graph=False,
+        enable_flow_whole_history_cuda_graph=False,
+        enable_dit_fused_rope=enable_fusion,
+        enable_dit_torch_compile=False,
+        enable_flow_cuda_graph=False,
+    )
+    expected_estimators = (
+        [fake_vocoder_flow.decoder.estimator] if should_install_fused_rope else []
+    )
+    assert installed_estimators == expected_estimators
+
+
+def create_scheduler_recording_native_compile(
+    monkeypatch,
+    **kwargs,
+) -> tuple[list[torch.nn.Module], FunCosyVoice3StreamingVocoderScheduler]:
+    monkeypatch.setattr(
+        stages, "resolve_concrete_device", lambda device, gpu_id: torch.device("cpu")
+    )
+    monkeypatch.setattr(stages, "resolve_checkpoint", lambda model_path: "/checkpoint")
+    monkeypatch.setattr(stages, "patch_chunk_mask", lambda: None)
+    monkeypatch.setattr(
+        stages,
+        "load_cosyvoice3_flow_hift",
+        lambda checkpoint_dir, device, fp16, **_: (
+            RunnableFakeFlow(),
+            FakeHiFT(),
+        ),
+    )
+    compiled: list[torch.nn.Module] = []
+
+    def fake_compile(flow, autocast_dtype):
+        assert autocast_dtype == torch.bfloat16
+        compiled.append(flow)
+
+    monkeypatch.setattr(stages, "compile_dit_backbone", fake_compile)
+    scheduler = stages.create_vocoder_executor(
+        "model",
+        device="cpu",
+        flow_prefix_cache_gb=0.0,
+        enable_flow_prefix_cuda_graph=True,
+        enable_flow_whole_history_cuda_graph=True,
+        enable_dit_fused_rope=False,
+        **kwargs,
+    )
+    return compiled, scheduler
+
+
+@pytest.mark.parametrize("enable_dit_torch_compile", [False, True])
+def test_create_vocoder_executor_compile_flag_controls_startup_materialization(
+    monkeypatch,
+    enable_dit_torch_compile: bool,
+) -> None:
+    packed_warmups: list[FunCosyVoice3StreamingVocoderScheduler] = []
+    monkeypatch.setattr(
+        FunCosyVoice3StreamingVocoderScheduler,
+        "warmup_packed_dit_compile",
+        lambda scheduler: packed_warmups.append(scheduler),
+    )
+
+    compiled, _scheduler = create_scheduler_recording_native_compile(
+        monkeypatch,
+        enable_dit_torch_compile=enable_dit_torch_compile,
+    )
+    assert len(compiled) == (1 if enable_dit_torch_compile else 0)
+    assert len(packed_warmups) == (1 if enable_dit_torch_compile else 0)
 
 
 FLOW_GRAPH_CAPTURE_SHAPES = ((2, 16),)
@@ -1113,6 +1339,7 @@ def test_create_vocoder_executor_compiles_before_flow_graph_capture(
         enable_hift_cuda_graph=False,
         device="cuda",
         enable_dit_torch_compile=enable_dit_torch_compile,
+        enable_dit_fused_rope=False,
         enable_flow_cuda_graph=True,
         flow_cuda_graph_capture_shapes=FLOW_GRAPH_CAPTURE_SHAPES,
     )
@@ -1184,6 +1411,7 @@ def test_create_vocoder_executor_on_xpu_captures_flow_graphs_only_for_an_eager_d
         enable_flow_whole_history_cuda_graph=True,
         enable_hift_cuda_graph=False,
         device="xpu",
+        enable_dit_fused_rope=False,
         enable_dit_torch_compile=enable_dit_torch_compile,
         enable_flow_cuda_graph=True,
         flow_cuda_graph_capture_shapes=FLOW_GRAPH_CAPTURE_SHAPES,
@@ -1238,7 +1466,7 @@ def test_create_vocoder_executor_packs_buffered_flow_only_on_ragged_attention(
 
 
 def test_create_vocoder_executor_rejects_trt_and_compile() -> None:
-    with pytest.raises(ValueError, match="enable only one"):
+    with pytest.raises(ValueError, match="cannot be combined"):
         stages.create_vocoder_executor(
             "model",
             flow_prefix_cache_gb=0.0,
@@ -1247,6 +1475,7 @@ def test_create_vocoder_executor_rejects_trt_and_compile() -> None:
             enable_hift_cuda_graph=False,
             enable_dit_torch_compile=True,
             enable_flow_estimator_trt=True,
+            enable_dit_fused_rope=False,
         )
 
 
@@ -1924,7 +2153,49 @@ def test_create_vocoder_executor_rejects_non_positive_admission_budget(
             device="cpu",
             flow_batch_admission_frames=0,
             enable_dit_torch_compile=False,
+            enable_dit_fused_rope=False,
         )
+
+
+def test_pipeline_config_sets_flow_batch_admission_by_default() -> None:
+    vocoder_stage = next(
+        stage
+        for stage in FunCosyVoice3PipelineConfig(model_path="model").stages
+        if stage.name == "vocoder"
+    )
+    assert vocoder_stage.factory.model_dump(exclude_none=True) == {
+        "dtype": "bfloat16",
+        "flow_batch_admission_frames": 8000,
+        "flow_merge_max_gap_frames": 384,
+        "flow_merge_pad_budget_percent": 25.0,
+        "flow_cuda_graph_capture_shapes": FUN_COSYVOICE3_DEFAULT_FLOW_CUDA_GRAPH_CAPTURE_SHAPES,
+        "max_batch_size": 16,
+        "max_batch_wait_ms": 30,
+        "enable_flow_cuda_graph": True,
+        "enable_flow_prefix_cuda_graph": True,
+        "enable_flow_whole_history_cuda_graph": True,
+        "enable_flow_estimator_trt": False,
+        "enable_dit_fused_rope": True,
+        "token_hop_len": 25,
+        "token_max_hop_len": 100,
+        "disable_hop_growth": False,
+        "flow_prefix_cache_gb": 24.0,
+    }
+
+
+def test_vocoder_hift_defaults_to_float32(monkeypatch) -> None:
+    flow = BatchCapableFakeFlow()
+    install_fake_batch_adapter(monkeypatch, [])
+    vocoder = stages.CosyVoice3Vocoder(flow, FakeHiFT())
+
+    # bfloat16 gave HiFT no speedup, so the default keeps full precision.
+    assert vocoder.hift_autocast_dtype is None
+    with torch.autocast(
+        device_type=stages.current_platform.device_type,
+        dtype=vocoder.hift_autocast_dtype,
+        enabled=vocoder.hift_autocast_dtype is not None,
+    ):
+        assert not torch.is_autocast_enabled()
 
 
 class HiftFlowStub:
