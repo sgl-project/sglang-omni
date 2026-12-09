@@ -11,12 +11,17 @@ import torch
 from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.platforms.device_mixin import DeviceMixin, PlatformEnum
 from sglang.srt.platforms.interface import SRTPlatform
+from sglang.srt.platforms.mps import MpsDeviceMixin
+from sglang.srt.platforms.musa import MusaDeviceMixin
+from sglang.srt.platforms.npu import NPUDeviceMixin
 from sglang.srt.platforms.rocm import RocmSRTPlatform
 from sglang.srt.platforms.xpu import XpuSRTPlatform
 
 import sglang_omni.platforms as platforms
+import sglang_omni.platforms.cuda as cuda_platform
 import sglang_omni.platforms.xpu as xpu_platform
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig
+from sglang_omni.platforms.apple import AppleOmniPlatform
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.device_graph import (
@@ -25,6 +30,7 @@ from sglang_omni.platforms.device_graph import (
     XpuDeviceGraphBackend,
 )
 from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.musa import MUSAOmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
@@ -394,6 +400,23 @@ def test_npu_platform_serves_zonos2_bf16_without_torch_compile() -> None:
     assert platform.enable_zonos2_torch_compile() is False
 
 
+def test_cuda_platform_runs_paged_fa3_only_where_its_wheel_is_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A card FA3 supports takes the SDPA path on a host without the FA3 package."""
+    platform = CUDAOmniPlatform()
+    monkeypatch.setattr(cuda_platform, "_is_fa3_supported", lambda: True)
+    monkeypatch.setattr(cuda_platform, "HAS_FA3_WHEEL", False)
+
+    assert platform.supports_paged_fa3(torch.device("cuda", 0)) is False
+
+    monkeypatch.setattr(cuda_platform, "HAS_FA3_WHEEL", True)
+
+    assert platform.supports_paged_fa3(torch.device("cuda", 0)) is True
+    assert platform.supports_paged_fa3(torch.device("cpu")) is False
+    assert OmniPlatform().supports_paged_fa3(torch.device("cuda", 0)) is False
+
+
 @pytest.mark.parametrize(
     ("platform", "decodes_draft_synchronously"),
     [
@@ -409,6 +432,23 @@ def test_only_xpu_decodes_a_draft_synchronously_instead_of_overlapping_it(
 ) -> None:
     """Speculative overlap needs CUDA; XPU serves a draft stage that asks for it synchronously, and every other platform keeps refusing the request."""
     assert platform.decodes_draft_synchronously() is decodes_draft_synchronously
+
+
+@pytest.mark.parametrize(
+    ("platform", "captures_gdn_extend"),
+    [
+        (XPUOmniPlatform(), False),
+        (CUDAOmniPlatform(), True),
+        (NPUOmniPlatform(), True),
+        (ROCMOmniPlatform(), True),
+        (CPUOmniPlatform(), True),
+    ],
+)
+def test_only_xpu_keeps_the_gdn_extend_out_of_the_prefill_graphs(
+    platform: OmniPlatform, captures_gdn_extend: bool
+) -> None:
+    """Capturing the GDN extend lost the device on XPU at Drama 3's 512-token prefill bucket; every other platform keeps capturing it."""
+    assert platform.supports_graph_captured_gdn_extend() is captures_gdn_extend
 
 
 def test_a_platform_declines_a_device_that_is_not_its_own() -> None:
@@ -535,10 +575,46 @@ def test_cpu_cuda_rocm_xpu_and_musa_implement_the_shared_device_operations() -> 
 
 
 @pytest.mark.parametrize(
+    ("platform_type", "device_class"),
+    [
+        (NPUOmniPlatform, NPUDeviceMixin),
+        (MUSAOmniPlatform, MusaDeviceMixin),
+        (AppleOmniPlatform, MpsDeviceMixin),
+    ],
+)
+def test_npu_musa_and_apple_platforms_take_their_device_class_operations(
+    platform_type: type[OmniPlatform], device_class: type[DeviceMixin]
+) -> None:
+    platform = platform_type()
+
+    assert isinstance(platform, device_class)
+    assert type(platform).empty_cache is device_class.empty_cache
+    assert type(platform).synchronize is device_class.synchronize
+    assert (
+        platform.get_torch_distributed_backend_str()
+        == device_class().get_torch_distributed_backend_str()
+    )
+
+
+@pytest.mark.parametrize(
     ("gcn_arch_name", "expected_defaults"),
     [
-        ("gfx1100", {"attention_backend": "triton", "enable_lean_attention": False}),
-        ("gfx1201", {"attention_backend": "triton", "enable_lean_attention": False}),
+        (
+            "gfx1100",
+            {
+                "attention_backend": "triton",
+                "mm_attention_backend": "triton_attn",
+                "enable_lean_attention": False,
+            },
+        ),
+        (
+            "gfx1201",
+            {
+                "attention_backend": "triton",
+                "mm_attention_backend": "triton_attn",
+                "enable_lean_attention": False,
+            },
+        ),
         ("gfx942", {}),
         ("gfx950", {}),
         ("gfx1250", {}),

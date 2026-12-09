@@ -21,7 +21,18 @@ from unittest import mock
 
 import pytest
 import torch
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler import Scheduler
+from sglang.srt.managers.scheduler_components.invariant_checker import (
+    SchedulerInvariantChecker,
+)
+from sglang.srt.managers.scheduler_components.pause_state import PauseState
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    ListKind,
+    move,
+)
+from sglang.srt.managers.scheduler_components.state_check import FailureReporter
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
@@ -36,6 +47,14 @@ from sglang_omni.scheduling.types import (
 from tests.unit_test.fakes import FakeExecutionBridge
 
 STUB_DEVICE = torch.device("cpu")
+
+
+@pytest.fixture(autouse=True)
+def observability_bag(monkeypatch):
+    observability = types.SimpleNamespace(enable_metrics=False)
+    monkeypatch.setattr(
+        "sglang.srt.managers.scheduler.get_observability", lambda: observability
+    )
 
 
 class StubRunner(ModelRunner):
@@ -226,6 +245,57 @@ def test_query_miss_falls_back_to_synchronize():
     assert (r.async_query_hit, r.async_query_miss) == (0, 1)
 
 
+@pytest.mark.parametrize(
+    "states_before",
+    [("running", "finished"), ("finished", "finished"), ("running", "retracted")],
+)
+def test_a_lagged_step_is_processed_with_the_requests_it_was_launched_with(
+    states_before: tuple[str, str],
+) -> None:
+    """A lagged step processed without a request that left one step earlier fails the step check, one with no request left is never processed, and a request that left emits nothing."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.session_bridge = None
+    scheduler.async_prefill = False
+    processed: list[tuple[ScheduleBatch, list[int]]] = []
+    scheduler.process_batch_result = lambda batch, result: processed.append(
+        (batch, result.next_token_ids.tolist())
+    )
+    skipped: list[set[str]] = []
+
+    def resolve(batch, sched_output, pending_step, *, skip_rids):
+        skipped.append(skip_rids)
+        return types.SimpleNamespace(next_token_ids=torch.tensor([7, 8]))
+
+    scheduler.run_batch_resolve = resolve
+    requests = [
+        types.SimpleNamespace(
+            rid=f"request-{index}",
+            finished=lambda state=state: state == "finished",
+            is_retracted=state == "retracted",
+            inflight_steps=0,
+        )
+        for index, state in enumerate(states_before)
+    ]
+    running = ScheduleBatch(reqs=list(requests))
+    running.add_inflight_step()
+
+    scheduler.resolve_and_process(running.copy(), "sched_output", "pending_step")
+
+    ((batch, token_ids),) = processed
+    SchedulerInvariantChecker._check_batch_consistency(  # noqa: leading-underscore  # upstream name
+        types.SimpleNamespace(reporter=FailureReporter()), batch
+    )
+    assert batch.reqs == requests
+    assert token_ids == [7, 8]
+    assert skipped == [
+        {
+            request.rid
+            for request, state in zip(requests, states_before)
+            if state != "running"
+        }
+    ]
+
+
 def test_resolve_recomputes_finished_overrun_skip_rids():
     r = StubRunner()
     keep_req = types.SimpleNamespace(finished=lambda: False, is_retracted=False)
@@ -328,8 +398,8 @@ def test_base_lookahead_eligible_gates_output_history_sampling():
     assert runner.lookahead_eligible(batch(req(presence_penalty=0.5))) is False
     assert runner.lookahead_eligible(batch(req(min_new_tokens=4))) is False
     assert runner.lookahead_eligible(batch(history_dependent)) is False
-    # A beam leader's next tokens are selected after its own sample, so it runs sync.
-    assert runner.lookahead_eligible(batch(req(beam_group="group"))) is False
+    # A beam leader's own sample is discarded and its group commits after the step resolves.
+    assert runner.lookahead_eligible(batch(req(beam_group="group"))) is True
     # A single tainted row taints the whole batch.
     assert runner.lookahead_eligible(batch(req(), req(frequency_penalty=0.1))) is False
     assert runner.lookahead_eligible(batch(history_free, history_dependent)) is False
@@ -598,6 +668,7 @@ class StaleDecodeBatch:
         self.reqs = list(reqs)
         self.out_cache_loc = out_cache_loc
         self.forward_mode = ForwardMode.DECODE
+        self.beam_tail = None
         self.decoding_reqs = None
 
     def filter_batch(self, keep_indices=None):
@@ -718,6 +789,7 @@ class FakeBatch:
             for _ in range(n)
         ]
         self.out_cache_loc = torch.arange(n)
+        self.beam_tail = None
 
     def copy(self):
         return self
@@ -737,7 +809,7 @@ def new_scheduler_for_async_loop():
     s.pending_request_builds = {}
     s.pending_request_admissions = {}
     s.model_runner = None
-    s.chunked_req = None
+    s.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
     s.is_mixed_chunk = False
     s.page_size = 1
     s.running_batch = types.SimpleNamespace(batch_is_full=False)
@@ -753,7 +825,7 @@ def drive_loop(seq, min_bs=2):
     events = []
     s = new_scheduler_for_async_loop()
     s.running = True
-    s._engine_paused = False  # noqa: leading-underscore  # production name
+    s.pause_state = PauseState()
     s.async_pending = None
     s.async_decode_min_batch_size = min_bs
     s.cur_batch = None
@@ -894,7 +966,11 @@ def test_pending_decode_drain_order_for_prefill(
     s.is_mixed_chunk = is_mixed_chunk
     s.running_batch.batch_is_full = batch_is_full
     s.waiting_queue = [object()] if prefill_source == "waiting" else []
-    s.chunked_req = object() if prefill_source == "chunked" else None
+    s.chunked_reqs = (
+        chunked_request_list(DFReq("chunked"))
+        if prefill_source == "chunked"
+        else chunked_request_list()
+    )
     s.batch_is_decode = lambda batch: False
     s.resolve_and_process = lambda *args: events.append("resolve")
     s.process_batch_result = lambda batch, result: None
@@ -997,6 +1073,8 @@ def test_full_running_batch_with_a_finished_request_drains_before_the_mixed_pref
 
 
 class DFReq:
+    owner_list = None
+
     def __init__(self, name):
         self.name = name
         self.done = False
@@ -1006,6 +1084,12 @@ class DFReq:
         return self.done
 
 
+def chunked_request_list(*requests: DFReq) -> IndexedReqList:
+    chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    move(list(requests), chunked_reqs)
+    return chunked_reqs
+
+
 class DFBatch:
     """ScheduleBatch stand-in: shares Req objects on copy() (as the real
     .copy() does) and drops finished reqs on filter_batch() (as the real one
@@ -1013,6 +1097,7 @@ class DFBatch:
 
     def __init__(self, reqs):
         self.reqs = list(reqs)
+        self.beam_tail = None
         self.forward_mode = types.SimpleNamespace(
             is_decode=lambda: True, is_extend=lambda: False
         )
@@ -1046,7 +1131,7 @@ def test_fast_path_does_not_double_free_req_finished_by_drain():
 
     s = new_scheduler_for_async_loop()
     s.running = True
-    s._engine_paused = False  # noqa: leading-underscore  # production name
+    s.pause_state = PauseState()
     s.async_pending = None
     s.async_decode_min_batch_size = 2
     s.cur_batch = None
@@ -1106,7 +1191,7 @@ def test_fast_path_does_not_double_free_req_finished_by_drain():
 def scaffold_async_loop(*, async_pending=None):
     s = new_scheduler_for_async_loop()
     s.running = True
-    s._engine_paused = False  # noqa: leading-underscore  # production name
+    s.pause_state = PauseState()
     s.async_pending = async_pending
     s.async_decode_min_batch_size = 2
     s.cur_batch = None
@@ -1119,6 +1204,51 @@ def scaffold_async_loop(*, async_pending=None):
     s.self_check_during_busy = lambda: None
     s.resolve_pending_async = OmniScheduler.resolve_pending_async.__get__(s)
     return s
+
+
+def test_a_small_beam_batch_launches_behind_the_pending_step():
+    """Draining first could finish a row of the prepared batch, and a batch with beam member rows cannot drop one."""
+    greedy = DFReq("greedy")
+    beam_leader = DFReq("beam_leader")
+    running = [greedy, beam_leader]
+    # The greedy request finishes first and leaves the batch under the minimum; the beam leader then finishes in the step still pending.
+    finish_order = [greedy, beam_leader]
+    launched = []
+
+    def get_next_batch_to_run():
+        if not running:
+            s.running = False
+            return None
+        else:
+            batch = DFBatch(running)
+            batch.beam_tail = object()
+            return batch
+
+    def run_batch_launch(batch):
+        launched.append([request.name for request in batch.reqs])
+        return ("sched_output", "pending_step")
+
+    def resolve_and_process(batch, scheduler_output, device_step):
+        if finish_order:
+            request = finish_order.pop(0)
+            request.done = True
+            running.remove(request)
+        else:
+            pass
+
+    s = scaffold_async_loop()
+    s.get_next_batch_to_run = get_next_batch_to_run
+    s.run_batch_launch = run_batch_launch
+    s.resolve_and_process = resolve_and_process
+
+    s.event_loop_async_decode()
+
+    assert launched == [
+        ["greedy", "beam_leader"],
+        ["greedy", "beam_leader"],
+        ["beam_leader"],
+    ]
+    assert s.async_pending is None
 
 
 def test_async_path_launch_failure_calls_handle_batch_failure():
@@ -1211,6 +1341,7 @@ def test_drain_resolve_failure_calls_handle_batch_failure():
 
 class MixedBatch:
     def __init__(self, lens, done, lp_start_lens=None, logprob=None):
+        self.beam_tail = None
         self.forward_mode = types.SimpleNamespace(
             is_decode=lambda: False, is_extend=lambda: True
         )
@@ -1346,6 +1477,7 @@ class RunningBatch:
         for req in self.reqs[:finished]:
             req.done = True
         self.batch_is_full = batch_is_full
+        self.is_prefill_only = False
 
     def is_empty(self) -> bool:
         return not self.reqs
@@ -1473,7 +1605,11 @@ def test_lookahead_continues_when_no_prefill_is_expected(
     )
     s.running_batch = RunningBatch(2, batch_is_full=batch_is_full)
     s.waiting_queue = [object()] if has_waiting else []
-    s.chunked_req = object() if has_chunked_request else None
+    s.chunked_reqs = (
+        chunked_request_list(DFReq("chunked"))
+        if has_chunked_request
+        else chunked_request_list()
+    )
     schedule_once(s, events, FakeBatch(2), is_decode=True)
 
     s.event_loop_async_decode()
@@ -1497,7 +1633,7 @@ def test_a_chunked_request_resolves_first_even_with_nothing_waiting() -> None:
     events: list[str] = []
     s = scaffold_resolve_before_prefill(events, async_pending=in_flight_step())
     s.waiting_queue = []
-    s.chunked_req = object()
+    s.chunked_reqs = chunked_request_list(DFReq("chunked"))
     schedule_once(s, events, FakeBatch(1), is_decode=False)
 
     s.event_loop_async_decode()
@@ -1630,7 +1766,7 @@ def test_a_pause_during_the_early_resolve_skips_selection() -> None:
 
     def resolve_and_process(*args: object) -> None:
         events.append("resolve")
-        s._engine_paused = True  # noqa: leading-underscore  # production name
+        s.pause_state.pause()
 
     def process_admin_requests() -> None:
         events.append("admin")
@@ -1750,7 +1886,12 @@ def test_the_prediction_defers_exactly_when_upstream_defers(
             id="min-free-slots-delay",
         ),
         pytest.param(
-            {"chunked_req": object(), "waiting_queue": []}, True, id="chunked"
+            {
+                "chunked_reqs": chunked_request_list(DFReq("chunked")),
+                "waiting_queue": [],
+            },
+            True,
+            id="chunked",
         ),
     ],
 )
@@ -1786,7 +1927,7 @@ def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
     scheduler = object.__new__(OmniScheduler)
     scheduler.async_prefill = True
     scheduler.session_bridge = None
-    scheduler.chunked_req = None
+    scheduler.chunked_reqs = chunked_request_list()
     batch = types.SimpleNamespace(
         forward_mode=types.SimpleNamespace(
             is_extend=lambda: True,
@@ -1797,7 +1938,7 @@ def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
         decoding_reqs=[],
         is_prefill_only=False,
         return_logprob=False,
-        reqs=[types.SimpleNamespace(inflight_middle_chunks=0, beam_group=None)],
+        reqs=[types.SimpleNamespace(beam_group=None)],
     )
     assert scheduler.is_async_prefill_batch(batch)
     setattr(batch, unsupported_state, True)
@@ -1809,7 +1950,7 @@ def test_async_prefill_runs_a_beam_leader_synchronously():
     scheduler = object.__new__(OmniScheduler)
     scheduler.async_prefill = True
     scheduler.session_bridge = None
-    scheduler.chunked_req = None
+    scheduler.chunked_reqs = chunked_request_list()
     batch = types.SimpleNamespace(
         forward_mode=types.SimpleNamespace(
             is_extend=lambda: True,
@@ -1821,8 +1962,8 @@ def test_async_prefill_runs_a_beam_leader_synchronously():
         is_prefill_only=False,
         return_logprob=False,
         reqs=[
-            types.SimpleNamespace(inflight_middle_chunks=0, beam_group=None),
-            types.SimpleNamespace(inflight_middle_chunks=0, beam_group="group"),
+            types.SimpleNamespace(beam_group=None),
+            types.SimpleNamespace(beam_group="group"),
         ],
     )
     assert not scheduler.is_async_prefill_batch(batch)

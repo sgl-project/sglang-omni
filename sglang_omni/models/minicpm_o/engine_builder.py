@@ -4,12 +4,12 @@
 from typing import ClassVar
 
 from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.mem_cache.allocator.base import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
 from sglang.srt.mem_cache.memory_pool import KVCache, MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.model_runner.model_worker import ModelWorker

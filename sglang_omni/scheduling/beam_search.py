@@ -5,24 +5,32 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Literal
 
+import msgspec
 import torch
 from sglang.srt.beam_search import batch_tail
 from sglang.srt.beam_search.beam_group import BeamGroup, BeamGroupState, CompletedBeam
 from sglang.srt.beam_search.coordinator import BeamCoordinator
-from sglang.srt.beam_search.fork import MEMBER_LENGTH_MARGIN
+from sglang.srt.beam_search.fork import MEMBER_LENGTH_MARGIN, StagedOrphans
 from sglang.srt.beam_search.history import BeamNode
 from sglang.srt.beam_search.joint_select import FinalSelect, SelectResult
+from sglang.srt.beam_search.logits_capture import BeamLogitsCapture
 from sglang.srt.layers.dp_attention import is_dp_attention_enabled
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers import schedule_batch as schedule_batch_module
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams
-from sglang.srt.utils.common import async_h2d
+from sglang.srt.utils import async_h2d
 
+from sglang_omni.scheduling.beam_host_copy import (
+    HostCopyQueue,
+    HostValues,
+    StagedHostCopy,
+)
 from sglang_omni.scheduling.types import (
     MAX_BEAM_LENGTH_PENALTY,
     MAX_BEAM_WIDTH,
@@ -201,6 +209,14 @@ class BeamRepetitionPenalty:
         self.seen.scatter_(1, next_token_ids.unsqueeze(1), True)
 
 
+@dataclass(frozen=True, kw_only=True)
+class StagedRead:
+    """The host copy a commit reads for a selection or a KV remap, queued when the step launched."""
+
+    source: SelectResult | FinalSelect | StagedOrphans
+    host_copy: StagedHostCopy
+
+
 class OmniBeamGroup(BeamGroup):
     """A beam group with Hugging Face generate's finish rules: the best beam_width finished hypotheses, with early stopping."""
 
@@ -213,6 +229,7 @@ class OmniBeamGroup(BeamGroup):
         diversity_rate: float,
         logit_rules: BeamLogitRules | None,
         device: torch.device,
+        host_copies: HostCopyQueue,
         diversity_mode: DiversityMode = "parent",
         length_penalty: float = 1.0,
         early_stopping: bool | Literal["never"] = False,
@@ -231,6 +248,48 @@ class OmniBeamGroup(BeamGroup):
         self.logit_rules = logit_rules
         self.repetition_penalty = repetition_penalty
         self.stop_token_id_set = frozenset(stop_token_ids)
+        self.host_copies = host_copies
+        # Keyed by id(source); each entry holds its source, so the id stays unique while the entry waits.
+        self.staged_reads: dict[int, StagedRead] = {}
+
+    def stage_read(
+        self,
+        source: SelectResult | FinalSelect | StagedOrphans,
+        *tensors: torch.Tensor,
+    ) -> None:
+        """Queue the host copy of tensors that the commit of source reads."""
+        self.staged_reads[id(source)] = StagedRead(
+            source=source, host_copy=self.host_copies.stage(*tensors)
+        )
+
+    def read_staged(
+        self, source: SelectResult | FinalSelect | StagedOrphans
+    ) -> list[HostValues]:
+        return self.host_copies.read(self.staged_reads.pop(id(source)).host_copy)
+
+    def discard_staged_reads(self) -> None:
+        """Release the copies of the steps a finished group never commits."""
+        for staged in self.staged_reads.values():
+            self.host_copies.discard(staged.host_copy)
+        self.staged_reads.clear()
+
+    def advance_frontier(self, sel: SelectResult, tick: int = 0) -> None:
+        super().advance_frontier(sel, tick)
+        self.stage_read(
+            sel,
+            sel.num_survivors,
+            sel.num_finished,
+            sel.fin_tokens,
+            sel.fin_parent_idx,
+            sel.fin_cum_logprobs,
+            sel.new_cum_logprobs,
+            sel.next_tokens,
+            sel.parent_idx,
+        )
+
+    def advance_final_frontier(self, sel: FinalSelect, tick: int = 0) -> None:
+        super().advance_final_frontier(sel, tick)
+        self.stage_read(sel, sel.tokens, sel.parent_idx, sel.cum_logprobs)
 
     def keep_best_completed(self) -> None:
         self.completed = sorted(
@@ -264,13 +323,21 @@ class OmniBeamGroup(BeamGroup):
     def _commit_step(  # noqa: leading-underscore  # SGLang BeamGroup commit hook
         self, sel: SelectResult
     ) -> bool:
-        num_survivors = int(sel.num_survivors)
-        num_finished = int(sel.num_finished)
+        (
+            (num_survivors,),
+            (num_finished,),
+            finished_token_ids,
+            finished_parent_rows,
+            finished_cumulative_logprobs,
+            survivor_cumulative_logprobs,
+            next_token_ids,
+            parent_rows,
+        ) = self.read_staged(sel)
         generated_length = self.num_committed + 1
         for token_id, parent_row, cumulative_logprob in zip(
-            sel.fin_tokens[:num_finished].tolist(),
-            sel.fin_parent_idx[:num_finished].tolist(),
-            sel.fin_cum_logprobs[:num_finished].tolist(),
+            finished_token_ids[:num_finished],
+            finished_parent_rows[:num_finished],
+            finished_cumulative_logprobs[:num_finished],
         ):
             self.completed.append(
                 CompletedBeam(
@@ -281,20 +348,19 @@ class OmniBeamGroup(BeamGroup):
                 )
             )
         self.keep_best_completed()
-        survivor_cumulative_logprobs = sel.new_cum_logprobs[:num_survivors].tolist()
         # The next step's parent indices name rows, so every row stays a leaf, the -inf repeats included.
         self.leaves = [
             BeamNode(token_id, self.leaves[parent_row])
-            for token_id, parent_row in zip(
-                sel.next_tokens.tolist(), sel.parent_idx.tolist()
-            )
+            for token_id, parent_row in zip(next_token_ids, parent_rows)
         ]
         self.num_committed = generated_length
         if num_survivors == 0:
             self.leaves = []
             self.state = BeamGroupState.FINISHED
             return True
-        elif self.stops_early(max(survivor_cumulative_logprobs), generated_length):
+        elif self.stops_early(
+            max(survivor_cumulative_logprobs[:num_survivors]), generated_length
+        ):
             self.leaves = []
             self.state = BeamGroupState.FINISHED
             return True
@@ -305,13 +371,11 @@ class OmniBeamGroup(BeamGroup):
         self, sel: FinalSelect
     ) -> bool:
         generated_length = self.num_committed + 1
-        parent_rows = sel.parent_idx.tolist()
+        token_ids, parent_rows, cumulative_logprobs = self.read_staged(sel)
         assert not parent_rows or max(parent_rows) < len(
             self.leaves
         ), "beam commit consumed an unsynced or misordered step"
-        candidates = list(
-            zip(sel.tokens.tolist(), parent_rows, sel.cum_logprobs.tolist())
-        )
+        candidates = list(zip(token_ids, parent_rows, cumulative_logprobs))
         allowed_candidates = [
             (token_id, parent_row, cumulative_logprob)
             for token_id, parent_row, cumulative_logprob in candidates
@@ -351,80 +415,10 @@ def beam_hypotheses(group: BeamGroup) -> list[BeamHypothesis]:
     ]
 
 
-def unspawned_member_rows(req: Req) -> int:
-    """Member rows req's beam group spawns right after the leader's prefill; zero once they exist."""
-    group = req.beam_group
-    if group is None or group.member_rows is not None or group.retired:
-        return 0
-    else:
-        return group.beam_width - 1
-
-
-def admission_rows(req: Req) -> int:
-    """Request rows a prefill candidate takes: its own unless it already holds one, plus its group's member rows."""
-    return int(not req.kv.holds_kv) + unspawned_member_rows(req)
-
-
-class BeamPrefillAdder(PrefillAdder):
-    """Admit a request only when the free request rows also cover the member rows of the beam leaders admitted before it.
-
-    SGLang's per-candidate row check counts each admitted request's own row but not the member rows an admitted leader spawns after its prefill, so a request admitted after a leader can leave too few rows for that spawn.
-    """
-
-    free_request_rows: int | None = None
-
-    def add_one_req(
-        self, req: Req, has_chunked_req: bool, truncation_align_size: int | None
-    ) -> AddReqResult:
-        if self.free_request_rows is None:
-            running_reqs = [] if self.running_batch is None else self.running_batch.reqs
-            self.free_request_rows = (
-                self.tree_cache.req_to_token_pool.available_size()
-                - sum(
-                    unspawned_member_rows(running)
-                    for running in running_reqs
-                    if not running.finished()
-                )
-                - sum(admission_rows(admitted) for admitted in self.can_run_list)
-            )
-        else:
-            pass
-        rows = admission_rows(req)
-        if rows > self.free_request_rows:
-            return AddReqResult.OTHER
-        else:
-            pass
-        result = super().add_one_req(req, has_chunked_req, truncation_align_size)
-        if self.can_run_list and self.can_run_list[-1] is req:
-            self.free_request_rows -= rows
-        else:
-            pass
-        return result
-
-    def preempt_to_schedule(self, req: Req) -> bool:
-        """Priority preemption that never picks a beam leader: its group can be neither released like one request nor requeued."""
-        beam_leaders = [
-            running
-            for running in self.running_batch.reqs
-            if running.beam_group is not None and running not in self.preempt_list
-        ]
-        # note (zhumengzhiren): SGLang 0.5.23 preempts any running request outside preempt_list, so the leaders sit there for the call.
-        self.preempt_list.extend(beam_leaders)
-        try:
-            preempted = super().preempt_to_schedule(req)
-        finally:
-            for leader in beam_leaders:
-                self.preempt_list.remove(leader)
-        if preempted:
-            # The preempted requests gave their rows back.
-            self.free_request_rows = None
-        else:
-            pass
-        return preempted
-
-
 class OmniBeamCoordinator(BeamCoordinator):
     """Beam groups for omni runners, which sample and relay next tokens themselves."""
+
+    host_copies: HostCopyQueue = msgspec.field(default_factory=HostCopyQueue)
 
     @property
     def has_live_groups(self) -> bool:
@@ -538,12 +532,13 @@ class OmniBeamCoordinator(BeamCoordinator):
         group = OmniBeamGroup(
             beam_width=settings.beam_width,
             stop_token_ids=self._collect_stop_token_ids(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
-                req, user_params
+                req, user_params, vocab_size=self.model_config.vocab_size
             ),
             max_new_tokens=max_new_tokens,
             diversity_rate=settings.diversity_rate,
             logit_rules=settings.logit_rules,
             device=self.req_to_token_pool.device,
+            host_copies=self.host_copies,
             diversity_mode=settings.diversity_mode,
             length_penalty=settings.length_penalty,
             early_stopping=settings.early_stopping,
@@ -668,6 +663,52 @@ class OmniBeamCoordinator(BeamCoordinator):
                 group.all_rows, next_token_ids
             )
 
+    def _apply_survivors(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+        self,
+        group: OmniBeamGroup,
+        next_tokens: torch.Tensor,
+        parent_idx: torch.Tensor | None,
+        tick: int,
+    ) -> None:
+        remaps_before = len(group.pending_orphans)
+        super()._apply_survivors(group, next_tokens, parent_idx, tick)
+        for remap in group.pending_orphans[remaps_before:]:
+            group.stage_read(remap, remap.old_mapping, remap.new_mapping)
+
+    def _reclaim_orphans(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+        self, group: OmniBeamGroup, up_to_tick: int | None = None
+    ) -> None:
+        """Free the KV slots the remaps through up_to_tick (all when None) left unreferenced, read from their staged copies."""
+        if up_to_tick is None:
+            reclaimed, group.pending_orphans = group.pending_orphans, []
+        else:
+            reclaimed = [
+                remap for remap in group.pending_orphans if remap.tick <= up_to_tick
+            ]
+            group.pending_orphans = [
+                remap for remap in group.pending_orphans if remap.tick > up_to_tick
+            ]
+        for remap in reclaimed:
+            old_slots, new_slots = group.read_staged(remap)
+            orphan_slots = sorted(set(old_slots).difference(new_slots))
+            if orphan_slots:
+                group.slots_freed += len(orphan_slots)
+                self._storage().free_tokens(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
+                    async_h2d(
+                        orphan_slots,
+                        dtype=remap.old_mapping.dtype,
+                        device=remap.old_mapping.device,
+                    )
+                )
+            else:
+                pass
+
+    def _retire_group(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+        self, group: OmniBeamGroup
+    ) -> None:
+        super()._retire_group(group)
+        group.discard_staged_reads()
+
     def select_and_relay_decode(
         self, batch: ScheduleBatch, logits_output: LogitsProcessorOutput
     ) -> None:
@@ -698,27 +739,60 @@ class OmniBeamCoordinator(BeamCoordinator):
 
 
 def append_encoder_beam_tail(batch: ScheduleBatch) -> None:
-    """Append the member rows; each also takes its leader's encoder length."""
-    batch_tail.append_beam_tail(batch)
-    tail = batch.beam_tail
-    if tail is None or not batch.model_config.is_encoder_decoder:
+    """Append every live group's member rows after the request rows; each takes its leader's lengths, encoder length included."""
+    assert batch.beam_tail is None
+    entries: list[batch_tail.BeamTailEntry] = []
+    member_rows: list[torch.Tensor] = []
+    member_rows_cpu: list[torch.Tensor] = []
+    # The leader row of every member row, in tail order.
+    leader_rows: list[int] = []
+    for leader_row, req in enumerate(batch.reqs):
+        group = req.beam_group
+        if group is None or group.member_rows is None or group.retired:
+            continue
+        else:
+            pass
+        start = len(leader_rows)
+        leader_rows.extend([leader_row] * group.num_member_rows)
+        entries.append(
+            batch_tail.BeamTailEntry(group, leader_row, start, len(leader_rows))
+        )
+        member_rows.append(group.member_rows)
+        member_rows_cpu.append(group.member_rows_cpu)
+    if not entries:
         return
     else:
         pass
-    leader_rows = [
-        entry.leader_idx
-        for entry in tail.entries
-        for _ in range(entry.end - entry.start)
-    ]
-    leader_rows_device = torch.tensor(leader_rows, dtype=torch.int64).to(
-        batch.encoder_lens.device, non_blocking=True
+    # note (zhumengzhiren): one gather per tensor; repeat_interleave on the device reads its repeat counts back to size the output, which waits for the stream.
+    leader_rows_device = async_h2d(leader_rows, dtype=torch.int64, device=batch.device)
+    leader_rows_cpu = torch.tensor(leader_rows, dtype=torch.int64)
+    batch.req_pool_indices = torch.cat([batch.req_pool_indices, *member_rows])
+    batch.req_pool_indices_cpu = torch.cat(
+        [batch.req_pool_indices_cpu, *member_rows_cpu]
     )
-    batch.encoder_lens = torch.cat(
-        [batch.encoder_lens, batch.encoder_lens[leader_rows_device]]
+    batch.seq_lens = torch.cat([batch.seq_lens, batch.seq_lens[leader_rows_device]])
+    if batch.seq_lens_cpu is not None:
+        batch.seq_lens_cpu = torch.cat(
+            [batch.seq_lens_cpu, batch.seq_lens_cpu[leader_rows_cpu]]
+        )
+    else:
+        pass
+    batch.orig_seq_lens = torch.cat(
+        [batch.orig_seq_lens, batch.orig_seq_lens[leader_rows_device]]
     )
-    batch.encoder_lens_cpu = batch.encoder_lens_cpu + [
-        batch.encoder_lens_cpu[row] for row in leader_rows
-    ]
+    batch.seq_lens_sum = None
+    batch.beam_tail = batch_tail.BeamTail(
+        num_base_rows=len(batch.reqs), entries=entries
+    )
+    if batch.model_config.is_encoder_decoder:
+        batch.encoder_lens = torch.cat(
+            [batch.encoder_lens, batch.encoder_lens[leader_rows_device]]
+        )
+        batch.encoder_lens_cpu = batch.encoder_lens_cpu + [
+            batch.encoder_lens_cpu[row] for row in leader_rows
+        ]
+    else:
+        pass
 
 
 def strip_encoder_beam_tail(batch: ScheduleBatch) -> None:
@@ -732,6 +806,72 @@ def strip_encoder_beam_tail(batch: ScheduleBatch) -> None:
     batch_tail.strip_beam_tail(batch)
 
 
+def capture_beam_logits(
+    batch: ScheduleBatch,
+    forward_batch: ForwardBatch,
+    logits_output: LogitsProcessorOutput | None,
+) -> None:
+    """Keep the beam rows' logits that sampling rewrites; a decode batch also splits its member rows off the request rows."""
+    if logits_output is None or logits_output.next_token_logits is None:
+        return
+    elif batch.beam_tail is not None:
+        num_base_rows = batch.beam_tail.num_base_rows
+        logits = logits_output.next_token_logits
+        logits_output.next_token_logits = logits[:num_base_rows]
+        # note (zhumengzhiren): index_select with a pinned index copies the rows without the blocking copy a list index takes.
+        leader_index = async_h2d(
+            [entry.leader_idx for entry in batch.beam_tail.entries],
+            dtype=torch.int64,
+            device=logits.device,
+        )
+        normalizer = logits_output.beam_normalizer
+        logits_output.beam = BeamLogitsCapture(
+            leader_logits=logits.index_select(0, leader_index),
+            tail_logits=logits[num_base_rows:],
+            leader_normalizer=(
+                normalizer.index_select(0, leader_index)
+                if normalizer is not None
+                else None
+            ),
+            tail_normalizer=(
+                normalizer[num_base_rows:].clone() if normalizer is not None else None
+            ),
+        )
+        logits_output.beam_normalizer = None
+        if logits_output.hidden_states is not None:
+            logits_output.hidden_states = logits_output.hidden_states[:num_base_rows]
+        else:
+            pass
+        forward_batch.positions = forward_batch.positions[:num_base_rows]
+    elif forward_batch.forward_mode.is_extend():
+        leader_rows = [
+            row for row, req in enumerate(batch.reqs) if req.beam_group is not None
+        ]
+        if leader_rows:
+            leader_index = async_h2d(
+                leader_rows,
+                dtype=torch.int64,
+                device=logits_output.next_token_logits.device,
+            )
+            normalizer = logits_output.beam_normalizer
+            logits_output.beam = BeamLogitsCapture(
+                leader_logits=logits_output.next_token_logits.index_select(
+                    0, leader_index
+                ),
+                leader_rows=leader_rows,
+                leader_normalizer=(
+                    normalizer.index_select(0, leader_index)
+                    if normalizer is not None
+                    else None
+                ),
+            )
+            logits_output.beam_normalizer = None
+        else:
+            pass
+    else:
+        pass
+
+
 def install_encoder_beam_tail() -> None:
     # note (zhumengzhiren): ScheduleBatch calls these module functions directly, and decode allocation reads encoder_lens for every row.
     schedule_batch_module.append_beam_tail = append_encoder_beam_tail
@@ -739,10 +879,10 @@ def install_encoder_beam_tail() -> None:
 
 
 __all__ = [
-    "BeamPrefillAdder",
     "OmniBeamCoordinator",
     "OmniBeamGroup",
     "beam_hypotheses",
+    "capture_beam_logits",
     "install_encoder_beam_tail",
     "select_beam_candidates",
     "select_final_beam_candidates",

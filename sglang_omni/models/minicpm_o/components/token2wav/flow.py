@@ -49,6 +49,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
 
 # note (Junnan Li): Classifier-free guidance runs the estimator on all conditioned rows, then all unconditioned rows, so a stream's estimator caches hold its two rows on this axis.
 ESTIMATOR_GUIDANCE_AXIS = 2
+FLOW_NOISE_SEED = 123
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -100,9 +101,11 @@ class CausalConditionalCFM(torch.nn.Module):
         self.inference_cfg_rate = inference_cfg_rate
         self.out_channels = estimator.out_channels
         self.graph_runner: FlowCudaGraphRunner | None = None
+        # note (0xtoward): seed locally so vocoding stays repeatable outside the talker process.
+        noise_generator = torch.Generator().manual_seed(FLOW_NOISE_SEED)
         self.register_buffer(
             "rand_noise",
-            torch.randn([1, self.out_channels, 50 * 600]),
+            torch.randn([1, self.out_channels, 50 * 600], generator=noise_generator),
             persistent=False,
         )
         # note (Junnan Li): Sorted by stream count, then chunk length, so the first that fits a forward is the smallest.
