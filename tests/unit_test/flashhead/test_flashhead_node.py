@@ -128,6 +128,17 @@ def test_a_stage_without_a_readable_portrait_fails_before_launch(tmp_path):
         stage.check_launch_inputs()
 
 
+def test_a_stage_without_a_speech_sample_rate_fails_before_launch(tmp_path):
+    """A profile that leaves out the speech sample rate is refused by the launch check."""
+    portrait = tmp_path / "portrait.png"
+    Image.new("RGB", (64, 64)).save(portrait)
+    stage = ConfigManager.from_file(
+        str(profile_with_speech_video(tmp_path, {"portrait": str(portrait)}))
+    ).config.stage_named(FLASHHEAD_STAGE)
+    with pytest.raises(ValueError, match="factory.speech_sample_rate_hz"):
+        stage.check_launch_inputs()
+
+
 def test_a_portrait_cut_short_fails_before_launch(tmp_path):
     """A JPEG that ends inside its pixel data is refused by the launch check."""
     stage = ConfigManager.from_file(

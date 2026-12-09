@@ -49,6 +49,10 @@ class FlashHeadStageConfig(ChunkRendererStageConfig):
             raise ValueError(
                 f"stage {self.name} needs factory.portrait, the path of the picture to animate"
             )
+        elif self.factory.speech_sample_rate_hz is None:
+            raise ValueError(
+                f"stage {self.name} needs factory.speech_sample_rate_hz, the sample rate of the speech it renders"
+            )
         else:
             # note (ratish): verify() reads none of a JPEG's pixel data, so the picture is decoded here and one cut short fails before any service starts.
             with Image.open(self.factory.portrait) as picture:
