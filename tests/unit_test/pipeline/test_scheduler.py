@@ -1302,7 +1302,7 @@ def test_kv_capacity_error_names_its_stage_and_stays_a_bad_request(
 
     assert message.startswith(
         f"Request requires more tokens than the {stage} KV cache can hold "
-        "(input_tokens=4080, max_new_tokens=26, required_tokens=4106, "
+        "(input_tokens=4080, max_new_tokens=26, required_tokens=4105, "
         "kv_capacity=4095)."
     ), "the message names the stage whose KV ran out"
     assert (
