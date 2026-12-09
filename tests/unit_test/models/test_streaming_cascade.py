@@ -2547,6 +2547,8 @@ def test_the_one_gpu_inkling_profile_is_the_two_gpu_profile_with_every_model_on_
     assert one_gpu_chat.pop(one_gpu_chat.index("--mem-fraction-static") + 1) == "0.70"
     two_gpu_chat.pop(two_gpu_chat.index("--mem-fraction-static") + 1)
     assert one_gpu_services == two_gpu_services
+    assert one_gpu.pop("service_startup_policy", "sequential") == "sequential"
+    assert two_gpu.pop("service_startup_policy") == "gpu_aware"
     assert one_gpu == two_gpu
 
 
