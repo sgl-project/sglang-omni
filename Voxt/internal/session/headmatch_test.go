@@ -25,6 +25,11 @@ func TestHeadMatch(t *testing.T) {
 		{"three words", "这个方案很好。", "这个方案真的很好。", "这个方案很好。", "这个方案真的很好。"},
 		{"not in the answer", "I like the read car.", "I like the red car.", "The auto is nice.", ""},
 		{"twice in the answer", "在广场在广场。", "在广场在河边。", "在广场在广场。", "在广场在河边。"},
+		{"an English word added after Chinese", "就是跑一跑。", "就是跑一跑 CI。", "就是跑一跑。", "就是跑一跑 CI。"},
+		{"an English word for a Chinese one", "就是跑一跑西。", "就是跑一跑 CI。", "就是跑一跑西。", "就是跑一跑 CI。"},
+		{"a Chinese word added after English", "他在 CMU 读硕士。", "他在 CMU 毕读硕士。", "他在 CMU 读硕士。", "他在 CMU 毕读硕士。"},
+		{"a Chinese word added before English", "这个 PR 我看了。", "这个新 PR 我看了。", "这个 PR 我看了。", "这个新 PR 我看了。"},
+		{"an English word left out", "跑一跑 CI 就行。", "跑一跑就行。", "跑一跑 CI 就行。", "跑一跑就行。"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old := spokenWords(tc.live)

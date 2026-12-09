@@ -4,7 +4,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 )
 
 // A clean-up asked about the live text serves the final text too when
@@ -177,6 +180,50 @@ func putRight(answer string, old []spokenWord, changes []headChange) (string, bo
 		with       string
 	}
 	var edits []edit
+	chinese := compose.ChineseSpacing(answer)
+	// fit widens an edit over the spaces that part it from a word on either
+	// side and puts back the space its new neighbours need (gap): a word put
+	// into "CMU 读" or after "跑一跑" makes "CMU 毕读" and "跑一跑 CI", not
+	// "CMU毕 读" and "跑一跑CI".
+	fit := func(e edit) edit {
+		start, end := e.start, e.end
+		for start > 0 && answer[start-1] == ' ' {
+			start--
+		}
+		for end < len(answer) && answer[end] == ' ' {
+			end++
+		}
+		before, _ := utf8.DecodeLastRuneInString(answer[:start])
+		after, _ := utf8.DecodeRuneInString(answer[end:])
+		hasBefore := start > 0 && headWord.MatchString(string(before))
+		hasAfter := end < len(answer) && headWord.MatchString(string(after))
+		spacedBefore, spacedAfter := start < e.start, end > e.end
+		if e.start == e.end { // the spaces a word goes into parted its two neighbours
+			spacedBefore = spacedBefore || spacedAfter
+			spacedAfter = spacedBefore
+		}
+		with := e.with
+		if hasBefore {
+			e.start = start
+		}
+		if hasAfter {
+			e.end = end
+		}
+		switch {
+		case with == "" && hasBefore && hasAfter:
+			e.with = gap(before, after, spacedBefore || spacedAfter, chinese)
+		case with != "":
+			first, _ := utf8.DecodeRuneInString(with)
+			last, _ := utf8.DecodeLastRuneInString(with)
+			if hasBefore {
+				e.with = gap(before, first, spacedBefore, chinese) + e.with
+			}
+			if hasAfter {
+				e.with += gap(last, after, spacedAfter, chinese)
+			}
+		}
+		return e
+	}
 	for _, c := range changes {
 		at := -1
 		for k := 1; k <= headContext && at < 0; k++ {
@@ -204,21 +251,13 @@ func putRight(answer string, old []spokenWord, changes []headChange) (string, bo
 		switch n := c.i2 - c.i1; {
 		case n > 0:
 			e.start, e.end = words[at].start, words[at+n-1].end
-			if c.with == "" && e.start > 0 && answer[e.start-1] == ' ' {
-				e.start--
-			}
 		case at > 0:
 			e.start = words[at-1].end
 			e.end = e.start
-			last, _ := utf8.DecodeLastRuneInString(answer[:e.start])
-			first, _ := utf8.DecodeRuneInString(c.with)
-			if last < utf8.RuneSelf && first < utf8.RuneSelf {
-				e.with = " " + c.with
-			}
 		default:
 			return "", false
 		}
-		edits = append(edits, e)
+		edits = append(edits, fit(e))
 	}
 	slices.SortFunc(edits, func(a, b edit) int { return b.start - a.start })
 	for i, e := range edits {
@@ -228,6 +267,22 @@ func putRight(answer string, old []spokenWord, changes []headChange) (string, bo
 		answer = answer[:e.start] + e.with + answer[e.end:]
 	}
 	return answer, true
+}
+
+// gap is what goes between neighbouring words a and b of an answer: a
+// space where the answer follows Chinese spacing (chinese) and it puts one
+// (compose.SpaceBetween), nothing between two Chinese characters, else a
+// space between two Latin words or where there was one (spaced).
+func gap(a, b rune, spaced, chinese bool) string {
+	switch {
+	case chinese && compose.SpaceBetween(a, b):
+		return " "
+	case unicode.Is(unicode.Han, a) && unicode.Is(unicode.Han, b):
+		return ""
+	case spaced || a < utf8.RuneSelf && b < utf8.RuneSelf:
+		return " "
+	}
+	return ""
 }
 
 // tailAfter is the rest of the live text after the stretches the speech

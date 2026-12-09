@@ -708,3 +708,36 @@ func TestSnippetsRule(t *testing.T) {
 		}
 	}
 }
+
+// TestSpaceCJK: Chinese text gets a space where a Chinese character
+// touches a Latin letter or digit; code, URLs, addresses, paths, mentions,
+// the kept texts and text that is not spaced so stay as written.
+func TestSpaceCJK(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"就是模型和 usage的关系", "就是模型和 usage 的关系"},
+		{"得继续跟进一下prompt。", "得继续跟进一下 prompt。"},
+		{"我的prompt有62tokens，2万行，提升了50%左右", "我的 prompt 有 62tokens，2 万行，提升了 50% 左右"},
+		{"这个 PR，我看过了。（SGLang）", "这个 PR，我看过了。（SGLang）"},
+		{"Qwen3-ASR的识别和I-140的进度", "Qwen3-ASR 的识别和 I-140 的进度"},
+		{"看一下run.sh的输出，两者/GPU使用率", "看一下 run.sh 的输出，两者/GPU 使用率"},
+		{"约翰・史密斯说OK", "约翰・史密斯说 OK"},
+		{"链接是https://github.com/sgl-project/sglang-omni，发到a.b@example.com就行", ""},
+		{"日志在~/Library/Logs/VoxtNew下面，用`go test ./...`跑", ""},
+		{"@Banghua你看一下", ""},
+		{"```\nx=1中文\n```", ""},
+		{"東京でSlackを使う", ""},
+		{"API를 써요", ""},
+		{"Hello world", ""},
+	} {
+		want := tc.want
+		if want == "" {
+			want = tc.in
+		}
+		if got := SpaceCJK(tc.in); got != want {
+			t.Errorf("SpaceCJK(%q) = %q, want %q", tc.in, got, want)
+		}
+	}
+	if got := SpaceCJK("寄到上海市XX路1号，谢谢Leo", "上海市XX路1号"); got != "寄到上海市XX路1号，谢谢 Leo" {
+		t.Errorf("kept: %q", got)
+	}
+}

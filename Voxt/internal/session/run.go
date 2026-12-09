@@ -349,6 +349,7 @@ type finishOpts struct {
 // saved), keeps the history entry and ends the session.
 func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 	cfg := r.m.cfg
+	result = r.spaced(result)
 	var dres deliver.Result
 	noted := false
 	switch {
