@@ -287,6 +287,10 @@ Measured on main 2748ec0b3 against the model's own config (`--mps off`), three m
 
 Goodput is counted as in the tables above, averaged over three arrival seeds: p99 request latency for the ASR models, each request with a waveform of its own so that no encoder cache hit, and p99 stall-free start of generated audio for Drama 3. Each default beats the model's own config on every seed at 0.5, 1 and 3 s. Each Whisper and Qwen3-ASR replica keeps the engine's 64 running requests and no queue cap, with the GPU's memory split evenly, and Qwen3-ASR runs its default DFlash draft in both configs; Drama 3 keeps each stage's B200 budget in GB. With the B200 limits of 16 running and 16 queued requests, Whisper as 4 and 6 replicas served 252 and 238 at 0.5 s, and Qwen3-ASR as 3 and 5 replicas 1593 and 1628. On the engine's own limits, 4 Whisper replicas served 251 / 373 / 474, less than 2 at 0.5 s, and 3 Qwen3-ASR replicas served 1631 / 1638 / 1638, within 1% of 2, so the smaller count is the default. MOSS-TTS v1.5 as 2 and 3 replicas with the B200 limits met 0.5 s at no rate, which its own config meets at 35, although they served 80 and 62 against 49 at 1 s and 85 and 104 against 58 at 3 s.
 
+Qwen3-ASR as 2 and as 3 replicas both stopped at about 350 requests/s however high the arrival rate, against about 250 for its own config, with the server on 16 CPU threads and the load generator on two of them. Its gain is therefore a lower bound, and these runs do not rank the counts above 2.
+
+Each replica loads the model and warms up, so a launch with 2 replicas takes longer to become ready: in these runs 210 s against 150 s for Qwen3-ASR, 250 s against 185 s for Drama 3, and 805 s against 560 s for Whisper, which still compiled its decoder with `torch.compile` by default then. `--mps off` serves one replica, the model's own config.
+
 These measurements used sglang-omni 2748ec0b3, sglang 0.5.23, torch 2.14.1 with CUDA 13.0 and NVIDIA driver 595.71.05. Each config ran pinned to 16 CPU threads of its GPU's NUMA node, with the other configs of this measurement on three other GPUs of the host at the same time.
 
 ## Default replica counts on an H100

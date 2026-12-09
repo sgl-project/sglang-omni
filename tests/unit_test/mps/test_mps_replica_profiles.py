@@ -43,6 +43,8 @@ EXAMPLES = sorted(
 )
 MIB = 1 << 20
 WHISPER = "openai/whisper-large-v3"
+QWEN3_ASR = "Qwen/Qwen3-ASR-1.7B"
+DRAMA3 = "fishaudio/drama-3"
 MOSS_TD = "OpenMOSS-Team/MOSS-Transcribe-Diarize"
 NEMOTRON = "nvidia/nemotron-3.5-asr-streaming-0.6b"
 
@@ -244,6 +246,8 @@ def idle_h100() -> MpsPhysicalDevice:
         (idle_h100(), H100, NEMOTRON),
         (idle_h200(), H200, MOSS_TD),
         (idle_h200(), H200, WHISPER),
+        (idle_h200(), H200, QWEN3_ASR),
+        (idle_h200(), H200, DRAMA3),
         (idle_4090_d(), RTX_4090_D, MOSS_TD),
     ],
 )
@@ -260,7 +264,11 @@ def test_each_gpu_serves_its_own_measured_count(
     )
 
     assert decision.profile is profile
-    assert decision.writes["processes.asr.num_replicas"] == profile.num_replicas
+    for process in profile.replicated_processes:
+        assert (
+            decision.writes[f"processes.{process}.num_replicas"] == profile.num_replicas
+        )
+    apply_engine_writes(model_default(profile), decision.writes)
 
 
 def test_moss_td_keeps_its_own_config_on_an_h100(mps_host) -> None:
