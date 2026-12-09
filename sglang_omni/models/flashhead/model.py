@@ -312,16 +312,24 @@ def lab_to_rgb(lab: torch.Tensor) -> torch.Tensor:
     return torch.clamp(rgb, 0.0, 1.0)
 
 
-def match_colors(video: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
-    """Moves each frame's Lab mean and spread onto the reference picture's, both in [-1, 1] as (1, 3, frames, H, W)."""
-    source = ((video + 1.0) / 2.0).permute(0, 2, 3, 4, 1)
-    source_lab = rgb_to_lab(source)
-    reference_lab = rgb_to_lab(((reference + 1.0) / 2.0).permute(0, 2, 3, 4, 1))
+def lab_statistics(picture: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """The Lab mean and spread of each frame of a picture in [-1, 1], (1, 3, frames, H, W), as (1, frames, 1, 1, 3) each."""
+    lab = rgb_to_lab(((picture + 1.0) / 2.0).permute(0, 2, 3, 4, 1))
+    return lab.mean(dim=[2, 3], keepdim=True), lab.std(
+        dim=[2, 3], keepdim=True, unbiased=False
+    )
+
+
+def match_colors(
+    video: torch.Tensor, reference_mean: torch.Tensor, reference_std: torch.Tensor
+) -> torch.Tensor:
+    """Moves each frame's Lab mean and spread, of a video in [-1, 1] as (1, 3, frames, H, W), onto the reference picture's."""
+    source_lab = rgb_to_lab(((video + 1.0) / 2.0).permute(0, 2, 3, 4, 1))
     source_std = source_lab.std(dim=[2, 3], keepdim=True, unbiased=False)
     corrected = (source_lab - source_lab.mean(dim=[2, 3], keepdim=True)) * (
-        reference_lab.std(dim=[2, 3], keepdim=True, unbiased=False)
+        reference_std
         / torch.where(source_std < 1e-8, torch.ones_like(source_std), source_std)
-    ) + reference_lab.mean(dim=[2, 3], keepdim=True)
+    ) + reference_mean
     return (lab_to_rgb(corrected).permute(0, 4, 1, 2, 3) * 2.0 - 1.0).contiguous()
 
 
@@ -448,7 +456,7 @@ class FlashHeadModel:
         audio: torch.Tensor,
         motion_latents: torch.Tensor,
         reference_latents: torch.Tensor,
-        portrait: torch.Tensor,
+        portrait_colors: tuple[torch.Tensor, torch.Tensor],
         generator: torch.Generator,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """A chunk's frames in [-1, 1], (1, 3, frames, H, W), and the latents of its last MOTION_FRAMES."""
@@ -477,7 +485,7 @@ class FlashHeadModel:
         video = self.vae_decode(
             (latents[None] * self.latents_std + self.latents_mean)
         ).sample
-        video = match_colors(video, portrait)
+        video = match_colors(video, *portrait_colors)
         return video, self.encode(video[:, :, -MOTION_FRAMES:], generator)
 
 
@@ -491,6 +499,7 @@ __all__ = [
     "WAV2VEC_REPO",
     "WAV2VEC_REVISION",
     "audio_windows",
+    "lab_statistics",
     "match_colors",
     "portrait_tensor",
 ]

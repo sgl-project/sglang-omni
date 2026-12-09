@@ -14,6 +14,7 @@ from sglang_omni.models.flashhead.model import (
     apply_rope,
     audio_windows,
     grid_rope,
+    lab_statistics,
     match_colors,
     portrait_tensor,
     rgb_to_lab,
@@ -101,10 +102,10 @@ def test_color_matching_moves_each_frames_lab_statistics_to_the_reference():
     torch.manual_seed(0)
     reference = torch.rand(1, 3, 1, 32, 32) * 0.6 - 0.3
     video = torch.rand(1, 3, 4, 32, 32) * 0.4 + 0.2
-    matched = match_colors(video, reference)
+    matched = match_colors(video, *lab_statistics(reference))
     assert matched.shape == video.shape
     assert torch.allclose(
-        match_colors(reference.repeat(1, 1, 2, 1, 1), reference),
+        match_colors(reference.repeat(1, 1, 2, 1, 1), *lab_statistics(reference)),
         reference.repeat(1, 1, 2, 1, 1),
         atol=1e-3,
     )
@@ -130,7 +131,9 @@ class StubModel:
         frames = int(len(speech) * 25 / 16000)
         return torch.full((frames, 12, 768), float(np.abs(speech).max()))
 
-    def generate(self, audio, motion_latents, reference_latents, portrait, generator):
+    def generate(
+        self, audio, motion_latents, reference_latents, portrait_colors, generator
+    ):
         self.audio_shapes.append(tuple(audio.shape))
         self.motion_in.append(motion_latents)
         self.noise.append(torch.rand(1, generator=generator).item())

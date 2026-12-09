@@ -17,6 +17,7 @@ from sglang_omni.models.flashhead.model import (
     SEED,
     FlashHeadModel,
     audio_windows,
+    lab_statistics,
 )
 from sglang_omni.models.flashhead.node import (
     CHUNK_FRAMES,
@@ -49,6 +50,7 @@ class FlashHeadRenderer:
         self.geometry = geometry
         with device_guard(model.device):
             self.portrait, self.reference_latents = model.reference(portrait)
+            self.portrait_colors = lab_statistics(self.portrait)
         self.audio_end = geometry.window_samples * FPS // SAMPLE_RATE_HZ
         self.audio_start = self.audio_end - GENERATED_FRAMES
         # Note (Junnan Li): Every chunk runs on the one thread the warm-up primed, as a thread's first chunk on the GPU pays a one-time setup.
@@ -81,7 +83,11 @@ class FlashHeadRenderer:
                 model.audio_features(speech), self.audio_start, self.audio_end
             )
             video, motion_latents = model.generate(
-                audio, motion_latents, self.reference_latents, self.portrait, generator
+                audio,
+                motion_latents,
+                self.reference_latents,
+                self.portrait_colors,
+                generator,
             )
             frames = ((video[0].float() + 1) / 2).clip(0, 1) * 255
             jpegs = encode_jpeg(
