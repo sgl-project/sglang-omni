@@ -1,34 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Bounded audio retention for persistence after a benchmark cohort finishes."""
+"""Write TTS audio artifacts without blocking benchmark requests."""
 
+import asyncio
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 
 
 @dataclass(kw_only=True)
-class TtsAudioArtifact:
-    chunks: tuple[bytes, ...]
-    pcm_format: tuple[int, int, int] | None
-
-    @property
-    def size_bytes(self) -> int:
-        return sum(len(chunk) for chunk in self.chunks)
-
-
-@dataclass(kw_only=True)
 class TtsAudioArtifacts:
     output_directory: Path
-    maximum_bytes: int
-    pending: dict[str, TtsAudioArtifact] = field(default_factory=dict, init=False)
-    retained_bytes: int = field(default=0, init=False)
-    peak_bytes: int = field(default=0, init=False)
-
-    def __post_init__(self) -> None:
-        if self.maximum_bytes <= 0:
-            raise ValueError("audio_artifact_max_bytes must be positive")
-        else:
-            pass
+    tasks: set[asyncio.Task[None]] = field(default_factory=set, init=False)
+    path_locks: dict[Path, asyncio.Lock] = field(default_factory=dict, init=False)
+    failure: BaseException | None = field(default=None, init=False)
 
     def stage(
         self,
@@ -36,51 +20,59 @@ class TtsAudioArtifacts:
         chunks: tuple[bytes, ...],
         pcm_format: tuple[int, int, int] | None = None,
     ) -> str:
-        artifact = TtsAudioArtifact(chunks=chunks, pcm_format=pcm_format)
-        previous = self.pending.get(request_id)
-        retained_bytes = (
-            self.retained_bytes
-            - (previous.size_bytes if previous is not None else 0)
-            + artifact.size_bytes
-        )
-        if retained_bytes > self.maximum_bytes:
-            raise BufferError(
-                f"Audio artifacts require {retained_bytes} bytes, exceeding "
-                f"--audio-artifact-max-bytes={self.maximum_bytes}. "
-                "Increase the limit or reduce the number of samples."
-            )
-        else:
-            self.pending[request_id] = artifact
-            self.retained_bytes = retained_bytes
-            self.peak_bytes = max(self.peak_bytes, retained_bytes)
-        return str(self.output_directory / f"{request_id}.wav")
+        audio_path = self.output_directory / f"{request_id}.wav"
+        path_lock = self.path_locks.setdefault(audio_path, asyncio.Lock())
 
-    def flush(self) -> None:
-        """Persist the cohort before publishing benchmark results."""
-        for request_id in list(self.pending):
-            artifact = self.pending[request_id]
-            audio_path = self.output_directory / f"{request_id}.wav"
-            if artifact.pcm_format is None:
+        def write_file() -> None:
+            if pcm_format is None:
                 with audio_path.open("wb") as audio_file:
-                    for chunk in artifact.chunks:
+                    for chunk in chunks:
                         if audio_file.write(chunk) != len(chunk):
                             raise OSError(f"Incomplete audio write: {audio_path}")
                         else:
                             pass
             else:
-                sample_rate, channels, sample_width = artifact.pcm_format
+                sample_rate, channels, sample_width = pcm_format
                 with wave.open(str(audio_path), "wb") as audio_file:
                     audio_file.setframerate(sample_rate)
                     audio_file.setnchannels(channels)
                     audio_file.setsampwidth(sample_width)
                     audio_file.setnframes(
-                        artifact.size_bytes // (channels * sample_width)
+                        sum(map(len, chunks)) // (channels * sample_width)
                     )
-                    for chunk in artifact.chunks:
+                    for chunk in chunks:
                         audio_file.writeframesraw(chunk)
-            self.retained_bytes -= artifact.size_bytes
-            self.pending.pop(request_id)
 
-    def clear(self) -> None:
-        self.pending.clear()
-        self.retained_bytes = 0
+        async def write_artifact() -> None:
+            async with path_lock:
+                await asyncio.to_thread(write_file)
+
+        task = asyncio.create_task(write_artifact())
+        self.tasks.add(task)
+        task.add_done_callback(self._record_task_result)
+        return str(audio_path)
+
+    async def flush(self) -> None:
+        tasks = tuple(self.tasks)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.sleep(0)
+        else:
+            pass
+        if self.failure is not None:
+            failure = self.failure
+            self.failure = None
+            raise failure
+        else:
+            pass
+
+    def _record_task_result(self, task: asyncio.Task[None]) -> None:
+        self.tasks.discard(task)
+        if not task.cancelled():
+            failure = task.exception()
+            if failure is not None and self.failure is None:
+                self.failure = failure
+            else:
+                pass
+        else:
+            pass

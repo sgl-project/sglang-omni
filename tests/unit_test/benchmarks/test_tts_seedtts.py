@@ -1582,19 +1582,18 @@ async def test_audio_persistence_is_outside_generation_timing(
     monkeypatch.setattr(runner_module, "time", clock)
     real_flush = TtsAudioArtifacts.flush
 
-    def flush(artifacts: TtsAudioArtifacts) -> None:
+    async def flush(artifacts: TtsAudioArtifacts) -> None:
         nonlocal clock_seconds
         assert received_requests == 4
         assert not (output_directory / "speed_results.json").exists()
         assert not (output_directory / "generated.json").exists()
-        real_flush(artifacts)
         clock_seconds += 14.0
+        await real_flush(artifacts)
 
     monkeypatch.setattr(TtsAudioArtifacts, "flush", flush)
 
     async def speech(request: web.Request) -> web.Response:
         nonlocal clock_seconds, received_requests
-        assert not list(output_directory.glob("audio/*.wav"))
         payload = await request.json()
         assert payload["response_format"] == ("pcm" if stream else "wav")
         received_requests += 1
@@ -1623,7 +1622,6 @@ async def test_audio_persistence_is_outside_generation_timing(
         warmup=2,
         subtalker_dosample_ratio=0.5,
         disable_tqdm=True,
-        audio_artifact_max_bytes=2 * len(pcm_bytes if stream else wav_bytes),
     )
     samples = [replace(SEEDTTS_SAMPLE, sample_id=str(index)) for index in range(2)]
     try:
@@ -1634,12 +1632,6 @@ async def test_audio_persistence_is_outside_generation_timing(
         await server.cleanup()
     assert received_requests == 4
     assert results["summary"]["wall_clock_s"] == 2.0
-    assert (
-        results["config"]["audio_artifact_max_bytes"] == config.audio_artifact_max_bytes
-    )
-    assert results["summary"]["audio_artifact_peak_bytes"] == (
-        config.audio_artifact_max_bytes if save_audio else 0
-    )
     generated = json.loads((output_directory / "generated.json").read_text())
     for entry in generated:
         assert entry["is_success"]
@@ -1654,9 +1646,8 @@ async def test_audio_persistence_is_outside_generation_timing(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["budget", "write"])
-async def test_artifact_failure_does_not_publish_benchmark_results(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
+async def test_artifact_write_failure_does_not_publish_benchmark_results(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """An incomplete audio cohort must not publish speed or quality metadata."""
 
@@ -1688,44 +1679,27 @@ async def test_artifact_failure_does_not_publish_benchmark_results(
         collect_stream_outcomes=False,
         warmup=0,
         disable_tqdm=True,
-        audio_artifact_max_bytes=7 if failure == "budget" else 8,
     )
-    if failure == "write":
-        monkeypatch.setattr(wave, "open", open_audio)
-        expected_error = OSError
-    else:
-        expected_error = BufferError
-    with pytest.raises(expected_error):
+    monkeypatch.setattr(wave, "open", open_audio)
+    with pytest.raises(OSError, match="disk full"):
         await tts.run_tts_seedtts_benchmark(config, samples=[SEEDTTS_SAMPLE])
     assert not (tmp_path / "speed_results.json").exists()
     assert not (tmp_path / "generated.json").exists()
     assert not (tmp_path / "results.csv").exists()
 
 
-def test_audio_artifact_budget_replacement_and_pcm_frame_boundaries(
+@pytest.mark.asyncio
+async def test_audio_artifact_writes_pcm_frame_boundaries(
     tmp_path: Path,
 ) -> None:
-    """Repeated warmup IDs replace retained bytes; split PCM frames survive saving."""
-    artifacts = TtsAudioArtifacts(output_directory=tmp_path, maximum_bytes=8)
-    artifacts.stage("warmup", (bytes(8),), (4, 1, 2))
+    """Split PCM frames survive asynchronous WAV persistence."""
+    artifacts = TtsAudioArtifacts(output_directory=tmp_path)
     artifacts.stage("warmup", (b"a", b"bcd"), (4, 1, 2))
-    with pytest.raises(BufferError, match="audio-artifact-max-bytes"):
-        artifacts.stage("overflow", (bytes(5),))
     artifacts.stage("second", (bytes(4),), (4, 1, 2))
-    artifacts.flush()
+    await artifacts.flush()
     with wave.open(str(tmp_path / "warmup.wav"), "rb") as audio_file:
         assert audio_file.getnframes() == 2
         assert audio_file.readframes(2) == b"abcd"
-    assert not (tmp_path / "overflow.wav").exists()
-    assert artifacts.retained_bytes == 0
-    assert artifacts.peak_bytes == 8
-
-
-def test_cli_audio_artifact_budget_reaches_the_benchmark() -> None:
-    config = config_from_cli("--audio-artifact-max-bytes", "42")
-    assert config.audio_artifact_max_bytes == 42
-    with pytest.raises(ValueError, match="positive"):
-        TtsAudioArtifacts(output_directory=Path(config.output_dir), maximum_bytes=0)
 
 
 @pytest.mark.parametrize("stream", [False, True])
