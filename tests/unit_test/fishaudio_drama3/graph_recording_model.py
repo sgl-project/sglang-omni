@@ -144,56 +144,6 @@ class CountingFusedTowerLayers(FusedTowerLayers):
         )
 
 
-class AttentionBreak(Protocol):
-    def __call__(
-        self,
-        query: torch.Tensor,
-        key: torch.Tensor | None,
-        value: torch.Tensor | None,
-        output: torch.Tensor,
-        save_kv_cache: bool,
-        layer_id: int,
-        *,
-        use_mha_companion: bool,
-        key_value_num_tokens: int | None,
-    ) -> None: ...
-
-
-class CaptureBreakRecorder:
-    def __init__(self, attention_break: AttentionBreak) -> None:
-        self.attention_break = attention_break
-        self.layer_ids_by_token_count: dict[int, list[int]] = {}
-
-    def __call__(
-        self,
-        query: torch.Tensor,
-        key: torch.Tensor | None,
-        value: torch.Tensor | None,
-        output: torch.Tensor,
-        save_kv_cache: bool,
-        layer_id: int,
-        *,
-        use_mha_companion: bool,
-        key_value_num_tokens: int | None,
-    ) -> None:
-        if torch.cuda.is_current_stream_capturing():
-            self.layer_ids_by_token_count.setdefault(query.shape[0], []).append(
-                layer_id
-            )
-        else:
-            pass
-        self.attention_break(
-            query,
-            key,
-            value,
-            output,
-            save_kv_cache,
-            layer_id,
-            use_mha_companion=use_mha_companion,
-            key_value_num_tokens=key_value_num_tokens,
-        )
-
-
 class EndOfSpeechControlledLogits(nn.Module):
     """Wraps the logits processor: each row's eos logit comes from a fixed buffer.
 
