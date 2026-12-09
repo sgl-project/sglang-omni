@@ -76,7 +76,7 @@ func meetingASRSettings(c *ui.Context, state settingsMeetingViewState, actions s
 			for i, option := range state.Speakers.Options {
 				options[i] = option.Label
 			}
-			if ui.Select(c.Key("mt-speakers-sel"), &speakers, options).Label(i18n.T("Speaker labels")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
+			if ui.Select(c.Key("mt-speakers-sel"), &speakers, options).Label(i18n.T("Speaker labels in meetings")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
 				actions.setMeetingSpeakers(speakers == state.Speakers.Options[1].Label)
 			}
 		})

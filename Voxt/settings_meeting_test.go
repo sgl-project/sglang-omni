@@ -44,12 +44,12 @@ func TestMeetingSpeechSettings(t *testing.T) {
 	a.mvUI.setOpen = true
 	frames(tt)
 	const speakerGuidance = "Needs MOSS-Transcribe-Diarize, and Chinese or English as the spoken language."
-	click(t, tt, "Speaker labels")
+	click(t, tt, "Speaker labels in meetings")
 	click(t, tt, "On: Speaker 1–4 labels")
 	if !a.lib.settings.Get().Features.Meeting.Speakers || !has(tt, speakerGuidance) {
 		t.Fatalf("speaker labels: on %t, effects %q", a.lib.settings.Get().Features.Meeting.Speakers, tt.Texts())
 	}
-	click(t, tt, "Speaker labels")
+	click(t, tt, "Speaker labels in meetings")
 	click(t, tt, "Off: the fastest summary")
 	if a.lib.settings.Get().Features.Meeting.Speakers || !has(tt, "After it ends: the summary in about 20 s (19–27 s in the test).") {
 		t.Fatalf("speaker labels off: on %t, effects %q", a.lib.settings.Get().Features.Meeting.Speakers, tt.Texts())

@@ -408,7 +408,7 @@
             {
               "key": "clean.separate",
               "title": "Clean up each piece on its own",
-              "help": "How the pieces cleaned up while you speak, and a meeting's pieces corrected while it records, go to the language model.",
+              "help": "How the pieces cleaned up while you speak go to the language model. A meeting's pieces always go each on its own.",
               "kind": "switch",
               "default": "Default: off",
               "effects": [
