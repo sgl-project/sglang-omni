@@ -15,7 +15,7 @@ from pydantic import (
     TypeAdapter,
     field_validator,
 )
-from typing_extensions import Required, TypedDict
+from typing_extensions import NotRequired, Required, TypedDict
 
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
@@ -39,6 +39,7 @@ ToolChoice = Literal["auto", "none", "required"]
 class AudioFormat(TypedDict):
     type: str
     rate: int
+    channels: NotRequired[int]
 
 
 class PluginPortDict(TypedDict):
