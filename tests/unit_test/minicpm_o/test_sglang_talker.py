@@ -15,7 +15,7 @@ from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.common import release_kv_cache
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
-from sglang.srt.mem_cache.unified_cache.components import ComponentType
+from sglang.srt.mem_cache.static_kv_storage import StaticPoolShape, kv_storage_of
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.model_loader.utils import resolve_language_model
 from sglang.srt.session.session_controller import SessionController
@@ -306,6 +306,17 @@ class TalkerSessionScheduler:
             ),
             need_sort=False,
         )
+        storage = kv_storage_of(
+            self.req_to_token_pool,
+            self.token_to_kv_pool_allocator,
+            shape=StaticPoolShape(
+                has_window=False,
+                has_state=False,
+                token_capacity=self.token_to_kv_pool_allocator.size,
+                window=None,
+                checkpoint_interval=None,
+            ),
+        )
         self.tree_cache = UnifiedRadixCache(
             CacheInitParams(
                 disable=True,
@@ -314,7 +325,7 @@ class TalkerSessionScheduler:
                 page_size=1,
                 enable_kv_cache_events=False,
                 eviction_policy="lru",
-                tree_components=(ComponentType.FULL,),
+                tree_slots=storage.tree_slots(),
             )
         )
         self.session_controller = SessionController(self.tree_cache)
