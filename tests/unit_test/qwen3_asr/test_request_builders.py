@@ -18,6 +18,7 @@ from sglang_omni.models.qwen3_asr.audio_lengths import (
 )
 from sglang_omni.models.qwen3_asr.configuration_qwen3_asr import Qwen3ASRProcessor
 from sglang_omni.models.qwen3_asr.languages import resolve_language
+from sglang_omni.models.qwen3_asr.mrope_fast_path import all_degenerate
 from sglang_omni.models.qwen3_asr.request_builders import (
     Qwen3ASRRequestData,
     make_qwen3_asr_scheduler_adapters,
@@ -171,6 +172,7 @@ def test_speculative_verify_positions_support_partial_batches(
         multimodal_inputs=[request.multimodal_inputs for request in requests],
         spec_info=SimpleNamespace(positions=positions),
     )
+    assert all_degenerate(batch.multimodal_inputs)
 
     forward_batch.compute_spec_mrope_positions(SimpleNamespace(device="cpu"), batch)
 
@@ -843,6 +845,73 @@ def test_qwen3_asr_embedding_cache_miss_extracts_and_encodes(monkeypatch) -> Non
     assert feature_extractor.calls == 1
     assert encoder_service.encoded_feature is not None
     assert data.req.multimodal_inputs.mm_items[0].feature is None
+
+
+def test_qwen3_asr_cache_hit_keeps_the_placeholder_ids_of_the_miss(monkeypatch) -> None:
+    """The second send of an audio missed the prefix cache.
+
+    Its item is built without features on an encoder cache hit, and the placeholder ids
+    were derived from the features, so they differed from the ids of the first send.
+    """
+
+    class FeatureExtractor:
+        hop_length = 160
+
+        def __call__(self, *args, **kwargs):
+            return SimpleNamespace(
+                input_features=torch.zeros((1, 128, 100)),
+                attention_mask=torch.ones((1, 100), dtype=torch.long),
+            )
+
+    class EncoderService:
+        def __init__(self) -> None:
+            self.embedding: torch.Tensor | None = None
+
+        def lookup_cached_embedding(
+            self, audio_fingerprint: str, expected_tokens: int
+        ) -> torch.Tensor | None:
+            return self.embedding
+
+        def attach_embedding(self, item, embedding: torch.Tensor) -> None:
+            item.precomputed_embeddings = embedding
+            item.feature = None
+
+        def submit_item(self, item):
+            self.embedding = torch.zeros((item.num_audio_tokens, 4))
+            self.attach_embedding(item, self.embedding)
+            future: concurrent.futures.Future[torch.Tensor] = (
+                concurrent.futures.Future()
+            )
+            future.set_result(self.embedding)
+            return future
+
+    monkeypatch.setattr(
+        transcription,
+        "load_audio",
+        lambda source, **kwargs: np.zeros(16000, dtype=np.float32),
+    )
+    request_builder, _ = make_qwen3_asr_scheduler_adapters(
+        tokenizer=FakeTokenizer(),
+        max_new_tokens=32,
+        feature_extractor=FeatureExtractor(),
+        audio_encoder_service=EncoderService(),
+    )
+
+    def build(request_id: str) -> Qwen3ASRRequestData:
+        payload = StagePayload(
+            request_id=request_id,
+            request=OmniRequest(inputs={"audio_bytes": b"wav"}),
+            data={},
+        )
+        return unwrap_built(request_builder(payload))
+
+    first_send = build("req-first-send")
+    second_send = build("req-second-send")
+
+    assert second_send.req.multimodal_inputs.mm_items[0].precomputed_embeddings is (
+        first_send.req.multimodal_inputs.mm_items[0].precomputed_embeddings
+    )
+    assert second_send.prompt_token_ids == first_send.prompt_token_ids
 
 
 def test_qwen3_asr_cache_miss_waits_in_builder_when_asked(monkeypatch) -> None:

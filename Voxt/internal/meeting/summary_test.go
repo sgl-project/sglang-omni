@@ -32,12 +32,30 @@ func TestRenderSummaryPromptReplacesTranscriptAndSpeakerNames(t *testing.T) {
 	}
 	names := map[string]string{"s1": "Alex"}
 	record := meeting.TranscriptRecord(segs, names)
-	prompt := meeting.RenderSummaryPrompt("x {{USER_MAIN_LANGUAGE}} {{TRANSCRIPT_RECORD}}", "English", record)
+	prompt := meeting.RenderSummaryPrompt("x {{USER_MAIN_LANGUAGE}} {{TRANSCRIPT_RECORD}}", "English", record, 0)
 	if !strings.Contains(prompt, "Alex：hello") {
 		t.Fatalf("speaker name missing: %q", prompt)
 	}
 	if strings.Contains(prompt, "{{TRANSCRIPT_RECORD}}") {
 		t.Fatal("placeholder not replaced")
+	}
+	// A custom template too says who Me and Them are (由 Me 负责, 11-15).
+	if !strings.Contains(prompt, `write "you" in the user's main language`) {
+		t.Fatalf("no speakers rule: %q", prompt)
+	}
+}
+
+// #4026: the summary and follow-up prompts, a user's own template too, ask
+// for the instructions' words in the answer's language.
+func TestPromptsAskForOwnWords(t *testing.T) {
+	for name, p := range map[string]string{
+		"default":   meeting.RenderSummaryPrompt("", "Chinese", "我: 你好", 0),
+		"own":       meeting.RenderSummaryPrompt("Sum up {{TRANSCRIPT_RECORD}}", "Chinese", "我: 你好", 0),
+		"follow-up": meeting.RenderFollowUpSystem("Chinese", nil, "我: 你好"),
+	} {
+		if !strings.Contains(p, `write 会议记录 for "transcript", never the English word`) {
+			t.Errorf("%s prompt lacks the rule:\n%s", name, p)
+		}
 	}
 }
 
@@ -73,7 +91,7 @@ func TestSummaryWindows30000IntoThree(t *testing.T) {
 		b.WriteString(strings.Repeat("x", 90))
 		b.WriteString(".\n")
 	}
-	windows := meeting.SummaryWindows(b.String(), 12000)
+	windows := meeting.SummaryWindows(b.String(), 500) // 1500 words
 	if len(windows) != 3 {
 		t.Fatalf("want 3 windows got %d", len(windows))
 	}
@@ -85,8 +103,8 @@ func TestSummaryWindows30000IntoThree(t *testing.T) {
 }
 
 func TestGenerateSummaryHierarchicalCalls(t *testing.T) {
-	transcript := strings.Repeat("a", 11000) + "\n" + strings.Repeat("b", 11000) + "\n" + strings.Repeat("c", 11000)
-	if len(meeting.SummaryWindows(transcript, 12000)) != 3 {
+	transcript := strings.Repeat("a ", 2500) + "\n" + strings.Repeat("b ", 2500) + "\n" + strings.Repeat("c ", 2500)
+	if len(meeting.SummaryWindows(transcript, 0)) != 3 {
 		t.Fatal("setup: want three windows")
 	}
 	chat := &recordingChat{}

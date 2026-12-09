@@ -314,6 +314,7 @@ class SpeechHooks(BatchedSessionHooks):
         waveform: np.ndarray | None,
         *,
         text: str,
+        delegates: list[str],
         end_of_turn: bool,
         is_speech_cut: bool,
         eos: bool,
@@ -346,6 +347,7 @@ class SpeechHooks(BatchedSessionHooks):
                     ),
                     model_end_of_turn=end_of_turn,
                     is_speech_cut=is_speech_cut,
+                    delegates=delegates,
                 ),
                 eos=eos,
                 turn=state.turn,
@@ -376,6 +378,7 @@ class SpeechHooks(BatchedSessionHooks):
                     append,
                     waveform,
                     text="",
+                    delegates=[],
                     end_of_turn=True,
                     is_speech_cut=True,
                     eos=False,
@@ -397,6 +400,7 @@ class SpeechHooks(BatchedSessionHooks):
                 appends[index],
                 waveform,
                 text=talker_result["text"],
+                delegates=talker_result["delegates"],
                 end_of_turn=is_turn_end[index],
                 is_speech_cut=talker_result["is_speech_cut"],
                 eos=appends[index].chunk.eos,
@@ -443,6 +447,7 @@ def create_perception_scheduler(
     max_open_sessions: int = DEFAULT_MAX_SESSIONS,
     batch_sessions: bool,
 ) -> SessionScheduler:
+    register_minicpm_o_hf_config()
     device = str(resolve_concrete_device(device, gpu_id))
     tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
     encoder = MiniCPMOAudioEncoder(model_path, device=device, dtype=dtype)
@@ -517,7 +522,7 @@ def create_thinker_scheduler(
             pass
         _, cache_dtype = configure_kv_cache_dtype(
             server_args_kv_cache_dtype=cache_format,
-            model=None,
+            quant_config=None,
             model_dtype=model_dtype,
             is_draft_worker=False,
             is_dflash=False,

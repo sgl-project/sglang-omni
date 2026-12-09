@@ -4,16 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 const (
 	VarTranscriptRecord = "{{TRANSCRIPT_RECORD}}"
-	summaryWindowMax    = 12000
+	// VarSummaryChars is the summary's length limit in characters, set by
+	// how long the meeting ran (SummaryChars).
+	VarSummaryChars    = "{{SUMMARY_CHARS}}"
+	summaryWindowWords = 3000 // a summary window's most words (compose.Words), when the whole meeting does not fit
+	wholeMeeting       = 1 << 30
 )
 
 // DefaultSummaryPrompt is the built-in meeting summary template (Voxt 1.x en-transcript-summary.txt).
@@ -27,7 +34,7 @@ Transcript:
 
 When generating the summary, please adhere to the following specifications:
 1. Regardless of the language used in the transcript, the final summary must be output in the user's main language.
-2. The main body of the summary should be within 1200 characters (for Chinese) or maintain equivalent conciseness (for non-Chinese languages), prioritizing efficiency over mere character count.
+2. The main body of the summary should be within {{SUMMARY_CHARS}} characters (for Chinese) or maintain equivalent conciseness (for non-Chinese languages), prioritizing efficiency over mere character count.
 3. Prioritize extracting the following content:
    - Context and background
    - Key discussion points and notable viewpoints
@@ -35,7 +42,7 @@ When generating the summary, please adhere to the following specifications:
    - Risks, blockers, and unresolved issues
    - Follow-up items that still need attention
 4. If there are explicit or strongly implied to-do tasks in the transcript, include them in the "todo_list" field of the JSON.
-5. Strictly base on the content of the transcript; do not fabricate any unmentioned facts. If information is insufficient, use conservative expressions.
+5. Strictly base on the content of the transcript; do not fabricate any unmentioned facts. If information is insufficient, use conservative expressions. When a speaker corrects themselves ("ten, no, twenty"), take what they said last: a self-correction is not a disagreement.
 6. The title should be brief and accurately summarize the transcript theme.
 7. Translation rules:
    - Non-user-main-language content in the transcript must be translated into the user's main language.
@@ -141,8 +148,10 @@ func SpeakerLabel(speaker string, names map[string]string) string {
 	case "":
 		return "Them"
 	default:
-		if len(speaker) == 2 && speaker[0] == 's' && speaker[1] >= '1' && speaker[1] <= '4' {
-			return fmt.Sprintf("Speaker %c", speaker[1])
+		if n, ok := strings.CutPrefix(speaker, "s"); ok {
+			if _, err := strconv.Atoi(n); err == nil {
+				return "Speaker " + n
+			}
 		}
 		return speaker
 	}
@@ -161,8 +170,17 @@ func TranscriptRecord(segs []Segment, names map[string]string) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
-// RenderSummaryPrompt fills template variables for a summary request.
-func RenderSummaryPrompt(template, mainLanguage, transcriptRecord string) string {
+// SummaryChars is the summary's length limit for a meeting that ran
+// length: 1200 characters per 20 minutes, from 1200 to 3600. Offline, a
+// 60-minute meeting held to 1200 kept 68 of 120 key points, at 3600 it
+// kept 89, with the first words as soon (behavior.md 5.31c).
+func SummaryChars(length time.Duration) int {
+	return min(max(int(length.Minutes()/20*12)*100, 1200), 3600)
+}
+
+// RenderSummaryPrompt fills template variables for a summary request;
+// chars is the length limit for {{SUMMARY_CHARS}} (0: the shortest).
+func RenderSummaryPrompt(template, mainLanguage, transcriptRecord string, chars int) string {
 	if strings.TrimSpace(template) == "" {
 		template = DefaultSummaryPrompt
 	}
@@ -172,99 +190,39 @@ func RenderSummaryPrompt(template, mainLanguage, transcriptRecord string) string
 	} else {
 		out = strings.ReplaceAll(out, asr.VarUserMainLanguage, strings.TrimSpace(mainLanguage))
 	}
+	out = strings.ReplaceAll(out, VarSummaryChars, strconv.Itoa(max(chars, SummaryChars(0))))
 	if strings.Contains(out, VarTranscriptRecord) {
 		out = strings.ReplaceAll(out, VarTranscriptRecord, transcriptRecord)
 	} else {
 		out += "\n\nTranscript:\n" + transcriptRecord
 	}
-	return strings.TrimSpace(out)
+	// The labels are the transcript's, not words for the summary: a
+	// Chinese summary said 由 Me 负责 (11-15).
+	return strings.TrimSpace(out) + "\n\n" + summarySpeakers + "\n\n" + OwnWordsRule
 }
 
-// SummaryWindows splits a long transcript for hierarchical summary (default 12000 runes per window).
-func SummaryWindows(text string, maxRunes int) []string {
-	if maxRunes <= 0 {
-		maxRunes = summaryWindowMax
-	}
+// summarySpeakers says who the transcript's labels are, after any template.
+const summarySpeakers = `Speakers: in the transcript, "Me" is the user, who recorded the meeting, and "Them" is the other side. In the summary and the to-dos, write "you" in the user's main language for the user (你 in Chinese) and "the other side" (对方 in Chinese) for Them; never write the labels Me or Them.`
+
+// OwnWordsRule keeps the instructions' English out of an answer in another
+// language: a Chinese summary wrote "transcript 中未提及" (#4026). It
+// follows every template, the user's own too.
+const OwnWordsRule = `Write the answer entirely in its language, words taken from these instructions too: in a Chinese answer, write 会议记录 for "transcript", never the English word. Names and terms keep the spelling they have in the transcript.`
+
+// SummaryWindows cuts a long transcript into windows of at most maxWords
+// words (0: summaryWindowWords) as a dictation's long text is cut into
+// parts (compose.PiecesOf): at lines, about as long as each other, a line
+// longer than a window at its sentences.
+func SummaryWindows(text string, maxWords int) []string {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil
 	}
-	paragraphs := strings.Split(text, "\n")
-	var chunks []string
-	for _, p := range paragraphs {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		if len([]rune(p)) > maxRunes {
-			chunks = append(chunks, splitLongText(p, maxRunes)...)
-			continue
-		}
-		chunks = append(chunks, p)
-	}
-	if len(chunks) == 0 {
-		return splitLongText(text, maxRunes)
-	}
 	var out []string
-	var cur string
-	for _, p := range chunks {
-		candidate := p
-		if cur != "" {
-			candidate = cur + "\n" + p
-		}
-		if len([]rune(candidate)) > maxRunes {
-			if cur != "" {
-				out = append(out, cur)
-			}
-			cur = p
-			continue
-		}
-		cur = candidate
-	}
-	if cur != "" {
-		out = append(out, cur)
+	for _, p := range compose.PiecesOf(text, settings.Or(maxWords, summaryWindowWords)) {
+		out = append(out, p.Text)
 	}
 	return out
-}
-
-func splitLongText(text string, max int) []string {
-	runes := []rune(text)
-	if len(runes) <= max {
-		return []string{text}
-	}
-	var out []string
-	for len(runes) > max {
-		cut := max
-		best := -1
-		scanFrom := cut
-		if scanFrom > max/2 {
-			scanFrom = max / 2
-		}
-		for i := cut; i > scanFrom; i-- {
-			if isSentenceBreak(runes[i-1]) {
-				best = i
-				break
-			}
-		}
-		if best > 0 {
-			cut = best
-		}
-		out = append(out, strings.TrimSpace(string(runes[:cut])))
-		runes = []rune(strings.TrimSpace(string(runes[cut:])))
-	}
-	if len(runes) > 0 {
-		out = append(out, string(runes))
-	}
-	return out
-}
-
-func isSentenceBreak(r rune) bool {
-	switch r {
-	case '.', '!', '?', '。', '！', '？', '\n':
-		return true
-	default:
-		return false
-	}
 }
 
 // ParseSummary decodes model output (JSON, fenced JSON, or plain text body).
@@ -292,12 +250,9 @@ func ParseSummary(raw string) (Summary, error) {
 	return Summary{Title: "Transcript Summary", Body: body, GeneratedAt: time.Now()}, nil
 }
 
-type summaryPayload struct {
-	TranscriptSummary *struct {
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		Content string `json:"content"`
-	} `json:"transcript_summary"`
+// summaryBlock is the summary a model nests under "transcript_summary";
+// some put the to-dos in there too.
+type summaryBlock struct {
 	Title     string   `json:"title"`
 	Body      string   `json:"body"`
 	Content   string   `json:"content"`
@@ -306,40 +261,25 @@ type summaryPayload struct {
 	Todos     []string `json:"todos"`
 }
 
+type summaryPayload struct {
+	TranscriptSummary *summaryBlock `json:"transcript_summary"`
+	summaryBlock
+}
+
 func summaryFromPayload(p summaryPayload) Summary {
 	block := p.TranscriptSummary
-	title := pickText(blockTitle(block), p.Title)
-	body := pickText(blockBody(block), p.Body, p.Content)
-	todos := p.TodoList
-	if len(todos) == 0 {
-		todos = p.TodoItems
+	if block == nil {
+		block = &summaryBlock{}
 	}
-	if len(todos) == 0 {
-		todos = p.Todos
+	title := pickText(block.Title, p.Title)
+	body := pickText(block.Content, block.Body, p.Body, p.Content)
+	var todos []string
+	for _, list := range [][]string{p.TodoList, p.TodoItems, p.Todos, block.TodoList, block.TodoItems, block.Todos} {
+		if todos = cleanTodos(list); len(todos) > 0 {
+			break
+		}
 	}
-	return Summary{Title: title, Body: body, Todos: cleanTodos(todos)}
-}
-
-func blockTitle(b *struct {
-	Title   string `json:"title"`
-	Body    string `json:"body"`
-	Content string `json:"content"`
-}) string {
-	if b == nil {
-		return ""
-	}
-	return strings.TrimSpace(b.Title)
-}
-
-func blockBody(b *struct {
-	Title   string `json:"title"`
-	Body    string `json:"body"`
-	Content string `json:"content"`
-}) string {
-	if b == nil {
-		return ""
-	}
-	return pickText(b.Content, b.Body)
+	return Summary{Title: title, Body: body, Todos: todos}
 }
 
 func pickText(parts ...string) string {
@@ -351,10 +291,14 @@ func pickText(parts ...string) string {
 	return ""
 }
 
+// cleanTodos drops empty and repeated to-dos: a model caught in a loop
+// wrote one to-do 115 times in a 60-minute summary.
 func cleanTodos(in []string) []string {
 	var out []string
+	seen := map[string]bool{}
 	for _, t := range in {
-		if s := strings.TrimSpace(t); s != "" {
+		if s := strings.TrimSpace(t); s != "" && !seen[s] {
+			seen[s] = true
 			out = append(out, s)
 		}
 	}
@@ -373,12 +317,16 @@ func normalizeSummaryPayload(text string) string {
 			t = strings.TrimSpace(strings.Join(lines, "\n"))
 		}
 	}
-	if j := extractJSONObject(t); j != "" {
+	// Only JSON replaces the text: prose that mentions {braces} stays whole.
+	if j := extractJSONObject(t); j != "" && json.Valid([]byte(j)) {
 		return j
 	}
 	return t
 }
 
+// extractJSONObject returns the first {…} object in text. A model may
+// leave the last braces out ("flash" models do): an object still open at
+// the end of the text, outside a string, is closed.
 func extractJSONObject(text string) string {
 	start := strings.IndexByte(text, '{')
 	if start < 0 {
@@ -416,6 +364,9 @@ func extractJSONObject(text string) string {
 			}
 		}
 	}
+	if depth > 0 && !inString {
+		return strings.TrimRight(text[start:], " \t\r\n,") + strings.Repeat("}", depth)
+	}
 	return ""
 }
 
@@ -426,74 +377,107 @@ type SummaryChat interface {
 
 // GenerateSummary runs a hierarchical summary over transcriptRecord (Voxt 1.x flow).
 func GenerateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string) (Summary, error) {
+	return generateSummary(ctx, chat, template, mainLanguage, transcriptRecord, summaryWindowWords, 1, 0, nil)
+}
+
+// generateSummary is GenerateSummary with windows of at most window words
+// (settings.MeetingTuning.SummaryWindowWords), together of a round's
+// requests at once (Config.together): each window is summarised on its
+// own, then the summaries are joined, round after round, into one.
+// draft, when set, gets the answer so far of a round of one request: the
+// summary itself. chars is the summary's length limit (SummaryChars); the
+// windows and the joining rounds before the last write the shortest.
+func generateSummary(ctx context.Context, chat SummaryChat, template, mainLanguage, transcriptRecord string, window, together, chars int, draft func(text string)) (Summary, error) {
 	if chat == nil {
 		return Summary{}, fmt.Errorf("meeting: no language model")
 	}
-	transcriptRecord = strings.TrimSpace(transcriptRecord)
-	if transcriptRecord == "" {
-		return Summary{}, fmt.Errorf("meeting: empty transcript")
-	}
-	units := SummaryWindows(transcriptRecord, summaryWindowMax)
+	units := SummaryWindows(strings.TrimSpace(transcriptRecord), window)
 	if len(units) == 0 {
 		return Summary{}, fmt.Errorf("meeting: empty transcript")
 	}
-	for {
-		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units)
+	for joining := false; ; joining = true {
+		outputs, err := summarizeWindowGroup(ctx, chat, template, mainLanguage, units, window, together, chars, joining, draft)
 		if err != nil {
 			return Summary{}, err
 		}
 		if len(outputs) == 1 {
 			return ParseSummary(outputs[0])
 		}
+		// At most half a window each, so two summaries share a request and
+		// every round halves them: a long summary in a small window would
+		// otherwise stay alone in its request round after round.
+		most := max(window/2, 1)
 		units = make([]string, len(outputs))
 		for i, o := range outputs {
-			r := []rune(strings.TrimSpace(o))
-			if len(r) > 4000 {
-				r = r[:4000]
-			}
-			units[i] = string(r)
+			units[i] = compose.Head(summaryPart(i, o), most)
 		}
 	}
 }
 
-func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string) ([]string, error) {
-	groups := groupSummaryUnits(units, summaryWindowMax)
-	out := make([]string, 0, len(groups))
-	for _, group := range groups {
-		chunk := strings.Join(group, "\n\n")
-		prompt := RenderSummaryPrompt(template, mainLanguage, chunk)
-		resp, err := chat.Chat(ctx, llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}})
+// summaryJoin goes before the prompt of a joining round. Given the parts'
+// summaries as JSON in place of a transcript, the model answered with the
+// last one nearly as it was, and a window of one sentence became the
+// meeting's summary (3 of 7 runs on a 60-minute meeting).
+const summaryJoin = "The transcript below is not a conversation: it is the summaries of consecutive parts of one meeting, in order. Write the summary of the whole meeting from all of the parts, giving each its due, following these instructions.\n\n"
+
+// summaryPart is a part's summary as plain text for a joining round.
+func summaryPart(i int, output string) string {
+	s, err := ParseSummary(output)
+	if err != nil {
+		return fmt.Sprintf("Part %d:\n%s", i+1, output)
+	}
+	text := fmt.Sprintf("Part %d: %s\n%s", i+1, s.Title, s.Body)
+	if len(s.Todos) > 0 {
+		text += "\nTo-dos:\n- " + strings.Join(s.Todos, "\n- ")
+	}
+	return text
+}
+
+func summarizeWindowGroup(ctx context.Context, chat SummaryChat, template, mainLanguage string, units []string, window, together, chars int, joining bool, draft func(string)) ([]string, error) {
+	groups := groupSummaryUnits(units, window)
+	if len(groups) > 1 {
+		chars = 0 // a window's summary: the meeting's length is for the last round
+	}
+	out := make([]string, len(groups))
+	errs := make([]error, len(groups))
+	llm.Together(len(groups), together, func(i int) {
+		prompt := RenderSummaryPrompt(template, mainLanguage, strings.Join(groups[i], "\n\n"), chars)
+		if joining {
+			prompt = summaryJoin + prompt
+		}
+		req := llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}}
+		if draft != nil && len(groups) == 1 {
+			var soFar strings.Builder
+			req.OnDelta = func(d string) {
+				soFar.WriteString(d)
+				draft(soFar.String())
+			}
+		}
+		resp, err := chat.Chat(ctx, req)
+		out[i], errs[i] = strings.TrimSpace(resp.Text), err
+	})
+	for _, err := range errs {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, strings.TrimSpace(resp.Text))
 	}
 	return out, nil
 }
 
 func groupSummaryUnits(units []string, limit int) [][]string {
-	var groups [][]string
-	var cur []string
-	curCount := 0
-	for _, u := range units {
-		bounded := u
-		if len([]rune(bounded)) > limit {
-			bounded = string([]rune(bounded)[:limit])
-		}
-		added := len([]rune(bounded))
-		if len(cur) > 0 {
-			added += 2
-		}
-		if len(cur) > 0 && curCount+added > limit {
-			groups = append(groups, cur)
-			cur = nil
-			curCount = 0
-		}
-		cur = append(cur, bounded)
-		curCount += added
+	sizes := make([]int, len(units))
+	for i, u := range units {
+		sizes[i] = compose.Words(u)
 	}
-	if len(cur) > 0 {
-		groups = append(groups, cur)
+	var groups [][]string
+	for _, k := range compose.Batches(sizes, limit) { // as a meeting's correction groups its lines
+		groups, units = append(groups, units[:k]), units[k:]
 	}
 	return groups
+}
+
+// partialSummary is the title and text of a summary the model is still
+// writing: the JSON's "title" and "content" strings so far, even unclosed.
+func partialSummary(text string) Summary {
+	return Summary{Title: compose.PartialField(text, "title"), Body: compose.PartialField(text, "content")}
 }

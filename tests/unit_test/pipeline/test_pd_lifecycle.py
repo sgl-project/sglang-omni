@@ -4,29 +4,50 @@
 import asyncio
 import queue
 import threading
+from collections import deque
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 import torch
+from sglang.srt.disaggregation.mode import DisaggregationMode
+from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
+from sglang.srt.managers.scheduler_components.batch_result_processor import (
+    SchedulerBatchResultProcessor,
+)
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    KeyedReqList,
+    ListKind,
+    move,
+)
+from sglang.srt.managers.scheduler_components.request_retirer import RequestRetirer
 from sglang.srt.mem_cache.allocator.swa import (
     PureSWATokenToKVPoolAllocator,
     SWATokenToKVPoolAllocator,
 )
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
-from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool, ReqToTokenPool
+from sglang.srt.mem_cache.memory_pool import (
+    HybridReqToTokenPool,
+    MHATokenToKVPool,
+    ReqToTokenPool,
+)
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.runtime_context import get_context
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.comm import KVPageTransfer
 from sglang_omni.scheduling import pd_utils
 from sglang_omni.scheduling.message import OutgoingMessage
-from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.omni_scheduler import NoOpGrammarManager, OmniScheduler
 from sglang_omni.scheduling.pd_scheduler import (
     OmniDecodeScheduler,
     OmniPrefillScheduler,
@@ -60,7 +81,17 @@ def test_real_allocator_free_cannot_restore_a_concurrent_reservation(
 ):
     from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 
-    allocator = TokenToKVPoolAllocator(4, torch.float32, "cpu", None, False)
+    kv_pool = MHATokenToKVPool(
+        size=4,
+        page_size=1,
+        dtype=torch.float32,
+        head_num=1,
+        head_dim=8,
+        layer_num=1,
+        device="cpu",
+        enable_memory_saver=False,
+    )
+    allocator = TokenToKVPoolAllocator(4, torch.float32, "cpu", kv_pool, False)
     holder = SimpleNamespace(token_to_kv_pool_allocator=allocator)
     serialize_kv_allocator(allocator)
     assert type(holder.token_to_kv_pool_allocator) is TokenToKVPoolAllocator
@@ -107,6 +138,69 @@ def test_real_allocator_free_cannot_restore_a_concurrent_reservation(
     assert sorted(live.tolist() + remaining.tolist()) == [1, 2, 3, 4]
 
 
+@pytest.fixture
+def kv_release_server_args() -> Iterator[None]:
+    with get_context().override_server_args(
+        speculative_algorithm=None, strip_thinking_cache=False
+    ):
+        yield
+
+
+def bind_request_retirer(scheduler: OmniScheduler) -> None:
+    scheduler.request_retirer = RequestRetirer(
+        tree_cache=scheduler.tree_cache,
+        beam_coordinator=SimpleNamespace(retire_group=lambda req: None),
+        hisparse_coordinator=None,
+        uocr_runtime=None,
+        send_abort_output=lambda abort_req, req: None,
+        stream_output=lambda reqs, return_logprob: None,
+    )
+
+
+def bind_real_kv_pools(scheduler: OmniScheduler) -> None:
+    scheduler.req_to_token_pool = ReqToTokenPool(
+        2, 32, "cpu", enable_memory_saver=False
+    )
+    scheduler.token_to_kv_pool_allocator = TokenToKVPoolAllocator(
+        8, torch.float32, "cpu", None, False
+    )
+    scheduler.tree_cache = UnifiedRadixCache(
+        CacheInitParams(
+            True,
+            scheduler.req_to_token_pool,
+            scheduler.token_to_kv_pool_allocator,
+            1,
+            tree_slots=tree_slots_of((ComponentType.FULL,)),
+        )
+    )
+    bind_request_retirer(scheduler)
+
+
+def bind_request_lists(scheduler: OmniScheduler) -> None:
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    scheduler.grammar_manager = NoOpGrammarManager()
+    scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    scheduler.prefill_launched_reqs = KeyedReqList(ListKind.PREFILL_LAUNCHED)
+    scheduler.running_reqs = KeyedReqList(ListKind.DECODING)
+    scheduler.disagg_prefill_bootstrap_queue = None
+    scheduler.disagg_prefill_transfer_queue = IndexedReqList(ListKind.PD_SENDING)
+    scheduler.dllm_config = None
+    scheduler.disagg_decode_prealloc_queue = None
+    scheduler.disagg_decode_transfer_queue = None
+    scheduler.hisparse_coordinator = None
+    scheduler.uocr_runtime = None
+    scheduler.deferred_responses = None
+    scheduler.decode_offload_manager = None
+
+
+def holding_list_kinds(scheduler: OmniScheduler, req: Req) -> list[ListKind]:
+    return [
+        kind
+        for kind, request_list in scheduler.request_lists().items()
+        if req in request_list
+    ]
+
+
 def test_prefill_ack_releases_once_on_the_scheduler_thread(monkeypatch):
     scheduler = object.__new__(OmniPrefillScheduler)
     scheduler.pd_due_releases = queue.SimpleQueue()
@@ -115,8 +209,10 @@ def test_prefill_ack_releases_once_on_the_scheduler_thread(monkeypatch):
         is_empty=lambda: True, batch_is_full=False
     )
     released = []
-    scheduler.release_request_kv_cache = lambda req: released.append(
-        (req, threading.get_ident())
+    scheduler.request_retirer = SimpleNamespace(
+        release=lambda req, *, checkpoint: released.append(
+            (req, checkpoint, threading.get_ident())
+        )
     )
     monkeypatch.setattr(OmniScheduler, "get_next_batch_to_run", lambda self: None)
     monkeypatch.setattr(_Upstream, "is_fully_idle", lambda self, **kwargs: True)
@@ -130,7 +226,7 @@ def test_prefill_ack_releases_once_on_the_scheduler_thread(monkeypatch):
     assert scheduler.is_fully_idle() is False
     scheduler.get_next_batch_to_run()
     scheduler.get_next_batch_to_run()
-    assert released == [(req, threading.get_ident())]
+    assert released == [(req, False, threading.get_ident())]
     assert scheduler.is_fully_idle() is True
 
 
@@ -164,7 +260,8 @@ def prefill_scheduler_for_handoff(*, request_finished_callback=None):
     scheduler.pd_partner_stage = "decode"
     scheduler.pd_due_releases = queue.SimpleQueue()
     scheduler.pd_outstanding_releases = set()
-    scheduler.req_to_token_pool = ReqPool()
+    bind_real_kv_pools(scheduler)
+    bind_request_lists(scheduler)
     scheduler.outbox = queue.Queue()
     scheduler.is_entry_rank = True
     scheduler.request_finished_callback = request_finished_callback
@@ -176,23 +273,27 @@ def prefill_scheduler_for_handoff(*, request_finished_callback=None):
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.aborted_request_ids = set()
-    scheduler.release_request_kv_cache = Mock()
     return scheduler
 
 
 def prefill_handoff_batch(scheduler):
     req = prefill_req()
     scheduler.req_to_token_pool.alloc([req])
-    scheduler.req_to_token_pool.req_to_token[req.kv.req_pool_idx, :3] = torch.tensor(
-        [1, 2, 3]
+    scheduler.req_to_token_pool.write(
+        (req.kv.req_pool_idx, slice(0, 3)),
+        scheduler.token_to_kv_pool_allocator.alloc(3),
     )
-    batch = SimpleNamespace(reqs=[req], batch_is_full=True)
+    req.kv.kv_allocated_len = 3
+    req.kv.kv_committed_len = 3
+    move([req], scheduler.prefill_launched_reqs)
+    batch = SimpleNamespace(reqs=[req], batch_is_full=True, chunked_req=None)
     scheduler.first_emit_done.add(req.rid)
     scheduler.prefill_start_done.add(req.rid)
     scheduler.prefill_end_done.add(req.rid)
     return req, batch
 
 
+@pytest.mark.usefixtures("kv_release_server_args")
 def test_prefill_handoff_runs_terminal_cleanup_and_closes_bookkeeping(
     monkeypatch,
 ) -> None:
@@ -216,7 +317,8 @@ def test_prefill_handoff_runs_terminal_cleanup_and_closes_bookkeeping(
     assert message.data.source_page_indices == (1, 2, 3)
     finished_callback.assert_called_once_with(req.rid)
     model_path_end.assert_called_once_with(req.rid, status="success")
-    scheduler.release_request_kv_cache.assert_not_called()
+    assert holding_list_kinds(scheduler, req) == [ListKind.PD_SENDING]
+    assert scheduler.token_to_kv_pool_allocator.available_size() == 5
     assert scheduler.is_fully_idle() is False
     assert req.omni_data is None
     assert req.rid in scheduler.completed_request_ids
@@ -226,7 +328,15 @@ def test_prefill_handoff_runs_terminal_cleanup_and_closes_bookkeeping(
     assert batch.reqs == []
     assert not batch.batch_is_full
 
+    message.data.lease.release()
+    scheduler.drain_due_releases()
+    assert holding_list_kinds(scheduler, req) == []
+    assert scheduler.token_to_kv_pool_allocator.available_size() == 8
+    assert scheduler.req_to_token_pool.available_size() == 2
+    assert scheduler.is_fully_idle() is True
 
+
+@pytest.mark.usefixtures("kv_release_server_args")
 def test_prefill_handoff_cleanup_failure_emits_error_and_releases_kv(
     monkeypatch,
 ) -> None:
@@ -252,7 +362,9 @@ def test_prefill_handoff_cleanup_failure_emits_error_and_releases_kv(
     assert scheduler.outbox.empty()
     finished_callback.assert_called_once_with(req.rid)
     model_path_end.assert_called_once_with(req.rid, status="error")
-    scheduler.release_request_kv_cache.assert_called_once_with(req)
+    assert holding_list_kinds(scheduler, req) == []
+    assert scheduler.token_to_kv_pool_allocator.available_size() == 8
+    assert scheduler.req_to_token_pool.available_size() == 2
     assert scheduler.is_fully_idle() is True
     assert req.omni_data is None
     assert req.rid in scheduler.completed_request_ids
@@ -268,12 +380,12 @@ def test_a_failing_release_does_not_strand_the_rest_of_the_queue(monkeypatch):
     released = []
     monkeypatch.setattr(_Upstream, "is_fully_idle", lambda self, **kwargs: True)
 
-    def release(req):
+    def release(req, *, checkpoint):
         if req.rid == "bad":
             raise RuntimeError("release failed")
         released.append(req.rid)
 
-    scheduler.release_request_kv_cache = release
+    scheduler.request_retirer = SimpleNamespace(release=release)
     for rid in ("first", "bad", "last"):
         scheduler.pd_outstanding_releases.add(rid)
         scheduler.pd_due_releases.put(SimpleNamespace(rid=rid))
@@ -334,7 +446,7 @@ def decode_scheduler():
     scheduler.aborted_request_ids = set()
     scheduler.req_to_token_pool = ReqPool()
     scheduler.token_to_kv_pool_allocator = KVAllocator()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.outbox = queue.Queue()
     scheduler.decode_offload_manager = None
     scheduler.pd_receiver = DecodeKVReceiver(
@@ -347,34 +459,87 @@ def decode_scheduler():
     return scheduler
 
 
+@pytest.mark.usefixtures("kv_release_server_args")
 def test_decode_kv_remains_live_across_ownership_transitions(monkeypatch):
-    scheduler = decode_scheduler()
-    scheduler.req_to_token_pool.capacity = 0
-    released = []
-    scheduler.release_request_kv_cache = lambda req: released.append(
-        (req.rid, threading.get_ident())
-    )
     monkeypatch.setattr(
         _Upstream,
         "is_fully_idle",
         lambda self, **kwargs: not self.waiting_queue,
     )
-
-    def abort(self, request_id, **kwargs):
-        self.aborted_request_ids.add(request_id)
-        self.waiting_queue = [
-            req for req in self.waiting_queue if req.rid != request_id
-        ]
-
-    monkeypatch.setattr(OmniScheduler, "abort", abort)
-    monkeypatch.setattr(
-        _Upstream,
-        "get_next_disagg_decode_batch_to_run",
-        lambda self, running_batch: SimpleNamespace(
-            running_batch=None, batch_to_run=None
-        ),
-        raising=False,
+    scheduler = decode_scheduler()
+    bind_real_kv_pools(scheduler)
+    bind_request_lists(scheduler)
+    request_pool = scheduler.req_to_token_pool
+    allocator = scheduler.token_to_kv_pool_allocator
+    scheduler.pd_receiver = DecodeKVReceiver(
+        pool_id="decode:kv",
+        allocator=allocator,
+        admissions=scheduler.pd_admissions,
+        resume_schema="test-v1",
+        lifecycle_lock=scheduler.pd_lifecycle_lock,
     )
+    scheduler.session_bridge = None
+    scheduler.scheduler_thread_id = None
+    scheduler.enable_overlap = False
+    scheduler.request_admission_lock = threading.RLock()
+    scheduler.aborted_request_id_order = deque()
+    scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
+    scheduler.cur_batch = None
+    scheduler.last_batch = None
+    scheduler.decode_batch_states = {}
+    scheduler.previous_pending_decode = None
+    scheduler.async_pending = None
+    scheduler.result_queue = deque()
+    scheduler.pending_request_builds = {}
+    scheduler.early_request_builds = False
+    scheduler.pending_request_admissions = {}
+    scheduler.backlogged_request_build_payloads = deque()
+    scheduler.abort_callback = None
+    scheduler.pending_stream_ingress = {}
+    scheduler.deferred_request_payloads = {}
+    scheduler.dirty_deferred_request_ids = set()
+    scheduler.first_emit_done = set()
+    scheduler.prefill_start_done = set()
+    scheduler.prefill_end_done = set()
+    scheduler.inbox = queue.Queue()
+    scheduler.scheduler_stage_metrics = None
+    scheduler.enable_priority_scheduling = False
+    scheduler.max_running_requests = 2
+    scheduler.model_config = SimpleNamespace(vocab_size=128, is_encoder_decoder=False)
+    scheduler.spec_algorithm = SpeculativeAlgorithm.NONE
+    scheduler.kv_checksum_computer = None
+    scheduler.ngram_embedding_manager = SimpleNamespace(
+        prepare_for_forward=lambda batch, chunked_req: None
+    )
+    scheduler.future_map = SimpleNamespace(
+        stash=lambda request_pool_indices, payload: None
+    )
+    scheduler.dp_attn_adapter = SimpleNamespace(
+        maybe_prepare_mlp_sync_batch=lambda batch: batch
+    )
+    streamed = []
+    scheduler.batch_result_processor = SimpleNamespace(
+        process_batch_result_prebuilt=partial(
+            SchedulerBatchResultProcessor.process_batch_result_prebuilt,
+            SimpleNamespace(
+                disaggregation_mode=DisaggregationMode.DECODE,
+                token_to_kv_pool_allocator=allocator,
+                request_retirer=scheduler.request_retirer,
+                output_streamer=SimpleNamespace(
+                    stream_output=lambda reqs, return_logprob: streamed.extend(reqs)
+                ),
+            ),
+        )
+    )
+    released = []
+    release = scheduler.request_retirer.release
+
+    def release_on_thread(req, *, checkpoint):
+        released.append((req.rid, threading.get_ident()))
+        release(req, checkpoint=checkpoint)
+
+    scheduler.request_retirer.release = release_on_thread
+    free_slots = allocator.available_size()
 
     assert scheduler.is_fully_idle() is True
     message = make_message()
@@ -384,11 +549,12 @@ def test_decode_kv_remains_live_across_ownership_transitions(monkeypatch):
 
     scheduler.pd_receiver.commit(message, destination)
     assert scheduler.is_fully_idle() is False
+    held_rows = request_pool.alloc_rows(2)
     scheduler.drain_decode_admissions()
     assert scheduler.outbox.empty()
     assert scheduler.is_fully_idle() is False
 
-    scheduler.req_to_token_pool.capacity = 4
+    request_pool.free_rows(held_rows)
     scheduler.drain_decode_admissions()
     assert [req.rid for req in scheduler.waiting_queue] == ["request-1"]
     assert scheduler.outbox.get_nowait().type == "admitted"
@@ -396,37 +562,65 @@ def test_decode_kv_remains_live_across_ownership_transitions(monkeypatch):
 
     with ThreadPoolExecutor(1) as threads:
         threads.submit(scheduler.abort, "request-1").result(timeout=5)
+        threads.submit(scheduler.abort, "request-1").result(timeout=5)
     assert released == []
+    assert allocator.available_size() == free_slots - 3
     assert scheduler.is_fully_idle() is False
 
-    scheduler.running_batch = None
-    scheduler.get_next_batch_to_run()
+    assert scheduler.get_next_batch_to_run() is None
     assert released == [("request-1", threading.get_ident())]
+    assert allocator.available_size() == free_slots
+    assert request_pool.available_size() == 2
+    assert scheduler.is_fully_idle() is True
+
+    continuation = make_continuation()
+    finishing = replace(
+        continuation,
+        request_id="request-2",
+        transfer_id="transfer-2",
+        sampling_params={**continuation.sampling_params, "max_new_tokens": 1},
+    )
+    message = replace(
+        make_message(),
+        request_id="request-2",
+        transfer_id="transfer-2",
+        metadata={"decode_continuation": finishing.encode()},
+    )
+    scheduler.pd_receiver.commit(message, scheduler.pd_receiver.reserve(message))
+    assert scheduler.get_next_batch_to_run() is None
+    assert scheduler.outbox.get_nowait().type == "admitted"
+    assert [req.rid for req in streamed] == ["request-2"]
+    assert released == [
+        ("request-1", threading.get_ident()),
+        ("request-2", threading.get_ident()),
+    ]
+    assert allocator.available_size() == free_slots
+    assert request_pool.available_size() == 2
+    assert [
+        kind
+        for kind, request_list in scheduler.request_lists().items()
+        if len(request_list)
+    ] == []
     assert scheduler.is_fully_idle() is True
 
 
 def test_decode_flush_drains_releases_and_gates_new_reservations(monkeypatch):
     scheduler = decode_scheduler()
     req = SimpleNamespace(rid="request-1")
-    scheduler.waiting_queue = [req]
-    scheduler.release_request_kv_cache = Mock()
+    released = []
+    scheduler.request_retirer = SimpleNamespace(
+        release=lambda req, *, checkpoint: released.append(req)
+    )
     message = make_message()
 
-    def abort(self, request_id, **kwargs):
-        self.waiting_queue = [
-            req for req in self.waiting_queue if req.rid != request_id
-        ]
-
-    monkeypatch.setattr(OmniScheduler, "abort", abort)
-
     def upstream_flush(self):
-        self.release_request_kv_cache.assert_called_once_with(req)
+        assert released == [req]
         with pytest.raises(RuntimeError, match="not accepting reservations"):
             self.pd_receiver.reserve(message)
         return True
 
     monkeypatch.setattr(_Upstream, "flush_cache", upstream_flush)
-    scheduler.abort(req.rid)
+    scheduler.defer_pd_kv_release(req)
     assert scheduler.flush_cache() is True
 
     destination = scheduler.pd_receiver.reserve(message)
@@ -475,7 +669,38 @@ def test_deferred_admission_abort_frees_committed_pages_once():
     scheduler.drain_decode_admissions()
     scheduler.drain_decode_admissions()
     assert len(scheduler.token_to_kv_pool_allocator.freed) == 1
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
+
+
+def test_transfer_abort_holds_lifecycle_lock_through_slot_release() -> None:
+    scheduler = decode_scheduler()
+    receiver = scheduler.pd_receiver
+    message = make_message()
+    destination = receiver.reserve(message)
+    allocator = scheduler.token_to_kv_pool_allocator
+    free_slots = allocator.free
+
+    def can_enter_lifecycle() -> bool:
+        if not receiver.lock.acquire(blocking=False):
+            return False
+        else:
+            pass
+        receiver.lock.release()
+        return True
+
+    with ThreadPoolExecutor(1) as observer:
+
+        def free(slots: torch.Tensor) -> None:
+            assert not observer.submit(can_enter_lifecycle).result(timeout=5)
+            free_slots(slots)
+
+        allocator.free = free
+        receiver.abort(message, destination, RuntimeError("copy failed"))
+        receiver.abort(message, destination, RuntimeError("duplicate abort"))
+    assert [slots.tolist() for slots in allocator.freed] == [
+        list(destination.page_indices)
+    ]
+    assert not receiver.has_reservations()
 
 
 def test_stop_string_requires_and_uses_model_tokenizer():
@@ -614,13 +839,15 @@ def test_missing_binding_releases_before_comm_takes_ownership():
 
 
 def test_memory_pressure_fails_one_request_without_upstream_rebootstrap():
-    from sglang.srt.disaggregation.utils import DisaggregationMode
-
     scheduler = decode_scheduler()
     scheduler.disaggregation_mode = DisaggregationMode.DECODE
     scheduler.new_token_ratio_tracker = SimpleNamespace(current=0.5)
     scheduler.enable_skip_finishing_decode = False
-    scheduler.tree_cache = SimpleNamespace(req_to_token_pool=SimpleNamespace())
+    scheduler.tree_cache = SimpleNamespace(
+        req_to_token_pool=SimpleNamespace(),
+        token_to_kv_pool_allocator=SimpleNamespace(state_slots=None),
+    )
+    bind_request_retirer(scheduler)
     scheduler.metrics_reporter = SimpleNamespace(enable_metrics=False)
     scheduler.server_args = SimpleNamespace()
     scheduler.abort = Mock()
@@ -630,7 +857,11 @@ def test_memory_pressure_fails_one_request_without_upstream_rebootstrap():
         filter_batch=lambda *, reqs_to_exclude: None,
         is_empty=lambda: False,
         check_decode_mem=lambda: False,
-        retract_decode=lambda: ([SimpleNamespace(rid="full")], 0.5, []),
+        retract_decode=lambda request_retirer: (
+            [SimpleNamespace(rid="full")],
+            0.5,
+            [],
+        ),
         prepare_for_decode=Mock(),
     )
     scheduler.update_running_batch(batch)
@@ -785,11 +1016,12 @@ def test_pd_rebuilt_request_releases_real_kv_once() -> None:
                 request_pool,
                 allocator,
                 1,
-                tree_components=(ComponentType.FULL,),
+                tree_slots=tree_slots_of((ComponentType.FULL,)),
             )
         )
         scheduler = decode_scheduler()
         scheduler.tree_cache = cache
+        bind_request_retirer(scheduler)
         initial_free = allocator.available_size()
         slots = allocator.alloc(3)
         request = req_from_continuation(

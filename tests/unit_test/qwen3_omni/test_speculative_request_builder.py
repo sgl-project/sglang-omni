@@ -35,6 +35,7 @@ def build_requests(
         tokenizer=None,
         vocab_size=256,
         capture_prompt_hidden_states=False,
+        speech_enabled=False,
         is_speculative=is_speculative,
     )
     return [
@@ -74,7 +75,9 @@ def test_verify_positions_of_a_mixed_batch_stay_integer(monkeypatch) -> None:
         ],
     )
     delta = multimodal_request.multimodal_inputs.mrope_position_delta
-    forward_batch = SimpleNamespace(seq_lens=torch.tensor([5, 9]))
+    forward_batch = SimpleNamespace(
+        seq_lens=torch.tensor([5, 9]), ragged_verify_layout=None
+    )
 
     ForwardBatch.compute_spec_mrope_positions(
         forward_batch,
@@ -139,6 +142,7 @@ def test_a_retracted_audio_in_video_request_reprefills_at_its_original_positions
             audio_start_token_id=audio_start_token_id,
         ),
         capture_prompt_hidden_states=False,
+        speech_enabled=False,
         is_speculative=is_speculative,
     )
     prompt_token_ids = (

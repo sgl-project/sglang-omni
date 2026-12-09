@@ -6,16 +6,19 @@ from __future__ import annotations
 import logging
 import os
 from copy import copy
-from typing import TYPE_CHECKING, Iterable, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Iterable, Literal, Optional, Sequence, Tuple
 
 import torch
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import (
     LogitsMetadata,
     LogitsProcessor,
     LogitsProcessorOutput,
+    should_apply_lm_head_quant_method,
 )
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.utils import PPMissingLayer, get_layer_id
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import (
     ParallelLMHead,
     VocabParallelEmbedding,
@@ -26,9 +29,9 @@ from sglang.srt.model_executor.forward_batch_info import (
     PPProxyTensors,
 )
 from sglang.srt.model_loader.weight_utils import default_weight_loader
-from sglang.srt.models.qwen3 import Qwen3Model
+from sglang.srt.models.qwen3 import Qwen3Attention, Qwen3Model
 from sglang.srt.runtime_context import get_parallel, get_schedule
-from sglang.srt.utils import add_prefix
+from sglang.srt.utils.device import is_gfx1250_supported, is_hip, use_intel_amx_backend
 from transformers import PretrainedConfig, Qwen3Config
 
 from sglang_omni.models.moss_tts.channel_embedding import ChannelEmbeddingTables
@@ -44,6 +47,10 @@ from sglang_omni.models.moss_tts.sampling_cuda_graph import (
     MossTTSDelayMixedSamplingCudaGraphRunner,
     MossTTSDelaySamplingCudaGraphRunner,
 )
+from sglang_omni.models.moss_tts.sampling_npu import (
+    moss_hash_shift_constants,
+    multinomial_with_seed_npu,
+)
 from sglang_omni.platforms import current_platform
 from sglang_omni.sampling.sampler_compile import (
     SamplerCompileForms,
@@ -57,12 +64,60 @@ else:
 
 logger = logging.getLogger(__name__)
 
+NPU_SAMPLING_GRAPH_CAPTURE_HINT = (
+    "Check the preceding capture traceback. For OOM or insufficient capture "
+    "headroom, free device memory or reduce stages.tts_engine.engine.max_running_requests "
+    "and remove explicit decode graph batch-size overrides so Omni regenerates the buckets. "
+    "For other errors, check the runtime dependencies in "
+    "docs/other_platforms/installation_npu.md. If the error persists, report "
+    "the original traceback, runtime versions and batch sizes."
+)
+
+
+def validate_npu_sampling_graph_buckets(
+    device: torch.device,
+    sampler_name: Literal["audio", "mixed"],
+    expected_batch_sizes: tuple[int, ...],
+    captured_batch_sizes: set[int],
+) -> None:
+    """Require complete NPU capture while preserving CUDA's eager fallback."""
+    if current_platform.is_npu() and captured_batch_sizes != set(expected_batch_sizes):
+        raise RuntimeError(
+            f"MOSS-TTS NPU {sampler_name} sampling graph capture is incomplete on {device}: "
+            f"expected batch sizes={list(expected_batch_sizes)}, "
+            f"captured={sorted(captured_batch_sizes)}, "
+            f"missing={sorted(set(expected_batch_sizes) - captured_batch_sizes)}. "
+            f"{NPU_SAMPLING_GRAPH_CAPTURE_HINT}"
+        )
+    else:
+        pass
+
 
 class ChannelLogitsList(list[torch.Tensor | None]):
     """Per-channel logits; ``fused_audio`` carries the [B, n_vq, vocab] fp32
     tensor the audio entries are views of, so consumers can skip re-stacking."""
 
     fused_audio: torch.Tensor | None = None
+
+
+class MossNPUAttention(Qwen3Attention):
+    """Preserve parameter identities and RoPE settings while using staged NPU attention."""
+
+    def __init__(self, attention: Qwen3Attention) -> None:
+        torch.nn.Module.__init__(self)
+        # note (micha): Reusing registered modules preserves checkpoint loading and rotary configuration; only the NPU preparation path changes.
+        self.__dict__.update(
+            (name, value.copy() if isinstance(value, (dict, set)) else value)
+            for name, value in vars(attention).items()
+        )
+
+    def forward_prepare_npu(
+        self,
+        positions: torch.Tensor,
+        hidden_states: torch.Tensor,
+        forward_batch: ForwardBatch,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return self.forward_prepare_native(positions, hidden_states, forward_batch)
 
 
 def as_qwen3_config(
@@ -145,6 +200,12 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
             quant_config=quant_config,
             prefix=add_prefix("model", prefix),
         )
+        if current_platform.is_npu():
+            for layer_id in range(self.model.start_layer, self.model.end_layer):
+                layer = self.model.layers[layer_id]
+                layer.self_attn = MossNPUAttention(layer.self_attn)
+        else:
+            pass
 
         self.lm_heads = torch.nn.ModuleList()
         if self.pp_group.is_last_rank:
@@ -466,13 +527,9 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
     def audio_heads_use_plain_lm_head(self) -> bool:
         # Note (Jiaxin Deng): mirror of the pinned _compute_lm_head branch
         # order; the fused GEMM reproduces only its final plain-matmul arm.
-        try:
-            from sglang.srt.layers.logits_processor import (
-                should_apply_lm_head_quant_method,
-            )
-            from sglang.srt.utils.common import use_intel_amx_backend
-        except ImportError:
-            return False
+        uses_aiter_lm_head = (
+            is_hip() and envs.SGLANG_USE_AITER.get() and is_gfx1250_supported()
+        )
         for head in self.lm_heads[1:]:
             if hasattr(head, "set_lora") and hasattr(head, "apply_lora"):
                 return False
@@ -488,8 +545,16 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
                 return False
             else:
                 pass
+            if uses_aiter_lm_head and head.weight.dtype == torch.bfloat16:
+                return False
+            else:
+                pass
         for processor in self.logits_processors[1:]:
             if getattr(processor, "use_fp32_lm_head", False):
+                return False
+            else:
+                pass
+            if processor.use_fp32_lm_head_output:
                 return False
             else:
                 pass
@@ -721,7 +786,11 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
         return matches_graph_profile(data)
 
     def sampling_graph_support_reason(self) -> str | None:
-        if not (current_platform.is_cuda() or current_platform.is_musa()):
+        if not (
+            current_platform.is_cuda()
+            or current_platform.is_musa()
+            or current_platform.is_npu()
+        ):
             return f"{self.device.type.upper()} graph is unavailable"
         else:
             pass
@@ -771,10 +840,18 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
         text_logits: torch.Tensor,
         audio_logits: torch.Tensor,
         batch: DelayGraphBatch,
+        *,
+        text_rows: torch.Tensor | None = None,
     ) -> DelaySamplingOutput:
-        """Run one fixed-shape full-text-vocabulary sampling/FSM step."""
+        """Run one fixed-shape full-text-vocabulary sampling/FSM step.
 
-        return self.mixed_graph_sampler(text_logits, audio_logits, batch)
+        ``text_rows`` restricts the text draw to the rows that can still choose
+        a free token at this step; omitting it draws every row.
+        """
+
+        return self.mixed_graph_sampler(
+            text_logits, audio_logits, batch, text_rows=text_rows
+        )
 
     @torch.no_grad()
     def init_sampling_graphs(
@@ -804,10 +881,17 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
             return
         else:
             pass
+        if current_platform.is_npu():
+            moss_hash_shift_constants(self.device)
+        else:
+            pass
         runner = MossTTSDelaySamplingCudaGraphRunner.capture(
             model=self,
             capture_bs=buckets,
             disable_padding=disable_padding,
+        )
+        validate_npu_sampling_graph_buckets(
+            self.device, "audio", buckets, set(runner.graphs)
         )
         if not runner.graphs:
             logger.warning(
@@ -823,6 +907,9 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
             model=self,
             capture_bs=buckets,
             disable_padding=disable_padding,
+        )
+        validate_npu_sampling_graph_buckets(
+            self.device, "mixed", buckets, set(mixed_runner.graphs)
         )
         self.mixed_sampling_graph_runner = mixed_runner if mixed_runner.graphs else None
 
@@ -843,8 +930,14 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
         text_logits: torch.Tensor,
         audio_logits: torch.Tensor,
         batch: DelayGraphBatch,
+        *,
+        text_rows: torch.Tensor | None = None,
     ) -> DelaySamplingOutput:
-        """Replay one full-text-vocabulary sampling/FSM CUDA graph."""
+        """Replay one full-text-vocabulary sampling/FSM CUDA graph.
+
+        ``text_rows`` selects a captured compacted text-draw graph when one
+        covers the live row count; otherwise the full-width graph runs.
+        """
 
         runner = self.mixed_sampling_graph_runner
         if runner is None:
@@ -853,7 +946,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
             )
         else:
             pass
-        return runner.replay(text_logits, audio_logits, batch)
+        return runner.replay(text_logits, audio_logits, batch, text_rows=text_rows)
 
     @torch.no_grad()
     def sample_delay_graphed(
@@ -904,15 +997,26 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
         return hidden_states[last_index]
 
     def precompile_kernels_after_loading(self) -> None:
-        """Compile the seeded draw every request's eager text step reaches, on float32
-        scores."""
-        compile_sampler_functions(
-            SamplerCompileForms(
-                device=self.device,
-                vocab_size=int(self.config.vocab_size_list[0]),
-                seeded_log_probability_dtype=torch.float32,
+        """Warm the seeded sampler used by this device's default requests."""
+        if current_platform.is_npu():
+            for request_count in (1, 2):
+                multinomial_with_seed_npu(
+                    torch.zeros(
+                        (request_count, int(self.config.vocab_size_list[0])),
+                        dtype=torch.float32,
+                        device=self.device,
+                    ),
+                    torch.zeros(request_count, dtype=torch.long, device=self.device),
+                    torch.zeros(request_count, dtype=torch.long, device=self.device),
+                )
+        else:
+            compile_sampler_functions(
+                SamplerCompileForms(
+                    device=self.device,
+                    vocab_size=int(self.config.vocab_size_list[0]),
+                    seeded_log_probability_dtype=torch.float32,
+                )
             )
-        )
 
     def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
         stacked_params_mapping = [

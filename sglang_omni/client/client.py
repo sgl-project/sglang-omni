@@ -16,6 +16,7 @@ import numpy as np
 from sglang_omni.client.audio import (
     DEFAULT_SAMPLE_RATE,
     FORMAT_MIME_TYPES,
+    audio_output_sample_rate_error,
     audio_to_base64,
     encode_audio,
     to_numpy,
@@ -32,6 +33,7 @@ from sglang_omni.client.types import (
     GenerateChunk,
     GenerateRequest,
     SpeechResult,
+    TranscriptHypothesis,
     UMMCompletionResult,
     UMMCompletionStreamChunk,
     UMMGenerateChunk,
@@ -39,6 +41,7 @@ from sglang_omni.client.types import (
     UsageInfo,
 )
 from sglang_omni.pipeline.coordinator import Coordinator, CoordinatorHealth
+from sglang_omni.pipeline.sessions import OutputControlSink
 from sglang_omni.proto import OmniRequest, RequestState, StreamMessage
 from sglang_omni.proto.admin import AdminResponse
 from sglang_omni.proto.session import (
@@ -47,12 +50,14 @@ from sglang_omni.proto.session import (
     SessionLimits,
     TimedChunk,
 )
+from sglang_omni.proto.streams import RESUME_OUTPUT, YIELD_OUTPUT, control_type
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 
 
 class EncodeAudioOptions(TypedDict, total=False):
     response_format: str
     sample_rate: int
+    output_sample_rate: int | None
     speed: float
     allow_format_fallback: bool
 
@@ -168,6 +173,23 @@ class Client:
         await self.coordinator.control_session(
             session_identity, event, stages=stages, should_preempt=should_preempt
         )
+
+    def apply_runtime_output_control(
+        self, session_identity: SessionIdentity, event: TimedChunk
+    ) -> bool:
+        """Apply an internal reply-scoped output command at the coordinator."""
+        if control_type(event) not in (YIELD_OUTPUT, RESUME_OUTPUT):
+            raise ValueError(
+                "only yield and resume use the internal output-control API"
+            )
+        else:
+            pass
+        return self.coordinator.apply_output_control(session_identity, event)
+
+    def set_output_control_sink(
+        self, session_identity: SessionIdentity, sink: OutputControlSink | None
+    ) -> None:
+        self.coordinator.set_output_control_sink(session_identity, sink)
 
     async def close_session(self, session_identity: SessionIdentity) -> None:
         await self.coordinator.close_session(session_identity)
@@ -338,6 +360,9 @@ class Client:
             language=language,
             diarization=last_chunk.diarization,
             image=image_base64,
+            n_best=last_chunk.n_best,
+            no_speech_prob=last_chunk.no_speech_prob,
+            language_probability=last_chunk.language_probability,
         )
         if isinstance(last_chunk, UMMGenerateChunk):
             return UMMCompletionResult(
@@ -450,6 +475,7 @@ class Client:
         *,
         request_id: str,
         response_format: str = "wav",
+        output_sample_rate: int | None = None,
         speed: float = 1.0,
         allow_format_fallback: bool = True,
     ) -> SpeechResult:
@@ -457,7 +483,15 @@ class Client:
 
         Raises:
             ClientError: If the pipeline produces no audio output.
+            ValueError: If the requested sample rate cannot be encoded.
         """
+        sample_rate_error = audio_output_sample_rate_error(
+            response_format.strip().lower(), output_sample_rate
+        )
+        if sample_rate_error is not None:
+            raise ValueError(sample_rate_error)
+        else:
+            pass
         audio_chunks: list[object] = []
         sample_rate: int | None = None
         last_chunk: GenerateChunk | None = None
@@ -490,6 +524,7 @@ class Client:
 
         encode_kwargs: EncodeAudioOptions = {
             "response_format": response_format,
+            "output_sample_rate": output_sample_rate,
             "speed": speed,
             "allow_format_fallback": allow_format_fallback,
         }
@@ -498,7 +533,7 @@ class Client:
         else:
             pass
 
-        audio_bytes, mime_type = await asyncio.to_thread(
+        encoded_audio = await asyncio.to_thread(
             encode_audio, audio_data, **encode_kwargs
         )
 
@@ -506,17 +541,17 @@ class Client:
         # to WAV if the requested codec is unavailable).
         actual_format = response_format
         for ext, mt in FORMAT_MIME_TYPES.items():
-            if mt == mime_type:
+            if mt == encoded_audio.mime_type:
                 actual_format = ext
                 break
             else:
                 pass
 
         return SpeechResult(
-            audio_bytes=audio_bytes,
-            mime_type=mime_type,
+            audio_bytes=encoded_audio.audio_bytes,
+            mime_type=encoded_audio.mime_type,
             format=actual_format,
-            sample_rate=sample_rate,
+            sample_rate=encoded_audio.sample_rate,
             usage=last_chunk.usage if last_chunk else None,
             spec_tokens_details=last_chunk.spec_tokens_details if last_chunk else None,
             finish_reason=(
@@ -524,6 +559,7 @@ class Client:
                 if last_chunk
                 else UNKNOWN_FINISH_REASON
             ),
+            text=last_chunk.text if last_chunk else None,
         )
 
     # ------------------------------------------------------------------
@@ -866,6 +902,22 @@ class Client:
                 None
                 if diarization is None
                 else msgspec.convert(diarization, type=DiarizationResult)
+            )
+            n_best = result.get("n_best")
+            chunk.n_best = (
+                None
+                if n_best is None
+                else msgspec.convert(n_best, type=list[TranscriptHypothesis])
+            )
+            no_speech_prob = result.get("no_speech_prob")
+            chunk.no_speech_prob = (
+                no_speech_prob if isinstance(no_speech_prob, float) else None
+            )
+            language_probability = result.get("language_probability")
+            chunk.language_probability = (
+                language_probability
+                if isinstance(language_probability, float)
+                else None
             )
             return chunk
         else:

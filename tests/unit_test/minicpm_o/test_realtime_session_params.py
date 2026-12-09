@@ -3,6 +3,7 @@
 
 import asyncio
 import base64
+from dataclasses import replace
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
@@ -20,21 +21,27 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexSampling,
 )
 from sglang_omni.models.minicpm_o.native_stages import PerceptionHooks, SpeechHooks
-from sglang_omni.models.minicpm_o.session_adapters import build_realtime_deployment
+from sglang_omni.models.minicpm_o.session_adapters import (
+    DELEGATE_FUNCTION_NAME,
+    MAX_CALL_OUTPUT_CHARS,
+    build_realtime_deployment,
+)
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import CONTROL, INTERRUPT, SESSION_CONTROL, TRUNCATE
+from sglang_omni.proto.tools import ToolResponse, tool_response_chunk
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    FunctionCallFinished,
     OutputEvent,
     ResponseFinished,
     ResponseStarted,
     TextFinished,
 )
 from sglang_omni.serve.realtime.schema import JsonObject, SessionConfiguration
-from sglang_omni.serve.realtime.types import InteractionAdapter, Unit
+from sglang_omni.serve.realtime.types import InteractionAdapter, ProtocolError, Unit
 from tests.unit_test.fixtures.session_client import FakeSessionClient
 from tests.unit_test.serve.test_realtime_reference_audio import wav_reference
 
@@ -95,7 +102,9 @@ def truncate_of_turn_1(
     )
 
 
-def voice(pcm: bytes, *, end_of_turn: bool = False) -> dict[str, object]:
+def voice(
+    pcm: bytes, *, end_of_turn: bool = False, delegates: tuple[str, ...] = ()
+) -> dict[str, object]:
     return dict(
         text="",
         pcm=pcm,
@@ -103,6 +112,7 @@ def voice(pcm: bytes, *, end_of_turn: bool = False) -> dict[str, object]:
         is_listen=not pcm or end_of_turn,
         model_end_of_turn=end_of_turn,
         is_speech_cut=False,
+        delegates=list(delegates),
     )
 
 
@@ -111,6 +121,32 @@ class VoiceCoordinator(FakeSessionClient):
 
     def __init__(self) -> None:
         super().__init__(auto_done=False)
+        self.append_started = asyncio.Event()
+
+    async def append_session(
+        self,
+        session_identity: SessionIdentity,
+        chunk: TimedChunk,
+        *,
+        ready_timestamp_ns: int | None = None,
+        ready_run_id: str | None = None,
+    ) -> int:
+        appended_unit_index = await super().append_session(session_identity, chunk)
+        self.append_started.set()
+        return appended_unit_index
+
+    def voice(
+        self, input_seq: int, turn: int | None, payload: dict[str, object]
+    ) -> None:
+        self.emit("voice", None, payload, input_seq=input_seq, turn=turn)
+
+
+class TailCoordinator(FakeSessionClient):
+    """Answers every append, with a model turn ending at the chosen unit."""
+
+    def __init__(self, end_on_unit: int | None) -> None:
+        super().__init__()
+        self.end_on_unit = end_on_unit
 
     async def append_session(
         self,
@@ -122,17 +158,75 @@ class VoiceCoordinator(FakeSessionClient):
     ) -> int:
         return await super().append_session(session_identity, chunk)
 
-    def voice(
-        self, input_seq: int, turn: int | None, payload: dict[str, object]
+    def answer(self, chunk: TimedChunk) -> None:
+        end_of_turn = chunk.seq == self.end_on_unit or chunk.eos
+        payload = voice(b"" if chunk.eos else HEARD_PCM, end_of_turn=end_of_turn)
+        self.outputs.put_nowait(
+            OutputChunk(
+                self.identity,
+                0,
+                chunk.seq,
+                "voice",
+                0,
+                0,
+                payload,
+                eos=chunk.eos,
+                turn=1,
+            )
+        )
+
+
+class DelayedReplyCoordinator(TailCoordinator):
+    """A completed first reply leaves listening units before the next reply starts."""
+
+    def __init__(
+        self,
+        second_reply_start_unit: int = 3,
+        second_reply_end_unit: int = 4,
+        first_reply_end_unit: int = 0,
     ) -> None:
-        self.emit("voice", None, payload, input_seq=input_seq, turn=turn)
+        super().__init__(end_on_unit=None)
+        self.second_reply_start_unit = second_reply_start_unit
+        self.second_reply_end_unit = second_reply_end_unit
+        self.first_reply_end_unit = first_reply_end_unit
+
+    def answer(self, chunk: TimedChunk) -> None:
+        if chunk.seq == 0:
+            payload = voice(HEARD_PCM, end_of_turn=self.first_reply_end_unit == 0)
+            turn = 1
+        elif chunk.seq == self.first_reply_end_unit:
+            payload = voice(b"", end_of_turn=True)
+            turn = 1
+        elif chunk.seq == self.second_reply_start_unit:
+            payload = voice(NEXT_REPLY_PCM)
+            turn = 2
+        elif chunk.seq == self.second_reply_end_unit:
+            payload = voice(TAIL_PCM, end_of_turn=True)
+            turn = 2
+        else:
+            payload = voice(b"")
+            turn = None
+        self.outputs.put_nowait(
+            OutputChunk(
+                self.identity,
+                0,
+                chunk.seq,
+                "voice",
+                0,
+                0,
+                payload,
+                eos=chunk.eos,
+                turn=turn,
+            )
+        )
 
 
 async def open_adapter(
     coordinator: VoiceCoordinator,
 ) -> tuple[InteractionAdapter, list[OutputEvent]]:
     deployment = build_realtime_deployment(
-        Client(coordinator), MiniCPMODuplexPipelineConfig(model_path="unused")
+        Client(coordinator),
+        MiniCPMODuplexPipelineConfig(model_path="unused"),
     )
     adapter = deployment.adapter_factory()
     events: list[OutputEvent] = []
@@ -174,6 +268,227 @@ async def run_unit(
         pass
     coordinator.done(input_seq)
     await processing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("end_on_unit", "expected_reason", "expected_unit_eos"),
+    [
+        (0, "stop", [False, True]),
+        (2, "stop", [False, False, False, True]),
+        (None, "max_output_tokens", [False, False, False, True]),
+    ],
+)
+async def test_natural_tail_generates_bounded_silence_then_ends_the_session_input(
+    end_on_unit: int | None, expected_reason: str, expected_unit_eos: list[bool]
+) -> None:
+    """After client input ends, the native model continues on server silence until its turn ends or the tail cap stops it."""
+    coordinator = TailCoordinator(end_on_unit)
+    adapter, events = await open_adapter(coordinator)
+    last_unit = replace(unit(0), eos=True)
+
+    await adapter.process(replace(last_unit, eos=False))
+    await adapter.finish_tail(last_unit, 2)
+    await adapter.close()
+
+    assert [chunk.eos for chunk in coordinator.appended] == expected_unit_eos
+    assert all(
+        chunk.payload == b"\0\0" * UNIT_SAMPLES for chunk in coordinator.appended[1:-1]
+    )
+    (finished,) = [event for event in events if isinstance(event, ResponseFinished)]
+    assert finished.reason == expected_reason
+    assert finished.status == (
+        "completed" if expected_reason == "stop" else "incomplete"
+    )
+
+
+@pytest.mark.asyncio
+async def test_natural_tail_delivers_image_on_empty_terminal_unit() -> None:
+    """An image after the final full audio unit must reach the coordinator during natural finish."""
+    image = b"\xff\xd8frame"
+    coordinator = TailCoordinator(end_on_unit=0)
+    adapter, _ = await open_adapter(coordinator)
+    await adapter.process(unit(0))
+    await adapter.finish_tail(
+        replace(unit(1), pcm=b"", real_samples=0, eos=True, images=(image,)), 1
+    )
+    await adapter.close()
+
+    assert [chunk.seq for chunk in coordinator.appended] == [0, 1, 2]
+    assert coordinator.appended[1].payload == {
+        "pcm": b"\0\0" * UNIT_SAMPLES,
+        "images": [image],
+    }
+    assert coordinator.appended[2].eos
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_natural_tail_stops_after_the_current_unit() -> None:
+    """Cancelling a speaking reply during tail must not spend the remaining silence budget."""
+    coordinator = VoiceCoordinator()
+    adapter, events = await open_adapter(coordinator)
+    await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM))
+
+    coordinator.append_started.clear()
+    tail_task = asyncio.create_task(adapter.finish_tail(replace(unit(0), eos=True), 3))
+    try:
+        await asyncio.wait_for(coordinator.append_started.wait(), 5)
+        assert coordinator.appended[-1].seq == 1
+        await adapter.cancel()
+        coordinator.append_started.clear()
+        coordinator.done(1)
+        await asyncio.wait_for(coordinator.append_started.wait(), 5)
+        assert coordinator.appended[-1].seq == 2
+        assert coordinator.appended[-1].eos
+        coordinator.voice(2, 1, voice(b"", end_of_turn=True))
+        coordinator.done(2)
+        await asyncio.wait_for(tail_task, 5)
+    finally:
+        if not tail_task.done():
+            tail_task.cancel()
+            await asyncio.gather(tail_task, return_exceptions=True)
+        else:
+            pass
+        await adapter.close()
+
+    assert [(chunk.seq, chunk.eos) for chunk in coordinator.appended] == [
+        (0, False),
+        (1, False),
+        (2, True),
+    ]
+    assert [event for event in events if isinstance(event, ResponseFinished)] == [
+        ResponseFinished(
+            FIRST_RESPONSE, FIRST_ITEM, "", True, "cancelled", "interrupted"
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_natural_tail_starts_after_a_padded_final_input_unit() -> None:
+    """A partial client unit occupies a full native unit after padding, so silence starts at its end."""
+    coordinator = TailCoordinator(end_on_unit=1)
+    adapter, _ = await open_adapter(coordinator)
+    last_unit = replace(unit(0), real_samples=UNIT_SAMPLES // 2, eos=True)
+
+    await adapter.process(replace(last_unit, eos=False))
+    await adapter.finish_tail(last_unit, 2)
+    await adapter.close()
+
+    assert [chunk.t_start_ms for chunk in coordinator.appended] == [
+        0.0,
+        1000.0,
+        2000.0,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_natural_tail_waits_for_reply_to_latest_input_after_listening_units() -> (
+    None
+):
+    """A reply completed before later listening input must not make natural finish skip the next reply."""
+    coordinator = DelayedReplyCoordinator()
+    adapter, events = await open_adapter(coordinator)
+    for input_seq in range(3):
+        await adapter.process(unit(input_seq))
+    await adapter.finish_tail(replace(unit(2), eos=True), 3)
+    await adapter.close()
+
+    assert [chunk.seq for chunk in coordinator.appended] == list(range(6))
+    assert [chunk.eos for chunk in coordinator.appended] == [
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+    ]
+    assert [event for event in events if isinstance(event, ResponseFinished)] == [
+        ResponseFinished(FIRST_RESPONSE, FIRST_ITEM, "", True, "completed", "stop"),
+        ResponseFinished(SECOND_RESPONSE, SECOND_ITEM, "", True, "completed", "stop"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_natural_tail_cap_marks_a_late_reply_incomplete() -> None:
+    """If the latest reply starts only as EOS is sent after the tail cap, it reports the cap rather than input end."""
+    coordinator = DelayedReplyCoordinator(
+        second_reply_start_unit=4, second_reply_end_unit=5
+    )
+    adapter, events = await open_adapter(coordinator)
+    for input_seq in range(3):
+        await adapter.process(unit(input_seq))
+    await adapter.finish_tail(replace(unit(2), eos=True), 1)
+    await adapter.close()
+
+    assert [chunk.seq for chunk in coordinator.appended] == list(range(5))
+    assert [chunk.eos for chunk in coordinator.appended] == [
+        False,
+        False,
+        False,
+        False,
+        True,
+    ]
+    assert [event for event in events if isinstance(event, ResponseFinished)][-1] == (
+        ResponseFinished(
+            SECOND_RESPONSE,
+            SECOND_ITEM,
+            "",
+            True,
+            "incomplete",
+            "max_output_tokens",
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_empty_input_end_after_a_completed_reply_skips_tail_silence() -> None:
+    """An empty end marker after a full unit must not spend the tail budget on an already completed reply."""
+    coordinator = TailCoordinator(end_on_unit=0)
+    adapter, events = await open_adapter(coordinator)
+    await adapter.process(unit(0))
+
+    await adapter.finish_tail(
+        Unit(index=1, start_sample=UNIT_SAMPLES, pcm=b"", real_samples=0, eos=True),
+        3,
+    )
+    await adapter.close()
+
+    assert [(chunk.seq, chunk.eos) for chunk in coordinator.appended] == [
+        (0, False),
+        (1, True),
+    ]
+    assert [event for event in events if isinstance(event, ResponseFinished)] == [
+        ResponseFinished(FIRST_RESPONSE, FIRST_ITEM, "", True, "completed", "stop")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_previous_reply_does_not_skip_the_next_reply_tail() -> None:
+    """A closed cancelled reply must not prevent a later reply from starting on server silence."""
+    coordinator = DelayedReplyCoordinator(first_reply_end_unit=1)
+    adapter, events = await open_adapter(coordinator)
+    await adapter.process(unit(0))
+    await adapter.cancel()
+    await adapter.process(unit(1))
+    await adapter.process(unit(2))
+
+    await adapter.finish_tail(replace(unit(2), eos=True), 3)
+    await adapter.close()
+
+    assert [(chunk.seq, chunk.eos) for chunk in coordinator.appended] == [
+        (0, False),
+        (1, False),
+        (2, False),
+        (3, False),
+        (4, False),
+        (5, True),
+    ]
+    assert [event for event in events if isinstance(event, ResponseFinished)] == [
+        ResponseFinished(
+            FIRST_RESPONSE, FIRST_ITEM, "", True, "cancelled", "interrupted"
+        ),
+        ResponseFinished(SECOND_RESPONSE, SECOND_ITEM, "", True, "completed", "stop"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -508,12 +823,78 @@ async def test_a_reply_without_a_turn_plays_when_nothing_was_cancelled() -> None
     ]
 
 
+CALL_ID = "session-call-0"
+TASK = "weather in Nanjing"
+
+
+def answer_of(call_id: str, output: str) -> tuple[TimedChunk, list[str], bool]:
+    """The control an answer to call_id sends: the output, to the thinker alone, in no turn, so no stop cancels it."""
+    return (
+        tool_response_chunk(
+            [ToolResponse(id=call_id, name="delegate", response=output)], None
+        ),
+        ["thinker"],
+        False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("call_id", "output", "param"),
+    [
+        ("session-call-1", "Sunny.", "item.call_id"),
+        (CALL_ID, " \n", "item.output"),
+        (CALL_ID, "x" * (MAX_CALL_OUTPUT_CHARS + 1), "item.output"),
+    ],
+    ids=["a_call_the_model_never_made", "a_blank_output", "an_output_past_the_bound"],
+)
+async def test_the_client_answers_a_call_once_with_an_output_the_model_can_take(
+    call_id: str, output: str, param: str
+) -> None:
+    """The session kept the call from the client, passed on an output the model cannot take or used up the call on it, or let the model read an answer twice."""
+    coordinator = VoiceCoordinator()
+    adapter, events = await open_adapter(coordinator)
+    await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=(TASK,)))
+
+    with pytest.raises(ProtocolError) as refusal:
+        await adapter.answer_call(call_id, output)
+    await adapter.answer_call(CALL_ID, "Sunny.")
+    with pytest.raises(ProtocolError) as repeat_refusal:
+        await adapter.answer_call(CALL_ID, "Sunny.")
+    await adapter.close()
+
+    assert [
+        event.call_id for event in events if isinstance(event, FunctionCallFinished)
+    ] == [CALL_ID]
+    assert (refusal.value.code, refusal.value.param) == ("invalid_request", param)
+    assert (repeat_refusal.value.code, repeat_refusal.value.param) == (
+        "invalid_request",
+        "item.call_id",
+    )
+    assert coordinator.controlled == [answer_of(CALL_ID, "Sunny.")]
+
+
 def test_the_deployment_grants_the_client_stop() -> None:
     """The adapter ends the reply on response.cancel and the model listens until the user speaks again, so a page may offer its stop button as a real stop."""
     deployment = build_realtime_deployment(
         Client(VoiceCoordinator()), MiniCPMODuplexPipelineConfig(model_path="unused")
     )
     assert deployment.capabilities.to_granted_capabilities()["supports_cancel"] is True
+
+
+def test_a_client_may_declare_the_function_the_session_calls() -> None:
+    """The session refused the delegate tool an OpenAI Realtime client declares, so such a client could not configure the session whose calls it answers."""
+    deployment = build_realtime_deployment(
+        Client(VoiceCoordinator()), MiniCPMODuplexPipelineConfig(model_path="unused")
+    )
+    negotiation = SessionNegotiation(
+        model="test", capabilities=deployment.capabilities, limits=deployment.limits
+    )
+    tool: JsonObject = {"type": "function", "name": DELEGATE_FUNCTION_NAME}
+
+    session, _ = negotiation.negotiate({}, "CREATED", {"tools": [tool]})
+
+    assert session["tools"] == [tool]
 
 
 async def open_session_params(
