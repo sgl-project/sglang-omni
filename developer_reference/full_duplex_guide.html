@@ -338,6 +338,10 @@
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/haru.html">Haru</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/soul_ai_lab.html">Soul AI Lab</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/flashhead.html">FlashHead</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ellsa2.html">ELLSA 2</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/miburi.html">MIBURI</a></li>
@@ -1211,70 +1215,77 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class
 <td><p>1: every model and the <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> stage on GPU 0, the speech models started before the language model</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead</span></code></p></td>
+<td><p>As above</p></td>
+<td><p>As above</p></td>
+<td><p>As above, with a <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> node running the flashhead stage, FlashHead Lite in process, and publishing <code class="docutils literal notranslate"><span class="pre">jpeg_frame</span></code></p></td>
+<td><p>2, as above, the <code class="docutils literal notranslate"><span class="pre">flashhead</span></code> stage on GPU 1</p></td>
+<td><p>Alignment worker on 8010</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool</span></code></p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>As <code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool</span></code></p></td>
 <td><p>Fish Audio Drama 3 on 8005, cloning <code class="docutils literal notranslate"><span class="pre">voices/vivian.wav</span></code> with its transcript (<a class="reference internal" href="#fish-audio-drama-3-as-the-speech-model"><span class="std std-ref">Drama 3 as the speech model</span></a>)</p></td>
 <td><p>2: the language model on GPU 0, both speech models on GPU 1</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool-musetalk</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool-musetalk</span></code></p></td>
 <td><p>As above</p></td>
 <td><p>As above</p></td>
 <td><p>As above, with the <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> node of <code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk</span></code></p></td>
 <td><p>2, as above, the <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> stage on GPU 1</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-tts-tool</span></code> (rollback)</p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-tts-tool</span></code> (rollback)</p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>Qwen3.8-27B on 8003, thinking off, speaking through <code class="docutils literal notranslate"><span class="pre">tts_start</span></code> (speaking through a tool)</p></td>
 <td><p>Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning <code class="docutils literal notranslate"><span class="pre">voices/vivian.wav</span></code> with its transcript</p></td>
 <td><p>2: the language model on GPU 0, both speech models on GPU 1; one H200 with <a class="reference internal" href="#a-live-demo-of-the-reference-profile"><span class="std std-ref">other memory fractions</span></a></p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-screen</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-screen</span></code></p></td>
 <td><p>As above</p></td>
 <td><p>Qwen3.8-27B on 8003, thinking off, writing what the user should read between <code class="docutils literal notranslate"><span class="pre">&lt;screen&gt;</span></code> and <code class="docutils literal notranslate"><span class="pre">&lt;/screen&gt;</span></code></p></td>
 <td><p>As above</p></td>
 <td><p>2, as above</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-styles</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3.8-27b-vivian-styles</span></code></p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>Qwen3.8-27B on 8003, thinking off, starting every reply with a style tag such as <code class="docutils literal notranslate"><span class="pre">[calm]</span></code>, held to the styles by a <code class="docutils literal notranslate"><span class="pre">regex</span></code></p></td>
 <td><p>Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning <code class="docutils literal notranslate"><span class="pre">voices/vivian.wav</span></code>, or the Vivian recording of the reply’s style, with its transcript (speaking styles)</p></td>
 <td><p>2, as above</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-vivian</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-vivian</span></code></p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>Qwen3.8-27B on 8000, thinking off</p></td>
 <td><p>Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning <code class="docutils literal notranslate"><span class="pre">voices/vivian.wav</span></code> with its transcript</p></td>
 <td><p>2, as above</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-vivian-dflash</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-qwen3-tts-vivian-dflash</span></code></p></td>
 <td><p>Qwen3-ASR-1.7B on 8002</p></td>
 <td><p>Qwen3.8-27B with DFlash on 8000, thinking off</p></td>
 <td><p>As above</p></td>
 <td><p>2, as above</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-streaming-qwen3-tts-vivian</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-streaming-qwen3-tts-vivian</span></code></p></td>
 <td><p>Qwen3-ASR-1.7B on 8002 with <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code>, a partial transcript every 1000 ms of speech</p></td>
 <td><p>Qwen3.8-27B on 8000, thinking off</p></td>
 <td><p>As above</p></td>
 <td><p>2, as above</p></td>
 <td><p>Alignment worker on 8010</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">nemotron-qwen3-tts</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">nemotron-qwen3-tts</span></code></p></td>
 <td><p>Nemotron 3.5 streaming ASR on 8001</p></td>
 <td><p>Qwen3-4B-Instruct-2507 on 8000</p></td>
 <td><p>Qwen3-TTS-12Hz-0.6B-Base on 8004, cloning <code class="docutils literal notranslate"><span class="pre">reference.wav</span></code></p></td>
 <td><p>1</p></td>
 <td><p>Alignment worker on 8010; a recording at <code class="docutils literal notranslate"><span class="pre">reference.wav</span></code>, with <code class="docutils literal notranslate"><span class="pre">reference_text</span></code> set to its transcript</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">nemotron-stage-qwen3-tts</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">nemotron-stage-qwen3-tts</span></code></p></td>
 <td><p>Nemotron 3.5 ASR as the in-server <code class="docutils literal notranslate"><span class="pre">asr</span></code> stage on GPU 0</p></td>
 <td><p>Qwen3-4B-Instruct-2507 on 8000</p></td>
 <td><p>As above</p></td>
@@ -3882,7 +3893,7 @@ python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmar
 </div>
 <p>The node runs the audio encoder and the backbone with SDPA and without cuDNN attention, so the same audio gives the same motion in every server process. With the reference’s kernels and pinned libraries the node’s codes equal the reference’s on all 138 test clips; with the node’s own kernels the greedy codes differ from the first block, because the two best logits of a step are often near a tie. To verify, run <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks.eval.ellsa2_parity</span></code> against the reference implementation’s outputs (by default with the reference’s kernels, FlashAttention 2 in the encoder and cuDNN attention in the backbone; <code class="docutils literal notranslate"><span class="pre">--encoder-attn-implementation</span> <span class="pre">sdpa</span> <span class="pre">--no-cudnn-attention</span></code> checks the node’s own), <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks.eval.ellsa2_streaming</span></code> for the per-block latency and the session capacity of a GPU, and <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks.eval.ellsa2_motion_e2e</span></code> against a running profile for one conversation over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> or <code class="docutils literal notranslate"><span class="pre">/v1/session</span></code>.</p>
 <p id="stage-speech-video"><strong>Stage <code class="docutils literal notranslate"><span class="pre">speech_video</span></code></strong></p>
-<p>Declared as <code class="docutils literal notranslate"><span class="pre">speech_video:</span> <span class="pre">{stages:</span> <span class="pre">[speech_video],</span> <span class="pre">inputs:</span> <span class="pre">[&quot;input:pcm16&quot;,</span> <span class="pre">&quot;tts:pcm_f32le&quot;,</span> <span class="pre">&quot;tts:session&quot;,</span> <span class="pre">{kind:</span> <span class="pre">control,</span> <span class="pre">source:</span> <span class="pre">dialog,</span> <span class="pre">event:</span> <span class="pre">interrupt}]}</span></code> with <code class="docutils literal notranslate"><span class="pre">session_publish:</span> <span class="pre">{speech_video:</span> <span class="pre">[jpeg_frame]}</span></code>; a GPU stage that animates a talking head from the agent’s reply audio and publishes it on the port <code class="docutils literal notranslate"><span class="pre">(&quot;video&quot;,</span> <span class="pre">&quot;jpeg_frame&quot;,</span> <span class="pre">{&quot;fps&quot;,</span> <span class="pre">&quot;reply_media_wait_ms&quot;,</span> <span class="pre">&quot;chunk_ms&quot;,</span> <span class="pre">&quot;width&quot;,</span> <span class="pre">&quot;height&quot;})</span></code>: one JPEG per frame at the configured size, stamped on the Session input timeline, with the turn of the reply audio it shows; an empty payload keeps the previous picture. The user’s audio is only the node’s clock: while the agent is silent the node publishes empty frames as it arrives, the Session’s first one carrying the idle picture. A reply starts on the first frame <code class="docutils literal notranslate"><span class="pre">render_lead_ms</span></code> past the frame the node has reached, once a chunk of it and the look-ahead arrived, its turn ended, or its audio stopped arriving for a chunk’s time; its chunks render from there as soon as the audio their window reads is in, no further ahead of the user’s audio than <code class="docutils literal notranslate"><span class="pre">max_output_lead_ms</span></code>, the lead the reply’s audio is delivered with, and keep rendering <code class="docutils literal notranslate"><span class="pre">tail_ms</span></code> past it. An interrupt cuts the reply at the frames the client has not shown: chunks rendered ahead from the reply’s start on are taken back and the next reply starts there. The frames rendered past the cut carry no turn, so the frames that close the mouth reach the client while the cut reply’s own frames are dropped. <code class="docutils literal notranslate"><span class="pre">reply_media_wait_ms</span></code> is <code class="docutils literal notranslate"><span class="pre">chunk_ms</span> <span class="pre">+</span> <span class="pre">lookahead_ms</span> <span class="pre">+</span> <span class="pre">render_lead_ms</span></code>, the latest a reply’s first frame is due; the cascade playground holds the reply’s audio for that frame at most that long.</p>
+<p>Declared as <code class="docutils literal notranslate"><span class="pre">speech_video:</span> <span class="pre">{stages:</span> <span class="pre">[speech_video],</span> <span class="pre">inputs:</span> <span class="pre">[&quot;input:pcm16&quot;,</span> <span class="pre">&quot;tts:pcm_f32le&quot;,</span> <span class="pre">&quot;tts:session&quot;,</span> <span class="pre">{kind:</span> <span class="pre">control,</span> <span class="pre">source:</span> <span class="pre">dialog,</span> <span class="pre">event:</span> <span class="pre">interrupt}]}</span></code> with <code class="docutils literal notranslate"><span class="pre">session_publish:</span> <span class="pre">{speech_video:</span> <span class="pre">[jpeg_frame]}</span></code>; a GPU stage that animates a talking head from the agent’s reply audio and publishes it on the port <code class="docutils literal notranslate"><span class="pre">(&quot;video&quot;,</span> <span class="pre">&quot;jpeg_frame&quot;,</span> <span class="pre">{&quot;fps&quot;,</span> <span class="pre">&quot;reply_media_wait_ms&quot;,</span> <span class="pre">&quot;chunk_ms&quot;,</span> <span class="pre">&quot;width&quot;,</span> <span class="pre">&quot;height&quot;})</span></code>: one JPEG per frame at the configured size, stamped on the Session input timeline, with the turn of the reply audio it shows; an empty payload keeps the previous picture. The user’s audio is only the node’s clock: while the agent is silent the node publishes empty frames as it arrives, the Session’s first one carrying the idle picture. A reply starts on the first frame <code class="docutils literal notranslate"><span class="pre">render_lead_ms</span></code> past the frame the node has reached, once a chunk of it and the look-ahead arrived, its turn ended, or its audio stopped arriving for a chunk’s time; its chunks render from there as soon as the audio their window reads is in, no further ahead of the user’s audio than <code class="docutils literal notranslate"><span class="pre">max_output_lead_ms</span></code>, the lead the reply’s audio is delivered with, and keep rendering <code class="docutils literal notranslate"><span class="pre">tail_ms</span></code> past it. An interrupt cuts the reply where the user heard it end: the chunk that point falls in and the chunks rendered after it are taken back, that chunk is rendered again with the reply’s audio ended there, and the next reply starts after it. The frames rendered past the cut carry no turn, so the frames that close the mouth reach the client while the cut reply’s own frames are dropped. <code class="docutils literal notranslate"><span class="pre">reply_media_wait_ms</span></code> is <code class="docutils literal notranslate"><span class="pre">chunk_ms</span> <span class="pre">+</span> <span class="pre">lookahead_ms</span> <span class="pre">+</span> <span class="pre">render_lead_ms</span></code>, how long after a reply’s first audio its first frame is due when that audio arrives in real time and the node has not rendered ahead of the user’s audio; the cascade playground holds the reply’s audio for that frame at most that long, so a frame due later starts after the voice.</p>
 <p>The stage runs MuseTalk 1.5 (<code class="docutils literal notranslate"><span class="pre">TMElyralab/MuseTalk</span></code>, MIT) in its own process on the GPU of <code class="docutils literal notranslate"><span class="pre">stages.speech_video.gpu</span></code> (default 0), with its weights from the Hugging Face repositories <code class="docutils literal notranslate"><span class="pre">TMElyralab/MuseTalk</span></code> (<code class="docutils literal notranslate"><span class="pre">musetalkV15/</span></code>), <code class="docutils literal notranslate"><span class="pre">stabilityai/sd-vae-ft-mse</span></code> and <code class="docutils literal notranslate"><span class="pre">openai/whisper-tiny</span></code>. Each chunk takes the steps of MuseTalk’s realtime inference: Whisper-tiny features of the chunk’s window (one second before the chunk, the chunk and the 80 ms after it, as a frame’s features reach two frames to each side), one UNet step per frame on the avatar frame’s latents, the VAE decoder, and the face blended back into the avatar frame through its mask. The UNet and the VAE decoder are compiled with <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> while the stage starts. The avatar’s frames follow the Session’s frames, so its own loop continues from chunk to chunk; the picture while the agent is silent is the avatar’s first frame with its mouth redrawn from silence, and a Session’s first chunk fades in from it. An error rendering or publishing a chunk fails that chunk’s Session; the stage’s other Sessions go on. <a class="reference internal" href="../cookbook/musetalk.html"><span class="std std-doc">MuseTalk</span></a> covers avatar preparation and launching the profile.</p>
 <p>The avatar is a directory prepared once from a portrait video, an image or a directory of PNG frames, holding what MuseTalk’s realtime mode writes with <code class="docutils literal notranslate"><span class="pre">preparation:</span> <span class="pre">True</span></code>: <code class="docutils literal notranslate"><span class="pre">full_imgs/</span></code>, <code class="docutils literal notranslate"><span class="pre">mask/</span></code>, <code class="docutils literal notranslate"><span class="pre">coords.pkl</span></code>, <code class="docutils literal notranslate"><span class="pre">mask_coords.pkl</span></code> and <code class="docutils literal notranslate"><span class="pre">latents.pt</span></code>. Prepare it on a GPU with</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.models.musetalk.prepare<span class="w"> </span>/path/to/portrait.mp4<span class="w"> </span>/path/to/prepared/avatar
@@ -3942,6 +3953,51 @@ python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmar
 </pre></div>
 </div>
 <p>The cascade playground draws the frames in place of the orb.</p>
+<p id="stage-flashhead"><strong>Stage <code class="docutils literal notranslate"><span class="pre">flashhead</span></code></strong></p>
+<p>Declared as <code class="docutils literal notranslate"><span class="pre">speech_video:</span> <span class="pre">{stages:</span> <span class="pre">[flashhead],</span> <span class="pre">inputs:</span> <span class="pre">[&quot;input:pcm16&quot;,</span> <span class="pre">&quot;tts:pcm_f32le&quot;,</span> <span class="pre">&quot;tts:session&quot;,</span> <span class="pre">{kind:</span> <span class="pre">control,</span> <span class="pre">source:</span> <span class="pre">dialog,</span> <span class="pre">event:</span> <span class="pre">interrupt}]}</span></code> with <code class="docutils literal notranslate"><span class="pre">session_publish:</span> <span class="pre">{speech_video:</span> <span class="pre">[jpeg_frame]}</span></code>; the node places, renders ahead, interrupts and publishes as the speech_video stage does, on the same port, with no look-ahead, so <code class="docutils literal notranslate"><span class="pre">reply_media_wait_ms</span></code> is <code class="docutils literal notranslate"><span class="pre">chunk_ms</span> <span class="pre">+</span> <span class="pre">render_lead_ms</span></code>. A chunk starts rendering <code class="docutils literal notranslate"><span class="pre">render_lead_ms</span></code> before its first frame is due, so the node renders up to <code class="docutils literal notranslate"><span class="pre">chunk_ms</span> <span class="pre">+</span> <span class="pre">render_lead_ms</span></code> ahead of the user’s audio where the Session’s <code class="docutils literal notranslate"><span class="pre">max_output_lead_ms</span></code> is less.</p>
+<p>The stage runs SoulX-FlashHead Lite (<code class="docutils literal notranslate"><span class="pre">Soul-AILab/SoulX-FlashHead</span></code>, Apache 2.0) in its own process on the GPU of <code class="docutils literal notranslate"><span class="pre">stages.flashhead.gpu</span></code> (default 0), with its weights from the Hugging Face repositories <code class="docutils literal notranslate"><span class="pre">Soul-AILab/SoulX-FlashHead-1_3B</span></code> (<code class="docutils literal notranslate"><span class="pre">Model_Lite/</span></code> and <code class="docutils literal notranslate"><span class="pre">VAE_LTX/</span></code>, the LTX-Video 0.9 VAE under OpenRAIL-M) and <code class="docutils literal notranslate"><span class="pre">facebook/wav2vec2-base-960h</span></code>. Each chunk takes the steps of FlashHead’s streaming mode: wav2vec 2.0 features of the last 8 s of speech, resampled to 25 fps, five frames of them around each frame; four denoising steps of the 1.3B transformer over the chunk’s frames after the previous chunk’s last 9, whose latents it holds fixed; the LTX VAE decoder; and the colors matched to the portrait’s. The latents of the chunk’s last 9 frames and two generators, one for the diffusion noise and one for the sample that makes those latents, carry the Session to its next chunk, and an interrupt that takes back chunks restores them. The transformer and the VAE are compiled with <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> while the stage starts. Before a Session’s first reply the picture is the portrait; after a reply it holds the reply’s last rendered frame. The portrait is turned upright by its EXIF orientation, and a transparent background shows as the color stored under it. <a class="reference internal" href="../cookbook/flashhead.html"><span class="std std-doc">FlashHead</span></a> covers launching the profile.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Option</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Effect</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">portrait</span></code></p></td>
+<td><p>string</p></td>
+<td><p>required</p></td>
+<td><p>The portrait image; scaled to cover 512×512 and center-cropped.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">speech_sample_rate_hz</span></code></p></td>
+<td><p>integer &gt; 0</p></td>
+<td><p>required</p></td>
+<td><p>The rate of the speech node’s <code class="docutils literal notranslate"><span class="pre">pcm_f32le</span></code> audio; 24000 for <code class="docutils literal notranslate"><span class="pre">openai_speech</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">render_lead_ms</span></code></p></td>
+<td><p>number ≥ 0</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">960</span></code></p></td>
+<td><p>How far past the frame the node has reached a reply starts, so a reply’s first frame is rendered when it is due.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">tail_ms</span></code></p></td>
+<td><p>number ≥ 0</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code></p></td>
+<td><p>Chunks keep rendering this long past a reply, so the mouth settles before the picture holds.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">max_open_sessions</span></code></p></td>
+<td><p>integer ≥ 1</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
+<td><p>Sessions the stage holds; its one renderer draws one chunk at a time.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead</span></code> is the bundled profile; it serves two Sessions at a time:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead/launch.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--flashhead.factory.portrait<span class="w"> </span>/path/to/portrait.png<span class="w"> </span>--enable-realtime
+</pre></div>
+</div>
 </section>
 <section id="compatibility-and-constraints">
 <span id="id6"></span><h3>Compatibility and Constraints<a class="headerlink" href="#compatibility-and-constraints" title="Link to this heading">#</a></h3>
