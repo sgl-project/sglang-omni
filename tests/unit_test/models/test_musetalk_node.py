@@ -3,6 +3,7 @@
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,8 @@ from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.speech_video_common.session import (
     ChunkGeometry,
+    ChunkRenderer,
+    RendererState,
     SpeechVideoHooks,
 )
 from sglang_omni.models.speech_video_common.timeline import ReplyTrack
@@ -275,7 +278,12 @@ async def test_a_launch_starts_the_services_for_an_avatar_of_the_profiles_aspect
     assert started_services == ["chat", "asr", "tts"]
 
 
-class ScriptedRenderer:
+@dataclass(frozen=True, kw_only=True)
+class ScriptedState(RendererState):
+    first_frame: int
+
+
+class ScriptedRenderer(ChunkRenderer):
     geometry = GEOMETRY
     idle_picture = IDLE
 
@@ -287,9 +295,15 @@ class ScriptedRenderer:
         self.rendering = threading.Event()
         self.error: Exception | None = None
 
-    def render(self, first_frame: int, speech: np.ndarray) -> list[bytes]:
+    def create_state(self) -> ScriptedState:
+        return ScriptedState(first_frame=0)
+
+    def render(
+        self, state: RendererState, speech: np.ndarray
+    ) -> tuple[ScriptedState, list[bytes]]:
+        assert isinstance(state, ScriptedState)
         self.windows.append(speech.copy())
-        self.first_frames.append(first_frame)
+        self.first_frames.append(state.first_frame)
         self.rendering.set()
         self.gate.wait()
         if self.error is not None:
@@ -298,7 +312,9 @@ class ScriptedRenderer:
         else:
             pass
         call = len(self.windows)
-        return [f"w{call}:{k}".encode() for k in range(GEOMETRY.chunk_frames)]
+        return ScriptedState(first_frame=state.first_frame + GEOMETRY.chunk_frames), [
+            f"w{call}:{k}".encode() for k in range(GEOMETRY.chunk_frames)
+        ]
 
 
 class Clock:

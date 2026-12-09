@@ -191,8 +191,8 @@ def test_the_renderer_draws_a_chunk_of_jpegs_and_fades_a_sessions_first_chunk_in
     assert model.calls == [(50, 5)]
     assert Image.open(io.BytesIO(renderer.idle_picture)).size == (64, 64)
     loud = np.ones(GEOMETRY.window_samples, dtype=np.float32)
-    first = renderer.render(0, loud)
-    later = renderer.render(5, loud)
+    state, first = renderer.render(renderer.create_state(), loud)
+    _, later = renderer.render(state, loud)
     assert len(first) == len(later) == 5
     pictures = [np.asarray(Image.open(io.BytesIO(jpeg)), dtype=float) for jpeg in first]
     faces = [picture[30:40, 25:40].mean() for picture in pictures]
