@@ -73,7 +73,6 @@ func (m *Manager) Retry(ctx context.Context, req RetryRequest) (store.Entry, err
 	r.logf("info", "retry of a %s entry: %v of audio", e.Kind, asr.Duration(pcm, asr.SampleRate).Round(time.Millisecond))
 	start := r.now()
 	out, err := r.retry(e, pcm, stage)
-	out.Result = r.spaced(out.Result)
 	out.TotalMS = r.now().Sub(start).Milliseconds()
 	if err != nil {
 		r.logf("warning", "retry failed: %v", err)

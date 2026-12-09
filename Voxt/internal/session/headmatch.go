@@ -6,8 +6,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 )
 
 // A clean-up asked about the live text serves the final text too when
@@ -171,20 +169,26 @@ func differences(a, b []spokenWord) ([]span, bool) {
 	return out, true
 }
 
-// putRight is answer, the clean-up of old, with the changes: each is
-// placed by the words around it, which the answer must hold once.
-func putRight(answer string, old []spokenWord, changes []headChange) (string, bool) {
+// putRight is answer, the clean-up of old, with the changes from final:
+// each is placed by the words around it, which the answer must hold once.
+func putRight(answer, final string, old []spokenWord, changes []headChange) (string, bool) {
 	words := spokenWords(answer)
 	type edit struct {
 		start, end int
 		with       string
 	}
 	var edits []edit
-	chinese := compose.ChineseSpacing(answer)
+	// A word put next to a Chinese character is spaced from it the way the
+	// answer spaces Chinese from Latin, or the final text where the answer
+	// has no such place: some users space them, some do not.
+	chineseSpaced, known := spacesLatin(answer)
+	if !known {
+		chineseSpaced, _ = spacesLatin(final)
+	}
 	// fit widens an edit over the spaces that part it from a word on either
 	// side and puts back the space its new neighbours need (gap): a word put
-	// into "CMU 读" or after "跑一跑" makes "CMU 毕读" and "跑一跑 CI", not
-	// "CMU毕 读" and "跑一跑CI".
+	// into "CMU 读" or after "跑一跑" in a spaced answer makes "CMU 毕读" and
+	// "跑一跑 CI", not "CMU毕 读" and "跑一跑CI".
 	fit := func(e edit) edit {
 		start, end := e.start, e.end
 		for start > 0 && answer[start-1] == ' ' {
@@ -211,15 +215,15 @@ func putRight(answer string, old []spokenWord, changes []headChange) (string, bo
 		}
 		switch {
 		case with == "" && hasBefore && hasAfter:
-			e.with = gap(before, after, spacedBefore || spacedAfter, chinese)
+			e.with = gap(before, after, spacedBefore || spacedAfter, chineseSpaced)
 		case with != "":
 			first, _ := utf8.DecodeRuneInString(with)
 			last, _ := utf8.DecodeLastRuneInString(with)
 			if hasBefore {
-				e.with = gap(before, first, spacedBefore, chinese) + e.with
+				e.with = gap(before, first, spacedBefore, chineseSpaced) + e.with
 			}
 			if hasAfter {
-				e.with += gap(last, after, spacedAfter, chinese)
+				e.with += gap(last, after, spacedAfter, chineseSpaced)
 			}
 		}
 		return e
@@ -270,19 +274,48 @@ func putRight(answer string, old []spokenWord, changes []headChange) (string, bo
 }
 
 // gap is what goes between neighbouring words a and b of an answer: a
-// space where the answer follows Chinese spacing (chinese) and it puts one
-// (compose.SpaceBetween), nothing between two Chinese characters, else a
-// space between two Latin words or where there was one (spaced).
-func gap(a, b rune, spaced, chinese bool) string {
+// space between a Chinese character and a Latin letter or digit when the
+// answer spaces them (chineseSpaced), nothing between two Chinese
+// characters, else a space between two Latin words or where there was one
+// (spaced).
+func gap(a, b rune, spaced, chineseSpaced bool) string {
 	switch {
-	case chinese && compose.SpaceBetween(a, b):
-		return " "
+	case chineseLatin(a, b):
+		if chineseSpaced {
+			return " "
+		}
+		return ""
 	case unicode.Is(unicode.Han, a) && unicode.Is(unicode.Han, b):
 		return ""
 	case spaced || a < utf8.RuneSelf && b < utf8.RuneSelf:
 		return " "
 	}
 	return ""
+}
+
+// chineseLatin says whether a and b are a Chinese character and a Latin
+// letter or digit side by side, either way round (% after a number too).
+func chineseLatin(a, b rune) bool {
+	latin := func(r rune) bool { return r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r)) }
+	han := func(r rune) bool { return unicode.Is(unicode.Han, r) }
+	return han(a) && latin(b) || (latin(a) || a == '%') && han(b)
+}
+
+// spacesLatin says whether text puts a space between a Chinese character
+// and a Latin letter or digit at more such places than not, and known
+// false when it has none.
+func spacesLatin(text string) (spaced, known bool) {
+	var with, without int
+	runes := []rune(text)
+	for i := 1; i < len(runes); i++ {
+		switch {
+		case chineseLatin(runes[i-1], runes[i]):
+			without++
+		case i >= 2 && runes[i-1] == ' ' && chineseLatin(runes[i-2], runes[i]):
+			with++
+		}
+	}
+	return with > without, with+without > 0
 }
 
 // tailAfter is the rest of the live text after the stretches the speech

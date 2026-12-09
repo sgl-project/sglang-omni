@@ -30,12 +30,15 @@ func TestHeadMatch(t *testing.T) {
 		{"a Chinese word added after English", "他在 CMU 读硕士。", "他在 CMU 毕读硕士。", "他在 CMU 读硕士。", "他在 CMU 毕读硕士。"},
 		{"a Chinese word added before English", "这个 PR 我看了。", "这个新 PR 我看了。", "这个 PR 我看了。", "这个新 PR 我看了。"},
 		{"an English word left out", "跑一跑 CI 就行。", "跑一跑就行。", "跑一跑 CI 就行。", "跑一跑就行。"},
+		{"an English word in an answer that does not space", "我用Python跑一跑。", "我用 Python 跑一跑 CI。", "我用Python跑一跑。", "我用Python跑一跑CI。"},
+		{"an English word in an answer that spaces", "这个PR我看了，跑一跑。", "这个PR我看了，跑一跑CI。", "这个 PR 我看了，跑一跑。", "这个 PR 我看了，跑一跑 CI。"},
+		{"an English word as the final text has it", "就是跑一跑西。", "就是跑一跑CI。", "就是跑一跑西。", "就是跑一跑CI。"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old := spokenWords(tc.live)
 			got := ""
 			if changes, ok := headChanges(old, tc.live, tc.final); ok {
-				if text, ok := putRight(tc.answer, old, changes); ok {
+				if text, ok := putRight(tc.answer, tc.final, old, changes); ok {
 					got = text
 				}
 			}

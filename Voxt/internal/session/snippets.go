@@ -23,17 +23,6 @@ func (r *run) insertSnippet(text string) bool {
 	return true
 }
 
-// spaced is result with Chinese spaced from English words and numbers
-// (compose.SpaceCJK), whichever way it came (the language model, the
-// recognised text, a retry), the user's snippets as they were saved.
-func (r *run) spaced(result string) string {
-	var keep []string
-	for _, s := range r.snippets {
-		keep = append(keep, strings.Split(s.Text, "\n")...)
-	}
-	return compose.SpaceCJK(result, keep...)
-}
-
 // expandSnippets replaces the triggers in a Transcribe's result with
 // their snippets, after the language model, so that it cannot change
 // them. text is what the model was given, unmarked: the model got its

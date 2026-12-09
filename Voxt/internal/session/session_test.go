@@ -188,7 +188,6 @@ func TestPipeline(t *testing.T) {
 		card     bool
 	}{
 		{"stream, llm", true, &fakeLLM{text: "Hello, VoxtNew."}, true, true, "Hello, VoxtNew.", "recording recognizing composing delivering done", "", false},
-		{"stream, llm drops spaces", true, &fakeLLM{text: "跟进一下prompt，和 usage的关系。"}, true, true, "跟进一下 prompt，和 usage 的关系。", "recording recognizing composing delivering done", "", false},
 		{"stream, llm off", true, &fakeLLM{text: "unused"}, false, true, "hello VoxtNew", "recording recognizing delivering done", "", false},
 		{"stream, no llm", true, nil, true, true, "hello VoxtNew", "recording recognizing delivering done", "", false},
 		{"file, llm", false, &fakeLLM{text: "“Hello, VoxtNew.”"}, true, true, "Hello, VoxtNew.", "recording recognizing composing delivering done", "", false},

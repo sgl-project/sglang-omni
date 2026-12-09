@@ -90,7 +90,7 @@ func TestLongDictationTogether(t *testing.T) {
 		problem bool
 	}{
 		{"the second answers first", nil, "一。二。", false},
-		{"the second fails", errors.New("503"), "一。" + compose.SpaceCJK(pieces[1].Text), true},
+		{"the second fails", errors.New("503"), "一。" + pieces[1].Text, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := newGatedLLM(pieces, []string{"一。", "二。"})
