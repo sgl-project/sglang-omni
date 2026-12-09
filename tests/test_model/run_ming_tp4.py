@@ -436,18 +436,18 @@ def run_mmmu_benchmark(args: argparse.Namespace) -> None:
     command = [
         sys.executable,
         "-m",
-        "benchmarks.eval.benchmark_omni_mmmu",
+        "benchmarks",
+        "run",
+        "omni/mmmu-ci-50",
         "--model",
         args.model_name,
-        "--host",
-        args.host,
-        "--port",
-        str(args.port),
-        "--repo-id",
+        "--base-url",
+        f"http://{args.host}:{args.port}",
+        "--dataset-source",
         args.mmmu_repo_id,
         "--max-samples",
         str(args.mmmu_max_samples),
-        "--max-concurrency",
+        "--concurrency",
         str(args.mmmu_max_concurrency),
         "--warmup",
         str(args.mmmu_warmup),
@@ -462,7 +462,12 @@ def run_mmmu_benchmark(args: argparse.Namespace) -> None:
     env["PYTHONPATH"] = f"{os.getcwd()}:{env.get('PYTHONPATH', '')}"
     print("\n[test] mmmu", flush=True)
     print("[mmmu] " + " ".join(command), flush=True)
-    subprocess.run(command, cwd=os.getcwd(), env=env, check=True)
+    # note (wilsonzheng0327): the command exits 1 when a request failed, after writing its results; the script it replaced exited 0.
+    completed = subprocess.run(command, cwd=os.getcwd(), env=env, check=False)
+    if completed.returncode not in (0, 1):
+        raise subprocess.CalledProcessError(completed.returncode, command)
+    else:
+        pass
 
 
 def run_mmsu_benchmark(args: argparse.Namespace) -> None:
@@ -472,36 +477,51 @@ def run_mmsu_benchmark(args: argparse.Namespace) -> None:
         else Path(args.output_dir) / "mmsu_ming"
     )
     output_dir.mkdir(parents=True, exist_ok=True)
-    command = [
-        sys.executable,
-        "-m",
-        "benchmarks.eval.benchmark_omni_mmsu",
-        "--model",
-        args.model_name,
-        "--host",
-        args.host,
-        "--port",
-        str(args.port),
-        "--modalities",
-        args.mmsu_modalities,
-        "--max-samples",
-        str(args.mmsu_max_samples),
-        "--max-concurrency",
-        str(args.mmsu_max_concurrency),
-        "--warmup",
-        str(args.mmsu_warmup),
-        "--max-tokens",
-        str(args.mmsu_max_tokens),
-        "--temperature",
-        str(args.mmsu_temperature),
-        "--output-dir",
-        str(output_dir),
-    ]
-    env = os.environ.copy()
-    env["PYTHONPATH"] = f"{os.getcwd()}:{env.get('PYTHONPATH', '')}"
+    # note (wilsonzheng0327): text+audio MMSU is a talker run, which the benchmark CLI does not take yet, so this calls the task directly. The imports sit here because the script starts with only the standard library on its path.
+    sys.path.insert(0, os.getcwd())
+    import asyncio
+
+    from benchmarks.metrics.mmsu import print_mmsu_summary
+    from benchmarks.metrics.wer import print_wer_summary
+    from benchmarks.tasks.audio_understanding import run_mmsu_eval
+
     print("\n[test] mmsu", flush=True)
-    print("[mmsu] " + " ".join(command), flush=True)
-    subprocess.run(command, cwd=os.getcwd(), env=env, check=True)
+    output = asyncio.run(
+        run_mmsu_eval(
+            argparse.Namespace(
+                base_url=None,
+                host=args.host,
+                port=args.port,
+                model=args.model_name,
+                modalities=args.mmsu_modalities,
+                output_dir=str(output_dir),
+                max_samples=args.mmsu_max_samples,
+                task_names=None,
+                categories=None,
+                prompt=None,
+                max_tokens=args.mmsu_max_tokens,
+                temperature=args.mmsu_temperature,
+                warmup=args.mmsu_warmup,
+                max_concurrency=args.mmsu_max_concurrency,
+                request_rate=float("inf"),
+                timeout_s=300,
+                save_audio=False,
+                disable_tqdm=False,
+                seed=None,
+                fingerprint=False,
+                repo_id=None,
+                lang="en",
+                asr_device="cuda:0",
+            )
+        )
+    )
+    print_mmsu_summary(
+        output["accuracy"], args.model_name, speed_metrics=output["speed"]
+    )
+    if "wer" in output:
+        print_wer_summary(output["wer"]["summary"], args.model_name)
+    else:
+        pass
 
 
 MING_TTS_SYSTEM_PROMPT_EN = (

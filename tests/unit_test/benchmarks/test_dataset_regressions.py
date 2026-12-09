@@ -1085,6 +1085,7 @@ def test_run_rejects_an_empty_dataset(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
     )
 
+    # note (wilsonzheng0327): a named model keeps the run from asking a server for one before it loads.
     with pytest.raises(RuntimeError, match="No samples"):
         benchmark_run.run("asr/seedtts-en", RunOptions(model="model"))
 

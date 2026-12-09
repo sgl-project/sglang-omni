@@ -34,9 +34,9 @@ class TranscribeDiarizeWorkload:
 
 @dataclass(frozen=True, kw_only=True)
 class OmniWorkload:
-    client: str
-    results_file: str
-    speed_field: Literal["speed", "speed_metrics"]
+    """A registered omni benchmark, streamed so first text is timed; run once per concurrency like transcribe-diarize."""
+
+    benchmark: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -51,16 +51,8 @@ class TtsWorkload:
 WORKLOADS: dict[
     str, AsrWorkload | TranscribeDiarizeWorkload | TtsWorkload | OmniWorkload
 ] = {
-    "omni-mmmu": OmniWorkload(
-        client="benchmarks.eval.benchmark_omni_mmmu",
-        results_file="mmmu_results.json",
-        speed_field="speed",
-    ),
-    "omni-mmsu": OmniWorkload(
-        client="benchmarks.eval.benchmark_omni_mmsu",
-        results_file="mmsu_results.json",
-        speed_field="speed_metrics",
-    ),
+    "omni-mmmu": OmniWorkload(benchmark="omni/mmmu"),
+    "omni-mmsu": OmniWorkload(benchmark="omni/mmsu"),
     "tts-seedtts-en": TtsWorkload(
         client=TTS_CLIENT,
         client_arguments=("--lang", "en"),
@@ -201,14 +193,15 @@ def measure_asr(
     return measurements
 
 
-def measure_transcribe_diarize(
-    workload: TranscribeDiarizeWorkload,
+def measure_each_concurrency(
+    workload: TranscribeDiarizeWorkload | OmniWorkload,
     settings: LoadSettings,
     *,
     port: int,
     model_path: str,
     leg_dir: Path,
 ) -> list[LoadMeasurement]:
+    is_omni = isinstance(workload, OmniWorkload)
     loads = []
     for concurrency in settings.concurrencies:
         run_dir = leg_dir / f"c{concurrency}"
@@ -231,7 +224,8 @@ def measure_transcribe_diarize(
                 # note (wilsonzheng0327): the benchmark runner's own default, one warmup request per concurrent slot, before every repeat.
                 "--warmup",
                 str(concurrency if settings.warmup else 0),
-                "--no-monitor",
+                # note (wilsonzheng0327): omni loads are streamed for first text and sample GPU memory, as their sweep always did.
+                *(["--stream", "--monitor"] if is_omni else ["--no-monitor"]),
                 *(
                     ["--max-samples", str(settings.max_samples)]
                     if settings.max_samples is not None
@@ -250,13 +244,15 @@ def measure_transcribe_diarize(
         aggregate = load.aggregate
         latency_p95 = aggregate.get("speed.latency_s.p95")
         first_output_p95 = aggregate.get("speed.first_output_s.p95")
+        gpu_memory_peak = aggregate.get("resources.gpu_memory_used_mib.max")
         accuracy: dict[AccuracyMetric, float | None] = {
-            "CER": (
-                aggregate["accuracy.cer"].mean if "accuracy.cer" in aggregate else None
-            ),
-            "DER": (
-                aggregate["accuracy.der"].mean if "accuracy.der" in aggregate else None
-            ),
+            metric: aggregate[key].mean if key in aggregate else None
+            for metric, key in (
+                # note (wilsonzheng0327): omni accuracy is over every request sent, so a failed or unparseable answer counts as wrong.
+                (("Accuracy", "accuracy.accuracy"),)
+                if is_omni
+                else (("CER", "accuracy.cer"), ("DER", "accuracy.der"))
+            )
         }
         loads.append(
             LoadMeasurement(
@@ -273,7 +269,20 @@ def measure_transcribe_diarize(
                     for metric, value in accuracy.items()
                     if value is not None
                 },
-                gpu_memory_peak_mib=None,
+                gpu_memory_peak_mib=(
+                    gpu_memory_peak.max if gpu_memory_peak is not None else None
+                ),
+                incomplete_reasons=(
+                    (["No scored samples"] if load.scored == 0 else [])
+                    + (
+                        ["Missing streamed first-output latency"]
+                        if first_output_p95 is None
+                        or first_output_p95.n < len(load.repeats)
+                        else []
+                    )
+                    if is_omni
+                    else []
+                ),
             )
         )
     return loads
