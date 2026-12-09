@@ -20,9 +20,12 @@ import torch
 import typer
 from PIL import Image
 from sglang.srt.arg_groups.overrides import resolution_result
-from sglang.srt.layers.rotary_embedding.mrope_rope_index import (
-    get_rope_index_qwen3_omni,
+from sglang.srt.disaggregation.mode import DisaggregationMode
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    ListKind,
 )
+from sglang.srt.multimodal.mrope_rope_index import get_rope_index_qwen3_omni
 from tokenizers.normalizers import NFC
 
 import sglang_omni.models.qwen3_omni.bootstrap as qwen_bootstrap
@@ -83,6 +86,7 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
+from sglang_omni.speculative.min_p_dflash import MinPDFlashWorker
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.qwen_fakes import (
     FakeQwenTokenizer,
@@ -1245,7 +1249,6 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
     has_draft: bool,
 ) -> None:
     from sglang.srt.arg_groups import model_override_base
-    from sglang.srt.utils import hf_transformers_utils
 
     from sglang_omni.model_runner import thinker_model_runner
     from sglang_omni.models.qwen3_omni import bootstrap, request_builders
@@ -1346,9 +1349,7 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
         "init_sglang_cuda_graphs",
         fake_init_sglang_cuda_graphs,
     )
-    monkeypatch.setattr(
-        hf_transformers_utils, "get_tokenizer", lambda *a, **k: object()
-    )
+    monkeypatch.setattr(bootstrap, "get_tokenizer", lambda *a, **k: object())
     ordinary_request_builder = Mock()
     ordinary_result_adapter = Mock()
     ordinary_stream_builder = Mock()
@@ -1404,12 +1405,14 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
         speech_enabled=speech_enabled,
         execution_mode=execution_mode,
         enable_async_decode=False,
+        prefill_drain_below_batch_size=3,
     )
 
     is_capturing = speech_enabled and execution_mode == "request"
     assert infrastructure_saw_graph_disabled == [False]
     assert infrastructure_kwargs[0]["enable_async_decode"] is False
     assert scheduler.enable_async_decode is False
+    assert scheduler.prefill_drain_below_batch_size == 3
     assert infrastructure_kwargs[0]["defer_cuda_graph_capture"] is is_capturing
     assert infrastructure_saw_return_hidden == [is_capturing]
     assert graph_init_workers == (
@@ -1459,7 +1462,6 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from sglang.srt.arg_groups import model_override_base
-    from sglang.srt.utils import hf_transformers_utils
 
     from sglang_omni.models.qwen3_omni import bootstrap, request_builders
     from sglang_omni.models.qwen3_omni import (
@@ -1536,9 +1538,7 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
         lambda runner, *, operator_selected: events.append("attest")
         or attest_calls.append((runner, operator_selected)),
     )
-    monkeypatch.setattr(
-        hf_transformers_utils, "get_tokenizer", lambda *a, **k: object()
-    )
+    monkeypatch.setattr(bootstrap, "get_tokenizer", lambda *a, **k: object())
     monkeypatch.setattr(
         request_builders,
         "make_thinker_scheduler_adapters",
@@ -1585,8 +1585,6 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
 def test_qwen_talker_enables_and_attests_breakable_prefill_graphs(
     monkeypatch: pytest.MonkeyPatch, prefill_backend: str, execution_mode: str
 ) -> None:
-    from sglang.srt.utils import hf_transformers_utils
-
     from sglang_omni.models.qwen3_omni import (
         bootstrap,
         request_builders,
@@ -1669,9 +1667,7 @@ def test_qwen_talker_enables_and_attests_breakable_prefill_graphs(
             (runner, operator_selected, len(graph_init_samplers))
         ),
     )
-    monkeypatch.setattr(
-        hf_transformers_utils, "get_tokenizer", lambda *a, **k: object()
-    )
+    monkeypatch.setattr(bootstrap, "get_tokenizer", lambda *a, **k: object())
     ordinary_request_builder = Mock()
     ordinary_result_adapter = Mock()
     ordinary_chunk_handler = Mock()
@@ -3028,7 +3024,7 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     )
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
@@ -3040,15 +3036,20 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 2 * checkpoint_context
     init_sync_request_build_state(scheduler)
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
+    scheduler.tree_cache = SimpleNamespace(
+        supports_prefix_sharing=lambda: True,
+        window_checkpoint_interval=lambda: 0,
+    )
     scheduler.request_builder = lambda payload: talker
 
     with get_context().override_server_args():
         scheduler.process_input_requests([new_stage_payload(talker.req.rid)])
 
     assert scheduler.outbox.empty()
-    assert scheduler.waiting_queue == [talker.req]
+    assert list(scheduler.waiting_queue) == [talker.req]
     assert talker.max_new_tokens == (
-        scheduler.max_req_len - len(talker.req.origin_input_ids) - 1
+        scheduler.max_req_len - len(talker.req.origin_input_ids) + 1
     )
 
 
@@ -3386,28 +3387,67 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
 
 
 @pytest.mark.parametrize(
-    ("algorithm", "is_cuda", "penalty_owner"),
+    (
+        "algorithm",
+        "eagle_topk",
+        "is_cuda",
+        "sampling_head",
+        "penalty_owner",
+        "applies_min_p",
+        "masks_min_p",
+    ),
     [
-        ("DFLASH", True, "verify_logits"),
-        ("EAGLE3", True, None),
-        ("DFLASH", False, None),
-        (None, True, None),
+        ("DFLASH", 1, True, None, "verify_logits", True, False),
+        ("DFLASH", 1, True, "selector", "verify_logits", False, False),
+        ("DFLASH", 1, True, "lilicorr", "verify_logits", False, False),
+        ("EAGLE3", 1, True, None, "verify_logits", False, True),
+        ("EAGLE3", 4, True, None, None, False, True),
+        ("EAGLE3", 1, False, None, None, False, False),
+        ("DFLASH", 1, False, None, None, False, False),
+        (None, None, True, None, None, False, False),
+    ],
+    ids=[
+        "dflash",
+        "dflash-selector",
+        "dflash-lilicorr",
+        "eagle3-chain",
+        "eagle3-tree",
+        "eagle3-off-cuda",
+        "dflash-off-cuda",
+        "no-draft",
     ],
 )
-def test_a_dflash_thinker_applies_repetition_penalty_in_verify_on_cuda(
+def test_a_linear_block_thinker_applies_repetition_penalty_and_dflash_min_p_in_verify_on_cuda(
     monkeypatch: pytest.MonkeyPatch,
     algorithm: str | None,
+    eagle_topk: int | None,
     is_cuda: bool,
+    sampling_head: str | None,
     penalty_owner: str | None,
+    applies_min_p: bool,
+    masks_min_p: bool,
 ) -> None:
-    """DFlash verifies one linear block per request; an EAGLE3 tree does not."""
+    """DFlash and a topk-1 EAGLE3 chain verify one linear block per request; a wider EAGLE3 tree does not.
+
+    Only the Omni DFlash worker filters a sampled verify by min_p, and it leaves a
+    selector or LiLiCorr draft's sampled candidates to SGLang's verify. EAGLE3 masks
+    min_p on CUDA.
+    """
     server_args = SimpleNamespace(
-        disable_cuda_graph=True, speculative_algorithm=algorithm
+        disable_cuda_graph=True,
+        speculative_algorithm=algorithm,
+        speculative_eagle_topk=eagle_topk,
     )
     model_config = SimpleNamespace(
         model_path="model", vocab_size=8, hf_config=SimpleNamespace(thinker_config=None)
     )
-    worker = SimpleNamespace(speculative_worker=None)
+    worker = SimpleNamespace(
+        speculative_worker=SimpleNamespace(
+            selector=object() if sampling_head == "selector" else None,
+            lilicorr=object() if sampling_head == "lilicorr" else None,
+        )
+    )
+    create_infrastructure = Mock(return_value=(worker, None, None, None, model_config))
     monkeypatch.setattr(
         "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
     )
@@ -3417,13 +3457,16 @@ def test_a_dflash_thinker_applies_repetition_penalty_in_verify_on_cuda(
     )
     monkeypatch.setattr(
         "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
-        Mock(return_value=(worker, None, None, None, model_config)),
+        create_infrastructure,
     )
-    monkeypatch.setattr("sglang.srt.utils.hf_transformers_utils.get_tokenizer", Mock())
+    monkeypatch.setattr(qwen_bootstrap, "get_tokenizer", Mock())
     monkeypatch.setattr(
         "sglang_omni.models.qwen3_omni.thinker_model_runner.Qwen3OmniThinkerModelRunner",
         lambda *args, **kwargs: SimpleNamespace(
-            speculative_repetition_penalty_owner=None, prompt_hidden_store=None
+            speculative_repetition_penalty_owner=None,
+            speculative_verify_applies_min_p=False,
+            speculative_verify_masks_min_p=False,
+            prompt_hidden_store=None,
         ),
     )
     monkeypatch.setattr(
@@ -3447,3 +3490,9 @@ def test_a_dflash_thinker_applies_repetition_penalty_in_verify_on_cuda(
         server_args, enable_async_decode=False
     )
     assert scheduler.model_runner.speculative_repetition_penalty_owner == penalty_owner
+    assert scheduler.model_runner.speculative_verify_applies_min_p is applies_min_p
+    assert scheduler.model_runner.speculative_verify_masks_min_p is masks_min_p
+    assert (
+        create_infrastructure.call_args.kwargs["speculative_worker_class"]
+        is MinPDFlashWorker
+    ) is (algorithm == "DFLASH" and is_cuda)

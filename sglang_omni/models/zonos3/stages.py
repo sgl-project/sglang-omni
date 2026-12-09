@@ -29,13 +29,6 @@ from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
 
-if current_platform.is_cuda():
-    from sglang.kernels.ops.attention.flash_attention_v3 import (  # noqa: leading-underscore  # upstream spelling
-        _is_fa3_supported,
-    )
-else:
-    pass
-
 
 def create_preprocessing_executor(
     model_path: str,
@@ -143,13 +136,17 @@ def create_vocoder_executor(
         snapshot_directory, resolve_concrete_device(device, gpu_id)
     )
     # note (zhaochenyang20): A fresh server otherwise captures or eagerly decodes about 40 single-request trunk lengths and builds a synthesis plan per new length while serving SeedTTS EN non-streaming; capturing them first served 3.5% more requests per second on one H100 (4 ABBA pairs, streaming unchanged) for about 2.5 s more startup and 0.25 GB.
-    if decoder.to_external_kernel.is_cuda:
+    if decoder.graph_backend is not None:
         decoder.capture_decode_graphs()
     else:
         pass
     stream_slot_count = max_running_requests if stream_slots is None else stream_slots
     # Slots need FA3's paged appending window attention and were measured only on the sm90 GPUs that run the fused trunk.
-    if stream_slot_count > 0 and decoder.uses_fused_trunk and _is_fa3_supported():
+    if (
+        stream_slot_count > 0
+        and decoder.uses_fused_trunk
+        and current_platform.supports_paged_fa3(decoder.to_external_kernel.device)
+    ):
         slots = Zonos3DecoderSlots(
             decoder,
             stream_slots=stream_slot_count,
