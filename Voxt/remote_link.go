@@ -31,8 +31,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
-// remotePath is the Language models page's path.
-const remotePath = "/language-models"
+// remotePath is the Language models section's path in Settings.
+const remotePath = "/settings/language-models"
 
 // service is a remote service as its page and dialog show it: a language
 // model's preset (internal/llm) or a speech service (providers.Speech).
@@ -52,8 +52,9 @@ type service struct {
 	speech providers.Speech
 }
 
-// services are kind's remote services, in the page's order.
-func services(kind local.Kind) []service {
+// services are kind's remote services, in the page's order; s adds the
+// custom servers saved beside "custom".
+func services(kind local.Kind, s settings.Settings) []service {
 	var out []service
 	if kind == local.ASR {
 		for _, p := range providers.SpeechPresets() {
@@ -62,16 +63,19 @@ func services(kind local.Kind) []service {
 		}
 		return out
 	}
-	for _, p := range llm.Presets() {
-		out = append(out, service{kind: kind, id: p.ID, name: uitext.PresetName(p.ID), endpoint: p.BaseURL, model: p.DefaultModel,
-			models: p.Models, keyOptional: p.KeyOptional, keyURL: p.KeyURL, signIn: p.SignIn})
+	for _, id := range providers.IDs(s) {
+		out = append(out, lookupService(kind, id))
 	}
 	return out
 }
 
 // lookupService is kind's service id (its id alone when unknown).
 func lookupService(kind local.Kind, id string) service {
-	for _, sv := range services(kind) {
+	if p, ok := llm.LookupPreset(id); ok && kind == local.LLM {
+		return service{kind: kind, id: p.ID, name: uitext.PresetName(p.ID), endpoint: p.BaseURL, model: p.DefaultModel,
+			models: p.Models, keyOptional: p.KeyOptional, keyURL: p.KeyURL, signIn: p.SignIn}
+	}
+	for _, sv := range services(kind, settings.Settings{}) {
 		if sv.id == id {
 			return sv
 		}
@@ -149,11 +153,19 @@ type remoteState struct {
 	// keyMasks are the saved keys' masks by account (the signed-in email
 	// for ChatGPT), "" for none; an account not in it was not read yet.
 	keyMasks map[string]string
+	// keySpaced are the accounts whose saved key has whitespace in it
+	// (saved before Save dropped it), which services refuse.
+	keySpaced map[string]bool
 	// provTests are the last connection tests, by account.
 	provTests map[string]providerTest
 	provDlg   providerDialog
 	chatgpt   *codexauth.Session // remote_chatgpt.go
 	chatLogin chatgptLogin
+	// Input-keyed display caches keep repeated build passes from cloning
+	// provider catalogs and reconstructing every DTO.
+	pageCache  remoteViewCacheEntry
+	cardsCache map[local.Kind]remoteCardsCacheEntry
+	debugCache llmDebugCacheEntry
 }
 
 // providerTest is a connection test running or done.
@@ -168,6 +180,7 @@ type providerTest struct {
 func (a *app) withRemote(base local.Services) local.Services {
 	a.keys = newKeyring()
 	a.keyMasks = map[string]string{}
+	a.keySpaced = map[string]bool{}
 	a.provTests = map[string]providerTest{}
 	a.remote = providers.NewServices(base, setupName, a.openRemote, a.openSpeech)
 	a.readUnreadKeys()
@@ -255,17 +268,20 @@ func (a *app) loadKeyMasks(accounts []string) {
 	}
 	kr := a.keys
 	a.async(func() {
-		masks := map[string]string{}
+		masks, spaced := map[string]string{}, map[string]bool{}
 		for _, acct := range accounts {
 			v, err := kr.Get(acct)
 			if err != nil {
 				v = ""
 			}
 			masks[acct] = maskFor(acct, v)
+			_, inner := secrets.Clean(v)
+			spaced[acct] = inner > 0 && acct != chatgptAccount()
 		}
 		a.post(func() {
 			for k, v := range masks {
 				a.keyMasks[k] = v
+				a.keySpaced[k] = spaced[k]
 			}
 			a.syncRemote()
 		})
@@ -303,7 +319,7 @@ func setupNeedsText(kind local.Kind, p settings.Provider, missing string) string
 	case providers.MissingEndpoint:
 		return i18n.T("%s needs its address.", name)
 	case providers.MissingAddress:
-		return i18n.T("Change the address of %s. Voxt connects only over https, or http to this Mac, and the address cannot contain a user name or password.", name)
+		return i18n.T("Change the address of %s. Check its protocol and remove any user name or password.", name)
 	}
 	return i18n.T("%s needs a model.", name)
 }

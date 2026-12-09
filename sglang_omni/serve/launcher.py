@@ -43,11 +43,16 @@ import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
+from sglang.srt.utils.common import (
+    add_prometheus_middleware,
+    set_prometheus_multiproc_dir,
+)
 from sglang.srt.utils.network import NetworkAddress
 
 from sglang_omni.client import Client
 from sglang_omni.client.types import GenerateChunk
 from sglang_omni.config import PipelineConfig
+from sglang_omni.config.runtime import apply_engine_writes, metrics_label_engine_writes
 from sglang_omni.http import admin_auth
 from sglang_omni.models.model_capabilities import get_model_capabilities
 from sglang_omni.pipeline.coordinator import Coordinator
@@ -722,9 +727,20 @@ async def run_server(
         )
     else:
         pass
+    for stage in pipeline_config.stages:
+        stage.check_launch_inputs()
     # 0. Check port availability before loading models
     port = find_available_port(host, port)
     export_server_port(port)
+    metrics_label_writes = metrics_label_engine_writes(pipeline_config)
+    serves_metrics = bool(metrics_label_writes)
+    if serves_metrics:
+        pipeline_config = apply_engine_writes(pipeline_config, metrics_label_writes)
+        # note (wilsonzheng0327): each stage's scheduler writes its series to this directory,
+        # so it must exist before the stage processes start and import prometheus_client.
+        set_prometheus_multiproc_dir()
+    else:
+        pass
 
     async with ServiceProcesses(pipeline_config.services) as services:
         mp_runner = MultiProcessPipelineRunner(pipeline_config)
@@ -812,6 +828,11 @@ async def run_server(
                 speech_reference_text_excludes_instructions=(
                     pipeline_config.speech_reference_text_excludes_instructions
                 ),
+                speech_request_validator_cls=(
+                    import_string(pipeline_config.speech_request_validator_factory)
+                    if pipeline_config.speech_request_validator_factory is not None
+                    else None
+                ),
                 additional_speech_languages=pipeline_config.additional_speech_languages,
                 max_speech_input_chars=pipeline_config.max_speech_input_chars,
                 supported_speech_fields=pipeline_config.supported_speech_fields,
@@ -832,6 +853,10 @@ async def run_server(
             profiler_dir = os.environ.get("SGLANG_TORCH_PROFILER_DIR")
             profiler_ctl = ProfilerControlClient(mp_runner.stage_control_endpoints)
             mount_profiler_routes(app, profiler_ctl, profiler_dir)
+            if serves_metrics:
+                add_prometheus_middleware(app)
+            else:
+                pass
             # Added last, and refused where a stage prefix reaches Omni's own routes.
             omni_routes = list(app.router.routes)
             for stage_name, prefixes, socket_path in mp_runner.stage_http_routes:

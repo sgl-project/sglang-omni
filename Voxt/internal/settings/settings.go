@@ -24,7 +24,7 @@ import (
 
 // Version is the schema version Defaults writes. Bump it when a field's
 // meaning changes, and migrate older documents in Migrate.
-const Version = 4
+const Version = 7
 
 // Settings is the whole document.
 type Settings struct {
@@ -44,6 +44,7 @@ type Settings struct {
 	Models         Models         `json:"models,omitzero"`    // models.go
 	History        History        `json:"history,omitzero"`   // history.go
 	Providers      Providers      `json:"providers,omitzero"` // providers.go
+	Tuning         Tuning         `json:"tuning,omitzero"`    // tuning.go
 }
 
 // General: languages and how the app stays around.
@@ -74,20 +75,29 @@ type General struct {
 	CopyResult bool `json:"copyResult,omitempty"`
 }
 
-// Appearance: theme, scale and the sidebar.
+// Appearance: the main window's visual settings.
 type Appearance struct {
-	Theme        string  `json:"theme"`        // "system" | "light" | "dark"
-	Scale        float64 `json:"scale"`        // UI scale, 0.9–1.25 (1 = 100 %)
-	ReduceMotion bool    `json:"reduceMotion"` // in addition to the system setting
+	Theme              string  `json:"theme"`              // "system" | "light" | "dark" | "transparent"
+	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
+	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
+	Scale              float64 `json:"scale"`              // UI scale, 0.9–1.25 (1 = 100 %)
+	ReduceMotion       bool    `json:"reduceMotion"`       // in addition to the system setting
+	// Opening plays Voxt's mark at each start of the app (on by default),
+	// in OpeningMillis: one of OpeningLengths.
+	Opening       bool `json:"opening"`
+	OpeningMillis int  `json:"openingMillis"`
 	// Rail shows the sidebar as icons only. Without it the sidebar is
 	// automatic (icons only in a narrow window) unless RailChosen: the
 	// user chose names and icons. SidebarWidth is its width in DIPs at
 	// 100 % (0 = the default); ClosedSections the sidebar sections the
 	// user closed.
-	Rail           bool     `json:"rail,omitempty"`
-	RailChosen     bool     `json:"railChosen,omitempty"`
-	SidebarWidth   float64  `json:"sidebarWidth,omitempty"`
-	ClosedSections []string `json:"closedSections,omitempty"`
+	Rail               bool     `json:"rail,omitempty"`
+	RailChosen         bool     `json:"railChosen,omitempty"`
+	SidebarWidth       float64  `json:"sidebarWidth,omitempty"`
+	HistoryDetailWidth float64  `json:"historyDetailWidth,omitempty"` // DIPs at 100 %, 0 = default
+	ClosedSections     []string `json:"closedSections,omitempty"`
+	// LookingBackClosed folds Home's Looking back to its title row.
+	LookingBackClosed bool `json:"lookingBackClosed,omitempty"`
 }
 
 // Privacy: what VoxtNew keeps on this Mac and what it logs.
@@ -104,6 +114,18 @@ type Privacy struct {
 	// what they and Export text get.
 	HistoryAccess    bool `json:"historyAccess,omitempty"`
 	HistorySelection bool `json:"historySelection,omitempty"`
+	// SendWindow sends a picture of the window the user speaks into to
+	// the language model, with the text (session/window.go); off by
+	// default.
+	SendWindow bool `json:"sendWindow,omitempty"`
+	// SendClipboardImage sends the picture on the clipboard with
+	// Rewrite's text to the language model (session/window.go); off by
+	// default.
+	SendClipboardImage bool `json:"sendClipboardImage,omitempty"`
+	// SendClipboardImageWithSelection deliberately includes that picture
+	// with selected text too; off unless the user turns it on, in fresh
+	// installs and in documents migrated from before version 5 alike.
+	SendClipboardImageWithSelection bool `json:"sendClipboardImageWithSelection,omitempty"`
 }
 
 // Audio: the microphone and the sounds around a recording.
@@ -144,6 +166,14 @@ type Audio struct {
 	// whole recording once more (the Final), so the text comes sooner and
 	// is a little less accurate (#3644 FB7). Off: the Final runs.
 	LiveResult bool `json:"liveResult,omitempty"`
+	// UploadMB caps each upload to a speech service that takes the whole
+	// recording and splits long ones (OpenAI, Doubao): pieces of at most
+	// this many MB (1 MB = 2^20 bytes). 0, or more than the service's own
+	// limit: the service's (25 MB, 100 MB). MaxSeconds stops a recording
+	// at this length, as Stop does (0: no limit). Settings → Audio shows
+	// it in minutes; the overlay warns as either limit nears (#3840).
+	UploadMB   int `json:"uploadMB,omitempty"`
+	MaxSeconds int `json:"maxSeconds,omitempty"`
 }
 
 // MuteOn reports whether recordings mute the system's output: the user's
@@ -225,6 +255,23 @@ type Overlay struct {
 	// since 11-09 (the user: the pill should grow in lines, not sideways);
 	// no omitempty, so One line is kept.
 	LiveLines bool `json:"liveLines"`
+	// Face is the overlays' colours: "" follows the Appearance theme (wall
+	// 181: the two settings disagreed), FaceLight or FaceDark. The light
+	// face is white, with Voxt's blue for the icon, the waveform and the
+	// accents; the dark face is Voxt 2.1's.
+	Face string `json:"face,omitempty"`
+	// Dark is the face the overlays draw: Face, else the Appearance theme
+	// (the system's for a system or transparent one). The app sets it
+	// (resolveOverlayFace); it is not stored.
+	Dark bool `json:"-"`
+	// OldDark is the stored "dark": true of an earlier Colours → Dark,
+	// read once into Face.
+	OldDark bool `json:"dark,omitempty"`
+	// Align is where the pill's top row sits: "" centred, AlignLeft at
+	// the left, where the live text starts (wall 181: the dark face
+	// centred the row, the light one did not). The text always starts
+	// at the left.
+	Align string `json:"align,omitempty"`
 }
 
 // DefaultOpacity and DefaultRadius are the overlay face's: translucent
@@ -273,17 +320,31 @@ type Dictionary struct {
 	NotesOff bool   `json:"notesOff,omitempty"`
 	// Learn watches the field a Transcribe result was pasted into for
 	// 30 s and proposes a term when the user corrects a word of it
-	// (internal/learn). Off by default.
-	Learn bool `json:"learn,omitempty"`
+	// (internal/learn). On for a fresh install; a document older than
+	// version 7 left it out when off, so it stays off there (Migrate).
+	Learn bool `json:"learn"`
 }
 
 // Setup: the first-run guide.
 type Setup struct {
 	Done bool `json:"done,omitempty"`
-	// Tried: a session (a try or a real one, any feature) has given a
-	// result once, or the history had one: Home stops offering its Try
-	// area. It stays when the history is cleared.
+	// Tried is the legacy flag for Home's removed Try area. Keep loading
+	// old settings without changing their meaning.
 	Tried bool `json:"tried,omitempty"`
+	// RewriteBoxOpens counts successful input-box opens, capped at three;
+	// RewriteBoxTipDismissed independently hides the guidance for good.
+	RewriteBoxOpens        int  `json:"rewriteBoxOpens,omitempty"`
+	RewriteBoxTipDismissed bool `json:"rewriteBoxTipDismissed,omitempty"`
+	// SessionSwitchTotal counts every session switch and SessionReturns
+	// those that came back to a session holding a card: how often people
+	// go back and forth (#4005). They stay on this Mac.
+	SessionSwitchTotal int `json:"sessionSwitchTotal,omitempty"`
+	SessionReturns     int `json:"sessionReturns,omitempty"`
+	// SystemAudio is what Voxt last found of macOS's System Audio
+	// Recording, which no call reads: "" before it asked, "granted" or
+	// "denied" as the helper's self-test heard, "asked" when the test could
+	// not tell (Settings → Permissions).
+	SystemAudio string `json:"systemAudio,omitempty"`
 }
 
 // Updates: what the updater offers (Settings → About → Updates). With an
@@ -300,8 +361,12 @@ type Updates struct {
 	// default); LastCheck is when one last succeeded.
 	NoAutoCheck bool      `json:"noAutoCheck,omitempty"`
 	LastCheck   time.Time `json:"lastCheck,omitzero"`
-	// Dismissed is the version whose "is available" card the user
-	// dismissed: no card for it again, one for a newer version.
+	// Available is the newest GitHub release found by a check without an
+	// update feed, kept across restarts until a check clears it or Voxt
+	// updates to that version or newer.
+	Available string `json:"available,omitempty"`
+	// Dismissed is the legacy version whose "is available" card the user
+	// dismissed: kept so previously dismissed versions stay quiet.
 	Dismissed string `json:"dismissed,omitempty"`
 }
 
@@ -338,20 +403,22 @@ func Defaults() Settings {
 	return Settings{
 		Version:    Version,
 		General:    General{MenuBar: true, CloseToTray: true},
-		Appearance: Appearance{Theme: "system", Scale: 1},
+		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Opening: true, OpeningMillis: DefaultOpeningMillis},
 		Privacy:    Privacy{KeepHistory: true},
 		Audio:      Audio{Sounds: true},
 		Overlay:    Overlay{Position: "bottom", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 96, LiveLines: true},
 		Features: Features{
-			Transcribe: Transcribe{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranscribe, Trigger: TriggerTap}}}, Enhance: true, Cleanup: true},
-			Translate:  Translate{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranslate, Trigger: TriggerTap}}}, Cleanup: true},
-			Rewrite:    Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, ShowCard: true},
-			PasteLast:  Hotkey{Keys: DefaultPasteLast, Trigger: TriggerTap},
-			Cancel:     Hotkey{Keys: DefaultCancel, Trigger: TriggerTap},
-			Note:       Hotkey{Keys: DefaultNote, Trigger: TriggerTap},
+			Transcribe:     Transcribe{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranscribe, Trigger: TriggerTap}}}, Enhance: true, Cleanup: true, RecleanSentences: DefaultRecleanSentences},
+			Translate:      Translate{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranslate, Trigger: TriggerTap}}}, Cleanup: true},
+			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, PolishInstruction: true, ShowCard: true},
+			PasteLast:      Hotkey{Keys: DefaultPasteLast, Trigger: TriggerTap},
+			Cancel:         Hotkey{Keys: DefaultCancel, Trigger: TriggerTap},
+			Note:           Hotkey{Keys: DefaultNote, Trigger: TriggerTap},
+			Sessions:       [4]Hotkey{3: {Keys: DefaultSessionNext, Trigger: TriggerTap}},
+			ReturnFinishes: true,
 		},
 		AppEnhancement: AppEnhancement{Enabled: true},
-		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true},
+		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true, Learn: true},
 	}
 }
 
@@ -379,9 +446,26 @@ func Migrate(data []byte) (Settings, error) {
 		migrateShortcuts(&s.Features)
 	}
 	migrateNoteKeys(data, &s.Features)
+	migrateSessionKeys(data, &s.Features)
 	migrateShowCard(data, &s.Features)
+	migrateReturnFinishes(data, &s.Features)
 	migrateSoundPreset(&s.Audio)
 	migrateOptionsJSON(data, &s.Providers)
+	if s.Version < 6 {
+		// The old opt-in covered only servers on this Mac, not external APIs.
+		s.Models.LLMSwitch = false
+	}
+	if s.Version < 7 {
+		// Learn was off by default and saved only when on: keep what the
+		// user had, the new default is for fresh installs.
+		var doc struct {
+			Dictionary struct {
+				Learn bool `json:"learn"`
+			} `json:"dictionary"`
+		}
+		_ = json.Unmarshal(data, &doc)
+		s.Dictionary.Learn = doc.Dictionary.Learn
+	}
 	s.Version = Version
 	return normalize(s), nil
 }
@@ -502,51 +586,4 @@ type Service interface {
 	// Update applies fn to a copy, saves it, swaps it in and publishes
 	// Changed; a no-op change publishes nothing. fn must not block.
 	Update(ctx context.Context, fn func(*Settings)) error
-}
-
-// Network: how model downloads reach the Hub, VoxtNew's own values (used
-// while it does not follow the ActNow family's, Family.Follow). Proxy is
-// "" (automatic: the environment's, else the Mac's), "direct" or a proxy
-// URL; HFEndpoints "" or "auto" (the Hub and hf-mirror.com raced),
-// "official", "mirror", or URLs (family spec §9.1).
-type Network struct {
-	Proxy       string `json:"proxy,omitempty"`
-	HFEndpoints string `json:"hfEndpoints,omitempty"`
-	// ProxyUser is a custom proxy's user name and ProxyAuthHost the proxy
-	// host it and its password (the Keychain's "proxy.<host>") are for:
-	// Voxt's only, never the family's (models_proxy_auth.go).
-	ProxyUser     string `json:"proxyUser,omitempty"`
-	ProxyAuthHost string `json:"proxyAuthHost,omitempty"`
-}
-
-// Family is VoxtNew's part in the ActNow family (internal/actnow).
-type Family struct {
-	// Follow says, by shared key ("general.language", "network.proxy",
-	// "network.hfEndpoints", "models.root"), whether VoxtNew uses the
-	// family's value; a key that is missing follows (family spec §9.3).
-	Follow map[string]bool `json:"follow,omitempty"`
-	// Migrated: the first start with the family's protocol is done (the
-	// models on disk claimed, the shared settings merged).
-	Migrated bool `json:"migrated,omitempty"`
-	// Conflicts are the shared keys the family had another value of at the
-	// migration: their row says so once, until the user acts on it.
-	Conflicts []string `json:"conflicts,omitempty"`
-	// Prompted are the shortcut conflicts whose prompt was shown
-	// (actnowkit shortcuts.Conflict.Key): each pair once.
-	Prompted []string `json:"prompted,omitempty"`
-	// KeysSince is when each declared shortcut got its keys (by the
-	// manifest's shortcut id): the later of two conflicting apps prompts.
-	KeysSince map[string]KeysSince `json:"keysSince,omitempty"`
-}
-
-// KeysSince is a shortcut's keys and when they were set.
-type KeysSince struct {
-	Keys  string    `json:"keys"`
-	Since time.Time `json:"since"`
-}
-
-// Follows reports whether key follows the family.
-func (f Family) Follows(key string) bool {
-	v, ok := f.Follow[key]
-	return !ok || v
 }

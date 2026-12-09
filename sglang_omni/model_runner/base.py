@@ -7,14 +7,16 @@ pass, sampling, logit post-processing, and output extraction.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Generic, Protocol, TypeAlias
+from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeAlias
 
 import torch
-from sglang.srt.utils.common import is_pin_memory_available
+from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
+from sglang.srt.utils.common import async_h2d, is_pin_memory_available
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.prefill_inputs import (
@@ -28,6 +30,7 @@ from sglang_omni.sampling.seed import (
     derive_sampling_seed,
     resolve_row_seed,
 )
+from sglang_omni.scheduling.beam_search import OmniBeamCoordinator, capture_beam_logits
 from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
     RequestDataInput,
@@ -35,6 +38,11 @@ from sglang_omni.scheduling.types import (
     SchedulerOutput,
     SchedulerRequest,
     sampled_logprobs_to_list,
+)
+from sglang_omni.speculative.repetition_penalty import (
+    apply_verify_repetition_penalty,
+    record_committed_tokens,
+    verify_penalty_temporary_bytes,
 )
 
 if TYPE_CHECKING:
@@ -117,6 +125,17 @@ def resolve_deferred_prefill_inputs(
     schedule_batch.prefill_input_ids_cpu = None
 
 
+def request_suppress_tokens(sched_req: SchedulerRequest) -> list[int] | None:
+    """The codec ids a request suppresses: the builder's list, else the one cached on its Req."""
+    suppress_tokens = sched_req.data.suppress_tokens
+    if suppress_tokens:
+        return suppress_tokens
+    else:
+        return getattr(
+            sched_req.data.req, "_codec_suppress_tokens", None
+        )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+
+
 @dataclass
 class PendingStep:
     """One decode step launched on the GPU but not yet consumed on the host.
@@ -150,6 +169,10 @@ class PendingStep:
     )
 
 
+# Bounds the verify penalty's temporaries per chunk of requests.
+SPECULATIVE_PENALTY_CHUNK_BYTES = 64 << 20
+
+
 class ModelRunner(Generic[RequestDataInput]):
     """Base AR model runner.
 
@@ -161,16 +184,27 @@ class ModelRunner(Generic[RequestDataInput]):
     # note(YzXiao): opt in when next-round inputs are ready before CPU result collection and pending outputs retain their own storage.
     supports_speculative_async_decode: bool = False
 
-    # True when the model's own speculative verify applies repetition_penalty exactly.
-    speculative_verifies_repetition_penalty: bool = False
+    # What applies repetition_penalty exactly in speculative verify: the model's own draft worker, or apply_speculative_repetition_penalty on SGLang's verify rows. None refuses a request that sets it.
+    speculative_repetition_penalty_owner: (
+        Literal["draft_worker", "verify_logits"] | None
+    ) = None
     # True when every verify row takes this runner's logits hooks, as its plain decode row would.
     speculative_verify_takes_logits_hooks: bool = False
     # True when the model's sampled DFlash or DSpark verify draws without the request seed.
     speculative_ignores_request_seed: bool = False
+    # True when the model's sampled DFlash or DSpark verify filters the target distribution by min_p.
+    speculative_verify_applies_min_p: bool = False
+    # True when apply_speculative_min_p drops each sampled verify row's tokens below min_p.
+    # It is exact only when top_p is 1, so a request with a lower top_p is still refused.
+    speculative_verify_masks_min_p: bool = False
     # An EAGLE draft extends on the embeddings the target prefilled with, which a
     # runner composing multimodal inputs keeps here for one prefill.
     retain_prefill_input_embeds: bool = False
     retained_prefill_input_embeds: torch.Tensor | None = None
+    # [request slots, vocab + 1] bool, made on the first request whose repetition_penalty a verify applies.
+    committed_token_presence: torch.Tensor | None = None
+    # Bound by the scheduler; selects the next tokens of beam rows after sampling.
+    beam_coordinator: OmniBeamCoordinator | None = None
 
     def __init__(
         self,
@@ -467,6 +501,16 @@ class ModelRunner(Generic[RequestDataInput]):
                 schedule_batch,
                 scheduler_output.requests,
             )
+            if (
+                not is_prefill
+                and self.beam_coordinator is not None
+                and self.beam_coordinator.has_live_groups
+                and schedule_batch.beam_tail is not None
+            ):
+                # note (zhumengzhiren): finalize then waits once, after the group's staged copies, where each reader of the device ids would wait for the stream.
+                self.stage_token_ids(batch_result, batch_result.next_token_ids)
+            else:
+                pass
         return self.finalize(
             batch_result,
             forward_batch,
@@ -670,6 +714,16 @@ class ModelRunner(Generic[RequestDataInput]):
                 batch_result = self.tp_worker.forward_batch_generation(forward_batch)
             else:
                 pass
+            if (
+                self.beam_coordinator is not None
+                and self.beam_coordinator.has_live_groups
+            ):
+                # Sampling rewrites the logits in place and covers only one row per request.
+                capture_beam_logits(
+                    schedule_batch, forward_batch, batch_result.logits_output
+                )
+            else:
+                pass
 
             if (
                 not schedule_batch.is_prefill_only
@@ -735,10 +789,205 @@ class ModelRunner(Generic[RequestDataInput]):
         self.apply_codec_suppress_tokens(logits_output, rows)
         self.process_sampling_logits(logits_output, rows)
 
-    def after_speculative_step(
-        self, batch: ScheduleBatch, *, is_prefill: bool, num_draft_tokens: int
+    def verify_rows_take_logits_hooks(self, requests: list[SchedulerRequest]) -> bool:
+        """Whether apply_speculative_verify_logits would change a verify row of these requests.
+
+        The base hooks only suppress codec tokens; a runner with more hooks extends this.
+        """
+        return any(request_suppress_tokens(request) for request in requests)
+
+    def speculative_penalized_rows(self, requests: list[Req]) -> list[int]:
+        """Batch rows whose repetition_penalty this runner applies in speculative verify."""
+        if self.speculative_repetition_penalty_owner == "verify_logits":
+            return [
+                index
+                for index, request in enumerate(requests)
+                if request.sampling_params.repetition_penalty != 1.0
+            ]
+        else:
+            return []
+
+    def apply_speculative_repetition_penalty(
+        self,
+        verify_logits: torch.Tensor,
+        verify_batch: ForwardBatch,
+        requests: list[SchedulerRequest],
     ) -> None:
-        """Hook right after a speculative step, before its tokens are emitted."""
+        """Penalize each verify row over its committed output and the drafts before it.
+
+        Args:
+            verify_logits: [requests, block, vocab], scaled in place.
+        """
+        penalized_rows = self.speculative_penalized_rows(
+            [request.data.req for request in requests]
+        )
+        if not penalized_rows:
+            return
+        else:
+            pass
+        committed_token_presence = self.committed_token_presence
+        assert committed_token_presence is not None
+        _, block_size, vocab_size = verify_logits.shape
+        assert vocab_size == committed_token_presence.shape[1] - 1
+        verify_input_ids = verify_batch.input_ids.view(-1, block_size)
+        pin_memory = is_pin_memory_available(self.device)
+        requests_per_chunk = max(
+            1,
+            SPECULATIVE_PENALTY_CHUNK_BYTES
+            // verify_penalty_temporary_bytes(block_size, vocab_size),
+        )
+        # Each chunk is a run of adjacent penalized rows, scaled in place as a view.
+        chunks: list[range] = []
+        for row in penalized_rows:
+            if (
+                chunks
+                and chunks[-1].stop == row
+                and len(chunks[-1]) < requests_per_chunk
+            ):
+                chunks[-1] = range(chunks[-1].start, row + 1)
+            else:
+                chunks.append(range(row, row + 1))
+        for chunk in chunks:
+            repetition_penalties = torch.tensor(
+                [
+                    requests[row].data.req.sampling_params.repetition_penalty
+                    for row in chunk
+                ],
+                dtype=torch.float32,
+                pin_memory=pin_memory,
+            ).to(self.device, non_blocking=True)
+            apply_verify_repetition_penalty(
+                verify_logits[chunk.start : chunk.stop],
+                verify_input_ids[chunk.start : chunk.stop].long(),
+                committed_token_presence[
+                    verify_batch.req_pool_indices[chunk.start : chunk.stop], :-1
+                ],
+                repetition_penalties,
+            )
+
+    def speculative_masks_min_p_of(self, requests: list[Req]) -> bool:
+        """Whether apply_speculative_min_p would mask a verify row of these requests."""
+        return self.speculative_verify_masks_min_p and any(
+            request.sampling_params.min_p > 0.0 and request.sampling_params.top_k != 1
+            for request in requests
+        )
+
+    def apply_speculative_min_p(
+        self, verify_logits: torch.Tensor, requests: list[SchedulerRequest]
+    ) -> None:
+        """Drop each sampled verify row's tokens that min_p would, as plain sampling does.
+
+        min_p keeps a token whose probability is at least min_p times the largest one.
+        At temperature T that is a logit at least the row's largest plus T * ln(min_p),
+        so the mask holds through the verify's softmax and its top-k, which keeps
+        probability ratios. top_p does not, which is why a request needs top_p 1 here.
+
+        Args:
+            verify_logits: [requests, block, vocab], masked in place.
+        """
+        # note (wilsonzheng0327): a row without min_p gets a -inf margin, so nothing in it
+        # falls below its threshold; one pinned copy keeps the host from waiting on the GPU.
+        margins = [
+            (
+                params.temperature * math.log(params.min_p)
+                if params.min_p > 0.0 and params.top_k != 1
+                else float("-inf")
+            )
+            for params in (request.data.req.sampling_params for request in requests)
+        ]
+        if all(margin == float("-inf") for margin in margins):
+            return
+        else:
+            pass
+        logit_margins = torch.tensor(
+            margins,
+            dtype=verify_logits.dtype,
+            pin_memory=is_pin_memory_available(self.device),
+        ).to(verify_logits.device, non_blocking=True)
+        thresholds = verify_logits.amax(dim=-1, keepdim=True) + logit_margins.view(
+            -1, 1, 1
+        )
+        verify_logits.masked_fill_(verify_logits < thresholds, float("-inf"))
+
+    def record_speculative_output(
+        self, batch: ScheduleBatch, result: GenerationBatchResult, *, is_prefill: bool
+    ) -> None:
+        """Mark the tokens a speculative step committed, for the rows apply_speculative_repetition_penalty scales.
+
+        A prefill restarts a request's history from the output it kept through a retraction.
+        """
+        penalized_rows = self.speculative_penalized_rows(batch.reqs)
+        if not penalized_rows:
+            return
+        elif self.committed_token_presence is None:
+            self.committed_token_presence = torch.zeros(
+                (
+                    self.tp_worker.model_runner.req_to_token_pool.req_to_token.shape[0],
+                    self.tp_worker.model_config.vocab_size + 1,
+                ),
+                dtype=torch.bool,
+                device=self.device,
+            )
+        else:
+            pass
+        committed_token_presence = self.committed_token_presence
+        pin_memory = is_pin_memory_available(self.device)
+        row_index = torch.tensor(
+            penalized_rows, dtype=torch.int64, pin_memory=pin_memory
+        ).to(self.device, non_blocking=True)
+        request_slots = batch.req_pool_indices.index_select(0, row_index)
+        if is_prefill:
+            committed_token_presence[request_slots] = False
+            histories = [batch.reqs[row].output_ids for row in penalized_rows]
+            if any(histories):
+                longest_history = max(len(history) for history in histories)
+                history_ids = torch.tensor(
+                    [
+                        history + [0] * (longest_history - len(history))
+                        for history in histories
+                    ],
+                    dtype=torch.int64,
+                    pin_memory=pin_memory,
+                )
+                history_lengths = torch.tensor(
+                    [len(history) for history in histories],
+                    dtype=torch.int64,
+                    pin_memory=pin_memory,
+                )
+                record_committed_tokens(
+                    committed_token_presence,
+                    request_slots,
+                    history_ids.to(self.device, non_blocking=True),
+                    history_lengths.to(self.device, non_blocking=True),
+                )
+            else:
+                pass
+            committed_token_presence[
+                request_slots, result.next_token_ids.index_select(0, row_index).long()
+            ] = True
+        else:
+            record_committed_tokens(
+                committed_token_presence,
+                request_slots,
+                result.next_token_ids.view(len(batch.reqs), -1).index_select(
+                    0, row_index
+                ),
+                result.accept_lens.index_select(0, row_index),
+            )
+
+    def after_speculative_step(
+        self,
+        batch: ScheduleBatch,
+        *,
+        is_prefill: bool,
+        num_draft_tokens: int,
+        verify_layout: RaggedVerifyLayout | None = None,
+    ) -> None:
+        """Hook right after a speculative step, before its tokens are emitted.
+
+        verify_layout is the step's layout under a compact verify, which packs each
+        request's rows back to back, and None when every request has num_draft_tokens rows.
+        """
         return None
 
     def on_speculative_tokens(
@@ -893,6 +1142,10 @@ class ModelRunner(Generic[RequestDataInput]):
             schedule_batch,
             self.next_input_token_ids(result, forward_batch, requests),
         )
+        if self.beam_coordinator is not None:
+            self.beam_coordinator.maybe_select_and_relay(schedule_batch, result)
+        else:
+            pass
 
     # ------------------------------------------------------------------
     # Hooks — override in subclasses
@@ -960,6 +1213,15 @@ class ModelRunner(Generic[RequestDataInput]):
     ) -> None:
         """Called after prefill forward."""
 
+    def post_speculative_target_forward(
+        self,
+        result: GenerationBatchResult,
+        forward_batch: ForwardBatch,
+        schedule_batch: ScheduleBatch | None,
+        requests: list[SchedulerRequest],
+    ) -> None:
+        """Called after a target prefill (schedule_batch set) or verify forward a draft drives, before the draft reads it."""
+
     def post_decode(
         self,
         result: GenerationBatchResult,
@@ -979,6 +1241,8 @@ class ModelRunner(Generic[RequestDataInput]):
         view and diverge from sync — gate those batches to sync. Over-gating only
         costs throughput, under-gating is a silent divergence. Runners override
         for other fallbacks.
+
+        A beam leader is eligible: its own sample is discarded, and the beam step selects on the device when it launches and commits after the step resolves.
         """
 
         def _history_free(req: Req) -> bool:
@@ -1156,7 +1420,7 @@ class ModelRunner(Generic[RequestDataInput]):
         """
         sampling_info = forward_batch.sampling_info
         if sampling_info.sampling_seed is not None:
-            self.validate_seeded_sampling_supported(sampling_info)
+            self.validate_seeded_batch(sampling_info)
             return
         else:
             pass
@@ -1165,7 +1429,7 @@ class ModelRunner(Generic[RequestDataInput]):
             return
         else:
             pass
-        self.validate_seeded_sampling_supported(sampling_info)
+        self.validate_seeded_batch(sampling_info)
         for sp in sampling_params:
             if sp.sampling_seed is not None and not (
                 0 <= sp.sampling_seed <= SAMPLING_SEED_MASK
@@ -1201,6 +1465,22 @@ class ModelRunner(Generic[RequestDataInput]):
         ).to(sampling_info.device, non_blocking=True)
         self.sampling_seed_batch_key = batch_key
         self.sampling_seed_batch_tensor = sampling_info.sampling_seed
+
+    def validate_seeded_batch(self, sampling_info: SamplingBatchInfo) -> None:
+        """Refuse a seeded min_p batch unless this runner's sampler applies min_p to it."""
+        if sampling_info.need_min_p_sampling:
+            # note (wilsonzheng0327): imported here, as model_worker does, so that runners
+            # without an SGLang model runner, such as the Torch-MPS ones, never load it.
+            from sglang_omni.model_runner.sglang_model_runner import (
+                PyTorchSeededSampler,
+            )
+
+            if isinstance(self.tp_worker.model_runner.sampler, PyTorchSeededSampler):
+                pass
+            else:
+                self.validate_seeded_sampling_supported(sampling_info)
+        else:
+            pass
 
     @staticmethod
     def validate_seeded_sampling_supported(sampling_info: SamplingBatchInfo) -> None:
@@ -1259,12 +1539,31 @@ class ModelRunner(Generic[RequestDataInput]):
             pass
         for row_idx, sched_req in enumerate(requests):
             data = sched_req.data
-            if data.return_logprob:
+            # note (wilsonzheng0327): a middle prefill chunk samples a token the scheduler
+            # never commits, so its logprob would leave one more logprob than tokens.
+            if data.return_logprob and not self.is_chunked_request(sched_req):
                 data.output_token_logprobs.append(
                     [logprobs[row_idx], token_ids[row_idx]]
                 )
             else:
                 pass
+
+    @staticmethod
+    def is_chunked_request(sched_req: SchedulerRequest) -> bool:
+        """Whether this row is a prefill chunk before the request's last one."""
+        try:
+            req = sched_req.data.req
+        except AttributeError:
+            return False
+        if req is None:
+            return False
+        else:
+            pass
+        try:
+            middle_chunks = req.inflight_middle_chunks
+        except AttributeError:
+            return False
+        return int(middle_chunks) > 0
 
     @staticmethod
     def req_is_retracted(req: Req) -> bool:
@@ -1295,17 +1594,7 @@ class ModelRunner(Generic[RequestDataInput]):
         ] = {}
         for row_idx, sched_req in enumerate(requests):
             data = sched_req.data
-            suppress_tokens = data.suppress_tokens
-            if not suppress_tokens:
-                req = data.req
-                try:
-                    suppress_tokens = (
-                        req._codec_suppress_tokens
-                    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-                except AttributeError:
-                    suppress_tokens = None
-            else:
-                pass
+            suppress_tokens = request_suppress_tokens(sched_req)
             if not suppress_tokens:
                 continue
             else:
@@ -1339,9 +1628,13 @@ class ModelRunner(Generic[RequestDataInput]):
                 row_groups[key] = (toks_t, [row_idx])
             else:
                 group[1].append(row_idx)
+        # note (ratish): an indexed assignment of a Python scalar copies it to the device and waits for the stream, here the whole prefill forward; index_fill_ takes it as a kernel argument.
         for toks_t, rows in row_groups.values():
             if len(rows) == logits.shape[0]:
-                logits[:, toks_t] = float("-inf")
+                logits.index_fill_(1, toks_t, float("-inf"))
             else:
-                rows_t = torch.tensor(rows, dtype=torch.long, device=device)
-                logits[rows_t[:, None], toks_t[None, :]] = float("-inf")
+                rows_t = async_h2d(rows, dtype=torch.long, device=device)
+                logits.index_put_(
+                    (rows_t[:, None], toks_t[None, :]),
+                    torch.full((), float("-inf"), dtype=logits.dtype, device=device),
+                )

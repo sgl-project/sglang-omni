@@ -136,16 +136,18 @@ func TestGenerationDialogUntouched(t *testing.T) {
 	}
 }
 
-// TestRemoteAPIFormat: OpenAI and custom services choose the API format in
-// Advanced, Chat Completions unless changed; Responses hides the fields it
-// has no use for, is saved, and comes back in the dialog.
+// TestRemoteAPIFormat: OpenAI, Anthropic and custom services choose the
+// API format in Advanced, Chat Completions unless changed; Responses hides
+// the fields it has no use for, is saved, and comes back in the dialog;
+// Anthropic's Messages offers prompt caching, off unless turned on, and
+// kept only with Messages.
 func TestRemoteAPIFormat(t *testing.T) {
 	useKeys(t, &memKeys{m: map[string]string{}})
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 2400)
 	a.navigate(remotePath)
 	frames(tt)
-	for service, want := range map[string]bool{"openai": true, llm.Custom: true, "deepseek": false} {
+	for service, want := range map[string]bool{"openai": true, "anthropic": true, llm.Custom: true, "deepseek": false} {
 		a.openProviderDialog(local.LLM, service)
 		frames(tt)
 		if has(tt, "API format") {
@@ -189,5 +191,110 @@ func TestRemoteAPIFormat(t *testing.T) {
 	frames(tt)
 	if a.provDlg.gen.api != "Responses" || a.provDlg.unsaved() {
 		t.Errorf("reopened: %q, unsaved %v", a.provDlg.gen.api, a.provDlg.unsaved())
+	}
+	a.provDlg.open = false
+	frames(tt)
+
+	a.openProviderDialog(local.LLM, "anthropic")
+	frames(tt)
+	click(t, tt, "Advanced")
+	if d.gen.api != "Chat Completions" || has(tt, "Prompt caching") || slices.Contains(tt.Texts(), "Responses") {
+		t.Fatalf("Anthropic: %q, prompt caching or Responses shown: %q", d.gen.api, tt.Texts())
+	}
+	d.gen.api = "Messages"
+	frames(tt)
+	if !has(tt, "Prompt caching") || d.gen.promptCache {
+		t.Fatalf("Messages: prompt caching shown %v, on %v", has(tt, "Prompt caching"), d.gen.promptCache)
+	}
+	d.gen.promptCache = true
+	if p := d.setup(); p.APIFormat != llm.APIMessages || !p.Generation.PromptCache {
+		t.Errorf("Messages with caching: %+v", p)
+	}
+	d.gen.api = "Chat Completions"
+	frames(tt)
+	if p := d.setup(); has(tt, "Prompt caching") || p.APIFormat != "" || p.Generation.PromptCache {
+		t.Errorf("back to Chat Completions: %+v", p)
+	}
+	// Chat Completions warms its prompt cache up instead, and any API can
+	// cap the output at a ratio of the input; blank is no cap.
+	if !has(tt, "Warm up when recording starts") || !has(tt, "Output limit, times the input") {
+		t.Fatalf("Chat Completions: no warm-up or output limit: %q", tt.Texts())
+	}
+	d.gen.warmUp, d.gen.outputCap = true, "1.5"
+	if p := d.setup(); !p.Generation.WarmUp || p.Generation.OutputCapRatio != 1.5 {
+		t.Errorf("warm-up and cap: %+v", p.Generation)
+	}
+	if f := genFormOf(d.setup().Generation); !f.warmUp || f.outputCap != "1.5" {
+		t.Errorf("reopened: warm-up %v, cap %q", f.warmUp, f.outputCap)
+	}
+	d.gen.outputCap = "-2"
+	if p := d.setup(); p.Generation.OutputCapRatio != 0 {
+		t.Errorf("a cap below zero is saved: %v", p.Generation.OutputCapRatio)
+	}
+	d.gen.api = "Messages"
+	frames(tt)
+	if p := d.setup(); has(tt, "Warm up when recording starts") || p.Generation.WarmUp {
+		t.Errorf("Messages warms up: %+v", p.Generation)
+	}
+}
+
+// TestThinkingOffForShortInputs (#3951): a service set to think offers
+// Off for short inputs; on, it saves the limit (200 when empty), it shows
+// again on reopen, and Voxt's default or Off thinking saves none.
+func TestThinkingOffForShortInputs(t *testing.T) {
+	useKeys(t, &memKeys{m: map[string]string{}})
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2400)
+	a.navigate(remotePath)
+	frames(tt)
+	a.openProviderDialog(local.LLM, llm.Custom)
+	frames(tt)
+	if has(tt, "Off for short inputs") {
+		t.Fatal("Voxt's default thinking offers Off for short inputs")
+	}
+	d := &a.provDlg
+	d.endpoint, d.customModel = "https://example.com/v1", "m"
+	d.gen.think, d.gen.effort = thinkTitle(llm.ThinkEffort), "high"
+	frames(tt)
+	if !has(tt, "Off for short inputs") || has(tt, "Fewer characters than") {
+		t.Fatalf("thinking on: %q", tt.Texts())
+	}
+	if err := tt.ClickControl("Off for short inputs"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if !d.gen.shortOff || !has(tt, "Fewer characters than") {
+		t.Fatalf("switched on: %v %q", d.gen.shortOff, tt.Texts())
+	}
+	// A visible title beside each control's accessibility name (#3958 verify).
+	if countText(tt, "Off for short inputs") != 2 || countText(tt, "Fewer characters than") != 2 {
+		t.Fatalf("no visible labels: %q", tt.Texts())
+	}
+	click(t, tt, "Save")
+	frames(tt)
+	if s := a.lib.settings.Get().Providers.LLM; len(s) != 1 || s[0].Generation.ThinkingOffUnder != 200 {
+		t.Fatalf("saved %+v (error %q)", s, d.err)
+	}
+	a.openProviderDialog(local.LLM, llm.Custom)
+	frames(tt)
+	if f := a.provDlg.gen; !f.shortOff || f.shortUnder != "200" || a.provDlg.unsaved() {
+		t.Fatalf("reopened %+v, unsaved %v", f, a.provDlg.unsaved())
+	}
+	for _, c := range []struct {
+		f    genForm
+		want int
+	}{
+		{genForm{think: thinkTitle(llm.ThinkOn), shortOff: true, shortUnder: "80"}, 80},
+		{genForm{think: thinkTitle(llm.ThinkOn), shortOff: true, shortUnder: "0"}, 200},
+		{genForm{think: thinkTitle(llm.ThinkOff), shortOff: true, shortUnder: "80"}, 0},
+		{genForm{think: thinkTitle(llm.ThinkDefault), shortOff: true}, 0},
+		{genForm{think: thinkTitle(llm.ThinkOn), shortUnder: "80"}, 0},
+	} {
+		if g, bad := c.f.settings(); bad != "" || g.ThinkingOffUnder != c.want {
+			t.Errorf("%+v: ThinkingOffUnder %d (bad %q), want %d", c.f, g.ThinkingOffUnder, bad, c.want)
+		}
+	}
+	if _, bad := (&genForm{think: thinkTitle(llm.ThinkOn), shortOff: true, shortUnder: "many"}).settings(); bad != "Fewer characters than" {
+		t.Errorf("a limit that is not a number: bad %q", bad)
 	}
 }

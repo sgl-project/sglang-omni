@@ -59,6 +59,10 @@ def audio_encoder_stage(*, gpu: int, process: str) -> StageConfig:
         name="audio_encoder",
         process=process,
         factory_path=f"{PKG}.stages.create_audio_encoder_executor",
+        # note (wirybeaver): the frame budget admits eight full 30-second chunks.
+        factory=FactoryArgs(
+            max_batch_size=8, max_batch_wait_ms=0, max_batch_mel_frames=24000
+        ),
         gpu=gpu,
         disable_direct_cuda_ipc_payload=True,
         next="thinker",
@@ -119,8 +123,9 @@ def talker_stage(*, gpu: int, process: str) -> StageConfig:
 
 
 class MiniCPMOCode2WavFactoryArgs(FactoryArgs):
-    """Optional Flow execution settings for Code2Wav."""
+    """Optional Flow and HiFT execution settings for Code2Wav."""
 
+    hift_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = ()
     enable_flow_cuda_graph: bool = True
     flow_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = Field(
         default_factory=build_default_flow_cuda_graph_shapes
@@ -167,6 +172,9 @@ def code2wav_stage(*, gpu: int, process: str) -> MiniCPMOCode2WavStageConfig:
         # As SGLang Omni Runtime moves better, we shall probably wait several
         # ms for grouping the batchs, but right now, set it to 0.0.
         gpu=gpu,
+        wait_for=["talker", "reference"],
+        wait_for_fn=f"{PKG}.routing.resolve_code2wav_wait_sources",
+        merge_fn=f"{PKG}.merge.merge_for_code2wav",
         terminal=True,
     )
 
@@ -183,8 +191,23 @@ def text_stages() -> list[StageConfig]:
 
 
 def speech_stages() -> list[StageConfig]:
+    preprocessing = preprocessing_stage(gpu=0, process="pipeline")
+    preprocessing.next.append("reference")
+    preprocessing.route_fn = f"{PKG}.routing.resolve_speech_preprocessing_next_stages"
+    preprocessing.project_payload["reference"] = (
+        f"{PKG}.routing.project_preprocessing_to_reference"
+    )
     return [
-        preprocessing_stage(gpu=0, process="pipeline"),
+        preprocessing,
+        StageConfig(
+            name="reference",
+            process="pipeline",
+            factory_path=f"{PKG}.stages.create_reference_executor",
+            factory=FactoryArgs(
+                max_concurrency=8, cache_entries=32, cache_bytes=64 * 1024**2
+            ),
+            next="code2wav",
+        ),
         # note (MayDomine): the thinker initializes the TP group reused by encoders.
         thinker_stage(gpu=0, process="pipeline", speech_enabled=True),
         image_encoder_stage(process="pipeline", gpu=0),

@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -10,6 +11,7 @@ import (
 const (
 	maxStreamLiveAge  = 10 * time.Minute
 	stalePartialLive  = 30 * time.Second
+	phraseStartHold   = 2 * time.Second
 	defaultLiveRateHz = 16000
 )
 
@@ -29,6 +31,12 @@ type Live struct {
 	lastPartial time.Time
 	gotPartial  bool
 	rotateDue   bool
+	wasSpeaking bool
+	// lang is the language the last Final heard, for the next stream when
+	// Req has no hint: its live text then stays in the meeting's language (#3981).
+	lang string
+	// reopen: a rotation's Open failed; the next Push tries again.
+	reopen bool
 }
 
 // Open starts the first recognition stream.
@@ -39,29 +47,73 @@ func (l *Live) Open(ctx context.Context) error {
 	if l.Speech == nil {
 		l.Speech = NewSpeech(l.sampleRate(), nil)
 	}
-	st, err := l.Streamer.Open(ctx, l.Req)
+	if err := l.open(ctx); err != nil {
+		return err
+	}
+	l.committer.BeginPhrase(0)
+	return nil
+}
+
+// open opens a stream with Req, its language hint else the one the last
+// Final heard.
+func (l *Live) open(ctx context.Context) error {
+	req := l.Req
+	if req.Lang == "" {
+		req.Lang = l.lang
+	}
+	st, err := l.Streamer.Open(ctx, req)
+	l.reopen = err != nil
 	if err != nil {
 		return err
 	}
-	l.stream = st
-	l.streamOpen = l.Clock()
-	l.committer.BeginPhrase(0)
+	l.stream, l.streamOpen = st, l.Clock()
+	l.gotPartial, l.lastPartial, l.rotateDue = false, time.Time{}, false
 	return nil
 }
 
 // Push sends PCM, drains ASR events, and may commit segments or rotate the stream.
 func (l *Live) Push(ctx context.Context, pcm []byte) error {
 	if l.stream == nil {
-		return nil
+		if !l.reopen {
+			return nil
+		}
+		if err := l.open(ctx); err != nil {
+			return err
+		}
 	}
 	if err := l.stream.Send(pcm); err != nil {
 		return err
 	}
+	prevTimeline := l.timeline
 	l.timeline += pcmDuration(pcm)
 	l.drainEvents()
 	speaking, silence := l.Speech.Push(pcm)
+	if l.committer.Live() == "" {
+		if speaking && !l.wasSpeaking {
+			// Follow the onset of the latest speech run so repeated no-text
+			// VAD blips (typing, music) do not pin phraseStart at the first one.
+			l.committer.BeginPhrase(max(prevTimeline, l.committer.phraseStart))
+		} else if !speaking && (!l.Speech.SpokeSince(l.committer.phraseStart) || silence >= phraseStartHold) {
+			// Nothing said since the last commit, or a VAD-positive blip (cough,
+			// laugh, click) produced no partial within phraseStartHold: advance
+			// phraseStart past the silence so a later reply keeps its real start
+			// time (11-15) instead of pinning at the blip or triggering an early
+			// 8 s cut. Keep phraseStart briefly while a slower model's partial is
+			// still in flight.
+			l.committer.BeginPhrase(l.timeline)
+		}
+	}
+	l.wasSpeaking = speaking
+	if tail := l.committer.Live(); collapseLoops(tail) != tail {
+		// The model loops (#3981): commit the text once and restart it, so the
+		// loop does not run on into the next segments.
+		if seg, ok := l.committer.Tick(l.timeline, silenceFinalizeLive); ok {
+			l.emit(seg)
+		}
+		return l.rotate(ctx, true, false)
+	}
 	if l.stalePartial(speaking) {
-		return l.rotate(ctx, true)
+		return l.rotate(ctx, true, true)
 	}
 	if l.Clock().Sub(l.streamOpen) >= maxStreamLiveAge {
 		l.rotateDue = true
@@ -71,7 +123,7 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 		l.emit(seg)
 	}
 	if l.rotateDue {
-		return l.rotate(ctx, false)
+		return l.rotate(ctx, false, true)
 	}
 	return nil
 }
@@ -81,18 +133,26 @@ func (l *Live) Finish(ctx context.Context) error {
 	if l.stream == nil {
 		return nil
 	}
-	err := l.finishStream(l.stream)
+	err := l.finishStream(l.stream, true)
 	l.stream = nil
 	return err
 }
 
-func (l *Live) finishStream(st asr.Stream) error {
+// finishStream ends st; commit false keeps its Final's text out (a looping
+// stream's Final repeats what was committed), but not its language.
+func (l *Live) finishStream(st asr.Stream, commit bool) error {
 	_ = st.Finish()
 	for ev := range st.Events() {
 		switch ev.Kind {
 		case asr.EventPartial:
 			l.committer.Partial(ev.Text)
 		case asr.EventFinal:
+			if ev.Result.Lang != "" {
+				l.lang = ev.Result.Lang
+			}
+			if !commit {
+				continue
+			}
 			if seg, ok := l.committer.Final(ev.Text, l.timeline); ok {
 				l.emit(seg)
 			}
@@ -103,25 +163,23 @@ func (l *Live) finishStream(st asr.Stream) error {
 	return nil
 }
 
-func (l *Live) rotate(ctx context.Context, immediate bool) error {
+// rotate finishes the stream, then opens the next one with the language
+// its Final heard (Push is blocked meanwhile: no audio is lost; a failed
+// Open is retried at the next Push).
+func (l *Live) rotate(ctx context.Context, immediate, commitFinal bool) error {
 	old := l.stream
 	if old == nil {
 		return nil
 	}
-	next, err := l.Streamer.Open(ctx, l.Req)
-	if err != nil {
-		return err
-	}
-	l.stream = next
-	l.streamOpen = l.Clock()
-	l.gotPartial = false
-	l.lastPartial = time.Time{}
-	l.rotateDue = false
-	err = l.finishStream(old)
+	ferr := l.finishStream(old, commitFinal)
+	l.stream = nil
 	// The new stream's text starts from scratch; none of it is committed yet.
 	l.committer.committed, l.committer.cumulative = "", ""
-	if err != nil && !immediate {
+	if err := l.open(ctx); err != nil {
 		return err
+	}
+	if ferr != nil && !immediate {
+		return ferr
 	}
 	return nil
 }
@@ -160,7 +218,17 @@ func (l *Live) stalePartial(speaking bool) bool {
 	return true
 }
 
+// silenceWordsMax is the longest text taken for the model's words for silence.
+const silenceWordsMax = 12
+
 func (l *Live) emit(seg Segment) {
+	if l.Speech != nil && !l.Speech.SpokeSince(seg.Start) && (l.Speech.HasModel() || len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax) {
+		// The model's words for silence ("在" on a quiet system track,
+		// 11-15, or fabricated credits/gibberish on noise, #4683): no speech
+		// since the phrase began, nothing was said. With energy-only fallback,
+		// longer text stays so a missed quiet speaker is not dropped.
+		return
+	}
 	seg.Source = l.Source
 	if l.OnCommit != nil {
 		l.OnCommit(seg)
@@ -176,4 +244,12 @@ func (l *Live) sampleRate() int {
 		return l.Req.SampleRate
 	}
 	return defaultLiveRateHz
+}
+
+// spoke is when its speech detector last heard speech (-1: never).
+func (l *Live) spoke() time.Duration {
+	if l.Speech == nil || !l.Speech.hasSpeech {
+		return -1
+	}
+	return l.Speech.lastSpeech
 }

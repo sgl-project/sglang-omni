@@ -17,8 +17,10 @@ from sglang.srt.managers.io_struct import (
     TokenizedGenerateReqInput,
 )
 from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req
+from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.session.session_controller import Session, SessionController
+from sglang.srt.utils.common import ceil_align
 
 from sglang_omni.admission import (
     REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV,
@@ -34,6 +36,7 @@ from sglang_omni.proto.session import (
 )
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend.history_cut import (
+    DraftSessionKV,
     HistoryCut,
     LayerKVCache,
     RetainedKV,
@@ -76,6 +79,7 @@ class RequestToTokenPool(Protocol):
 
 class TokenToKVPoolAllocator(Protocol):
     size: int
+    page_size: int
 
     def available_size(self) -> int:
         pass
@@ -115,6 +119,36 @@ class BridgeScheduler(Protocol):
 
     def resolve_pending_async(self) -> None:
         pass
+
+
+def additional_kv_slots(
+    final_token_count: int, allocated_token_count: int, page_size: int
+) -> int:
+    """Return additional token slots needed in whole KV pages."""
+    return max(
+        0,
+        ceil_align(final_token_count, page_size)
+        - ceil_align(allocated_token_count, page_size),
+    )
+
+
+class SessionPrefillAdder(PrefillAdder):
+    """Mark the session unit that SGLang's prefill KV budget refuses while nothing is running."""
+
+    def add_one_req(
+        self, req: Req, has_chunked_req: bool, truncation_align_size: int | None
+    ) -> AddReqResult:
+        result = super().add_one_req(req, has_chunked_req, truncation_align_size)
+        if req.session is not None and req.session.streaming:
+            # Note (Junnan Li): Sessions keep their KV until they close, so waiting frees nothing for a unit refused with no request running or admitted.
+            req.omni_data.kv_admission_refused = (
+                result == AddReqResult.NO_TOKEN
+                and not self.can_run_list
+                and self.running_batch.is_empty()
+            )
+        else:
+            pass
+        return result
 
 
 def is_close_request(payload: StagePayload) -> bool:
@@ -285,10 +319,17 @@ class ARSessionBridge:
     """Map pipeline open, append, and close onto one SGLang streaming session."""
 
     def __init__(
-        self, bridge_scheduler: BridgeScheduler, adapter: ARSessionAdapter
+        self,
+        bridge_scheduler: BridgeScheduler,
+        adapter: ARSessionAdapter,
+        *,
+        speculative_reserve_tokens: int = 0,
+        draft_kv: DraftSessionKV | None = None,
     ) -> None:
         self.bridge_scheduler = bridge_scheduler
         self.adapter = adapter
+        self.speculative_reserve_tokens = speculative_reserve_tokens
+        self.draft_kv = draft_kv
         self.sessions: dict[str, BridgeSession] = {}
         self.units_by_request_id: dict[str, SessionUnit] = {}
         self.cancelling_request_id: str | None = None
@@ -507,6 +548,7 @@ class ARSessionBridge:
             - 1
             - len(adapter_request.origin_input_ids)
             - int(adapter_request.sampling_params.max_new_tokens or 0)
+            - self.speculative_reserve_tokens
         )
         if unit.is_draft:
             history_cut = None
@@ -614,6 +656,7 @@ class ARSessionBridge:
                 record,
                 cut,
                 self.adapter.shift_key_positions,
+                draft_kv=self.draft_kv,
             )
         else:
             pass
@@ -802,7 +845,7 @@ class ARSessionBridge:
         return drafts
 
     def check_session_capacity(
-        self, request_id: str, request_data: SGLangARRequestData
+        self, request_id: str, request_data: SGLangARRequestData | None = None
     ) -> str | None:
         unit = self.units_by_request_id[request_id]
         session_request = unit.session_request
@@ -832,10 +875,18 @@ class ARSessionBridge:
                 "(one slot kept for a session that already holds KV)"
             )
         else:
+            allocator = self.bridge_scheduler.token_to_kv_pool_allocator
             output_token_budget = int(
                 session_request.sampling_params.max_new_tokens or 0
             )
-            reserved_kv_tokens = 0
+            required_kv_slots = additional_kv_slots(
+                len(session_request.origin_input_ids)
+                + output_token_budget
+                + self.speculative_reserve_tokens,
+                retained_kv_tokens,
+                allocator.page_size,
+            )
+            reserved_kv_slots = 0
             for active_append_unit in self.units_by_request_id.values():
                 if (
                     active_append_unit is unit
@@ -844,38 +895,41 @@ class ARSessionBridge:
                     continue
                 else:
                     active_session_request = active_append_unit.session_request
-                    allocated_kv_tokens = active_session_request.kv.kv_allocated_len
-                    reserved_kv_tokens += max(
-                        0,
+                    active_record = records.get(active_append_unit.session_identity.id)
+                    # note (0xtoward): Pending units have not taken their slot's KV yet.
+                    allocated_kv_tokens = active_session_request.kv.kv_allocated_len + (
+                        active_record.kv_allocated_len
+                        if active_record is not None
+                        and not active_session_request.kv.holds_kv
+                        else 0
+                    )
+                    reserved_kv_slots += additional_kv_slots(
                         len(active_session_request.origin_input_ids)
                         + int(
                             active_session_request.sampling_params.max_new_tokens or 0
                         )
-                        - allocated_kv_tokens,
+                        + self.speculative_reserve_tokens,
+                        allocated_kv_tokens,
+                        allocator.page_size,
                     )
-            available_kv_tokens = (
-                self.bridge_scheduler.token_to_kv_pool_allocator.available_size()
-                + cache.evictable_size()
-            )
-            required_kv_tokens = (
-                len(session_request.origin_input_ids) + output_token_budget
-            )
+            available_kv_slots = allocator.available_size() + cache.evictable_size()
             if (
-                required_kv_tokens - retained_kv_tokens + reserved_kv_tokens
-                > available_kv_tokens
+                required_kv_slots + reserved_kv_slots > available_kv_slots
+                and request_data is not None
                 and not unit.is_draft
             ):
-                # note (bianyutong): The draft goes before the input is refused.
+                # note (bianyutong): The draft goes before the input is refused; a check without the request data judges the input as it is.
                 unit.prompt_length -= self.adapter.drop_draft(request_data)
-                required_kv_tokens = (
-                    len(session_request.origin_input_ids) + output_token_budget
+                required_kv_slots = additional_kv_slots(
+                    len(session_request.origin_input_ids)
+                    + output_token_budget
+                    + self.speculative_reserve_tokens,
+                    retained_kv_tokens,
+                    allocator.page_size,
                 )
             else:
                 pass
-            if (
-                required_kv_tokens - retained_kv_tokens + reserved_kv_tokens
-                > available_kv_tokens
-            ):
+            if required_kv_slots + reserved_kv_slots > available_kv_slots:
                 capacity_message = "session KV capacity exhausted"
             else:
                 capacity_message = None
@@ -997,6 +1051,21 @@ class ARSessionBridge:
             else:
                 pass
             session.unit = None
+            request = unit.session_request
+            if self.draft_kv is not None and request is not None and request.output_ids:
+                record = self.bridge_scheduler.tree_cache.session_records().get(
+                    unit.session_identity.id
+                )
+                if record is not None:
+                    # note (ruiling): A verify can cache the final output token; plain decode recomputes it next turn, after any history cut, so both must retain the same prefix.
+                    record.kv_committed_len = min(
+                        record.kv_committed_len,
+                        len(request.origin_input_ids) + len(request.output_ids) - 1,
+                    )
+                else:
+                    pass
+            else:
+                pass
             if (
                 not unit.is_draft
                 and request_data is not None

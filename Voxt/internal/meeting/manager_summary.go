@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -36,12 +37,7 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 	}
 	record := TranscriptRecord(live, names)
 	tpl := m.cfg.Settings().Prompt
-	mainLang := "English"
-	if m.cfg.MainLanguage != nil {
-		if v := strings.TrimSpace(m.cfg.MainLanguage()); v != "" {
-			mainLang = v
-		}
-	}
+	mainLang := m.mainLanguage()
 	if activeID == meetingID {
 		m.mu.Lock()
 		m.state = StateFinishing
@@ -51,7 +47,7 @@ func (m *Manager) GenerateMeetingSummary(ctx context.Context, meetingID string) 
 		m.mu.Unlock()
 		m.notify(s)
 	}
-	sum, err := GenerateSummary(ctx, chat, tpl, mainLang, record)
+	sum, err := generateSummary(ctx, chat, tpl, mainLang, record, settings.Or(m.cfg.tuning().SummaryWindowRunes, summaryWindowMax), m.cfg.together())
 	if err != nil {
 		if activeID == meetingID {
 			m.mu.Lock()
@@ -111,4 +107,18 @@ func segmentSourceToMeeting(src store.SegmentSource) Source {
 		return SourceSystem
 	}
 	return SourceMic
+}
+
+// transcriptLanguage stands in for an unset main language, so a meeting
+// held in Chinese is not summarized in a fixed English (#4011).
+const transcriptLanguage = "the language most of the transcript is in"
+
+// mainLanguage is the language summaries and follow-up answers are written in.
+func (m *Manager) mainLanguage() string {
+	if m.cfg.MainLanguage != nil {
+		if v := strings.TrimSpace(m.cfg.MainLanguage()); v != "" {
+			return v
+		}
+	}
+	return transcriptLanguage
 }
