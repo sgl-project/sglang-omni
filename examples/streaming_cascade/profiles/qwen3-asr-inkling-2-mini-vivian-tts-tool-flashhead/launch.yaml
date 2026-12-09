@@ -12,7 +12,7 @@ stages:
       render_lead_ms: 350
       # Note (Junnan Li): The mouth closes before the picture holds.
       tail_ms: 200
-      # Note (Junnan Li): The most Sessions whose replies' frames all arrived in time beside the speech models on GPU 1.
+      # note (ratish): The most Sessions that keep a reply's frames in time beside the speech models on GPU 1; when two replies start together, a reply's first frames come up to 0.2 s late.
       max_open_sessions: 2
 
 services:
