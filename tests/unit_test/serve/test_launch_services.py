@@ -156,12 +156,14 @@ async def test_gpu_aware_services_start_and_stop_together() -> None:
 
 
 @pytest.mark.parametrize(
-    ("caller", "pinned", "expected_visible_devices"),
+    ("caller", "pinned", "expected_visible_devices", "device_order"),
     [
-        ("2,5", "1", "5"),
-        ("3,4", "-1", "-1"),
-        ("3", "", ""),
-        (None, "1", "1"),
+        ("2,5", "1", "5", None),
+        ("3,4", "-1", "-1", None),
+        ("3", "", "", None),
+        (None, "1", "1", None),
+        ("6,2,7,3,5,0,4,1", "0,1,2,3", "6,2,7,3", "PCI_BUS_ID"),
+        ("6,2,7,3,5,0,4,1", "4,5,6,7", "5,0,4,1", "PCI_BUS_ID"),
     ],
 )
 @pytest.mark.asyncio
@@ -171,12 +173,17 @@ async def test_a_service_gpu_indexes_the_callers_visible_devices(
     caller: str | None,
     pinned: str,
     expected_visible_devices: str,
+    device_order: str | None,
 ) -> None:
     """Numeric service pins index the caller's list; nonnumeric pins pass through."""
     if caller is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     else:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", caller)
+    if device_order is not None:
+        monkeypatch.setenv("CUDA_DEVICE_ORDER", device_order)
+    else:
+        pass
     report_path = tmp_path / "gpus"
     async with ServiceProcesses(
         [pinned_service("a", free_port(), pinned, report_path)]
@@ -290,6 +297,43 @@ async def test_gpu_aware_startup_waits_only_for_overlapping_predecessors(
             await startup
 
 
+@pytest.mark.asyncio
+async def test_gpu_aware_startup_waits_for_all_overlapping_predecessors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services = [
+        fake_service("a", 9600, env={"CUDA_VISIBLE_DEVICES": "0,1"}),
+        fake_service("b", 9601, env={"CUDA_VISIBLE_DEVICES": "2,3"}),
+        fake_service("c", 9602, env={"CUDA_VISIBLE_DEVICES": "1,2"}),
+    ]
+    manager = ServiceProcesses(services, service_startup_policy="gpu_aware")
+    controller = ControlledStartup([service.name for service in services])
+    monkeypatch.setattr(manager, "start", controller.start)
+
+    assert manager.startup_dependencies() == [[], [], [0, 1]]
+    async with asyncio.timeout(5):
+        async with startup_task(manager) as startup:
+            await asyncio.gather(
+                controller.started["a"].wait(), controller.started["b"].wait()
+            )
+            assert not controller.started["c"].is_set()
+
+            controller.ready["a"].set()
+            await controller.finished["a"].wait()
+            await asyncio.sleep(0)
+            assert not controller.started["c"].is_set()
+            assert not controller.finished["b"].is_set()
+
+            controller.ready["b"].set()
+            await controller.finished["b"].wait()
+            await controller.started["c"].wait()
+            assert not startup.done()
+
+            controller.ready["c"].set()
+            await controller.finished["c"].wait()
+            await startup
+
+
 @pytest.mark.parametrize(
     ("policy", "inherited", "placements", "independent"),
     [
@@ -333,6 +377,15 @@ async def test_gpu_aware_startup_waits_only_for_overlapping_predecessors(
             {"CUDA_VISIBLE_DEVICES": "2,5"},
             (("0,1", None), ("1", None)),
             False,
+        ),
+        (
+            "gpu_aware",
+            {
+                "CUDA_VISIBLE_DEVICES": "6,2,7,3,5,0,4,1",
+                "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+            },
+            (("0,1,2,3", None), ("4,5,6,7", None)),
+            True,
         ),
         (
             "gpu_aware",
