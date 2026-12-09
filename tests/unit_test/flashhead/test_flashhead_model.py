@@ -26,7 +26,7 @@ from sglang_omni.models.flashhead.model import (
 )
 from sglang_omni.models.flashhead.node import CHUNK_FRAMES, GENERATED_FRAMES
 from sglang_omni.models.flashhead.renderer import FlashHeadRenderer
-from sglang_omni.models.flashhead.session import ChunkGeometry
+from sglang_omni.models.speech_video_common.session import ChunkGeometry
 
 GEOMETRY = ChunkGeometry(
     fps=25,
@@ -154,9 +154,9 @@ def test_the_renderer_starts_a_session_from_the_portrait_and_carries_its_state()
         Image.open(io.BytesIO(renderer.idle_picture))
     ).mean() == pytest.approx(200, abs=1)
     loud = np.ones(GEOMETRY.window_samples, dtype=np.float32)
-    state, first = renderer.render(None, loud)
+    state, first = renderer.render(renderer.create_state(), loud)
     _, second = renderer.render(state, loud)
-    again, _ = renderer.render(None, loud)
+    again, _ = renderer.render(renderer.create_state(), loud)
     assert len(first) == len(second) == GEOMETRY.chunk_frames
     assert model.audio_shapes[0] == (1, GENERATED_FRAMES, 5, 12, 768)
     assert model.motion_in[0].shape[1] == 1

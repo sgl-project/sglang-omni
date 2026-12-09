@@ -5,7 +5,7 @@ from PIL import Image
 from pydantic import Field
 
 from sglang_omni.config.schema import FactoryArgs, StageConfig
-from sglang_omni.models.flashhead.formats import jpeg_frame_port
+from sglang_omni.models.speech_video_common.formats import jpeg_frame_port
 from sglang_omni.proto.streams import (
     PCM16,
     SESSION_INPUT_SAMPLE_RATE_HZ,

@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 import numpy as np
 import torch
@@ -26,9 +27,10 @@ from sglang_omni.models.flashhead.node import (
     MOTION_FRAMES,
     render_lead_or_chunk_ms,
 )
-from sglang_omni.models.flashhead.session import (
+from sglang_omni.models.speech_video_common.session import (
     ChunkGeometry,
-    FlashHeadState,
+    ChunkRenderer,
+    RendererState,
     SpeechVideoHooks,
 )
 from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
@@ -42,7 +44,14 @@ CONTEXT_MS = 8000
 JPEG_QUALITY = 80
 
 
-class FlashHeadRenderer:
+@dataclass(frozen=True, kw_only=True)
+class FlashHeadState(RendererState):
+    # Note (Junnan Li): The motion latents and noise generator after the Session's last chunk.
+    motion_latents: torch.Tensor
+    generator_state: torch.Tensor
+
+
+class FlashHeadRenderer(ChunkRenderer):
     def __init__(
         self, model: FlashHeadModel, portrait: Image.Image, geometry: ChunkGeometry
     ) -> None:
@@ -51,6 +60,13 @@ class FlashHeadRenderer:
         with device_guard(model.device):
             self.portrait, self.reference_latents = model.reference(portrait)
             self.portrait_colors = lab_statistics(self.portrait)
+            # note (ratish): A Session starts from the portrait's first latent frame and the seed, as the official pipeline does.
+            self.first_state = FlashHeadState(
+                motion_latents=self.reference_latents[:, :1],
+                generator_state=torch.Generator(device=model.device)
+                .manual_seed(SEED)
+                .get_state(),
+            )
         self.audio_end = geometry.window_samples * FPS // SAMPLE_RATE_HZ
         self.audio_start = self.audio_end - GENERATED_FRAMES
         # Note (Junnan Li): Every chunk runs on the one thread the warm-up primed, as a thread's first chunk on the GPU pays a one-time setup.
@@ -67,24 +83,22 @@ class FlashHeadRenderer:
             .tobytes()
         )
 
+    def create_state(self) -> FlashHeadState:
+        return self.first_state
+
     def draw(
-        self, state: FlashHeadState | None, speech: np.ndarray
+        self, state: FlashHeadState, speech: np.ndarray
     ) -> tuple[FlashHeadState, list[bytes]]:
         model = self.model
         with device_guard(model.device):
             generator = torch.Generator(device=model.device)
-            if state is None:
-                generator.manual_seed(SEED)
-                motion_latents = self.reference_latents[:, :1]
-            else:
-                generator.set_state(state.generator_state)
-                motion_latents = state.motion_latents
+            generator.set_state(state.generator_state)
             audio = audio_windows(
                 model.audio_features(speech), self.audio_start, self.audio_end
             )
             video, motion_latents = model.generate(
                 audio,
-                motion_latents,
+                state.motion_latents,
                 self.reference_latents,
                 self.portrait_colors,
                 generator,
@@ -96,7 +110,10 @@ class FlashHeadRenderer:
             )
             ends = np.cumsum([len(jpeg) for jpeg in jpegs])[:-1]
             return (
-                FlashHeadState(motion_latents, generator.get_state()),
+                FlashHeadState(
+                    motion_latents=motion_latents,
+                    generator_state=generator.get_state(),
+                ),
                 [
                     jpeg.tobytes()
                     for jpeg in np.split(torch.cat(jpegs).cpu().numpy(), ends)
@@ -104,8 +121,9 @@ class FlashHeadRenderer:
             )
 
     def render(
-        self, state: FlashHeadState | None, speech: np.ndarray
+        self, state: RendererState, speech: np.ndarray
     ) -> tuple[FlashHeadState, list[bytes]]:
+        assert isinstance(state, FlashHeadState)
         return self.device_thread.submit(self.draw, state, speech).result()
 
 
@@ -134,7 +152,7 @@ def create_scheduler(
     ).astype(np.float32)
     start = time.perf_counter()
     # Note (Junnan Li): The first chunk compiles every shape a Session renders and the second records the CUDA graphs, so the chunks after them, from the portrait or from a carried state, run at full speed.
-    state, _ = renderer.render(None, speech)
+    state, _ = renderer.render(renderer.create_state(), speech)
     renderer.render(state, speech)
     logger.info(
         f"flashhead warm-up chunks: {(time.perf_counter() - start) * 1000:.1f} ms"
@@ -153,4 +171,4 @@ def create_scheduler(
     )
 
 
-__all__ = ["FlashHeadRenderer", "create_scheduler"]
+__all__ = ["FlashHeadRenderer", "FlashHeadState", "create_scheduler"]
