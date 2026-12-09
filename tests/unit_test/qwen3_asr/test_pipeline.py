@@ -299,6 +299,7 @@ def test_qwen3_asr_default_mm_attention_backend_by_sm(
     expected_backend: str | None,
 ) -> None:
     queried_gpu_ids: list[int] = []
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_xpu", lambda: False)
     monkeypatch.setattr(
         qwen3_asr_builder,
         "get_visible_gpu_sm_version",
@@ -315,6 +316,26 @@ def test_qwen3_asr_default_mm_attention_backend_by_sm(
         assert "mm_attention_backend" not in defaults
     else:
         assert defaults["mm_attention_backend"] == expected_backend
+
+
+def test_qwen3_asr_xpu_defaults_mm_attention_backend_to_triton(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The XPU attention backend fails encoder graph capture, leaving the tower eager, but a CPU stage takes no GPU default."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_xpu", lambda: True)
+    monkeypatch.setattr(
+        qwen3_asr_builder, "get_visible_gpu_sm_version", lambda gpu_id: None
+    )
+    builder = make_engine_builder()
+
+    defaults = builder.generation_defaults(dtype="bfloat16")
+
+    assert defaults["mm_attention_backend"] == "triton_attn"
+
+    builder.device = "cpu"
+    cpu_defaults = builder.generation_defaults(dtype="bfloat16")
+
+    assert "mm_attention_backend" not in cpu_defaults
 
 
 def test_qwen3_asr_explicit_mm_attention_backend_overrides_sm_default(
@@ -599,6 +620,7 @@ def patch_engine_dependencies(
         "get_visible_gpu_sm_version",
         lambda gpu_id: 89,
     )
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_xpu", lambda: False)
     monkeypatch.setattr(
         qwen3_asr_builder,
         "get_process_gpu_memory_bytes",
