@@ -12,7 +12,7 @@ Set `gdn_single_row_decode_norm: true` with unquantized Haru on CUDA. The GDN ga
 
 ## Triton codec
 
-Omni pins `haru-speech==0.1.1`. For isolated verification, apply `03-haru-codec-0.1.1.patch` to the official 0.1.1 source distribution and build the `0.1.1+haru.p26` local wheel. The distribution keeps the release's dependency metadata. The kernel change is the same as Haru commit `5dd7f9c`, which also contains the repeated-reset regression test.
+Omni pins `haru-speech==0.1.1`. For isolated verification, apply `03-haru-codec-0.1.1.patch` to the official 0.1.1 source distribution and build the `0.1.1+haru.p26` local wheel. The distribution keeps the release's dependency metadata. The kernel change is proposed upstream in [higurashi-ai/Haru#27](https://github.com/higurashi-ai/Haru/pull/27), which also adds the repeated-reset regression test.
 
 Run these commands in a temporary directory with `OMNI_WORKTREE` set to this checkout.
 

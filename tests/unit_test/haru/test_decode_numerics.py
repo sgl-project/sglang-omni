@@ -7,10 +7,8 @@ from unittest.mock import Mock, patch
 import pytest
 import torch
 from sglang.kernels.ops.attention.fla.layernorm_gated import RMSNorm
-from sglang.srt.layers.attention.flashattention_backend import FlashAttentionBackend
 
 from sglang_omni.models.haru.config import HaruPipelineConfig
-from sglang_omni.models.haru.fa3 import enable_single_split_fa3_decode
 from sglang_omni.models.haru.gdn_norm import (
     enable_single_row_gated_norm,
     single_row_gated_rms_norm,
@@ -28,7 +26,8 @@ def test_fa3_single_split_decode_is_opt_in() -> None:
 
 
 def test_fa3_decode_metadata_uses_one_split_and_preserves_prefill() -> None:
-    backend = Mock(spec=FlashAttentionBackend)
+    fa3 = pytest.importorskip("sglang_omni.models.haru.fa3", exc_type=ImportError)
+    backend = Mock(spec=fa3.FlashAttentionBackend)
     backend.num_splits = 0
     backend.decode_num_splits = 0
     recorded_splits: list[int] = []
@@ -51,7 +50,7 @@ def test_fa3_decode_metadata_uses_one_split_and_preserves_prefill() -> None:
         attn_backend=backend,
         decode_attn_backend_group=[],
     )
-    enable_single_split_fa3_decode(runner)
+    fa3.enable_single_split_fa3_decode(runner)
 
     assert backend.decode_num_splits == 1
     compute_metadata = (
@@ -63,9 +62,10 @@ def test_fa3_decode_metadata_uses_one_split_and_preserves_prefill() -> None:
 
 
 def test_fa3_single_split_rejects_other_backends() -> None:
+    fa3 = pytest.importorskip("sglang_omni.models.haru.fa3", exc_type=ImportError)
     runner = SimpleNamespace(decode_attention_backend_str="flashinfer")
     with pytest.raises(ValueError, match="requires the FA3"):
-        enable_single_split_fa3_decode(runner)
+        fa3.enable_single_split_fa3_decode(runner)
 
 
 def test_gdn_fixed_row_norm_is_opt_in() -> None:

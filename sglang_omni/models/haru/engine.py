@@ -26,7 +26,6 @@ from sglang_omni.models.haru.config import (
     INPUT_FRAME_SAMPLES,
     SAMPLE_RATE_HZ,
 )
-from sglang_omni.models.haru.fa3 import enable_single_split_fa3_decode
 from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
 from sglang_omni.platforms import current_platform
@@ -200,6 +199,9 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             model_worker.model_runner.req_to_token_pool, HybridReqToTokenPool
         )
         if self.fa3_single_split_decode:
+            # Loading the FA3 backend requires CUDA kernels even before it is initialized.
+            from sglang_omni.models.haru.fa3 import enable_single_split_fa3_decode
+
             enable_single_split_fa3_decode(model_worker.model_runner)
         else:
             pass
