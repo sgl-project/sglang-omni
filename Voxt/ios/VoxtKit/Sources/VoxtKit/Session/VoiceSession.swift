@@ -294,20 +294,28 @@ public final class VoiceSession: ObservableObject {
         defer { takes.release(id) }
         newTake = false
         kept = nil
-        guard let saved = takes.takes().first(where: { $0.id == id }),
-              let recording = try? takes.recording(id) else {
+        // A long take is tens of megabytes of audio: read it off the main
+        // actor so a retry does not freeze the interface while it loads.
+        let loaded: (take: Take, recording: Recording)? = await Task.detached(priority: .userInitiated) {
+            guard let saved = takes.takes().first(where: { $0.id == id }),
+                  let recording = try? takes.recording(id) else { return nil }
+            return (take: saved, recording: recording)
+        }.value
+        // The load awaited: the session may have started something else since.
+        guard !isBusy else { return }
+        guard let saved = loaded else {
             state = .failed(.noSpeech)
             return
         }
         reset(keepTurns: false)
         take = id
         takeWritten = true
-        written = recording.samples.count
-        feature = saved.feature
-        source = saved.source
-        turns = saved.turns
-        started = Date().addingTimeInterval(-recording.duration)
-        recognize(recording)
+        written = saved.recording.samples.count
+        feature = saved.take.feature
+        source = saved.take.source
+        turns = saved.take.turns
+        started = Date().addingTimeInterval(-saved.recording.duration)
+        recognize(saved.recording)
         await work?.value
     }
 
