@@ -2568,6 +2568,7 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
 
+        stage = _get_active_stage() or "stage"
         kv_cache_bytes = getattr(
             getattr(self, "tp_worker", None), "kv_cache_bytes", None
         )
@@ -2585,26 +2586,26 @@ class OmniScheduler(Generic[RequestDataT]):
                 "KV pool; lower max_tokens or shorten the input."
             )
         elif kv_cache_bytes is not None:
-            capacity_hint = " Try raising engine.kv_cache_bytes."
+            capacity_hint = f" Try raising {stage}.engine.kv_cache_bytes."
         # note (evanderfan): SGLang caps the pool at max_total_tokens only when memory allows more, then aligns it down to a page.
         elif (
             schedule.max_total_tokens is not None
             and schedule.max_total_tokens < self.max_total_num_tokens + self.page_size
         ):
             capacity_hint = (
-                f" engine.max_total_tokens={schedule.max_total_tokens} caps the "
-                "KV pool; try raising it."
+                f" {stage}.engine.max_total_tokens={schedule.max_total_tokens} caps "
+                "the KV pool; try raising it."
             )
         elif schedule.mem_fraction_static is not None:
             capacity_hint = (
-                f" Current engine.mem_fraction_static is "
+                f" Current {stage}.engine.mem_fraction_static is "
                 f"{schedule.mem_fraction_static:.3f}; try raising it."
             )
         else:
-            capacity_hint = " Try raising engine.mem_fraction_static."
+            capacity_hint = f" Try raising {stage}.engine.mem_fraction_static."
 
         return (
-            "Request requires more tokens than the thinker KV cache can hold "
+            f"Request requires more tokens than the {stage} KV cache can hold "
             f"(input_tokens={input_len}, max_new_tokens={max_new_tokens}, "
             f"required_tokens={required_tokens}, kv_capacity={request_capacity})."
             f"{capacity_hint}"
