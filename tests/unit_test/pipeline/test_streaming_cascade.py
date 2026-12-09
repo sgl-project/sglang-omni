@@ -6,6 +6,7 @@ import wave
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -19,8 +20,9 @@ from sglang_omni.models.streaming_cascade.config import StreamingCascadePipeline
 from sglang_omni.models.streaming_cascade.session import create_scheduler
 from sglang_omni.models.vad.session import VADHooks
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
+from sglang_omni.pipeline.sessions import Session, SessionGraphRuntime
 from sglang_omni.proto import OmniRequest, StagePayload
-from sglang_omni.proto.session import SessionLimits, TimedChunk
+from sglang_omni.proto.session import SessionLimits, SessionOperationKind, TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -265,6 +267,110 @@ async def conversation(
         else:
             pass
         await runner.stop()
+
+
+def observe_tts_admission(
+    session: Conversation,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[
+    asyncio.Queue[TimedChunk],
+    asyncio.Queue[None],
+    asyncio.Queue[TimedChunk],
+    asyncio.Event,
+]:
+    coordinator = session.coordinator
+    graph = coordinator.graphs[session.identity.id]
+    target = graph.reply_admission_target
+    assert target is not None
+    target_identity = graph.nodes[target]
+    output_controls: asyncio.Queue[TimedChunk] = asyncio.Queue()
+    coordinator.set_output_control_sink(session.identity, output_controls.put_nowait)
+    admission_acknowledgements: asyncio.Queue[None] = asyncio.Queue()
+    sentence_events: asyncio.Queue[TimedChunk] = asyncio.Queue()
+    first_sentence_finished = asyncio.Event()
+    original_finish_operation = coordinator.finish_session_operation
+    original_emit_output = coordinator.emit_session_output
+
+    async def finish_operation(
+        session_owner: Session,
+        operation: SessionOperationKind,
+        request_id: str,
+        *,
+        deadline: float | None = None,
+    ) -> None:
+        await original_finish_operation(
+            session_owner, operation, request_id, deadline=deadline
+        )
+        if (
+            session_owner.session_identity == target_identity
+            and operation == "reply_admission"
+        ):
+            admission_acknowledgements.put_nowait(None)
+        else:
+            pass
+
+    def emit_output(
+        session_owner: Session,
+        request_id: str,
+        input_seq: int,
+        chunk: TimedChunk,
+        *,
+        kind: Literal["data", "input_done"] = "data",
+    ) -> None:
+        output_count = len(session_owner.outputs)
+        original_emit_output(session_owner, request_id, input_seq, chunk, kind=kind)
+        if (
+            session_owner.session_identity == target_identity
+            and kind == "data"
+            and len(session_owner.outputs) > output_count
+        ):
+            emitted = session_owner.outputs[-1][0]
+            if control_type(emitted) == REPLY_SENTENCE and emitted.turn == 1:
+                sentence_events.put_nowait(chunk)
+            elif (
+                control_type(emitted) == REPLY_PROGRESS
+                and emitted.turn == 1
+                and emitted.payload["text_end"] >= len("First.")
+            ):
+                first_sentence_finished.set()
+            else:
+                pass
+        else:
+            pass
+
+    monkeypatch.setattr(coordinator, "finish_session_operation", finish_operation)
+    monkeypatch.setattr(coordinator, "emit_session_output", emit_output)
+    return (
+        output_controls,
+        admission_acknowledgements,
+        sentence_events,
+        first_sentence_finished,
+    )
+
+
+async def wait_for_turn_output(session: Conversation, kind: str, turn: int) -> None:
+    await session.until(
+        lambda: any(
+            control_type(output) == kind and output.turn == turn
+            for output in session.outputs
+        )
+    )
+
+
+async def release_first_request_and_wait_for_deferred_second(
+    released: threading.Event,
+    sentence_events: asyncio.Queue[TimedChunk],
+    first_sentence_finished: asyncio.Event,
+    received_words: list[str],
+    second_started: threading.Event,
+) -> None:
+    released.set()
+    await asyncio.wait_for(sentence_events.get(), 10)
+    await asyncio.wait_for(first_sentence_finished.wait(), 10)
+    assert received_words == ["First."]
+    await asyncio.wait_for(sentence_events.get(), 10)
+    assert not second_started.is_set()
+    assert received_words == ["First."]
 
 
 @pytest.mark.asyncio
@@ -548,70 +654,20 @@ async def test_tentative_tts_admission_bypasses_blocked_append(
         release_events=(released,),
         release_paths=(append_release_path,),
     ) as session:
-        coordinator = session.coordinator
-        graph = coordinator.graphs[session.identity.id]
+        graph = session.coordinator.graphs[session.identity.id]
         assert graph.graph.tentative_barge_in_sources is not None
         target = graph.reply_admission_target
         assert target is not None
-        target_identity = graph.nodes[target]
-        output_controls: asyncio.Queue[TimedChunk] = asyncio.Queue()
-        coordinator.set_output_control_sink(
-            session.identity, output_controls.put_nowait
-        )
-        admission_acknowledgements: asyncio.Queue[None] = asyncio.Queue()
-        sentence_events: asyncio.Queue[TimedChunk] = asyncio.Queue()
-        first_sentence_finished = asyncio.Event()
-        original_finish_operation = coordinator.finish_session_operation
-        original_emit_output = coordinator.emit_session_output
-
-        async def finish_operation(session_owner, operation, request_id, **kwargs):
-            await original_finish_operation(
-                session_owner, operation, request_id, **kwargs
-            )
-            if (
-                session_owner.session_identity == target_identity
-                and operation == "reply_admission"
-            ):
-                admission_acknowledgements.put_nowait(None)
-            else:
-                pass
-
-        def emit_output(session_owner, request_id, input_seq, chunk, *, kind="data"):
-            output_count = len(session_owner.outputs)
-            original_emit_output(session_owner, request_id, input_seq, chunk, kind=kind)
-            if (
-                session_owner.session_identity == target_identity
-                and kind == "data"
-                and len(session_owner.outputs) > output_count
-            ):
-                emitted = session_owner.outputs[-1][0]
-                if control_type(emitted) == REPLY_SENTENCE and emitted.turn == 1:
-                    sentence_events.put_nowait(chunk)
-                elif (
-                    control_type(emitted) == REPLY_PROGRESS
-                    and emitted.turn == 1
-                    and emitted.payload["text_end"] >= len("First.")
-                ):
-                    first_sentence_finished.set()
-                else:
-                    pass
-            else:
-                pass
-
-        monkeypatch.setattr(coordinator, "finish_session_operation", finish_operation)
-        monkeypatch.setattr(coordinator, "emit_session_output", emit_output)
-
-        async def wait_for_output(kind: str, turn: int) -> None:
-            await session.until(
-                lambda: any(
-                    control_type(output) == kind and output.turn == turn
-                    for output in session.outputs
-                )
-            )
+        (
+            output_controls,
+            admission_acknowledgements,
+            sentence_events,
+            first_sentence_finished,
+        ) = observe_tts_admission(session, monkeypatch)
 
         await session.audio(payload=b"\x01" * 640)
         await session.audio()
-        await wait_for_output(TURN_STARTED, 1)
+        await wait_for_turn_output(session, TURN_STARTED, 1)
         assert await asyncio.to_thread(started.wait, 10)
 
         if not confirmed:
@@ -631,6 +687,16 @@ async def test_tentative_tts_admission_bypasses_blocked_append(
         )
         await asyncio.wait_for(admission_acknowledgements.get(), 10)
         assert graph.held_turn == 1
+        await release_first_request_and_wait_for_deferred_second(
+            released,
+            sentence_events,
+            first_sentence_finished,
+            received_words,
+            second_started,
+        )
+        assert not any(
+            output.modality == AUDIO and output.turn == 1 for output in session.outputs
+        )
 
         if confirmed:
             await session.audio()
@@ -638,15 +704,14 @@ async def test_tentative_tts_admission_bypasses_blocked_append(
             assert control_type(presentation_control) == INTERRUPT
             assert 1 in graph.interrupted_output
             await asyncio.wait_for(admission_acknowledgements.get(), 10)
-            released.set()
-            await wait_for_output(TURN_INTERRUPTED, 1)
+            await wait_for_turn_output(session, TURN_INTERRUPTED, 1)
             await session.until(
                 lambda: all(
                     1 in graph.interrupted_turns.get(node, set())
                     for node in ("llm", target)
                 )
             )
-            await wait_for_output(TURN_DONE, 2)
+            await wait_for_turn_output(session, TURN_DONE, 2)
             assert len(messages) == 2
             assert messages[-1][-1] == {
                 "role": "user",
@@ -662,12 +727,6 @@ async def test_tentative_tts_admission_bypasses_blocked_append(
             ]
             assert np.concatenate(turn_two_audio).tolist() == [0.0, 0.5, -0.5]
         else:
-            released.set()
-            assert await asyncio.wait_for(sentence_events.get(), 10)
-            await asyncio.wait_for(first_sentence_finished.wait(), 10)
-            assert received_words == ["First."]
-            assert await asyncio.wait_for(sentence_events.get(), 10)
-            assert not second_started.is_set()
             await session.audio()
             presentation_control = await asyncio.wait_for(output_controls.get(), 10)
             assert control_type(presentation_control) == RESUME_OUTPUT
@@ -676,7 +735,7 @@ async def test_tentative_tts_admission_bypasses_blocked_append(
             assert await asyncio.to_thread(second_started.wait, 10)
             assert not append_release_path.exists()
             append_release_path.touch()
-            await wait_for_output(TURN_DONE, 1)
+            await wait_for_turn_output(session, TURN_DONE, 1)
             assert len(messages) == 1
             assert received_words == ["First.", "Second."]
             turn_one_audio = [
@@ -720,67 +779,16 @@ async def test_accepted_eos_resumes_held_tts_admission_and_drains(
     ) as session:
         coordinator = session.coordinator
         graph = coordinator.graphs[session.identity.id]
-        target = graph.reply_admission_target
-        assert target is not None
-        target_identity = graph.nodes[target]
-        output_controls: asyncio.Queue[TimedChunk] = asyncio.Queue()
-        coordinator.set_output_control_sink(
-            session.identity, output_controls.put_nowait
-        )
-        admission_acknowledgements: asyncio.Queue[None] = asyncio.Queue()
-        sentence_events: asyncio.Queue[TimedChunk] = asyncio.Queue()
-        first_sentence_finished = asyncio.Event()
-        original_finish_operation = coordinator.finish_session_operation
-        original_emit_output = coordinator.emit_session_output
-
-        async def finish_operation(session_owner, operation, request_id, **kwargs):
-            await original_finish_operation(
-                session_owner, operation, request_id, **kwargs
-            )
-            if (
-                session_owner.session_identity == target_identity
-                and operation == "reply_admission"
-            ):
-                admission_acknowledgements.put_nowait(None)
-            else:
-                pass
-
-        def emit_output(session_owner, request_id, input_seq, chunk, *, kind="data"):
-            output_count = len(session_owner.outputs)
-            original_emit_output(session_owner, request_id, input_seq, chunk, kind=kind)
-            if (
-                session_owner.session_identity == target_identity
-                and kind == "data"
-                and len(session_owner.outputs) > output_count
-            ):
-                emitted = session_owner.outputs[-1][0]
-                if control_type(emitted) == REPLY_SENTENCE and emitted.turn == 1:
-                    sentence_events.put_nowait(chunk)
-                elif (
-                    control_type(emitted) == REPLY_PROGRESS
-                    and emitted.turn == 1
-                    and emitted.payload["text_end"] >= len("First.")
-                ):
-                    first_sentence_finished.set()
-                else:
-                    pass
-            else:
-                pass
-
-        monkeypatch.setattr(coordinator, "finish_session_operation", finish_operation)
-        monkeypatch.setattr(coordinator, "emit_session_output", emit_output)
-
-        async def wait_for_output(kind: str, turn: int) -> None:
-            await session.until(
-                lambda: any(
-                    control_type(output) == kind and output.turn == turn
-                    for output in session.outputs
-                )
-            )
+        (
+            output_controls,
+            admission_acknowledgements,
+            sentence_events,
+            first_sentence_finished,
+        ) = observe_tts_admission(session, monkeypatch)
 
         await session.audio(payload=b"\x01" * 640)
         await session.audio()
-        await wait_for_output(TURN_STARTED, 1)
+        await wait_for_turn_output(session, TURN_STARTED, 1)
         assert await asyncio.to_thread(tentative_tts_events.first_started.wait, 10)
 
         client = Client(coordinator)
@@ -791,12 +799,13 @@ async def test_accepted_eos_resumes_held_tts_admission_and_drains(
         assert control_type(yield_control) == YIELD_OUTPUT
         assert await asyncio.wait_for(admission_acknowledgements.get(), 10) is None
 
-        tentative_tts_events.first_release.set()
-        assert await asyncio.wait_for(sentence_events.get(), 10)
-        await asyncio.wait_for(first_sentence_finished.wait(), 10)
-        assert received_words == ["First."]
-        assert await asyncio.wait_for(sentence_events.get(), 10)
-        assert not tentative_tts_events.second_started.is_set()
+        await release_first_request_and_wait_for_deferred_second(
+            tentative_tts_events.first_release,
+            sentence_events,
+            first_sentence_finished,
+            received_words,
+            tentative_tts_events.second_started,
+        )
 
         eos_task = asyncio.create_task(session.audio(eos=True))
         resume_control = await asyncio.wait_for(output_controls.get(), 10)
@@ -805,7 +814,7 @@ async def test_accepted_eos_resumes_held_tts_admission_and_drains(
         assert await asyncio.wait_for(admission_acknowledgements.get(), 10) is None
         assert await asyncio.to_thread(tentative_tts_events.second_started.wait, 10)
         await asyncio.wait_for(eos_task, 20)
-        await wait_for_output(TURN_DONE, 1)
+        await wait_for_turn_output(session, TURN_DONE, 1)
 
         audio_chunks = [
             np.frombuffer(output.payload, dtype="<f4")

@@ -683,11 +683,6 @@ class SessionGraphRunner(CoordinatorSessions):
             recovery_metadata[TENTATIVE_BARGE_IN_METADATA_KEY] = context
         else:
             pass
-        reply_admission_target = (
-            tentative_barge_in_sources.reply_admission_target
-            if tentative_barge_in_sources is not None
-            else None
-        )
         node_request = replace(
             request,
             metadata={**request.metadata, **recovery_metadata},

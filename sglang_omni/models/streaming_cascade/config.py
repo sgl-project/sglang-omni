@@ -981,40 +981,26 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             return None
         else:
             pass
-        chat_sources = set()
-        for name, node in self.session_nodes.items():
-            if node.kind == "openai_chat":
-                dialog_formats = graph.nodes[name].edges().get(dialog, frozenset())
-                if dialog_formats is None or MESSAGES in dialog_formats:
-                    chat_sources.add(name)
-                else:
-                    pass
-            else:
-                pass
+        chat_sources = {
+            name
+            for name, node in self.session_nodes.items()
+            if node.kind == "openai_chat"
+            and MESSAGES in graph.nodes[name].edges().get(dialog, frozenset())
+        }
         admission_candidates = []
-        for name, node in self.session_nodes.items():
-            if node.kind != "openai_speech":
+        for name in audio_sources:
+            if self.session_nodes[name].kind != "openai_speech":
                 continue
             else:
                 pass
-            speech_inputs = graph.nodes[name].edges()
-            dialog_formats = speech_inputs.get(dialog, frozenset())
-            tool_call_route = dialog_formats is None or TOOL_CALL in dialog_formats
-            chat_text_route = any(
-                chat_source in speech_inputs
-                and (
-                    speech_inputs[chat_source] is None
-                    or TEXT_DELTA in speech_inputs[chat_source]
-                )
-                for chat_source in chat_sources
-            )
+            inputs = graph.nodes[name].edges()
             if (
-                AUDIO_FORMATS & set(graph.publish.get(name, ()))
-                and len(graph.nodes[name].stages) == 1
-                and (tool_call_route or chat_text_route)
-                and name in interrupt_targets
-                and sum(target == name for target, _ in interrupt_controls) == 1
-            ):
+                TOOL_CALL in inputs.get(dialog, frozenset())
+                or any(
+                    TEXT_DELTA in inputs.get(source, frozenset())
+                    for source in chat_sources
+                )
+            ) and sum(target == name for target, _ in interrupt_controls) == 1:
                 admission_candidates.append(name)
             else:
                 pass
@@ -1050,9 +1036,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         admission_target = sources.reply_admission_target
         if (
             admission_target is not None
-            and not settings.supports_tentative_barge_in_contract(
-                reply_owner, sources.transcript_source, admission_target
-            )
+            and settings.node(admission_target).component.kind != "openai_speech"
         ):
             return replace(sources, reply_admission_target=None)
         else:

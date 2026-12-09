@@ -93,7 +93,10 @@ def backends(request, backend_requests, tentative_tts_events):
                         return
                     else:
                         pass
-                elif scenario == "tentative_backlog" and len(received_words) == 2:
+                elif (
+                    scenario in ("tentative_backlog", "tentative_confirmed")
+                    and len(received_words) == 2
+                ):
                     tentative_tts_events.second_started.set()
                 if scenario == "speech_tool_failed_speech" and len(received_words) == 1:
                     self.send_response(500)

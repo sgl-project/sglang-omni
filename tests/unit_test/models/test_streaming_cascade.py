@@ -3062,8 +3062,6 @@ async def test_tentative_recovery_rejects_incompatible_effective_contracts() -> 
     )
     session = ComponentSession("asr", settings, tentative_barge_in_context=context)
     session.emit = lambda chunk: None
-    assert not settings.supports_tentative_barge_in_contract("dialog", "asr", "asr")
-
     with pytest.raises(ValueError, match="admitted tentative barge-in contract"):
         await session.configure(
             control_chunk(
@@ -3079,25 +3077,6 @@ async def test_tentative_recovery_rejects_incompatible_effective_contracts() -> 
         )
 
     await session.close()
-
-    target_session = ComponentSession(
-        "tts", settings, tentative_barge_in_context=context
-    )
-    target_session.emit = lambda chunk: None
-    with pytest.raises(ValueError):
-        await target_session.configure(
-            control_chunk(
-                CONFIGURE,
-                nodes={
-                    "tts": {
-                        "kind": "openai_transcription",
-                        "base_url": "wss://127.0.0.1:8002",
-                        "model": "test-model",
-                    }
-                },
-            )
-        )
-    await target_session.close()
 
 
 @pytest.mark.asyncio

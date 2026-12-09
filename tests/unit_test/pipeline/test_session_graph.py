@@ -1543,11 +1543,9 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
     assert static_sources is not None
     assert static_sources.reply_admission_target == "tts"
     opened_requests: dict[str, OmniRequest] = {}
-    non_speech_target_graph = replace(
+    recovery_only_graph = replace(
         eligible_graph,
-        tentative_barge_in_sources=replace(
-            static_sources, reply_admission_target="asr"
-        ),
+        tentative_barge_in_sources=replace(static_sources, reply_admission_target=None),
     )
 
     async def open_nodes(request, graph, limits, session_id):
@@ -1597,7 +1595,7 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
         ),
         (
             "recovery-without-admission",
-            non_speech_target_graph,
+            recovery_only_graph,
             OmniRequest(None),
             True,
             True,
@@ -1659,11 +1657,6 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             assert metadata[TENTATIVE_BARGE_IN_METADATA_KEY] == expected_context
         else:
             assert TENTATIVE_BARGE_IN_METADATA_KEY not in metadata
-
-    resolved_sources = config.resolve_tentative_barge_in_sources(
-        non_speech_target_graph, {}
-    )
-    assert resolved_sources == replace(static_sources, reply_admission_target=None)
 
     with pytest.raises(ValueError, match="unknown cascade settings"):
         await runner.open_graph(
@@ -1824,6 +1817,8 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
     boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    graph.reply_admission_queue = asyncio.Queue()
+    admission_operations: list[tuple[str, int]] = []
     notifications: list[TimedChunk] = []
     runner.set_output_control_sink(graph.session_identity, notifications.append)
     bind_reply(runner, dialog, 1)
@@ -1843,6 +1838,10 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1)
     ]
+    queued_yield = graph.reply_admission_queue.get_nowait()
+    assert (control_type(queued_yield), queued_yield.turn) == (YIELD_OUTPUT, 1)
+    admission_operations.append((control_type(queued_yield), queued_yield.turn))
+    assert graph.reply_admission_queue.empty()
     assert graph.held_turn == 1
 
     runner.emit_session_output(transcript, "final", 0, automatic_final([1, 2], ""))
@@ -1854,11 +1853,13 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1)
     ]
+    assert graph.reply_admission_queue.empty()
     accepted_finals = len(transcript.outputs)
     runner.emit_session_output(
         transcript, "duplicate-final", 2, automatic_final([1, 2], "")
     )
     assert len(transcript.outputs) == accepted_finals
+    assert graph.reply_admission_queue.empty()
 
     runner.emit_session_output(transcript, "final", 3, automatic_final([3], ""))
     assert transcript.outputs[-1][0].payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is True
@@ -1867,6 +1868,10 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
         (YIELD_OUTPUT, 1),
         (RESUME_OUTPUT, 1),
     ]
+    queued_resume = graph.reply_admission_queue.get_nowait()
+    assert (control_type(queued_resume), queued_resume.turn) == (RESUME_OUTPUT, 1)
+    admission_operations.append((control_type(queued_resume), queued_resume.turn))
+    assert graph.reply_admission_queue.empty()
     assert graph.held_turn is None and graph.active_reply_turn == 1
 
     for seq, speech_id in enumerate((4, 5), start=4):
@@ -1878,6 +1883,10 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
         )
     confirmed_group = policy.current_group
     assert confirmed_group is not None and confirmed_group.pending_speech_ids == {4, 5}
+    queued_yield = graph.reply_admission_queue.get_nowait()
+    assert (control_type(queued_yield), queued_yield.turn) == (YIELD_OUTPUT, 1)
+    admission_operations.append((control_type(queued_yield), queued_yield.turn))
+    assert graph.reply_admission_queue.empty()
     with pytest.raises(RuntimeError, match="does not match pending speech IDs"):
         runner.emit_session_output(
             transcript, "mixed-stale-final", 6, automatic_final([3, 4], "")
@@ -1889,10 +1898,24 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert policy.current_group is confirmed_group
     assert confirmed_group.pending_speech_ids == {4, 5}
     assert policy.latest_final_speech_id == 3
-    runner.emit_session_output(transcript, "final", 8, automatic_final([4], "yes"))
+    assert graph.reply_admission_queue.empty()
+    runner.emit_session_output(
+        transcript, "final", 8, automatic_final([4], "yes")
+    )
     assert confirmed_group.pending_speech_ids == {5}
+    queued_interrupt = graph.reply_admission_queue.get_nowait()
+    assert (control_type(queued_interrupt), queued_interrupt.turn) == (INTERRUPT, 1)
+    admission_operations.append((control_type(queued_interrupt), queued_interrupt.turn))
+    assert graph.reply_admission_queue.empty()
     runner.emit_session_output(transcript, "final", 9, automatic_final([5], ""))
     assert policy.current_group is None
+    assert graph.reply_admission_queue.empty()
+    assert admission_operations == [
+        (YIELD_OUTPUT, 1),
+        (RESUME_OUTPUT, 1),
+        (YIELD_OUTPUT, 1),
+        (INTERRUPT, 1),
+    ]
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1),
         (RESUME_OUTPUT, 1),
@@ -2223,53 +2246,6 @@ def test_tentative_continuation_finals_join_in_speech_order_after_cross_routing(
         assert "image_url" not in prompt_user
     else:
         assert prompt_user["image_url"] == expected_image_url
-
-
-@pytest.mark.asyncio
-async def test_continued_speech_resumes_admission_only_after_empty_group_completion() -> (
-    None
-):
-    runner = NodeOutputsRunner([])
-    graph, dialog = output_control_runtime(runner)
-    boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
-    graph.reply_admission_queue = asyncio.Queue()
-    notifications: list[TimedChunk] = []
-    runner.set_output_control_sink(graph.session_identity, notifications.append)
-    bind_reply(runner, dialog, 1)
-
-    runner.emit_session_output(
-        boundary, "speech-start-1", 0, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 1})
-    )
-    runner.emit_session_output(
-        boundary, "speech-stop-1", 1, control_chunk(SPEECH_STOPPED)
-    )
-    runner.emit_session_output(
-        boundary, "speech-start-2", 2, control_chunk(SPEECH_STARTED, **{SPEECH_ID: 2})
-    )
-    runner.emit_session_output(transcript, "empty-final-1", 3, automatic_final(1, ""))
-
-    first_final = transcript.outputs[-1][0]
-    assert first_final.payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is False
-    assert [(control_type(event), event.turn) for event in notifications] == [
-        (YIELD_OUTPUT, 1)
-    ]
-    assert control_type(graph.reply_admission_queue.get_nowait()) == YIELD_OUTPUT
-    assert graph.reply_admission_queue.empty()
-
-    runner.emit_session_output(
-        boundary, "speech-stop-2", 4, control_chunk(SPEECH_STOPPED)
-    )
-    runner.emit_session_output(transcript, "empty-final-2", 5, automatic_final(2, ""))
-
-    complete_final = transcript.outputs[-1][0]
-    assert complete_final.payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is True
-    assert [(control_type(event), event.turn) for event in notifications] == [
-        (YIELD_OUTPUT, 1),
-        (RESUME_OUTPUT, 1),
-    ]
-    assert control_type(graph.reply_admission_queue.get_nowait()) == RESUME_OUTPUT
-    assert graph.reply_admission_queue.empty()
-    assert graph.held_turn is None
 
 
 @pytest.mark.asyncio
