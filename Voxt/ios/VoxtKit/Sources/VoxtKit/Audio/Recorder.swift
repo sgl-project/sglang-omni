@@ -44,13 +44,26 @@ public enum RecorderError: Error, Equatable {
 /// serial queue, off the main thread (iOS warns that activating a
 /// session there can freeze the UI); the samples are under the lock.
 public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
+    /// Grace period after a recording starts during which an engine
+    /// configuration change (such as Bluetooth switching from A2DP to HFP)
+    /// re-arms the engine instead of interrupting the recording.
+    static let startupRouteChangeGrace: TimeInterval = 1.0
+
+    enum ConfigurationChangeAction: Equatable {
+        case rearmRecording
+        case interruptRecording
+        case rearmHeld
+    }
+
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "voxt.recorder", qos: .userInitiated)
     private let lock = NSLock()
+    private let clock: @Sendable () -> TimeInterval
     private var samples: [Float] = []
-    /// Under the lock: recording (the tap keeps samples), and the current
-    /// recording's callbacks.
+    /// Under the lock: recording (the tap keeps samples), when it started,
+    /// and the current recording's callbacks.
     private var running = false
+    private var recordingStartedAt: TimeInterval?
     private var onLevel: (@Sendable (Float) -> Void)?
     private var onInterrupted: (@Sendable () -> Void)?
     private var onLost: (@Sendable () -> Void)?
@@ -64,7 +77,13 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private var engineStarted = false
     private var observers: [NSObjectProtocol] = []
 
-    public init() {}
+    public convenience init() {
+        self.init(clock: { ProcessInfo.processInfo.systemUptime })
+    }
+
+    init(clock: @escaping @Sendable () -> TimeInterval) {
+        self.clock = clock
+    }
 
     /// Asks for the microphone; true when allowed.
     public static func requestPermission() async -> Bool {
@@ -119,12 +138,14 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     }
 
     /// Starts keeping samples, with this recording's callbacks.
-    private func record(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) {
+    func record(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) {
+        let startedAt = clock()
         lock.withLock {
             samples = []
             samples.reserveCapacity(Recording.sampleRate * 60)
             self.onLevel = onLevel
             self.onInterrupted = onInterrupted
+            recordingStartedAt = startedAt
             running = true
         }
     }
@@ -266,28 +287,67 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         }
     }
 
+    static func configurationChangeAction(running: Bool, startedAt: TimeInterval?, now: TimeInterval,
+                                          grace: TimeInterval = startupRouteChangeGrace) -> ConfigurationChangeAction {
+        guard running else { return .rearmHeld }
+        if let startedAt {
+            let elapsed = now - startedAt
+            if elapsed >= 0, elapsed <= grace {
+                return .rearmRecording
+            }
+        }
+        return .interruptRecording
+    }
+
+    private func notifyInterrupted() {
+        let recording = lock.withLock { running ? onInterrupted : nil }
+        recording?()
+    }
+
+    /// On the queue: handles AVAudioEngineConfigurationChange.
+    /// Within the startup grace window (for example when AirPods switch from
+    /// A2DP to HFP right after start()), re-arms the engine and keeps recording.
+    /// If re-arming fails or the window has passed, interrupts the recording.
+    func handleConfigurationChange(rearmRecording: () throws -> Void, rearmIdle: () -> Void) {
+        let action = lock.withLock {
+            Self.configurationChangeAction(running: running, startedAt: recordingStartedAt, now: clock())
+        }
+        switch action {
+        case .rearmRecording:
+            do {
+                try rearmRecording()
+            } catch {
+                notifyInterrupted()
+            }
+        case .interruptRecording:
+            notifyInterrupted()
+        case .rearmHeld:
+            rearmIdle()
+        }
+    }
+
     #if os(iOS)
-    /// A recording ends where it is interrupted. A held microphone opens
-    /// again when the interruption ends, or at once after a route change.
+    /// A recording ends where it is interrupted, except for a route-change
+    /// configuration change within startupRouteChangeGrace of starting, which
+    /// re-arms the engine in place. A held microphone opens again when an
+    /// interruption ends or after a route change.
     private func installObservers() {
         let center = NotificationCenter.default
-        let interrupt: @Sendable () -> Void = { [weak self] in
-            guard let self else { return }
-            let recording = self.lock.withLock { self.running ? self.onInterrupted : nil }
-            recording?()
-        }
         let interruption = center.addObserver(forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: nil) { [weak self] note in
-            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+            guard let self,
+                  let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
             if type == .began {
-                interrupt()
+                self.notifyInterrupted()
             } else {
-                self?.queue.async { self?.rearmHeld() }
+                self.queue.async { self.rearmHeld() }
             }
         }
         let configChange = center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            interrupt()
-            self?.queue.async { self?.rearmHeld() }
+            guard let self else { return }
+            self.queue.async {
+                self.handleConfigurationChange(rearmRecording: { try self.rearm() }, rearmIdle: { self.rearmHeld() })
+            }
         }
         observers = [interruption, configChange]
     }
@@ -296,6 +356,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     public func stop() -> Recording {
         let recording = lock.withLock {
             running = false
+            recordingStartedAt = nil
             onLevel = nil
             onInterrupted = nil
             defer { samples = [] }
@@ -334,6 +395,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         mixing = false
         lock.withLock {
             running = false
+            recordingStartedAt = nil
             onLevel = nil
             onInterrupted = nil
             onLost = nil
