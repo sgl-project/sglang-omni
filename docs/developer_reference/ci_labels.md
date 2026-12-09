@@ -8,9 +8,9 @@ Two kinds of labels combine: a stage label runs a part of the self-hosted CI, an
 
 ## PR approval
 
-`ci-approved` controls authorization for Omni CI, CPU CI, XPU CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver delegated in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator is rejected unless that account has delegated approval permission.
+`ci-approved` controls authorization for Omni CI, CPU CI, XPU CI, Mac CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver delegated in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator is rejected unless that account has delegated approval permission.
 
-Removing `ci-approved` revokes authorization and cancels the four protected workflows for that PR. `/rerun-failed-ci` refuses their reruns without authorization; authorized reruns restart the whole workflow so preflight checks the live label and current head again. Other workflows retain their existing failed-job rerun behavior. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
+Removing `ci-approved` revokes authorization and cancels the five protected workflows for that PR. `/rerun-failed-ci` refuses their reruns without authorization; authorized reruns restart the whole workflow so preflight checks the live label and current head again. Other workflows retain their existing failed-job rerun behavior. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
 
 Existing per-commit `ci/run-ci-approved` statuses do not grant PR approval. After this change, a fork PR using the previous approval mechanism needs one new `/approve-ci` command. No bot result is required by this interim per-PR policy. GitHub's own fork-workflow approval, when requested, is separate.
 

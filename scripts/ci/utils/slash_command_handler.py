@@ -31,10 +31,13 @@ from resolve_ci_labels import (
 PERMISSIONS_FILE_PATH = ".github/CI_PERMISSIONS.json"
 MIN_SHA_PREFIX_LENGTH = 7
 SHA_PREFIX_PATTERN = re.compile(r"^[0-9a-f]{7,40}$")
+MAC_CI_WORKFLOW_PATH = ".github/workflows/mac-ci.yaml"
+VOXT_NIGHTLY_WORKFLOW_PATH = ".github/workflows/voxt-nightly.yaml"
 MANAGED_WORKFLOW_NAMES_BY_PATH = {
     ".github/workflows/omni-ci.yaml": "Omni CI",
     ".github/workflows/omni-cpu-ci.yaml": "CPU CI",
     ".github/workflows/omni-xpu-ci.yaml": "XPU CI",
+    MAC_CI_WORKFLOW_PATH: "Mac CI",
     ".github/workflows/mac-metal-ci.yaml": "Mac Metal CI",
 }
 MANAGED_RUN_TITLE_PATTERN = re.compile(
@@ -64,6 +67,28 @@ class RerunOutcome:
     rerun_count: int
     active_workflows: tuple[str, ...]
     rejected_workflows: tuple[str, ...]
+    rejection_reasons: tuple[str, ...] = ()
+
+
+def legacy_rerun_rejection_reason(
+    workflow_path: str | None, event_name: str | None
+) -> str | None:
+    if (
+        workflow_path == VOXT_NIGHTLY_WORKFLOW_PATH
+        and event_name in PULL_REQUEST_EVENTS
+    ):
+        return (
+            "Voxt Nightly: legacy pull_request runs cannot be rerun after the Mac CI "
+            "migration; trigger a new Mac CI pull_request_target run instead"
+        )
+    elif workflow_path == MAC_CI_WORKFLOW_PATH and event_name != "pull_request_target":
+        return (
+            "Mac CI: no eligible pull_request_target run exists for this head "
+            "(legacy pull_request runs cannot be rerun); push a commit or reopen the "
+            "PR to create one"
+        )
+    else:
+        return None
 
 
 def get_env_var(name: str) -> str:
@@ -428,11 +453,11 @@ def rerun_matching_workflows(
     rerun_count = 0
     active_workflows: list[str] = []
     rejected_workflows: list[str] = []
+    rejection_reasons: list[str] = []
     for run in latest_runs.values():
+        workflow_path = normalize_workflow_path(getattr(run, "path", None))
         workflow_name = canonical_workflow_name(run)
-        requires_approval = (
-            normalize_workflow_path(run.path) in MANAGED_WORKFLOW_NAMES_BY_PATH
-        )
+        requires_approval = workflow_path in MANAGED_WORKFLOW_NAMES_BY_PATH
         if (
             full_rerun_workflows is not None
             and workflow_name not in full_rerun_workflows
@@ -473,6 +498,15 @@ def rerun_matching_workflows(
         else:
             pass
 
+        legacy_reason = legacy_rerun_rejection_reason(workflow_path, run.event)
+        if legacy_reason is not None:
+            print(f"Refusing legacy rerun for PR #{pr.number}: {legacy_reason}")
+            rejected_workflows.append(workflow_name)
+            rejection_reasons.append(legacy_reason)
+            continue
+        else:
+            pass
+
         if requires_approval and not pr_approved:
             print(
                 f"PR #{pr.number} lacks authorized {APPROVAL_LABEL}; refusing CI rerun."
@@ -508,6 +542,7 @@ def rerun_matching_workflows(
         rerun_count=rerun_count,
         active_workflows=tuple(sorted(set(active_workflows))),
         rejected_workflows=tuple(sorted(set(rejected_workflows))),
+        rejection_reasons=tuple(dict.fromkeys(rejection_reasons)),
     )
 
 
@@ -537,11 +572,32 @@ def handle_rerun_failed_ci(
     if outcome.rerun_count > 0:
         print(f"Triggered rerun for {outcome.rerun_count} workflows.")
         if react_on_success:
-            comment.create_reaction("+1")
+            if outcome.rejection_reasons:
+                comment.create_reaction("confused")
+                pr.create_issue_comment(
+                    "Triggered rerun for eligible workflows, but could not rerun others: "
+                    + "; ".join(outcome.rejection_reasons)
+                    + "."
+                )
+            else:
+                comment.create_reaction("+1")
         else:
             pass
     else:
-        print("No eligible completed workflows were rerun.")
+        if outcome.rejection_reasons:
+            for reason in outcome.rejection_reasons:
+                print(f"Refused workflow rerun: {reason}")
+            if react_on_success:
+                comment.create_reaction("confused")
+                pr.create_issue_comment(
+                    "Could not rerun eligible workflows: "
+                    + "; ".join(outcome.rejection_reasons)
+                    + "."
+                )
+            else:
+                pass
+        else:
+            print("No eligible completed workflows were rerun.")
     return outcome.rerun_count > 0
 
 
@@ -583,7 +639,24 @@ def handle_approve_ci(
             details.append(f"still running: {', '.join(outcome.active_workflows)}")
         else:
             pass
-        if outcome.rejected_workflows:
+        if outcome.rejection_reasons:
+            explained = {
+                reason.split(":", 1)[0] for reason in outcome.rejection_reasons
+            }
+            unexplained = [
+                name
+                for name in outcome.rejected_workflows
+                if not any(
+                    name == prefix or name.startswith(f"{prefix} ")
+                    for prefix in explained
+                )
+            ]
+            if unexplained:
+                details.append(f"rerun not accepted: {', '.join(unexplained)}")
+            else:
+                pass
+            details.extend(outcome.rejection_reasons)
+        elif outcome.rejected_workflows:
             details.append(
                 f"rerun not accepted: {', '.join(outcome.rejected_workflows)}"
             )
@@ -724,16 +797,28 @@ def main() -> None:
             return
         else:
             pass
-        rerun = handle_rerun_failed_ci(
+        outcome = rerun_matching_workflows(
             repo,
             pr,
-            comment,
-            user_perms,
-            react_on_success=False,
             full_rerun_workflows=workflows_to_rerun,
         )
-        if rerun:
-            comment.create_reaction("+1")
+        if outcome.rerun_count > 0:
+            if outcome.rejection_reasons:
+                comment.create_reaction("confused")
+                pr.create_issue_comment(
+                    "Labels updated and eligible workflows rerun, but other workflows could not be rerun: "
+                    + "; ".join(outcome.rejection_reasons)
+                    + "."
+                )
+            else:
+                comment.create_reaction("+1")
+        elif outcome.rejection_reasons:
+            comment.create_reaction("confused")
+            pr.create_issue_comment(
+                "Labels updated, but no workflow rerun was accepted ("
+                + "; ".join(outcome.rejection_reasons)
+                + ")."
+            )
         else:
             comment.create_reaction("confused")
             pr.create_issue_comment(
