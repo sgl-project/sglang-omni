@@ -202,6 +202,16 @@ def test_priority_output_control_is_explicit_and_admission_only() -> None:
             "invalid_request",
             "session.sglang.max_slice_nums",
         ),
+        (
+            {"sglang": {"stack_frames": 1}},
+            "not_applicable",
+            "session.sglang.stack_frames",
+        ),
+        (
+            {"sglang": {"stack_frames": 0}},
+            "invalid_request",
+            "session.sglang.stack_frames",
+        ),
         ({"tool_choice": "required"}, "not_applicable", "session.tool_choice"),
     ],
 )
@@ -328,6 +338,7 @@ def test_invalid_sampling_is_rejected(field: str, value: JsonValue) -> None:
             }
         },
         {"sglang": {"max_slice_nums": 2}},
+        {"sglang": {"stack_frames": 2}},
     ],
 )
 def test_open_session_freezes_admission_fields(patch: JsonObject) -> None:
@@ -387,3 +398,50 @@ def test_image_frame_grant_follows_slice_setting(
     else:
         _, granted = negotiation.negotiate({}, "CREATED", patch)
         assert granted["input_image_format"]["max_frames_per_unit"] == frames
+
+
+@pytest.mark.parametrize(
+    ("stack_limit", "stack_frames", "slices", "frames"),
+    [(1, 2, 1, None), (5, 1, 1, 4), (5, 5, 1, 5), (5, 5, 4, 5), (5, 5, 5, None)],
+)
+def test_stacked_frames_grant_one_frame_per_slot(
+    stack_limit: int, stack_frames: int, slices: int, frames: int | None
+) -> None:
+    """Stacking is granted up to the deployment's stacking slice count, which a client can read from the grant, with stack_frames frames per unit."""
+    negotiation = build_negotiation(
+        replace(
+            IMAGE_CAPABILITIES, max_stack_frames=stack_limit, max_stack_slice_nums=4
+        )
+    )
+    patch = {"sglang": {"stack_frames": stack_frames, "max_slice_nums": slices}}
+    if frames is None:
+        with pytest.raises(ProtocolError) as exc_info:
+            negotiation.negotiate({}, "CREATED", patch)
+        assert (exc_info.value.code, exc_info.value.param) == (
+            "invalid_request",
+            "session.sglang.stack_frames",
+        )
+    else:
+        _, granted = negotiation.negotiate({}, "CREATED", patch)
+        assert granted["input_image_format"]["max_frames_per_unit"] == frames
+        assert granted["input_image_format"]["max_stack_frames"] == stack_limit
+        assert granted["input_image_format"]["max_stack_slice_nums"] == 4
+
+
+def test_stacking_checks_a_default_slice_count_the_grant_advertises() -> None:
+    """A stacking session that leaves max_slice_nums unset is checked against the deployment default, which the grant advertises so a client can pick a lower slice count."""
+    negotiation = build_negotiation(
+        replace(
+            IMAGE_CAPABILITIES,
+            default_max_slice_nums=5,
+            max_stack_frames=5,
+            max_stack_slice_nums=4,
+        )
+    )
+    with pytest.raises(ProtocolError) as exc_info:
+        negotiation.negotiate({}, "CREATED", {"sglang": {"stack_frames": 5}})
+    assert exc_info.value.param == "session.sglang.stack_frames"
+    _, granted = negotiation.negotiate(
+        {}, "CREATED", {"sglang": {"stack_frames": 5, "max_slice_nums": 4}}
+    )
+    assert granted["input_image_format"]["default_max_slice_nums"] == 5

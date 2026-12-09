@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native relay of unit images and audio from perception into the thinker session."""
 
+from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -10,6 +11,7 @@ import torch
 from PIL import Image
 
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
+    ImageFeatureBatch,
     MiniCPMOPerceptionState,
     PerceptionStepPlan,
 )
@@ -30,6 +32,68 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
 )
 
 IDENTITY = SessionIdentity("vision")
+RED, GREEN, BLUE, YELLOW, CYAN = (
+    (255, 0, 0),
+    (0, 255, 0),
+    (0, 0, 255),
+    (255, 255, 0),
+    (0, 255, 255),
+)
+
+
+def encoded_frame(
+    color: tuple[int, int, int],
+    size: tuple[int, int] = (4, 4),
+    image_format: str = "PNG",
+) -> bytes:
+    encoded = BytesIO()
+    Image.new("RGB", size, color).save(encoded, format=image_format)
+    return encoded.getvalue()
+
+
+def frame_colors(frames: list[Image.Image]) -> list[tuple[int, int, int]]:
+    return [frame.getpixel((0, 0)) for frame in frames]
+
+
+def one_tile_features(
+    images: list[Image.Image], max_slice_nums: int
+) -> ImageFeatureBatch:
+    return {
+        "pixel_values": [[torch.zeros((3, 2, 3))]],
+        "tgt_sizes": [torch.tensor([[1, 1]], dtype=torch.int32)],
+    }
+
+
+def processed_frames(state: MiniCPMOPerceptionState) -> list[Image.Image]:
+    """The images the session's processor was given, in order."""
+    return [
+        process_image_call.args[0][0]
+        for process_image_call in state.processor.process_image.call_args_list
+    ]
+
+
+def perception_state(
+    tokenizer: Mock, audio_encoder: Mock, stack_frames: int
+) -> MiniCPMOPerceptionState:
+    state = MiniCPMOPerceptionState(
+        tokenizer=tokenizer,
+        processor=Mock(process_image=Mock(side_effect=one_tile_features)),
+        audio_encoder=audio_encoder,
+        image_encoder=Mock(),
+        max_slice_nums=1,
+        stack_frames=stack_frames,
+        mel_filter_bank=Mock(),
+    )
+    state.prepare_audio = Mock(return_value=np.zeros(4, dtype=np.float32))
+    state.mel_chunk = Mock(return_value=Mock(batch_key=Mock(return_value=())))
+    state.finish_audio = Mock()
+    image = torch.full((64, 4), 6.0)
+    state.encode_images = Mock(
+        side_effect=lambda prepared_image_features: (
+            (image,) if prepared_image_features else ()
+        )
+    )
+    return state
 
 
 @pytest.fixture
@@ -42,25 +106,7 @@ def perception() -> MiniCPMOPerceptionState:
     audio_encoder.forward_streaming_batch.side_effect = lambda chunks: [
         (torch.full((10, 4), 9.0), None) for _ in chunks
     ]
-    state = MiniCPMOPerceptionState(
-        tokenizer=tokenizer,
-        processor=Mock(),
-        audio_encoder=audio_encoder,
-        image_encoder=Mock(),
-        max_slice_nums=1,
-        mel_filter_bank=Mock(),
-    )
-    state.prepare_audio = Mock(return_value=np.zeros(4, dtype=np.float32))
-    state.mel_chunk = Mock(return_value=Mock(batch_key=Mock(return_value=())))
-    state.finish_audio = Mock()
-    image = torch.full((64, 4), 6.0)
-    state.prepare_image = Mock()
-    state.encode_images = Mock(
-        side_effect=lambda prepared_image_features: (
-            (image,) if prepared_image_features else ()
-        )
-    )
-    return state
+    return perception_state(tokenizer, audio_encoder, stack_frames=1)
 
 
 @pytest.fixture
@@ -123,7 +169,11 @@ def test_append_and_thinker_splice(
 ) -> None:
     pcm = np.arange(16000, dtype="<i2").tobytes()
     chunk = TimedChunk(
-        "audio", 0, 1000, 0, {"pcm": pcm, "images": [b"frame"]} if has_image else pcm
+        "audio",
+        0,
+        1000,
+        0,
+        {"pcm": pcm, "images": [encoded_frame(RED)]} if has_image else pcm,
     )
     payload = unit_payload()
     result = append_unit(hooks, chunk, payload)
@@ -132,14 +182,9 @@ def test_append_and_thinker_splice(
         perception.prepare_audio.call_args.args[0],
         np.arange(16000, dtype=np.float32) / 32768,
     )
-    if has_image:
-        perception.prepare_image.assert_called_once_with(b"frame")
-        perception.encode_images.assert_called_once_with(
-            (perception.prepare_image.return_value,)
-        )
-    else:
-        perception.prepare_image.assert_not_called()
-        perception.encode_images.assert_called_once_with(())
+    assert frame_colors(processed_frames(perception)) == ([RED] if has_image else [])
+    perception.encode_images.assert_called_once()
+    assert len(perception.encode_images.call_args.args[0]) == (1 if has_image else 0)
     adapter = thinker_adapter(perception.tokenizer)
     adapter.open(IDENTITY, payload.request)
     adapter.states[IDENTITY].is_prefix_pending = first_unit
@@ -169,20 +214,12 @@ def test_append_and_thinker_splice(
 def test_batched_sessions_keep_vision_and_audio_associated(
     perception: MiniCPMOPerceptionState, hooks: PerceptionHooks
 ) -> None:
+    """One call carries an unstacked and a stacking session; each unit keeps its own frames and its own session's stacking."""
     second_identity = SessionIdentity("second")
-    second_state = MiniCPMOPerceptionState(
-        tokenizer=perception.tokenizer,
-        processor=perception.processor,
-        audio_encoder=perception.audio_encoder,
-        image_encoder=perception.image_encoder,
-        max_slice_nums=1,
-        mel_filter_bank=perception.mel_filter_bank,
+    second_state = perception_state(
+        perception.tokenizer, perception.audio_encoder, stack_frames=5
     )
     second_state.prepare_audio = Mock(return_value=np.ones(4, dtype=np.float32))
-    second_state.mel_chunk = Mock(return_value=Mock(batch_key=Mock(return_value=())))
-    second_state.finish_audio = Mock()
-    second_prepared_images = [Mock(), Mock()]
-    second_state.prepare_image = Mock(side_effect=second_prepared_images)
     second_image_embeds = (
         torch.full((64, 4), 3.0),
         torch.full((64, 4), 4.0),
@@ -190,12 +227,10 @@ def test_batched_sessions_keep_vision_and_audio_associated(
     second_state.encode_images = Mock(return_value=second_image_embeds)
     hooks.states[second_identity] = second_state
 
-    first_prepared_images = [Mock(), Mock()]
     first_image_embeds = (
         torch.full((64, 4), 1.0),
         torch.full((64, 4), 2.0),
     )
-    perception.prepare_image.side_effect = first_prepared_images
     perception.encode_images.side_effect = None
     perception.encode_images.return_value = first_image_embeds
     perception.audio_encoder.forward_streaming_batch.side_effect = lambda chunks: [
@@ -211,7 +246,7 @@ def test_batched_sessions_keep_vision_and_audio_associated(
                 0,
                 1000,
                 0,
-                {"pcm": b"\0\0", "images": [b"first-0", b"first-1"]},
+                {"pcm": b"\0\0", "images": [encoded_frame(RED), encoded_frame(GREEN)]},
             ),
             payload=first_payload,
             context=SimpleNamespace(session_identity=IDENTITY),
@@ -222,7 +257,14 @@ def test_batched_sessions_keep_vision_and_audio_associated(
                 0,
                 1000,
                 0,
-                {"pcm": b"\0\0", "images": [b"second-0", b"second-1"]},
+                {
+                    "pcm": b"\0\0",
+                    "images": [
+                        encoded_frame(BLUE),
+                        encoded_frame(YELLOW),
+                        encoded_frame(CYAN),
+                    ],
+                },
             ),
             payload=second_payload,
             context=SimpleNamespace(session_identity=second_identity),
@@ -230,16 +272,15 @@ def test_batched_sessions_keep_vision_and_audio_associated(
     ]
 
     assert hooks.append_batch(appends) == [first_payload, second_payload]
-    assert perception.prepare_image.call_args_list == [
-        call(b"first-0"),
-        call(b"first-1"),
-    ]
-    assert second_state.prepare_image.call_args_list == [
-        call(b"second-0"),
-        call(b"second-1"),
-    ]
-    perception.encode_images.assert_called_once_with(tuple(first_prepared_images))
-    second_state.encode_images.assert_called_once_with(tuple(second_prepared_images))
+    assert frame_colors(processed_frames(perception)) == [RED, GREEN]
+    perception.encode_images.assert_called_once()
+    assert len(perception.encode_images.call_args.args[0]) == 2
+    first_image, stacked_image = processed_frames(second_state)
+    assert first_image.getpixel((0, 0)) == BLUE
+    assert stacked_image.size == (4, 14)
+    assert stacked_image.getpixel((0, 0)) == YELLOW
+    assert stacked_image.getpixel((0, 13)) == CYAN
+    assert len(second_state.encode_images.call_args.args[0]) == 2
     perception.audio_encoder.forward_streaming_batch.assert_called_once()
     assert len(perception.audio_encoder.forward_streaming_batch.call_args.args[0]) == 2
     perception.finish_audio.assert_called_once_with(None)
@@ -319,7 +360,7 @@ def test_empty_eos_does_not_encode(
     append_unit(hooks, TimedChunk("audio", 0, 0, 1, None, eos=True), payload)
     assert payload.data is None
     perception.prepare_audio.assert_not_called()
-    perception.prepare_image.assert_not_called()
+    perception.processor.process_image.assert_not_called()
     perception.encode_images.assert_not_called()
 
 
@@ -331,37 +372,134 @@ def test_image_encoder_failure_propagates(
     with pytest.raises(ValueError, match="image encoder failed"):
         append_unit(
             hooks,
-            TimedChunk("audio", 0, 1000, 0, {"pcm": b"\0\0", "images": [b"frame"]}),
+            TimedChunk(
+                "audio", 0, 1000, 0, {"pcm": b"\0\0", "images": [encoded_frame(RED)]}
+            ),
             payload,
         )
-    perception.prepare_image.assert_called_once_with(b"frame")
+    assert frame_colors(processed_frames(perception)) == [RED]
 
 
 @pytest.mark.parametrize(
-    "error",
+    ("bad_frame", "max_image_pixels"),
     [
-        ValueError("bad frame"),
-        Image.DecompressionBombError("big"),
+        (encoded_frame(BLUE, image_format="GIF"), None),
+        (b"\x89PNG\r\n\x1a\ninvalid", None),
+        (encoded_frame(BLUE, size=(16, 16)), 100),
     ],
 )
 def test_undecodable_frame_is_dropped_and_siblings_kept(
-    perception: MiniCPMOPerceptionState, hooks: PerceptionHooks, error: Exception
+    perception: MiniCPMOPerceptionState,
+    hooks: PerceptionHooks,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_frame: bytes,
+    max_image_pixels: int | None,
 ) -> None:
+    """A frame of another format, a corrupt one and a decompression bomb are each dropped while the unit's other frames go on in order."""
+    if max_image_pixels is not None:
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", max_image_pixels)
+    else:
+        pass
     first = torch.full((64, 4), 3.0)
     last = torch.full((64, 4), 7.0)
-    first_prepared = Mock()
-    last_prepared = Mock()
-    perception.prepare_image.side_effect = [first_prepared, error, last_prepared]
     perception.encode_images.side_effect = lambda _: (first, last)
     payload = unit_payload()
     append_unit(
         hooks,
         TimedChunk(
-            "audio", 0, 1000, 0, {"pcm": b"\0\0", "images": [b"first", b"bad", b"last"]}
+            "audio",
+            0,
+            1000,
+            0,
+            {
+                "pcm": b"\0\0",
+                "images": [encoded_frame(RED), bad_frame, encoded_frame(GREEN)],
+            },
         ),
         payload,
     )
-    perception.encode_images.assert_called_once_with((first_prepared, last_prepared))
+    assert frame_colors(processed_frames(perception)) == [RED, GREEN]
     spans = payload.data["embedding_spans"]
     assert [span["modality"] for span in spans] == ["image", "image", "audio"]
     assert torch.equal(payload.data["input_embeds"][:128], torch.cat([first, last]))
+
+
+@pytest.mark.parametrize(
+    ("stack_frames", "colors", "kept_images"),
+    [
+        (1, [RED, BLUE, GREEN], [((4, 4), RED), ((4, 4), GREEN)]),
+        (5, [BLUE, RED, GREEN], [((4, 14), RED)]),
+        (5, [RED, BLUE, GREEN], [((4, 4), RED)]),
+    ],
+)
+def test_unprocessable_image_is_dropped_and_the_batch_goes_on(
+    perception: MiniCPMOPerceptionState,
+    hooks: PerceptionHooks,
+    stack_frames: int,
+    colors: list[tuple[int, int, int]],
+    kept_images: list[tuple[tuple[int, int], tuple[int, int, int]]],
+) -> None:
+    """A frame that decodes but that the image processor rejects, such as a 480x1 PNG, used to fail every session in the batch; now only that image is dropped, the frame itself or the stacked frame holding it, and the rest of the unit and of the batch goes on."""
+    kept: list[Image.Image] = []
+
+    def reject_blue(
+        images: list[Image.Image], max_slice_nums: int
+    ) -> ImageFeatureBatch:
+        [image] = images
+        if BLUE in [color for _, color in image.getcolors()]:
+            raise ValueError("mean must have 14 elements if it is an iterable, got 3")
+        else:
+            kept.append(image)
+            return one_tile_features(images, max_slice_nums)
+
+    perception.stack_frames = stack_frames
+    perception.processor.process_image.side_effect = reject_blue
+    perception.encode_images.side_effect = lambda prepared_image_features: tuple(
+        torch.full((64, 4), 6.0) for _ in prepared_image_features
+    )
+    other_identity = SessionIdentity("other")
+    other_state = perception_state(
+        perception.tokenizer, perception.audio_encoder, stack_frames=1
+    )
+    hooks.states[other_identity] = other_state
+    payload, other_payload = unit_payload(), unit_payload()
+
+    hooks.append_batch(
+        [
+            SessionAppend(
+                chunk=TimedChunk(
+                    "audio",
+                    0,
+                    1000,
+                    0,
+                    {
+                        "pcm": b"\0\0",
+                        "images": [encoded_frame(color) for color in colors],
+                    },
+                ),
+                payload=payload,
+                context=SimpleNamespace(session_identity=IDENTITY),
+            ),
+            SessionAppend(
+                chunk=TimedChunk(
+                    "audio",
+                    0,
+                    1000,
+                    0,
+                    {"pcm": b"\0\0", "images": [encoded_frame(YELLOW)]},
+                ),
+                payload=other_payload,
+                context=SimpleNamespace(session_identity=other_identity),
+            ),
+        ]
+    )
+
+    assert [(image.size, image.getpixel((0, 0))) for image in kept] == kept_images
+    assert [span["modality"] for span in payload.data["embedding_spans"]] == [
+        "image"
+    ] * len(kept_images) + ["audio"]
+    assert frame_colors(processed_frames(other_state)) == [YELLOW]
+    assert [span["modality"] for span in other_payload.data["embedding_spans"]] == [
+        "image",
+        "audio",
+    ]

@@ -919,6 +919,15 @@ async def open_session_params(
 
 
 @pytest.mark.asyncio
+async def test_session_stack_frames_reach_perception() -> None:
+    """A session's stack_frames reaches perception in its open request."""
+    params = await open_session_params(
+        MiniCPMODuplexPipelineConfig(model_path="unused"), {"stack_frames": 5}
+    )
+    assert params["stack_frames"] == 5
+
+
+@pytest.mark.asyncio
 async def test_session_overrides_stay_local_to_the_session() -> None:
     config = MiniCPMODuplexPipelineConfig(
         model_path="unused",
@@ -953,11 +962,13 @@ async def test_session_overrides_stay_local_to_the_session() -> None:
         "reference_audio": audio,
         "tts_reference_audio": audio,
         "max_slice_nums": 1,
+        "stack_frames": 1,
     }
     assert plain == {
         "instructions": "be brief",
         **config.sampling.model_dump(),
         "max_slice_nums": 1,
+        "stack_frames": 1,
     }
     assert config.sampling.temperature == 0.3
 
@@ -994,7 +1005,13 @@ def test_stage_reference_precedence_is_per_session(
         ("default", {}),
     ):
         request = OmniRequest(
-            None, params={"instructions": "", "max_slice_nums": 1, **params}
+            None,
+            params={
+                "instructions": "",
+                "max_slice_nums": 1,
+                "stack_frames": 1,
+                **params,
+            },
         )
         perception.open(SessionIdentity(session_id), request)
         speech.open(SessionIdentity(session_id), request)

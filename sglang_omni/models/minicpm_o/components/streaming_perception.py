@@ -16,6 +16,7 @@ from sglang_omni.models.minicpm_o.components.audio_encoder import (
     MiniCPMOAudioEncoder,
     StreamingAudioChunk,
 )
+from sglang_omni.models.minicpm_o.components.frame_stacking import stacked_frame
 from sglang_omni.models.minicpm_o.components.whisper_encoder import AudioEncoderState
 from sglang_omni.proto.session import ResourceUsage
 from sglang_omni.scheduling.speaker_cache import estimate_cache_bytes
@@ -25,6 +26,8 @@ UNIT_MS = 1000
 FIRST_CHUNK_MS = 1035
 IMAGE_TOKENS = 64
 MAX_FRAME_PIXELS = 4096 * 4096
+# note (CuzMi): The checkpoint's high-refresh input pairs the first frame at the session's slice count with an unsliced stacked frame.
+STACKED_FRAME_SLICE_NUMS = 1
 # note (Junnan Li): The constants below reproduce the checkpoint's exact streaming mel in its duplex configuration.
 N_FFT = 400
 HOP_LENGTH = 160
@@ -140,6 +143,16 @@ class PreparedImageFeatures:
     tgt_sizes: torch.Tensor
 
 
+def decode_frame(encoded_image: bytes) -> Image.Image:
+    with Image.open(BytesIO(encoded_image)) as image:
+        if image.format not in ("JPEG", "PNG"):
+            raise ValueError("unit image must be JPEG or PNG")
+        elif image.width * image.height > MAX_FRAME_PIXELS:
+            raise ValueError("unit image exceeds pixel limit")
+        else:
+            return image.convert("RGB")
+
+
 def audio_feature_batch(processor_output: ProcessorAudioFeatures) -> AudioFeatureBatch:
     return AudioFeatureBatch(
         audio_features=processor_output["audio_features"],
@@ -157,6 +170,7 @@ class MiniCPMOPerceptionState:
     processor: StreamingAudioProcessor
     audio_encoder: MiniCPMOAudioEncoder
     max_slice_nums: int
+    stack_frames: int
     image_encoder: ImageEncoder
     mel_filter_bank: LogMelFilterBank
     audio_buffer: np.ndarray = field(
@@ -203,6 +217,7 @@ class MiniCPMOPerceptionState:
         reference_embeds: torch.Tensor,
         image_encoder: ImageEncoder,
         max_slice_nums: int,
+        stack_frames: int,
         mel_filter_bank: LogMelFilterBank,
     ) -> MiniCPMOPerceptionState:
         state = cls(
@@ -211,6 +226,7 @@ class MiniCPMOPerceptionState:
             audio_encoder=audio_encoder,
             image_encoder=image_encoder,
             max_slice_nums=max_slice_nums,
+            stack_frames=stack_frames,
             mel_filter_bank=mel_filter_bank,
         )
         prompt_ids = list(
@@ -353,16 +369,21 @@ class MiniCPMOPerceptionState:
         self.audio_encoder_state = audio_encoder_state
         self.audio_chunk_index += 1
 
-    def prepare_image(self, encoded_image: bytes) -> PreparedImageFeatures:
-        with Image.open(BytesIO(encoded_image)) as image:
-            if image.format not in ("JPEG", "PNG"):
-                raise ValueError("unit image must be JPEG or PNG")
-            elif image.width * image.height > MAX_FRAME_PIXELS:
-                raise ValueError("unit image exceeds pixel limit")
-            else:
-                frame = image.convert("RGB")
+    def unit_images(self, frames: list[Image.Image]) -> list[tuple[Image.Image, int]]:
+        """The unit's images in order with their slice counts; a stacking session's frames after the first become one stacked frame."""
+        if self.stack_frames > 1 and len(frames) > 1:
+            return [
+                (frames[0], self.max_slice_nums),
+                (stacked_frame(frames[1:]), STACKED_FRAME_SLICE_NUMS),
+            ]
+        else:
+            return [(frame, self.max_slice_nums) for frame in frames]
+
+    def prepare_image(
+        self, image: Image.Image, max_slice_nums: int
+    ) -> PreparedImageFeatures:
         processed_image = self.processor.process_image(
-            [frame], max_slice_nums=self.max_slice_nums
+            [image], max_slice_nums=max_slice_nums
         )
         return PreparedImageFeatures(
             pixel_values=processed_image["pixel_values"][0],

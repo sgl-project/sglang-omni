@@ -539,6 +539,26 @@ def test_duplex_deployment_grants_images_by_slice_count() -> None:
     assert capabilities.default_max_slice_nums == 1
 
 
+@pytest.mark.parametrize(
+    ("vision", "max_stack_frames", "max_stack_slice_nums"),
+    [({}, 5, 4), ({"max_frames_per_unit": 1}, 1, 1)],
+)
+def test_duplex_deployment_stacks_only_with_room_for_two_frames(
+    vision: dict[str, int], max_stack_frames: int, max_stack_slice_nums: int
+) -> None:
+    """Up to the checkpoint's 5 frames per second, at the slice counts that leave room for two frames per unit: up to 4 by default, none when one frame per unit is the limit."""
+    capabilities = build_realtime_deployment(
+        Mock(),
+        MiniCPMODuplexPipelineConfig(
+            model_path="unused", vision=MiniCPMODuplexVision(**vision)
+        ),
+    ).capabilities
+    assert (capabilities.max_stack_frames, capabilities.max_stack_slice_nums) == (
+        max_stack_frames,
+        max_stack_slice_nums,
+    )
+
+
 def invoke_variant_session(
     monkeypatch: pytest.MonkeyPatch, serve_arguments: list[str]
 ) -> tuple[Result, Mock]:

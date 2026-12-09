@@ -51,6 +51,9 @@ class ImageFormat(TypedDict):
     max_bytes: int
     max_frames_per_unit: int
     max_slice_nums: int
+    default_max_slice_nums: int
+    max_stack_frames: int
+    max_stack_slice_nums: int
 
 
 class TurnDetectionConfig(TypedDict, total=False):
@@ -154,6 +157,7 @@ class SessionExtension(TypedDict, total=False):
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
+    stack_frames: Annotated[int, Field(ge=1)]
 
 
 class FunctionTool(TypedDict, total=False):
