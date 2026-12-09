@@ -125,20 +125,6 @@ The `jpeg_frame` port advertises `reply_media_wait_ms = chunk_ms + 80 + render_l
 
 These are pre-GPU-aware H100 measurements, not current startup expectations. In two one-GPU starts, the three services started sequentially before the server reused them; they were ready 441 s and 446 s after service launch, against 431 s and 441 s for the two-GPU profile. With a warm compile cache, in either profile, the native stage was ready 19 to 22 s after it took its GPU and the cascade 67 to 71 s after the services. Because a cache filled on GPU 1 does not serve GPU 0, the first one-GPU start after the two-GPU profile took 81 s for the stage and 130 s for the cascade.
 
-### GPU-aware startup on two H200s
-
-With the two-GPU MuseTalk profile, a warm-cache comparison on two NVIDIA H200 GPUs measured 237.40 s with sequential service startup and 175.16 s with GPU-aware service startup, a reduction of 26.22%. One unscored sequential start conditioned the compilation cache, followed by one GPU-aware and one sequential measured start. The measurement includes initialization of the native `speech_video` stage.
-
-| Metric | Sequential | GPU-aware |
-|---|---:|---:|
-| Cascade startup time | 237.400 s | 175.156 s |
-| GPU 0 ready memory | 113,008 MiB | 113,008 MiB |
-| GPU 1 ready memory | 40,508 MiB | 40,508 MiB |
-| GPU 1 sampled startup peak | 43,430 MiB | 43,230 MiB |
-| Completed turns with reply-associated video frames | 3/3 | 3/3 |
-
-The interval from the last external service's launcher readiness to Cascade health readiness was 20.637 s and 20.364 s respectively. Model KV capacities differed by at most one token. This is a startup comparison with an audio/video smoke test, not a rendering-throughput or video-quality evaluation. See the [canonical startup results](../developer_reference/full_duplex_guide.md#services-and-launch-modes).
-
 ### Serving performance on H100
 
 Measured on 2× H100 in one job that started each profile twice on fresh services, in the order two-GPU, one-GPU, one-GPU, two-GPU, with one Session of eight turns at a time. The one-GPU profile left GPU 1 idle. Reply times count from the end of the user's speech, over 32 turns per profile, and include the 800 ms of silence the benchmark client set for the server's voice activity detection. Frame times leave out the replies that the stage queued behind the previous reply's frames. The benchmark client causes that queueing, because it sends no audio while it waits for a reply. Render times cover every chunk the stage rendered:

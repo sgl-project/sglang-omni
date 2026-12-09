@@ -457,7 +457,7 @@ To run both cascades side by side, for example on two H200s with the one-H200 co
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool/launch.yaml --enable-realtime --port 8765
 ```
 
-Both two-GPU Drama3 profiles opt into `gpu_aware`: `chat` on GPU 0 may initialize alongside ASR, while the Drama3 `tts` service on GPU 1 waits for ASR's `/v1/models` readiness before native stages initialize. The H200 startup comparison is in [GPU-aware startup performance](#services-and-launch-modes).
+Both two-GPU Drama3 profiles opt into `gpu_aware`: `chat` on GPU 0 may initialize alongside ASR, while the Drama3 `tts` service on GPU 1 waits for ASR's `/v1/models` readiness before native stages initialize.
 
 On the two-H100 profile, Drama 3 runs on GPU 1 beside ASR and the aligner, where its default memory shares would hold about 70 GiB, so the profile gives its engine 0.55 and its vocoder 0.10. In that share the vocoder keeps its default incremental stream decoding only while one request of `max_new_tokens` frames still fits beside the stream state: with Drama 3's default of 2048 it had room for 1,280 and fell back to overlap decoding, so the profile sets 1024, about 48 s of speech. In that share non-streaming requests replay the vocoder's CUDA graphs only up to 128 frames, not 512; the cascade streams, so it does not use them. In the historical H100 measurements, GPU 1 held 65 GiB during the Drama 3 conversations, against 24 GiB with Qwen3-TTS and 68 GiB with MuseTalk, after a start that peaked at 72 GiB.
 
@@ -1518,23 +1518,11 @@ The service readiness boundary remains HTTP 200 from `/v1/models`. This does not
 
 For each entry, the launcher first requests `http://127.0.0.1:<port>/v1/models`; a service that answers 200 is reused and left running when the server stops, and the log shows `service 'tts' already serving on :8005`. Otherwise it runs `command` with its own environment plus the entry's `env`, in the directory `sgl-omni serve` was started from, and polls the port every second for up to 600 s from process launch. A service that exits first fails the start with `service '<name>' exited with code <n> before :<port> answered`; one that does not answer in time fails it with `service '<name>' did not answer on :<port> within 600 s`. While the server runs, a service it started that exits stops the server with `service '<name>' exited with code <n>`. Stopping the server sends SIGTERM to every service it started and SIGKILL to any still running 15 s later. The cascade must finish native initialization within `SGLANG_OMNI_STARTUP_TIMEOUT` seconds (default 600).
 
-For example, Service A on GPUs 0,1 and Service B on GPUs 2,3 may start together; Service C on GPUs 1,2 waits for both A and B to reach the readiness boundary. This illustrates scheduling only; it is not a measured Haru deployment or a recommendation to colocate these models.
+For example, Service A on GPUs 0,1 and Service B on GPUs 2,3 may start together; Service C on GPUs 1,2 waits for both A and B to reach the readiness boundary. This is a scheduling example.
 
 Relative paths in a service `command` and in a node's `reference_audio_path` resolve against the directory `sgl-omni serve` was started from; the bundled profiles assume the repository root.
 
 A service's port appears in three places that must agree: the `--port` inside its `command`, its `port`, and the `base_url` of the node that calls it. To move a service, change all three in the profile. If the server's own `--port` is taken, the server logs `Port <n> is already in use` and serves on a free port it names in `Using port <m> instead`; set `SGLANG_OMNI_STRICT_PORT=1` to fail instead.
-
-**GPU-aware startup performance**
-
-On two NVIDIA H200 GPUs, the tested feature commit `af2f0da60912e16cf91a79023ca2fa831e5d0780` measured the following startup times with SGLang 1.0.0; Inkling used its separately pinned runtime. Model processes were fresh for each measured start, compilation caches were warm, the forced-alignment worker was already running, and only the startup policy differed between each profile's two arms. Startup time runs from Cascade server launch to the first observed HTTP 200 from `/health`. The standard profile used two scored starts per arm in ABBA order after cache conditioning; Drama3 and MuseTalk each used one scored warm-cache BA pair.
-
-| Cascade profile | Sequential | GPU-aware | Startup reduction |
-|---|---:|---:|---:|
-| Inkling + Qwen3-ASR + Qwen3-TTS | 228.11 s | 167.14 s | 26.73% |
-| Inkling + Qwen3-ASR + Drama3 | 231.77 s | 164.94 s | 28.83% |
-| Inkling + Qwen3-ASR + Qwen3-TTS + MuseTalk | 237.40 s | 175.16 s | 26.22% |
-
-Across these three tested dual-GPU profiles, GPU-aware startup saved approximately 61–67 seconds. The improvement comes primarily from overlapping chat initialization with the speech-service startup path. Observed KV capacities and ready GPU memory were materially unchanged, and the low-concurrency audio and video smoke tests completed successfully. The single-GPU profile retains sequential behavior and is not expected to benefit from this optimization. In a separate single-GPU compatibility screen, upstream and the feature branch started in 226.57 s and 231.51 s respectively, with the same service ordering and no material KV-capacity difference; this was one start per arm, not a statistical comparison. These are startup measurements and do not claim inference speedup, high-concurrency equivalence or full speech/video quality parity. See the [startup experiment methodology and detailed results](https://github.com/charliechenye/sglang-omni/issues/102) and the immutable [startup benchmark runbook](https://github.com/charliechenye/sglang-scripts/blob/ce7fdc28af1623f2d860c404d3a31337b89dab37/experiments/cascade_startup_ab.md).
 
 (services-you-run-elsewhere)=
 
