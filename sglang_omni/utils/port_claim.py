@@ -97,10 +97,10 @@ def port_is_bindable(port: int) -> bool:
     return True
 
 
-def _close_inherited_claims() -> None:  # noqa: leading-underscore
+def close_inherited_claims() -> None:
     for fd in _HELD_CLAIMS.values():
         os.close(fd)
     _HELD_CLAIMS.clear()
 
 
-os.register_at_fork(after_in_child=_close_inherited_claims)
+os.register_at_fork(after_in_child=close_inherited_claims)
