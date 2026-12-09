@@ -142,3 +142,19 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 ```
 
 The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the [Qwen3-TTS cookbook](../cookbook/qwen3_tts.md) for request examples and other checkpoints.
+
+### Ming-3.0-audio (transcription, audio chat and speech synthesis, Intel Xeon CPU)
+
+Run inside the CPU environment installed above:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path inclusionAI/Ming-3.0-audio-flash \
+  --port 8000
+```
+
+The whole checkpoint is held in host RAM, so plan for the weights plus the KV and recurrent-state pools: about 240 GiB for Ming-3.0-audio-flash and about 17 GiB for Ming-3.0-audio-tiny. On CPU the thinker records no decode graph and decodes without multi-token prediction, so `--thinker.engine.disable_cuda_graph` and the MTP and DFlash options described in the [cookbook](../cookbook/ming3_audio.md) have no effect there.
+
+Speech synthesis is the slowest capability on this platform: the flow-matching speech decoder and the vocoder run as dense float math with no fused kernel, which is far from real time on a CPU. Transcription and audio chat of a short clip return in a few seconds.
+
+See the [Ming-3.0-audio cookbook](../cookbook/ming3_audio.md) for request parameters and endpoint examples.

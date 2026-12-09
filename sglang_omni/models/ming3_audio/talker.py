@@ -45,6 +45,18 @@ SPEAKER_ENCODER_INTRA_OP_THREADS = 2
 GRAPH_WARMUP_STEPS = 3
 
 
+def rng_fork_devices(device: torch.device) -> list[torch.device]:
+    """Devices whose generators ``fork_rng`` saves around seeded sampling.
+
+    A CPU run forks none: torch.cpu carries no per-device generator, and
+    ``fork_rng`` saves the host generator either way.
+    """
+    if device.type == "cpu":
+        return []
+    else:
+        return [device]
+
+
 @dataclass(kw_only=True)
 class AcousticGraph:
     graph: ReplayableGraph
@@ -294,6 +306,7 @@ class Ming3SpeechGenerator:
             )
         )
         self.device: torch.device = device
+        self.rng_fork_devices: list[torch.device] = rng_fork_devices(device)
         self.sample_rate: int = vae_configuration["sample_rate"]
         self.max_decode_steps: int = max_decode_steps
 
@@ -350,7 +363,9 @@ class Ming3SpeechGenerator:
                 waveform, ((-waveform.shape[-1]) % samples_per_patch, 0)
             )
             # note (Codex): VAE posterior sampling consumes the reference RNG before AR decoding.
-            with torch.random.fork_rng(devices=[self.device]):
+            with torch.random.fork_rng(
+                devices=self.rng_fork_devices, device_type=self.device.type
+            ):
                 torch.manual_seed(seed)
                 reference_latents, _ = self.vae.encode_latent(
                     waveform.to(self.device, dtype=torch.bfloat16),
