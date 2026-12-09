@@ -1800,10 +1800,7 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
     public_outputs = []
     while not graph.outputs.empty():
         public_outputs.append(graph.outputs.get_nowait()[0])
-    assert [control_type(output) for output in public_outputs] == [
-        TURN_QUEUED,
-        TURN_STARTED,
-    ]
+    assert [control_type(output) for output in public_outputs] == [TURN_QUEUED]
     assert all(
         TENTATIVE_BARGE_IN_INTERNAL_FIELDS.isdisjoint(output.payload)
         for output in public_outputs

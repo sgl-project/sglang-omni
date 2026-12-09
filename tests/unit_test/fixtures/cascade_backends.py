@@ -405,7 +405,10 @@ def loopback_tentative_graph(base_url: str) -> StreamingCascadePipelineConfig:
     """Use the VAD-to-ASR-to-Dialog routes in recovery integration tests."""
     declaration = yaml.safe_load(LOOPBACK_GRAPH.replace("URL", base_url))
     nodes = declaration["session_nodes"]
-    nodes["vad"] = {"stages": ["vad"], "inputs": ["input"]}
+    nodes["vad"] = {
+        "stages": ["vad"],
+        "inputs": ["input:pcm16", "input:session"],
+    }
     nodes["asr"]["inputs"].append("vad:session")
     nodes["dialog"]["inputs"].append("vad:session")
     declaration["session_publish"]["vad"] = ["session"]
