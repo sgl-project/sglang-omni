@@ -98,11 +98,11 @@ stages:
 
 ### Kernel fallbacks
 
-Triton sampling and the fused codebook tower layers have been validated on Hopper GPUs only, so they run only on compute capability 9.0; on any other GPU no setting turns them on. Both also fall back without Triton or a CUDA device. Triton sampling falls back to the PyTorch sampler when its kernels do not cover the codebook size or the main-token candidate count, and the fused layers fall back to the module path with deterministic inference, under tensor parallelism, or when their kernels do not cover the tower weights or the KV cache. The startup log names the path each one takes and, for a fallback, the reason, for example:
+Triton sampling and the fused codebook tower layers have been validated on Hopper (compute capability 9.0) and RTX Blackwell (compute capability 12.0) GPUs only; on any other GPU no setting turns them on. Both also fall back without Triton or a CUDA device. Triton sampling falls back to the PyTorch sampler when its kernels do not cover the codebook size or the main-token candidate count, and the fused layers fall back to the module path with deterministic inference, under tensor parallelism, or when their kernels do not cover the tower weights or the KV cache. The startup log names the path each one takes and, for a fallback, the reason, for example:
 
 ```text
-Drama 3 codebook sampling: PyTorch, untested GPU sm_120
-Drama 3 tower fused layers: off, untested GPU sm_120
+Drama 3 codebook sampling: PyTorch, untested GPU sm_86
+Drama 3 tower fused layers: off, untested GPU sm_86
 ```
 
 ## Incremental streaming codec
