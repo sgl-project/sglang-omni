@@ -10,7 +10,7 @@ from typing import Protocol
 
 import numpy as np
 
-from sglang_omni.models.musetalk.formats import JPEG_FRAME, VIDEO
+from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.speech_video_common.timeline import (
     TIMELINE_RATE_HZ,
     ReplyTrack,
