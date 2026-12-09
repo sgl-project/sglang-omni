@@ -27,6 +27,7 @@ from sglang_omni.models.whisper_asr.request_builders import (
     MAX_PREV_CONTEXT_TOKENS,
     WhisperASRRequestData,
 )
+from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTranscript
 from sglang_omni.models.whisper_asr.text_streaming import (
     ExactWhisperStreamOutputBuilder,
 )
@@ -288,6 +289,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         self.decoder_context_len = 0
         self.audio_encoder_service: WhisperPreLMEncoderService | None = None
         self.sglang_runner: SGLModelRunner | None = None
+        self.start_of_transcript: WhisperStartOfTranscript | None = None
         self.draft_checkpoint: TemporaryDirectory[str] | None = None
         self.speculative_num_steps = 0
 
@@ -319,8 +321,17 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
-        """Retain the model runner for post-capture resource setup."""
+        """Retain the model runner for post-capture resource setup, and score <|startoftranscript|> in its prefills."""
         self.sglang_runner = model_worker.model_runner
+        model = model_worker.model_runner.model
+        lang_to_id = getattr(self.generation_config, "lang_to_id", None) or {}
+        self.start_of_transcript = WhisperStartOfTranscript(
+            # note (zhumengzhiren): the no-speech token precedes <|notimestamps|>, as transformers' WhisperNoSpeechDetection takes it.
+            no_speech_token_id=int(self.generation_config.no_timestamps_token_id) - 1,
+            language_token_ids=list(lang_to_id.values()),
+            device=model.model.decoder.embed_tokens.weight.device,
+        )
+        model.start_of_transcript = self.start_of_transcript
 
     def setup_model_resources(
         self,
@@ -449,6 +460,10 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
         )
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if current_platform.is_npu():
+            overrides.setdefault("disable_decode_cuda_graph", True)
+        else:
+            pass
         algorithm = overrides.get("speculative_algorithm")
         if algorithm is None:
             pass
@@ -540,7 +555,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
             "max_running_requests": self.max_running_requests,
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
-            "enable_torch_compile": not current_platform.is_cpu(),
+            "enable_torch_compile": False,
             "mem_fraction_static": self.mem_fraction_static,
             "max_prefill_tokens": 6144,
             "chunked_prefill_size": 0,
@@ -573,6 +588,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
             decoder_context_len=self.decoder_context_len,
             audio_encoder_service=self.audio_encoder_service,
             speculative_num_steps=self.speculative_num_steps,
+            start_of_transcript=self.start_of_transcript,
         )
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[WhisperASRRequestData]:

@@ -36,13 +36,27 @@ from sglang_omni.proto.session import (
     TimedChunk,
     wire_size,
 )
-from sglang_omni.proto.streams import INTERRUPT, TURN_DONE, control_type
+from sglang_omni.proto.streams import (
+    INTERRUPT,
+    MESSAGES,
+    REPLY_RETIRED,
+    RESUME_OUTPUT,
+    TURN_DONE,
+    TURN_EMPTY,
+    TURN_INTERRUPTED,
+    TURN_STARTED,
+    YIELD_OUTPUT,
+    control_type,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class SessionStreamHandler(Protocol):
     def __call__(self, message: StreamMessage) -> None: ...
+
+
+OutputControlSink = Callable[[TimedChunk], None]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -184,10 +198,19 @@ class SessionGraphRuntime:
     limits: SessionLimits
     inboxes: dict[str, NodeInbox]
     outputs: asyncio.Queue[tuple[OutputChunk, int, str] | None]
+    retained_outputs: deque[tuple[OutputChunk, int, str]] = field(default_factory=deque)
+    pending_terminals: dict[str, tuple[int | None, asyncio.Future[bool]]] = field(
+        default_factory=dict
+    )
+    output_wake: asyncio.Event = field(default_factory=asyncio.Event)
     output_bytes: int = 0
     pacers: dict[str, DeliveryPacer] = field(default_factory=dict)
     # note (Junnan Li): Interrupted reply IDs remain fenced until the graph closes; late tools may outlive later replies.
     interrupted_turns: dict[str, set[int]] = field(default_factory=dict)
+    active_reply_turn: int | None = None
+    held_turn: int | None = None
+    interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
+    output_control_sink: OutputControlSink | None = None
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
     pending_input_done: dict[int, int] = field(default_factory=dict)
     output_end_ms: float = 0.0
@@ -220,6 +243,9 @@ class CoordinatorSessions:
         self.session_unavailable_stages: set[str] = set()
         self.sessions: dict[str, Session] = {}
         self.graphs: dict[str, SessionGraphRuntime] = {}
+        self.graph_node_associations: dict[
+            SessionIdentity, tuple[SessionIdentity, str]
+        ] = {}
         self.session_route: Callable[[], list[str]] | None = None
         self.session_graph: SessionGraph | None = None
         self.session_stream_handlers: dict[str, SessionStreamHandler] = {}
@@ -240,6 +266,27 @@ class CoordinatorSessions:
             task.exception()
         else:
             pass
+
+    def set_output_control_sink(
+        self, session_identity: SessionIdentity, sink: OutputControlSink | None
+    ) -> None:
+        graph = self.graphs.get(session_identity.id)
+        if graph is None or graph.session_identity != session_identity:
+            raise ValueError("stale session reference")
+        elif graph.graph.reply_owner is None:
+            raise ValueError("session graph has no supported reply owner")
+        elif sink is not None and graph.output_control_sink is not None:
+            raise ValueError("an output control sink is already registered")
+        else:
+            graph.output_control_sink = sink
+
+    def observe_graph_output(
+        self,
+        graph: SessionGraphRuntime,
+        node_name: str,
+        output: OutputChunk,
+    ) -> None:
+        pass
 
     def reject_session_metadata(self, request: object) -> None:
         if (
@@ -587,6 +634,38 @@ class CoordinatorSessions:
             turn=chunk.turn,
             kind=kind,
         )
+        event = control_type(chunk)
+        private_output = event in (
+            YIELD_OUTPUT,
+            RESUME_OUTPUT,
+            REPLY_RETIRED,
+        )
+        should_observe = kind == "data" and (
+            private_output
+            or event in (INTERRUPT, TURN_STARTED, TURN_EMPTY, TURN_INTERRUPTED)
+            or chunk.format == MESSAGES
+        )
+        if should_observe:
+            association = self.graph_node_associations.get(session.session_identity)
+            if association is not None:
+                graph_identity, node_name = association
+                graph = self.graphs.get(graph_identity.id)
+                if (
+                    graph is not None
+                    and graph.session_identity == graph_identity
+                    and graph.graph.reply_owner == node_name
+                ):
+                    self.observe_graph_output(graph, node_name, output)
+                else:
+                    pass
+            else:
+                pass
+        else:
+            pass
+        if private_output:
+            return
+        else:
+            pass
         size = wire_size(output.to_dict())
         if (
             len(session.outputs) >= session.limits.max_output_chunks
@@ -711,6 +790,10 @@ class CoordinatorSessions:
         only holds the appends after it. A graph orders the client's
         controls and sends its node control edges' events at once.
         """
+        if control_type(event) in (YIELD_OUTPUT, RESUME_OUTPUT):
+            raise ValueError("yield and resume are internal output controls")
+        else:
+            pass
         graph = self.graphs.get(session_identity.id)
         if graph is not None and graph.session_identity == session_identity:
             await self.control_graph(graph, event, stages, should_preempt)
@@ -757,6 +840,10 @@ class CoordinatorSessions:
                     session.wake.clear()
                     await session.wake.wait()
             for owner in owners:
+                if session.is_closing:
+                    raise RuntimeError("session is closing")
+                else:
+                    pass
                 await self.session_operation(
                     session,
                     "control",
@@ -892,18 +979,28 @@ class CoordinatorSessions:
             self.fail_session(session, exc)
             raise
         except BaseException as exc:
-            logger.warning(
-                "session %s %s failed: %r", session.session_identity.id, operation, exc
-            )
-            self.begin_session_close(session)
             future = self.completion_futures.get(request_id)
-            if (
+            is_aborted = (
                 isinstance(exc, asyncio.CancelledError)
                 and future is not None
                 and future.done()
                 and not future.cancelled()
                 and isinstance(future.exception(), asyncio.CancelledError)
+            )
+            if (
+                operation == "read"
+                and isinstance(exc, asyncio.CancelledError)
+                and session.is_closing
+                and not is_aborted
             ):
+                # note (CuzMi): Closing a session cancels its read, so a read cancel after the close began is the expected end.
+                pass
+            else:
+                logger.warning(
+                    f"session {session.session_identity.id} {operation} failed: {exc!r}"
+                )
+            self.begin_session_close(session)
+            if is_aborted:
                 # note (Richard Wang): an abort of this operation's request, such
                 # as an admin drop, is a session failure, not a cancel of the
                 # pump, so the pump still closes the session and its owners.

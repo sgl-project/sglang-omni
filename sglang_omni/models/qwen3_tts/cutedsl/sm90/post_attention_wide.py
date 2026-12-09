@@ -311,6 +311,12 @@ def project(
             else:
                 pass
     p.barrier_cta_sync()
+    if thread == 0:
+        for buffer in cutlass.range_constexpr(2):
+            p.mbarrier_inval(bar.subview(buffer))
+            p.mbarrier_inval(free.subview(buffer))
+    else:
+        pass
 
 
 @cute.jit

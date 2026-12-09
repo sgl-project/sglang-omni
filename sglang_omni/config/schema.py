@@ -270,6 +270,7 @@ class FactoryArgs(BaseModel):
     enable_async_decode: bool | None = None
     enable_plain_fallback: bool | None = None
     async_decode_min_batch_size: int | None = Field(default=None, ge=1)
+    prefill_drain_below_batch_size: int | None = Field(default=None, ge=0)
     prefill_coalesce_requests: int | None = Field(default=None, ge=0)
     prefill_coalesce_wait_ms: float | None = Field(default=None, gt=0)
     prefill_coalesce_when_idle: bool | None = None
@@ -277,6 +278,7 @@ class FactoryArgs(BaseModel):
     prefill_coalesce_after_builds_during_decode: bool | None = None
     request_build_max_workers: int | None = Field(default=None, ge=1)
     request_build_max_pending: int | None = Field(default=None, ge=1)
+    early_request_builds: bool | None = None
     encoder_mem_reserve: float | None = Field(default=None, ge=0, lt=1)
     enable_partial_start: bool | None = None
     partial_start_min_chunks: int | None = Field(default=None, ge=1)
@@ -449,6 +451,10 @@ class StageConfig(BaseModel):
         description="Per-replica total physical VRAM budget in bytes (weights, KV, activations); accepts an int or an exact binary-size string. Drives placement capacity checks and MPS preflight arithmetic, and unless enforce_total_reserve is false it is enforced at stage startup through a per-process torch allocator cap, so a stage that outgrows its budget fails itself instead of a co-tenant. The cap bounds torch allocations only; declared budgets need headroom above the measured model footprint.",
     )
     enforce_total_reserve: bool = True
+    torch_profiler_owner: bool = Field(
+        default=False,
+        description="Start and stop the process-wide torch profiler on this stage's scheduler thread, so a single-thread capture records model-execution CPU operators. Read only when SGLANG_TORCH_PROFILER_SCHEDULER_THREAD=1; at most one stage per OS process may set it.",
+    )
 
     @field_validator("total_reserve_bytes", mode="before")
     @classmethod
@@ -587,6 +593,12 @@ class StageConfig(BaseModel):
             raise ValueError(f"Stage {self.name!r}: GPU ids must be unique")
         else:
             pass
+
+    def check_launch_inputs(self) -> None:
+        """Check the files this stage's factory reads, before the pipeline's services start.
+
+        A stage type overrides this code-level hook and raises ValueError for a file its factory would refuse, because the factory runs only after every service has booted.
+        """
 
 
 class EngineStageConfig(StageConfig):
@@ -767,6 +779,7 @@ class PipelineConfig(BaseModel):
     required_speech_reference_count: ClassVar[int | None] = None
     speech_reference_text_required: ClassVar[bool] = False
     speech_reference_text_excludes_instructions: ClassVar[bool] = False
+    speech_request_validator_factory: ClassVar[str | None] = None
     additional_speech_languages: ClassVar[frozenset[str]] = frozenset()
     realtime_transcription: ClassVar[RealtimeTranscriptionConfig | None] = None
     realtime_deployment_factory: ClassVar[str | None] = None

@@ -24,11 +24,12 @@ func (s *live) finishLive(pcm []byte) {
 		s.a.rt.logf("warning", "%s: live result: %s; recognising the whole recording", s.a.spec.ID, why)
 		s.mu.Lock()
 		s.preview = false
+		s.finalOnly = true
 		s.mu.Unlock()
 		s.finalPass(pcm)
 	}
 	select {
-	case s.out <- done:
+	case s.out <- socketMsg{raw: done}:
 	default:
 		fallback("the socket's queue is full")
 		return

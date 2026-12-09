@@ -25,10 +25,6 @@ func (a *app) helperReady() bool {
 	return a.hstatus.State == helper.Ready
 }
 
-// transcribeBlocker checks, without I/O, what a Transcribe session
-// needs (sessionBlocker).
-func (a *app) transcribeBlocker() *sessionNotice { return a.sessionBlocker(store.KindTranscribe) }
-
 // sessionBlocker checks, without I/O, what a session of kind needs: a
 // running helper, a speech model (Transcribe, Rewrite: Translate may
 // translate a selection without one) and a language model (Translate,
@@ -91,8 +87,11 @@ func (a *app) startSession(req session.StartRequest) *sessionNotice {
 // startSessionID is startSession that also returns the session's id ("" when
 // none started), so a Try area can tell its own session from any other.
 func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) {
-	if a.mgr == nil || a.sess.State.Live() {
+	if a.mgr == nil {
 		return "", nil
+	}
+	if a.bgID != "" && a.bgSess.State.Live() && !a.leavesCard(req.Kind, req.Try) {
+		return "", nil // only a run without a card may run beside the background answer
 	}
 	if n := a.sessionBlocker(req.Kind); n != nil {
 		if !req.Try {
@@ -103,12 +102,33 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	if n := a.speechWaits(req.Kind); n != nil { // Translate: only when it comes to speech
 		req.SpeechWait = n.text
 	}
-	if len(req.Previous) == 0 {
-		a.answer = answerCard{}
+	if a.sess.State.Live() {
+		// A run without a card starts beside a streaming Rewrite or
+		// Translate answer: the answer finishes in the background (wall 116).
+		// Anything else waits, as before, a try too: it would clear the
+		// card. The answer backgrounds only once the session can start,
+		// or a refused start would leave a.sess frozen on the answer's
+		// last live snapshot.
+		if !a.leavesCard(req.Kind, req.Try) || !a.backgroundAnswer() {
+			return "", nil
+		}
+	}
+	if a.box.open && !req.Box && !a.leavesCard(req.Kind, req.Try) {
+		// A session that is not the box's replaces it; a run without a
+		// card leaves it alone, answered or not (wall 116, wall 158):
+		// it types into the app in front, the card's own field included.
+		a.closeBox()
+	}
+	// A run without a card leaves the answer card alone: it stays where
+	// it is (wall 116); any other new session sets it aside (#4013), and a try
+	// on a settings page clears it, as before.
+	if len(req.Previous) == 0 && !a.leavesCard(req.Kind, req.Try) {
+		a.setAside(req.Try)
 	}
 	a.notice = nil
 	id, err := a.mgr.Start(req)
 	if err != nil {
+		a.resurface()  // no session took the card's place
 		return "", nil // a session runs already
 	}
 	return id, nil
@@ -121,6 +141,7 @@ func (a *app) startTry(kind store.Kind) (string, *sessionNotice) {
 
 // stopSession stops the recording (the shortcut, the menu bar).
 func (a *app) stopSession() {
+	a.closeLangMenu()
 	if a.mgr != nil && a.sess.State == session.Recording {
 		a.mgr.Stop(a.sess.ID)
 	}
@@ -133,12 +154,29 @@ func (a *app) cancelSession() {
 	}
 }
 
+// skipLLM inserts the recognised text of the live session in place of
+// the language model's answer (session.Manager's SkipLLM).
+func (a *app) skipLLM() {
+	if a.mgr != nil {
+		a.mgr.SkipLLM(a.sess.ID)
+	}
+}
+
+// stopLLM ends the answer streaming into the card where it is; the card
+// keeps it (session.Manager's StopLLM).
+func (a *app) stopLLM() {
+	a.closeLangMenu()
+	if a.mgr != nil {
+		a.mgr.StopLLM(a.cardSnapshot().ID)
+	}
+}
+
 // toggleTranscribe is the menu bar's Start / Stop transcribing.
 func (a *app) toggleTranscribe() {
 	switch {
 	case a.sess.State == session.Recording:
 		a.stopSession()
-	case !a.sess.State.Live():
+	case !a.sess.State.Live() || a.answerBackgroundable():
 		a.startTranscribe(a.front, "", false)
 	}
 }
@@ -208,4 +246,12 @@ func (a *app) loadLast() {
 			}
 		}
 	})
+}
+
+// leavesCard says whether a run of kind types into the app in front
+// without a card of its own, so it leaves the answer and Rewrite cards
+// where they are: Transcribe (wall 116, wall 158) and Translate with its
+// card off (wall 177). A try on a settings page clears the card.
+func (a *app) leavesCard(kind store.Kind, try bool) bool {
+	return !try && (kind == store.KindTranscribe || kind == store.KindTranslate && !a.prefs.Features.Translate.ShowCard)
 }

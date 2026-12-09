@@ -309,13 +309,21 @@ def project(
                         )
                 # Hardware releases the buffer; the next MMA need not wait for this one.
                 p.tcgen05_commit(free.subview(buffer))
-            wait_barrier(free.subview((stages - 1) % 2), ((stages - 1) // 2 + 1) & 1)
+            for buffer in cutlass.range_constexpr(2):
+                final_phase = ((stages + 1 - buffer) // 2) & 1
+                wait_barrier(free.subview(buffer), final_phase)
         else:
             pass
         p.barrier_cta_sync(barrier_id=2, thread_count=128)
         p.tcgen05_fence(p.Tcgen05Fence.AFTER_THREAD_SYNC)
         load_accumulator(accumulator, tmem, batch_tile)
     p.barrier_cta_sync()
+    if thread == 0:
+        for buffer in cutlass.range_constexpr(2):
+            p.mbarrier_inval(bar.subview(buffer))
+            p.mbarrier_inval(free.subview(buffer))
+    else:
+        pass
 
 
 @cute.jit

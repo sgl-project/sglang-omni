@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -79,18 +81,30 @@ type Problem struct {
 
 // Snapshot is the live view of the active meeting for UI and tests.
 type Snapshot struct {
-	ID        string
-	Mode      Mode
-	State     State
-	Stage     Stage
-	Progress  float64
-	Started   time.Time
-	Elapsed   time.Duration
-	Level     map[Source]float64
+	ID       string
+	Mode     Mode
+	State    State
+	Stage    Stage
+	Progress float64
+	Started  time.Time
+	Elapsed  time.Duration
+	// Since is when the meeting began finishing (StateFinishing).
+	Since time.Time
+	// Quiet is how long the meeting has recorded since a track last heard
+	// someone speak, pauses not counted: 0 while someone speaks. Silero
+	// decides when the live recognition has it; else the level against
+	// the room's floor (quiet.go).
+	Quiet time.Duration
+	// Levels are each track's last session.Bars input levels as bar
+	// heights (session.Level), oldest first: its waveform.
+	Levels    map[Source][]float64
 	Live      map[Source]string
 	Segments  []Segment
 	Translate string
 	Problem   *Problem
+	// Mistake: it asks (StateAsking) because it ended with hardly anything
+	// heard, not because history is off (mistake.go).
+	Mistake bool
 }
 
 // StartRequest names a new meeting.
@@ -105,21 +119,65 @@ type Config struct {
 	Store       store.Meetings
 	Dir         string // parent of per-meeting folders (<data>/meetings)
 	Settings    func() settings.Meeting
-	Privacy     func() settings.Privacy
-	Now         func() time.Time
-	FreeSpace   func(dir string) (int64, error)
+	// Tuning is Settings → Experimental's meeting rows; nil: Voxt's values.
+	Tuning func() settings.MeetingTuning
+	// Clean is Settings → Experimental's dictation clean-up rows: the
+	// correction cuts and asks its parts as a dictation does; nil: Voxt's values.
+	Clean func() settings.CleanTuning
+	// Log writes a line of the correction's timing, without text; nil: none.
+	Log       func(msg string)
+	Privacy   func() settings.Privacy
+	Now       func() time.Time
+	FreeSpace func(dir string) (int64, error)
 	// SystemCaptureOK is false when the helper lacks capture.system (C1-5).
 	SystemCaptureOK func() bool
 	// ModelHold keeps local speech models loaded for the meeting (C1-2).
 	ModelHold local.Holder
 	// ASR resolves live recognition per track; nil keeps WAV-only capture (tests).
 	ASR func(ctx context.Context, src Source) (TrackASR, error)
+	// Diarizer resolves MOSS-Transcribe-Diarize for the system track's final
+	// pass; a nil diarizer keeps the selected model's plain transcription.
+	Diarizer func(ctx context.Context) (asr.Diarizer, error)
+	// DiarizerReady says, without loading MOSS, whether Diarizer would
+	// give a diarizer; nil means it would.
+	DiarizerReady func() bool
 	// VAD finds speech regions for the final pass; nil uses energy analysis.
 	VAD vad.Model
+	// Compress writes a kept recording's WAV as AAC at out once the meeting
+	// is filed (compress.go); nil keeps the WAVs.
+	Compress func(ctx context.Context, wav, out string) error
+	// Decode decodes a compressed track to PCM16 mono and its rate, for
+	// reprocessing; nil leaves compressed tracks unread.
+	Decode func(path string) ([]byte, int, error)
+	// Context is what the language model corrects a transcript with;
+	// nil for none.
+	Context func(ctx context.Context) TranscriptContext
 	// LLM opens the language model for summary and live translation.
 	LLM func(ctx context.Context, id string) (SummaryChat, error)
-	// MainLanguage names the user's primary language for summary prompts.
+	// LLMIsLocal says whether the language model id is served on this Mac
+	// (a loopback address); nil means no model is local. A local model's
+	// correction does not overlap the final pass: it would share the GPU
+	// and memory with recognition (as live polish avoids, 5.31b).
+	LLMIsLocal func(id string) bool
+	// correctOverlap carries the first track's speculative correction
+	// to CorrectTranscript; Start or runFinalize arms it.
+	correctOverlap *correctionOverlap
+	// livePieces carries the tracks recognised while the meeting recorded
+	// to the final pass, which recognises only what follows; Start arms it.
+	livePieces *livePieces
+	// MainLanguage names the user's primary language for summary prompts;
+	// "" writes them in the transcript's language.
 	MainLanguage func() string
+	// Warn records a failure no caller waits for (the correction after a
+	// meeting); nil drops it.
+	Warn func(msg string)
+	// Updated reports that a meeting's stored transcript or summary
+	// changed after it ended (the correction and summary that follow it);
+	// nil reports nothing.
+	Updated func(id string)
+	// SummaryDraft shows the summary of meeting id while the model writes
+	// it: the title and text so far, longer each call; nil shows nothing.
+	SummaryDraft func(id string, draft Summary)
 }
 
 // ErrBusy means a meeting is already live.
@@ -129,6 +187,13 @@ var ErrBusy = errors.New("meeting: one is running already")
 var ErrNoMeeting = errors.New("meeting: not found")
 
 // StartError means a track failed to start; the meeting does not begin.
+// The Guidance values identify which capture or model needs attention.
+const (
+	GuidanceModel  = "meeting.model.unavailable"
+	GuidanceMic    = "meeting.mic.unavailable"
+	GuidanceSystem = "meeting.system.unavailable"
+)
+
 type StartError struct {
 	Source   Source
 	Err      error
@@ -143,3 +208,45 @@ func (e *StartError) Error() string {
 }
 
 func (e *StartError) Unwrap() error { return e.Err }
+
+// clock is cfg.Now, time.Now without it.
+func (cfg Config) clock() func() time.Time {
+	if cfg.Now == nil {
+		return time.Now
+	}
+	return cfg.Now
+}
+
+// together is how many correction batches or summary windows a remote
+// model is asked at once (settings.CleanTuning.PartsTogether, a
+// dictation's parts), one for a model on this Mac (as dictation asks it,
+// behavior.md 5.31b) or without Config.Tuning.
+func (cfg Config) together() int {
+	if cfg.Tuning == nil || cfg.LLMIsLocal != nil && cfg.LLMIsLocal(cfg.Settings().LLM) {
+		return 1
+	}
+	return settings.Or(cfg.clean().PartsTogether, llm.PartsTogether)
+}
+
+// whileRecording says whether the meeting is recognised in pieces,
+// corrected and summarised while it records, as a dictation is
+// (settings.MeetingTuning.AfterStop off); not without Config.Tuning.
+func (cfg Config) whileRecording() bool {
+	return cfg.Tuning != nil && !cfg.tuning().AfterStop
+}
+
+// clean is cfg.Clean's value, zero without it.
+func (cfg Config) clean() settings.CleanTuning {
+	if cfg.Clean == nil {
+		return settings.CleanTuning{}
+	}
+	return cfg.Clean()
+}
+
+// tuning is cfg.Tuning's value, zero without it.
+func (cfg Config) tuning() settings.MeetingTuning {
+	if cfg.Tuning == nil {
+		return settings.MeetingTuning{}
+	}
+	return cfg.Tuning()
+}

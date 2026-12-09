@@ -37,7 +37,7 @@ def perception() -> MiniCPMOPerceptionState:
     tokenizer = Mock(unk_token_id=0, bad_token_ids=[])
     tokenizer.convert_tokens_to_ids.side_effect = dict(
         zip(REQUIRED_SPECIAL_TOKENS, range(1, 17))
-    ).__getitem__
+    ).get
     audio_encoder = Mock()
     audio_encoder.forward_streaming_batch.side_effect = lambda chunks: [
         (torch.full((10, 4), 9.0), None) for _ in chunks
@@ -280,7 +280,7 @@ def test_image_audio_commit_atomically(
         session_identity=IDENTITY, session_request=None, embedding_spans=[]
     )
     session = SimpleNamespace(unit=unit, embedding_spans=[history])
-    native = Mock(session_id=IDENTITY.id, req_nodes={})
+    native = Mock(session_id=IDENTITY.id, turns={})
     native.create_req.return_value = Mock(
         origin_input_ids=[7] * 12 + list(request.req.origin_input_ids), to_finish=None
     )
@@ -289,6 +289,8 @@ def test_image_audio_commit_atomically(
     bridge.drain = Mock()
     bridge.sessions = {IDENTITY.id: session}
     bridge.units_by_request_id = {"unit": unit}
+    bridge.speculative_reserve_tokens = 0
+    bridge.draft_kv = None
     bridge.bridge_scheduler = Mock(max_req_len=8191)
     bridge.bridge_scheduler.session_controller.get.return_value = native
     bridge.create_session_request(payload, request)

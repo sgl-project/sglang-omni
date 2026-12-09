@@ -1,28 +1,32 @@
 # Nemotron Transcribe
 
-[Nemotron Transcribe 30B-A4B](https://huggingface.co/nvidia/Nemotron-3.5-Transcribe-30B-A4B) serves whole-file transcription through `/v1/audio/transcriptions`. A native PyTorch frontend, speech transformer, and Sortformer speaker-fusion encoder produce audio embeddings for SGLang's NemotronH decoder. The serving path does not require NeMo.
+[Nemotron Transcribe 30B-A4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B) serves whole-file transcription through `/v1/audio/transcriptions`. A native PyTorch frontend, speech transformer, and Sortformer speaker-fusion encoder produce audio embeddings for SGLang's NemotronH decoder. The serving path does not require NeMo.
 
-This integration accepts consolidated NeMo SpeechLM checkpoints with the `NeMoSpeechLMForConditionalGeneration` architecture, a NemotronH `llm_config`, and `perception` and `pe_encoder_config` sections. The checkpoint directory must contain its tokenizer files and model weights. The loader creates a small configuration shim and reads the original weights without copying them.
+This integration accepts consolidated NeMo SpeechLM checkpoints with the `Nemotron3_5TranscribeForConditionalGeneration` architecture, a NemotronH `llm_config`, and `perception` and `pe_encoder_config` sections. Earlier checkpoints using `NeMoSpeechLMForConditionalGeneration` are also supported. The [FP8 checkpoint](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-FP8) loads its decoder through SGLang's ModelOpt FP8 path. Its speech encoder stores 128 transformer linears as FP8 with static per-tensor weight and input scales; they run as FP8 GEMMs on CUDA GPUs with compute capability 8.9 or newer and are dequantized to BF16 elsewhere. Compile the encoder with `--asr.factory.compile_perception true` to fuse the activation quantization into neighboring kernels; an eager FP8 encoder is slower than BF16. The checkpoint directory must contain its tokenizer files and matching model weights from the same checkpoint revision. The loader creates a small configuration shim and reads the original weights without copying them.
 
 ## Serve a checkpoint
 
 Install SGLang-Omni following [Installation](../get_started/installation.md), then download the checkpoint:
 
 ```bash
-hf download nvidia/Nemotron-3.5-Transcribe-30B-A4B
+hf download nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B
 ```
+
+For Intel GPUs, follow the [Nemotron Transcribe XPU recipe](../other_platforms/installation_xpu.md#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel): 24 GB cards need the stage sharded across four of them.
 
 The BF16 30B-A4B checkpoint was validated on one H100 80 GB. Leave memory for audio encoding and graph workspaces in addition to the weights and KV cache:
 
 ```bash
 sgl-omni serve \
-  --model-path nvidia/Nemotron-3.5-Transcribe-30B-A4B \
+  --model-path nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B \
   --model-name nemotron-transcribe \
   --mem-fraction-static 0.85 \
   --port 8000
 ```
 
 On a fresh install, the first launch also builds FlashInfer kernels, which can take longer than the default 600 second startup timeout. Set `SGLANG_OMNI_STARTUP_TIMEOUT=1800` for that launch.
+
+The [NVFP4 checkpoint](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-NVFP4) loads through SGLang's ModelOpt mixed-precision path: its Mamba projections and 128 speech encoder linears are FP8, and its experts, shared experts, and attention projections are NVFP4. Native NVFP4 kernels require a Blackwell GPU. On SM100 Blackwell GPUs, launch automatically selects `flashinfer_cutlass` for MoE (avoiding unpadded static-activation TRT-LLM NVFP4 MoE at hidden size 2688) and `flashinfer_trtllm` for dense FP4 GEMMs (avoiding post-readiness CuTe-DSL JIT compilation on variable audio prefill lengths). Alternatively, set `SGLANG_FLASHINFER_NVFP4_PER_TOKEN_ACTIVATION=1` with `--asr.engine.moe_runner_backend flashinfer_trtllm` to run 512-aligned TRT-LLM NVFP4 MoE with per-token activation scaling. On Hopper GPUs, both dense NVFP4 linears and MoE layers automatically select Marlin to run NVFP4 weights with BF16 activations. To override the dense FP4 GEMM backend explicitly, pass `--asr.engine.fp4_gemm_runner_backend` (for example `marlin`, `flashinfer_cutedsl`, `flashinfer_cutlass`, or `flashinfer_trtllm`).
 
 The pipeline runs one ASR stage. It accepts uploads up to one hour, resamples to mono 16 kHz, and keeps each upload as one decoder request. Measured transcripts are the short clips in [Short-clip validation](#short-clip-validation): 4.352 s and 5.855 s. A one-hour recording can repeat sentences until the 16384-token response budget. The HTTP status stays 200. `json` and `verbose_json` then include `"finish_reason": "length"`. `text` sets `X-Finish-Reason: length`. A stream puts the same reason on `transcript.text.done`. The encoder processes the recording in checkpoint-defined windows with left and right context; the default checkpoint uses 40-second core windows.
 
@@ -33,9 +37,10 @@ The pipeline runs one ASR stage. It accepts uploads up to one hour, resamples to
 | `--asr.factory.context_length` | `73728` | Decoder context budget in tokens |
 | `--asr.factory.max_new_tokens` | `16384` | Response token budget; `length` means the transcript stopped there |
 | `--asr.factory.chunked_prefill_size` | `4096` | Decoder prefill chunk in tokens |
-| `--asr.factory.mm_embedding_cache_size_bytes` | `0` | Audio embedding cache capacity |
+| `--asr.factory.mm_embedding_cache_size_bytes` | `0`, 512 MiB per rank above one rank | Audio embedding cache capacity |
 | `--asr.factory.compile_perception` | `false` | Compile encoder transformer layers |
 | `--asr.factory.perception_cuda_graphs` | `false` | Capture encoder graphs; requires compilation |
+| `--asr.factory.perception_fp8` | `true` | Run an FP8 checkpoint's encoder linears as FP8 GEMMs; `false` dequantizes them to BF16 |
 
 Decoder CUDA graphs are enabled. Decoder compilation is unsupported in this integration; use encoder compilation to reduce launch overhead. Encoder batch size bounds activation memory separately from decoder concurrency. For longer audio or a smaller GPU, reduce the encoder batch size and choose a memory fraction that still fits the model weights.
 
@@ -58,7 +63,57 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
   -F response_format=text
 ```
 
-Set `stream=true` to receive text deltas as Server-Sent Events. The server encodes the uploaded audio before generating text; this is not live PCM streaming. Word timestamps, speaker-attributed output, translation, speculative decoding, and `/v1/realtime` are outside this integration.
+Set `stream=true` to receive text deltas as Server-Sent Events. The server encodes the uploaded audio before generating text; this is not live PCM streaming. Word timestamps, speaker-attributed output, translation, and `/v1/realtime` are outside this integration.
+
+## MTP decoding
+
+The checkpoint includes a multi-token prediction (MTP) layer that the decoder can use as a NEXTN draft, so decoding needs no separate draft model. On CUDA, the launch above serves it by default on a GPU with at least 128 GiB of memory, such as an H200, at the revision `sglang_omni/speculative/draft_registry.py` pins. On a smaller GPU it serves without the draft, because the draft's verify state does not fit beside the weights at the default 64 slots (see below). To serve without it on any GPU:
+
+```bash
+sgl-omni serve \
+  --model-path nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B \
+  --model-name nemotron-transcribe \
+  --mem-fraction-static 0.85 \
+  --asr.engine.disable_speculative_decoding true \
+  --port 8000
+```
+
+The registry pins the checkpoint revision whose MTP layer was validated with this integration. The decoder and the draft load from the same snapshot, so leave `speculative_draft_model_path` and `speculative_draft_model_revision` unset. The draft proposes 3 tokens per step by default (`speculative_num_steps 3`, `speculative_num_draft_tokens 4`).
+
+On one H100 80 GB, MTP at the default 64 slots runs out of memory at startup: to roll the Mamba layers back after verify, SGLang keeps an fp32 SSM state per draft token for every decoder slot, 11.7 GB at 64 slots. To use MTP there, limit the decoder to 8 slots. Each request then keeps 8,996 KV tokens, in line with the 9,199 tokens per request of the default launch without the draft (64 slots):
+
+```bash
+sgl-omni serve \
+  --model-path nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B \
+  --model-name nemotron-transcribe \
+  --mem-fraction-static 0.85 \
+  --asr.engine.max_running_requests 8 \
+  --asr.engine.revision c17667641642c4265ff2b7037dd101b7d4567634 \
+  --asr.engine.speculative_algorithm NEXTN \
+  --port 8000
+```
+
+Usage notes:
+
+- Keep `speculative_eagle_topk 1` and set `speculative_num_draft_tokens` to `speculative_num_steps` plus one. The MTP layer drafts a single chain, and the launch fails with the setting to change otherwise.
+- `EAGLE` is accepted as another name for `NEXTN`. Separate draft models, EAGLE3, multi-layer EAGLE, and mixed chunking are rejected at launch.
+- The launch fails if the checkpoint is missing any `llm.mtp.*` tensor the draft needs, or has one the draft cannot place.
+- To disable MTP where it is on, add `--asr.engine.disable_speculative_decoding true`.
+- Send the form field `return_spec_tokens_details=true` to get `sglext.spec_tokens_details` with the acceptance statistics on `json` and `verbose_json` responses.
+
+- `--asr.engine.speculative_num_steps 7` raised the H200 speedup at concurrency 16 to 1.30x, but its rollback state takes 23.5 GB, and an H100 then starts with at most 4 slots.
+
+Speed against the same server without a draft, on one H200 with BF16, SGLang 0.5.23 and greedy decoding. The corpus is the full SeedTTS English set (666 clips) with `--inputs unique`:
+
+| Client concurrency | No draft RTFx | MTP RTFx | Speedup |
+| --- | ---: | ---: | ---: |
+| 1 | 30.2 | 37.5 | 1.24x |
+| 8 | 74.4 | 95.7 | 1.29x |
+| 16 | 115.3 | 137.5 | 1.19x |
+
+Each verify step accepts 3.82 tokens on average, out of a possible 4, and 95.4% of drafts are accepted. Averaged over the three concurrencies, corpus WER is 0.977% without the draft and 0.952% with it. Verify and plain decode run different kernels, so a near-tie token can flip and a few transcripts differ. The mean absolute WER change between the two modes is at most 0.043 percentage points, close to the 0.023 to 0.030 points between two runs without the draft.
+
+On one H100 80 GB with 8 slots, on the first 50 SeedTTS English clips, MTP raised RTFx at concurrency 1 from 39.4 to 55.5 (1.41x). At 8 concurrent requests it reached 141.7 RTFx, while the server without a draft reached 247.1 at 64. On an H100, use the draft for latency at low load and leave it off for peak throughput.
 
 ## Compile the encoder
 
@@ -68,7 +123,7 @@ Enable compilation and encoder CUDA graphs independently of decoder graphs:
 SGLANG_FLASHINFER_AUTOTUNE_EXTEND=1 \
 SGLANG_FLASHINFER_AUTOTUNE_CACHE=0 \
 sgl-omni serve \
-  --model-path nvidia/Nemotron-3.5-Transcribe-30B-A4B \
+  --model-path nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B \
   --model-name nemotron-transcribe \
   --mem-fraction-static 0.85 \
   --asr.engine.max_running_requests 16 \
@@ -103,10 +158,10 @@ Use the shared ASR benchmark against the server name from the launch command:
 
 ```bash
 python -m benchmarks.dataset.prepare --dataset seedtts
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 --model-path nemotron-transcribe \
-  --concurrencies 1,16 --repeats 3 --warmup \
-  --disable-resource-monitor
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 --model nemotron-transcribe \
+  --concurrency 1,16 --repeats 3 --cache warm \
+  --no-monitor
 ```
 
 This reports corpus WER, RTFx, and request latency. The resource monitor is disabled in this example to keep GPU sampling out of timed runs. Corpus WER results for this checkpoint are not included in the short-clip validation.

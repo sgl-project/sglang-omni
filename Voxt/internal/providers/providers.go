@@ -10,20 +10,24 @@
 // main thread with internal/secrets) and a hasKey function for the
 // decisions that only need to know whether one is saved.
 //
-// Imports: asr (+ openai, doubao, aliyun, gemini, mimo), codexauth, llm, local,
-// settings.
+// Imports: asr (+ openai, doubao, aliyun, gemini, mimo), codexauth, core, llm,
+// local, settings.
 package providers
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/codexauth"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -86,6 +90,33 @@ func Model(p settings.Provider) string {
 	return pr.DefaultModel
 }
 
+// localNames are the endings of names that are not on the internet: mDNS,
+// a router's, RFC 8375's and ICANN's private ones, and a tailnet's.
+var localNames = []string{".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".ts.net"}
+
+// sharedNet is the shared address range (RFC 6598), which tailnets use.
+var sharedNet = net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(10, 32)}
+
+// overNetwork says a setup's server is on the internet, not this Mac or its
+// local network, by its address or its name's spelling: names are not
+// looked up.
+func overNetwork(p settings.Provider) bool {
+	pr, err := Config(p).Resolve()
+	if err != nil {
+		return false
+	}
+	u, err := url.Parse(pr.BaseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() && !sharedNet.Contains(ip)
+	}
+	return strings.Contains(host, ".") && !core.IsLoopback(host) &&
+		!slices.ContainsFunc(localNames, func(end string) bool { return strings.HasSuffix(host, end) })
+}
+
 // What a setup can lack (Missing).
 const (
 	MissingKey      = "key"
@@ -112,11 +143,39 @@ func Missing(p settings.Provider, hasKey bool) string {
 	return ""
 }
 
-// Ready lists the setups that can be used now, in the presets' order.
+// IDs are the language model services' ids in the page's order: the
+// presets', with the custom servers added beside "custom" right after it.
+func IDs(s settings.Settings) []string {
+	var out []string
+	for _, pr := range llm.Presets() {
+		out = append(out, pr.ID)
+		if pr.ID != llm.Custom {
+			continue
+		}
+		for _, p := range s.Providers.LLM {
+			if p.ID != llm.Custom && llm.IsCustom(p.ID) {
+				out = append(out, p.ID)
+			}
+		}
+	}
+	return out
+}
+
+// NextCustom is the id of another custom server: the first "custom-N"
+// not saved.
+func NextCustom(s settings.Settings) string {
+	for n := 2; ; n++ {
+		if id := llm.Custom + "-" + strconv.Itoa(n); !slices.ContainsFunc(s.Providers.LLM, func(p settings.Provider) bool { return p.ID == id }) {
+			return id
+		}
+	}
+}
+
+// Ready lists the setups that can be used now, in the page's order (IDs).
 func Ready(s settings.Settings, hasKey func(id string) bool) []settings.Provider {
 	var out []settings.Provider
-	for _, pr := range llm.Presets() {
-		if p, ok := Setup(s, pr.ID); ok && Missing(p, hasKey(p.ID)) == "" {
+	for _, id := range IDs(s) {
+		if p, ok := Setup(s, id); ok && Missing(p, hasKey(p.ID)) == "" {
 			out = append(out, p)
 		}
 	}
@@ -196,17 +255,31 @@ type TestResult struct {
 	Latency time.Duration
 	Err     error // nil: it works
 	At      time.Time
+	Models  []string // when the server lacks the model: the ones it has, if it lists them
 }
 
-// Test checks that a setup works: one tiny request (llm.Probe).
+// Test checks that a setup works: one tiny request (llm.Probe). When the
+// server says it lacks the model, it also asks which models it has.
 func Test(ctx context.Context, p settings.Provider, key string, client *http.Client) TestResult {
 	res := TestResult{At: time.Now()}
 	b, err := NewLLM(p, key, client)
 	if err == nil {
 		res.Latency, err = llm.Probe(ctx, b)
+		if llm.Code(err) == llm.CodeModelNotFound {
+			res.Models, _ = b.Models(ctx)
+		}
 	}
 	res.Err = err
 	return res
+}
+
+// Models lists the models a setup's server has (llm.OpenAI.Models).
+func Models(ctx context.Context, p settings.Provider, key string, client *http.Client) ([]string, error) {
+	b, err := NewLLM(p, key, client)
+	if err != nil {
+		return nil, err
+	}
+	return b.Models(ctx)
 }
 
 // TestLog is the log line of a connection test: the service, its model,

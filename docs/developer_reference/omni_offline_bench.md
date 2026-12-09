@@ -87,7 +87,7 @@ docker run -d --init --ipc host --cap-add=SYS_PTRACE \
     -v "$BENCH_DIR/results:/results" \
     -v "$BENCH_DIR/sglang-omni:/sglang-omni" \
     --name omni-bench \
-    hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a \
+    zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef \
     sleep infinity
 ```
 
@@ -209,15 +209,15 @@ timeout 1800 bash -c 'until curl -sf localhost:8000/health > /dev/null; do sleep
 Run the client. As in CI, WER is computed later from the ASR server.
 
 ```bash
-python - --model minicpmo --port 8000 --repo-id zhaochenyang20/Video_AMME_ci --max-samples 10 \
-    --video-fps 2 --video-max-frames 128 --video-max-pixels 401408 --max-tokens 256 --temperature 0 \
-    --timeout-s 500 --max-concurrency 16 --enable-audio --output-dir "$OUT/videoamme" <<'PY'
-import argparse, asyncio
-from benchmarks.eval import benchmark_omni_videoamme as m
-parser = argparse.ArgumentParser()
-m.add_video_eval_args(parser, repo_help="")
-cfg = m.video_eval_config_from_args(parser.parse_args())
-asyncio.run(m.run_videoamme_eval(cfg, compute_wer=False))
+python - <<PY
+import asyncio
+from benchmarks.tasks.video_understanding import VideoEvalConfig, run_videoamme_eval
+config = VideoEvalConfig(
+    model="minicpmo", port=8000, repo_id="zhaochenyang20/Video_AMME_ci", max_samples=10,
+    video_fps=2, video_max_frames=128, video_max_pixels=401408, max_tokens=256, temperature=0.0,
+    timeout_s=500, max_concurrency=16, enable_audio=True, output_dir="$OUT/videoamme",
+)
+asyncio.run(run_videoamme_eval(config, compute_wer=False))
 PY
 ```
 
@@ -437,7 +437,7 @@ The #2532 run used MPS. The commands on this page do not.
 - **The first start is slow.** A start with an empty compile cache takes much longer than a warm start. One run starts three servers.
 - **Video-AMME Talker is one batch.** Ten requests do not fill 16 slots, so its throughput is mostly the completion time of that one batch. Small changes in one request move it.
 - **seed-tts output length varies.** The client samples at temperature 0.7 without a seed, as CI does. One long output can move throughput at concurrency 16 a lot. Check `seedtts.completion_tokens_sum` before reading a throughput change. Passing `--seed 0` controls sampling variation, but does not guarantee identical outputs under concurrent scheduling. Record the seed and output lengths. CI sends no seed, so that setting differs from CI.
-- **CI differs from these runs.** CI wraps each stage in `.github/scripts/run_flaky_pytest.sh`, which runs a failed stage up to 3 times. The local test block does not, so a stage that fails only sometimes shows up here. CI gives the GPU pair 28 logical CPUs. This page gives it 56. Omni CI draws MiniCPM-o or Qwen3-Omni at random; the `run-minicpm-o-4.5` label, with `run-omni-ci`, selects MiniCPM-o.
+- **CI differs from these runs.** CI wraps each stage in `.github/scripts/run_flaky_pytest.sh`, which runs a failed stage up to 3 times. The local test block does not, so a stage that fails only sometimes shows up here. CI gives the GPU pair 28 logical CPUs. This page gives it 56. Omni CI draws MiniCPM-o or Qwen3-Omni at random; the `run-minicpm-o-4.5` label selects MiniCPM-o.
 - **Stages may fail on main.** A stage can fail on main. Run it on an earlier commit to tell an existing failure from a new one.
 - **Some datasets are CI subsets.** `Video_AMME_ci`, `Video_MME_ci`, `seed-tts-eval-50-arrow`, `mmmu-ci-50` and `mmsu-ci-2000` are CI subsets hosted on Hugging Face. Their results are not full benchmark estimates.
 - **Some CI subsets are not pinned.** `seed-tts-eval-50-arrow`, `mmmu-ci-50` and `mmsu-ci-2000` load at whatever revision is cached. When this page was written, Hugging Face main was `351f38c8d5ea36deda18dd9218645cda8f5c91b3`, `ff72fd69cc7e0719e04a0ddb12d160de89c6fefe` and `5ae6ed4343a89566be6dd90023d529f1bd97802d`.
