@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
+import functools
 from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.layers.attention import flashinfer_backend
 from sglang.srt.layers.attention.flashinfer_backend import (
     FlashInferAttnBackend,
+    FlashInferIndicesUpdaterDecode,
     WrapperDispatch,
 )
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+from sglang.srt.mem_cache.kv.alloc import runner_ids as runner_ids_module
 from sglang.srt.model_executor.cuda_graph_buffer_registry import (
     CudaGraphBufferRegistry,
     GraphSlot,
@@ -51,6 +55,7 @@ from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
     CohereAsrV2DecodeIndicesUpdater,
 )
 from sglang_omni.models.cohere_asr_v2.decode_replay_fill import (
+    CohereAsrV2DecodeReplayFill,
     install_cohere_asr_v2_decode_replay_fill,
 )
 from sglang_omni.models.cohere_asr_v2.engine_builder import CohereAsrV2EngineBuilder
@@ -554,7 +559,10 @@ def make_cohere_plan_reuse_runner(
 
 
 def set_up_cohere_scheduler(
-    sglang_runner: SimpleNamespace, *, reuse_decode_cross_attention_plan: bool
+    sglang_runner: SimpleNamespace,
+    *,
+    reuse_decode_cross_attention_plan: bool,
+    fast_decode_replay_fill: bool = False,
 ) -> None:
     """The Cohere engine builder's post_scheduler_setup on this runner."""
     builder = CohereAsrV2EngineBuilder(
@@ -565,6 +573,7 @@ def set_up_cohere_scheduler(
         pre_lm_max_batch_wait_ms=0.0,
         enable_encoder_cuda_graph=False,
         reuse_decode_cross_attention_plan=reuse_decode_cross_attention_plan,
+        fast_decode_replay_fill=fast_decode_replay_fill,
     )
     # The decode indices updater reads the attention parallel widths when built.
     with get_parallel().override(attn_tp_size=1, attn_dcp_size=1):
@@ -914,3 +923,437 @@ def test_cohere_fast_decode_replay_fill_installs_beside_the_cohere_prefill_graph
     assert replay_fill is not None
     assert vars(registry)["fill_from"] == replay_fill.fill_from
     assert "load_batch" in vars(eager_runner)
+
+
+def reference_kv_indices_launch(
+    grid: tuple[int, int],
+    req_to_token: torch.Tensor,
+    req_pool_indices: torch.Tensor,
+    page_kernel_lens: torch.Tensor,
+    kv_indptr: torch.Tensor,
+    kv_start_idx: torch.Tensor,
+    kv_indices: torch.Tensor,
+    req_to_token_stride: int,
+    *,
+    ENTRY_PAGE_SIZE: int,
+    TOKEN_BLOCK_PARALLEL: bool,
+    token_mapping: torch.Tensor | None,
+) -> None:
+    """create_flashinfer_kv_indices_triton with one token per entry, on the CPU."""
+    assert grid[1] == 1 and ENTRY_PAGE_SIZE == 1 and not TOKEN_BLOCK_PARALLEL
+    assert token_mapping is None
+    flat = req_to_token.reshape(-1)
+    for lane in range(grid[0]):
+        start = int(req_pool_indices[lane]) * req_to_token_stride
+        start += int(kv_start_idx[lane])
+        offset, length = int(kv_indptr[lane]), int(page_kernel_lens[lane])
+        kv_indices[offset : offset + length] = flat[start : start + length]
+
+
+class ReferenceKvIndicesKernel:
+    def __getitem__(self, grid: tuple[int, int]) -> functools.partial[None]:
+        return functools.partial(reference_kv_indices_launch, grid)
+
+
+DECODE_GRAPH_CONTEXT = 640
+
+
+class GraphDecodeWrapper:
+    """A CUDA-graph FlashInfer decode wrapper that plans like FlashInfer's CUDA-core decode.
+
+    ``plan`` stands for the wrapper's device int workspace: the split-KV flag,
+    the KV chunk size and the work list (request, tile) of every CTA.
+    """
+
+    is_cuda_graph_enabled = True
+
+    def __init__(self, name: str, kv_indices: torch.Tensor) -> None:
+        self.name = name
+        self._paged_kv_indices_buf = (  # noqa: leading-underscore  # FlashInfer
+            kv_indices
+        )
+        self._plan_info = None  # noqa: leading-underscore  # FlashInfer's attribute
+        self.plan: tuple | None = None
+        self.calls: list[tuple] = []
+        # The backend's indptr, indices and last-page buffers, which plans name.
+        self.backend_buffers: tuple[torch.Tensor, ...] = ()
+        self.begin_forward = functools.partial(fake_fast_decode_plan, self)
+
+
+def fake_fast_decode_plan(
+    wrapper: GraphDecodeWrapper,
+    indptr: torch.Tensor,
+    indices: torch.Tensor,
+    last_page_len: torch.Tensor,
+    *args: object,
+    global_override_indptr_cpu: torch.Tensor,
+    **kwargs: object,
+) -> None:
+    """FlashInfer DecodePlan in CUDA-graph mode (scheduler.cuh), with 8 CTAs per request."""
+    lengths = global_override_indptr_cpu.diff().tolist()
+    wrapper.calls.append(
+        (
+            *(
+                (tensor.data_ptr() - buffer.data_ptr(), tuple(tensor.shape))
+                for tensor, buffer in zip(
+                    (indptr, indices, last_page_len), wrapper.backend_buffers
+                )
+            ),
+            tuple(lengths),
+            args,
+            tuple(sorted(kwargs.items())),
+        )
+    )
+    max_grid_size = 96
+    split_kv = len(lengths) * 8 < max_grid_size
+    if split_kv:
+        chunk = 128
+        while sum(-(-n // chunk) for n in lengths) * 8 > max_grid_size:
+            chunk += 1
+    else:
+        chunk = max(lengths)
+    wrapper.plan = (
+        split_kv,
+        chunk,
+        tuple(
+            (row, tile)
+            for row, n in enumerate(lengths)
+            for tile in range(max(1, -(-n // chunk)))
+        ),
+    )
+    wrapper._plan_info = [0] * 9 + [  # noqa: leading-underscore  # FlashInfer's
+        int(split_kv)
+    ]
+
+
+def make_cohere_decode_attention(
+    req_to_token: torch.Tensor, registry: CudaGraphBufferRegistry
+) -> SimpleNamespace:
+    """A cross-attention FlashInfer backend over the decode graph registry's buffers, with SGLang's decode updater.
+
+    ``runner`` holds the SGLang runner fields the decode updater reads when built.
+    """
+    max_bs = DECODE_GRAPH_BATCH_SIZES[-1]
+    runner_ids = object.__new__(runner_ids_module.RunnerIds)
+    runner_ids.req_to_token = req_to_token
+    runner_ids.space = lambda kind: None
+    kv_indptr = [torch.zeros(max_bs + 1, dtype=torch.int32) for _ in range(2)]
+    kv_indices = [
+        torch.zeros(max_bs * DECODE_GRAPH_CONTEXT, dtype=torch.int32) for _ in range(2)
+    ]
+    attn_backend = object.__new__(FlashInferAttnBackend)
+    attn_backend.dispatch_reason = WrapperDispatch.CROSS_ATTENTION
+    attn_backend.runner_ids = runner_ids
+    attn_backend.flashinfer_kv_cache_dtype = torch.bfloat16
+    attn_backend.kv_indptr = kv_indptr
+    attn_backend.kv_last_page_len = torch.ones(max_bs, dtype=torch.int32)
+    attn_backend._swa_kv_pool = None  # noqa: leading-underscore  # FlashInfer's
+    attn_backend._swa_space = None  # noqa: leading-underscore  # FlashInfer's
+    attn_backend.decode_cuda_graph_metadata = {
+        bs: [
+            GraphDecodeWrapper(f"{wrapper}{bs}", kv_indices[i])
+            for i, wrapper in enumerate(("self", "cross"))
+        ]
+        for bs in DECODE_GRAPH_BATCH_SIZES
+    }
+    for wrappers in attn_backend.decode_cuda_graph_metadata.values():
+        for i, wrapper in enumerate(wrappers):
+            wrapper.backend_buffers = (
+                kv_indptr[i],
+                kv_indices[i],
+                attn_backend.kv_last_page_len,
+            )
+    runner = SimpleNamespace(
+        attn_backend=attn_backend,
+        model=SimpleNamespace(decode_attention_metadata=None),
+        model_config=SimpleNamespace(
+            get_max_num_attention_heads=lambda: 8,
+            get_num_kv_heads=lambda attn_tp_size, attn_dcp_size: 8,
+            head_dim=128,
+        ),
+        dtype=torch.bfloat16,
+        sliding_window_size=None,
+    )
+    with get_parallel().override(attn_tp_size=1, attn_dcp_size=1):
+        attn_backend.indices_updater_decode = FlashInferIndicesUpdaterDecode(
+            runner, attn_backend
+        )
+    return SimpleNamespace(
+        attn_backend=attn_backend,
+        runner=runner,
+        registry=registry,
+        buffers=SimpleNamespace(
+            **{name: registry.get_slot(name).buffer for name in registry.slot_names()}
+        ),
+        kv_indptr=kv_indptr,
+        kv_indices=kv_indices,
+    )
+
+
+def decode_replay_prep(stack: SimpleNamespace, bs: int, plan: object) -> None:
+    """DecodeCudaGraphRunner's replay prep: the backend's out-of-graph metadata from the buffers."""
+    buffers = stack.buffers
+    stack.attn_backend.indices_updater_decode.update(
+        buffers.seq_lens[:bs],
+        buffers.seq_lens_cpu[:bs],
+        int(buffers.seq_lens_cpu[:bs].sum()),
+        stack.attn_backend.decode_cuda_graph_metadata[bs],
+        buffers.encoder_lens[:bs],
+        None,
+        None,
+        False,
+        plan=plan,
+        req_pool_indices=buffers.req_pool_indices[:bs],
+    )
+
+
+def decode_graph_capture(stack: SimpleNamespace) -> None:
+    """A decode capture of every bucket, largest first: each prep runs without host lengths."""
+    buffers = stack.buffers
+    for bs in reversed(DECODE_GRAPH_BATCH_SIZES):
+        buffers.seq_lens.fill_(1)
+        buffers.seq_lens_cpu.fill_(1)
+        buffers.req_pool_indices.zero_()
+        decode_replay_prep(stack, bs, plan=object())
+
+
+def decode_attention_state(stack: SimpleNamespace) -> list[object]:
+    """Everything a decode graph replay reads besides its inputs: indptr, indices and each wrapper's plan."""
+    return [
+        [tensor.tolist() for tensor in stack.kv_indptr],
+        [tensor.tolist() for tensor in stack.kv_indices],
+        [
+            (
+                wrapper.name,
+                wrapper.plan,
+                wrapper._plan_info,  # noqa: leading-underscore  # FlashInfer's
+            )
+            for wrappers in stack.attn_backend.decode_cuda_graph_metadata.values()
+            for wrapper in wrappers
+        ],
+    ]
+
+
+def test_cohere_cross_attention_plan_reuse_reads_what_the_fast_replay_fill_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With both decode flags on, every decode graph input, index buffer and plan matches the shared fill and upstream plans.
+
+    post_scheduler_setup installs the fast fill, which skips held batch tensors and
+    padding it already reset, and the Cohere updater, which keeps the cross-attention
+    plan while the batch is unchanged and plans it from host encoder lengths; both
+    wrap the eager load_batch. Covers steady steps, filter, merge, padded rows, eager
+    and graph prefills whose requests join or finish at once (four eagerly prefilled
+    requests finishing at their first token while three replay bucket four, before
+    and after the first plans are checked against the buffer), an in-place write to
+    a held tensor, a replay without host lengths and a recapture.
+    """
+    monkeypatch.setattr(
+        runner_ids_module,
+        "create_flashinfer_kv_indices_triton",
+        ReferenceKvIndicesKernel(),
+    )
+    monkeypatch.setattr(
+        flashinfer_backend, "fast_decode_plan", fake_fast_decode_plan, raising=False
+    )
+    generator = torch.Generator().manual_seed(0)
+    req_to_token = torch.randint(
+        0, 1 << 20, (64, DECODE_GRAPH_CONTEXT), generator=generator
+    ).to(torch.int32)
+    upstream_registry = make_cohere_decode_registry()
+    fast_registry = make_cohere_decode_registry()
+    upstream_eager_runner = make_cohere_eager_runner(upstream_registry)
+    fast_eager_runner = make_cohere_eager_runner(fast_registry)
+    upstream = make_cohere_decode_attention(req_to_token, upstream_registry)
+    fast = make_cohere_decode_attention(req_to_token, fast_registry)
+    stacks = (upstream, fast)
+    for stack in stacks:
+        decode_graph_capture(stack)
+    sglang_runner = make_cohere_sglang_runner(
+        fast_registry, fast_eager_runner, fast_eager_runner
+    )
+    vars(sglang_runner).update(vars(fast.runner))
+    graph_runner = sglang_runner.decode_cuda_graph_runner
+    graph_runner.attn_backend = fast.attn_backend
+    graph_runner.is_encoder_decoder = True
+    graph_runner.buffers = SimpleNamespace(encoder_lens=fast.buffers.encoder_lens)
+    graph_runner.capture = lambda: decode_graph_capture(fast)
+    # Installed after capture, as the engine builds the scheduler.
+    set_up_cohere_scheduler(
+        sglang_runner,
+        reuse_decode_cross_attention_plan=True,
+        fast_decode_replay_fill=True,
+    )
+    replay_fill = fast_registry.fill_from.__self__
+    assert isinstance(replay_fill, CohereAsrV2DecodeReplayFill)
+    assert isinstance(
+        fast.attn_backend.indices_updater_decode, CohereAsrV2DecodeIndicesUpdater
+    )
+    metadata = sglang_runner.model.decode_attention_metadata
+
+    def prefill(new_slots: torch.Tensor, *, eager: bool) -> None:
+        """A prefill plans through the backend's indptr; an eager one also loads the pooled batch buffers."""
+        if eager:
+            prefill_inputs = make_decode_inputs(
+                new_slots, (new_slots * 7 + 31).to(torch.int32), step=9
+            )
+            NativeEagerRunner.load_batch(upstream_eager_runner, prefill_inputs)
+            fast_eager_runner.load_batch(prefill_inputs)
+        else:
+            pass
+        for stack in stacks:
+            for kv_indptr, kv_indices in zip(stack.kv_indptr, stack.kv_indices):
+                kv_indptr[1:5] = torch.tensor([7, 70, 700, 7000])
+                kv_indices[:64] = -1
+        # The model's prepare_for_forward.
+        metadata.observe_forward(
+            SimpleNamespace(forward_mode=ForwardMode.EXTEND, spec_info=None)
+        )
+
+    held_buffer = fast_registry.get_slot("req_pool_indices").buffer
+    rids = ["a", "b", "c"]
+    slots = torch.tensor([1, 3, 5])
+    encoder_lens = torch.tensor([120, 40, 375], dtype=torch.int32)
+    seq_lens = torch.tensor([120, 9, 10])
+    joins = {20: (2, False), 21: (4, True), 26: (6, False), 27: (7, True)}
+    held = kept = 0
+    verified_cross_plans_at: dict[int, int] = {}
+    for step in range(60):
+        observed = True
+        if step == 6:
+            # Four eagerly prefilled requests finish at their first token; the
+            # running three replay bucket four over the padded row they loaded.
+            prefill(torch.arange(16, 20), eager=True)
+        elif step == 12:
+            # filter: the first request finished
+            rids, slots, encoder_lens, seq_lens = (
+                rids[1:],
+                slots[1:],
+                encoder_lens[1:],
+                seq_lens[1:],
+            )
+        elif step == 15:
+            # An eagerly prefilled request finishes at its first token.
+            prefill(torch.tensor([9]), eager=True)
+        elif step == 33:
+            # A graph-prefilled request finishes at its first token.
+            prefill(torch.tensor([9]), eager=False)
+        elif step in joins:
+            # merge: a prefilled request joins behind the running ones
+            slot, eager = joins[step]
+            prefill(torch.tensor([slot]), eager=eager)
+            rids = [*rids, f"r{step}"]
+            slots = torch.cat([slots, torch.tensor([slot])])
+            encoder_lens = torch.cat(
+                [encoder_lens, torch.tensor([200 + step], dtype=torch.int32)]
+            )
+            seq_lens = torch.cat([seq_lens, torch.tensor([9])])
+        elif step == 29:
+            # filter inside the bucket: a padded row last held a request
+            rids = rids[:2] + rids[3:]
+            slots, encoder_lens, seq_lens = (
+                torch.cat([tensor[:2], tensor[3:]])
+                for tensor in (slots, encoder_lens, seq_lens)
+            )
+        elif step == 30:
+            # Five requests prefill eagerly and join, over every row they load.
+            new_slots = torch.arange(10, 15)
+            prefill(new_slots, eager=True)
+            rids = [*rids, *(f"e{slot}" for slot in new_slots.tolist())]
+            slots = torch.cat([slots, new_slots])
+            encoder_lens = torch.cat(
+                [encoder_lens, (new_slots * 7 + 31).to(torch.int32)]
+            )
+            seq_lens = torch.cat([seq_lens, torch.full((5,), 9)])
+        elif step == 35:
+            # In-place writes to the batch-held tensors: a running request keeps
+            # its req_to_token row, so another request now holds the last row.
+            slots[-1] = 8
+            encoder_lens[-1] = 333
+            rids = [*rids[:-1], "x35"]
+        elif step == 40:
+            # The installed capture forgets after it captures.
+            decode_graph_capture(upstream)
+            graph_runner.capture()
+        elif step == 45:
+            observed = False
+        elif step == 50:
+            # Three requests finish; the batch drops to a smaller bucket.
+            rids, slots, encoder_lens, seq_lens = (
+                rids[3:],
+                slots[3:],
+                encoder_lens[3:],
+                seq_lens[3:],
+            )
+        elif step == 55:
+            # Eight eagerly prefilled requests finish at their first token, now
+            # that plans are no longer checked against the buffer.
+            prefill(torch.arange(16, 24), eager=True)
+        else:
+            pass
+        verified_cross_plans_at[step] = metadata.verified_cross_plans
+        count = slots.shape[0]
+        bs = min(size for size in DECODE_GRAPH_BATCH_SIZES if size >= count)
+        iteration_ids = object()
+        if observed:
+            # prepare_for_forward, which SGLang calls before the graph runner loads the batch.
+            metadata.observe_forward(
+                SimpleNamespace(
+                    forward_mode=ForwardMode.DECODE,
+                    spec_info=None,
+                    iteration_ids=iteration_ids,
+                    rids=list(rids),
+                    encoder_lens_cpu=encoder_lens.tolist(),
+                )
+            )
+        else:
+            pass
+        batch = DecodeInputs(
+            batch_size=count,
+            input_ids=torch.arange(count) + 100 * step,
+            positions=seq_lens - 1,
+            out_cache_loc=torch.arange(count) * 5 + step,
+            req_pool_indices=slots,
+            seq_lens=seq_lens,
+            seq_lens_cpu=seq_lens.clone(),
+            encoder_lens=encoder_lens,
+        )
+        wrappers = [
+            stack.attn_backend.decode_cuda_graph_metadata[bs] for stack in stacks
+        ]
+        before = [[len(wrapper.calls) for wrapper in pair] for pair in wrappers]
+        held_version = (
+            held_buffer._version  # noqa: leading-underscore  # torch's write counter
+        )
+        # DecodeCudaGraphRunner.load_batch: fill, then the replay prep.
+        shape = dict(
+            raw_bs=count, padded_bs=bs, raw_num_tokens=count, padded_num_tokens=bs
+        )
+        CudaGraphBufferRegistry.fill_from(upstream_registry, batch, **shape)
+        fast_registry.fill_from(batch, **shape)
+        for stack in stacks:
+            decode_replay_prep(stack, bs, plan=iteration_ids)
+        held += (
+            held_buffer._version  # noqa: leading-underscore  # torch's write counter
+            == held_version
+        )
+        for name in upstream_registry.slot_names():
+            assert torch.equal(
+                fast_registry.get_slot(name).buffer,
+                upstream_registry.get_slot(name).buffer,
+            ), (step, name)
+        assert decode_attention_state(fast) == decode_attention_state(upstream), step
+        (upstream_self, upstream_cross), (fast_self, fast_cross) = (
+            [wrapper.calls[start:] for wrapper, start in zip(pair, starts)]
+            for pair, starts in zip(wrappers, before)
+        )
+        # Self-attention plans with the upstream arguments; cross-attention too, or not at all.
+        assert fast_self == upstream_self and len(upstream_self) == 1, step
+        assert fast_cross in ([], upstream_cross), step
+        kept += fast_cross == []
+        seq_lens = seq_lens + 1
+    assert replay_fill.has_filled
+    assert held > 0
+    assert kept > 0
+    assert verified_cross_plans_at[6] < VERIFIED_CROSS_PLAN_COUNT
+    assert verified_cross_plans_at[55] == VERIFIED_CROSS_PLAN_COUNT
