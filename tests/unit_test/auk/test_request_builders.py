@@ -23,6 +23,7 @@ from sglang_omni.models.auk.request_builders import (
     set_auk_preprocessing_context,
 )
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.serve.openai_errors import is_bad_request_error
 
 FRAME_RATE = SAMPLE_RATE // VAE_DOWNSAMPLE_RATE
 
@@ -65,9 +66,21 @@ def test_generation_duration_and_state_round_trip(context, seconds, frames):
     assert state.ref_audio is None
 
 
-def test_sampling_recipe_cannot_be_overridden_per_request(context):
-    with pytest.raises(ValueError, match="server-level"):
-        build_auk_state(make_payload("Hello", {"nfe": 1}), context)
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("nfe", 1),
+        ("cfg_strength", 1.0),
+        ("sway_sampling_coef", 0.0),
+        ("ode_method", "euler"),
+        ("max_seconds", 1.0),
+    ],
+)
+def test_sampling_recipe_cannot_be_overridden_per_request(context, name, value):
+    with pytest.raises(ValueError, match="server-level") as raised:
+        build_auk_state(make_payload("Hello", {name: value}), context)
+    # The API answers 400, not 500, for this rejection.
+    assert is_bad_request_error(raised.value)
 
 
 def test_multiple_references_are_rejected(context):

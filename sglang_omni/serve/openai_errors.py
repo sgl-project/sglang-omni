@@ -83,7 +83,7 @@ _BAD_REQUEST_MARKERS = (
 )
 _BAD_REQUEST_PATTERNS = (
     re.compile(
-        r"\bAuK (?:nfe|cfg_strength|sway_sampling_coef|max_seconds) is a server-level setting"
+        r"\bAuK (?:nfe|cfg_strength|sway_sampling_coef|ode_method|max_seconds) is a server-level setting"
     ),
     re.compile(r"^Could not decode .+ audio input$"),
     re.compile(r"^Request\s+\S+\s+exceeds the maximum number of tokens:"),

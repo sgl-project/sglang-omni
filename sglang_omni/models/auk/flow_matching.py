@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from functools import partial
 from threading import Event
 
 import torch
@@ -15,7 +14,8 @@ from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
 from sglang_omni.models.auk.dit import AuKDit
-from sglang_omni.models.auk.step_cuda_graph import AuKStepCudaGraphRunner, AuKStepReplay
+from sglang_omni.models.auk.step_cuda_graph import AuKStepCudaGraphRunner
+from sglang_omni.sampling.flow_ode import FlowMethod, integrate_flow
 
 
 def request_generator(
@@ -126,6 +126,7 @@ class AuKFlowMatching(nn.Module):
         t_grid: Sequence[float] | None = None,
         step_graph: AuKStepCudaGraphRunner | None = None,
         abort_event: Event | None = None,
+        method: FlowMethod = "euler",
     ) -> list[torch.Tensor]:
         """Integrate the velocity field for a batch of requests.
 
@@ -254,33 +255,24 @@ class AuKFlowMatching(nn.Module):
             return v_cond + (v_cond - v_uncond) * cfg_strength
 
         t = build_time_grid(steps, sway_sampling_coef, t_grid, device=device)
-        fn = None
+        replay = None
         if padding is not None:
-            fn = step_graph.bind(step, inputs, x=y0, time=t[0], baked=(cfg_strength,))
+            replay = step_graph.bind(
+                step, inputs, x=y0, time=t[0], baked=(cfg_strength,)
+            )
         else:
             pass
+
+        def velocity(time: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+            if abort_event is not None and abort_event.is_set():
+                raise InterruptedError("AuK sampling cancelled")
+            elif replay is not None:
+                return replay(time, x)
+            else:
+                return step(inputs, time, x)
+
         try:
-            result = integrate(
-                fn or partial(step, inputs), y0, t, abort_event=abort_event
-            )
+            result = integrate_flow(velocity, y0, t, method)
             return [latent[: item.target_frames] for item, latent in zip(items, result)]
         finally:
             self.transformer.clear_cache()
-
-
-def integrate(
-    fn: AuKStepReplay,
-    y0: torch.Tensor,
-    t: torch.Tensor,
-    *,
-    abort_event: Event | None = None,
-) -> torch.Tensor:
-    """Fixed-grid Euler integration, matching the released inference recipe."""
-    y = y0
-    for step in range(t.numel() - 1):
-        if abort_event is not None and abort_event.is_set():
-            raise InterruptedError("AuK sampling cancelled")
-        else:
-            pass
-        y = y + (t[step + 1] - t[step]) * fn(t[step], y)
-    return y

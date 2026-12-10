@@ -87,6 +87,7 @@ class AuKPipelineConfig(PipelineConfig):
                 enable_dit_fused_qk_norm_rope=True,
                 cfg_strength=C.DEFAULT_CFG_STRENGTH,
                 sway_sampling_coef=C.DEFAULT_SWAY_SAMPLING_COEF,
+                ode_method=C.DEFAULT_ODE_METHOD,
                 max_seconds=C.MAX_SECONDS,
                 max_batch_size=16,
                 max_batch_wait_ms=10,

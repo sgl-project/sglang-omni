@@ -32,6 +32,38 @@ The root `summary.md` and `sweep.json` compare throughput, completion latency p9
 
 Throughput for each repeat is completed requests divided by the unrounded measured wall time in `speed_results.json`. Results without a positive wall time cannot qualify for `k`. Measurements are averaged across repeats, then compared across legs, as for the ASR workloads. Generation failures remain separate from transcription failures. Missing first-output timings for a streaming load, untranscribed generated audio, or a repeat with no scored samples marks the load incomplete and excludes it from `k` and the performance checks. The Roadmap accuracy row and reported accuracy ranges use only concurrencies complete on both sides. The per-load table retains partial scores and lists the reasons for exclusion below it. Transcribed samples whose reference normalizes to empty remain scoring skips; their timings still count. Missing files, malformed records or mismatched sample coverage fail the run instead of producing a successful report. `k` is the highest complete measured concurrency with at least 1.2x throughput; it does not certify every default-on gate.
 
+## Server config A/B sweep
+
+`benchmarks.eval.config_ab_sweep` measures the latency difference between two server configs of one TTS model, for example two sampler settings. It builds both configs from one template, so the two sides differ only in the keys named on the command line. The template must already list every key a side changes; an unknown key is refused, because factory arguments accept unknown keys and a misspelt one would otherwise serve the same config on both sides.
+
+Each leg of `--order`, `ABBAABBA` by default, starts a fresh server on its own port, saves SeedTTS EN audio for rows 0 to 199 at concurrencies 1, 4 and 8 in that order, and stops the server. Each concurrency sends 8 discarded warmup requests first, and every request uses seed 1234. After the last leg, one Qwen3-ASR-1.7B server scores the saved audio of every leg, outside the timing window.
+
+Run the AuK sampler comparison, the released Euler 32 NFE recipe against the default Adams-Bashforth 16 NFE recipe, on one dedicated Linux GPU:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.config_ab_sweep \
+    --template examples/configs/auk.yaml \
+    --a-label euler-32 \
+    --a-set stages.auk_engine.factory.ode_method=euler \
+    --a-set stages.auk_engine.factory.nfe=32 \
+    --a-set stages.auk_engine.factory.sway_sampling_coef=-1.0 \
+    --b-label ab2-16 \
+    --b-set stages.auk_engine.factory.ode_method=adams_bashforth_2 \
+    --b-set stages.auk_engine.factory.nfe=16 \
+    --b-set stages.auk_engine.factory.sway_sampling_coef=-0.5 \
+    --output-dir results/auk_sampler_ab
+```
+
+To compare two finished configs instead, pass `--a-config` and `--b-config`. They must name the same `model_path`; that form has no unknown-key check, so read the config difference at the top of `summary.md`.
+
+For a smoke test, add `--order AB --concurrencies 1 --max-samples 8 --warmup 1 --skip-quality`. A smoke test checks that the command runs; its numbers are not a measurement, and a run without the quality pass is not evidence for a speed claim.
+
+Before the first run, download the model and `Qwen/Qwen3-ASR-1.7B` so the first leg does not pay for the download. Use a new `--output-dir` for every run. The GPU must be dedicated: the memory peak covers the whole device, and after each leg the sweep kills the processes left on that GPU and waits for its memory to be released. `--skip-gpu-cleanup` skips that, and the next leg's memory peak can then include the previous server. The leg in directory `n_A` or `n_B` serves on `--port + n - 1`, 8800 to 8807 by default, and the ASR server on `--port` plus the length of `--order`.
+
+The output directory holds `a.yaml` and `b.yaml`, the configs each side served; one directory per leg, such as `1_A`, with `server.log`, `generate.log` and the client's `c1`, `c4` and `c8` result directories; `asr_server.log`; `summary.md`; and `sweep.json` with the same numbers, the command and the git commit.
+
+`summary.md` lists, for startup time, WER and each concurrency's p50 and p95 latency, mean RTF, audio throughput and device GPU memory peak, both sides' means, the change from A to B, each side's spread, and every leg's value in run order. The spread is the gap between one side's legs relative to their mean; a metric whose spread is larger than the change is listed as not a difference. Startup time runs from launching the server until it answers its health check, so it includes model load, compilation and graph capture. Failed requests and missing results are listed under Incomplete. These cover the startup time, memory overhead, low-concurrency (c1) and quality fields that `CONTRIBUTING.md` asks a performance pull request to record.
+
 ## What is Measured
 
 All four commands use the SeedTTS EN set (`zhaochenyang20/seed-tts-eval-arrow`, 1088 samples), non streaming, at concurrency 16.

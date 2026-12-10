@@ -42,6 +42,7 @@ from sglang_omni.models.auk.step_cuda_graph import (
 )
 from sglang_omni.models.auk.weight_loader import resolve_vae_file, resolve_weight_file
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.sampling.flow_ode import FLOW_METHODS, FlowMethod
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_residency import torch_memory_saver
 from sglang_omni.scheduling.weight_cache import checkpoint_identity
@@ -172,6 +173,7 @@ def create_auk_engine_executor(
     enable_dit_fused_qk_norm_rope: bool = True,
     cfg_strength: float = C.DEFAULT_CFG_STRENGTH,
     sway_sampling_coef: float | None = C.DEFAULT_SWAY_SAMPLING_COEF,
+    ode_method: FlowMethod = C.DEFAULT_ODE_METHOD,
     max_seconds: float = C.MAX_SECONDS,
     max_batch_size: int = 16,
     max_batch_wait_ms: int = 10,
@@ -189,6 +191,12 @@ def create_auk_engine_executor(
     options and the capture shape format.
     """
     # Named dtypes are checked before resolve_checkpoint, which downloads.
+    if ode_method not in FLOW_METHODS:
+        raise ValueError(
+            f"AuK ode_method must be one of {', '.join(FLOW_METHODS)}, got {ode_method!r}"
+        )
+    else:
+        pass
     compute_dtype = resolve_dtype(field="dtype", name=dtype)
     backbone_dtype = resolve_dtype(field="weight_dtype", name=weight_dtype)
     device = resolve_concrete_device(device, gpu_id)
@@ -220,6 +228,7 @@ def create_auk_engine_executor(
         cfg_strength=C.FLASH_CFG_STRENGTH if config.is_flash else cfg_strength,
         sway_sampling_coef=None if config.is_flash else sway_sampling_coef,
         t_grid=C.FLASH_T_GRID if config.is_flash else None,
+        method="euler" if config.is_flash else ode_method,
     )
     # note(Dayuxiaoshui): installed before the blocks compile and before the
     # step graph captures them, so both carry the fused kernel.

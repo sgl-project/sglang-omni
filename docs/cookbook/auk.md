@@ -13,7 +13,7 @@ The released checkpoints use:
 | Checkpoint | Sampling |
 |---|---|
 | [`tencent/AuK`](https://huggingface.co/tencent/AuK) | Euler, NFE=32, CFG=2.0, sway=-1.0 |
-| [`tencent/AuK-Flash`](https://huggingface.co/tencent/AuK-Flash) | Released four-step time grid, CFG=0. Factory `nfe` / `cfg_strength` / `sway_sampling_coef` are ignored |
+| [`tencent/AuK-Flash`](https://huggingface.co/tencent/AuK-Flash) | Released four-step time grid, CFG=0. Factory `nfe` / `ode_method` / `cfg_strength` / `sway_sampling_coef` are ignored |
 
 Both checkpoints use Qwen2.5-Omni-3B weights under the [Qwen Research License](https://huggingface.co/Qwen/Qwen2.5-Omni-3B/blob/f75b40e3da2003cdd6e1829b1f420ca70797c34e/LICENSE): research and evaluation only; commercial use requires a separate license. The source-code licenses do not grant commercial rights to those weights. Built with Qwen.
 
@@ -50,7 +50,7 @@ The speech-generation example below works with either server. For cloning or edi
 
 BF16 is the default matrix precision; `--dtype float32` selects FP32. Text residuals, hidden-state fusion, rotary positions, VAE computation and Euler integration stay in FP32. Use `MLX_ENABLE_TF32=0` for FP32 comparisons. Sampling follows each checkpoint's released recipe.
 
-For a local Torch MPS comparison, use the ordinary Omni server with each stage's `max_batch_size` set to 1 and DiT CUDA graphs, compilation, and fused Q/K normalization disabled. Run the two servers separately and send both the same Seed-TTS requests with the shared benchmark:
+For a local Torch MPS comparison, use the ordinary Omni server with each stage's `max_batch_size` set to 1 and DiT CUDA graphs, compilation, and fused Q/K normalization disabled. The native server follows the released recipe, so for base AuK also start the Torch server with `--auk_engine.factory.ode_method euler --auk_engine.factory.nfe 32 --auk_engine.factory.sway_sampling_coef -1.0`; AuK-Flash needs no change. Run the two servers separately and send both the same Seed-TTS requests with the shared benchmark:
 
 ```bash
 python -m benchmarks.eval.benchmark_tts_seedtts \
@@ -121,11 +121,11 @@ Override duration with `stage_params.auk_engine.gen_seconds`. Otherwise, editing
 
 ## Sampling
 
-Base AuK uses Euler integration with factory defaults `nfe=32`, `cfg_strength=2.0`, and `sway_sampling_coef=-1.0`. Override them with `--auk_engine.factory.*` flags. Flash locks to the released four-step grid with CFG disabled, so those flags have no effect on `tencent/AuK-Flash`. Request overrides of these settings and `max_seconds` are rejected. Qwen uses BF16 autocast; the VAE runs in FP32.
+Base AuK integrates with the second-order Adams-Bashforth method by default: factory defaults `ode_method=adams_bashforth_2`, `nfe=16`, `cfg_strength=2.0`, and `sway_sampling_coef=-0.5`. Adams-Bashforth reuses the previous step's velocity, so each step still costs one DiT evaluation. The released recipe is `ode_method=euler`, `nfe=32`, `sway_sampling_coef=-1.0`; set those three to reproduce it, as the upstream parity test does. Override them with `--auk_engine.factory.*` flags. To measure the latency of two sampler settings on your own GPU, run the [server config A/B sweep](../developer_reference/tts_bench.md#server-config-ab-sweep) with `examples/configs/auk.yaml` as the template. Flash locks to the released four-step grid with CFG disabled, so those flags have no effect on `tencent/AuK-Flash`. Request overrides of these settings and `max_seconds` are rejected. Qwen uses BF16 autocast; the VAE runs in FP32.
 
 The DiT stores its weights in BF16 and runs without autocast by default (`--auk_engine.factory.weight_dtype bfloat16`), which removes the per-step FP32-to-BF16 weight casts. Set `--auk_engine.factory.weight_dtype float32` to keep FP32 weights with BF16 autocast instead; that is the upstream-exact recipe the parity test compares against, at roughly 1.3x the sampling time. The ODE state is integrated in FP32 in both modes.
 
-Two further sampling-speed options are on by default. `--auk_engine.factory.enable_dit_torch_compile` compiles each transformer block once for all blocks of its kind, folding the modulation, gating, and normalization chain into the matmul stream. `--auk_engine.factory.enable_dit_cuda_graph` captures one whole Euler step as a CUDA graph and replays it for every NFE step: only the noised latent and the timestep change between steps, so one capture serves a whole trajectory, and every later request whose shape it covers. Set either to `false` to fall back. The graph removes op-issue time and nothing else, so what it is worth depends on whether issuing a step costs more than running it; benchmark it on your own card before assuming it does.
+Two further sampling-speed options are on by default. `--auk_engine.factory.enable_dit_torch_compile` compiles each transformer block once for all blocks of its kind, folding the modulation, gating, and normalization chain into the matmul stream. `--auk_engine.factory.enable_dit_cuda_graph` captures one whole DiT step as a CUDA graph and replays it for every NFE step: only the noised latent and the timestep change between steps, so one capture serves a whole trajectory, and every later request whose shape it covers. Set either to `false` to fall back. The graph removes op-issue time and nothing else, so what it is worth depends on whether issuing a step costs more than running it; benchmark it on your own card before assuming it does.
 
 Graph capture requires padding, so a batch pads up to a declared capture shape -- a `(batch, frames, reference frames, text tokens)` tuple -- and only to one that covers it on every axis. The default list is the cross product of five frame rungs (192 to 768 frames, roughly 4s to 15s of audio), two conditioning profiles (an instruction alone, and a cloned voice carrying its reference's own tokens), and batch sizes 1 and 2; set your own with `--auk_engine.factory.dit_cuda_graph_capture_shapes`. A batch no declared shape covers -- a long reference, a wide batch -- runs the step eagerly and unpadded, since padding only pays for itself when it buys a replay.
 
@@ -161,7 +161,7 @@ python -m sglang_omni.cli serve --model-path tencent/AuK \
 The kernel derives the head dimension and output dtype from the model. It
 leaves the conditioner, VAE, and sampling recipe unchanged. Non-CUDA devices
 and AuK-Flash use the native path. The first request may include Triton JIT
-compilation; the 32-step AuK checkpoint has been validated on H100 with FP32
+compilation; the released 32-step Euler recipe has been validated on H100 with FP32
 weights under BF16 autocast and with native BF16 weights.
 
 ## SeedTTS Evaluation

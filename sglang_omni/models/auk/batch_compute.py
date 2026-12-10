@@ -111,7 +111,8 @@ def sample_batch(
     dtype: torch.dtype,
     max_frames: int,
     sampling: Mapping[
-        str, int | float | tuple[float, ...] | AuKStepCudaGraphRunner | Event | None
+        str,
+        int | float | str | tuple[float, ...] | AuKStepCudaGraphRunner | Event | None,
     ],
     offload: AuKOffloadCoordinator | None = None,
 ) -> list[StagePayload]:

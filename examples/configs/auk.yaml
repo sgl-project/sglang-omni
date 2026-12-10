@@ -1,0 +1,9 @@
+config_cls: AuKPipelineConfig
+model_path: tencent/AuK
+stages:
+  auk_engine:
+    factory:
+      # The sampler knobs, at their defaults; config_ab_sweep only overrides keys listed here.
+      ode_method: adams_bashforth_2
+      nfe: 16
+      sway_sampling_coef: -0.5
