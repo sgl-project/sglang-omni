@@ -221,6 +221,9 @@ or per stage, `--thinker.engine.enable_metrics true`. Each series carries a
 labels, so two stages of one model stay apart. The launch adds it whether it
 starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels`
 are kept but cannot replace `stage`, and `sgl-omni config resolve` shows it.
+
+For process replicas, the runtime sets `stage_replica` to the zero-based replica index. Filter by `stage` to select the logical stage and by `stage_replica` to select an individual replica.
+
 With a speculative draft, `sglang:spec_accept_length` is the mean number of
 tokens each verify step keeps and `sglang:spec_accept_rate` the share of
 proposed draft tokens accepted. SGLang updates these gauges each time it logs
