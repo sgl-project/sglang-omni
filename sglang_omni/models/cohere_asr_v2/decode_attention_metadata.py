@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -10,14 +11,19 @@ import torch
 from sglang.srt.layers.attention.flashinfer_backend import (
     FlashInferAttnBackend,
     FlashInferIndicesUpdaterDecode,
+    WrapperDispatch,
 )
 from sglang.srt.mem_cache.kv.alloc.iteration_ids import IterationIds
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.model_executor.model_runner import ModelRunner
 from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
 from sglang.srt.speculative.spec_info import SpecInput
+
+from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
+
+logger = logging.getLogger(__name__)
 
 # Cross-attention plans whose host encoder lengths are checked against the replay buffer.
 VERIFIED_CROSS_PLAN_COUNT = 4
@@ -61,11 +67,15 @@ class CohereAsrV2DecodeAttentionMetadata:
         self.graph_encoder_lengths: torch.Tensor = graph_runner.buffers.encoder_lens
         # note (0xjeffro): a replay copies only its live rows, so the padded rows
         # keep the lengths of earlier, larger batches; the host copy tracks them.
-        self.graph_encoder_lengths_host: list[int] = self.graph_encoder_lengths.tolist()
+        self.graph_encoder_lengths_host: list[int] | None = None
         self.cross_start_offsets = torch.zeros_like(self.graph_encoder_lengths)
         self.pending: DecodeHostLengths | None = None
         self.cross_plan_key: CrossAttentionPlanKey | None = None
         self.verified_cross_plans = 0
+
+    def forget_graph_encoder_lengths(self) -> None:
+        """After a write outside graph replays, such as an eager batch load, the next replay reads the buffer back."""
+        self.graph_encoder_lengths_host = None
 
     def observe_forward(self, forward_batch: ForwardBatch) -> None:
         if forward_batch.forward_mode.is_decode() and forward_batch.spec_info is None:
@@ -157,8 +167,8 @@ class CohereAsrV2DecodeIndicesUpdater(FlashInferIndicesUpdaterDecode):
             )
             if replays_graph:
                 # This replay copied rows the host copy has not seen.
-                metadata.graph_encoder_lengths_host[: encoder_lens.shape[0]] = (
-                    encoder_lens.tolist()
+                metadata.graph_encoder_lengths_host = (
+                    metadata.graph_encoder_lengths.tolist()
                 )
             else:
                 pass
@@ -167,6 +177,11 @@ class CohereAsrV2DecodeIndicesUpdater(FlashInferIndicesUpdaterDecode):
             live_row_count = len(host_lengths.encoder_lengths)
             assert live_row_count <= row_count, (live_row_count, row_count)
             lengths_host = metadata.graph_encoder_lengths_host
+            if lengths_host is None:
+                lengths_host = metadata.graph_encoder_lengths.tolist()
+                metadata.graph_encoder_lengths_host = lengths_host
+            else:
+                pass
             lengths_host[:live_row_count] = host_lengths.encoder_lengths
             padded_encoder_lengths = tuple(lengths_host[:row_count])
             # Self-attention reads the decoder tokens stored after each request's encoder slots.
@@ -221,3 +236,44 @@ class CohereAsrV2DecodeIndicesUpdater(FlashInferIndicesUpdaterDecode):
                     req_pool_indices=req_pool_indices,
                 )
                 metadata.cross_plan_key = plan_key
+
+
+def install_cohere_asr_v2_decode_cross_attention_plan_reuse(
+    sglang_runner: SGLModelRunner,
+) -> None:
+    """Plan decode cross-attention from host encoder lengths when decode replays FlashInfer cross-attention graphs."""
+    attn_backend = sglang_runner.attn_backend
+    graph_runner = sglang_runner.decode_cuda_graph_runner
+    if (
+        not isinstance(attn_backend, FlashInferAttnBackend)
+        or attn_backend.dispatch_reason != WrapperDispatch.CROSS_ATTENTION
+        or not isinstance(graph_runner, DecodeCudaGraphRunner)
+        or graph_runner.attn_backend is not attn_backend
+        or not graph_runner.is_encoder_decoder
+    ):
+        logger.info(
+            "Cohere ASR v2 decode cross-attention plan reuse needs FlashInfer "
+            "decode CUDA graphs; it stays off"
+        )
+    else:
+        metadata = CohereAsrV2DecodeAttentionMetadata(graph_runner)
+        attn_backend.indices_updater_decode = CohereAsrV2DecodeIndicesUpdater(
+            sglang_runner, attn_backend, metadata
+        )
+        graph_runner.can_run_graph = metadata.can_run_graph
+        eager_runner = sglang_runner.eager_runner
+        eager_load_batch = eager_runner.load_batch
+
+        # note (0xjeffro): the eager registry coalesces its encoder_lens with the decode graph's through the process-wide input-buffer pool.
+        def load_eager_batch(
+            forward_batch: ForwardBatch, pp_proxy_tensors: PPProxyTensors | None = None
+        ) -> ForwardBatch:
+            metadata.forget_graph_encoder_lengths()
+            return eager_load_batch(forward_batch, pp_proxy_tensors)
+
+        eager_runner.load_batch = load_eager_batch
+        sglang_runner.model.decode_attention_metadata = metadata
+        logger.info(
+            "Cohere ASR v2 decode cross-attention plans come from host encoder "
+            "lengths and are kept while the decode batch is unchanged"
+        )

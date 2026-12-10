@@ -7,13 +7,6 @@ import logging
 from collections.abc import Callable
 
 import torch
-from sglang.srt.layers.attention.flashinfer_backend import (
-    FlashInferAttnBackend,
-    WrapperDispatch,
-)
-from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
-    DecodeCudaGraphRunner,
-)
 from sglang.srt.server_args import ServerArgs
 from transformers import AutoConfig, AutoTokenizer, GenerationConfig
 from transformers.models.cohere_asr.feature_extraction_cohere_asr import (
@@ -26,8 +19,7 @@ from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     register_cohere_asr_v2_hf_config,
 )
 from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
-    CohereAsrV2DecodeAttentionMetadata,
-    CohereAsrV2DecodeIndicesUpdater,
+    install_cohere_asr_v2_decode_cross_attention_plan_reuse,
 )
 from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
 from sglang_omni.models.cohere_asr_v2.encoder_cuda_graph import (
@@ -311,35 +303,12 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
     ) -> None:
         """Plan decode cross-attention from host encoder lengths, keeping the plan across steps."""
         del scheduler
-        if not self.reuse_decode_cross_attention_plan:
-            return
+        if self.reuse_decode_cross_attention_plan:
+            install_cohere_asr_v2_decode_cross_attention_plan_reuse(
+                model_runner.tp_worker.model_runner
+            )
         else:
             pass
-        sglang_runner = model_runner.tp_worker.model_runner
-        attn_backend = sglang_runner.attn_backend
-        graph_runner = sglang_runner.decode_cuda_graph_runner
-        if (
-            not isinstance(attn_backend, FlashInferAttnBackend)
-            or attn_backend.dispatch_reason != WrapperDispatch.CROSS_ATTENTION
-            or not isinstance(graph_runner, DecodeCudaGraphRunner)
-            or graph_runner.attn_backend is not attn_backend
-            or not graph_runner.is_encoder_decoder
-        ):
-            logger.info(
-                f"{self.model_name} decode cross-attention plan reuse needs "
-                "FlashInfer decode CUDA graphs; it stays off"
-            )
-        else:
-            metadata = CohereAsrV2DecodeAttentionMetadata(graph_runner)
-            attn_backend.indices_updater_decode = CohereAsrV2DecodeIndicesUpdater(
-                sglang_runner, attn_backend, metadata
-            )
-            graph_runner.can_run_graph = metadata.can_run_graph
-            sglang_runner.model.decode_attention_metadata = metadata
-            logger.info(
-                f"{self.model_name} decode cross-attention plans come from host "
-                "encoder lengths and are kept while the decode batch is unchanged"
-            )
 
     def extra_scheduler_callbacks(self) -> dict[str, Callable[[], None]]:
         if self.audio_encoder_service is None:

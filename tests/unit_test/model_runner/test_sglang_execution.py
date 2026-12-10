@@ -1,10 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.layers.attention.flashinfer_backend import (
+    FlashInferAttnBackend,
+    WrapperDispatch,
+)
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+from sglang.srt.model_executor.cuda_graph_buffer_registry import build_decode_registry
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.model_executor.forward_context import (
     ForwardContext,
@@ -22,15 +28,21 @@ from sglang.srt.model_executor.model_runner_components.cuda_graph_setup import (
 from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
+from sglang.srt.model_executor.runner.eager_runner import (
+    EagerRunner as NativeEagerRunner,
+)
+from sglang.srt.runtime_context import get_parallel
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from torch import nn
 
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
 from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
+    VERIFIED_CROSS_PLAN_COUNT,
     CohereAsrV2DecodeAttentionMetadata,
     CohereAsrV2DecodeIndicesUpdater,
 )
+from sglang_omni.models.cohere_asr_v2.engine_builder import CohereAsrV2EngineBuilder
 
 
 class FutureMap:
@@ -417,3 +429,236 @@ def test_cohere_decode_graph_check_reads_only_host_encoder_lengths() -> None:
     )
     assert graph_runner.is_encoder_decoder
     assert not metadata.can_run_graph(decode_batch([3, 0], torch.tensor([3, 0])))
+
+
+EAGER_MAX_TOKENS = 40
+
+
+@dataclasses.dataclass
+class EagerBatchInputs:
+    """The ForwardBatch fields the eager runner's input registry copies."""
+
+    batch_size: int
+    input_ids: torch.Tensor
+    positions: torch.Tensor
+    out_cache_loc: torch.Tensor
+    req_pool_indices: torch.Tensor
+    seq_lens: torch.Tensor
+    seq_lens_cpu: torch.Tensor
+    encoder_lens: torch.Tensor
+    mrope_positions: torch.Tensor | None = None
+
+
+def make_eager_batch(
+    encoder_lengths: list[int], tokens_per_request: int
+) -> EagerBatchInputs:
+    """One request per encoder length: a prefill of tokens_per_request tokens each, or a decode at one."""
+    request_count = len(encoder_lengths)
+    token_count = request_count * tokens_per_request
+    sequence_lengths = torch.full((request_count,), 9, dtype=torch.int64)
+    return EagerBatchInputs(
+        batch_size=request_count,
+        input_ids=torch.arange(token_count),
+        positions=torch.arange(token_count) % tokens_per_request,
+        out_cache_loc=torch.arange(token_count),
+        req_pool_indices=torch.arange(request_count) + 20,
+        seq_lens=sequence_lengths,
+        seq_lens_cpu=sequence_lengths.clone(),
+        encoder_lens=torch.tensor(encoder_lengths, dtype=torch.int32),
+    )
+
+
+def make_cohere_plan_reuse_runner(
+    *,
+    is_flashinfer: bool = True,
+    dispatch_reason: WrapperDispatch | None = WrapperDispatch.CROSS_ATTENTION,
+    has_decode_graphs: bool = True,
+    graph_shares_backend: bool = True,
+    is_encoder_decoder: bool = True,
+) -> SimpleNamespace:
+    """A Cohere SGLang runner: FlashInfer decode graphs beside an eager runner whose pooled encoder_lens buffer is theirs."""
+    graph_encoder_lengths = torch.full((8,), 7, dtype=torch.int32)
+    attn_backend = (
+        object.__new__(FlashInferAttnBackend) if is_flashinfer else SimpleNamespace()
+    )
+    attn_backend.dispatch_reason = dispatch_reason
+    attn_backend.indices_updater_decode = SimpleNamespace(name="upstream")
+    attn_backend.flashinfer_kv_cache_dtype = torch.bfloat16
+    attn_backend.kv_indptr = [torch.zeros(9, dtype=torch.int32) for _ in range(2)]
+    attn_backend.kv_last_page_len = torch.ones(8, dtype=torch.int32)
+    attn_backend._swa_kv_pool = None  # noqa: leading-underscore  # FlashInfer's
+    attn_backend._swa_space = None  # noqa: leading-underscore  # FlashInfer's
+    eager_runner = object.__new__(NativeEagerRunner)
+    eager_runner._eager_registry = (  # noqa: leading-underscore  # upstream attribute
+        build_decode_registry(
+            device=torch.device("cpu"),
+            max_bs=8,
+            max_num_token=EAGER_MAX_TOKENS,
+            seq_len_fill_value=0,
+            cache_loc_dtype=torch.int64,
+            is_encoder_decoder=True,
+            encoder_len_fill_value=7,
+            register_global_num_tokens=False,
+            share_pool=False,
+            source=SimpleNamespace(
+                input_ids=torch.zeros(EAGER_MAX_TOKENS, dtype=torch.int64),
+                positions=torch.zeros(EAGER_MAX_TOKENS, dtype=torch.int64),
+                out_cache_loc=torch.zeros(EAGER_MAX_TOKENS, dtype=torch.int64),
+                mrope_positions=torch.zeros(3, EAGER_MAX_TOKENS, dtype=torch.int64),
+                req_pool_indices=torch.zeros(8, dtype=torch.int64),
+                seq_lens=torch.zeros(8, dtype=torch.int64),
+                seq_lens_cpu=torch.zeros(8, dtype=torch.int64),
+                encoder_lens=graph_encoder_lengths,
+            ),
+        )
+    )
+    if has_decode_graphs:
+        graph_runner = object.__new__(DecodeCudaGraphRunner)
+        graph_runner.attn_backend = (
+            attn_backend
+            if graph_shares_backend
+            else object.__new__(FlashInferAttnBackend)
+        )
+        graph_runner.is_encoder_decoder = is_encoder_decoder
+        graph_runner.buffers = SimpleNamespace(encoder_lens=graph_encoder_lengths)
+    else:
+        graph_runner = eager_runner
+    return SimpleNamespace(
+        attn_backend=attn_backend,
+        decode_cuda_graph_runner=graph_runner,
+        eager_runner=eager_runner,
+        model=SimpleNamespace(decode_attention_metadata=None),
+        model_config=SimpleNamespace(
+            get_max_num_attention_heads=lambda: 8,
+            get_num_kv_heads=lambda attn_tp_size, attn_dcp_size: 8,
+            head_dim=128,
+        ),
+        dtype=torch.bfloat16,
+        sliding_window_size=None,
+    )
+
+
+def set_up_cohere_scheduler(
+    sglang_runner: SimpleNamespace, *, reuse_decode_cross_attention_plan: bool
+) -> None:
+    """The Cohere engine builder's post_scheduler_setup on this runner."""
+    builder = CohereAsrV2EngineBuilder(
+        max_running_requests=8,
+        stream_emit_interval_s=0.05,
+        enable_pre_lm_encoder=False,
+        pre_lm_max_batch_size=1,
+        pre_lm_max_batch_wait_ms=0.0,
+        enable_encoder_cuda_graph=False,
+        reuse_decode_cross_attention_plan=reuse_decode_cross_attention_plan,
+    )
+    # The decode indices updater reads the attention parallel widths when built.
+    with get_parallel().override(attn_tp_size=1, attn_dcp_size=1):
+        builder.post_scheduler_setup(
+            SimpleNamespace(),
+            SimpleNamespace(tp_worker=SimpleNamespace(model_runner=sglang_runner)),
+        )
+
+
+@pytest.mark.parametrize(
+    ("reuse_decode_cross_attention_plan", "runner_options", "installs"),
+    [
+        pytest.param(True, {}, True, id="flashinfer-decode-graphs"),
+        pytest.param(False, {}, False, id="flag-off"),
+        pytest.param(True, {"is_flashinfer": False}, False, id="other-backend"),
+        pytest.param(True, {"dispatch_reason": None}, False, id="one-wrapper"),
+        pytest.param(True, {"has_decode_graphs": False}, False, id="eager-decode"),
+        pytest.param(
+            True, {"graph_shares_backend": False}, False, id="graph-backend-differs"
+        ),
+        pytest.param(True, {"is_encoder_decoder": False}, False, id="decoder-only"),
+    ],
+)
+def test_cohere_engine_builder_reuses_cross_attention_plans_only_on_flashinfer_decode_graphs(
+    reuse_decode_cross_attention_plan: bool,
+    runner_options: dict[str, bool | WrapperDispatch | None],
+    installs: bool,
+) -> None:
+    """The flag installs plan reuse on FlashInfer cross-attention decode graphs and leaves every other runner untouched."""
+    sglang_runner = make_cohere_plan_reuse_runner(**runner_options)
+    upstream_updater = sglang_runner.attn_backend.indices_updater_decode
+    graph_runner = sglang_runner.decode_cuda_graph_runner
+
+    set_up_cohere_scheduler(
+        sglang_runner,
+        reuse_decode_cross_attention_plan=reuse_decode_cross_attention_plan,
+    )
+
+    updater = sglang_runner.attn_backend.indices_updater_decode
+    if installs:
+        assert isinstance(updater, CohereAsrV2DecodeIndicesUpdater)
+        assert updater.update == updater.update_cross_attention
+        assert sglang_runner.model.decode_attention_metadata is updater.metadata
+        assert graph_runner.can_run_graph == updater.metadata.can_run_graph
+        assert "load_batch" in vars(sglang_runner.eager_runner)
+    else:
+        assert updater is upstream_updater
+        assert sglang_runner.model.decode_attention_metadata is None
+        assert "can_run_graph" not in vars(graph_runner)
+        assert "load_batch" not in vars(sglang_runner.eager_runner)
+
+
+@pytest.mark.parametrize("verified_cross_plans", [0, VERIFIED_CROSS_PLAN_COUNT])
+def test_cohere_decode_replay_after_an_eager_forward_plans_the_rows_it_wrote(
+    verified_cross_plans: int,
+) -> None:
+    """An eager forward writes the decode graph's pooled encoder lengths, and the next replay plans its padded rows from them.
+
+    Four eagerly prefilled requests that all finish at their first token never join the running three, which replay bucket four again over a row the prefill wrote; an eager decode of five does the same. The replay raised while the first plans were still checked against the buffer and later planned that row from stale host lengths.
+    """
+    sglang_runner = make_cohere_plan_reuse_runner()
+    set_up_cohere_scheduler(sglang_runner, reuse_decode_cross_attention_plan=True)
+    updater = sglang_runner.attn_backend.indices_updater_decode
+    updater.metadata.verified_cross_plans = verified_cross_plans
+    recorder = CrossAttentionPlanRecorder()
+    updater.call_begin_forward = recorder
+    graph_encoder_lengths = sglang_runner.decode_cuda_graph_runner.buffers.encoder_lens
+    request_ids = ["a", "b", "c"]
+
+    replay_cohere_decode(updater, graph_encoder_lengths, request_ids, [3, 5, 9])
+    sglang_runner.eager_runner.load_batch(
+        make_eager_batch([11, 12, 13, 14], tokens_per_request=8)
+    )
+    updater.metadata.observe_forward(
+        SimpleNamespace(forward_mode=ForwardMode.EXTEND, spec_info=None)
+    )
+    replay_cohere_decode(updater, graph_encoder_lengths, request_ids, [3, 5, 9])
+    replay_cohere_decode(updater, graph_encoder_lengths, request_ids, [3, 5, 9])
+    eager_iteration_ids = object()
+    updater.metadata.observe_forward(
+        SimpleNamespace(
+            forward_mode=ForwardMode.DECODE,
+            spec_info=None,
+            iteration_ids=eager_iteration_ids,
+            rids=[*request_ids, "d", "e"],
+            encoder_lens_cpu=[3, 5, 9, 21, 22],
+        )
+    )
+    eager_batch = sglang_runner.eager_runner.load_batch(
+        make_eager_batch([3, 5, 9, 21, 22], tokens_per_request=1)
+    )
+    updater.update_cross_attention(
+        eager_batch.seq_lens,
+        eager_batch.seq_lens_cpu,
+        int(eager_batch.seq_lens_cpu.sum()),
+        [
+            SimpleNamespace(name="eager self", is_cuda_graph_enabled=False),
+            SimpleNamespace(name="eager cross", is_cuda_graph_enabled=False),
+        ],
+        eager_batch.encoder_lens,
+        None,
+        plan=eager_iteration_ids,
+        req_pool_indices=eager_batch.req_pool_indices,
+    )
+    replay_cohere_decode(updater, graph_encoder_lengths, request_ids, [3, 5, 9])
+
+    assert [plan for plan in recorder.plans if plan[0].endswith("cross")] == [
+        ("cross", [3, 5, 9, 7]),
+        ("cross", [3, 5, 9, 14]),
+        ("eager cross", [3, 5, 9, 21, 22]),
+        ("cross", [3, 5, 9, 21]),
+    ]
