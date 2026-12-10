@@ -903,6 +903,10 @@ python -m benchmarks.eval.benchmark_duplex_serving sweep \
 
 The options after `--` go unchanged to the `record` command of `benchmark_duplex_v15` (or `benchmark_duplex_v10` with `--dataset v1.0`); the sweep adds `--concurrency N` and `--output <output>/concurrency-N` for each level. It writes `serving.json`, `SERVING.md` and one run directory per level, and keeps going when a level has failed sessions, since those are part of the result. `report --run <run> --run <run> ... --output serving.json` builds the same table from runs that are already recorded.
 
+For an 8 kHz telephone-channel comparison, run the v1.5 sweep once with the default PCM and again in a separate output directory with `--input-channel g711-alaw --output-channel g711-alaw` after `--`. Use `g711-ulaw` for μ-law. The recorder applies the input channel before replay and sends the resulting 16 kHz PCM16 at the original cadence. The optional `output-phone-8k.wav` is a decoded 8 kHz PCM16 copy of the reconstructed playout after the G.711 round trip.
+
+The phone WAV is generated after recording. Use it to compare output audio quality. The existing serving metrics measure Realtime events and simulated PCM playout, with no telephone gateway, packet loss, or codec processing latency in the timing.
+
 Each level is one row:
 
 | Column | Meaning |
