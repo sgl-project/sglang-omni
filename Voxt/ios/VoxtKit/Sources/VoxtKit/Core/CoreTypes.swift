@@ -128,12 +128,57 @@ public struct ProcessResult: Codable, Equatable, Sendable {
 /// A recording for a remote speech service.
 public struct SpeechRequest: Codable, Equatable, Sendable {
     public var path: String
+    public var preset: String?
     public var endpoint: String?
     public var model: String?
     public var key: String?
+    public var appID: String?
     public var language: String?
     public var prompt: String?
     public var terms: [Term]?
+
+    public init(path: String, preset: String? = nil, endpoint: String? = nil, model: String? = nil,
+                key: String? = nil, appID: String? = nil, language: String? = nil, prompt: String? = nil,
+                terms: [Term]? = nil) {
+        self.path = path
+        self.preset = preset
+        self.endpoint = endpoint
+        self.model = model
+        self.key = key
+        self.appID = appID
+        self.language = language
+        self.prompt = prompt
+        self.terms = terms
+    }
+}
+
+/// A remote speech service setup for connection testing.
+public struct SpeechProvider: Codable, Equatable, Sendable {
+    public var preset: String
+    public var endpoint: String?
+    public var model: String?
+    public var key: String?
+    public var appID: String?
+
+    public init(preset: String, endpoint: String? = nil, model: String? = nil, key: String? = nil, appID: String? = nil) {
+        self.preset = preset
+        self.endpoint = endpoint
+        self.model = model
+        self.key = key
+        self.appID = appID
+    }
+}
+
+/// A remote speech service the settings offer.
+public struct SpeechPreset: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var endpoint: String?
+    public var models: [String]?
+    public var defaultModel: String?
+    public var keyOptional: Bool?
+    public var appID: Bool?
+    public var keyURL: String?
 }
 
 /// A remote speech service's text.

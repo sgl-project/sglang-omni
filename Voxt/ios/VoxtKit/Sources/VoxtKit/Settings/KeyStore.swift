@@ -11,6 +11,9 @@ public protocol KeyStore: Sendable {
 public enum KeyAccount {
     public static func languageModel(_ preset: String) -> String { "llm.\(preset)" }
     public static let speech = "asr.remote"
+    public static func speech(_ preset: String) -> String {
+        preset.isEmpty || preset == "openai" ? speech : "asr.\(preset)"
+    }
 }
 
 /// The keys in the device's Keychain (service "Voxt"), readable after the

@@ -105,6 +105,8 @@ import Testing
         try keys.setKey("", for: "llm.openai")
         #expect(keys.key("llm.openai") == nil)
         #expect(KeyAccount.speech == "asr.remote")
+        #expect(KeyAccount.speech("openai") == "asr.remote")
+        #expect(KeyAccount.speech("aliyun") == "asr.aliyun")
     }
 
     @Test func recognizerLocales() {
@@ -122,10 +124,82 @@ import Testing
         #expect(MicRecorder.level([0.0001]) == 0)
     }
 
+    @Test func configurationChangeGraceWindowRearmsInsteadOfInterrupting() {
+        final class MutableClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: TimeInterval
+            init(_ value: TimeInterval) { self.value = value }
+            var now: TimeInterval {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
+        }
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() { lock.withLock { value += 1 } }
+            var count: Int { lock.withLock { value } }
+        }
+
+        let clock = MutableClock(100.0)
+        let recorder = MicRecorder(clock: { clock.now })
+        let interrupts = Counter()
+        var recordingRearms = 0
+        var idleRearms = 0
+
+        // Idle: re-arms the held microphone rather than interrupting.
+        recorder.handleConfigurationChange(rearmRecording: { recordingRearms += 1 }, rearmIdle: { idleRearms += 1 })
+        #expect(idleRearms == 1 && recordingRearms == 0 && interrupts.count == 0)
+
+        // Start recording at t=100.0; route changes within startupRouteChangeGrace re-arm in place.
+        recorder.record(onLevel: { _ in }, onInterrupted: { interrupts.increment() })
+        clock.now = 100.2
+        recorder.handleConfigurationChange(rearmRecording: { recordingRearms += 1 }, rearmIdle: { idleRearms += 1 })
+        #expect(recordingRearms == 1 && interrupts.count == 0 && idleRearms == 1)
+
+        // Exact boundary (t=101.0) still re-arms; if re-arm throws, falls back to interrupting.
+        clock.now = 100.0 + MicRecorder.startupRouteChangeGrace
+        recorder.handleConfigurationChange(rearmRecording: { throw RecorderError.noInput }, rearmIdle: { idleRearms += 1 })
+        #expect(interrupts.count == 1 && idleRearms == 1)
+
+        // After the grace window, a route change interrupts without re-arming the recording.
+        clock.now = 100.0 + MicRecorder.startupRouteChangeGrace + 0.01
+        recorder.handleConfigurationChange(rearmRecording: { recordingRearms += 1 }, rearmIdle: { idleRearms += 1 })
+        #expect(recordingRearms == 1 && interrupts.count == 2 && idleRearms == 1)
+
+        // After stop(), recording state is cleared and configuration changes only re-arm idle.
+        _ = recorder.stop()
+        recorder.handleConfigurationChange(rearmRecording: { recordingRearms += 1 }, rearmIdle: { idleRearms += 1 })
+        #expect(idleRearms == 2 && recordingRearms == 1 && interrupts.count == 2)
+    }
+
+    @Test func configurationChangeActionBoundaries() {
+        #expect(MicRecorder.configurationChangeAction(running: false, startedAt: 10, now: 10.1) == .rearmHeld)
+        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: nil, now: 10.1) == .interruptRecording)
+        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 9.9) == .interruptRecording)
+        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 10.0) == .rearmRecording)
+        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 11.0) == .rearmRecording)
+        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 11.01) == .interruptRecording)
+    }
+
     @Test func remoteEngineSendsTheWAVThroughTheCore() async throws {
         let core = FakeCore()
-        let engine = RemoteSpeechEngine(core: core, endpoint: "", model: "", key: "k", scratch: scratchDirectory())
-        let text = try await engine.transcribe(SpeechInput(recording: Recording(samples: [0, 0]), language: "en", terms: []))
+        let keys = MemoryKeyStore([KeyAccount.speech("aliyun"): "sk-aliyun"])
+        var settings = AppSettings()
+        settings.speech.engine = .remote
+        settings.speech.preset = "aliyun"
+        settings.speech.endpoint = "https://dashscope-intl.aliyuncs.com"
+        settings.speech.model = "qwen3-asr-flash-realtime"
+        settings.speech.appID = "app-1"
+        let provider = settings.speech.provider(keys: keys)
+        #expect(provider == SpeechProvider(preset: "aliyun", endpoint: "https://dashscope-intl.aliyuncs.com",
+                                           model: "qwen3-asr-flash-realtime", key: "sk-aliyun", appID: "app-1"))
+        let engine = SessionEnvironment.speechEngine(core: core, scratch: scratchDirectory())(settings, keys)
+        let text = try await engine.transcribe(SpeechInput(recording: Recording(samples: [0, 0]), language: "zh", terms: []))
         #expect(text == "remote")
+        let req = try #require(core.speechRequests.last)
+        #expect(req.preset == "aliyun" && req.endpoint == "https://dashscope-intl.aliyuncs.com"
+                && req.model == "qwen3-asr-flash-realtime" && req.key == "sk-aliyun"
+                && req.appID == "app-1" && req.language == "zh")
     }
 }

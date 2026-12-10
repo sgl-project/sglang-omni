@@ -16,6 +16,8 @@ let package = Package(
     products: [
         .library(name: "VoxtKit", targets: ["VoxtKit"]),
         .library(name: "VoxtUI", targets: ["VoxtUI"]),
+        // The keyboard extension's: no Go core, to stay small.
+        .library(name: "VoxtKeyboard", targets: ["VoxtKeyboard"]),
     ],
     targets: [
         .target(
@@ -28,8 +30,10 @@ let package = Package(
                 .unsafeFlags(["-L", macLibraries], .when(platforms: [.macOS])),
             ]
         ),
-        .target(name: "VoxtKit", dependencies: ["CVoxtCore"]),
-        .target(name: "VoxtUI", dependencies: ["VoxtKit"], resources: [.process("Resources")]),
-        .testTarget(name: "VoxtKitTests", dependencies: ["VoxtKit", "VoxtUI"]),
+        .target(name: "VoxtBridge"),
+        .target(name: "VoxtKit", dependencies: ["CVoxtCore", "VoxtBridge"]),
+        .target(name: "VoxtUI", dependencies: ["VoxtKit", "VoxtBridge"], resources: [.process("Resources")]),
+        .target(name: "VoxtKeyboard", dependencies: ["VoxtBridge"], resources: [.process("Resources")]),
+        .testTarget(name: "VoxtKitTests", dependencies: ["VoxtKit", "VoxtUI", "VoxtBridge", "VoxtKeyboard"]),
     ]
 )

@@ -48,6 +48,7 @@ struct HistoryView: View {
 
 struct HistoryDetail: View {
     var entry: HistoryEntry
+    @Environment(\.locale) private var locale
 
     var body: some View {
         List {
@@ -77,7 +78,7 @@ struct HistoryDetail: View {
             }
             Section {
                 LabeledContent(L("Feature"), value: entry.feature.label)
-                LabeledContent(L("Date"), value: entry.date.formatted(date: .abbreviated, time: .shortened))
+                LabeledContent(L("Date"), value: entry.date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)))
                 LabeledContent(L("Duration"), value: L("%.1f s", entry.seconds))
             }
         }
