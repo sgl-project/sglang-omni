@@ -316,6 +316,21 @@ On NPU the reference audio for voice cloning is decoded through the soundfile
 fallback because torchcodec is not usable in NPU images. Validated on Ascend
 910 / CANN 9.1.0 / torch 2.10 / torch_npu 2.10.0.post6 / SGLang 0.5.22.
 
+### FireRedTTS3
+
+FireRedTTS3 runs on Ascend NPU with its NPU pipeline configuration:
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path FireRedTeam/FireRedTTS3-Base-HF \
+  --model-name FireRedTTS3-Base \
+  --config examples/configs/firered_tts3_base_npu.yaml \
+  --port 8000
+```
+
+The configuration colocates the reference encoder, talker and vocoder on one card with SGLang's `ascend` attention backend, serves one request at a time. For the Instruct checkpoint, use `examples/configs/firered_tts3_instruct_npu.yaml` with `--model-name FireRedTTS3-Instruct`. Validated on Ascend
+910 / CANN 9.1.0 / torch 2.10 / torch_npu 2.10.0.post4 / SGLang 0.5.23.
+
 ### MiniMax-Music3
 
 See the [MiniMax Music 3 cookbook](../cookbook/minimax_music3.md#ascend-npu) for the Ascend NPU launch command.

@@ -21,7 +21,10 @@ from sglang_omni.cli.config import resolve_sources
 from sglang_omni.client.client import Client
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.resolver import ConfigResolver
-from sglang_omni.config.runtime import resolve_stage_typed_kwargs
+from sglang_omni.config.runtime import (
+    resolve_stage_factory_args,
+    resolve_stage_typed_kwargs,
+)
 from sglang_omni.config.sources import patches_from_shared_block
 from sglang_omni.models.firered_tts3.config import FireRedTTS3PipelineConfig
 from sglang_omni.models.firered_tts3.engine_builder import FireRedTTS3EngineBuilder
@@ -95,6 +98,72 @@ def test_example_config_selects_pipeline_without_local_checkpoint(
         default_model="tts"
     )
     assert validator.supports_dual_stream is (variant == "speaker")
+
+
+@pytest.mark.parametrize(
+    "variant,expected_model_path",
+    [
+        ("base", "FireRedTeam/FireRedTTS3-Base-HF"),
+        ("instruct", "FireRedTeam/FireRedTTS3-Instruct-HF"),
+    ],
+)
+def test_npu_example_config_resolves_single_device_eager_pipeline(
+    variant: FireRedTTS3Variant,
+    expected_model_path: str,
+) -> None:
+    """Ascend examples must select eager execution and size vocoder slots for the talker."""
+    config_path = (
+        Path(__file__).resolve().parents[3]
+        / "examples"
+        / "configs"
+        / f"firered_tts3_{variant}_npu.yaml"
+    )
+    with mock.patch(
+        "sglang_omni.models.firered_tts3.config.load_checkpoint_hf_config",
+        return_value=None,
+    ):
+        manager = ConfigManager.from_file(str(config_path))
+        pipeline = manager.config
+        concurrent_pipeline = manager.merge_config(
+            {"talker.engine.max_running_requests": 2}
+        )
+
+    assert isinstance(pipeline, FireRedTTS3PipelineConfig)
+    assert pipeline.variant == variant
+    assert pipeline.model_path == expected_model_path
+
+    reference = resolve_stage_factory_args(
+        pipeline.stage_named("reference_encode"), pipeline
+    )
+    talker_stage = pipeline.stage_named("talker")
+    talker = resolve_stage_factory_args(talker_stage, pipeline)
+    vocoder = resolve_stage_factory_args(pipeline.stage_named("vocoder"), pipeline)
+
+    assert reference["gpu_id"] == talker["gpu_id"] == vocoder["gpu_id"] == 0
+    assert talker_stage.tp_size == 1
+    assert talker["precision"] == "bfloat16"
+    assert talker["flow_mode"] == "fp32"
+    assert talker["flow_cuda_graph"] is False
+    assert talker["enable_async_decode"] is False
+
+    engine = talker["server_args_overrides"]
+    assert isinstance(engine, dict)
+    assert engine["attention_backend"] == "ascend"
+    assert engine["sampling_backend"] == "pytorch"
+    assert engine["disable_cuda_graph"] is True
+    assert engine["enable_torch_compile"] is False
+    assert engine["disable_overlap_schedule"] is True
+    assert engine["max_running_requests"] == vocoder["stream_slots"] == 1
+
+    assert vocoder["max_batch_size"] == 1
+    assert vocoder["separate_decode_stream"] is False
+    assert vocoder["incremental_cuda_graph"] is False
+    assert vocoder["cold_cuda_graph"] is False
+
+    concurrent_vocoder = resolve_stage_factory_args(
+        concurrent_pipeline.stage_named("vocoder"), concurrent_pipeline
+    )
+    assert concurrent_vocoder["stream_slots"] == 2
 
 
 @pytest.mark.parametrize(
