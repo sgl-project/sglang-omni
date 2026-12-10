@@ -55,6 +55,17 @@ def test_registry_and_stage_factory_accept_the_pipeline_defaults() -> None:
     )
 
 
+def test_pipeline_builds_requests_off_the_scheduler_thread() -> None:
+    """Request builds run on worker threads and decode runs one step ahead by default."""
+    config = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    )
+    typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
+    assert typed_kwargs["request_build_max_workers"] > 1
+    assert typed_kwargs["early_request_builds"] is True
+    assert typed_kwargs["enable_async_decode"] is True
+
+
 def test_native_clip_limit_matches_the_feature_extractor() -> None:
     """Chunks the route cuts must stay whole in the feature extractor (processor_config.json: 35 s, 5 s)."""
     feature_extractor = CohereAsrFeatureExtractor(
