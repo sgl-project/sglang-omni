@@ -43,7 +43,7 @@ class ServiceProcesses:
         self.services = services
         self.service_startup_policy = service_startup_policy
         self.started: list[tuple[ServiceConfig, subprocess.Popen[bytes]]] = []
-        self.ready_pids: set[int] = set()
+        self.ready_processes: set[subprocess.Popen[bytes]] = set()
 
     async def __aenter__(self) -> "ServiceProcesses":
         if not self.services:
@@ -120,6 +120,14 @@ class ServiceProcesses:
             for service_index in range(len(self.services))
         ]
         if self.service_startup_policy == "sequential":
+            return sequential
+        else:
+            pass
+        caller_visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        if caller_visible is not None and not all(
+            device.isascii() and device.isdecimal()
+            for device in map(str.strip, caller_visible.split(","))
+        ):
             return sequential
         else:
             pass
@@ -212,12 +220,12 @@ class ServiceProcesses:
                 )
             else:
                 await asyncio.sleep(POLL_INTERVAL_S)
-        self.ready_pids.add(process.pid)
+        self.ready_processes.add(process)
         logger.info("service %r serving on :%d", service.name, service.port)
 
     def check_ready_processes(self) -> None:
         for service, process in self.started:
-            if process.pid in self.ready_pids and process.poll() is not None:
+            if process in self.ready_processes and process.poll() is not None:
                 raise RuntimeError(
                     f"service {service.name!r} exited with code {process.returncode}"
                 )
@@ -256,4 +264,4 @@ class ServiceProcesses:
                     pass
                 await asyncio.to_thread(process.wait)
         self.started = []
-        self.ready_pids.clear()
+        self.ready_processes.clear()

@@ -345,6 +345,24 @@ async def test_gpu_aware_startup_waits_for_all_overlapping_predecessors(
         ("gpu_aware", {}, (("0", None), ("MIG-GPU-abcd/1/0", None)), False),
         ("gpu_aware", {}, (("0,,1", None), ("2", None)), False),
         ("gpu_aware", {}, (("0", None), ("", None)), False),
+        (
+            "gpu_aware",
+            {"CUDA_VISIBLE_DEVICES": ""},
+            (("0", None), ("1", None)),
+            False,
+        ),
+        (
+            "gpu_aware",
+            {"CUDA_VISIBLE_DEVICES": "2,,5"},
+            (("0", None), ("1", None)),
+            False,
+        ),
+        (
+            "gpu_aware",
+            {"CUDA_VISIBLE_DEVICES": "0,-1,1"},
+            (("0", None), ("2", None)),
+            False,
+        ),
         ("gpu_aware", {}, (("-1", None), ("1", None)), False),
         ("gpu_aware", {}, (("0", "FASTEST_FIRST"), ("1", "PCI_BUS_ID")), False),
         ("gpu_aware", {}, (("0", "OTHER"), ("1", "OTHER")), False),
@@ -491,7 +509,7 @@ async def test_ready_owned_service_exit_fails_while_another_service_starts(
     async def controlled_start(service: ServiceConfig) -> None:
         if service.name == "chat":
             manager.started.append((service, chat))
-            manager.ready_pids.add(chat.pid)
+            manager.ready_processes.add(chat)
         else:
             manager.started.append((service, asr))
             asr_started.set()
@@ -526,7 +544,7 @@ async def test_cancellation_during_startup_finalization_cleans_owned_processes(
     async def controlled_start(service: ServiceConfig) -> None:
         process = processes[service.name]
         manager.started.append((service, process))
-        manager.ready_pids.add(process.pid)
+        manager.ready_processes.add(process)
 
     async def blocked_watcher() -> None:
         try:
@@ -544,7 +562,10 @@ async def test_cancellation_during_startup_finalization_cleans_owned_processes(
         async with startup_task(manager) as startup:
             try:
                 await watcher_finalizing.wait()
-                assert manager.ready_pids == {301, 302}
+                assert manager.ready_processes == {
+                    processes["a"],
+                    processes["b"],
+                }
                 assert not startup.done()
                 startup.cancel()
                 release_watcher.set()
@@ -553,7 +574,7 @@ async def test_cancellation_during_startup_finalization_cleans_owned_processes(
                 assert watcher_finished.is_set()
                 assert killed_groups == {301, 302}
                 assert manager.started == []
-                assert manager.ready_pids == set()
+                assert manager.ready_processes == set()
             finally:
                 release_watcher.set()
 
@@ -574,6 +595,6 @@ async def test_start_rejects_process_exit_after_ready_probe(
 
     with pytest.raises(RuntimeError, match="'exited' exited with code 4 before"):
         await asyncio.wait_for(manager.start(service), timeout=5)
-    assert process.pid not in manager.ready_pids
+    assert process not in manager.ready_processes
     await manager.stop()
     assert manager.started == []
