@@ -1672,6 +1672,79 @@ def test_a_lookahead_resolve_skips_rows_finished_or_retracted_since_launch() -> 
     assert streamed_message_counts() == [1, 0, 0, 0]
 
 
+@pytest.mark.accelerator
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "finished",
+        "retracted",
+        "accepted",
+        "later_draw",
+        "reseed",
+        "multiple_slots",
+        "later_launch",
+    ],
+)
+def test_discarded_lookahead_preserves_the_next_single_stream_draw(
+    outcome: str,
+) -> None:
+    """A discarded lookahead used to shift sampling for every later request."""
+    if not torch.cuda.is_available():
+        pytest.skip("requires a CUDA generator")
+    else:
+        pass
+    slot_count = 2 if outcome == "multiple_slots" else 1
+    decode = decode_runner(row_count=slot_count)
+    requests = decoding_scheduler_requests(decode, [3])
+    request = request_data_of(requests[0]).req
+    assert request is not None
+    decode.forward.next_frames = [[90, 1, 1, 1, 1]]
+    decode.worker.model_runner.model.audio_decoder = SimpleNamespace(
+        sampler=None, reference_sampling_fallback=None, fused_frame_embeddings=False
+    )
+    device = torch.device("cuda", 0)
+    with patch.object(current_platform, "get_device", return_value=device):
+        runner = SuppliedBatchRunner(decode.worker, SGLangOutputProcessor())
+    runner.bind_execution_bridge(decode.execution_bridge)
+    runner.host_staging_buffers = unpinned_buffer_pair((slot_count, FRAME_WIDTH))
+
+    def sample_forward(
+        forward_batch: ForwardBatch,
+    ) -> sglang_model_runner.ModelRunnerOutput:
+        torch.empty(4096, device=device).exponential_()
+        return decode.forward(forward_batch)
+
+    decode.worker.model_runner.forward = sample_forward
+    with torch.random.fork_rng(devices=[0]):
+        generator = torch.cuda.default_generators[0]
+        generator.manual_seed(123)
+        before = generator.get_state()
+        pending = launched_step(runner, requests)
+        assert not torch.equal(before, generator.get_state())
+        if outcome == "later_launch":
+            launched_step(runner, requests)
+        else:
+            pass
+        if outcome == "retracted":
+            request.is_retracted = True
+        elif outcome != "accepted":
+            request.finished_reason = FINISH_MATCHED_TOKEN(matched=EOS_TOKEN_ID)
+        else:
+            pass
+        if outcome == "later_draw":
+            torch.rand(1, device=device)
+        elif outcome == "reseed":
+            generator.manual_seed(456)
+            torch.empty(4096, device=device).exponential_()
+        else:
+            pass
+        expected = (
+            before if outcome in ("finished", "retracted") else generator.get_state()
+        )
+        runner.execute_resolve(pending)
+        assert torch.equal(generator.get_state(), expected)
+
+
 def test_the_first_decode_after_a_prefill_reads_what_the_history_gives() -> None:
     decode = decode_runner(row_count=4)
     requests = prompted_requests([3, 5])
