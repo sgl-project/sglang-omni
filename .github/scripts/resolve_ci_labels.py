@@ -178,7 +178,7 @@ CI_STAGES: tuple[CiStage, ...] = (
     CiStage(
         name="npu",
         label="run-npu-ci",
-        workflow="NPU Model CI",
+        workflow="NPU CI",
         runs_pr_test=True,
         preset_by_model_label={},
         random_presets=(),

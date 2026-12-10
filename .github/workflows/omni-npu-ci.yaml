@@ -1,8 +1,8 @@
-name: NPU Model CI
+name: NPU CI
 run-name: >-
   ${{ github.event_name == 'pull_request_target'
-      && format('NPU Model CI (PR #{0} @ {1})', github.event.pull_request.number, github.event.pull_request.head.sha)
-      || format('NPU Model CI ({0})', github.ref_name) }}
+      && format('NPU CI (PR #{0} @ {1})', github.event.pull_request.number, github.event.pull_request.head.sha)
+      || format('NPU CI ({0})', github.ref_name) }}
 
 on:
   pull_request_target:
@@ -292,7 +292,7 @@ jobs:
           retention-days: 7
 
   status:
-    name: NPU Model CI Status
+    name: NPU CI Status
     if: always()
     needs: [check-changes, preflight, models]
     runs-on: ubuntu-latest

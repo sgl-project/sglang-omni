@@ -56,7 +56,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Omni CI: Duplex | H100 | Full-Duplex-Bench v1.0 and v1.5 on three interaction strategies: native full duplex (MiniCPM-o 4.5), turn based (Qwen3-Omni with server VAD) and cascaded (Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS Base cloning one Vivian recording). Each gates turn taking, overlap behavior, latency and listening quality against its own baseline | `run-native-duplex`, `run-turn-based-duplex` or `run-cascaded-duplex` |
 | CPU CI | Intel Xeon (`intel-omni-spr`) | Job `intel-cpu-ci (unit_test/cpu)`: `pytest tests/unit_test/cpu/` | `run-intel-cpu-ci` |
 | XPU CI | Intel GPU (`intel-omni-bmg`) | Intel GPU device layer tests | `run-intel-xpu-ci` |
-| NPU Model CI | Ascend A2 (`linux-aarch64-a2-sglang-omni-fed-2`) | Qwen3-TTS CustomVoice and Qwen3-ASR serving tests | `run-npu-ci` |
+| NPU CI | Ascend A2 (`linux-aarch64-a2-sglang-omni-fed-2`) | Qwen3-TTS CustomVoice and Qwen3-ASR serving tests | `run-npu-ci` |
 | Mac CI | GitHub macOS | MLX native runtime build and protocol, the Voxt helper's Swift tests and headless end-to-end tests | `run-mac-ci` |
 
 The Omni CI stages are the core of the project's CI: they serve the main ASR, TTS and omni models end to end on H100 and gate their accuracy and speed.
@@ -203,13 +203,13 @@ The stage label is `run-intel-xpu-ci`.
 
 With `run-intel-xpu-ci`, a model label also runs that model's tests on the Intel GPU when `XPU_TEST_PATH_BY_MODEL_LABEL` in `.github/scripts/resolve_ci_labels.py` lists it. `run-qwen3-asr-1.7b` runs `tests/unit_test/qwen3_asr/`, so `/tag-and-rerun-ci intel-xpu qwen3-asr` tests Qwen3-ASR on H100 with SeedTTS ASR and on the Intel GPU with its unit tests. A model label without `run-intel-xpu-ci` runs only its H100 jobs. A new entry also belongs in the workflow's `xpu` filter, or a pull request that changes only that model's tests skips XPU CI.
 
-### NPU Model CI
+### NPU CI
 
-NPU Model CI resolves the SWR `main-cann9.1.0-910b` image to a digest during preflight and uses that same image for both model jobs. Preflight checks the ARM64/910B metadata and compares `.dockerignore`, `docker/npu.Dockerfile`, `pyproject_npu.toml` and `scripts/npu/` against the image's recorded source commit. A dependency-changing PR needs a matching 910B test image published through Release Docker Images (NPU); set `NPU_CI_IMAGE` in the workflow to that image. CI does not publish PR images or upgrade the NPU runtime.
+NPU CI resolves the SWR `main-cann9.1.0-910b` image to a digest during preflight and uses that same image for both model jobs. Preflight checks the ARM64/910B metadata and compares `.dockerignore`, `docker/npu.Dockerfile`, `pyproject_npu.toml` and `scripts/npu/` against the image's recorded source commit. A dependency-changing PR needs a matching 910B test image published through Release Docker Images (NPU); set `NPU_CI_IMAGE` in the workflow to that image. CI does not publish PR images or upgrade the NPU runtime.
 
 The two jobs run serially on A2 using the checked-out Omni source. Qwen3-TTS-12Hz-0.6B-CustomVoice generates all 1,088 English SeedTTS samples in each mode, streaming and non-streaming. Small requests cover streaming PCM and recovery after an invalid request. Qwen3-ASR-1.7B transcribes the full English and Chinese splits using the shared ASR benchmark and error-rate thresholds. Official audio samples cover streaming, concurrent requests and error recovery. Both jobs upload benchmark results and server logs.
 
-The stage label is `run-npu-ci`. It selects both models, with no model labels or random model selection. Changes to source, tests, benchmarks, serving configurations, NPU installation or shared CI gates select the path filter. On pull requests, the base workflow checks CI approval before the A2 runner checks out and verifies the approved head SHA. When the paths are untouched or NPU is not selected, the model jobs skip and `NPU Model CI Status` succeeds; gate or test failures and cancellations still fail it.
+The stage label is `run-npu-ci`. It selects both models, with no model labels or random model selection. Changes to source, tests, benchmarks, serving configurations, NPU installation or shared CI gates select the path filter. On pull requests, the base workflow checks CI approval before the A2 runner checks out and verifies the approved head SHA. When the paths are untouched or NPU is not selected, the model jobs skip and `NPU CI Status` succeeds; gate or test failures and cancellations still fail it.
 
 Hardware jobs use the `npu-ci` environment and serialize access to the runner's devices, with `queue: max` retaining up to 100 pending jobs across runs. The job container needs the allocated NPU, host driver libraries and both local model directories mounted under `/root/.cache/modelscope/hub/models/Qwen/`. Manual dispatch and the daily 00:00 Beijing-time run execute both models without PR labels; any required environment approval still applies.
 
@@ -261,7 +261,7 @@ The table is for a pull request that is not MLX-only and lists only the self-hos
 
 ## Label changes, re-runs and manual runs
 
-Adding a label manually, CI or not, starts a new run of Omni CI (unless the pull request is MLX-only), CPU CI, XPU CI, NPU Model CI and Mac CI (when its paths match) and cancels the run of the same workflow in progress, so the new label set takes effect at once. Models that no label pins are drawn again in the new run.
+Adding a label manually, CI or not, starts a new run of Omni CI (unless the pull request is MLX-only), CPU CI, XPU CI, NPU CI and Mac CI (when its paths match) and cancels the run of the same workflow in progress, so the new label set takes effect at once. Models that no label pins are drawn again in the new run.
 
 Removing a label cancels only the workflows that the remaining labels no longer select. Removing `run-mac-ci` while `run-tts-ci` stays cancels Mac CI and leaves Omni CI running. Removing `run-tts-ci` while `run-mac-ci` stays cancels Omni CI and leaves Mac CI running. Removing the last stage label cancels Omni CI, CPU CI, XPU CI and Mac CI, unless a model label remains: it still selects the jobs that test its model, so Omni CI keeps running. `run-lint-only` does not keep any of them. A run that is still selected keeps the stages and models it resolved when it started; push again or re-run all jobs to pick up the change.
 
@@ -274,7 +274,7 @@ gh workflow run omni-ci.yaml --ref <branch> \
   -f ci_labels="run-tts-ci run-moss-tts-local-transformer-v1.5"
 ```
 
-Manual runs of CPU CI, XPU CI, NPU Model CI and Mac CI ignore labels and always run their tests, and so does the run of Mac CI that Voxt Nightly starts each night.
+Manual runs of CPU CI, XPU CI, NPU CI and Mac CI ignore labels and always run their tests, and so does the run of Mac CI that Voxt Nightly starts each night.
 
 Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more short targets. The command adds each target's labels, then re-runs the selected workflows:
 
