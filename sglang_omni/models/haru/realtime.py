@@ -139,7 +139,8 @@ class HaruOutput:
         else:
             pass
         if self.quiet_frames == TURN_END_QUIET_FRAMES:
-            events.extend(self.finish("completed", "stop"))
+            # note (Haoling Pu): The audio stream goes on in the next response, so `pause` tells a client to keep playing what it has buffered.
+            events.extend(self.finish("completed", "pause"))
         else:
             pass
         return events

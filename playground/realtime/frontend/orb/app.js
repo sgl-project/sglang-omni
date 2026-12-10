@@ -381,6 +381,7 @@ function pcm16ToFloat(bytes, sourceRate, targetRate) {
 function sessionListeners(activeSession) {
   let boundPlaybackNode = null;
   let lastResponseId = null;
+  let afterPause = false;
   let skippedMs = 0;
   return {
     state: (state) => {
@@ -423,7 +424,7 @@ function sessionListeners(activeSession) {
       }
       playbackNode.port.postMessage({ type: "push", samples, responseId }, [samples.buffer]);
     },
-    response: ({ open, id, status, stopConfirmed }) => {
+    response: ({ open, id, status, reason, stopConfirmed }) => {
       // Only the server's cancelled response.done confirms a stop.
       if (stopConfirmed) stoppedAt = performance.now();
       awaitingAudio = open;
@@ -437,8 +438,10 @@ function sessionListeners(activeSession) {
         else playbackNode.port.postMessage({ type: "flush" });
       }
       // A new answer means whatever is still queued belongs to the previous one.
-      if (open && playbackNode && !activeSession.turnBased) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 0.5) });
+      // note (Haoling Pu): After a response that ended on a pause the model's audio goes on in the next one, so what is queued still plays.
+      if (open && playbackNode && !activeSession.turnBased && !afterPause) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 0.5) });
       if (open) lastResponseId = id;
+      afterPause = !open && status === "completed" && reason === "pause";
       renderTranscript();
     },
     text: renderTranscript,

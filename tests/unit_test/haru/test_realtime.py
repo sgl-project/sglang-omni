@@ -190,6 +190,7 @@ def test_a_response_ends_once_haru_has_been_quiet_for_2_s_after_speaking() -> No
     haru_output = HaruOutput()
     speech_pcm = (10 * QUIET_FRAME_RMS).to_bytes(2, "little") * INPUT_FRAME_SAMPLES
     quiet_pcm = (QUIET_FRAME_RMS - 1).to_bytes(2, "little") * INPUT_FRAME_SAMPLES
+    finished: list[ResponseFinished] = []
 
     def frame(pcm: bytes, text: str = "") -> list[str]:
         events = haru_output(
@@ -202,6 +203,9 @@ def test_a_response_ends_once_haru_has_been_quiet_for_2_s_after_speaking() -> No
                 duration_ms=0.0,
                 payload={"pcm": pcm, "text": text},
             )
+        )
+        finished.extend(
+            event for event in events if isinstance(event, ResponseFinished)
         )
         return [type(event).__name__ for event in events]
 
@@ -223,6 +227,9 @@ def test_a_response_ends_once_haru_has_been_quiet_for_2_s_after_speaking() -> No
         "TextFinished",
         "AudioFinished",
         "ResponseFinished",
+    ]
+    assert [(event.status, event.reason, event.text) for event in finished] == [
+        ("completed", "pause", "Hi, how are you?")
     ]
     # The next response stays open through quiet audio until Haru speaks again.
     assert frame(quiet_pcm) == ["ResponseStarted", "AudioDelta"]
