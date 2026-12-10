@@ -39,11 +39,18 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				state.Collapsed = host.overlayUI.collapsed
 				state.ShowExpanded = state.ShowExpanded && !state.Collapsed
 				if state.Visible {
-					model := meetingOverlayLayoutModel(state, host.overlayUI.menu)
+					model := meetingOverlayLayoutModel(state, host.overlayMenu())
 					meetingOverlayView(c, state, model, host, &host.overlayUI, meetingOverlayAnimation{}, host.faceStyle(model))
 				}
 			case "session-overlay":
 				sessionDemoOverlayView(c, host)
+			case "meeting-ask":
+				state := *fixture.state.Ask
+				state.Compact, state.MenuOpen = host.askUI.compact, host.askUI.menu && !host.askUI.compact
+				model := meetingAskLayoutModel(state)
+				ui.Box(c).Size(float32(model.Width), float32(model.Height)).Children(func() {
+					meetingAskView(c, state, host, meetingOverlayFaceStyle{radius: meetingAskRadius, alpha: 1, dark: host.overlayLook.Dark})
+				})
 			case "start":
 				ui.Column(c).Padding(24).Children(func() {
 					fillCard(c).Padding(16).Children(func() {
@@ -118,19 +125,9 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				modelAssignmentDialog(c, state.Assignment, host, &host.modelsUI.assign)
 			case "feature":
 				state := host.featureViewState(fixture.state.Feature)
-				columnPageHeader(c, state.Title, nil)
-				ui.Scroll(c.Key(state.Prefix + "-scroll")).Grow(1).MinHeight(0).Children(func() {
-					pageColumn(c).Gap(px(c.Theme(), sp3)).Children(func() {
-						featureSettings(c, &state, host, &host.feature.local, host)
-					})
-				})
+				featurePage(c, &state, host, &host.feature.local, host)
 			case "settings":
-				state := *fixture.state.Settings
-				if state.Feature != nil {
-					feature := host.featureViewState(state.Feature)
-					state.Feature = &feature
-				}
-				settingsDialog(c, state, host, host.settingsDialogUI, host)
+				settingsDialog(c, *fixture.state.Settings, host, host.settingsDialogUI)
 			case "meeting-settings":
 				dialogFrame(c, "mt-set", &host.pageUI.setOpen, i18n.T("Meeting settings"), "", 560, func() {
 					state := *fixture.state.MeetingSettings

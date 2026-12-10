@@ -33,12 +33,25 @@ func TestSettingsSectionNavigation(t *testing.T) {
 func TestOverlayStyleSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/overlay")
+	// wall 181: Overlay style is part of Appearance, one page with one theme.
+	if p := a.setRouter.Path(); p != "/appearance" {
+		t.Fatalf("/settings/overlay opened %q, want Appearance", p)
+	}
+	if !has(tt, i18n.T("Theme")) {
+		t.Fatalf("Appearance's theme is not on the page with the overlay style: %q", firstTexts(tt))
+	}
+	for _, s := range settingsSections() {
+		if s.id == "overlay" {
+			t.Fatal("Overlay style is still a section of its own")
+		}
+	}
 	if !has(tt, "Preview") {
 		t.Fatalf("section: %q", firstTexts(tt))
 	}
 	if _, ok := tt.Find("Preview of the overlay"); !ok {
 		t.Error("no preview")
 	}
+	scrollSettingsToText(tt, "Top centre")
 	click(t, tt, "Top centre")
 	if o := a.settings.Get().Overlay; o.Position != "top" || o.Opacity != settings.DefaultOpacity || o.Margin != 96 || o.ShowTime {
 		t.Fatalf("top: %+v", o)
@@ -63,6 +76,14 @@ func TestOverlayStyleSettings(t *testing.T) {
 	a.overlayEdited()
 	if o := a.settings.Get().Overlay; !o.ShowTime || !has(tt, "0:07") {
 		t.Errorf("show time: %+v", o)
+	}
+	// Alignment: centred by default, Left saved and kept by later edits.
+	scrollSettingsToText(tt, i18n.T("Left"))
+	click(t, tt, i18n.T("Left"))
+	a.settingsForm.ovStyle.showTime = false
+	a.overlayEdited()
+	if o := a.settings.Get().Overlay; o.Align != settings.AlignLeft {
+		t.Errorf("align after Left and another edit: %q", o.Align)
 	}
 	// A change saved elsewhere reaches the form.
 	a.updateSettings(func(s *settings.Settings) { s.Overlay.Radius = 8 })
@@ -94,12 +115,12 @@ func TestShortcutsSettings(t *testing.T) {
 	// bottom; with taller fonts (Linux CI) it is below the window.
 	scrollToText(tt, "Paste the last result ⌃⌥V")
 	click(t, tt, "Paste the last result ⌃⌥V")
-	if !a.settingsOpen || a.shownPath() != "/settings/transcribe" {
+	if a.settingsOpen || a.shownPath() != "/transcribe" {
 		t.Fatalf("row click: %v %s", a.settingsOpen, a.shownPath())
 	}
 	a.navigate("/settings/shortcuts")
 	click(t, tt, "Translate Right ⌥")
-	if a.shownPath() != "/settings/translate" {
+	if a.shownPath() != "/translate" {
 		t.Fatalf("Translate row: %s", a.shownPath())
 	}
 }
@@ -193,7 +214,6 @@ func TestShortcutPreset(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/shortcuts")
 	const auralink = "Auralink uses fn too, so while it runs, both apps react to these keys."
-	const globe = "macOS may react to fn too (the Globe key). If it gets in the way, set it to Do Nothing in System Settings → Keyboard."
 	if !hasExact(tt, "Right ⌥ (default)") || has(tt, auralink) {
 		t.Fatalf("defaults: %q", firstTexts(tt))
 	}
@@ -339,9 +359,10 @@ func TestHideNotesAndMeetings(t *testing.T) {
 }
 
 // TestHideFeatures: unchecking Translate in Settings → General takes its
-// Settings command out of ⌘K and its shortcuts out of the event tap;
-// App enhancement leaves the sidebar and its scene rules turn off;
-// checking them brings everything back. Voxt 1.x could hide unused features.
+// page out of the sidebar and ⌘K and its shortcuts out of the event tap;
+// a hidden App enhancement's scene rules are off; checking them brings
+// everything back. Voxt 1.x could hide unused features; Voxt 2
+// always showed them (#3644).
 func TestHideFeatures(t *testing.T) {
 	if settings.HideTranslate != hotkey.Translate || settings.HideRewrite != hotkey.Rewrite {
 		t.Fatal("Features.Hidden's ids are not internal/hotkey's")
@@ -351,7 +372,7 @@ func TestHideFeatures(t *testing.T) {
 	state := func() (sidebar, palette, keys, scenes bool) {
 		a.navigate("/home")
 		frames(tt)
-		sidebar = hasExact(tt, "App enhancement")
+		sidebar = hasExact(tt, "Translate")
 		defer func() {
 			a.navigate("/settings/general")
 			frames(tt)
@@ -361,7 +382,7 @@ func TestHideFeatures(t *testing.T) {
 			}
 		}()
 		for _, cmd := range a.paletteItems() {
-			palette = palette || cmd.id == "go/settings/translate"
+			palette = palette || cmd.id == "go/translate"
 		}
 		for _, b := range a.hotkeyPlan().Bindings {
 			keys = keys || strings.HasPrefix(b.ID, hotkey.Translate+"/")
@@ -397,8 +418,8 @@ func TestHideFeatures(t *testing.T) {
 // drew at the bottom).
 func TestOverlayPreviewKeepsItsSide(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 1600) // the preview on screen
 	a.navigate("/settings/overlay")
+	scrollSettingsToText(tt, "Preview of the overlay")
 	for _, pos := range []string{"top", "bottom"} {
 		var from [2]float32 // the pill's middle from its edge, at margin 0 and the largest
 		for i, margin := range []float64{0, ovMaxMargin} {

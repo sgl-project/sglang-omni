@@ -91,8 +91,8 @@ func TestRewriteCardKeepsOneLayout(t *testing.T) {
 			}
 			*f.at = r
 		}
-		if size, ok := tt.Find("Make the card larger"); !ok || size.Y != p.close.Y || size.X+size.W > p.close.X {
-			t.Fatalf("the size button %+v is not in the header before Close %+v", size, p.close)
+		if _, ok := tt.Find("Make the card larger"); ok {
+			t.Fatal("the header still has a size button: the card resizes from its edges")
 		}
 		for _, gone := range []string{"Enter", "Esc"} {
 			if hasExact(tt, gone) {
@@ -115,9 +115,12 @@ func TestRewriteCardKeepsOneLayout(t *testing.T) {
 	a.pump("recording", func() bool { return a.sess.State == session.Recording })
 	again := measure(t, a.boxView, "Stop and send")
 
+	// Within half a point: macOS's text measurement left Send 0.00004 pt
+	// apart between two layouts of the same label, which no one can see.
+	same := func(x, y float32) bool { return x-y < 0.5 && y-x < 0.5 }
 	for name, p := range map[string]place{"with an answer": answered, "listening again": again} {
-		if p.add.X != listening.add.X || p.mic.X != listening.mic.X || p.send.X != listening.send.X ||
-			p.insert.X != listening.insert.X || p.copy.X != listening.copy.X || p.close.X != listening.close.X {
+		if !same(p.add.X, listening.add.X) || !same(p.mic.X, listening.mic.X) || !same(p.send.X, listening.send.X) ||
+			!same(p.insert.X, listening.insert.X) || !same(p.copy.X, listening.copy.X) || !same(p.close.X, listening.close.X) {
 			t.Errorf("%s the controls moved: %+v, first instruction %+v", name, p, listening)
 		}
 	}

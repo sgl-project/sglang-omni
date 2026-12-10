@@ -14,6 +14,11 @@ import pytest
 import sglang.srt.managers.schedule_batch as schedule_batch_module
 import torch
 from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req, ScheduleBatch
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    ListKind,
+)
+from sglang.srt.managers.scheduler_components.request_retirer import RequestRetirer
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
@@ -818,6 +823,7 @@ def test_qwen_predictor_one_token_step_keeps_the_pre_norm_residual_chain(
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="requires two visible CUDA devices",
@@ -1094,6 +1100,7 @@ def test_process_input_requests_builds_at_the_one_chunk_start() -> None:
                 origin_input_ids_unpadded=origin_input_ids,
                 sampling_params=SimpleNamespace(max_new_tokens=0),
                 priority=None,
+                owner_list=None,
             ),
             thinker_chunks_done=False,
             pending_text_queue=deque(),
@@ -1193,6 +1200,14 @@ def row_readiness_scheduler(
     scheduler.request_admission_lock = threading.RLock()
     scheduler.abort_callback = None
     scheduler.session_bridge = None
+    scheduler.request_retirer = RequestRetirer(
+        tree_cache=scheduler.tree_cache,
+        beam_coordinator=SimpleNamespace(retire_group=lambda req: None),
+        hisparse_coordinator=None,
+        uocr_runtime=None,
+        send_abort_output=lambda abort_req, req: None,
+        stream_output=lambda reqs, return_logprob: None,
+    )
     scheduler.scheduler_thread_id = None
     scheduler.tp_size = 1
     scheduler.inbox = queue.Queue()
@@ -1201,7 +1216,7 @@ def row_readiness_scheduler(
     scheduler.pending_request_builds = {}
     scheduler.pending_request_admissions = {}
     scheduler.backlogged_request_build_payloads = deque()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
@@ -1305,6 +1320,11 @@ def test_row_without_text_is_excluded_and_rejoins_with_its_kv(
     assert scheduler.token_to_kv_pool_allocator.available_size() == free_slots - 2
     assert waiting_request.kv.kv_committed_len == 3
     assert scheduler.excluded_row_steps == 0
+    assert [
+        request.rid
+        for held_batch in scheduler.held_decode_batches()
+        for request in held_batch.reqs
+    ] == ["second"]
 
     scheduler.process_batch_result(decode_batch, None)
 
@@ -1801,7 +1821,7 @@ def build_state_machine_scheduler(
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.request_builder = request_builder_stub
     scheduler.request_admission_lock = threading.RLock()
     scheduler.request_build_executor = None
@@ -1833,6 +1853,7 @@ def test_process_input_requests_partial_build_state_machine() -> None:
                 origin_input_ids_unpadded=origin_input_ids,
                 sampling_params=SimpleNamespace(max_new_tokens=0),
                 priority=None,
+                owner_list=None,
             ),
             thinker_chunks_done=captured_done,
             pending_text_queue=deque(),
@@ -1904,7 +1925,7 @@ def test_process_input_requests_keeps_deferred_when_below_threshold() -> None:
     OmniScheduler.process_input_requests(scheduler, [payload])
 
     assert "rid-stay" in scheduler.deferred_request_payloads
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
 
 
 def test_deferred_request_payload_ignores_chunks_when_partial_disabled() -> None:
@@ -1948,7 +1969,7 @@ def test_abort_filters_subsequent_stream_messages_via_recv_requests() -> None:
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
 
     stream_chunk_calls: list[Any] = []
     stream_done_calls: list[str] = []
@@ -2003,7 +2024,6 @@ def test_qwen_model_runner_and_code_predictor_tensor_contracts() -> None:
             "video": torch.empty(0, dtype=torch.long),
             "audio": torch.tensor([1]),
         },
-        inflight_middle_chunks=0,
     )
     input_embeds, _, _ = runner.inject_multimodal_embeds(
         SimpleNamespace(
@@ -2011,7 +2031,7 @@ def test_qwen_model_runner_and_code_predictor_tensor_contracts() -> None:
             extend_seq_lens_cpu=[3],
             extend_prefix_lens_cpu=[0],
         ),
-        SimpleNamespace(reqs=[req]),
+        SimpleNamespace(reqs=[req], chunked_req=None),
     )
 
     assert (

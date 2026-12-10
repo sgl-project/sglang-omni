@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/coder/websocket"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
 
 type replyOf[T any] struct {
@@ -103,6 +104,12 @@ func TestCallLanguageModelFailure(t *testing.T) {
 	if r.Error == nil || r.Error.Code != CodeLanguageModel {
 		t.Fatalf("error %+v, want %s", r.Error, CodeLanguageModel)
 	}
+	f = &fakeChat{t: t, answers: []fakeAnswer{{text: "partial", finishReason: "length"}}}
+	p = startChat(t, f)
+	r = call[json.RawMessage](t, &Calls{}, "", MethodProcess, ProcessRequest{Task: "translate", Text: "你好", TargetLanguage: "en", MainLanguage: "zh", Typed: true, Provider: p})
+	if r.Error == nil || r.Error.Code != CodeTruncated {
+		t.Fatalf("error %+v, want %s", r.Error, CodeTruncated)
+	}
 }
 
 func TestCancelEndsARunningCall(t *testing.T) {
@@ -149,7 +156,7 @@ func TestCallTestProvider(t *testing.T) {
 }
 
 func TestCallTranscribeSendsTheRecording(t *testing.T) {
-	wav := []byte("RIFF....WAVEfmt fake")
+	wav := asr.WAV([]byte{0, 0, 1, 0, 2, 0, 3, 0}, asr.SampleRate)
 	var got struct {
 		file, model, prompt string
 		auth                string
@@ -208,35 +215,21 @@ func TestALanguageModelFailureWorthRetryingIsRetried(t *testing.T) {
 	}
 }
 
-func TestCallTranscribeDecodesMonoPCMWAVForSplitting(t *testing.T) {
-	// Valid 16 kHz mono 16-bit PCM WAV header + 4 samples.
-	wav := []byte{
-		'R', 'I', 'F', 'F', 44, 0, 0, 0, 'W', 'A', 'V', 'E',
-		'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0,
-		0x80, 0x3e, 0, 0, 0x00, 0x7d, 0, 0, 2, 0, 16, 0,
-		'd', 'a', 't', 'a', 8, 0, 0, 0,
-		0, 0, 1, 0, 2, 0, 3, 0,
-	}
-	var gotLen int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseMultipartForm(1 << 20)
-		if f, _, err := r.FormFile("file"); err == nil {
-			b, _ := io.ReadAll(f)
-			gotLen = len(b)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"text":"pcm ok","language":"en"}`)
-	}))
-	t.Cleanup(srv.Close)
-	path := filepath.Join(t.TempDir(), "mono.wav")
-	if err := os.WriteFile(path, wav, 0o600); err != nil {
+func TestCallTranscribeRejectsNon16kMonoWAV(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.wav")
+	if err := os.WriteFile(bad, []byte("not a wav"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{
-		Path: path, Endpoint: srv.URL + "/v1", Key: "k",
-	})
-	if r.Error != nil || r.Result.Text != "pcm ok" || gotLen != len(wav) {
-		t.Fatalf("reply=%+v uploaded=%d want %d", r, gotLen, len(wav))
+	wrongRate := filepath.Join(dir, "44k.wav")
+	if err := os.WriteFile(wrongRate, asr.WAV([]byte{0, 0, 1, 0}, 44100), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]string{"corrupt": bad, "44.1kHz": wrongRate} {
+		r := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{Path: p, Endpoint: "http://127.0.0.1:1/v1", Key: "k"})
+		if r.Error == nil || r.Error.Code != CodeSpeech {
+			t.Errorf("%s: error %+v, want %s", name, r.Error, CodeSpeech)
+		}
 	}
 }
 

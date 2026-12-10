@@ -3,7 +3,6 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
-import functools
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -13,15 +12,7 @@ import torch
 from sglang.srt.configs.draft_parallel import DraftParallelLayout
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.layers.radix_attention import RadixAttention
-from sglang.srt.layers.sampler import (
-    Sampler,
-    _SamplingMaskCapture,
-    _select_sampling_mask_rows,
-    register_sampler_backend,
-    top_k_top_p_min_p_sampling_from_probs_torch,
-)
 from sglang.srt.mem_cache.kv_cache_configurator import KVCacheConfigurator
-from sglang.srt.mem_cache.memory_pool import KVCache, MHATokenToKVPool
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
@@ -43,14 +34,14 @@ from sglang.srt.model_executor.runner.eager_runner import EagerRunner
 from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
     PrefillCudaGraphRunner,
 )
-from sglang.srt.platforms.interface import KVPoolKind
-from sglang.srt.runtime_context import get_exec, get_parallel, get_schedule
-from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.runtime_context import get_exec, get_flags, get_parallel, get_schedule
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.srt.utils import get_available_gpu_memory
 from torch import nn
 
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.gpu_memory import (
     calculate_stage_budget_available_bytes,
     calculate_stage_load_delta_bytes,
@@ -58,6 +49,11 @@ from sglang_omni.utils.gpu_memory import (
     get_gpu_device_info,
     get_process_gpu_memory_bytes,
 )
+
+if current_platform.is_cuda():
+    from sglang_omni.vendor.flashinfer.norm import keep_norm_kernel_choice
+else:
+    pass
 
 logger = logging.getLogger(__name__)
 _PREFILL_RUNNER_DISPATCH_LOCK = Lock()
@@ -85,56 +81,6 @@ def install_prefill_runner_dispatch() -> None:
         _PREFILL_RUNNER_DISPATCH_DEFAULT = default_cls
 
 
-class FlashInferSeededSampler(Sampler):
-    def _sample_from_probs(  # noqa: leading-underscore
-        self,
-        probs: torch.Tensor,
-        sampling_info: SamplingBatchInfo,
-        positions: torch.Tensor,
-        simple_sampling_case: bool,
-    ) -> tuple[torch.Tensor, _SamplingMaskCapture | None]:
-        if simple_sampling_case or (
-            sampling_info.sampling_seed is None
-            and not sampling_info.need_min_p_sampling
-        ):
-            return super()._sample_from_probs(  # noqa: leading-underscore
-                probs, sampling_info, positions, simple_sampling_case
-            )
-        else:
-            pass
-        # note (ratish): FlashInfer seeds a batch from its first row's seed and each
-        # row's index, and with min_p it cuts top_p after renormalizing top_k, for every
-        # row of the batch, so either batch takes the PyTorch backend's draw and mask.
-        capture_rows = sampling_info.sampling_mask_batch_indices
-        sample_result = top_k_top_p_min_p_sampling_from_probs_torch(
-            probs,
-            sampling_info.top_ks,
-            sampling_info.top_ps,
-            sampling_info.min_ps,
-            sampling_info.need_min_p_sampling,
-            sampling_info.sampling_seed,
-            positions,
-            return_filtered_probs=capture_rows is not None,
-        )
-        if capture_rows is None:
-            return sample_result, None
-        else:
-            pass
-        batch_next_token_ids, filtered_probs, token_ids, selected_weight = sample_result
-        return batch_next_token_ids, _SamplingMaskCapture(
-            weights=_select_sampling_mask_rows(filtered_probs, capture_rows),
-            token_ids=_select_sampling_mask_rows(token_ids, capture_rows),
-            selected_weight=_select_sampling_mask_rows(selected_weight, capture_rows),
-            batch_rows=capture_rows,
-        )
-
-
-@functools.cache
-def register_flashinfer_seeded_sampler() -> None:
-    """Make the FlashInfer backend build FlashInferSeededSampler, once per process."""
-    register_sampler_backend("flashinfer", FlashInferSeededSampler)
-
-
 def filter_weights_by_prefix(
     weights: Iterator[tuple[str, torch.Tensor]],
     prefix: str | None,
@@ -154,8 +100,6 @@ def filter_weights_by_prefix(
 
 def free_gpu_memory_bytes(device: str, gpu_id: int) -> int:
     """Currently free GPU memory in bytes, min-reduced across the world group."""
-    from sglang.srt.utils.common import get_available_gpu_memory
-
     world_group = get_parallel().world_group
     free_gib = get_available_gpu_memory(
         device,
@@ -166,24 +110,12 @@ def free_gpu_memory_bytes(device: str, gpu_id: int) -> int:
     return int(free_gib * (1 << 30))
 
 
-class SeparateKVAllocationsPool(MHATokenToKVPool):
-    """MHA pool for a compiled engine, with K and V in separate allocations."""
-
-    # note (ratish): the compiled KV store mutates K and V; inductor writes in place to one input per storage, so sharing an allocation clones all of it every decode step.
-    def _create_buffers_normal(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-        self,
-    ) -> None:
-        k_shape, v_shape = (
-            self._kv_buffer_shapes()
-        )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-        self.k_buffer = [
-            torch.zeros(k_shape, dtype=self.store_dtype, device=self.device)
-            for _ in range(self.layer_num)
-        ]
-        self.v_buffer = [
-            torch.zeros(v_shape, dtype=self.store_dtype, device=self.device)
-            for _ in range(self.layer_num)
-        ]
+def is_serving_stack_import_error(error: ImportError) -> bool:
+    """True when the failed import names a module of the serving stack itself."""
+    return error.name is not None and error.name.partition(".")[0] in (
+        "sglang",
+        "sglang_omni",
+    )
 
 
 @dataclass(slots=True, kw_only=True)
@@ -197,17 +129,6 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
 
     total_gpu_memory_fraction: float | None = None
     kv_cache_bytes: int | None = None
-
-    def _resolve_kv_pool_class(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-        self, *, kind: KVPoolKind, default: type[KVCache]
-    ) -> type[KVCache]:
-        pool_class = KVCacheConfigurator._resolve_kv_pool_class(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-            self, kind=kind, default=default
-        )
-        if pool_class is MHATokenToKVPool and get_exec().graph.enable_torch_compile:
-            return SeparateKVAllocationsPool
-        else:
-            return pool_class
 
     def _profile_available_bytes(self, pre_model_load_memory: float) -> int:
         """Profile KV-cache headroom for colocated SGLang AR stages.
@@ -269,7 +190,19 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 f"kv_cache_bytes={format_bytes_gib(self.kv_cache_bytes)} "
                 f"free={format_bytes_gib(free_bytes)}"
             )
-            return self.kv_cache_bytes
+            # note (ratish): a draft's KV ring is a fixed allocation of this stage, so it comes out of the declared bytes.
+            draft_ring_bytes = (
+                self._dflash_draft_kv_ring_bytes()
+            )  # noqa: leading-underscore  # upstream name
+            if self.kv_cache_bytes <= draft_ring_bytes:
+                raise ValueError(
+                    "engine.kv_cache_bytes leaves no KV pool after the draft KV "
+                    f"ring: kv_cache_bytes={self.kv_cache_bytes} bytes, "
+                    f"ring={draft_ring_bytes} bytes. Raise engine.kv_cache_bytes."
+                )
+            else:
+                pass
+            return self.kv_cache_bytes - draft_ring_bytes
         else:
             pass
 
@@ -304,8 +237,11 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                 process_memory,
             )
 
+        draft_ring_bytes = (
+            self._dflash_draft_kv_ring_bytes()
+        )  # noqa: leading-underscore  # upstream name
         if self.mambaish_config is None:
-            return available_bytes
+            return available_bytes - draft_ring_bytes
         else:
             pass
         kv_bytes = int(
@@ -315,6 +251,7 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             * (1 << 30)
         )
         state_bytes = available_bytes - kv_bytes
+        kv_bytes -= draft_ring_bytes
         if kv_bytes <= 0:
             raise RuntimeError(
                 "Colocated GPU memory budget leaves no KV-cache headroom after the "
@@ -339,8 +276,6 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         total_memory: int,
     ) -> int:
         """Profile colocated KV headroom from this stage's load-time delta."""
-        from sglang.srt.utils.common import get_available_gpu_memory
-
         world_group = get_parallel().world_group
         post_model_load_memory = get_available_gpu_memory(
             self.device,
@@ -438,21 +373,15 @@ class SGLModelRunner(ModelRunner):
             plain_decode_runner = copy.copy(self)
             plain_decode_runner.spec_algorithm = SpeculativeAlgorithm.NONE
             plain_decode_runner.plain_decode_runner = None
+            # note (ratish): the decode capture first releases the graphs of the runner
+            # it holds, and the copy still holds the target's verify graphs.
+            plain_decode_runner.decode_cuda_graph_runner = None
             attention_backends = build_attention_backends(
                 model_runner=plain_decode_runner
             )
             plain_decode_runner.attn_backend = attention_backends.attn_backend
-            plain_decode_runner.decode_attn_backend = (
-                attention_backends.decode_attn_backend
-            )
-            plain_decode_runner.decode_attn_backend_group = (
-                attention_backends.decode_attn_backend_group
-            )
-            plain_decode_runner.kv_index_translator.bind_and_verify_backends(
-                [
-                    plain_decode_runner.attn_backend,
-                    plain_decode_runner.decode_attn_backend,
-                ]
+            plain_decode_runner.runner_ids.bind_and_verify_backends(
+                [plain_decode_runner.attn_backend]
             )
             plain_decode_runner.eager_runner = EagerRunner(
                 plain_decode_runner, run_warmup=False
@@ -474,8 +403,6 @@ class SGLModelRunner(ModelRunner):
         self,
         forward_batch: ForwardBatch,
         pp_proxy_tensors: PPProxyTensors | None,
-        reinit_attn_backend: bool = False,
-        split_forward_count: int = 1,
     ) -> ModelRunnerOutput:
         if (
             self.plain_decode_runner is not None
@@ -490,15 +417,11 @@ class SGLModelRunner(ModelRunner):
                 return self.plain_decode_runner._forward_raw(  # noqa: leading-underscore  # native forward interface
                     forward_batch,
                     pp_proxy_tensors,
-                    reinit_attn_backend,
-                    split_forward_count,
                 )
         else:
             return super()._forward_raw(  # noqa: leading-underscore  # native forward interface
                 forward_batch,
                 pp_proxy_tensors,
-                reinit_attn_backend,
-                split_forward_count,
             )
 
     def __init__(
@@ -522,7 +445,13 @@ class SGLModelRunner(ModelRunner):
         self.extra_prefill_graph_attention_layers: list[RadixAttention] = []
         self.prefill_graph_runner_class: type[PrefillCudaGraphRunner] | None = None
         self.register_omni_model()
-        register_flashinfer_seeded_sampler()
+        # note (ratish): engine builders turn enable_torch_compile off after the capture flags
+        # were seeded; seed them again.
+        get_flags().capture.enable_torch_compile = get_exec().graph.enable_torch_compile
+        if current_platform.is_cuda():
+            keep_norm_kernel_choice()
+        else:
+            pass
 
         super().__init__(
             model_config=model_config,
@@ -718,14 +647,7 @@ class SGLModelRunner(ModelRunner):
             ipc_weights.verify_attachment(self.model, record)
         else:
             pass
-        # Engine builders turn enable_torch_compile off on the exec bag after the
-        # capture flags were seeded at publish; re-seed so capture honors that.
-        from sglang.srt.runtime_context import get_exec, get_flags
-
-        get_flags().capture.enable_torch_compile = get_exec().graph.enable_torch_compile
         install_prefill_runner_dispatch()
-
-        from sglang_omni.platforms import current_platform
 
         with contextlib.ExitStack() as pins:
             if current_platform.is_xpu():
@@ -894,6 +816,7 @@ class SGLModelRunner(ModelRunner):
             "HiggsMultimodalQwen3ForConditionalGeneration": "sglang_omni.models.higgs_tts.model:HiggsTTSModel",
             "Qwen3TTSTalker": "sglang_omni.models.qwen3_tts.sglang_model:Qwen3TTSTalker",
             "MiniCPMOTalkerForCausalLM": "sglang_omni.models.minicpm_o.components.sglang_talker:MiniCPMOTalkerForCausalLM",
+            "MiniCPMOTalkerDSparkDraftModel": "sglang_omni.models.minicpm_o.talker_dspark:MiniCPMOTalkerDSparkDraftModel",
             "MingTTSSGLangModel": "sglang_omni.models.ming_tts.sglang_model:MingTTSSGLangModel",
             "MossTTSDelaySGLangModel": "sglang_omni.models.moss_tts.sglang_model:MossTTSDelaySGLangModel",
             "MossTTSLocalSGLangModel": "sglang_omni.models.moss_tts_local.sglang_model:MossTTSLocalSGLangModel",
@@ -926,8 +849,13 @@ class SGLModelRunner(ModelRunner):
                 ModelRegistry.models[arch] = getattr(
                     importlib.import_module(module_path), attr
                 )
-            except Exception as exc:
-                logger.warning(f"sglang-omni: skipping model {arch} ({exc})")
+            except ImportError as exc:
+                # note (ratish): a model whose optional package is absent is skipped;
+                # a failed import of the serving stack itself must stop the boot.
+                if is_serving_stack_import_error(exc):
+                    raise
+                else:
+                    logger.warning(f"sglang-omni: skipping model {arch} ({exc})")
 
         try:
             from sglang_omni.models.ming_omni.registration import (
@@ -937,8 +865,11 @@ class SGLModelRunner(ModelRunner):
 
             register_ming_hf_config()
             register_ming_model_registry()
-        except Exception as exc:
-            logger.warning(f"sglang-omni: skipping Ming-Omni registration ({exc})")
+        except ImportError as exc:
+            if is_serving_stack_import_error(exc):
+                raise
+            else:
+                logger.warning(f"sglang-omni: skipping Ming-Omni registration ({exc})")
 
     def init_kv_cache_configurator(
         self, draft_parallel_layout: DraftParallelLayout | None = None

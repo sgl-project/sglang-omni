@@ -105,8 +105,7 @@ import VoxtBridge
         let request = try #require(core.requests.first)
         #expect(request.provider == CoreProvider(preset: "deepseek", model: "deepseek-chat", key: "sk-d"))
         #expect(keys.key("llm.deepseek") == "sk-d")
-        m.reloadHistory()
-        #expect(m.history.count == 1)
+        #expect(m.history.count == 1, "published history refreshes immediately when a session writes an entry")
         m.deleteHistory([m.history[0].id])
         #expect(m.history.isEmpty)
     }

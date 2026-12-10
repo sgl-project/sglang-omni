@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
@@ -26,7 +27,7 @@ func checkSettingsFixtureEnvelopes(t *testing.T, locale string, fixtures map[str
 	t.Helper()
 	for name, fixture := range fixtures {
 		states := map[string]bool{
-			"overlay": fixture.Overlay != nil, "page": fixture.Page != nil, "start": fixture.Start != nil,
+			"overlay": fixture.Overlay != nil, "page": fixture.Page != nil, "start": fixture.Start != nil, "meeting-ask": fixture.Ask != nil,
 			"history": fixture.History != nil, "history-settings": fixture.HistorySettings != nil,
 			"history-access": fixture.HistoryAccess != nil, "settings": fixture.Settings != nil,
 			"meeting-settings": fixture.MeetingSettings != nil, "shortcut-prompt": fixture.ShortcutPrompt != nil,
@@ -72,7 +73,7 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 	sectionStates := map[string]bool{
 		"general": state.General != nil, "permissions": state.Permissions != nil,
 		"models": state.Models != nil, "language-models": state.Remote != nil,
-		"audio": state.Audio != nil, "overlay": state.Overlay != nil,
+		"audio":     state.Audio != nil,
 		"shortcuts": state.Shortcuts != nil, "appearance": state.Appearance != nil,
 		"privacy": state.Privacy != nil, "storage": state.Storage != nil,
 		"experimental": state.Experimental != nil, "about": state.About != nil,
@@ -81,12 +82,6 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 		if want := id == sectionID; present != want {
 			t.Errorf("%s/%s: %s section present=%t, want %t", locale, name, id, present, want)
 		}
-	}
-	featureSection := sectionID == "transcribe" || sectionID == "translate" || sectionID == "rewrite"
-	if present := state.Feature != nil; present != featureSection {
-		t.Errorf("%s/%s: feature section present=%t, want %t", locale, name, present, featureSection)
-	} else if present && state.Feature.Feature != sectionID {
-		t.Errorf("%s/%s: feature state is %q, want %q", locale, name, state.Feature.Feature, sectionID)
 	}
 	if present := state.Updates != nil; present != (sectionID == "about") {
 		t.Errorf("%s/%s: updates state present=%t, want %t", locale, name, present, sectionID == "about")
@@ -137,9 +132,12 @@ func checkSettingsFixtureValues(t *testing.T, locale string, fixtures map[string
 		accessibilityStates[permissions.Accessibility.Allowed] = true
 	}
 	assertSettingsFixtureSet(t, locale+" accessibility states", map[bool]bool{false: true, true: true}, accessibilityStates)
-	for name, asked := range map[string]bool{"settings-permissions-state-granted": false, "settings-permissions-system-audio-asked": true} {
-		if audio := requireSettingsDialogFixture(t, locale, fixtures, name).Permissions.SystemAudio; audio != systemAudioPermission(translator, asked) {
-			t.Errorf("%s/%s: system audio %+v, want asked=%t", locale, name, audio, asked)
+	for name, found := range map[string]string{
+		"settings-permissions-state-granted": "", "settings-permissions-system-audio-granted": proto.PermGranted,
+		"settings-permissions-system-audio-denied": proto.PermDenied, "settings-permissions-system-audio-asked": systemAudioAsked,
+	} {
+		if audio := requireSettingsDialogFixture(t, locale, fixtures, name).Permissions.SystemAudio; audio != systemAudioPermission(translator, found, false) {
+			t.Errorf("%s/%s: system audio %+v, want it as found %q", locale, name, audio, found)
 		}
 	}
 
@@ -200,9 +198,13 @@ func checkSettingsAudioFixtures(t *testing.T, locale string, fixtures map[string
 func checkSettingsAppearanceFixtures(t *testing.T, locale string, fixtures map[string]meetingFixtureState) {
 	t.Helper()
 	themes, scales := map[string]bool{}, map[float64]bool{}
-	for _, fixture := range fixtures {
+	for name, fixture := range fixtures {
 		if fixture.Settings == nil || fixture.Settings.Appearance == nil {
 			continue
+		}
+		// Overlay style's segmented controls draw empty without their options.
+		if o := fixture.Settings.Overlay; o != nil && (len(o.ColorsOptions) != 3 || len(o.AlignOptions) != 2) {
+			t.Errorf("%s/%s: overlay style has %d colour and %d alignment options, want 3 and 2", locale, name, len(o.ColorsOptions), len(o.AlignOptions))
 		}
 		appearance := fixture.Settings.Appearance
 		if appearance.Theme >= 0 && appearance.Theme < len(appearance.ThemeValues) {
@@ -235,7 +237,7 @@ func checkSettingsAppearanceFixtures(t *testing.T, locale string, fixtures map[s
 	if variant.Opening {
 		t.Errorf("%s: the opening's switch shows on while Reduce motion is on", locale)
 	}
-	overlay := requireSettingsDialogFixture(t, locale, fixtures, "settings-overlay-top-live-lines").Overlay
+	overlay := requireSettingsDialogFixture(t, locale, fixtures, "settings-appearance-overlay-top-live-lines").Overlay
 	if overlay.Position != 1 || overlay.LiveLayout != 1 {
 		t.Errorf("%s: overlay variant has position=%d and live layout=%d", locale, overlay.Position, overlay.LiveLayout)
 	}

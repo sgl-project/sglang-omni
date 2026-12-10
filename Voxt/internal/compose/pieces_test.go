@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -212,6 +213,44 @@ func TestPiecesKeepMarks(t *testing.T) {
 			if strings.Count(p.Text, "⟦") != strings.Count(p.Text, "⟧") {
 				t.Errorf("a piece cuts a mark: %q", p.Text)
 			}
+		}
+	}
+}
+
+// TestBatchesArePieces: Batches groups units as PiecesOf groups a text's
+// sentences, so a meeting's lines go to the model in parts of the same
+// size as a dictation's.
+func TestBatchesArePieces(t *testing.T) {
+	var lines []string
+	var sizes []int
+	for i := range 40 {
+		l := strings.TrimSpace(strings.Repeat("word ", 5+i*7%23)) + "."
+		lines, sizes = append(lines, l), append(sizes, Words(l))
+	}
+	for _, most := range []int{30, 100, PieceWords, 5000} {
+		var got []int
+		for _, p := range PiecesOf(strings.Join(lines, "\n"), most) {
+			got = append(got, len(strings.Split(p.Text, "\n")))
+		}
+		if want := Batches(sizes, most); !slices.Equal(got, want) {
+			t.Errorf("most %d: pieces of %v lines, Batches %v", most, got, want)
+		}
+	}
+	if got := Batches([]int{5, 50, 5}, 10); !slices.Equal(got, []int{1, 1, 1}) {
+		t.Errorf("a unit longer than most: %v, want a group of its own", got)
+	}
+}
+
+// TestHeadFillsItsWords: Head keeps as many whole sentences as fit, not
+// the first of equal pieces, in English and in Chinese.
+func TestHeadFillsItsWords(t *testing.T) {
+	for _, c := range []struct{ text, want string }{
+		{strings.Repeat("One two three four five. ", 5), strings.TrimSpace(strings.Repeat("One two three four five. ", 4))},
+		{strings.Repeat("一二三四五。", 5), strings.Repeat("一二三四五。", 3)}, // 。 is a word too
+		{"一二三四五六七八九十一二三四五六七八九十一二三", "一二三四五六七八九十一二三四五六七八九十一二"},
+	} {
+		if got := Head(c.text, 22); got != c.want {
+			t.Errorf("Head(%q, 22) = %q, want %q", c.text, got, c.want)
 		}
 	}
 }

@@ -23,42 +23,13 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// featureViewTester renders the feature component on its own. Navigation
-// tests cover its Settings host; these tests cover every control at once.
-func featureViewTester(a *app) *ui.Tester {
-	var tt *ui.Tester
-	tt = ui.NewTester(func(c *ui.Context) {
-		a.mainUI = c.Services()
-		shellShortcuts(c, a.navModel(), a, &a.sheetOpen)
-		feature := strings.TrimPrefix(strings.TrimPrefix(a.shownPath(), "/settings/"), "/")
-		if feature == hotkey.Transcribe || feature == hotkey.Translate || feature == hotkey.Rewrite {
-			state, tryActions := a.featurePageModel(feature)
-			columnPageHeader(c, state.Title, nil)
-			ui.Scroll(c.Key(state.Prefix + "-scroll")).Grow(1).MinHeight(0).Children(func() {
-				pageColumn(c).Gap(px(c.Theme(), sp3)).Children(func() {
-					featureSettings(c, &state, featurePackDownloads{a}, a.fui(feature), tryActions)
-				})
-			})
-			models := a.modelsPageModel()
-			modelDeleteDialogs(c, &models.Delete, a, &a.modelsLocalUI)
-		}
-		if a.keysHeard != a.keysListening {
-			a.keysListening = a.keysHeard
-			a.syncHotkeys()
-		}
-		a.keysHeard = false
-	}, windowWidth, 2400)
-	a.copyText = func(text string) error { tt.SetClipboard(text); return nil }
-	return tt
-}
-
-// trTester is the test app on Transcribe's Settings section, in a window
-// tall enough to show all of it.
+// trTester is the test app on the Transcribe page, in a window tall
+// enough to show all of it.
 func trTester(t *testing.T) (*app, *ui.Tester) {
 	t.Helper()
-	a, _, _ := newTestApp(t)
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2800) // the whole page: a click below the window misses
 	a.navigate("/transcribe")
-	tt := featureViewTester(a)
 	frames(tt)
 	return a, tt
 }
@@ -378,24 +349,31 @@ func TestTranscribeEndWord(t *testing.T) {
 	}
 }
 
-// TestTranslateFallbackModel: Translate's Models section picks a
-// fallback model, None by default, among the language models set up; a
-// fallback no longer set up reads None.
+// TestTranslateFallbackModel: the Language models page, beside Switch
+// models when one fails, picks the model Translate asks first, None by
+// default, among the language models set up; one no longer set up reads
+// None. The Translate page no longer has its own row.
 func TestTranslateFallbackModel(t *testing.T) {
 	a, tt := trTester(t)
 	readyModels(a)
 	a.local.(*fakeLocal).MoreLLM = []local.Model{{Kind: local.LLM, ID: models.LLMFast, Name: "Qwen3.5 2B (4bit)"}}
 	a.navigate("/translate")
 	frames(tt)
-	if !has(tt, "Fallback model") || !has(tt, "None") || !slices.Contains(tt.AccessLabels(), "Fallback language model for Translate") {
+	if has(tt, "Fallback model") || has(tt, "Translate asks first") {
+		t.Fatalf("the Translate page still has a fallback row: %q", tt.Texts())
+	}
+	a.navigate(remotePath)
+	frames(tt)
+	label := "Model Translate asks first when its language model fails"
+	if !has(tt, "Translate asks first") || !slices.Contains(tt.AccessLabels(), label) {
 		t.Fatalf("no fallback row: %q", tt.AccessLabels())
 	}
-	click(t, tt, "Fallback language model for Translate")
+	click(t, tt, label)
 	click(t, tt, "Qwen3.5 2B (4bit)")
 	if id := a.lib.settings.Get().Features.Translate.Fallback; id != models.LLMFast {
 		t.Errorf("fallback %q", id)
 	}
-	click(t, tt, "Fallback language model for Translate")
+	click(t, tt, label)
 	click(t, tt, "None")
 	if id := a.lib.settings.Get().Features.Translate.Fallback; id != "" {
 		t.Errorf("fallback %q", id)
@@ -412,22 +390,19 @@ func TestTranslateFallbackModel(t *testing.T) {
 // what is typed, the preview fills its variables, Reset clears it, a
 // change elsewhere shows, and long rules fill a tall field.
 func TestTranscribeRules(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 2400)
-	a.navigate("/transcribe")
-	frames(tt)
+	a, tt := trTester(t)
 	if has(tt, "{{USER_MAIN_LANGUAGE}}") || has(tt, "What the language model receives") {
 		t.Fatal("Your rules are open at first")
 	}
-	clickPrompt(t, tt, "Your rules")
-	clickPrompt(t, tt, "System prompt for Transcribe")
+	click(t, tt, "Your rules")
+	click(t, tt, "System prompt for Transcribe")
 	tt.Type("Write {{USER_MAIN_LANGUAGE}} numbers as digits.")
 	frames(tt)
 	if !a.fui(hotkey.Transcribe).promptDirty {
 		t.Fatal("not dirty after typing")
 	}
 	// Leaving the field saves it.
-	clickPrompt(t, tt, "What the language model receives")
+	click(t, tt, "What the language model receives")
 	if p := a.lib.settings.Get().Features.Transcribe.Prompt; !strings.Contains(p, "Write {{USER_MAIN_LANGUAGE}} numbers as digits.") {
 		t.Fatalf("prompt %q", p)
 	}
@@ -435,7 +410,7 @@ func TestTranscribeRules(t *testing.T) {
 	if !a.fui(hotkey.Transcribe).preview {
 		t.Errorf("preview not open")
 	}
-	clickPrompt(t, tt, "Reset to default prompt")
+	click(t, tt, "Reset to default prompt")
 	if p := a.lib.settings.Get().Features.Transcribe.Prompt; p != "" {
 		t.Fatalf("reset settings: %q", p)
 	}
@@ -457,18 +432,11 @@ func TestTranscribeRules(t *testing.T) {
 	}
 }
 
-func clickPrompt(t *testing.T, tt *ui.Tester, label string) {
-	t.Helper()
-	scrollSettingsToText(tt, label)
-	click(t, tt, label)
-}
-
 // clickSwitch clicks the switch of the setting row titled title: at
 // the row's right end (the switch has the title as its label too, and a
 // click on a label finds the title's text first).
 func clickSwitch(t *testing.T, tt *ui.Tester, title string) {
 	t.Helper()
-	scrollSettingsToText(tt, title)
 	frames(tt)
 	r, ok := tt.Find(title)
 	if !ok {
@@ -644,9 +612,7 @@ func TestTranscribeFullPage(t *testing.T) {
 func TestSectionTitleAdd(t *testing.T) {
 	for _, size := range [][2]int{{windowWidth, windowHeight}, {windowMinWidth, windowMinHeight}} {
 		for _, lang := range []string{"en", "zh-Hans"} {
-			a, _, _ := newTestApp(t)
-			a.navigate("/transcribe")
-			tt := featureViewTester(a)
+			a, _, tt := newTestApp(t)
 			tt.SetSize(size[0], size[1])
 			if lang != "en" {
 				a.updateSettings(func(s *settings.Settings) { s.General.Language = lang })
@@ -678,10 +644,6 @@ func TestSectionTitleAdd(t *testing.T) {
 				a.navigate(p)
 				check("Shortcuts", "Add a shortcut", i18n.T("Remove shortcut %d", 1))
 			}
-			a, _, tt = newTestApp(t)
-			if lang != "en" {
-				a.updateSettings(func(s *settings.Settings) { s.General.Language = lang })
-			}
 			a.setRules(sampleRules())
 			a.navigate("/app-enhancement")
 			a.aeUI.sel = "g-chat"
@@ -696,9 +658,7 @@ func TestSectionTitleAdd(t *testing.T) {
 // user did not want the two columns a wide window had, #3644 FB16).
 func TestFeaturePageColumns(t *testing.T) {
 	for _, c := range []struct{ w, h int }{{1600, 2400}, {windowWidth, 2400}} {
-		a, _, _ := newTestApp(t)
-		a.navigate("/transcribe")
-		tt := featureViewTester(a)
+		a, _, tt := newTestApp(t)
 		tt.SetSize(c.w, c.h)
 		for _, page := range []string{"/transcribe", "/translate", "/rewrite"} {
 			a.navigate(page)
@@ -716,6 +676,19 @@ func TestFeaturePageColumns(t *testing.T) {
 			var b bytes.Buffer
 			png.Encode(&b, tt.Image())
 			os.WriteFile(filepath.Join(dir, fmt.Sprintf("rewrite-%d.png", c.w)), b.Bytes(), 0o644)
+		}
+	}
+}
+
+// TestCleanWhenShortNames: the Transcribe page's picture names each
+// clean-up timing by its short name, which fits the picture's label
+// column where the full choice ("Balanced: clean up finished sentences")
+// was cut off.
+func TestCleanWhenShortNames(t *testing.T) {
+	want := map[string]string{settings.CleanAhead: "Fastest", settings.CleanTurns: "Balanced", settings.CleanAtStop: "Fewest requests"}
+	for _, o := range featureCleanWhen(i18n.CurrentTranslator(), settings.CleanAhead).Options {
+		if o.Short != want[o.Value] || !strings.HasPrefix(o.Label, o.Short+": ") {
+			t.Errorf("%s: short %q, label %q", o.Value, o.Short, o.Label)
 		}
 	}
 }
