@@ -1497,29 +1497,27 @@ async def test_commit_race_keeps_ordinary_final_and_resolves_shared_utterance_id
     assert dialog.last_consumed_automatic_final_id == 2
     assert dialog.unresolved_automatic_groups == set()
     assert dialog.pending_automatic_input is None
-    assert [control_type(output) for output in dialog_outputs].count(TURN_QUEUED) >= 2
-    if text:
-        assert [control_type(output) for output in dialog_outputs].count(INTERRUPT) == 1
-        assert [control_type(output) for output in dialog_outputs].count(
-            TURN_STARTED
-        ) == 2
-    else:
-        assert not any(control_type(output) == INTERRUPT for output in dialog_outputs)
-        assert [control_type(output) for output in dialog_outputs].count(
-            TURN_STARTED
-        ) == 1
-        assert [control_type(output) for output in dialog_outputs].count(
-            TURN_EMPTY
-        ) == 1
+    queued_turns = [
+        output.turn for output in dialog_outputs if control_type(output) == TURN_QUEUED
+    ]
+    assert queued_turns == ([1, 2, 3] if text else [1, 2])
 
-    expected_user_texts = (
-        ["Earlier question"]
-        if not text
-        else [
-            "Earlier question",
-            text,
-        ]
-    )
+    prompt_turns = [
+        output.turn for output in dialog_outputs if output.format == MESSAGES
+    ]
+    assert prompt_turns == ([1, 3] if text else [1])
+
+    empty_turns = [
+        output.turn for output in dialog_outputs if control_type(output) == TURN_EMPTY
+    ]
+    assert empty_turns == [2]
+
+    interrupted_turns = [
+        output.turn for output in dialog_outputs if control_type(output) == INTERRUPT
+    ]
+    assert interrupted_turns == ([1] if text else [])
+
+    expected_user_texts = [f"Earlier question {text}" if text else "Earlier question"]
     assert [
         message.content for message in dialog.messages if message.role == "user"
     ] == expected_user_texts

@@ -72,7 +72,7 @@ class OpenUtterance:
                 and transcript.payload["is_final"]
             ):
                 received_final = True
-                fields: dict[str, int | bytes | list[int]] = {}
+                fields: dict[str, bytes | list[int]] = {}
                 if self.speech_ids:
                     fields[TENTATIVE_BARGE_IN_SPEECH_IDS] = self.speech_ids.copy()
                 else:
