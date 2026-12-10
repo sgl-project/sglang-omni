@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -89,6 +90,7 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 	}
 	p := o.preset
 	switch t := req.Thinking; {
+	case t != nil && t.Cap && thinksOff(p): // the preset's settings already think less
 	case t != nil:
 		p.Generation.Thinking.Mode, p.Generation.Thinking.Effort, p.Generation.Thinking.Budget = t.Mode, t.Effort, t.Budget
 	case req.InputChars > 0 && req.InputChars < p.Generation.ThinkOffUnder:
@@ -143,6 +145,7 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 		}
 	}
 	applyGeneration(b, p, model, stream)
+	capOutput(b, p, req, msgs, last)
 	switch {
 	case o.responsesAPI():
 		b = responsesBody(b, o.preset.Generation.ExtraBody)
@@ -261,6 +264,10 @@ relax:
 		out.Model = model
 	}
 	out.Provider = o.preset.ID
+	out.Effort, _ = sent["reasoning_effort"].(string)
+	if out.Effort == "" && thinksOff(o.preset) && !thinks(o.preset, req) {
+		out.Effort = "off" // turned off by another field (thinking disabled, enable_thinking false)
+	}
 	out.Latency = time.Since(start)
 	out.ImagesDropped = imagesDropped
 	if out.FinishReason == FinishFilter && out.Text == "" {
@@ -462,3 +469,56 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 	out.Text = text.String()
 	return out, nil
 }
+
+// capOutput sets the request's output limit: one token for a warm-up,
+// else Generation.OutputPerInput times the input's tokens when that is
+// below the limit already set.
+func capOutput(b map[string]any, p Preset, req Request, msgs []Message, last int) {
+	f := p.MaxTokensField
+	if f == "" {
+		f = "max_tokens"
+	}
+	if req.warmUp {
+		b[f] = 1
+		return
+	}
+	r := p.Generation.OutputPerInput
+	if r <= 0 || last < 0 || req.Skill != SkillTranscribeEnhance && req.Skill != SkillTranslateText || thinks(p, req) {
+		return // a rewrite's answer outgrows its instruction; thinking counts in the output
+	}
+	limit := max(minOutputTokens, int(math.Ceil(r*float64(EstimateTokens(msgs[last].Content)))))
+	if cur, ok := b[f].(int); !ok || limit < cur {
+		b[f] = limit
+	}
+}
+
+// thinks says whether req's model thinks before it answers: the request's
+// Thinking where it applies, else the service's.
+func thinks(p Preset, req Request) bool {
+	t := p.Generation.Thinking
+	if req.Thinking != nil && !(req.Thinking.Cap && thinksOff(p)) {
+		t = *req.Thinking
+	}
+	switch t.Mode {
+	case ThinkOn, ThinkBudget:
+		return true
+	case ThinkEffort:
+		return t.Effort != "none" && t.Effort != "minimal"
+	}
+	return false
+}
+
+// Prefill sends req for one output token when the service's warm-up is
+// on (Generation.WarmUp): the service reads the prompt into its cache, and
+// a chat starting the same way reads it from there. Off, it sends nothing.
+func (o *OpenAI) Prefill(ctx context.Context, req Request) error {
+	if !o.preset.Generation.WarmUp {
+		return nil
+	}
+	req.warmUp, req.OnDelta = true, nil
+	_, err := o.Chat(ctx, req)
+	return err
+}
+
+// CanPrefill: whether Prefill sends anything (llm.PrefillCapability).
+func (o *OpenAI) CanPrefill() bool { return o.preset.Generation.WarmUp }

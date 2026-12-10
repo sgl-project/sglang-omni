@@ -265,6 +265,11 @@ class ModelWorker:
             model_config.head_dim = int(text_cfg.head_dim)
             model_config.v_head_dim = model_config.head_dim
             model_config.vocab_size = int(text_cfg.vocab_size)
+        elif arch == "Qwen3OmniTalker":
+            # Note:(Chenchen Hong) align the talker vocab to the codec vocab: post1 sizes
+            # the repetition-penalty orchestrator from model_config.vocab_size (the
+            # thinker text vocab), which mismatches the talker's codec-vocab logits.
+            model_config.vocab_size = int(text_cfg.vocab_size)
         else:
             pass
 
@@ -689,13 +694,25 @@ def apply_omni_quantization_adapters(model_config: ModelConfig) -> None:
         pass
 
 
+FP4_GEMM_QUANTIZATIONS = frozenset(
+    {
+        "compressed-tensors",
+        "compressed_tensors",
+        "modelopt",
+        "modelopt_fp4",
+        "modelopt_mixed",
+        "nvfp4_online",
+    }
+)
+
+
 def initialize_model_worker_backend_globals(
     model_config: ModelConfig,
     effective_quantization: str | None,
 ) -> None:
     """Initialize backend globals needed by direct workers before model loading.
 
-    Both initializers read the published config bags, so this runs after publish.
+    These initializers read the published config bags, so this runs after publish.
     """
 
     if model_config_has_moe(model_config):
@@ -709,5 +726,12 @@ def initialize_model_worker_backend_globals(
         from sglang.srt.layers.quantization.fp8_utils import initialize_fp8_gemm_config
 
         initialize_fp8_gemm_config()
+    else:
+        pass
+
+    if effective_quantization in FP4_GEMM_QUANTIZATIONS:
+        from sglang.srt.layers.quantization.fp4_utils import initialize_fp4_gemm_config
+
+        initialize_fp4_gemm_config()
     else:
         pass

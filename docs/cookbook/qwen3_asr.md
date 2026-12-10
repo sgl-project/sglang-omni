@@ -316,7 +316,7 @@ The initial Torch MPS profile is bounded to a 2,048-token KV budget, uses `audio
 
 ## DFlash speculative decoding
 
-On one CUDA GPU, Qwen3-ASR-1.7B serves with its DFlash draft, [`wilsonzheng0327/Qwen3-ASR-1.7B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-1.7B-dflash), by default, at the revision `sglang_omni/speculative/draft_registry.py` pins. This holds when the model path that launches, from `--model-path` or a config file, is `Qwen/Qwen3-ASR-1.7B`, with or without an `@<revision>` pin, or a Hugging Face cache snapshot of it, such as `${MODEL_PATH}` above. Qwen3-ASR-0.6B serves its own DFlash draft, [`wilsonzheng0327/Qwen3-ASR-0.6B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash), by default in the same way when the launched model path is `Qwen/Qwen3-ASR-0.6B`. Neither default applies on other platforms, to a stage with `tp_size` above 1, to another checkpoint, or to a copy outside the Hugging Face cache. The RTX 4090 and RTX 5090 profiles above turn the 1.7B draft off, since they were validated without it.
+On one CUDA GPU, Qwen3-ASR-1.7B serves with its DFlash draft, [`wilsonzheng0327/Qwen3-ASR-1.7B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-1.7B-dflash), by default, at the revision `sglang_omni/speculative/draft_registry.py` pins. This holds when the model path that launches, from `--model-path` or a config file, is `Qwen/Qwen3-ASR-1.7B`, with or without an `@<revision>` pin, or a Hugging Face cache snapshot of it, such as `${MODEL_PATH}` above. Qwen3-ASR-0.6B serves its own DFlash draft, [`wilsonzheng0327/Qwen3-ASR-0.6B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash), by default in the same way when the launched model path is `Qwen/Qwen3-ASR-0.6B`. On one Intel XPU card the 1.7B draft is on by default in the same way and the 0.6B draft is not; see [speculative decoding on XPU](../other_platforms/installation_xpu.md#speculative-decoding-dflash-and-dspark-drafts). Neither default applies on other platforms, to a stage with `tp_size` above 1, to another checkpoint, or to a copy outside the Hugging Face cache. The RTX 4090 and RTX 5090 profiles above turn the 1.7B draft off, since they were validated without it.
 
 For a 24 GB card, the memory-conservative RTX 3090 profile serves Qwen3-ASR-0.6B with the same draft:
 
@@ -328,7 +328,7 @@ sgl-omni serve \
 
 The registry pins [`wilsonzheng0327/Qwen3-ASR-0.6B-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash) at `fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45`. The profile uses BF16, caps running requests at 16 and gives the stage a 0.65 static memory fraction. Add `--asr.engine.disable_speculative_decoding true` to the command above for the same profile without its draft.
 
-On CUDA, DFlash supports sampling temperatures and applies `repetition_penalty` during target verification. The draft does not see the penalty, so stronger penalties can lower acceptance. CUDA realtime sessions use the draft too. Ascend NPU uses separate opt-in examples, supports greedy decoding only, and rejects non-default repetition penalties; see [Ascend NPU](#ascend-npu).
+On CUDA, DFlash supports sampling temperatures and applies `repetition_penalty` during target verification. The draft does not see the penalty, so stronger penalties can lower acceptance. CUDA realtime sessions use the draft too. Ascend NPU uses separate opt-in examples, supports greedy decoding only, and rejects non-default repetition penalties; see [Ascend NPU](#ascend-npu). Intel XPU verifies the draft greedily, so a request that samples returns HTTP 400 while the draft is on; it applies `repetition_penalty` during verification as CUDA does, and decodes the draft synchronously.
 
 On CUDA with the draft, async decode defaults to batches of at least two requests; a single request decodes synchronously. Set `--asr.factory.enable_async_decode false` for synchronous scheduling, or `--asr.factory.async_decode_min_batch_size 1` to overlap every batch. Draft weights and KV cache share the stage memory budget. Benchmark your workload: speedups vary with GPU, concurrency, and prefix-cache use, and high concurrency can reduce throughput. See the [DFlash benchmark report](../developer_reference/qwen3_asr_dflash_benchmarks.md) for measured results and test conditions.
 
@@ -341,7 +341,7 @@ sgl-omni serve \
   --port 8000
 ```
 
-Send the form field `return_spec_tokens_details=true` to get `sglext.spec_tokens_details` (`spec_accept_length`, `spec_accept_rate`, the draft counts and the per-verify histogram) on `json` and `verbose_json` responses and on the streamed `transcript.text.done` event. Audio long enough to be transcribed in chunks returns none. `spec_accept_rate` and `spec_num_proposed_drafts` are left out when no drafts were proposed or the draft width is adaptive.
+Send the form field `return_spec_tokens_details=true` to get `sglext.spec_tokens_details` (`spec_accept_length`, `spec_accept_rate`, the draft counts and the per-verify histogram) on `json` and `verbose_json` responses and on the streamed `transcript.text.done` event. Audio long enough to be transcribed in chunks returns its chunks' counts summed (chunks decoded without the draft add nothing), with `spec_accept_length` as the upload's output tokens per verify. `spec_accept_rate` and `spec_num_proposed_drafts` are left out when no drafts were proposed or the draft width is adaptive.
 
 ### Per-request plain fallback
 
@@ -369,18 +369,18 @@ sgl-omni serve \
 
 # Sweep the full SeedTTS EN set (1088 clips), 3 repeats per concurrency:
 # Set SERVER_GPU_PID to the server process PID reported by nvidia-smi.
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 \
-  --gpu-process-pid "${SERVER_GPU_PID}" \
-  --dataset-revision 27f4c1adee83b5b29b7c4b375f6b976324bda308 \
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 \
+  --monitor-pid "${SERVER_GPU_PID}" \
+  --revision 27f4c1adee83b5b29b7c4b375f6b976324bda308 \
   --model-revision 7278e1e70fe206f11671096ffdd38061171dd6e5 \
-  --concurrencies 1,2,4,8,16,32,64 \
-  --repeats 3 --warmup
+  --concurrency 1,2,4,8,16,32,64 \
+  --repeats 3 --cache warm
 ```
 
 Result fields, GPU sampling, and the provenance flags are documented in [ASR Model Usage](../basic_usage/asr.md#benchmarking) and the [ASR benchmark runbook](../developer_reference/asr_bench.md).
 
-For the current-main concurrency baseline, the fixed-baseline comparison, and the per-stage bottleneck decomposition (issue #1324), see [Qwen3-ASR concurrency profile](../developer_reference/qwen3_asr_concurrency_profile.md). The benchmark's `--profile-events`, `--sample-util`, `--save-raw-dir`, and `--fingerprint` flags capture the telemetry that report uses.
+For the current-main concurrency baseline, the fixed-baseline comparison, and the per-stage bottleneck decomposition (issue #1324), see [Qwen3-ASR concurrency profile](../developer_reference/qwen3_asr_concurrency_profile.md). The benchmark's `--profile-events`, `--monitor-utilization`, and `--fingerprint` flags, with the per-request records it always writes to `requests.jsonl`, capture the telemetry that report uses.
 
 ## Concurrency tuning
 

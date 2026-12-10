@@ -42,6 +42,12 @@ def schedule_bag(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def default_settings() -> Iterator[None]:
+    with get_context().override_server_args():
+        yield
+
+
 PUBLISHED: list = []
 
 
@@ -78,6 +84,7 @@ def make_configurator(
     configurator.total_gpu_memory_fraction = total_gpu_memory_fraction
     configurator.kv_cache_bytes = kv_cache_bytes
     configurator.mambaish_config = None
+    configurator.is_draft_worker = False
     return configurator
 
 
@@ -92,6 +99,43 @@ def test_kv_cache_bytes_budget_wins_over_stage_fraction(monkeypatch) -> None:
     assert (
         configurator._profile_available_bytes(0) == 2 * 1024**3
     )  # noqa: leading-underscore  # production name
+
+
+def test_a_draft_kv_ring_comes_out_of_the_stage_kv_budget(monkeypatch) -> None:
+    """A stage with a draft KV ring sizes its target pool to the whole budget and allocates the ring on top of it."""
+    monkeypatch.setattr(
+        runner_mod, "free_gpu_memory_bytes", lambda device, gpu_id: 50 * 1024**3
+    )
+    monkeypatch.setattr(
+        runner_mod, "get_process_gpu_memory_bytes", lambda gpu_id: 30 * 1024**3
+    )
+    monkeypatch.setattr(
+        runner_mod,
+        "get_gpu_device_info",
+        lambda gpu_id: SimpleNamespace(total_memory_bytes=100 * 1024**3),
+    )
+    monkeypatch.setattr(
+        KVCacheConfigurator,
+        "_dflash_draft_kv_ring_bytes",
+        lambda self: 1024**3,
+    )
+    declared = make_configurator(
+        total_gpu_memory_fraction=None, kv_cache_bytes=2 * 1024**3
+    )
+    fraction = make_configurator(total_gpu_memory_fraction=0.4)
+
+    assert (
+        declared._profile_available_bytes(0) == 1024**3
+    )  # noqa: leading-underscore  # production name
+    assert (
+        fraction._profile_available_bytes(0) == 9 * 1024**3
+    )  # noqa: leading-underscore  # production name
+
+    declared.kv_cache_bytes = 1024**3
+    with pytest.raises(ValueError, match="draft KV ring"):
+        declared._profile_available_bytes(
+            0
+        )  # noqa: leading-underscore  # production name
 
 
 def test_kv_cache_bytes_rejects_mambaish_models() -> None:
@@ -450,6 +494,7 @@ def make_hybrid_configurator(
     configurator.is_hybrid_swa = False
     configurator.model_config = SimpleNamespace(hf_config=SimpleNamespace())
     configurator.extra_mamba_cache_bytes_per_req = 0
+    configurator.extra_mamba_cache_bytes_per_request_row = 0
     return configurator
 
 
@@ -624,26 +669,11 @@ def test_qwen_colocated_thinker_explicit_mem_fraction_skips_default_reserve(
 
 
 @pytest.mark.parametrize("speculative_algorithm", ["DFLASH", "EAGLE3"])
-def test_a_request_speech_thinker_refuses_a_speculative_draft(
-    monkeypatch, speculative_algorithm: str
+@pytest.mark.parametrize("execution_mode", ["request", "session"])
+def test_a_speech_thinker_keeps_its_speculative_draft(
+    monkeypatch, execution_mode: str, speculative_algorithm: str
 ) -> None:
-    """The talker's prompt capture shares the layers a draft reads, so speech output
-    of a request thinker is refused before the draft loads."""
-    patch_thinker_startup(monkeypatch)
-
-    with pytest.raises(ValueError, match="does not support speech output"):
-        qwen_stages.create_sglang_thinker_executor_from_config(
-            "dummy",
-            speech_enabled=True,
-            server_args_overrides={
-                "speculative_algorithm": speculative_algorithm,
-                "speculative_draft_model_path": "draft",
-            },
-        )
-
-
-def test_a_session_speech_thinker_keeps_its_speculative_draft(monkeypatch) -> None:
-    """A session thinker captures no talker rows and streams only token ids, so speech output keeps its draft."""
+    """The talker's capture and the draft's run side by side, so speech output keeps the draft."""
     scheduler_calls = patch_thinker_startup(monkeypatch, expected_context_length=8192)
     monkeypatch.setattr(
         qwen_stages.AutoConfig,
@@ -654,10 +684,10 @@ def test_a_session_speech_thinker_keeps_its_speculative_draft(monkeypatch) -> No
     qwen_stages.create_sglang_thinker_executor_from_config(
         "dummy",
         speech_enabled=True,
-        execution_mode="session",
+        execution_mode=execution_mode,
         total_gpu_memory_fraction=0.75,
         server_args_overrides={
-            "speculative_algorithm": "DFLASH",
+            "speculative_algorithm": speculative_algorithm,
             "speculative_draft_model_path": "draft",
         },
     )

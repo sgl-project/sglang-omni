@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 import torch
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from sglang_omni.models.fishaudio_drama3.config import (
     DEFAULT_FIRST_FRAME_CUDA_GRAPH_MAX_REQUESTS,
@@ -67,6 +67,9 @@ class GraphScenario(BaseModel):
 class GraphEngineSpec(BaseModel):
     model_dir: str
     kind: EngineKind
+    prefill_cuda_graph_token_counts: list[int] = Field(
+        default_factory=PREFILL_CUDA_GRAPH_TOKEN_COUNTS.copy
+    )
     context_length: int = CONTEXT_LENGTH
     max_running_requests: int = MAX_RUNNING_REQUESTS
     max_prefill_tokens: int = MAX_PREFILL_TOKENS
