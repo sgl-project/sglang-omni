@@ -220,14 +220,21 @@ class CrossAttention(nn.Module):
         self.v_img = nn.Linear(dim, dim)
         self.norm_k_img = RMSNorm(dim, eps=eps)
 
-    def forward(self, x: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
+    def context_kv(self, context: torch.Tensor) -> tuple[torch.Tensor, ...]:
         context_img, context = context[:, :CLIP_TOKENS], context[:, CLIP_TOKENS:]
-        b, n, d = x.size(0), self.num_heads, self.head_dim
-        q = self.norm_q(self.q(x)).view(b, -1, n, d)
+        b, n, d = context.size(0), self.num_heads, self.head_dim
         k = self.norm_k(self.k(context)).view(b, -1, n, d)
         v = self.v(context).view(b, -1, n, d)
         k_img = self.norm_k_img(self.k_img(context_img)).view(b, -1, n, d)
         v_img = self.v_img(context_img).view(b, -1, n, d)
+        return k, v, k_img, v_img
+
+    def forward(
+        self, x: torch.Tensor, context: tuple[torch.Tensor, ...]
+    ) -> torch.Tensor:
+        k, v, k_img, v_img = context
+        b, n, d = x.size(0), self.num_heads, self.head_dim
+        q = self.norm_q(self.q(x)).view(b, -1, n, d)
         img_x = attention(q, k_img, v_img)
         x = attention(q, k, v)
         return self.o(x.flatten(2) + img_x.flatten(2))
@@ -291,7 +298,7 @@ class Block(nn.Module):
         e: torch.Tensor,
         grid: tuple[int, int, int],
         freqs: torch.Tensor,
-        context: torch.Tensor,
+        context: tuple[torch.Tensor, ...],
         audio: torch.Tensor,
         cache: dict[str, torch.Tensor],
         start: int,
@@ -454,12 +461,15 @@ class LiveActTransformer(nn.Module):
                 dim=1,
             )
 
-    def embed_context(self, text: torch.Tensor, clip: torch.Tensor) -> torch.Tensor:
+    def embed_context(
+        self, text: torch.Tensor, clip: torch.Tensor
+    ) -> list[tuple[torch.Tensor, ...]]:
         text = torch.cat(
             [text, text.new_zeros(self.text_len - text.size(0), text.size(1))]
         )
         context = self.text_embedding(text[None])
-        return torch.concat([self.img_emb.proj(clip), context], dim=1).to(text.dtype)
+        context = torch.concat([self.img_emb.proj(clip), context], dim=1).to(text.dtype)
+        return [block.cross_attn.context_kv(context) for block in self.blocks]
 
     def forward(
         self,
@@ -467,7 +477,7 @@ class LiveActTransformer(nn.Module):
         t: torch.Tensor,
         *,
         y: torch.Tensor,
-        context: torch.Tensor,
+        context: list[tuple[torch.Tensor, ...]],
         audio: torch.Tensor,
         cache: dict[int, dict[str, torch.Tensor]],
         start: int,
@@ -475,7 +485,7 @@ class LiveActTransformer(nn.Module):
         update_cache: bool,
         skip_audio: bool,
     ) -> torch.Tensor:
-        x = torch.cat([latent, y], dim=0).to(context.dtype)
+        x = torch.cat([latent, y], dim=0).to(y.dtype)
         x = self.patch_embedding(x.unsqueeze(0))
         grid = tuple(x.shape[2:])
         x = x.flatten(2).transpose(1, 2)
@@ -520,7 +530,7 @@ class LiveActTransformer(nn.Module):
                 e0,
                 grid,
                 self.freqs,
-                context,
+                context[index],
                 audio,
                 cache[index],
                 start,
