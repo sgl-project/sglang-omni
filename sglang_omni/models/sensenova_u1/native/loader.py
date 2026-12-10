@@ -34,6 +34,9 @@ from transformers import (
 )
 from transformers.utils import cached_file
 
+from sglang_omni.models.sensenova_u1.native.pipeline_config import (
+    check_tensor_parallel_size,
+)
 from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import (
     NEOChatConfig,
     NEOMoELLMConfig,
@@ -238,20 +241,7 @@ class TensorParallelSenseNovaModel(NEOChatModel):
 
     def __init__(self, config: NEOChatConfig) -> None:
         language = config.llm_config
-        tensor_parallel_size = get_tp_group().world_size
-        if isinstance(language, NEOMoELLMConfig):
-            raise ValueError(
-                "SenseNova tensor parallelism requires a dense language backbone."
-            )
-        elif (
-            language.num_attention_heads % tensor_parallel_size
-            or language.num_key_value_heads % tensor_parallel_size
-        ):
-            raise ValueError(
-                "SenseNova attention and KV head counts must be divisible by the tensor parallel size."
-            )
-        else:
-            pass
+        check_tensor_parallel_size(language, get_tp_group().world_size)
         super().__init__(config)
         self.language_model.model.embed_tokens = VocabParallelEmbedding(
             language.vocab_size, language.hidden_size

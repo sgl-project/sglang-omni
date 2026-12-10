@@ -34,6 +34,9 @@ from sglang_omni.models.sensenova_u1.native import pipeline
 from sglang_omni.models.sensenova_u1.native import sampling as sampling_module
 from sglang_omni.models.sensenova_u1.native.generation import SenseNovaU1GenerationStage
 from sglang_omni.models.sensenova_u1.native.pipeline import SenseNovaU1Pipeline
+from sglang_omni.models.sensenova_u1.native.pipeline_config import (
+    check_tensor_parallel_size,
+)
 from sglang_omni.models.sensenova_u1.native.sampling import SenseNovaU1SamplingParams
 from sglang_omni.vendor.sensenova_u1 import modeling_neo_chat
 from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import (
@@ -282,19 +285,35 @@ def test_npu_startup_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
         (2, {"use_fsdp_inference": False}, None),
         (4, {}, None),
         (8, {}, None),
-        (3, {}, "tp_size in"),
-        (16, {}, "tp_size in"),
         (4, {"tp_size": 2}, "num_gpus=tp_size"),
         (4, {"dp_size": 2}, "dp_size=1"),
         (4, {"sp_degree": 2}, "sp_degree=1"),
         (2, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
         (4, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
         (8, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
+        (3, {}, r"tp_size=3 .* supports tp_size in \[1, 2, 4, 8\]"),
+        (16, {}, r"tp_size=16 .* supports tp_size in \[1, 2, 4, 8\]"),
     ],
 )
 def test_native_parallel_startup_options(
-    num_gpus: int, overrides: dict[str, int | bool], error: str | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    num_gpus: int,
+    overrides: dict[str, int | bool],
+    error: str | None,
 ) -> None:
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
+    # Mirrors the released checkpoint: 32 attention heads, 8 KV heads, MLP width 12288, 151936 tokens.
+    checkpoint_config = NEOChatConfig(
+        llm_config={
+            "architectures": ["Qwen3ForCausalLM"],
+            "num_attention_heads": 32,
+            "num_key_value_heads": 8,
+            "intermediate_size": 12288,
+            "vocab_size": 151936,
+        }
+    )
+    checkpoint_config.save_pretrained(tmp_path)
     model_info = get_model_info("sensenova/SenseNova-U1.5-8B-MoT", backend="sglang")
     config = model_info.pipeline_config_cls()
     options = {
@@ -306,10 +325,45 @@ def test_native_parallel_startup_options(
     } | overrides
     server_args = SimpleNamespace(
         num_gpus=num_gpus,
+        model_path=str(tmp_path),
+        trust_remote_code=False,
+        revision=None,
         enable_torch_compile=False,
         lora_path=None,
         is_arg_explicitly_set=lambda option: option in overrides,
         **options,
+    )
+    if error is None:
+        config.validate_server_args(server_args)
+    else:
+        with pytest.raises(ValueError, match=error):
+            config.validate_server_args(server_args)
+
+
+def test_tensor_parallel_startup_rejects_moe_backbone() -> None:
+    with pytest.raises(ValueError, match="dense language backbone"):
+        check_tensor_parallel_size(NEOMoELLMConfig(num_experts=8), 2)
+
+
+@pytest.mark.parametrize(
+    ("tp_size", "error"), [(1, None), (2, "Intel XPU requires tp_size=1")]
+)
+def test_xpu_startup_rejects_tensor_parallelism(
+    monkeypatch: pytest.MonkeyPatch, tp_size: int, error: str | None
+) -> None:
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: True)
+    config = get_model_info(
+        "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
+    ).pipeline_config_cls()
+    server_args = SimpleNamespace(
+        num_gpus=tp_size,
+        tp_size=tp_size,
+        dp_size=1,
+        sp_degree=1,
+        use_fsdp_inference=False,
+        enable_torch_compile=False,
+        lora_path=None,
+        is_arg_explicitly_set=lambda option: False,
     )
     if error is None:
         config.validate_server_args(server_args)

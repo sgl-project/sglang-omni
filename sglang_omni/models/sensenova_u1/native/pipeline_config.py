@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Validate deployment options for native SenseNova generation."""
+import math
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -11,6 +12,7 @@ from sglang.multimodal_gen.configs.task_type import ModelTaskType
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
+from transformers import AutoConfig
 
 from sglang_omni.models.sensenova_u1.native.cache_dit import (
     check_environment_cache_dit_params,
@@ -19,6 +21,43 @@ from sglang_omni.models.sensenova_u1.native.options import (
     DEFAULT_THINK_MODE,
     RESOLUTION_ALIGNMENT,
 )
+from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import (
+    NEOLLMConfig,
+    NEOMoELLMConfig,
+)
+
+
+def check_tensor_parallel_size(
+    language_config: NEOLLMConfig | NEOMoELLMConfig, tensor_parallel_size: int
+) -> None:
+    """Reject a tensor parallel size the language backbone cannot be split by."""
+    if isinstance(language_config, NEOMoELLMConfig):
+        raise ValueError(
+            "SenseNova tensor parallelism requires a dense language backbone."
+        )
+    else:
+        pass
+    # note (Wes): Each rank holds whole attention and KV heads and an equal share of the MLP and vocabulary columns.
+    shared_divisor = math.gcd(
+        language_config.num_attention_heads,
+        language_config.num_key_value_heads,
+        language_config.intermediate_size,
+        language_config.vocab_size,
+    )
+    if shared_divisor % tensor_parallel_size:
+        supported_sizes = [
+            size for size in range(1, shared_divisor + 1) if shared_divisor % size == 0
+        ]
+        raise ValueError(
+            f"SenseNova tp_size={tensor_parallel_size} must divide the "
+            f"{language_config.num_attention_heads} attention heads, "
+            f"{language_config.num_key_value_heads} KV heads, MLP width "
+            f"{language_config.intermediate_size} and vocabulary size "
+            f"{language_config.vocab_size}; this checkpoint supports tp_size in "
+            f"{supported_sizes}."
+        )
+    else:
+        pass
 
 
 def is_runtime_option_requested(
@@ -144,14 +183,15 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
     def validate_server_args(self, server_args: ServerArgs) -> None:
         tp_size = server_args.tp_size
         if (
-            tp_size not in (1, 2, 4, 8)
-            or server_args.num_gpus != tp_size
+            server_args.num_gpus != tp_size
             or server_args.dp_size != 1
             or server_args.sp_degree != 1
         ):
             raise ValueError(
-                "SenseNova requires tp_size in (1, 2, 4, 8), num_gpus=tp_size, dp_size=1 and sp_degree=1."
+                "SenseNova requires num_gpus=tp_size, dp_size=1 and sp_degree=1."
             )
+        elif tp_size > 1 and current_platform.is_xpu():
+            raise ValueError("SenseNova on Intel XPU requires tp_size=1.")
         elif (
             tp_size > 1
             and server_args.is_arg_explicitly_set("use_fsdp_inference")
@@ -160,6 +200,13 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
             raise ValueError(
                 "Multi-device SenseNova TP does not support --use-fsdp-inference."
             )
+        elif tp_size > 1:
+            checkpoint_config = AutoConfig.from_pretrained(
+                server_args.model_path,
+                trust_remote_code=server_args.trust_remote_code,
+                revision=server_args.revision,
+            )
+            check_tensor_parallel_size(checkpoint_config.llm_config, tp_size)
         else:
             pass
         if server_args.enable_torch_compile:
