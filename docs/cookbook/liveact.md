@@ -12,13 +12,13 @@ The [LiveAct weights](https://huggingface.co/Soul-AILab/LiveAct) are released un
 
 Install SGLang-Omni by following [Installation](../get_started/installation.md). LiveAct needs no other package.
 
-The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` runs on 3× H100:
+The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` runs on 4× H100:
 
 | GPU | Runs |
 |---|---|
 | GPU 0 | Inkling-2-Mini (`chat`, port 8003) |
 | GPU 1 | Qwen3-ASR-1.7B (`asr`, port 8002), Qwen3-TTS-12Hz-1.7B-Base (`tts`, port 8005) |
-| GPU 2 | the `liveact` stage at 512x512 |
+| GPUs 2 and 3 | the `liveact` stage at 416x720, its attention heads split over the two GPUs |
 
 Build the Inkling-2-Mini venv once and download the cascade checkpoints, as in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#streaming-cascade), and the LiveAct weights:
 
@@ -87,13 +87,14 @@ Set these under `stages.liveact` in `launch.yaml`, or on the command line as `--
 | `prompt` | `一个人在说话` | default | The text prompt, encoded once at start. |
 | `render_lead_ms` | `1600` | `2900` | How far past the current frame a reply starts, which gives its first chunk time to render. |
 | `tail_ms` | `0` | `400` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
-| `width`, `height` | `416`, `720` | `512`, `512` | Output frame size, multiples of 16; the authors use 416x720 and 512x512. |
+| `width`, `height` | `416`, `720` | `416`, `720` | Output frame size, multiples of 16; the authors use 416x720 and 512x512. |
 | `gpu` | `0` | `2` | GPU of the stage process. |
+| `runtime_gpu_ids` | the stage GPU | `[2, 3]` | One or two GPUs, starting with `gpu`; on two, with `allow_child_processes: true`, the transformer splits its attention heads over them. |
 
 The pipeline option `max_output_lead_ms` bounds how far ahead of real time a reply's audio is delivered and its chunks render; the stage renders a chunk from `render_lead_ms` before its first frame is due, so it raises the bound to the chunk plus `render_lead_ms` where it is less (4500 ms in the bundled profile, with `render_lead_ms` 2900). The `jpeg_frame` port advertises `reply_media_wait_ms = 1600 + 100 + render_lead_ms` (4600 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
 
 ## Troubleshooting
 
 - **Startup fails without an image or a speech sample rate.** `image` and `speech_sample_rate_hz` have no default; without them, or with an image that is not a picture or is cut short, `sgl-omni serve` stops before it starts any service and the error names the stage.
-- **The stage runs out of memory.** At 416x720 the model and its KV cache do not fit one 80 GB GPU; lower `width` and `height`.
+- **The stage runs out of memory.** At 416x720 the model and its KV cache do not fit one 80 GB GPU; split the stage over two GPUs with `runtime_gpu_ids`, or lower `width` and `height`.
 - **A second conversation is refused.** The stage holds one Session, since the model's caches hold one, so a second Session is rejected with `admission_rejected` while the first is open.
