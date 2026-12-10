@@ -20,6 +20,7 @@ from sglang.srt.layers.attention.hybrid_linear_attn_backend import (
 from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.radix_attention import RadixAttention
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
 from sglang.srt.model_executor.forward_batch_info import (
     ForwardBatch,
@@ -29,7 +30,6 @@ from sglang.srt.model_executor.forward_batch_info import (
 from sglang.srt.model_executor.forward_context import get_attn_backend
 from sglang.srt.models.qwen3_5 import Qwen3_5MoeForCausalLM
 from sglang.srt.runtime_context import get_parallel
-from sglang.srt.utils import add_prefix
 from torch import nn
 
 from sglang_omni.models.fishaudio_drama3.audio_decoder import AudioDecoder

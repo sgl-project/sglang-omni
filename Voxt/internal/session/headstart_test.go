@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -294,7 +296,8 @@ func TestHeadStartOrdinaryPartialAfterCapture(t *testing.T) {
 }
 
 // TestHeadStartNothingEarly: nothing is asked before Stop when the user
-// turned that off, or the service limited the rate lately.
+// turned that off or chose the clean-up by turn (no head start), or the
+// service limited the rate lately.
 func TestHeadStartNothingEarly(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -302,6 +305,7 @@ func TestHeadStartNothingEarly(t *testing.T) {
 		set   func(*headSession, *settings.Settings)
 	}{
 		{"cleaned after Stop", false, func(_ *headSession, s *settings.Settings) { s.Features.Transcribe.CleanAfterStop = true }},
+		{"cleaned by turn", false, func(_ *headSession, s *settings.Settings) { s.Features.Transcribe.SetCleanWhen(settings.CleanTurns) }},
 		{"the service rests", true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -327,7 +331,7 @@ func TestHeadStartNothingEarly(t *testing.T) {
 }
 
 // TestHeadStartAsks: a live text that keeps changing while the user is
-// silent is asked about headAsks times at most, and again at Stop.
+// silent is asked about HeadAsks times at most, and again at Stop.
 func TestHeadStartAsks(t *testing.T) {
 	partials := make([]string, 400)
 	for i := range partials {
@@ -337,13 +341,13 @@ func TestHeadStartAsks(t *testing.T) {
 	h := newHeadSession(t, &fakeStreamer{partials: partials, final: partials[len(partials)-1]}, model, nil)
 	h.pause()
 	h.sent(len(partials))
-	if n := len(model.requests()); n != headAsks {
-		t.Errorf("%d requests while recording, want %d", n, headAsks)
+	if n := len(model.requests()); n != HeadAsks {
+		t.Errorf("%d requests while recording, want %d", n, HeadAsks)
 	}
 	h.m.Stop(h.id)
 	h.rec.wait(t)
 	reqs := model.requests()
-	if !slices.ContainsFunc(reqs[headAsks:], func(r llm.Request) bool { return inputOf(r) == h.streamer.final }) {
+	if !slices.ContainsFunc(reqs[HeadAsks:], func(r llm.Request) bool { return inputOf(r) == h.streamer.final }) {
 		t.Errorf("%d requests, none about the final text", len(reqs))
 	}
 }
@@ -352,7 +356,8 @@ func TestHeadStartAsks(t *testing.T) {
 func newHeadRun(t *testing.T, model LLM) *run {
 	r := newEarlyUnitRun(t, model, nil)
 	r.svc.LLMInfo.Remote = true
-	if r.startHead(); !r.head.enabled {
+	r.startHead()
+	if !r.head.enabled.Load() {
 		t.Fatal("no head start")
 	}
 	return r
@@ -550,10 +555,10 @@ func TestHeadStartLateCandidateDoesNotDisplaceCompleted(t *testing.T) {
 			if !ok || len(final.parts) != 1 {
 				t.Fatalf("final cleanup plan %+v, %v", final, ok)
 			}
-			if r.head.find(final.parts[0].req) != nil {
+			if r.head.find(final.parts[0].partAsk) != nil {
 				t.Fatal("the case unexpectedly became an exact request match")
 			}
-			if selected, _, changes := r.head.near(final.parts[0].req, final.parts[0].text); selected != earlier || len(changes) != 0 {
+			if selected, _, changes := r.head.near(final.parts[0].partAsk); selected != earlier || len(changes) != 0 {
 				t.Fatalf("selected call %p with %d repairs, want the completed call %p with none", selected, len(changes), earlier)
 			}
 			type partResult struct {
@@ -562,7 +567,7 @@ func TestHeadStartLateCandidateDoesNotDisplaceCompleted(t *testing.T) {
 			}
 			result := make(chan partResult, 1)
 			go func() {
-				resp, err := r.askPart(r.ctx, final.parts[0].req, final.parts[0].text)
+				resp, err := r.askPart(r.ctx, final.parts[0].partAsk)
 				result <- partResult{resp: resp, err: err}
 			}()
 			select {
@@ -609,7 +614,7 @@ func TestHeadStartLateExactFailureRecovery(t *testing.T) {
 		}
 		finished := make(chan cleanupResult, 1)
 		go func() {
-			text, _, err := r.cleanPartsContext(transcript, parts, nil, nil, r.currentLLMContext())
+			text, _, err := r.cleanParts(transcript, parts, nil, cleanupRequest{ctx: r.currentLLMContext()})
 			finished <- cleanupResult{text: text, err: err}
 		}()
 		select {
@@ -652,15 +657,15 @@ func TestHeadStartLateExactFailureRecovery(t *testing.T) {
 		plan, lateHead, late := prepareLateHeadCall(t, r, model, transcript)
 		late.sendDelta(t, "private speculative fragment")
 		var streamed strings.Builder
-		request := plan.parts[0].req
-		request.OnDelta = func(delta string) { streamed.WriteString(delta) }
+		request := plan.parts[0].partAsk
+		request.req.OnDelta = func(delta string) { streamed.WriteString(delta) }
 		type partResult struct {
 			resp llm.Response
 			err  error
 		}
 		finished := make(chan partResult, 1)
 		go func() {
-			resp, err := r.askPart(r.ctx, request, plan.parts[0].text)
+			resp, err := r.askPart(r.ctx, request)
 			finished <- partResult{resp: resp, err: err}
 		}()
 		select {
@@ -727,4 +732,61 @@ func TestNoteRate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func setBlockedRemoteResolvers(h *harness, provider asr.Provider, model LLM) (<-chan struct{}, func()) {
+	started := make(chan struct{}, 1)
+	release, openRelease := controlledRelease(h.t)
+	h.m.cfg.ResolveASR = func(context.Context, Kind, settings.Settings) ASRReadiness {
+		return ASRReadiness{ASR: provider, ASRInfo: Model{ID: "fake-asr"}}
+	}
+	h.m.cfg.ResolveLLM = func(context.Context, Kind, settings.Settings) LLMReadiness {
+		started <- struct{}{}
+		<-release
+		return LLMReadiness{LLM: model, LLMInfo: Model{ID: "fake-llm", Remote: true}, Outcome: LLMAvailable}
+	}
+	return started, openRelease
+}
+
+func waitPauseState(t *testing.T, r *run, want bool) {
+	t.Helper()
+	deadline := time.NewTimer(5 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer deadline.Stop()
+	defer tick.Stop()
+	for {
+		if r.pauseWatch != nil && r.pauseWatch.quiet.Load() == want {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatalf("pause state did not become %v", want)
+		}
+	}
+}
+
+func waitHeadEnabled(t *testing.T, r *run) {
+	t.Helper()
+	deadline := time.NewTimer(5 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer deadline.Stop()
+	defer tick.Stop()
+	for !r.head.enabled.Load() {
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatal("Head Start did not become enabled")
+		}
+	}
+}
+
+func sessionRun(t *testing.T, h *harness) *run {
+	t.Helper()
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
+	if h.m.cur == nil {
+		t.Fatal("no current session")
+	}
+	return h.m.cur
 }

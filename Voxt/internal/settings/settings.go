@@ -24,7 +24,7 @@ import (
 
 // Version is the schema version Defaults writes. Bump it when a field's
 // meaning changes, and migrate older documents in Migrate.
-const Version = 6
+const Version = 8
 
 // Settings is the whole document.
 type Settings struct {
@@ -44,6 +44,7 @@ type Settings struct {
 	Models         Models         `json:"models,omitzero"`    // models.go
 	History        History        `json:"history,omitzero"`   // history.go
 	Providers      Providers      `json:"providers,omitzero"` // providers.go
+	Tuning         Tuning         `json:"tuning,omitzero"`    // tuning.go
 }
 
 // General: languages and how the app stays around.
@@ -254,6 +255,23 @@ type Overlay struct {
 	// since 11-09 (the user: the pill should grow in lines, not sideways);
 	// no omitempty, so One line is kept.
 	LiveLines bool `json:"liveLines"`
+	// Face is the overlays' colours: "" follows the Appearance theme (wall
+	// 181: the two settings disagreed), FaceLight or FaceDark. The light
+	// face is white, with Voxt's blue for the icon, the waveform and the
+	// accents; the dark face is Voxt 2.1's.
+	Face string `json:"face,omitempty"`
+	// Dark is the face the overlays draw: Face, else the Appearance theme
+	// (the system's for a system or transparent one). The app sets it
+	// (resolveOverlayFace); it is not stored.
+	Dark bool `json:"-"`
+	// OldDark is the stored "dark": true of an earlier Colours → Dark,
+	// read once into Face.
+	OldDark bool `json:"dark,omitempty"`
+	// Align is where the pill's top row sits: "" centred, AlignLeft at
+	// the left, where the live text starts (wall 181: the dark face
+	// centred the row, the light one did not). The text always starts
+	// at the left.
+	Align string `json:"align,omitempty"`
 }
 
 // DefaultOpacity and DefaultRadius are the overlay face's: translucent
@@ -302,8 +320,9 @@ type Dictionary struct {
 	NotesOff bool   `json:"notesOff,omitempty"`
 	// Learn watches the field a Transcribe result was pasted into for
 	// 30 s and proposes a term when the user corrects a word of it
-	// (internal/learn). Off by default.
-	Learn bool `json:"learn,omitempty"`
+	// (internal/learn). On for a fresh install; a document older than
+	// version 7 left it out when off, so it stays off there (Migrate).
+	Learn bool `json:"learn"`
 }
 
 // Setup: the first-run guide.
@@ -321,6 +340,11 @@ type Setup struct {
 	// go back and forth (#4005). They stay on this Mac.
 	SessionSwitchTotal int `json:"sessionSwitchTotal,omitempty"`
 	SessionReturns     int `json:"sessionReturns,omitempty"`
+	// SystemAudio is what Voxt last found of macOS's System Audio
+	// Recording, which no call reads: "" before it asked, "granted" or
+	// "denied" as the helper's self-test heard, "asked" when the test could
+	// not tell (Settings → Permissions).
+	SystemAudio string `json:"systemAudio,omitempty"`
 }
 
 // Updates: what the updater offers (Settings → About → Updates). With an
@@ -337,8 +361,12 @@ type Updates struct {
 	// default); LastCheck is when one last succeeded.
 	NoAutoCheck bool      `json:"noAutoCheck,omitempty"`
 	LastCheck   time.Time `json:"lastCheck,omitzero"`
-	// Dismissed is the version whose "is available" card the user
-	// dismissed: no card for it again, one for a newer version.
+	// Available is the newest GitHub release found by a check without an
+	// update feed, kept across restarts until a check clears it or Voxt
+	// updates to that version or newer.
+	Available string `json:"available,omitempty"`
+	// Dismissed is the legacy version whose "is available" card the user
+	// dismissed: kept so previously dismissed versions stay quiet.
 	Dismissed string `json:"dismissed,omitempty"`
 }
 
@@ -382,7 +410,7 @@ func Defaults() Settings {
 		Features: Features{
 			Transcribe:     Transcribe{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranscribe, Trigger: TriggerTap}}}, Enhance: true, Cleanup: true, RecleanSentences: DefaultRecleanSentences},
 			Translate:      Translate{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranslate, Trigger: TriggerTap}}}, Cleanup: true},
-			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, ShowCard: true},
+			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, PolishInstruction: true, ShowCard: true},
 			PasteLast:      Hotkey{Keys: DefaultPasteLast, Trigger: TriggerTap},
 			Cancel:         Hotkey{Keys: DefaultCancel, Trigger: TriggerTap},
 			Note:           Hotkey{Keys: DefaultNote, Trigger: TriggerTap},
@@ -390,7 +418,7 @@ func Defaults() Settings {
 			ReturnFinishes: true,
 		},
 		AppEnhancement: AppEnhancement{Enabled: true},
-		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true},
+		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true, Learn: true},
 	}
 }
 
@@ -426,6 +454,24 @@ func Migrate(data []byte) (Settings, error) {
 	if s.Version < 6 {
 		// The old opt-in covered only servers on this Mac, not external APIs.
 		s.Models.LLMSwitch = false
+	}
+	if s.Version < 7 {
+		// Learn was off by default and saved only when on: keep what the
+		// user had, the new default is for fresh installs.
+		var doc struct {
+			Dictionary struct {
+				Learn bool `json:"learn"`
+			} `json:"dictionary"`
+		}
+		_ = json.Unmarshal(data, &doc)
+		s.Dictionary.Learn = doc.Dictionary.Learn
+	}
+	if s.Version < 8 {
+		// Version 8 turns a meeting's speaker labels off by default. Before,
+		// they came with MOSS-Transcribe-Diarize once it was installed:
+		// keep that for an existing install, the new default is for fresh
+		// ones. It changes nothing until MTD is installed.
+		s.Features.Meeting.Speakers = true
 	}
 	s.Version = Version
 	return normalize(s), nil

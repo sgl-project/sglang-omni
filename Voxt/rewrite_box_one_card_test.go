@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +11,9 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -25,14 +28,22 @@ import (
 func TestRewriteBoxIsTheOnlyCard(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, session: "r1"}
-	for _, state := range []session.State{session.Recording, session.Recognizing, session.Composing} {
-		snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: state, Card: true, Spoken: "make it shorter"})
+	for _, state := range []session.State{session.Recording, session.Recognizing} {
+		snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: state, Card: true, Partial: "make it shorter"})
 		if !a.box.shown || a.overlayModeNow() != ovHidden {
 			t.Fatalf("%s: the input card shows %v, the overlay %q", state, a.box.shown, a.overlayModeNow())
 		}
 	}
-	if view := a.boxViewState(); view.VoiceLine != "make it shorter" || view.Subtitle == "" || view.Conversation {
+	if view := a.boxViewState(); view.VoiceLine != "make it shorter" || view.Conversation {
 		t.Errorf("the working card: %+v", view)
+	}
+	// Sent: the card shows the turn, its answer on the way, still alone.
+	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Composing, Card: true, Spoken: "make it shorter"})
+	if !a.box.shown || !a.boxHoldsCard(a.overlayModeNow()) || !a.boxViewState().Conversation {
+		t.Fatalf("sent: the input card shows %v, the overlay %q", a.box.shown, a.overlayModeNow())
+	}
+	if card := a.boxCardView(); card == nil || sessionCardBlockCount(card) != 2 || sessionCardBlockAt(card, 0).Text != "make it shorter" {
+		t.Fatalf("sent: the card does not show what was asked: %+v", card)
 	}
 
 	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Composing, Card: true, Draft: "Shorter."})
@@ -59,8 +70,8 @@ func TestRewriteBoxResendKeepsTheCard(t *testing.T) {
 }
 
 // TestRewriteCardSizeIsTheSettingOnly: the card is as wide as Rewrite's
-// card size and always as high, whatever it holds; its size button steps
-// through the sizes (wall 122: the cards differed at the Fill size).
+// card size and always as high, whatever it holds, at every size
+// (wall 122: the cards differed at the Fill size).
 func TestRewriteCardSizeIsTheSettingOnly(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, area: ovTestArea}
@@ -70,8 +81,8 @@ func TestRewriteCardSizeIsTheSettingOnly(t *testing.T) {
 		t.Errorf("a long answer resized the card: %+v, empty %+v", got, empty)
 	}
 	for step := 1; step <= len(layout.CardSizes); step++ {
-		a.boxCycleSize()
 		want := step % len(layout.CardSizes)
+		a.setCardSize(string(store.KindRewrite), want)
 		if got := a.prefs.Features.CardSize(string(store.KindRewrite)); got != want {
 			t.Fatalf("after %d clicks the size is %d, want %d", step, got, want)
 		}
@@ -116,6 +127,47 @@ func TestRewriteCardInputStaysAtTheFoot(t *testing.T) {
 	if _, ok := tt.Find("Insert"); !ok {
 		t.Errorf("no Insert in the card's header: %q", firstTexts(tt))
 	}
+}
+
+// TestRewriteCardShowsAThumbOnALongTranslation: a translation followed
+// up in the Rewrite card (Continue) is longer than the card: with the
+// pointer away its turns show a scroll thumb, which moves as they scroll.
+// MyGo draws its bar only under the pointer, so the end looked cut off
+// (wall 176).
+func TestRewriteCardShowsAThumbOnALongTranslation(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.box = rewriteBox{open: true, shown: true, area: ovTestArea}
+	email := strings.TrimSpace(strings.Repeat("Thank you for the update; the team will reply by Friday.\n", 40))
+	// As followUpWith leaves it: the translation is the conversation's first turn.
+	a.answer = answerCard{open: true, id: "t1", conv: "t1", kind: store.KindTranslate, lang: "en", text: email, conversation: true,
+		turns: []compose.Turn{{Instruction: "Translate into English", Selection: "感谢更新。", Answer: compose.Answer{Content: email}}}}
+	a.followUp = "t1"
+	tt := hudTester(a.boxView, boxWinW, boxWinH)
+	tt.Move(1, 1) // off the card: MyGo's own bar hides
+	frames(tt)
+	turns := &a.box.ui.turnScroll
+	if turns.MaxY <= 0 {
+		t.Fatalf("the translation does not overflow the turns: max scroll %v, texts %q", turns.MaxY, firstTexts(tt))
+	}
+	end := slices.Clone(tt.Image().Pix)
+	tt.Scroll(boxWinW/2, boxWinH/3, 0, -400) // up from the end the card opens at
+	tt.Move(1, 1)
+	frames(tt)
+	if turns.Y >= turns.MaxY-1 {
+		t.Fatalf("the turns did not scroll: at %v of %v", turns.Y, turns.MaxY)
+	}
+	// The thumb's band: right of the text, in the turns' inset.
+	right := boxWinW - layout.Pad - layout.CardPadX
+	image := tt.Image()
+	for x := right - 7; x <= right-5; x++ {
+		for y := range image.Bounds().Dy() {
+			at := y*image.Stride + x*4
+			if !slices.Equal(end[at:at+4], image.Pix[at:at+4]) {
+				return
+			}
+		}
+	}
+	t.Fatal("no scroll thumb moved right of the turns' text with the pointer away")
 }
 
 // TestRewriteFollowUpTypedInTheCard: the card stays after its answer,
@@ -345,6 +397,24 @@ func TestRewriteKeepsTheLiveTextWhileRecognising(t *testing.T) {
 	}
 }
 
+// TestRewriteCardSaysThePolish: while Rewrite's spoken instruction goes
+// through Transcribe's clean-up, the card says so instead of
+// "Recognising…" (wall 162: the words as heard looked like no polish);
+// when the clean-up failed, the answer card says the instruction went as
+// heard.
+func TestRewriteCardSaysThePolish(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.box = rewriteBox{open: true, shown: true, session: "r1"}
+	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Recognizing, Raw: "um make it polite", Polishing: true})
+	if got := a.boxVoiceLine(); got != i18n.T("Polishing the instruction…") {
+		t.Errorf("while the instruction is polished the card shows %q", got)
+	}
+	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard, Raw: "um make it polite", Result: "Dear team,", PolishFailed: true})
+	if !a.answer.open || a.answer.msg != i18n.T("The instruction could not be polished, so it was sent as heard.") {
+		t.Errorf("after a failed polish: answer open %v, message %q", a.answer.open, a.answer.msg)
+	}
+}
+
 // TestRewriteCardClosesAfterInserting: with Rewrite's card switch off the
 // result goes into the app, and the card closes.
 func TestRewriteCardClosesAfterInserting(t *testing.T) {
@@ -379,7 +449,8 @@ func TestRewriteCardDrags(t *testing.T) {
 		t.Fatalf("dragged to %+v, the card's frame is %+v", native.bounds, f)
 	}
 
-	a.boxCycleSize()
+	a.setCardSize(string(store.KindRewrite), 1)
+	a.boxSync()
 	if f := a.boxFrame(); f.Width == anchored.Width || f.Y != anchored.Y-200 {
 		t.Errorf("another size moved the dragged card: %+v, anchored %+v", f, anchored)
 	}
@@ -532,7 +603,7 @@ func TestRewriteCardOverAFullScreenApp(t *testing.T) {
 // TestRewriteCardEnterFollowsTheReturnSwitch: while the card records,
 // Enter sends only with Settings → Shortcuts' Return switch on (it is
 // taken, no newline). Off, Enter is a newline there, as it reaches any app
-// then, and the card's foot does not say that Enter sends.
+// then, and Send's tooltip does not say that Enter sends.
 func TestRewriteCardEnterFollowsTheReturnSwitch(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.prefs.Features.ReturnFinishes = false
@@ -542,7 +613,7 @@ func TestRewriteCardEnterFollowsTheReturnSwitch(t *testing.T) {
 	frames(tt)
 	tt.Type("some text")
 	frames(tt)
-	if hasExact(tt, "send") {
+	if a.boxViewState().EnterSends {
 		t.Error("Return off: the card says Enter sends")
 	}
 	tt.Key(0, ui.KeyEnter)
@@ -552,7 +623,7 @@ func TestRewriteCardEnterFollowsTheReturnSwitch(t *testing.T) {
 	}
 	a.prefs.Features.ReturnFinishes = true
 	frames(tt)
-	if !hasExact(tt, "send") {
+	if !a.boxViewState().EnterSends {
 		t.Error("Return on: the card does not say Enter sends")
 	}
 	tt.Key(0, ui.KeyEnter)
@@ -560,4 +631,30 @@ func TestRewriteCardEnterFollowsTheReturnSwitch(t *testing.T) {
 	if a.box.text != "some text\n" {
 		t.Errorf("Return on: text %q after Enter, want Enter taken", a.box.text)
 	}
+}
+
+// TestRewriteCardWaitsForTheCopiedSelection: Notion item 141's lost Slack
+// selection. The card opens right after the session starts, before its
+// first snapshot reaches the app; it took the front then, so the ⌘C that
+// copies the selection went to VoxtNew and nothing was read. It waits
+// until the selection is read, then takes the front.
+func TestRewriteCardWaitsForTheCopiedSelection(t *testing.T) {
+	native := &fakeBoxDropWindow{onTop: true}
+	previous, front := newBoxNativeWindow, frontmostPID
+	newBoxNativeWindow = func(mygo.WindowOptions) boxDropWindow { return native }
+	frontmostPID = func() int { return slackApp.PID }
+	t.Cleanup(func() { newBoxNativeWindow, frontmostPID = previous, front }) // registered first: it runs after the app's own cleanup, which still syncs the card
+	a := newBoxApp(t, helpertest.Opt("delay", "textio.selection:800"), &fakeChat{text: "A shorter text."})
+	focusedAtOpen := -1
+	a.postQueue(func() {
+		a.ov.native = true
+		a.box = rewriteBox{open: true, shown: true, winShown: true, area: ovTestArea} // already placed: no screen to ask in a test
+		a.openBox(slackApp, session.StartRequest{Kind: store.KindRewrite, Target: slackApp})
+		focusedAtOpen = native.focused
+	})
+	a.pump("the selection read", func() bool { return a.box.open && a.sess.Selection != "" })
+	if focusedAtOpen != 0 {
+		t.Fatalf("the card took the front while the selection was read (focused %d)", focusedAtOpen)
+	}
+	a.pump("the card in front", func() bool { return native.focused == 1 })
 }

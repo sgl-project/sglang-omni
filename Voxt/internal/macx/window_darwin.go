@@ -145,6 +145,8 @@ var cgWindow struct {
 	ownerPID uintptr
 	layer    uintptr
 	bounds   uintptr
+	number   uintptr
+	alpha    uintptr
 }
 
 func loadCGWindow() error {
@@ -171,6 +173,8 @@ func loadCGWindow() error {
 			"kCGWindowOwnerPID": &cgWindow.ownerPID,
 			"kCGWindowLayer":    &cgWindow.layer,
 			"kCGWindowBounds":   &cgWindow.bounds,
+			"kCGWindowNumber":   &cgWindow.number,
+			"kCGWindowAlpha":    &cgWindow.alpha,
 		} {
 			value, err := axConstant(coreGraphics, name)
 			if err != nil {
@@ -203,15 +207,69 @@ func windowServerFocusedWindowFrame(pid int) (WindowFrame, bool) {
 		if cgWindow.numberGetValue(cgWindow.dictionaryGet(window, cgWindow.layer), cfNumberIntType, &layer) == 0 || layer != 0 {
 			continue
 		}
-		bounds := cgWindow.dictionaryGet(window, cgWindow.bounds)
-		if bounds == 0 {
-			continue
+		if frame, ok := cgWindowFrame(window); ok {
+			return frame, true
 		}
-		var frame struct{ X, Y, Width, Height float64 }
-		if !cgWindow.rectWithDictionary(bounds, unsafe.Pointer(&frame)) || frame.Width <= 0 || frame.Height <= 0 {
-			continue
-		}
-		return WindowFrame{X: int(frame.X), Y: int(frame.Y), Width: int(frame.Width), Height: int(frame.Height)}, true
 	}
 	return WindowFrame{}, false
+}
+
+// windowAt walks the window server's list front to back for the first
+// visible window that holds the point.
+func windowAt(x, y int) int {
+	if loadCGWindow() != nil {
+		return 0
+	}
+	const onScreenExcludeDesktop = 0x11
+	list := cgWindow.copyList(onScreenExcludeDesktop, 0)
+	if list == 0 {
+		return 0
+	}
+	defer cgWindow.release(list)
+	for i := 0; i < cgWindow.arrayCount(list); i++ {
+		window := cgWindow.arrayValueAt(list, i)
+		var alpha float64
+		const cfNumberDoubleType = 13
+		if cgWindow.numberGetValue(cgWindow.dictionaryGet(window, cgWindow.alpha), cfNumberDoubleType, (*int32)(unsafe.Pointer(&alpha))) == 0 || alpha <= 0 {
+			continue
+		}
+		f, ok := cgWindowFrame(window)
+		if !ok || x < f.X || x >= f.X+f.Width || y < f.Y || y >= f.Y+f.Height {
+			continue
+		}
+		var number int32
+		cgWindow.numberGetValue(cgWindow.dictionaryGet(window, cgWindow.number), cfNumberIntType, &number)
+		return int(number)
+	}
+	return 0
+}
+
+// cgWindowFrame is the frame in a window's entry of the window server's list.
+func cgWindowFrame(window uintptr) (WindowFrame, bool) {
+	bounds := cgWindow.dictionaryGet(window, cgWindow.bounds)
+	if bounds == 0 {
+		return WindowFrame{}, false
+	}
+	var frame struct{ X, Y, Width, Height float64 }
+	if !cgWindow.rectWithDictionary(bounds, unsafe.Pointer(&frame)) || frame.Width <= 0 || frame.Height <= 0 {
+		return WindowFrame{}, false
+	}
+	return WindowFrame{X: int(frame.X), Y: int(frame.Y), Width: int(frame.Width), Height: int(frame.Height)}, true
+}
+
+func windowServerFrame(handle uintptr) (WindowFrame, bool) {
+	number := windowNumber(handle)
+	if number <= 0 || loadCGWindow() != nil {
+		return WindowFrame{}, false
+	}
+	const includingWindow = 0x8
+	list := cgWindow.copyList(includingWindow, uint32(number))
+	if list == 0 {
+		return WindowFrame{}, false
+	}
+	defer cgWindow.release(list)
+	if cgWindow.arrayCount(list) == 0 {
+		return WindowFrame{}, false
+	}
+	return cgWindowFrame(cgWindow.arrayValueAt(list, 0))
 }

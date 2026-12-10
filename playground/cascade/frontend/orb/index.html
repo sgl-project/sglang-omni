@@ -70,6 +70,8 @@
     .stage { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 8px 16px; min-height: 0; }
     .orb { position: relative; flex: none; width: min(58vw, 38dvh, 280px); aspect-ratio: 1; border: 0; padding: 0; background: none; cursor: pointer; border-radius: 50%; }
     .orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .motion-view { flex: none; width: min(92vw, 640px, 60dvh); aspect-ratio: 1; pointer-events: none; }
+    .avatar-view { flex: none; width: min(92vw, 640px); max-height: 60dvh; object-fit: contain; border-radius: 16px; }
     /* CSS fallback when WebGL is unavailable. */
     .orb::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: linear-gradient(180deg, #edf3f0 0 45%, #74b3ab 60%, #3f7f7e 100%); }
     .orb.has-gl::before { display: none; }
@@ -86,10 +88,19 @@
     .caption[data-fade="true"] { opacity: .3; }
     .caption .pending { color: var(--faint); }
     .screen {
-      width: min(560px, 100%); max-height: 30dvh; margin: -12px 0 0; padding: 12px 16px; overflow-y: auto;
-      border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text);
-      font: .95rem/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left;
+      width: min(560px, 100%); margin: -12px 0 0; padding: 8px 16px 12px; display: flex; flex-direction: column; gap: 4px;
+      border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); text-align: left;
     }
+    .screen-bar { display: flex; align-items: center; gap: 8px; }
+    .screen-earlier { color: var(--muted); font-size: .74rem; }
+    .screen:not([data-earlier="true"]) .screen-earlier { visibility: hidden; }
+    .screen-copy { margin-left: auto; padding: 2px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--btn); color: var(--muted); font-size: .74rem; cursor: pointer; }
+    .screen-copy:hover { background: var(--btn-hover); color: var(--text); }
+    .screen-text {
+      max-height: 30dvh; margin: 0; overflow-y: auto; transition: opacity 150ms;
+      font: .95rem/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .screen[data-earlier="true"] .screen-text { opacity: .4; }
     .warning {
       position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: min(520px, calc(100% - 32px));
       padding: 10px 14px; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); border: 1px solid var(--border);
@@ -180,12 +191,20 @@
 
   <main class="stage">
     <div id="warning" class="warning" role="alert" hidden></div>
+    <canvas id="motionView" class="motion-view" width="640" height="640" aria-label="Body motion" hidden></canvas>
+    <canvas id="avatarView" class="avatar-view" aria-label="Avatar" hidden></canvas>
     <button id="orb" class="orb" type="button" aria-label="Start conversation">
       <canvas id="orbCanvas" aria-hidden="true"></canvas>
     </button>
     <div id="statusLine" class="status-line" aria-live="polite"></div>
     <p id="caption" class="caption" aria-live="polite"></p>
-    <pre id="screen" class="screen" aria-label="On screen" aria-live="polite" hidden></pre>
+    <section id="screen" class="screen" aria-label="On screen" hidden>
+      <div class="screen-bar">
+        <span class="screen-earlier">From an earlier reply</span>
+        <button id="screenCopy" class="screen-copy" type="button">Copy</button>
+      </div>
+      <pre id="screenText" class="screen-text" aria-live="polite"></pre>
+    </section>
   </main>
 
   <footer class="dock-wrap">
@@ -232,6 +251,8 @@
         <select id="setTurnType" aria-label="Turn detection"></select>
         <label id="silenceRow" class="field inline"><span>Silence that ends a turn (ms)</span><input id="setSilence" type="number" step="10" min="0" placeholder="default"></label>
         <label id="eagernessRow" class="field inline"><span>Eagerness</span><select id="setEagerness"><option value="">Deployment default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+        <label class="field inline"><span>Speech threshold (0 to 1)</span><input id="setThreshold" type="number" step="0.05" min="0" max="1" placeholder="default" aria-describedby="thresholdHint"></label>
+        <span id="thresholdHint" class="hint">Higher ignores more background sound.</span>
       </div>
       <details id="advanced">
         <summary>Advanced</summary>

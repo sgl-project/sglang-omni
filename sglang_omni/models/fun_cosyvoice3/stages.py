@@ -24,7 +24,7 @@ from numpy.typing import ArrayLike
 from sglang.srt.arg_groups.cuda_graph_hook import (
     generate_prefill_cuda_graph_batch_sizes,
 )
-from sglang.srt.utils.common import async_d2h, is_pin_memory_available
+from sglang.srt.utils import async_d2h, is_pin_memory_available
 from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 from x_transformers.x_transformers import apply_rotary_pos_emb
 
@@ -555,7 +555,6 @@ class FlowCudaGraphRunner:
         stream = self.device_module.Stream(self.device)
         stream.wait_stream(current_stream)
         with (
-            current_platform.graph_capture_attention(),
             self.device_module.device(self.device),
             self.device_module.stream(stream),
         ):
@@ -2592,11 +2591,11 @@ def create_vocoder_executor(
     elif (
         enable_flow_cuda_graph
         and enable_dit_torch_compile
-        and current_platform.get_graph_capture_sdpa_backends()
+        and not current_platform.enable_compiled_dit_flow_graph()
     ):
         logger.info(
-            f"Fun-CosyVoice3 Flow graphs stay off on {device_obj}: the compiled DiT "
-            "keeps an SDPA kernel this platform cannot record"
+            f"Fun-CosyVoice3 Flow graphs stay off on {device_obj}: they replay no "
+            "faster than the compiled DiT"
         )
         enable_flow_cuda_graph = False
     else:

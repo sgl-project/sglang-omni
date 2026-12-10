@@ -1,11 +1,11 @@
 package main
 
-// The card's session row (#4005), with two sessions or more: one chip
-// per session, its number and title (cut short on the others); the
-// current one stands out and has "×" to delete it. A click switches,
-// "+" adds a session, a double click renames. It is a thin line where
-// the card's rule is, and carries the rule after "+". One session: no
-// row, the card is as it is with sessions off.
+// The card's session row (#4005): one chip per session, its number and
+// title (cut short on the others); the current one stands out and has
+// "×" to delete it (the only one too: a new empty session takes its
+// place). A click switches, "+" adds a session, a double click renames.
+// It is a thin line where the card's rule is, and carries the rule
+// after "+".
 
 import (
 	"strconv"
@@ -50,20 +50,20 @@ func sessionRow(context *ui.Context, chips []sessionChipViewState, top float32, 
 		ui.ScrollHorizontal(context.Key("ov-sessions")).Height(sessionChipH + sessionBarH).AlignItems(ui.Start).Shrink(1).MinWidth(0).Label(i18n.T("Sessions")).Children(func() {
 			ui.Row(context).Height(sessionChipH).Gap(4).AlignItems(ui.Center).Children(func() {
 				for index, chip := range chips {
-					sessionChip(context.Key(chip.ID), index+1, chip, len(chips) > 1, actions, local)
+					sessionChip(context.Key(chip.ID), index+1, chip, actions, local)
 				}
 				if sessionChipButton(context.Key("ov-session-new"), i18n.T("New session"), icons.Add) {
 					actions.newSession()
 				}
 			})
 		})
-		ui.Box(context).Height(1).Margin(sessionChipH/2, 0, 0, 0).Grow(1).MinWidth(0).Background(ovCardRule)
+		ui.Box(context).Height(1).Margin(sessionChipH/2, 0, 0, 0).Grow(1).MinWidth(0).Background(ovCardRule(context))
 	})
 	return true
 }
 
-// sessionChip draws one session; removable is false for the only one.
-func sessionChip(context *ui.Context, number int, chip sessionChipViewState, removable bool, actions sessionOverlayActions, local *answerCardUI) {
+// sessionChip draws one session.
+func sessionChip(context *ui.Context, number int, chip sessionChipViewState, actions sessionOverlayActions, local *answerCardUI) {
 	title := chip.Title
 	if title == "" {
 		title = i18n.T("New session")
@@ -72,25 +72,25 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, rem
 		// The field starts empty over the automatic title, so typing needs
 		// no clearing first; nothing typed gives that title back.
 		input := ui.TextInputBase(context.Key("name"), &local.sessionName).Label(i18n.T("Session title")).Placeholder(title).
-			Width(sessionChipNameW).Height(sessionChipH).Padding(0, 8).Radius(sessionChipH / 2).FontSize(11).
-			TextColor(ui.RGBA(255, 255, 255, 0.94)).Background(ui.RGBA(255, 255, 255, 0.16)).Shrink(0).AutoFocus()
+			Width(sessionChipNameW).Height(sessionChipH).Padding(0, 8).Radius(sessionChipH / 2).FontSize(layout.CardHintSize).
+			TextColor(ovInk(context, 0.94)).Background(ovInk(context, 0.16)).Shrink(0).AutoFocus()
 		if input.Submitted() {
 			actions.nameSession(chip.ID, local.sessionName)
 		}
 		return
 	}
 	tip := i18n.T("Switch to session %d. Double-click to rename.", number)
-	background, line, text := ui.RGBA(255, 255, 255, 0.06), ui.RGBA(255, 255, 255, 0.1), ovText2
+	background, line, text := ovInk(context, 0.06), ovInk(context, 0.1), ovText2(context)
 	if chip.Current {
 		tip = i18n.T("Session %d, the current one. Double-click to rename.", number)
-		background, line, text = ui.RGBA(255, 255, 255, 0.2), ui.RGBA(255, 255, 255, 0.28), ui.RGBA(255, 255, 255, 0.94)
+		background, line, text = ovInk(context, 0.2), ovInk(context, 0.28), ovInk(context, 0.94)
 	}
 	if chip.Full != "" {
 		tip = chip.Full
 	}
 	// Only the current chip has the delete button: the others stay
 	// narrow, and no chip changes its width under the pointer.
-	removable = removable && chip.Current
+	removable := chip.Current
 	row := ui.Row(context).Height(sessionChipH).Radius(sessionChipH/2).Background(background).Border(1, line).AlignItems(ui.Center).Shrink(0)
 	if chip.Current && local.sessionShown != chip.ID {
 		// Once, when the session becomes the current one: in every
@@ -105,11 +105,10 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, rem
 		}
 		button := ui.ButtonBase(context.Key("go")).Height(sessionChipH).Padding(0, right, 0, 7).Center().Label(i18n.T("Session %d", number)).Tooltip(tip).Checked(chip.Current)
 		button.Children(func() {
-			ui.Text(context, strconv.Itoa(number)+" "+title).FontSize(11).FontWeight(600).TextColor(text).SingleLine()
+			cardLabel(context, strconv.Itoa(number)+" "+title, text).SingleLine()
 		})
 		switch {
 		case button.DoubleClicked():
-			local.sessionName = ""
 			actions.renameSession(chip.ID)
 		case button.Clicked() && !chip.Current:
 			actions.switchSession(chip.ID)
@@ -120,7 +119,7 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, rem
 		remove := ui.ButtonBase(context.Key("x")).Size(sessionChipH-4, sessionChipH-4).Margin(0, 2, 0, 0).Radius((sessionChipH - 4) / 2).Center().
 			Label(i18n.T("Delete session %d", number)).Tooltip(i18n.T("Delete session %d", number))
 		if remove.Hovered() {
-			remove.Background(ui.RGBA(255, 255, 255, 0.16))
+			remove.Background(ovInk(context, 0.16))
 		}
 		if remove.Children(func() {
 			ui.Icon(context, icons.Close.Linear).Size(9, 9).TextColor(text)
@@ -132,25 +131,26 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, rem
 
 func sessionChipButton(context *ui.Context, label string, icon icons.Icon) bool {
 	button := ui.ButtonBase(context).Size(sessionChipH, sessionChipH).Radius(sessionChipH / 2).Center().Shrink(0).Label(label).Tooltip(label)
-	background := ui.RGBA(255, 255, 255, 0.06)
+	background := ovInk(context, 0.06)
 	if button.Hovered() {
-		background = ui.RGBA(255, 255, 255, 0.16)
+		background = ovInk(context, 0.16)
 	}
 	return button.Background(background).Children(func() {
-		ui.Icon(context, icon.Linear).Size(12, 12).TextColor(ovText2)
+		ui.Icon(context, icon.Linear).Size(12, 12).TextColor(ovText2(context))
 	}).Clicked()
 }
 
-// sessionMarked is the pill's scene text with the session's number
-// before it ("#2 · Mail"); number 0: the scene alone.
+// sessionMarked is the pill's scene text with the session before it
+// ("Session 2 · Mail"); number 0: the scene alone. A bare "#2" read as
+// noise (wall 147).
 func sessionMarked(number int, scene string) string {
 	switch {
 	case number == 0:
 		return scene
 	case scene == "":
-		return "#" + strconv.Itoa(number)
+		return i18n.T("Session %d", number)
 	}
-	return "#" + strconv.Itoa(number) + " · " + scene
+	return i18n.T("Session %d", number) + " · " + scene
 }
 
 func pillSceneLabel(pill *sessionPillViewState) string {

@@ -18,6 +18,11 @@ func (a *app) applyLocale() {
 		tag = a.systemLocale
 	}
 	i18n.SetLocale(tag)
+	if len(a.problemCode) > 0 {
+		// The problems' cards hold text translated when they were posted.
+		a.checkModels()
+		a.checkHelper()
+	}
 	a.syncMeetingOverlay()
 	if a.hasMenu { // the app runs: MyGo's locale waits for its main loop
 		showLanguage(i18n.Locale())

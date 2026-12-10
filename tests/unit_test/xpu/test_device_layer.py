@@ -67,7 +67,7 @@ def test_sglang_caps_xpu_free_memory_against_the_allocator(monkeypatch) -> None:
     from types import SimpleNamespace
 
     import torch
-    from sglang.srt.utils.common import get_available_gpu_memory
+    from sglang.srt.utils import get_available_gpu_memory
 
     total_bytes = 64 << 30
     allocated_bytes = 24 << 30

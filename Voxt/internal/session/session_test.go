@@ -21,7 +21,7 @@ import (
 var slack = proto.App{PID: 812, BundleID: "com.tinyspeck.slackmacgap", Name: "Slack"}
 
 type harness struct {
-	t     *testing.T
+	t     testing.TB
 	m     *Manager
 	audio *fakeAudio
 	text  *fakeText
@@ -43,11 +43,19 @@ type harness struct {
 	remote bool
 }
 
-func newHarness(t *testing.T, prov asr.Provider, model LLM, cfgFn func(*Config, *settings.Settings)) *harness {
+func newHarness(t testing.TB, prov asr.Provider, model LLM, cfgFn func(*Config, *settings.Settings)) *harness {
 	h := &harness{t: t, audio: newFakeAudio(), text: &fakeText{focus: proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true}},
 		hist: &memHistory{dir: t.TempDir()}, rec: newRecorder(), asr: prov, llm: model}
+	if streamer, ok := prov.(*fakeStreamer); ok {
+		streamer.ensureSignals()
+	}
+	if llm, ok := model.(*fakeLLM); ok {
+		llm.ensureSignals()
+	}
 	s := settings.Defaults()
 	s.Dictionary.Enabled = true
+	// One request per Rewrite in most tests; the polish pass's own tests turn it on.
+	s.Features.Rewrite.PolishInstruction = false
 	cfg := Config{
 		Audio: h.audio, Text: h.text, History: h.hist,
 		Resolve: func(ctx context.Context, kind Kind, _ settings.Settings, speech bool) (Services, error) {
@@ -541,6 +549,11 @@ func TestBusyTryShortAndMore(t *testing.T) {
 		h.audio.mu.Unlock()
 		if len(p) != 1 || p[0].MaxSeconds != 0 {
 			t.Errorf("params %+v", p)
+		}
+		// A dictation asks the helper to keep a Bluetooth headset's input
+		// running for 20 s after it, so that the next one starts with sound.
+		if len(p) == 1 && p[0].HoldSeconds != 20 {
+			t.Errorf("holdSeconds %v, want 20", p[0].HoldSeconds)
 		}
 	})
 	t.Run("a stop that does not stop", func(t *testing.T) {

@@ -131,7 +131,7 @@ whichever endpoint shape the pipeline implements:
   or server VAD, and read `transcription.segment` events until
   `transcription.completed`. Session options, partial-update semantics, and
   rollback behavior are documented in the
-  [Qwen3-ASR cookbook](../cookbook/qwen3_asr.md#live-pcm-transcription).
+  [Qwen3-ASR cookbook](../cookbook/qwen3_asr.md#realtime-transcription-websocket).
 - **`/v1/realtime?model=...`** — Nemotron 3.5 ASR uses this native path. Send
   mono 16 kHz PCM16 and read text output; it has no VAD, manual commit, language
   field, or `max_new_tokens`.
@@ -199,7 +199,7 @@ with open("tests/data/query_to_cars.wav", "rb") as audio_file:
 
 A complete WebSocket client that appends PCM packets, commits a segment, and
 reads the completed transcript is in the
-[Qwen3-ASR cookbook](../cookbook/qwen3_asr.md#live-pcm-transcription).
+[Qwen3-ASR cookbook](../cookbook/qwen3_asr.md#realtime-transcription-websocket).
 The session takes PCM16 packets as they arrive, so decode other formats first.
 
 ## Request Parameters
@@ -279,15 +279,15 @@ applies to transcription only.
 ## Benchmarking
 
 The shared ASR benchmark sweeps concurrency on SeedTTS reference audio through
-`/v1/audio/transcriptions`. It defaults to Qwen3-ASR and accepts other
-checkpoints through `--model-path`:
+`/v1/audio/transcriptions`. Without `--model` it requests the first model the
+server lists:
 
 ```bash
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 \
-  --model-path Qwen/Qwen3-ASR-1.7B \
-  --concurrencies 1,2,4,8,16,32,64 \
-  --repeats 3 --warmup
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 \
+  --model Qwen/Qwen3-ASR-1.7B \
+  --concurrency 1,2,4,8,16,32,64 \
+  --repeats 3 --cache warm
 ```
 
 The report includes RTF (processing time divided by audio duration) and RTFx

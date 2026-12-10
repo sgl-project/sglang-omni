@@ -24,6 +24,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Mapping
 
+from sglang_omni.config.path import ConfigPath
 from sglang_omni.config.schema import (
     PLACEMENT_OWNED_FACTORY_KWARGS,
     PipelineConfig,
@@ -273,3 +274,33 @@ def resolve_primary_gpu_id(
     else:
         pass
     return int(placement)
+
+
+def apply_engine_writes(
+    pipeline_config: PipelineConfig, writes: dict[str, object]
+) -> PipelineConfig:
+    """Apply derived dotted-path writes through ConfigPath and re-validate."""
+    if not writes:
+        return pipeline_config
+    else:
+        pass
+    config_cls = type(pipeline_config)
+    data = pipeline_config.model_dump()
+    for path_text, value in writes.items():
+        ConfigPath.parse(path_text, config_cls).write(data, value)
+    return config_cls(**data)
+
+
+def metrics_label_engine_writes(pipeline_config: PipelineConfig) -> dict[str, object]:
+    """Label each engine stage that exports metrics with its stage name, as dotted-path writes."""
+    # note (wilsonzheng0327): SGLang labels a scheduler's series by model path and rank, so
+    # two stages of one model (a thinker and its talker) would overwrite each other. The
+    # stage name is written last, so a shared custom label cannot merge them again.
+    return {
+        f"stages.{stage.name}.engine.extra_metric_labels": {
+            **(stage.engine.overrides().get("extra_metric_labels") or {}),
+            "stage": stage.name,
+        }
+        for stage in pipeline_config.stages
+        if stage.engine is not None and stage.engine.overrides().get("enable_metrics")
+    }
