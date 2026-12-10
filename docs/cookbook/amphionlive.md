@@ -1,0 +1,131 @@
+# AmphionLive-1.0
+
+[AmphionLive-1.0](https://github.com/AmphionTeam/AmphionLive) ([technical report](https://arxiv.org/abs/2612.13684)) is an open-source native full-duplex voice interaction model family from [AmphionTeam](https://huggingface.co/AmphionLive). Every **80 ms** (12.5 Hz, 1,280 samples at 16 kHz), the model listens continuously while speaking, decides when to speak or yield on user barge-in, calls tools or delegates tasks, and synthesizes 48 kHz streaming speech.
+
+SGLang-Omni serves AmphionLive-1.0 as a self-contained three-stage streaming pipeline (`Perception -> Thinker -> Talker`) over `/v1/realtime`, and also provides the drop-in `/ws/amphionlive` (`livecode.pcm.v1`) adapter for the [AmphionLive harness](https://github.com/AmphionTeam/AmphionLive).
+
+```text
+16 kHz PCM16 (80 ms frames)
+  -> Perception (streaming cache-aware Nemotron FastConformer)
+  -> Thinker (SGLang Qwen3.5 Hybrid 9B or Qwen3 Dense 4B / 1.7B + batched fusion and yield head)
+  -> Talker (native Dots.TTS streaming LLM + 10-step DiT ODE + cached 48 kHz vocoder)
+  -> 48 kHz PCM16 + full-duplex control events (/v1/realtime and /ws/amphionlive)
+```
+
+| Checkpoint | Backbone | Config template | Default `max_sessions` |
+| --- | --- | --- | ---: |
+| [`AmphionLive/AmphionLive-1.0-9B`](https://huggingface.co/AmphionLive/AmphionLive-1.0-9B) | Qwen3.5 hybrid (24 Gated DeltaNet + 8 full-attention layers; MiMo-V2.6-Distill-Qwen-9B base) | `examples/configs/amphionlive_9b.yaml` | 8 |
+| [`AmphionLive/AmphionLive-1.0-4B`](https://huggingface.co/AmphionLive/AmphionLive-1.0-4B) | Qwen3-4B (dense) | `examples/configs/amphionlive_4b.yaml` | 16 |
+| [`AmphionLive/AmphionLive-1.0-1.7B`](https://huggingface.co/AmphionLive/AmphionLive-1.0-1.7B) | Qwen3-1.7B (dense) | `examples/configs/amphionlive_1_7b.yaml` | 24 |
+
+All sizes share the [`AmphionLive/AmphionLive-1.0-Talker`](https://huggingface.co/AmphionLive/AmphionLive-1.0-Talker) speech synthesizer. AmphionLive code and model weights are released under the Apache License 2.0; each Hugging Face model card lists upstream component terms.
+
+## Quick start
+
+### Installation and model bundle export
+
+Follow the [CUDA installation guide](../get_started/installation.md) on Linux with NVIDIA CUDA GPUs. Run the commands below from the repository root.
+
+Download a Thinker checkpoint and the shared Talker from Hugging Face, then run `scripts/export_amphionlive.py` to build and verify a self-contained serving bundle (`amphionlive.json`, merged backbone safetensors, `duplex_heads.safetensors`, `encoder/`, `talker/`, and `voices/`):
+
+```bash
+hf download AmphionLive/AmphionLive-1.0-9B --local-dir /path/to/amphionlive-9b-ckpt
+hf download AmphionLive/AmphionLive-1.0-Talker --local-dir /path/to/amphionlive-talker
+
+python scripts/export_amphionlive.py \
+  --checkpoint /path/to/amphionlive-9b-ckpt \
+  --talker-from /path/to/amphionlive-talker \
+  --output /path/to/exported-amphionlive-9b
+
+python scripts/export_amphionlive.py \
+  --verify \
+  --output /path/to/exported-amphionlive-9b
+```
+
+### Start the server and check readiness
+
+Launch SGLang-Omni with one of the templates in `examples/configs/` (`amphionlive_9b.yaml`, `amphionlive_4b.yaml`, or `amphionlive_1_7b.yaml`) and `--enable-realtime`:
+
+```bash
+sgl-omni serve \
+  --config examples/configs/amphionlive_9b.yaml \
+  --model-path /path/to/exported-amphionlive-9b \
+  --enable-realtime \
+  --host 127.0.0.1 \
+  --port 8080
+```
+
+`--enable-realtime` is required because AmphionLive-1.0 is a realtime-only full-duplex pipeline. In another terminal, verify readiness:
+
+```bash
+curl -fS http://127.0.0.1:8080/v1/realtime/capabilities
+```
+
+Continue once this returns HTTP 200 with `"native_full_duplex":true`, `"native_unit_ms":80`, and `"output_audio_format":{"type":"audio/pcm","rate":48000}`.
+
+### Connect over `/v1/realtime` or `/ws/amphionlive`
+
+Over `ws://127.0.0.1:8080/v1/realtime`, clients speak the shared [Native Full-Duplex Protocol](../developer_reference/full_duplex_guide.md#native-full-duplex-protocol):
+
+1. Wait for `session.created`, then send `session.update` with optional `instructions`, a packaged `voice` (`serena`, `vivian`, `ryan`, `ono_anna`, or `sohee`), or a custom `session.sglang.reference_audio` clip.
+2. Wait for `session.updated`.
+3. Stream **16 kHz mono PCM16** audio in 80 ms (1,280-sample) units via `input_audio_buffer.append` with contiguous `sglang.seq` starting at `0`.
+4. Receive **48 kHz mono PCM16** speech in `response.output_audio.delta`, text in `response.output_text.delta`, and per-unit receipts in `sglang.unit.done`.
+5. End the stream with `sglang.input_audio.end`, wait for `sglang.input_audio.drained`, then close the session.
+
+To talk to the server in a browser, launch the realtime playground:
+
+```bash
+python playground/realtime/app.py --api-base http://127.0.0.1:8080 --port 8090
+```
+
+For clients using AmphionLive's native `livecode.pcm.v1` protocol (such as the [AmphionLive coding-agent harness](https://github.com/AmphionTeam/AmphionLive)), `sglang_omni.models.amphionlive.amphion_ws` provides `mount_amphion_ws` and `create_amphion_ws_app` on `/ws/amphionlive`.
+
+## Common options
+
+Pipeline settings can be set in YAML or overridden on the `sgl-omni serve` command line:
+
+| Setting | Default | Usage |
+| --- | --- | --- |
+| `max_sessions` | `8` (9B), `16` (4B), `24` (1.7B) | Maximum concurrent full-duplex conversations. Extra connections receive HTTP 503. |
+| `ode_steps` | `10` | Flow-matching ODE steps for the native Dots.TTS DiT stage (`1` to `50`). `10` is recommended to preserve UTMOS quality. |
+| `quantization` | `null` | Thinker quantization passed through to SGLang (`fp8`, `awq`, `gptq`, or `w4a16`). Set `quantization: fp8` on Hopper/H20 GPUs to reduce Thinker VRAM. |
+| `default_voice` | `serena` | Default packaged voice when a session omits `voice` and `reference_audio`. |
+| `default_mode` | `qa` | Default session mode: `qa` (voice Q&A) or `delegation` (tool calling and coding-agent delegation). |
+| `default_prompt_language` | `en` | Default system prompt language (`en` or `zh`). |
+| `output_sample_rate_hz` | `48000` | Talker output sample rate (`48000` for `native_dots`, `24000` for `flash_tts`). |
+| `enable_cuda_graph` | `true` | Enables 1-token hybrid decode CUDA graphs on 9B, dense prefill CUDA graphs on 4B/1.7B, and compiled DiT CUDA graphs in the Talker. |
+| `stages.<stage>.gpu` | `0` | Per-stage GPU placement; set `stages.talker.gpu: 1` to split Talker onto a dedicated GPU. |
+
+## Known limitations
+
+- **Realtime-only endpoint.** AmphionLive-1.0 serves realtime full-duplex sessions only; `/v1/chat/completions` and `/v1/audio/speech` are not supported.
+- **Exported bundle layout.** The pipeline expects a verified export bundle containing `amphionlive.json` and `duplex_heads.safetensors` produced by `scripts/export_amphionlive.py`.
+- **CUDA backend.** The SGLang-backed Thinker CUDA graphs and compiled Dots.TTS Talker target Linux with NVIDIA CUDA GPUs.
+
+## Validation and benchmark summary
+
+Measured on one NVIDIA A100-80GB with `ode_steps=10` and CUDA graphs enabled (see `docs/design/amphionlive_1_0.md` for full per-subset Full-Duplex-Bench v1.0 + v1.5 parity tables):
+
+| Model | `first_audio` p50 (N=1) | `frame_ms` p50 (N=1) | `audio_rtf` p50 (N=1) | `frame_ms` p50 (N=2) | `c200` (N=2) | Peak VRAM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `AmphionLive-1.0-9B` (Hybrid CG) | 529 ms | 43.5 ms | 0.840 | 55.2 ms | 100% | 40.0 GiB |
+| `AmphionLive-1.0-4B` (Prefill CG) | 551 ms | 45.5 ms | 0.838 | 56.1 ms | 100% | 46.2 GiB |
+| `AmphionLive-1.0-1.7B` (Prefill CG) | 548 ms | 42.1 ms | 0.839 | 54.5 ms | 100% | 39.9 GiB |
+
+On Full-Duplex-Bench v1.5 wall-clock replay (`498 / 498` sessions per model, `N=2`, 0 errors), 9B achieves `frame_ms` p50 `71.4 ms`, `first_audio` p50 `600.3 ms`, `c200` `97.4%`, and UTMOS `4.261` (mean) / `4.347` (median).
+
+## Citation
+
+```bibtex
+@misc{li2026amphionliveopensourcefullduplexvoice,
+  title = {AmphionLive: An Open-Source Full-Duplex Voice Interaction Agent},
+  author = {Jiaqi Li and Yutong Bian and Yanglin Zhang and Zihao Wang and Wancheng Niu
+            and Luoyuan Zhang and Junjie Ma and Yingda Shen and Yuxiang Wang and Zhizheng Wu},
+  year = {2026},
+  eprint = {2612.13684},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.CL},
+  url = {https://arxiv.org/abs/2612.13684}
+}
+```

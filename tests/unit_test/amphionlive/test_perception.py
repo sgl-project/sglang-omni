@@ -1,0 +1,886 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for AmphionLive-1.0 spec, prompt layout, and Stage 0 perception."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import statistics
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+from torch.nn import functional as F
+
+from sglang_omni.models.amphionlive.perception import (
+    ACOUSTIC_CACHE_RESET_CONTROL,
+    LISTENING_RMS_THRESHOLD,
+    TALKING_OVER_RMS_THRESHOLD,
+    EncoderStateSlot,
+    PerceptionHooks,
+    PerceptionSessionState,
+    SpeechActivityDetector,
+    StreamingMelExtractor,
+    create_perception_scheduler,
+    load_nemotron_encoder,
+    parse_insert_payload,
+)
+from sglang_omni.models.amphionlive.spec import (
+    AMPHIONLIVE_INSERT_FORMAT,
+    DECODE_PRESET_V4_1,
+    FRAME_SAMPLES,
+    INPUT_SAMPLE_RATE_HZ,
+    AmphionLiveSpec,
+    DecodePresetSpec,
+    FrontendContract,
+    JsonObject,
+    SessionPromptLayout,
+    TokenEncoding,
+)
+from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.scheduling.session import SessionAppend, SessionContext
+
+
+class FakeTokenEncoding:
+    def __init__(self, input_ids: list[int]) -> None:
+        self.input_ids: list[int] = input_ids
+
+
+class FakeChatTokenizer:
+    """Minimal deterministic tokenizer satisfying ChatTemplateTokenizer for CPU tests."""
+
+    def __init__(self) -> None:
+        self.token_to_id: dict[str, int] = {"<|im_end|>": 999}
+
+    def apply_chat_template(
+        self,
+        conversation: list[dict[str, str]],
+        *,
+        tools: list[JsonObject] | None = None,
+        tokenize: bool = False,
+        enable_thinking: bool = False,
+    ) -> str:
+        assert not tokenize
+        assert not enable_thinking
+        parts: list[str] = []
+        for turn in conversation:
+            role = turn["role"]
+            content = turn["content"]
+            if role == "assistant":
+                parts.append(
+                    f"<|im_start|>assistant\n<think></think>{content}<|im_end|>"
+                )
+            else:
+                parts.append(f"<|im_start|>{role}\n{content}<|im_end|>")
+        if tools is not None:
+            serialized = json.dumps(tools, separators=(",", ":"), ensure_ascii=False)
+            parts.append(f"<tools>{serialized}</tools>")
+        else:
+            pass
+        return "".join(parts)
+
+    def __call__(self, text: str, *, add_special_tokens: bool = False) -> TokenEncoding:
+        assert not add_special_tokens
+        return FakeTokenEncoding([ord(character) for character in text])
+
+    def convert_tokens_to_ids(self, token: str) -> int:
+        return self.token_to_id[token]
+
+
+def write_synthetic_contract(contract_path: Path) -> str:
+    system_prompt = "You are a voice agent."
+    qa_system_prompt = "You are a helpful voice assistant."
+    tool_schemas = [
+        {
+            "name": "delegate",
+            "description": "Delegate task",
+            "parameters": {
+                "type": "object",
+                "required": ["text", "kind"],
+                "properties": {
+                    "text": {"type": "string"},
+                    "kind": {"type": "string"},
+                },
+            },
+        },
+        {
+            "name": "memory",
+            "description": "Save memory",
+            "parameters": {
+                "type": "object",
+                "required": ["op", "text"],
+                "properties": {
+                    "op": {"type": "string"},
+                    "text": {"type": "string"},
+                },
+            },
+        },
+    ]
+    serialized_tools = json.dumps(
+        [{"type": "function", "function": schema} for schema in tool_schemas],
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    contract_sha = hashlib.sha256(
+        f"{system_prompt}\n{serialized_tools}".encode("utf-8")
+    ).hexdigest()
+    qa_sha = hashlib.sha256(qa_system_prompt.encode("utf-8")).hexdigest()
+    payload = {
+        "protocol": "duplex_v5_1",
+        "delegate_tool_override": {
+            "description": "Steer background agent",
+            "required": ["text"],
+        },
+        "system_prompt": system_prompt,
+        "qa_system_prompt": qa_system_prompt,
+        "tool_schemas": tool_schemas,
+        "sha256": contract_sha,
+        "qa_sha256": qa_sha,
+        "tool_text_rewrites": [["OldApp", "NewApp"]],
+    }
+    contract_path.write_text(json.dumps(payload), encoding="utf-8")
+    return contract_sha
+
+
+def write_synthetic_manifest(
+    model_dir: Path,
+    *,
+    model_type: str,
+    hidden_size: int,
+    vocab_size: int,
+    contract_sha: str,
+) -> None:
+    manifest = {
+        "format": "amphionlive_export_v1",
+        "model_type": model_type,
+        "hidden_size": hidden_size,
+        "vocab_size": vocab_size,
+        "pad_id": 100,
+        "im_start_id": 101,
+        "im_end_id": 102,
+        "tool_open_id": 103,
+        "tool_close_id": 104,
+        "speech_delay_frames": 1,
+        "user_frame_lag": 1,
+        "encoder_prime_frames": 76,
+        "att_context_size": [56, 1],
+        "encoder_dim": 1024,
+        "fusion_dim": 1024,
+        "fusion_window_frames": 37,
+        "open_user_norm": False,
+        "yield_audio_config": {
+            "audio_dim": 1024,
+            "dim": 1024,
+            "window_frames": 37,
+            "num_layers": 4,
+            "num_heads": 8,
+            "ffn_mult": 4,
+            "null_hidden": True,
+        },
+        "yield_audio_banded": True,
+        "decode_preset": {
+            "yield_readout": "real",
+            "yield_threshold": 0.03,
+            "yield_window": 3,
+            "min_user_speech_frames": 3,
+            "start_pad_bias": -1.5,
+            "bias_window": [10, 38],
+        },
+        "frontend_contract_sha256": contract_sha,
+    }
+    (model_dir / "amphionlive.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def make_session_context(session_id: str) -> SessionContext:
+    return SessionContext(
+        session_identity=SessionIdentity(id=session_id),
+        cancelled=threading.Event(),
+        emit=lambda chunk: None,
+    )
+
+
+def make_audio_chunk(
+    pcm_bytes: bytes, sequence: int, *, eos: bool = False
+) -> TimedChunk:
+    return TimedChunk(
+        modality="audio",
+        t_start_ms=float(sequence * 80),
+        duration_ms=80.0 if pcm_bytes else 0.0,
+        seq=sequence,
+        payload=pcm_bytes,
+        format="pcm16",
+        eos=eos,
+    )
+
+
+def make_payload(request_id: str) -> StagePayload:
+    return StagePayload(
+        request_id=request_id,
+        request=OmniRequest(inputs=None, params={}),
+        data=None,
+    )
+
+
+def make_speech_like_pcm16(num_frames: int, seed: int) -> torch.Tensor:
+    generator = torch.Generator().manual_seed(seed)
+    time_axis = torch.arange(num_frames * FRAME_SAMPLES, dtype=torch.float32) / float(
+        INPUT_SAMPLE_RATE_HZ
+    )
+    freq_primary = 180.0 + float(seed % 5) * 45.0
+    freq_secondary = 640.0 + float(seed % 7) * 80.0
+    waveform = (
+        0.2 * torch.sin(2.0 * np.pi * freq_primary * time_axis)
+        + 0.1 * torch.sin(2.0 * np.pi * freq_secondary * time_axis)
+        + 0.05 * torch.randn(time_axis.shape, generator=generator)
+    )
+    return (waveform.clamp(-1.0, 1.0) * 32767.0).to(torch.int16)
+
+
+@pytest.mark.parametrize(
+    ("model_type", "hidden_size", "vocab_size", "expected_hybrid"),
+    [
+        ("qwen3_5_text", 4096, 248320, True),
+        ("qwen3", 2560, 151936, False),
+        ("qwen3", 2048, 151936, False),
+    ],
+)
+def test_spec_loads_hybrid_and_full_attention_manifests(
+    tmp_path: Path,
+    model_type: str,
+    hidden_size: int,
+    vocab_size: int,
+    expected_hybrid: bool,
+) -> None:
+    contract_sha = write_synthetic_contract(tmp_path / "frontend_contract.json")
+    write_synthetic_manifest(
+        tmp_path,
+        model_type=model_type,
+        hidden_size=hidden_size,
+        vocab_size=vocab_size,
+        contract_sha=contract_sha,
+    )
+    spec = AmphionLiveSpec.from_model_dir(tmp_path)
+    assert spec.model_type == model_type
+    assert spec.is_hybrid_backbone is expected_hybrid
+    assert spec.hidden_size == hidden_size
+    assert spec.vocab_size == vocab_size
+    assert spec.left_context_frames == 56
+    assert spec.num_lookahead_tokens == 1
+    assert spec.yield_audio is not None
+    assert spec.yield_audio.null_hidden is True
+    overridden = spec.decode_preset.with_overrides(
+        {"yield_threshold": 0.12, "bias_window": [4, 20]}
+    )
+    assert overridden.yield_threshold == pytest.approx(0.12)
+    assert overridden.bias_window == (4, 20)
+
+    # Verify contract integrity check rejects tampered prompt content.
+    tampered_path = tmp_path / "frontend_contract.json"
+    tampered = json.loads(tampered_path.read_text(encoding="utf-8"))
+    tampered["system_prompt"] = "Tampered prompt"
+    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(ValueError, match="hash"):
+        FrontendContract.from_file(tampered_path, expected_sha256=contract_sha)
+
+
+def test_session_prompt_layout_modes_languages_and_tools(tmp_path: Path) -> None:
+    contract_sha = write_synthetic_contract(tmp_path / "frontend_contract.json")
+    write_synthetic_manifest(
+        tmp_path,
+        model_type="qwen3_5_text",
+        hidden_size=4096,
+        vocab_size=248320,
+        contract_sha=contract_sha,
+    )
+    spec = AmphionLiveSpec.from_model_dir(tmp_path)
+    tokenizer = FakeChatTokenizer()
+    layout = SessionPromptLayout.from_spec(
+        tokenizer, spec, assistant_instructions="Keep answers concise."
+    )
+    assert layout.delegate_mode == "steer"
+    assert layout.im_end_token_id == 999
+    assert len(layout.header_ids) > 0
+
+    context = layout.build_session_context(
+        {
+            "instructions": "You answer phone orders.",
+            "base_prompt": False,
+            "session_tools": [
+                {
+                    "name": "order_lookup",
+                    "description": "Inspect OldApp orders",
+                    "parameters": {"type": "object"},
+                }
+            ],
+            "without_tools": ["delegate"],
+        },
+        mode="delegation",
+        memories=["Prefers concise answers"],
+    )
+    assert context.system_text == "You answer phone orders."
+    assert context.memories == ()
+    assert len(context.tool_selection.tools) == 1
+    assert context.tool_selection.tools[0].description == "Inspect NewApp orders"
+    tool_block = layout.tool_block(context.tool_selection)
+    assert tool_block is not None
+    rendered_names = [entry["function"]["name"] for entry in tool_block]
+    assert rendered_names == ["order_lookup"]
+
+    zh_prompt = layout.system_text("delegation", language="zh")
+    assert "delegate" in zh_prompt
+    message_ids = layout.message_token_ids("user", "hello")
+    assert message_ids == tokenizer("<|im_start|>user\nhello<|im_end|>").input_ids
+
+
+def test_speech_activity_detector_rms_thresholds() -> None:
+    detector = SpeechActivityDetector(shared_silero_model=None)
+    silence = np.zeros(FRAME_SAMPLES, dtype=np.float32)
+    quiet_signal = np.full(
+        FRAME_SAMPLES,
+        (LISTENING_RMS_THRESHOLD + TALKING_OVER_RMS_THRESHOLD) * 0.5,
+        dtype=np.float32,
+    )
+    loud_signal = np.full(
+        FRAME_SAMPLES, TALKING_OVER_RMS_THRESHOLD * 2.0, dtype=np.float32
+    )
+
+    silence_activity = detector.evaluate_block(silence)
+    assert silence_activity.speech_prob is None
+    assert not silence_activity.is_listening_speech
+    assert not silence_activity.is_talking_over_speech
+
+    quiet_activity = detector.evaluate_block(quiet_signal)
+    assert quiet_activity.is_listening_speech
+    assert not quiet_activity.is_talking_over_speech
+
+    loud_activity = detector.evaluate_block(loud_signal)
+    assert loud_activity.is_listening_speech
+    assert loud_activity.is_talking_over_speech
+
+
+def test_parse_insert_payload_contract() -> None:
+    parsed = parse_insert_payload({"role": "tool", "text": "done", "spoken": None})
+    assert parsed == {"role": "tool", "text": "done", "spoken": None}
+    with pytest.raises(ValueError, match="role"):
+        parse_insert_payload({"role": "system", "text": "bad"})
+
+
+def test_decode_preset_defaults_to_real_yield_readout() -> None:
+    assert DecodePresetSpec().yield_readout == "real"
+    assert DECODE_PRESET_V4_1.yield_readout == "real"
+
+
+def test_empty_eos_drains_buffered_ready_frame_on_cpu() -> None:
+    hooks = object.__new__(PerceptionHooks)
+    session_identity = SessionIdentity(id="eos-drain")
+    buffered_frame = torch.arange(8, dtype=torch.float32)
+    fake_slot = object.__new__(EncoderStateSlot)
+    fake_slot.slot_id = 0
+    fake_slot.seen_frames = 2
+    fake_slot.is_released = False
+    state = PerceptionSessionState(
+        encoder_slot=fake_slot,
+        speech_detector=SpeechActivityDetector(shared_silero_model=None),
+        audio_buffer=torch.zeros(0, dtype=torch.float32),
+        audio_base_samples=0,
+        mel_used_frames=0,
+    )
+    state.ready_frames.append(buffered_frame)
+    state.emitted_frame_count = 3
+    hooks.states = {session_identity: state}
+
+    context = make_session_context("eos-drain")
+    eos_chunk = make_audio_chunk(b"", sequence=4, eos=True)
+    result = hooks.append(eos_chunk, make_payload("eos-4"), context)
+    assert isinstance(result.data, dict)
+    assert result.data["eos"] is True
+    assert result.data["frame_index"] == 3
+    assert isinstance(result.data["encoder_frame"], torch.Tensor)
+    assert torch.equal(result.data["encoder_frame"], buffered_frame)
+    assert state.emitted_frame_count == 4
+    assert len(state.ready_frames) == 0
+
+
+def resolve_test_model_dir() -> Path:
+    configured = os.environ.get("AMPHIONLIVE_TEST_MODEL_DIR")
+    if not configured:
+        pytest.skip(
+            "Set AMPHIONLIVE_TEST_MODEL_DIR to run AmphionLive perception GPU tests"
+        )
+    else:
+        model_dir = Path(configured)
+        if not (model_dir / "amphionlive.json").is_file():
+            pytest.skip(f"AmphionLive model dir not ready at {model_dir}")
+        else:
+            return model_dir
+
+
+@pytest.fixture(scope="module")
+def gpu_encoder_bundle() -> (
+    tuple[AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor]
+):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA device required")
+    else:
+        pass
+    model_dir = resolve_test_model_dir()
+    spec = AmphionLiveSpec.from_model_dir(model_dir)
+    device = torch.device("cuda:0")
+    encoder = load_nemotron_encoder(
+        spec.encoder_dir, device=device, dtype=torch.float32
+    )
+    mel_extractor = StreamingMelExtractor(spec.encoder_dir, device=device)
+    return spec, device, encoder, mel_extractor
+
+
+@pytest.mark.accelerator
+def test_streaming_matches_offline_encoder_with_silence_prime(
+    gpu_encoder_bundle: tuple[
+        AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor
+    ],
+) -> None:
+    spec, device, encoder, mel_extractor = gpu_encoder_bundle
+    hooks = PerceptionHooks(
+        encoder,
+        mel_extractor,
+        max_open_sessions=4,
+        encoder_prime_frames=spec.encoder_prime_frames,
+        user_frame_lag=spec.user_frame_lag,
+        num_lookahead_tokens=spec.num_lookahead_tokens,
+        idle_pause=False,
+        enable_cuda_graph=True,
+        use_silero_vad=True,
+    )
+    try:
+        num_frames = 32
+        nemo_ref_path = os.environ.get("AMPHIONLIVE_NEMO_REF_PATH")
+        nemo_stream: torch.Tensor | None = None
+        if nemo_ref_path and Path(nemo_ref_path).is_file():
+            nemo_reference = torch.load(
+                nemo_ref_path, map_location="cpu", weights_only=True
+            )
+            pcm16 = nemo_reference["pcm16"][: num_frames * FRAME_SAMPLES].to(
+                torch.int16
+            )
+            nemo_stream = nemo_reference["nemo_stream"][:num_frames].float()
+        else:
+            pcm16 = make_speech_like_pcm16(num_frames, seed=42)
+        waveform = pcm16.float() / 32768.0
+        context = make_session_context("parity-session")
+        hooks.open(context.session_identity, OmniRequest(inputs=None, params={}))
+        streamed_frames: list[torch.Tensor] = []
+        for frame_index in range(num_frames):
+            block_bytes = (
+                pcm16[frame_index * FRAME_SAMPLES : (frame_index + 1) * FRAME_SAMPLES]
+                .numpy()
+                .astype("<i2")
+                .tobytes()
+            )
+            result = hooks.append(
+                make_audio_chunk(block_bytes, frame_index),
+                make_payload(f"req-{frame_index}"),
+                context,
+            )
+            assert isinstance(result.data, dict)
+            assert result.data["frame_index"] == frame_index
+            encoder_frame = result.data["encoder_frame"]
+            assert isinstance(encoder_frame, torch.Tensor)
+            assert encoder_frame.shape == (spec.encoder_dim,)
+            assert result.data["speech_prob"] is not None
+            streamed_frames.append(encoder_frame)
+
+        streamed = torch.stack(streamed_frames, dim=0)
+        # Compare against offline encoder on identical [prime silence | lag silence | audio].
+        prefix_samples = (
+            spec.encoder_prime_frames + spec.user_frame_lag
+        ) * FRAME_SAMPLES
+        full_waveform = torch.cat(
+            (torch.zeros(prefix_samples, dtype=torch.float32), waveform)
+        ).unsqueeze(0)
+        with torch.inference_mode():
+            offline_mel = mel_extractor.extract_batch(full_waveform, center=True)
+            offline_mask = torch.ones(
+                (1, offline_mel.shape[1]), dtype=torch.long, device=device
+            )
+            offline_out = (
+                encoder(
+                    input_features=offline_mel,
+                    attention_mask=offline_mask,
+                    num_lookahead_tokens=spec.num_lookahead_tokens,
+                )
+                .last_hidden_state[0]
+                .cpu()
+            )
+        offline_frames = offline_out[
+            spec.encoder_prime_frames : spec.encoder_prime_frames + num_frames
+        ]
+        cos_similarities = F.cosine_similarity(streamed, offline_frames, dim=-1)
+        max_abs_diff = float((streamed - offline_frames).abs().max().item())
+        assert float(cos_similarities.min().item()) >= 0.9999
+        assert max_abs_diff <= 1e-3
+
+        if nemo_stream is not None:
+            nemo_cos = F.cosine_similarity(streamed, nemo_stream, dim=-1)
+            mean_cos = float(nemo_cos.mean().item())
+            min_cos = float(nemo_cos.min().item())
+            mean_abs = float((streamed - nemo_stream).abs().mean().item())
+            assert mean_cos >= 0.9995, f"mean_cos={mean_cos:.6f}"
+            assert min_cos >= 0.9995, f"min_cos={min_cos:.6f}"
+            assert mean_abs <= 1e-3, f"mean_abs={mean_abs:.6f}"
+        else:
+            pass
+    finally:
+        hooks.shutdown()
+
+
+@pytest.mark.accelerator
+def test_silence_prime_matches_explicit_silence_prefix_and_differs_from_unprimed(
+    gpu_encoder_bundle: tuple[
+        AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor
+    ],
+) -> None:
+    spec, device, encoder, mel_extractor = gpu_encoder_bundle
+    assert device.type == "cuda"
+    primed_hooks = PerceptionHooks(
+        encoder,
+        mel_extractor,
+        max_open_sessions=2,
+        encoder_prime_frames=spec.encoder_prime_frames,
+        user_frame_lag=spec.user_frame_lag,
+        num_lookahead_tokens=spec.num_lookahead_tokens,
+        idle_pause=False,
+        enable_cuda_graph=True,
+        use_silero_vad=False,
+    )
+    unprimed_hooks = PerceptionHooks(
+        encoder,
+        mel_extractor,
+        max_open_sessions=2,
+        encoder_prime_frames=0,
+        user_frame_lag=spec.user_frame_lag,
+        num_lookahead_tokens=spec.num_lookahead_tokens,
+        idle_pause=False,
+        enable_cuda_graph=True,
+        use_silero_vad=False,
+    )
+    try:
+        speech_frames = 12
+        pcm16 = make_speech_like_pcm16(speech_frames, seed=7)
+        silence_bytes = np.zeros(FRAME_SAMPLES, dtype="<i2").tobytes()
+
+        primed_ctx = make_session_context("primed")
+        primed_hooks.open(
+            primed_ctx.session_identity, OmniRequest(inputs=None, params={})
+        )
+        primed_outputs: list[torch.Tensor] = []
+        for idx in range(speech_frames):
+            block_bytes = (
+                pcm16[idx * FRAME_SAMPLES : (idx + 1) * FRAME_SAMPLES]
+                .numpy()
+                .astype("<i2")
+                .tobytes()
+            )
+            payload = primed_hooks.append(
+                make_audio_chunk(block_bytes, idx),
+                make_payload(f"primed-{idx}"),
+                primed_ctx,
+            )
+            assert isinstance(payload.data, dict)
+            primed_outputs.append(payload.data["encoder_frame"])
+
+        # Explicit 76 silent frames followed by the same speech in an unprimed session.
+        explicit_ctx = make_session_context("explicit-prefix")
+        unprimed_hooks.open(
+            explicit_ctx.session_identity, OmniRequest(inputs=None, params={})
+        )
+        for idx in range(spec.encoder_prime_frames):
+            unprimed_hooks.append(
+                make_audio_chunk(silence_bytes, idx),
+                make_payload(f"sil-{idx}"),
+                explicit_ctx,
+            )
+        explicit_outputs: list[torch.Tensor] = []
+        for idx in range(speech_frames):
+            block_bytes = (
+                pcm16[idx * FRAME_SAMPLES : (idx + 1) * FRAME_SAMPLES]
+                .numpy()
+                .astype("<i2")
+                .tobytes()
+            )
+            payload = unprimed_hooks.append(
+                make_audio_chunk(block_bytes, spec.encoder_prime_frames + idx),
+                make_payload(f"exp-{idx}"),
+                explicit_ctx,
+            )
+            assert isinstance(payload.data, dict)
+            explicit_outputs.append(payload.data["encoder_frame"])
+
+        # Bare unprimed session (no silence prefix).
+        bare_ctx = make_session_context("bare-unprimed")
+        unprimed_hooks.open(
+            bare_ctx.session_identity, OmniRequest(inputs=None, params={})
+        )
+        bare_outputs: list[torch.Tensor] = []
+        for idx in range(speech_frames):
+            block_bytes = (
+                pcm16[idx * FRAME_SAMPLES : (idx + 1) * FRAME_SAMPLES]
+                .numpy()
+                .astype("<i2")
+                .tobytes()
+            )
+            payload = unprimed_hooks.append(
+                make_audio_chunk(block_bytes, idx),
+                make_payload(f"bare-{idx}"),
+                bare_ctx,
+            )
+            assert isinstance(payload.data, dict)
+            bare_outputs.append(payload.data["encoder_frame"])
+
+        primed_tensor = torch.stack(primed_outputs, dim=0)
+        explicit_tensor = torch.stack(explicit_outputs, dim=0)
+        bare_tensor = torch.stack(bare_outputs, dim=0)
+        explicit_cos = F.cosine_similarity(primed_tensor, explicit_tensor, dim=-1)
+        assert float(explicit_cos.min().item()) >= 0.99999
+        assert float((primed_tensor - bare_tensor).abs().max().item()) > 1e-2
+    finally:
+        primed_hooks.shutdown()
+        unprimed_hooks.shutdown()
+
+
+@pytest.mark.accelerator
+def test_multi_session_isolation_interleaved_batched_and_reset(
+    gpu_encoder_bundle: tuple[
+        AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor
+    ],
+) -> None:
+    spec, device, encoder, mel_extractor = gpu_encoder_bundle
+    assert device.type == "cuda"
+    hooks = PerceptionHooks(
+        encoder,
+        mel_extractor,
+        max_open_sessions=4,
+        encoder_prime_frames=spec.encoder_prime_frames,
+        user_frame_lag=spec.user_frame_lag,
+        num_lookahead_tokens=spec.num_lookahead_tokens,
+        idle_pause=False,
+        enable_cuda_graph=True,
+        use_silero_vad=False,
+    )
+    try:
+        num_frames = 16
+        waveforms = [
+            make_speech_like_pcm16(num_frames, seed=101),
+            make_speech_like_pcm16(num_frames, seed=202),
+            make_speech_like_pcm16(num_frames, seed=303),
+        ]
+        # Reference single-session runs.
+        reference_outputs: list[torch.Tensor] = []
+        for session_idx, pcm16 in enumerate(waveforms):
+            ctx = make_session_context(f"ref-{session_idx}")
+            hooks.open(ctx.session_identity, OmniRequest(inputs=None, params={}))
+            frames: list[torch.Tensor] = []
+            for frame_idx in range(num_frames):
+                block_bytes = (
+                    pcm16[frame_idx * FRAME_SAMPLES : (frame_idx + 1) * FRAME_SAMPLES]
+                    .numpy()
+                    .astype("<i2")
+                    .tobytes()
+                )
+                result = hooks.append(
+                    make_audio_chunk(block_bytes, frame_idx),
+                    make_payload(f"ref-{session_idx}-{frame_idx}"),
+                    ctx,
+                )
+                assert isinstance(result.data, dict)
+                frames.append(result.data["encoder_frame"])
+            hooks.close(ctx.session_identity)
+            reference_outputs.append(torch.stack(frames, dim=0))
+
+        # Batched concurrent run across 3 sessions plus an amphionlive_insert passthrough.
+        contexts = [make_session_context(f"batch-{idx}") for idx in range(3)]
+        for ctx in contexts:
+            hooks.open(ctx.session_identity, OmniRequest(inputs=None, params={}))
+        batched_outputs: list[list[torch.Tensor]] = [[], [], []]
+        for frame_idx in range(num_frames):
+            if frame_idx == 5:
+                insert_chunk = TimedChunk(
+                    modality="text",
+                    t_start_ms=400.0,
+                    duration_ms=0.0,
+                    seq=frame_idx,
+                    payload={"role": "user", "text": "hello", "spoken": None},
+                    format=AMPHIONLIVE_INSERT_FORMAT,
+                    eos=False,
+                )
+                insert_res = hooks.append(
+                    insert_chunk, make_payload("ins-5"), contexts[1]
+                )
+                assert isinstance(insert_res.data, dict)
+                assert insert_res.data["encoder_frame"] is None
+                assert insert_res.data["insert"] == {
+                    "role": "user",
+                    "text": "hello",
+                    "spoken": None,
+                }
+            else:
+                pass
+            batch_appends: list[SessionAppend] = []
+            for session_idx, pcm16 in enumerate(waveforms):
+                block_bytes = (
+                    pcm16[frame_idx * FRAME_SAMPLES : (frame_idx + 1) * FRAME_SAMPLES]
+                    .numpy()
+                    .astype("<i2")
+                    .tobytes()
+                )
+                batch_appends.append(
+                    SessionAppend(
+                        chunk=make_audio_chunk(block_bytes, frame_idx),
+                        payload=make_payload(f"b-{session_idx}-{frame_idx}"),
+                        context=contexts[session_idx],
+                    )
+                )
+            batch_results = hooks.append_batch(batch_appends)
+            for session_idx, payload in enumerate(batch_results):
+                assert isinstance(payload.data, dict)
+                assert payload.data["frame_index"] == frame_idx
+                batched_outputs[session_idx].append(payload.data["encoder_frame"])
+
+        for session_idx in range(3):
+            actual = torch.stack(batched_outputs[session_idx], dim=0)
+            max_diff = float(
+                (actual - reference_outputs[session_idx]).abs().max().item()
+            )
+            min_cos = float(
+                F.cosine_similarity(actual, reference_outputs[session_idx], dim=-1)
+                .min()
+                .item()
+            )
+            assert max_diff <= 1e-3, f"session {session_idx} max_diff={max_diff}"
+            assert min_cos >= 0.99999, f"session {session_idx} min_cos={min_cos}"
+
+        # Feed 4 silent frames (2 chunks, clearing the audio overlap tail) before resetting acoustic cache.
+        reset_ctx = contexts[0]
+        silence_block = np.zeros(FRAME_SAMPLES, dtype="<i2").tobytes()
+        pre_reset_silence_frames = 4
+        for pad_idx in range(pre_reset_silence_frames):
+            hooks.append(
+                make_audio_chunk(silence_block, num_frames + pad_idx),
+                make_payload(f"pre-reset-sil-{pad_idx}"),
+                reset_ctx,
+            )
+        hooks.control(
+            reset_ctx.session_identity,
+            TimedChunk(
+                modality="control",
+                t_start_ms=0.0,
+                duration_ms=0.0,
+                seq=num_frames + pre_reset_silence_frames,
+                payload={"type": ACOUSTIC_CACHE_RESET_CONTROL},
+                format=ACOUSTIC_CACHE_RESET_CONTROL,
+            ),
+        )
+        post_reset_pcm = make_speech_like_pcm16(8, seed=909)
+        post_reset_frames: list[torch.Tensor] = []
+        for idx in range(8):
+            block_bytes = (
+                post_reset_pcm[idx * FRAME_SAMPLES : (idx + 1) * FRAME_SAMPLES]
+                .numpy()
+                .astype("<i2")
+                .tobytes()
+            )
+            res = hooks.append(
+                make_audio_chunk(
+                    block_bytes, num_frames + pre_reset_silence_frames + idx
+                ),
+                make_payload(f"post-{idx}"),
+                reset_ctx,
+            )
+            assert isinstance(res.data, dict)
+            assert (
+                res.data["frame_index"] == num_frames + pre_reset_silence_frames + idx
+            )
+            post_reset_frames.append(res.data["encoder_frame"])
+
+        fresh_ctx = make_session_context("fresh-after-reset")
+        hooks.open(fresh_ctx.session_identity, OmniRequest(inputs=None, params={}))
+        fresh_frames: list[torch.Tensor] = []
+        for idx in range(8):
+            block_bytes = (
+                post_reset_pcm[idx * FRAME_SAMPLES : (idx + 1) * FRAME_SAMPLES]
+                .numpy()
+                .astype("<i2")
+                .tobytes()
+            )
+            res = hooks.append(
+                make_audio_chunk(block_bytes, idx),
+                make_payload(f"fresh-{idx}"),
+                fresh_ctx,
+            )
+            assert isinstance(res.data, dict)
+            fresh_frames.append(res.data["encoder_frame"])
+
+        reset_cos = F.cosine_similarity(
+            torch.stack(post_reset_frames, dim=0),
+            torch.stack(fresh_frames, dim=0),
+            dim=-1,
+        )
+        assert float(reset_cos.min().item()) >= 0.9999
+    finally:
+        hooks.shutdown()
+
+
+@pytest.mark.accelerator
+def test_scheduler_factory_and_chunk_step_latency() -> None:
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA device required")
+    else:
+        pass
+    model_dir = resolve_test_model_dir()
+    scheduler = create_perception_scheduler(
+        str(model_dir),
+        dtype="float32",
+        device="cuda",
+        gpu_id=0,
+        max_open_sessions=4,
+        idle_pause=False,
+        enable_cuda_graph=True,
+        use_silero_vad=True,
+    )
+    hooks = scheduler.session_hooks
+    assert isinstance(hooks, PerceptionHooks)
+    try:
+        ctx = make_session_context("latency-session")
+        hooks.open(ctx.session_identity, OmniRequest(inputs=None, params={}))
+        assert hooks.usage(ctx.session_identity).bytes > 0
+        pcm16 = make_speech_like_pcm16(40, seed=55)
+        chunk_step_ms: list[float] = []
+        for idx in range(40):
+            block_bytes = (
+                pcm16[idx * FRAME_SAMPLES : (idx + 1) * FRAME_SAMPLES]
+                .numpy()
+                .astype("<i2")
+                .tobytes()
+            )
+            res = hooks.append(
+                make_audio_chunk(block_bytes, idx),
+                make_payload(f"lat-{idx}"),
+                ctx,
+            )
+            assert isinstance(res.data, dict)
+            conformer_ms = res.data["micro_timings"]["conformer_graph_ms"]
+            if conformer_ms > 0.0 and idx >= 4:
+                chunk_step_ms.append(res.data["micro_timings"]["mel_ms"] + conformer_ms)
+            else:
+                pass
+        assert hooks.graph_runner is not None
+        assert len(chunk_step_ms) == 18
+        p50_ms = statistics.median(chunk_step_ms)
+        assert p50_ms > 0.0
+        hooks.close(ctx.session_identity)
+        assert hooks.usage(ctx.session_identity).bytes == 0
+    finally:
+        hooks.shutdown()
