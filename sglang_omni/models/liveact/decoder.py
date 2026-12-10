@@ -88,6 +88,11 @@ class StreamingDecoder:
             self.group = dist.new_group(
                 dist.get_process_group_ranks(group)[: self.parts]
             )
+        self.decode_latent = self.run_latent
+
+    def compile(self) -> None:
+        # Note (Junnan Li): One graph per latent, halo exchanges included: the up blocks share one forward, and compiling each would exceed Dynamo's recompile limit.
+        self.decode_latent = torch.compile(self.run_latent, dynamic=False)
 
     def cached_conv(
         self, conv: WanCausalConv3d, x: torch.Tensor, index: int
@@ -155,7 +160,7 @@ class StreamingDecoder:
         x = self.vae.post_quant_conv(latent)
         video = torch.cat(
             [
-                self.run_latent(x[:, :, index : index + 1])
+                self.decode_latent(x[:, :, index : index + 1])
                 for index in range(x.shape[2])
             ],
             dim=2,

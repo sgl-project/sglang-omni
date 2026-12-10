@@ -163,6 +163,9 @@ def test_the_model_is_loaded_with_the_stages_fp8_option(monkeypatch, tmp_path, f
         def __init__(self, device, image, **kwargs) -> None:
             self.kwargs = kwargs
 
+        def compile(self) -> None:
+            pass
+
     monkeypatch.setattr(renderer, "LiveActModel", Model)
     image = tmp_path / "portrait.png"
     Image.new("RGB", (64, 64)).save(image)

@@ -246,6 +246,10 @@ class LiveActModel:
             first=True,
         )
 
+    def compile(self) -> None:
+        self.forward = torch.compile(self.transformer)
+        self.decoder.compile()
+
     @torch.no_grad()
     def audio_features(self, speech: np.ndarray) -> torch.Tensor:
         audio = tempo(speech, SAMPLE_RATE_HZ, FEATURE_FPS / FPS) * np.float32(
