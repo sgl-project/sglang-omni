@@ -57,6 +57,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         pre_lm_max_batch_size: int,
         pre_lm_max_batch_wait_ms: float,
         enable_encoder_cuda_graph: bool,
+        wake_on_admission_ready: bool = False,
         request_build_max_workers: int = 1,
         request_build_max_pending: int | None = None,
         early_request_builds: bool = False,
@@ -76,6 +77,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         self.pre_lm_max_batch_size = pre_lm_max_batch_size
         self.pre_lm_max_batch_wait_ms = pre_lm_max_batch_wait_ms
         self.enable_encoder_cuda_graph = enable_encoder_cuda_graph
+        self.wake_on_admission_ready = wake_on_admission_ready
         # Request builds (audio decode, resample, CPU log-mel) run on the scheduler
         # thread unless request_build_max_workers > 1 gives them a pool.
         self.request_build_max_workers = request_build_max_workers
@@ -232,6 +234,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             "stream_output_builder": CohereAsrV2StreamOutputBuilder(
                 self.tokenizer, self.stream_emit_interval_s
             ),
+            "wake_on_admission_ready": self.wake_on_admission_ready,
             # The lookahead is the scheduler's own; SGLang's
             # overlap schedule stays off, as for Whisper.
             "enable_async_decode": self.enable_async_decode

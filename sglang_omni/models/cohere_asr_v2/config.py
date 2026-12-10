@@ -53,6 +53,7 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
                 pre_lm_max_batch_size=8,
                 pre_lm_max_batch_wait_ms=0.0,
                 enable_encoder_cuda_graph=True,
+                wake_on_admission_ready=True,
                 # Request builds (audio decode, resample, CPU log-mel) run on
                 # worker threads so the scheduler thread keeps decoding, and the
                 # async decode lookahead overlaps the next step's host work.

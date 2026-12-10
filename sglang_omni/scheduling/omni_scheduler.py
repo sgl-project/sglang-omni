@@ -199,6 +199,8 @@ _COMPLETED_REQUEST_ID_LIMIT = 10000
 _PENDING_STREAM_REQUEST_LIMIT = 10000
 _PENDING_STREAM_REQUEST_RETAINED = 5000
 _IDLE_WAIT_S = 0.02
+# note (0xjeffro): wake_on_admission_ready blocks on an event while admissions are pending; this bounds the wait for anything that does not signal it (admin actions, futures without add_done_callback).
+_ADMISSION_WAKE_TIMEOUT_S = 0.002
 MAX_STREAM_ALLOCATION_ATTEMPTS = 65
 ADMIN_TORCH_PROFILER_START = "torch_profiler_start"
 ADMIN_TORCH_PROFILER_STOP = "torch_profiler_stop"
@@ -376,6 +378,22 @@ class OmniSchedulerArguments(TypedDict, Generic[RequestDataT], total=False):
     early_request_builds: bool
     shutdown_callback: Callable[[], None] | None
     continuation_aware_admission: bool
+    wake_on_admission_ready: bool
+
+
+class AdmissionWakeQueue(_queue_mod.Queue):
+    """Inbox that also wakes a scheduler parked on pending admissions."""
+
+    def __init__(self, wake_event: threading.Event) -> None:
+        super().__init__()
+        self.wake_event = wake_event
+
+    def put(
+        self, item: object, block: bool = True, timeout: float | None = None
+    ) -> None:
+        # put_nowait calls put, and the item is queued before the event is set.
+        super().put(item, block, timeout)
+        self.wake_event.set()
 
 
 class OmniScheduler(Generic[RequestDataT]):
@@ -461,8 +479,18 @@ class OmniScheduler(Generic[RequestDataT]):
         early_request_builds: bool = False,
         shutdown_callback: Callable[[], None] | None = None,
         continuation_aware_admission: bool = True,
+        wake_on_admission_ready: bool = False,
     ) -> None:
-        self.inbox: _queue_mod.Queue[IncomingMessage] = _queue_mod.Queue()
+        # note (0xjeffro): while requests wait on pending builds or deferred admissions, the idle loop blocks on this event, set by an inbox put or a pending future's completion, instead of polling every 0.1 ms.
+        self.admission_wake_event: threading.Event | None = (
+            threading.Event() if wake_on_admission_ready else None
+        )
+        self.admission_wake_watched: dict[int, object] = {}
+        self.inbox: _queue_mod.Queue[IncomingMessage] = (
+            _queue_mod.Queue()
+            if self.admission_wake_event is None
+            else AdmissionWakeQueue(self.admission_wake_event)
+        )
         self.outbox: _queue_mod.Queue[OutgoingMessage] = _queue_mod.Queue()
         self.requires_tp_work_fanout: bool = False
 
@@ -1891,12 +1919,27 @@ class OmniScheduler(Generic[RequestDataT]):
         return req_data
 
     def sleep_during_idle(self) -> None:
+        wake_event = self.admission_wake_event
+        pending_futures: list[object] = []
         with self.request_admission_lock:
             request_admission_pending = bool(
                 self.pending_request_builds or self.pending_request_admissions
             )
+            if request_admission_pending and wake_event is not None:
+                pending_futures.extend(
+                    build[2] for build in self.pending_request_builds.values()
+                )
+                pending_futures.extend(
+                    admission[2].ready
+                    for admission in self.pending_request_admissions.values()
+                )
+            else:
+                pass
         if request_admission_pending:
-            time.sleep(0.0001)
+            if wake_event is None:
+                time.sleep(0.0001)
+            else:
+                self.wait_for_admission_wakeup(wake_event, pending_futures)
             return
         else:
             pass
@@ -1911,6 +1954,35 @@ class OmniScheduler(Generic[RequestDataT]):
             self.idle_wait_message = self.inbox.get(timeout=_IDLE_WAIT_S)
         except _queue_mod.Empty:
             self.idle_wait_message = None
+
+    def wait_for_admission_wakeup(
+        self, wake_event: threading.Event, pending_futures: list[object]
+    ) -> None:
+        """Park until a pending future completes, the inbox gets a message, or the timeout.
+
+        A set that lands after the loop's last drain leaves the event set, so
+        the wait returns at once; clearing after the wait can only drop a set
+        whose state the loop's next pass reads anyway.
+        """
+        watched = self.admission_wake_watched
+        current = {id(future): future for future in pending_futures}
+        for key in [key for key in watched if key not in current]:
+            del watched[key]
+        for key, future in current.items():
+            if key in watched:
+                continue
+            else:
+                pass
+            # Holding the future keeps its id from being reused while watched.
+            watched[key] = future
+            add_done_callback = getattr(future, "add_done_callback", None)
+            if add_done_callback is not None:
+                # A future already done runs the callback here, so the wait returns at once.
+                add_done_callback(lambda _future: wake_event.set())
+            else:
+                pass
+        wake_event.wait(_ADMISSION_WAKE_TIMEOUT_S)
+        wake_event.clear()
 
     def queued_admission_count(self) -> int:
         return (
