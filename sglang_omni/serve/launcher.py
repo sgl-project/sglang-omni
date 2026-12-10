@@ -43,7 +43,7 @@ import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from sglang.srt.utils.common import (
+from sglang.srt.entrypoints.server_utils import (
     add_prometheus_middleware,
     set_prometheus_multiproc_dir,
 )
@@ -742,7 +742,10 @@ async def run_server(
     else:
         pass
 
-    async with ServiceProcesses(pipeline_config.services) as services:
+    async with ServiceProcesses(
+        pipeline_config.services,
+        service_startup_policy=pipeline_config.service_startup_policy,
+    ) as services:
         mp_runner = MultiProcessPipelineRunner(pipeline_config)
         startup_timeout = float(os.environ.get("SGLANG_OMNI_STARTUP_TIMEOUT", "600"))
         await mp_runner.start(timeout=startup_timeout)

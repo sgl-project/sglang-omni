@@ -191,7 +191,6 @@ def test_stream_builder_emits_prefix_and_only_new_audio_rows() -> None:
         data={},
     )
     data = MossTTSSGLangRequestData(
-        req=SimpleNamespace(inflight_middle_chunks=0),
         stage_payload=payload,
         state=MossTTSState(),
         model_config=config,
