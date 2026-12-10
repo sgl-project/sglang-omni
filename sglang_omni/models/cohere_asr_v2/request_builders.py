@@ -32,12 +32,24 @@ from sglang_omni.models.cohere_asr_v2.host_log_mel import (
     HostLogMelExtractor,
     max_single_chunk_seconds,
 )
+from sglang_omni.models.cohere_asr_v2.mel_features import (
+    dither_noise,
+    dithered_waveform,
+)
+from sglang_omni.models.cohere_asr_v2.resample import (
+    fits_device_resample,
+    resampled_length,
+)
+from sglang_omni.models.cohere_asr_v2.source_rate_audio import (
+    prepare_audio_at_source_rate,
+)
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.exact_text_streaming import ExactTextStreamState
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
+from sglang_omni.utils.audio import cached_resample
 
 TranscriptMode = Literal["verbatim", "clean"]
 
@@ -144,6 +156,8 @@ def make_cohere_asr_v2_scheduler_adapters(
     hf_config: CohereAsrV2Config,
     decoder_max_length: int,
     audio_encoder_service: CohereAsrV2PreLMEncoderService | None,
+    device_mel_features: bool = False,
+    device_resample: bool = False,
 ) -> tuple[
     Callable[
         [StagePayload],
@@ -151,7 +165,16 @@ def make_cohere_asr_v2_scheduler_adapters(
     ],
     Callable[[CohereAsrV2RequestData], StagePayload],
 ]:
-    """Build the request builder and result adapter; decoder_max_length counts prompt and output."""
+    """Build the request builder and result adapter; decoder_max_length counts prompt and output.
+
+    With device_mel_features the audio item carries the [1, samples] waveform with
+    the extractor's dither already added, and the model computes its log-mel
+    features on the encoder's device. With device_resample a waveform that is not
+    at the extractor's rate keeps its own rate and no dither; the model resamples
+    it there first and then adds the noise the item carries as audio_dither. A
+    rate that fits_device_resample keeps off the device is resampled here
+    instead, and that clip is dithered here like a 16 kHz one.
+    """
     sample_rate = int(feature_extractor.sampling_rate)
     max_duration_s = max_single_chunk_seconds(feature_extractor)
     eos_token_id = int(tokenizer.eos_token_id)
@@ -173,13 +196,38 @@ def make_cohere_asr_v2_scheduler_adapters(
         raw_language = params.get("language")
         language = resolve_language(None if raw_language is None else str(raw_language))
         temperature = float(params.get("temperature") or 0.0)
-        prepared = prepare_audio(
-            payload,
-            source_name="Cohere ASR v2",
-            target_sample_rate=sample_rate,
-            max_duration_s=max_duration_s,
+        if device_resample:
+            prepared = prepare_audio_at_source_rate(
+                payload,
+                source_name="Cohere ASR v2",
+                target_sample_rate=sample_rate,
+                max_duration_s=max_duration_s,
+            )
+        else:
+            prepared = prepare_audio(
+                payload,
+                source_name="Cohere ASR v2",
+                target_sample_rate=sample_rate,
+                max_duration_s=max_duration_s,
+            )
+        waveform = prepared.waveform
+        waveform_sample_rate = prepared.sample_rate
+        if waveform_sample_rate != sample_rate and not fits_device_resample(
+            waveform_sample_rate, sample_rate
+        ):
+            # note (0xjeffro): the encoder would resample this rate on the host,
+            # on the thread that encodes every request's audio; here it holds up
+            # only this request, as the host loader's resampling did.
+            waveform = cached_resample(
+                torch.from_numpy(waveform), waveform_sample_rate, sample_rate, None
+            ).numpy()
+            waveform_sample_rate = sample_rate
+        else:
+            pass
+        # note (0xjeffro): with device resampling the waveform may still be at its upload rate; the frame check counts the samples the encoder resamples it to.
+        num_samples = resampled_length(
+            int(waveform.shape[0]), waveform_sample_rate, sample_rate
         )
-        num_samples = int(prepared.waveform.shape[0])
         if log_mel.mel_frame_count(num_samples) < 1:
             # note (0xjeffro): a clip without a log-mel frame fails the encoder's subsampling convolution alone and is transcribed from padding in a batch; "accepts audio up to" makes the reply an HTTP 400.
             raise ValueError(
@@ -191,10 +239,31 @@ def make_cohere_asr_v2_scheduler_adapters(
             )
         else:
             pass
-        # note (0xjeffro): the extractor's mask leaves out its last frame; keeping only
-        # the masked frames encodes the same states as passing the mask to the encoder.
-        features = log_mel(prepared.waveform)
-        encoder_frames = encoder_frames_by_mel_frames[features.shape[1]]
+        if device_mel_features:
+            waveform = torch.as_tensor(waveform, dtype=torch.float32)
+            # The rate the model resamples the waveform from on its device.
+            waveform_data = {"audio_sample_rate": waveform_sample_rate}
+            if waveform_sample_rate == sample_rate:
+                features = dithered_waveform(feature_extractor, waveform)[None]
+            else:
+                # note (0xjeffro): the extractor dithers the resampled clip, which
+                # only exists on the encoder's device; its noise is drawn here so
+                # that only the addition is left there.
+                features = waveform.flatten()[None]
+                noise = dither_noise(feature_extractor, num_samples)
+                if noise is not None:
+                    waveform_data["audio_dither"] = noise
+                else:
+                    pass
+            mel_frames = log_mel.mel_frame_count(num_samples)
+        else:
+            # note (0xjeffro): the extractor's mask leaves out its last frame; keeping
+            # only the masked frames encodes the same states as passing the mask to
+            # the encoder.
+            features = log_mel(waveform)
+            mel_frames = features.shape[1]
+            waveform_data = {}
+        encoder_frames = encoder_frames_by_mel_frames[mel_frames]
 
         prompt_token_ids = build_decoder_prompt_ids(
             tokenizer, language, DEFAULT_TRANSCRIPT_MODE
@@ -215,6 +284,7 @@ def make_cohere_asr_v2_scheduler_adapters(
             model_specific_data={
                 "audio_fingerprint": prepared.fingerprint,
                 "num_audio_tokens": encoder_frames,
+                **waveform_data,
             },
         )
         sampling_params = SamplingParams(

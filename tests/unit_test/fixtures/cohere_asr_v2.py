@@ -60,6 +60,8 @@ def tiny_audio_model() -> sglang_model.CohereAsrV2ForConditionalGeneration:
         bias=False,
     )
     model.encoder_graph_runner = None
+    model.mel_frontend = None
+    model.resampler = None
     return model.eval()
 
 

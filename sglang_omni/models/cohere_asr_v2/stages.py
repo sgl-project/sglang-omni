@@ -35,6 +35,9 @@ def create_sglang_cohere_asr_v2_executor(
     prefill_coalesce_when_idle: bool = False,
     prefill_coalesce_requires_pending_builds: bool = False,
     prefill_coalesce_after_builds_during_decode: bool = False,
+    enable_device_mel_features: bool = False,
+    enable_device_resample: bool = False,
+    encoder_graph_mel_frontend: bool = False,
     device: str | None = None,
     gpu_id: int | None = None,
     dtype: str = "bfloat16",
@@ -67,6 +70,9 @@ def create_sglang_cohere_asr_v2_executor(
         prefill_coalesce_after_builds_during_decode=(
             prefill_coalesce_after_builds_during_decode
         ),
+        enable_device_mel_features=enable_device_mel_features,
+        enable_device_resample=enable_device_resample,
+        encoder_graph_mel_frontend=encoder_graph_mel_frontend,
     ).build(
         model_path,
         device=device,

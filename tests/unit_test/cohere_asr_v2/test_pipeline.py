@@ -4,17 +4,19 @@
 from __future__ import annotations
 
 import inspect
+import logging
 from types import SimpleNamespace
 
 import pytest
 import torch
 from sglang.srt.hf_transformers.common import get_hf_text_config
+from sglang.srt.managers.schedule_batch import Modality, MultimodalDataItem
 from transformers.models.cohere_asr.feature_extraction_cohere_asr import (
     CohereAsrFeatureExtractor,
 )
 
 from sglang_omni.config.runtime import resolve_stage_typed_kwargs
-from sglang_omni.models.cohere_asr_v2 import sglang_model
+from sglang_omni.models.cohere_asr_v2 import mel_features, sglang_model
 from sglang_omni.models.cohere_asr_v2.config import CohereAsrV2PipelineConfig
 from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     CohereAsrV2Config,
@@ -29,6 +31,7 @@ from sglang_omni.models.cohere_asr_v2.request_builders import (
 )
 from sglang_omni.models.cohere_asr_v2.stages import create_sglang_cohere_asr_v2_executor
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
+from sglang_omni.platforms import current_platform
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from tests.unit_test.fixtures.cohere_asr_v2 import (
     tiny_audio_model,
@@ -115,6 +118,125 @@ def test_pipeline_fills_decode_graph_inputs_with_the_fast_replay_fill() -> None:
     for factory in (create_sglang_cohere_asr_v2_executor, CohereAsrV2EngineBuilder):
         parameters = inspect.signature(factory).parameters
         assert parameters["fast_decode_replay_fill"].default is False
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "enable_device_mel_features",
+        "enable_device_resample",
+        "encoder_graph_mel_frontend",
+    ],
+)
+def test_pipeline_computes_log_mel_features_on_the_encoder_device(flag: str) -> None:
+    """The pipeline turns on device log-mel features, device resampling and the log-mel frontend inside the encoder graphs together; the stage factory and engine builder keep all three off."""
+    config = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    )
+    typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
+    assert typed_kwargs[flag] is True
+    for factory in (create_sglang_cohere_asr_v2_executor, CohereAsrV2EngineBuilder):
+        parameters = inspect.signature(factory).parameters
+        assert parameters[flag].default is False
+
+
+def engine_builder(
+    *, enable_encoder_cuda_graph: bool = False, **device_flags: bool
+) -> CohereAsrV2EngineBuilder:
+    return CohereAsrV2EngineBuilder(
+        max_running_requests=4,
+        stream_emit_interval_s=0.05,
+        enable_pre_lm_encoder=False,
+        pre_lm_max_batch_size=1,
+        pre_lm_max_batch_wait_ms=0.0,
+        enable_encoder_cuda_graph=enable_encoder_cuda_graph,
+        **device_flags,
+    )
+
+
+@pytest.mark.parametrize(
+    ("device_mel_features", "torchaudio_resample", "device_resample"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+def test_device_resampling_falls_back_to_the_build_threads(
+    device_mel_features: bool,
+    torchaudio_resample: bool,
+    device_resample: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Startup failed with device resampling on and device log-mel features off, or on a platform whose loader does not resample with torchaudio; such builds now resample on the host."""
+    monkeypatch.setattr(
+        current_platform, "supports_torchaudio_resample", lambda: torchaudio_resample
+    )
+    with caplog.at_level(logging.INFO):
+        builder = engine_builder(
+            enable_device_mel_features=device_mel_features, enable_device_resample=True
+        )
+    assert builder.enable_device_mel_features is device_mel_features
+    assert builder.enable_device_resample is device_resample
+    assert (
+        "resamples audio on the request build threads" in caplog.text
+    ) is not device_resample
+
+
+@pytest.mark.parametrize("cpu_has_float64", [True, False])
+def test_devices_without_float64_compute_log_mel_features_on_the_build_threads(
+    cpu_has_float64: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """In float32 the device frontend's padded-batch sums moved a clip's features with the rest of its encoder batch; the encoder graphs lose the frontend with it."""
+    if not cpu_has_float64:
+        monkeypatch.setattr(mel_features, "FLOAT64_DEVICE_TYPES", frozenset({"cuda"}))
+    else:
+        pass
+    monkeypatch.setattr(current_platform, "supports_torchaudio_resample", lambda: True)
+    builder = engine_builder(
+        enable_encoder_cuda_graph=True,
+        enable_device_mel_features=True,
+        enable_device_resample=True,
+        encoder_graph_mel_frontend=True,
+    )
+    builder.feature_extractor = CohereAsrFeatureExtractor(
+        max_audio_clip_s=35, overlap_chunk_second=5
+    )
+    model = tiny_audio_model()
+    with caplog.at_level(logging.INFO):
+        builder.setup_model_resources(
+            model, server_args=None, generation_cuda_graph_enabled=False
+        )
+    assert builder.enable_device_mel_features is cpu_has_float64
+    assert builder.enable_device_resample is cpu_has_float64
+    assert builder.encoder_graph_mel_frontend is cpu_has_float64
+    assert (model.mel_frontend is not None) is cpu_has_float64
+    assert (model.resampler is not None) is cpu_has_float64
+    assert (
+        "computes log-mel features on the request build threads" in caplog.text
+    ) is not cpu_has_float64
+
+
+@pytest.mark.parametrize(
+    ("device_mel_features", "encoder_cuda_graph", "mel_frontend_inside"),
+    [(True, True, True), (False, True, False), (True, False, False)],
+)
+def test_encoder_graphs_keep_the_log_mel_frontend_out_without_device_features_or_graphs(
+    device_mel_features: bool,
+    encoder_cuda_graph: bool,
+    mel_frontend_inside: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without device log-mel features or encoder graphs, encoder_graph_mel_frontend starts with the frontend outside the graphs and says why, instead of failing startup."""
+    with caplog.at_level(logging.INFO):
+        builder = engine_builder(
+            enable_encoder_cuda_graph=encoder_cuda_graph,
+            enable_device_mel_features=device_mel_features,
+            encoder_graph_mel_frontend=True,
+        )
+    assert builder.encoder_graph_mel_frontend is mel_frontend_inside
+    assert (
+        "keeps the log-mel frontend out of the encoder graphs" in caplog.text
+    ) is not mel_frontend_inside
 
 
 def test_native_clip_limit_matches_the_feature_extractor() -> None:
@@ -327,8 +449,22 @@ def test_load_weights_rejects_a_checkpoint_missing_a_parameter() -> None:
         model.load_weights(weights.items())
 
 
+def audio_item(
+    *,
+    feature: torch.Tensor | None = None,
+    precomputed_embeddings: torch.Tensor | None = None,
+) -> MultimodalDataItem:
+    return MultimodalDataItem(
+        modality=Modality.AUDIO,
+        feature=feature,
+        precomputed_embeddings=precomputed_embeddings,
+    )
+
+
 def prefill_batch(
-    items: list[list[SimpleNamespace]], encoder_lengths: list[int], cached: list[bool]
+    items: list[list[MultimodalDataItem]],
+    encoder_lengths: list[int],
+    cached: list[bool],
 ) -> SimpleNamespace:
     return SimpleNamespace(
         forward_mode=SimpleNamespace(
@@ -353,10 +489,10 @@ def test_prefill_keeps_request_order_across_precomputed_and_inline_clips() -> No
     last = torch.randn(6, 32)
     batch = prefill_batch(
         [
-            [SimpleNamespace(precomputed_embeddings=first, feature=None)],
-            [SimpleNamespace(precomputed_embeddings=torch.randn(9, 32), feature=None)],
-            [SimpleNamespace(precomputed_embeddings=None, feature=inline_features)],
-            [SimpleNamespace(precomputed_embeddings=last, feature=None)],
+            [audio_item(precomputed_embeddings=first)],
+            [audio_item(precomputed_embeddings=torch.randn(9, 32))],
+            [audio_item(feature=inline_features)],
+            [audio_item(precomputed_embeddings=last)],
         ],
         encoder_lengths=[4, 9, inline_frames, 6],
         cached=[False, True, False, False],
@@ -370,7 +506,7 @@ def test_prefill_keeps_request_order_across_precomputed_and_inline_clips() -> No
 def test_decode_steps_do_not_rewrite_encoder_states() -> None:
     model = tiny_audio_model()
     batch = prefill_batch(
-        [[SimpleNamespace(precomputed_embeddings=torch.randn(4, 32), feature=None)]],
+        [[audio_item(precomputed_embeddings=torch.randn(4, 32))]],
         encoder_lengths=[4],
         cached=[False],
     )

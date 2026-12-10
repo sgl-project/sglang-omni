@@ -112,9 +112,24 @@ class CohereAsrV2PreLMEncoderService(
                     yield
 
     def encode_batch(self, items: list[MultimodalDataItem]) -> list[torch.Tensor]:
-        return self.model.encode_audio(
-            [torch.as_tensor(item.feature).squeeze(0) for item in items]
-        )
+        audio_features = [torch.as_tensor(item.feature).squeeze(0) for item in items]
+        sample_rates = [
+            item.model_specific_data.get("audio_sample_rate") for item in items
+        ]
+        dither_noises = [item.model_specific_data.get("audio_dither") for item in items]
+        graph_runner = self.model.encoder_graph_runner
+        if (
+            graph_runner is not None
+            and graph_runner.mel_frontend is not None
+            and all(features.dim() == 1 for features in audio_features)
+        ):
+            return self.model.encode_waveforms(
+                audio_features, sample_rates, dither_noises
+            )
+        else:
+            return self.model.encode_audio(
+                self.model.mel_features(audio_features, sample_rates, dither_noises)
+            )
 
     def split_embeddings(
         self, items: list[MultimodalDataItem], encoded: list[torch.Tensor]
@@ -141,6 +156,8 @@ class CohereAsrV2PreLMEncoderService(
             pass
         item.precomputed_embeddings = embedding
         item.feature = None
+        # The waveform's dither noise went to the device with it.
+        item.model_specific_data.pop("audio_dither", None)
         item.format = MultimodalInputFormat.PRECOMPUTED_EMBEDDING
 
     def synchronize_batch(self) -> None:

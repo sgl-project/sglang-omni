@@ -31,6 +31,10 @@ from sglang_omni.models.cohere_asr_v2.encoder_cuda_graph import (
 from sglang_omni.models.cohere_asr_v2.encoder_service import (
     CohereAsrV2PreLMEncoderService,
 )
+from sglang_omni.models.cohere_asr_v2.mel_features import (
+    CohereAsrV2MelFrontend,
+    batch_invariant_dtype,
+)
 from sglang_omni.models.cohere_asr_v2.prefill_cuda_graph import (
     CohereAsrV2PrefillCudaGraphRunner,
     prefill_graph_attention_layers,
@@ -41,6 +45,7 @@ from sglang_omni.models.cohere_asr_v2.request_builders import (
     CohereAsrV2StreamOutputBuilder,
     make_cohere_asr_v2_scheduler_adapters,
 )
+from sglang_omni.models.cohere_asr_v2.resample import CohereAsrV2Resampler
 from sglang_omni.models.cohere_asr_v2.sglang_model import (
     CohereAsrV2ForConditionalGeneration,
 )
@@ -111,6 +116,9 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         prefill_coalesce_when_idle: bool = False,
         prefill_coalesce_requires_pending_builds: bool = False,
         prefill_coalesce_after_builds_during_decode: bool = False,
+        enable_device_mel_features: bool = False,
+        enable_device_resample: bool = False,
+        encoder_graph_mel_frontend: bool = False,
     ) -> None:
         self.max_running_requests = max_running_requests
         self.stream_emit_interval_s = stream_emit_interval_s
@@ -122,7 +130,8 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         self.enable_prefill_cuda_graph = enable_prefill_cuda_graph
         self.reuse_decode_cross_attention_plan = reuse_decode_cross_attention_plan
         self.fast_decode_replay_fill = fast_decode_replay_fill
-        # Request builds (audio decode, resample, CPU log-mel) run on the scheduler
+        # Request builds (audio decode, plus resampling and log-mel features where
+        # the encoder does not compute them on its device) run on the scheduler
         # thread unless request_build_max_workers > 1 gives them a pool.
         self.request_build_max_workers = request_build_max_workers
         self.request_build_max_pending = request_build_max_pending
@@ -140,6 +149,39 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         self.prefill_coalesce_after_builds_during_decode = (
             prefill_coalesce_after_builds_during_decode
         )
+        self.enable_device_mel_features = enable_device_mel_features
+        if enable_device_resample and not enable_device_mel_features:
+            logger.info(
+                f"{self.model_name} resamples audio on the request build threads: "
+                "device log-mel features, which device resampling feeds, are off"
+            )
+            self.enable_device_resample = False
+        elif (
+            enable_device_resample
+            and not current_platform.supports_torchaudio_resample()
+        ):
+            # note (0xjeffro): the device resampler reproduces torchaudio's, so it would not match this platform's host resampling.
+            logger.info(
+                f"{self.model_name} resamples audio on the request build threads: "
+                "this platform's audio loader does not resample with torchaudio"
+            )
+            self.enable_device_resample = False
+        else:
+            self.enable_device_resample = enable_device_resample
+        if encoder_graph_mel_frontend and not enable_device_mel_features:
+            logger.info(
+                f"{self.model_name} keeps the log-mel frontend out of the encoder "
+                "graphs: device log-mel features are off"
+            )
+            self.encoder_graph_mel_frontend = False
+        elif encoder_graph_mel_frontend and not enable_encoder_cuda_graph:
+            logger.info(
+                f"{self.model_name} keeps the log-mel frontend out of the encoder "
+                "graphs: encoder graphs are off"
+            )
+            self.encoder_graph_mel_frontend = False
+        else:
+            self.encoder_graph_mel_frontend = encoder_graph_mel_frontend
         self.audio_encoder_service: CohereAsrV2PreLMEncoderService | None = None
         self.context_length = 0
 
@@ -248,11 +290,46 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         *,
         generation_cuda_graph_enabled: bool,
     ) -> None:
+        device = model.encoder_bridge.weight.device
+        if (
+            self.enable_device_mel_features
+            and batch_invariant_dtype(device) != torch.float64
+        ):
+            # note (0xjeffro): in float32 the frontend's sums over the padded batch would move a clip's features with the rest of its encoder batch.
+            logger.info(
+                f"{self.model_name} computes log-mel features on the request build "
+                f"threads: {device.type} has no float64 for the device frontend"
+            )
+            self.enable_device_mel_features = False
+            self.enable_device_resample = False
+            self.encoder_graph_mel_frontend = False
+        elif self.enable_device_mel_features:
+            model.mel_frontend = CohereAsrV2MelFrontend(self.feature_extractor, device)
+            model.resampler = CohereAsrV2Resampler(
+                device, int(self.feature_extractor.sampling_rate)
+            )
+            logger.info(
+                f"{self.model_name} computes log-mel features on {device}"
+                f" (resampling there: {self.enable_device_resample})"
+            )
+        else:
+            pass
         if not self.enable_encoder_cuda_graph:
             return
         else:
             pass
-        device = model.encoder_bridge.weight.device
+        if (
+            self.encoder_graph_mel_frontend
+            and self.feature_extractor.preemphasis is None
+        ):
+            logger.info(
+                f"{self.model_name} keeps the log-mel frontend out of the encoder "
+                "graphs: they mask padded samples after preemphasis, which this "
+                "feature extractor does not apply"
+            )
+            self.encoder_graph_mel_frontend = False
+        else:
+            pass
         graph_backend = current_platform.get_device_graph_backend(device)
         if graph_backend is None:
             logger.info(f"{self.model_name} encoder graphs are unavailable on {device}")
@@ -263,10 +340,14 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
                 graph_backend=graph_backend,
                 max_batch_size=self.pre_lm_max_batch_size,
                 max_mel_frames=self.longest_chunk_mel_frames,
+                mel_frontend=(
+                    model.mel_frontend if self.encoder_graph_mel_frontend else None
+                ),
             )
             logger.info(
                 f"{self.model_name} encoder graphs enabled (captured per batch and "
-                f"length bucket on first use, max_batch={self.pre_lm_max_batch_size})"
+                f"length bucket on first use, max_batch={self.pre_lm_max_batch_size}, "
+                f"log-mel frontend inside: {self.encoder_graph_mel_frontend})"
             )
 
     def setup_runtime_resources(
@@ -299,6 +380,8 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             hf_config=model.config,
             decoder_max_length=self.decoder_max_length,
             audio_encoder_service=self.audio_encoder_service,
+            device_mel_features=self.enable_device_mel_features,
+            device_resample=self.enable_device_resample,
         )
 
     def post_scheduler_setup(

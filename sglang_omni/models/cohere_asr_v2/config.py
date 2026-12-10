@@ -58,9 +58,10 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
                 reuse_decode_cross_attention_plan=True,
                 # Decode graph replays skip input writes whose bytes are already in place.
                 fast_decode_replay_fill=True,
-                # Request builds (audio decode, resample, CPU log-mel) run on
-                # worker threads so the scheduler thread keeps decoding, and the
-                # async decode lookahead overlaps the next step's host work.
+                # Request builds (audio decode, plus resampling and log-mel
+                # features where the encoder does not compute them on its device)
+                # run on worker threads so the scheduler thread keeps decoding,
+                # and the async decode lookahead overlaps the next step's host work.
                 request_build_max_workers=4,
                 request_build_max_pending=16,
                 early_request_builds=True,
@@ -78,6 +79,11 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
                 # one per admissible request count, with attention run eagerly
                 # between the captured segments.
                 enable_prefill_cuda_graph=True,
+                # The encoder resamples audio and computes log-mel features on its device.
+                enable_device_mel_features=True,
+                enable_device_resample=True,
+                # Each encoder graph replay computes those features before the encoder.
+                encoder_graph_mel_frontend=True,
             ),
             gpu=0,
             terminal=True,

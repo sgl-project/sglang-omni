@@ -15,6 +15,7 @@ from sglang.srt.mem_cache.memory_pool import KVWriteLoc
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_executor.forward_context import get_attn_backend
 from sglang.srt.model_loader.weight_utils import default_weight_loader
+from sglang.srt.utils import async_h2d
 from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
@@ -33,6 +34,11 @@ from sglang_omni.models.cohere_asr_v2.encoder import (
 from sglang_omni.models.cohere_asr_v2.encoder_cuda_graph import (
     CohereAsrV2EncoderCudaGraphRunner,
 )
+from sglang_omni.models.cohere_asr_v2.mel_features import (
+    CohereAsrV2MelFrontend,
+    mel_frame_count,
+)
+from sglang_omni.models.cohere_asr_v2.resample import CohereAsrV2Resampler
 
 # Checkpoint key prefixes mapped onto this module tree, first match wins.
 CHECKPOINT_PREFIX_RENAMES = (
@@ -237,6 +243,103 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
         # Set by the engine builder once SGLang's own graphs are captured.
         self.encoder_graph_runner: CohereAsrV2EncoderCudaGraphRunner | None = None
         self.decode_attention_metadata: CohereAsrV2DecodeAttentionMetadata | None = None
+        # Set by the engine builder when audio items carry waveforms, not mel features.
+        self.mel_frontend: CohereAsrV2MelFrontend | None = None
+        self.resampler: CohereAsrV2Resampler | None = None
+
+    def device_waveforms(
+        self,
+        audio_features: list[torch.Tensor],
+        sample_rates: list[int | None],
+        dither_noises: list[torch.Tensor | None],
+    ) -> list[torch.Tensor]:
+        """Each 1-D waveform on the encoder's device at the extractor's rate, with its dither added.
+
+        A waveform whose sample rate is given is first resampled to the extractor's rate; its dither noise, when it has one, is added after that.
+        """
+        assert self.mel_frontend is not None, "waveform audio needs the mel frontend"
+        assert self.resampler is not None, "waveform audio needs the resampler"
+        noise_indices = [
+            index for index, noise in enumerate(dither_noises) if noise is not None
+        ]
+        # One copy carries every waveform and every noise to the device.
+        staged = self.mel_frontend.to_device(
+            audio_features + [dither_noises[index] for index in noise_indices]
+        )
+        waveforms = self.resampler(staged[: len(audio_features)], sample_rates)
+        for index, noise in zip(noise_indices, staged[len(audio_features) :]):
+            waveforms[index] = waveforms[index].to(noise.device) + noise
+        return waveforms
+
+    def mel_features(
+        self,
+        audio_features: list[torch.Tensor],
+        sample_rates: list[int | None],
+        dither_noises: list[torch.Tensor | None] | None = None,
+    ) -> list[torch.Tensor]:
+        """Turn the 1-D waveforms among audio_features into [mel_frames, mel_bins] features.
+
+        The waveforms go through device_waveforms first.
+        """
+        waveform_rows = [
+            row for row, features in enumerate(audio_features) if features.dim() == 1
+        ]
+        if not waveform_rows:
+            return audio_features
+        else:
+            pass
+        waveforms = self.device_waveforms(
+            [audio_features[row] for row in waveform_rows],
+            [sample_rates[row] for row in waveform_rows],
+            [
+                None if dither_noises is None else dither_noises[row]
+                for row in waveform_rows
+            ],
+        )
+        mel_features = list(audio_features)
+        computed = self.mel_frontend(waveforms)
+        for row, features in zip(waveform_rows, computed):
+            mel_features[row] = features
+        return mel_features
+
+    def encode_waveforms(
+        self,
+        audio_features: list[torch.Tensor],
+        sample_rates: list[int | None],
+        dither_noises: list[torch.Tensor | None],
+    ) -> list[torch.Tensor]:
+        """encode_audio of the clips' mel_features, from encoder graphs that also run the log-mel frontend.
+
+        Every clip is a 1-D waveform. A batch those graphs do not serve gets its features from the eager frontend, padded to its bucket's width when it has one.
+        """
+        waveforms = self.device_waveforms(audio_features, sample_rates, dither_noises)
+        frame_counts = [
+            mel_frame_count(self.mel_frontend.feature_extractor, waveform.numel())
+            for waveform in waveforms
+        ]
+        encoder_states = self.encoder_graph_runner.encode_waveforms(
+            waveforms, frame_counts
+        )
+        if encoder_states is None:
+            key = self.encoder_graph_runner.bucket(len(waveforms), max(frame_counts))
+            return self.encode_audio(
+                self.mel_frontend(
+                    waveforms,
+                    pad_to_samples=(
+                        None
+                        if key is None
+                        else self.mel_frontend.waveform_samples(key[1])
+                    ),
+                )
+            )
+        else:
+            encoder_frame_counts = encoder_output_lengths(
+                self.config.encoder_config, torch.tensor(frame_counts)
+            )
+            return [
+                encoder_states[row, :frame_count]
+                for row, frame_count in enumerate(encoder_frame_counts.tolist())
+            ]
 
     @property
     def language_model(self) -> CohereAsrV2Decoder:
@@ -250,10 +353,16 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
     def encode_audio(self, mel_features: list[torch.Tensor]) -> list[torch.Tensor]:
         """Encode [mel_frames, mel_bins] clips into one [frames, decoder_hidden] tensor each."""
         reference = self.encoder_bridge.weight
-        host_mel_lengths = torch.tensor(
-            [features.shape[0] for features in mel_features]
-        )
-        mel_lengths = host_mel_lengths.to(reference.device)
+        lengths = [features.shape[0] for features in mel_features]
+        host_mel_lengths = torch.tensor(lengths)
+        if self.mel_frontend is not None:
+            # note (0xjeffro): the mel frontend's kernels are already queued on this
+            # stream; a pageable copy would wait for them before the encoder launches.
+            mel_lengths = async_h2d(
+                lengths, dtype=host_mel_lengths.dtype, device=reference.device
+            )
+        else:
+            mel_lengths = host_mel_lengths.to(reference.device)
         padded = pad_sequence(
             [
                 features.to(reference.device, reference.dtype)
@@ -294,6 +403,8 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
         # encoded here in one batch and fill the remaining slots in order.
         clip_states: list[torch.Tensor | None] = []
         mel_features: list[torch.Tensor] = []
+        sample_rates: list[int | None] = []
+        dither_noises: list[torch.Tensor | None] = []
         expected_frames = 0
         for index, multimodal_inputs in enumerate(forward_batch.mm_inputs):
             if forward_batch.encoder_cached[index] or multimodal_inputs is None:
@@ -306,12 +417,22 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
                 else:
                     clip_states.append(None)
                     mel_features.append(torch.as_tensor(item.feature).squeeze(0))
+                    sample_rates.append(
+                        item.model_specific_data.get("audio_sample_rate")
+                    )
+                    dither_noises.append(item.model_specific_data.get("audio_dither"))
             expected_frames += int(forward_batch.encoder_lens_cpu[index])
         if not clip_states:
             return None
         else:
             pass
-        encoded = iter(self.encode_audio(mel_features) if mel_features else [])
+        encoded = iter(
+            self.encode_audio(
+                self.mel_features(mel_features, sample_rates, dither_noises)
+            )
+            if mel_features
+            else []
+        )
         encoder_states = torch.cat(
             [next(encoded) if states is None else states for states in clip_states]
         )
