@@ -846,7 +846,13 @@ def test_moss_local_engine_uses_text_backbone_context(
 
 
 @pytest.mark.parametrize("disable_prefill", [False, True])
-def test_moss_tts_local_generation_defaults(disable_prefill: bool) -> None:
+def test_moss_tts_local_generation_defaults(
+    disable_prefill: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "sglang_omni.models.moss_tts_local.engine_builder.current_platform",
+        types.SimpleNamespace(is_xpu=lambda: False),
+    )
     builder = MossTtsLocalEngineBuilder(
         enable_async_decode=True,
         async_decode_min_batch_size=1,

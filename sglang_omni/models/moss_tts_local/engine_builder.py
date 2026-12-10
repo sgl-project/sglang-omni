@@ -106,7 +106,9 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
         }
         if self.total_gpu_memory_fraction is None:
             device_module = torch.get_device_module(current_platform.device_type)
-            defaults["mem_fraction_static"] = 0.6 if device_module.device_count() > 1 else 0.5
+            defaults["mem_fraction_static"] = (
+                0.6 if device_module.device_count() > 1 else 0.5
+            )
         else:
             pass
         return defaults

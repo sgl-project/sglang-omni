@@ -60,6 +60,17 @@ For non-streaming workloads, set `vocoder_cuda_graph: false` in YAML or pass `--
 
 The same names are used by the pipeline configuration and the vocoder factory/scheduler APIs. Replace the former `cuda_graph`, `cuda_graph_frames`, and `cuda_graph_min_free_gb` spellings in YAML, CLI overrides, and direct Python calls with the `vocoder_` prefix.
 
+### Intel XPU
+
+Follow the [Intel XPU installation guide](../other_platforms/installation_xpu.md) and run this command from the SGLang-Omni checkout on a single Intel GPU. The default pipeline uses eager generation and PyTorch SDPA for codec attention on XPU.
+
+```bash
+sgl-omni serve \
+  --model-path OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5 \
+  --config examples/configs/moss_tts_local.yaml \
+  --port 8000
+```
+
 ## Synthesizing Speech
 
 ### Basic Speech
@@ -270,8 +281,7 @@ own seed and position, never on its batch neighbours.
 
 ## Benchmarking
 
-MOSS-TTS-Local clones from each prompt (`--ref-format references`) and estimates a per-sample
-duration with `--token-count auto`. Run at `--max-concurrency 16`.
+MOSS-TTS-Local clones from each prompt (`--ref-format references`) and estimates a per-sample duration with `--token-count auto`. Use `--max-concurrency 16` to match the H100 performance reference. For accuracy evaluation on a single Intel Arc Pro B60, start with `--max-concurrency 2`.
 
 ```bash
 python -m benchmarks.eval.benchmark_tts_seedtts \

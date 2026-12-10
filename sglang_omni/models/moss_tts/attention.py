@@ -1068,6 +1068,14 @@ class MossAudioTokenizerAttention(MossAudioTokenizerStreamingModule):
     @staticmethod
     def get_backend_dtype(x: torch.Tensor) -> torch.dtype:
         backend_dtype = x.dtype
+        if x.device.type == "xpu":
+            return (
+                torch.get_autocast_dtype("xpu")
+                if torch.is_autocast_enabled("xpu")
+                else backend_dtype
+            )
+        else:
+            pass
         if x.device.type != "cuda":
             return backend_dtype
         else:
