@@ -257,13 +257,21 @@ class SessionRuntime:
             candidate, granted = self.negotiation.negotiate(
                 self.config, self.state, patch
             )
+            # note (Cole): WebSocket codecs are converted at the transport boundary; adapters still exchange PCM.
+            adapter_config = copy.deepcopy(candidate)
+            adapter_config["audio"]["input"]["format"] = dict(
+                type="audio/pcm", rate=self.capabilities.input_sample_rate_hz
+            )
+            adapter_config["audio"]["output"]["format"] = dict(
+                type="audio/pcm", rate=self.capabilities.output_sample_rate_hz
+            )
             is_opening = self.state == "CREATED"
             if is_opening:
                 adapter = self.adapter_factory()
                 adapter.set_limits(self.limits)
                 self.is_admitting = True
                 try:
-                    is_open = await self.open_adapter(adapter, candidate, event_id)
+                    is_open = await self.open_adapter(adapter, adapter_config, event_id)
                 except asyncio.CancelledError:
                     self.abandon_admission(
                         adapter, "session admission cancelled", event_id
@@ -286,7 +294,7 @@ class SessionRuntime:
                 self.pump_task = asyncio.create_task(self.pump())
             else:
                 assert self.adapter is not None
-                await self.adapter.update(candidate)
+                await self.adapter.update(adapter_config)
                 self.mark_activity()
             self.config, self.granted = candidate, granted
             public_config = {
