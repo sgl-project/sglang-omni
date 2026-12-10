@@ -23,7 +23,7 @@ from sglang_omni.scheduling.message import OutgoingMessage
 
 if TYPE_CHECKING:
     import torch
-    from sglang.srt.managers.schedule_batch import ScheduleBatch
+    from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 else:
     pass
 
@@ -69,6 +69,15 @@ class SchedulerOutput:
     @property
     def request_ids(self) -> list[str]:
         return [r.request_id for r in self.requests]
+
+    @property
+    def chunked_request(self) -> Req | None:
+        """The request whose prompt chunk this step runs before its last chunk."""
+        # note (ratish): a decode batch that began as a prefill batch keeps that batch's chunked_req.
+        if self.batch_data.forward_mode.is_extend():
+            return self.batch_data.chunked_req
+        else:
+            return None
 
 
 @dataclass
@@ -128,6 +137,9 @@ DiversityMode = Literal["parent", "rank"]
 class BeamSearchSettings:
     beam_width: int
     diversity_rate: float
+    # The beam repetition penalty of TensorRT-LLM and Hugging Face when not 1; it counts each beam's decoder prompt, prompt_token_ids, as well as its generated tokens.
+    repetition_penalty: float = 1.0
+    prompt_token_ids: tuple[int, ...] = ()
     logit_rules: BeamLogitRules | None
     # "parent": TensorRT-LLM's beam kernel, rate * the parent beam's index. "rank": rate * (rank within parent % beam_width), the rule #4331 gave.
     diversity_mode: DiversityMode = "parent"
@@ -138,6 +150,7 @@ class BeamSearchSettings:
 @dataclass(frozen=True, kw_only=True)
 class BeamHypothesis:
     token_ids: list[int]
+    token_logprobs: list[float]
     cumulative_logprob: float
     score: float
     finish_reason: Literal["stop", "length"]

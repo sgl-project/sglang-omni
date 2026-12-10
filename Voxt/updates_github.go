@@ -466,8 +466,3 @@ func (a *app) releaseCardGone(n core.Notification) {
 		}
 	}
 }
-
-// releaseErrText says why a check failed.
-func releaseErrText(err error) string {
-	return releaseErrTextFor(i18n.CurrentTranslator(), err)
-}

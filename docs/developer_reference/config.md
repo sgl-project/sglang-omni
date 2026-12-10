@@ -110,19 +110,25 @@ revision, the algorithm and its other `speculative_*` settings, the license
 and whether the model turns it on by default. A draft whose model card states
 no license stays off by default. No two entries share a draft repo. A stage
 can have several drafts of one algorithm, and at most one of them is on by
-default. A stage that names a registry draft without a `speculative_draft_model_revision` key
+default on each platform. A stage that names a registry draft without a `speculative_draft_model_revision` key
 loads the entry's revision. A revision the stage sets wins, and `none` loads
 the repo's default branch. A cookbook command, an example config or a model's
 defaults that serve the draft give that entry's algorithm, draft repo and
 settings. They leave the revision out, and a revision they do give must match
 the entry. `sgl-omni serve` adds a default-on entry's draft after every
-source is merged, so the model path and TP size that launch decide it: only
-for that entry's model path, with or without an `@<revision>` pin, or a
-Hugging Face cache snapshot of it, only on CUDA, and only to a stage with
+source is merged, so the model path and TP size that launch decide it. An
+entry is default-on through `is_default_on` on CUDA and through
+`is_default_on_xpu` on Intel XPU, and on no other platform. Its draft goes
+only to that entry's model path, with or without an `@<revision>` pin, or a
+Hugging Face cache snapshot of it, and only to a stage not placed on `cpu` with
 `tp_size` 1, or at most the entry's `max_default_on_tp_size`, that sets neither `disable_speculative_decoding`,
 `enable_mixed_chunk` nor a `speculative_algorithm` other than the entry's. An entry with
 `max_default_on_running_requests` goes only to a stage whose
-`max_running_requests` is set and at most that. Like the TP derivation, it
+`max_running_requests` is set and at most that. An entry with
+`min_default_on_gpu_memory_gib` goes only to a stage whose every GPU reports at
+least that much total memory, reading the GPUs from its process's
+`replica_devices` when those are set; a GPU whose memory cannot be read counts
+as too small. Like the TP derivation, it
 fills only the `speculative_*` keys no source set.
 `sgl-omni config resolve` shows these keys and the engine block as written,
 and the pinned revision is added when the stage's server args are built.
@@ -288,6 +294,11 @@ Class-level hooks a model config may declare:
   entry process replicas, or at the running+queued capacity of an engine stage
   when that is lower, since the entry stage may send any request to any engine
   stage. `None` (the default) derives the cap from the generation engine.
+- `StageConfig.check_launch_inputs()` — a `StageConfig` subclass from
+  `stage_config_types` overrides it to raise `ValueError` for a file the
+  stage's factory would refuse, as the `speech_video` stage does for its
+  avatar. `sgl-omni serve` calls it on every stage before it starts the
+  services and the stage processes. The base method does nothing.
 
 Derived values are computed from stages, not manually maintained:
 `resolved_entry_stage`, `terminal_stages`, `gpu_placement`.
