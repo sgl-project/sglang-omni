@@ -15,6 +15,7 @@ from benchmarks.duplex.artifacts import (
     server_identity,
 )
 from benchmarks.duplex.run_artifacts import TIMELINES, accounting, load_run
+from benchmarks.duplex.v15_audio import G711_SUBTYPES
 from benchmarks.duplex.v15_runner import run_samples
 from benchmarks.duplex.v15_transcribe import add_transcribe_arguments
 
@@ -40,6 +41,8 @@ def record(args: argparse.Namespace) -> int:
             concurrency=args.concurrency,
             turn_detection=args.turn_detection,
             legacy_tail_s=args.legacy_tail,
+            input_channel=args.input_channel,
+            output_channel=args.output_channel,
         )
     )
     manifest, _, _ = load_run(args.output)
@@ -62,6 +65,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     add_server_identity_args(record_parser)
     add_protocol_args(record_parser)
+    audio_channels = ("native", *G711_SUBTYPES)
+    record_parser.add_argument(
+        "--input-channel",
+        choices=audio_channels,
+        default="native",
+        help="Simulate an 8 kHz G.711 channel before sending 16 kHz PCM16",
+    )
+    record_parser.add_argument(
+        "--output-channel",
+        choices=audio_channels,
+        default="native",
+        help="Export a simulated 8 kHz G.711 playout WAV after recording",
+    )
     record_parser.add_argument(
         "--dataset-revision", required=True, help="Dataset release or archive digest"
     )
