@@ -159,6 +159,8 @@ def make_cohere_asr_v2_scheduler_adapters(
     vocab_size = int(hf_config.vocab_size)
     decode_transcript = TranscriptDecoder(tokenizer)
     log_mel = HostLogMelExtractor(feature_extractor)
+    # The fewest samples whose features keep one log-mel frame.
+    min_audio_samples = log_mel.hop_length + log_mel.n_fft % 2
     encoder_frames_by_mel_frames = encoder_output_lengths(
         hf_config.encoder_config,
         torch.arange(log_mel.mel_frame_count(int(max_duration_s * sample_rate)) + 1),
@@ -177,6 +179,18 @@ def make_cohere_asr_v2_scheduler_adapters(
             target_sample_rate=sample_rate,
             max_duration_s=max_duration_s,
         )
+        num_samples = int(prepared.waveform.shape[0])
+        if log_mel.mel_frame_count(num_samples) < 1:
+            # note (0xjeffro): a clip without a log-mel frame fails the encoder's subsampling convolution alone and is transcribed from padding in a batch; "accepts audio up to" makes the reply an HTTP 400.
+            raise ValueError(
+                f"Cohere ASR v2 audio is too short to transcribe: it accepts audio up to "
+                f"{max_duration_s} seconds and no shorter than "
+                f"{min_audio_samples / sample_rate:g} seconds ({min_audio_samples} "
+                f"samples at {sample_rate} Hz), got {num_samples} samples at {sample_rate} Hz "
+                f"after resampling"
+            )
+        else:
+            pass
         # note (0xjeffro): the extractor's mask leaves out its last frame; keeping only
         # the masked frames encodes the same states as passing the mask to the encoder.
         features = log_mel(prepared.waveform)

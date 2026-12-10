@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import concurrent.futures
 import io
 
@@ -10,10 +11,13 @@ import numpy as np
 import pytest
 import soundfile
 import torch
+from fastapi.testclient import TestClient
 from transformers.models.cohere_asr.feature_extraction_cohere_asr import (
     CohereAsrFeatureExtractor,
 )
 
+from sglang_omni.client.client import Client
+from sglang_omni.models.cohere_asr_v2.config import CohereAsrV2PipelineConfig
 from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
 from sglang_omni.models.cohere_asr_v2.host_log_mel import HostLogMelExtractor
 from sglang_omni.models.cohere_asr_v2.request_builders import (
@@ -21,11 +25,14 @@ from sglang_omni.models.cohere_asr_v2.request_builders import (
     CohereAsrV2StreamOutputBuilder,
     make_cohere_asr_v2_scheduler_adapters,
 )
+from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.preprocessing.transcription import prepare_audio
-from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto import CompleteMessage, OmniRequest, StagePayload, StreamMessage
 from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
+from sglang_omni.serve.openai_api import create_app
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from tests.unit_test.fixtures.cohere_asr_v2 import tiny_config
+from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
 
 SAMPLE_RATE = 16000
 DECODER_MAX_LENGTH = 512
@@ -180,25 +187,38 @@ def test_host_log_mel_matches_the_feature_extractor_bit_for_bit(
     assert np.array_equal(waveform, original)
 
 
-@pytest.mark.parametrize("source_rate", [8000, 16000, 24000, 44100])
-@pytest.mark.parametrize("seconds", [0.0, 0.5, 5.0, 29.9, 30.0])
-def test_request_features_match_the_feature_extractor_bit_for_bit(
-    source_rate: int, seconds: float
-) -> None:
-    """int16 WAVs resampled to the model rate; 0 s stands for one sample, as an empty WAV does not decode."""
+def int16_wav_bytes(num_samples: int, source_rate: int) -> bytes:
     buffer = io.BytesIO()
     soundfile.write(
-        buffer,
-        int16_noise(max(1, round(seconds * source_rate))),
-        source_rate,
-        format="WAV",
-        subtype="PCM_16",
+        buffer, int16_noise(num_samples), source_rate, format="WAV", subtype="PCM_16"
     )
-    payload = StagePayload(
+    return buffer.getvalue()
+
+
+def int16_wav_payload(num_samples: int, source_rate: int) -> StagePayload:
+    return StagePayload(
         request_id="req-1",
-        request=OmniRequest(inputs={"audio_bytes": buffer.getvalue()}, params={}),
+        request=OmniRequest(
+            inputs={"audio_bytes": int16_wav_bytes(num_samples, source_rate)},
+            params={},
+        ),
         data={},
     )
+
+
+# Per upload rate: the most samples that resample to no log-mel frame, and the fewest that resample to one and to two.
+FRAME_BOUNDARY_SAMPLES = {
+    8000: (79, 80, 160),
+    16000: (159, 160, 320),
+    24000: (238, 239, 479),
+    44100: (438, 439, 880),
+}
+
+
+def assert_builds_like_the_feature_extractor(
+    payload: StagePayload,
+) -> CohereAsrV2RequestData:
+    """Features, encoder frames and input ids must be the ones the extractor's mask gives the resampled clip."""
     waveform = prepare_audio(
         payload, source_name="Cohere ASR v2", target_sample_rate=SAMPLE_RATE
     ).waveform
@@ -209,13 +229,40 @@ def test_request_features_match_the_feature_extractor_bit_for_bit(
         )[0]
     )
     request_builder, _ = adapters()
-    data = request_builder(payload)
-    item = data.req.multimodal_inputs.mm_items[0]
-    assert_same_bits(item.feature, expected)
-    assert item.model_specific_data["num_audio_tokens"] == encoder_frames
-    assert data.req.multimodal_inputs.num_image_tokens == encoder_frames
-    assert data.input_ids.tolist() == (
-        [tiny_config().pad_token_id] * encoder_frames + data.prompt_token_ids
+    request_data = request_builder(payload)
+    audio_item = request_data.req.multimodal_inputs.mm_items[0]
+    assert_same_bits(audio_item.feature, expected)
+    assert audio_item.model_specific_data["num_audio_tokens"] == encoder_frames
+    assert request_data.req.multimodal_inputs.num_image_tokens == encoder_frames
+    assert request_data.input_ids.tolist() == (
+        [tiny_config().pad_token_id] * encoder_frames + request_data.prompt_token_ids
+    )
+    return request_data
+
+
+@pytest.mark.parametrize("source_rate", [8000, 16000, 24000, 44100])
+@pytest.mark.parametrize("seconds", [0.5, 5.0, 29.9, 30.0])
+def test_request_features_match_the_feature_extractor_bit_for_bit(
+    source_rate: int, seconds: float
+) -> None:
+    """int16 WAVs resampled to the model rate."""
+    assert_builds_like_the_feature_extractor(
+        int16_wav_payload(round(seconds * source_rate), source_rate)
+    )
+
+
+@pytest.mark.parametrize("source_rate", list(FRAME_BOUNDARY_SAMPLES))
+@pytest.mark.parametrize("mel_frames", [1, 2])
+def test_one_and_two_frame_clips_build_like_the_feature_extractor(
+    source_rate: int, mel_frames: int
+) -> None:
+    """The shortest clips the model takes keep their features, a one-frame clip's NaN included, and input ids."""
+    payload = int16_wav_payload(
+        FRAME_BOUNDARY_SAMPLES[source_rate][mel_frames], source_rate
+    )
+    request_data = assert_builds_like_the_feature_extractor(payload)
+    assert request_data.req.multimodal_inputs.mm_items[0].feature.shape[1] == (
+        mel_frames
     )
 
 
@@ -257,6 +304,105 @@ def test_encoder_service_defers_admission_until_the_clip_is_encoded() -> None:
     assert isinstance(result, DeferredAdmission)
     assert result.ready is service.future
     assert service.items == result.value.req.multimodal_inputs.mm_items
+
+
+@pytest.mark.parametrize(
+    ("source_rate", "num_samples"),
+    [
+        (source_rate, num_samples)
+        for source_rate, (most_samples, _, _) in FRAME_BOUNDARY_SAMPLES.items()
+        for num_samples in (1, most_samples)
+    ],
+)
+def test_audio_without_a_log_mel_frame_is_a_bad_request(
+    source_rate: int, num_samples: int
+) -> None:
+    """Such a clip failed the encoder's subsampling convolution alone (HTTP 500) and came back as made-up text when padded in a batch."""
+    service = RecordingEncoderService()
+    request_builder, _ = adapters(service)
+    with pytest.raises(ValueError, match="too short to transcribe") as error:
+        request_builder(int16_wav_payload(num_samples, source_rate))
+    assert is_bad_request_error(error.value)
+    assert service.items == []
+
+
+class RequestBuildingCoordinator(Coordinator):
+    """Runs the request builder on each submitted request and completes it as the stage runtime does."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            completion_endpoint="inproc://complete",
+            abort_endpoint="inproc://abort",
+            entry_stage="asr",
+            terminal_stages=["asr"],
+        )
+        self.control_plane = RecordingCoordinatorControlPlane()
+        self.register_stage("asr", "inproc://asr")
+        self.request_builder, self.result_adapter = adapters()
+
+    async def submit_request(
+        self,
+        request_id: str,
+        request: OmniRequest,
+        *,
+        stream_queue: asyncio.Queue[CompleteMessage | StreamMessage] | None = None,
+    ) -> None:
+        await super().submit_request(request_id, request, stream_queue=stream_queue)
+        try:
+            request_data = self.request_builder(
+                StagePayload(request_id=request_id, request=request, data={})
+            )
+        except ValueError as error:
+            completion = CompleteMessage(
+                request_id=request_id,
+                from_stage="asr",
+                success=False,
+                error=str(error),
+            )
+        else:
+            request_data.output_ids = [EOS_TOKEN_ID]
+            completion = CompleteMessage(
+                request_id=request_id,
+                from_stage="asr",
+                success=True,
+                result=self.result_adapter(request_data).data,
+            )
+        await self.handle_completion(completion)
+
+
+@pytest.mark.parametrize("stream", ["false", "true"])
+def test_transcription_route_answers_audio_without_a_log_mel_frame_with_400(
+    stream: str,
+) -> None:
+    """Streaming uploads too get the builder's reason before any event, and a one-frame clip still transcribes."""
+    config = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    )
+    client = TestClient(
+        create_app(
+            Client(RequestBuildingCoordinator()),
+            model_name="cohere-asr",
+            architectures=[config.architecture],
+            audio_chunking=config.resolved_audio_chunking,
+        )
+    )
+    too_short, one_frame = [
+        client.post(
+            "/v1/audio/transcriptions",
+            data={"model": "cohere-asr", "stream": stream},
+            files={
+                "file": (
+                    "clip.wav",
+                    int16_wav_bytes(num_samples, SAMPLE_RATE),
+                    "audio/wav",
+                )
+            },
+        )
+        for num_samples in FRAME_BOUNDARY_SAMPLES[SAMPLE_RATE][:2]
+    ]
+    assert too_short.status_code == 400
+    assert "too short to transcribe" in too_short.json()["detail"]
+    assert one_frame.status_code == 200, one_frame.text
 
 
 def test_result_adapter_strips_the_decoded_transcript() -> None:
