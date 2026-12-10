@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: Apache-2.0
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+from PIL import Image, UnidentifiedImageError
+
+from sglang_omni.config.manager import ConfigManager
+from sglang_omni.models.liveact.node import LIVEACT_STAGE, liveact_stage
+from sglang_omni.models.liveact.renderer import GEOMETRY
+from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
+from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
+from sglang_omni.proto.streams import INTERRUPT, PCM_F32
+
+ROOT = Path(__file__).parents[3]
+INKLING_PROFILE = (
+    ROOT
+    / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml"
+)
+SPEECH_RATE_HZ = 24000
+LIVEACT_NODE = {
+    "stages": [LIVEACT_STAGE],
+    "inputs": [
+        "input:pcm16",
+        "tts:pcm_f32le",
+        "tts:session",
+        {"kind": "control", "source": "dialog", "event": INTERRUPT},
+    ],
+}
+
+
+def test_a_cascade_with_the_liveact_stage_publishes_its_frames_on_the_input_timeline(
+    tmp_path,
+):
+    profile = yaml.safe_load(INKLING_PROFILE.read_text())
+    profile["max_output_lead_ms"] = 4500
+    profile["stages"] = {
+        LIVEACT_STAGE: {
+            "gpu": 2,
+            "factory": {
+                "speech_sample_rate_hz": SPEECH_RATE_HZ,
+                "render_lead_ms": 2900,
+            },
+        }
+    }
+    profile["session_nodes"]["speech_video"] = LIVEACT_NODE
+    profile["session_publish"]["speech_video"] = [JPEG_FRAME]
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(profile))
+    config = ConfigManager.from_file(str(path)).config
+    assert "speech_video" in config.session_graph().reading_nodes("tts", PCM_F32)
+    assert config.stage_factory_kwargs(LIVEACT_STAGE) == {"max_output_lead_ms": 4500}
+    (port,) = config.session_ports().plugin_output
+    assert (port.modality, port.format) == (VIDEO, JPEG_FRAME)
+    assert (port.params["fps"], port.params["width"], port.params["height"]) == (
+        20,
+        416,
+        720,
+    )
+    assert port.params["chunk_ms"] == 1600
+    assert port.params["reply_media_wait_ms"] == 1600 + 100 + 2900
+
+
+def test_only_the_streaming_cascade_offers_the_liveact_stage():
+    assert LIVEACT_STAGE not in Qwen3OmniSessionPipelineConfig.groups_by_stage()
+
+
+def test_a_stage_without_a_readable_portrait_fails_before_launch(tmp_path):
+    stage = liveact_stage()
+    stage.factory.speech_sample_rate_hz = SPEECH_RATE_HZ
+    with pytest.raises(ValueError, match="factory.image"):
+        stage.check_launch_inputs()
+    image = tmp_path / "portrait.png"
+    Image.new("RGB", (64, 64)).save(image)
+    stage.factory.image = str(image)
+    stage.check_launch_inputs()
+    image.write_bytes(b"not a picture")
+    with pytest.raises(UnidentifiedImageError):
+        stage.check_launch_inputs()
+
+
+def test_a_stage_without_a_speech_sample_rate_fails_before_launch(tmp_path):
+    """A profile that leaves out the speech sample rate is refused by the launch check."""
+    stage = liveact_stage()
+    image = tmp_path / "portrait.png"
+    Image.new("RGB", (64, 64)).save(image)
+    stage.factory.image = str(image)
+    with pytest.raises(ValueError, match="factory.speech_sample_rate_hz"):
+        stage.check_launch_inputs()
+
+
+def test_a_portrait_cut_short_fails_before_launch(tmp_path):
+    """A JPEG that ends inside its pixel data is refused by the launch check."""
+    stage = liveact_stage()
+    stage.factory.speech_sample_rate_hz = SPEECH_RATE_HZ
+    image = tmp_path / "portrait.jpg"
+    pixels = np.random.default_rng(0).integers(0, 256, (256, 256, 3), dtype=np.uint8)
+    Image.fromarray(pixels).save(image, quality=95)
+    stage.factory.image = str(image)
+    stage.check_launch_inputs()
+    whole = image.read_bytes()
+    image.write_bytes(whole[: len(whole) // 2])
+    with pytest.raises(OSError, match="truncated"):
+        stage.check_launch_inputs()
+
+
+def test_a_chunk_is_one_model_block_and_its_window_the_blocks_speech():
+    # Note (Junnan Li): generate.py --steam_audio makes a block's 32 new frames from the speech of the 53 frames it reads and 2 past them, at 20 fps.
+    assert GEOMETRY.chunk_ms == 1600
+    assert GEOMETRY.window_samples == (53 + 2) * 800
+    assert GEOMETRY.lookahead_ms == 100
