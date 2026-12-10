@@ -57,6 +57,18 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         pre_lm_max_batch_size: int,
         pre_lm_max_batch_wait_ms: float,
         enable_encoder_cuda_graph: bool,
+        request_build_max_workers: int = 1,
+        request_build_max_pending: int | None = None,
+        early_request_builds: bool = False,
+        enable_async_decode: bool = False,
+        async_decode_min_batch_size: int = 1,
+        prefill_drain_below_batch_size: int | None = None,
+        async_decode_resolve_before_prefill: bool = False,
+        prefill_coalesce_requests: int = 0,
+        prefill_coalesce_wait_ms: float = 60.0,
+        prefill_coalesce_when_idle: bool = False,
+        prefill_coalesce_requires_pending_builds: bool = False,
+        prefill_coalesce_after_builds_during_decode: bool = False,
     ) -> None:
         self.max_running_requests = max_running_requests
         self.stream_emit_interval_s = stream_emit_interval_s
@@ -64,6 +76,24 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         self.pre_lm_max_batch_size = pre_lm_max_batch_size
         self.pre_lm_max_batch_wait_ms = pre_lm_max_batch_wait_ms
         self.enable_encoder_cuda_graph = enable_encoder_cuda_graph
+        # Request builds (audio decode, resample, CPU log-mel) run on the scheduler
+        # thread unless request_build_max_workers > 1 gives them a pool.
+        self.request_build_max_workers = request_build_max_workers
+        self.request_build_max_pending = request_build_max_pending
+        self.early_request_builds = early_request_builds
+        self.enable_async_decode = enable_async_decode
+        self.async_decode_min_batch_size = async_decode_min_batch_size
+        self.prefill_drain_below_batch_size = prefill_drain_below_batch_size
+        self.async_decode_resolve_before_prefill = async_decode_resolve_before_prefill
+        self.prefill_coalesce_requests = prefill_coalesce_requests
+        self.prefill_coalesce_wait_ms = prefill_coalesce_wait_ms
+        self.prefill_coalesce_when_idle = prefill_coalesce_when_idle
+        self.prefill_coalesce_requires_pending_builds = (
+            prefill_coalesce_requires_pending_builds
+        )
+        self.prefill_coalesce_after_builds_during_decode = (
+            prefill_coalesce_after_builds_during_decode
+        )
         self.audio_encoder_service: CohereAsrV2PreLMEncoderService | None = None
         self.context_length = 0
 
@@ -201,5 +231,26 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         return {
             "stream_output_builder": CohereAsrV2StreamOutputBuilder(
                 self.tokenizer, self.stream_emit_interval_s
+            ),
+            # The lookahead is the scheduler's own; SGLang's
+            # overlap schedule stays off, as for Whisper.
+            "enable_async_decode": self.enable_async_decode
+            and not current_platform.is_cpu(),
+            "async_decode_min_batch_size": self.async_decode_min_batch_size,
+            "prefill_drain_below_batch_size": self.prefill_drain_below_batch_size,
+            "async_decode_resolve_before_prefill": (
+                self.async_decode_resolve_before_prefill
+            ),
+            "request_build_max_workers": self.request_build_max_workers,
+            "request_build_max_pending": self.request_build_max_pending,
+            "early_request_builds": self.early_request_builds,
+            "prefill_coalesce_requests": self.prefill_coalesce_requests,
+            "prefill_coalesce_wait_ms": self.prefill_coalesce_wait_ms,
+            "prefill_coalesce_when_idle": self.prefill_coalesce_when_idle,
+            "prefill_coalesce_requires_pending_builds": (
+                self.prefill_coalesce_requires_pending_builds
+            ),
+            "prefill_coalesce_after_builds_during_decode": (
+                self.prefill_coalesce_after_builds_during_decode
             ),
         }
