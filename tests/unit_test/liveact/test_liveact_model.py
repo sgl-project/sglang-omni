@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: Apache-2.0
+
+import numpy as np
+import torch
+from diffusers import AutoencoderKLWan
+from PIL import Image
+
+from sglang_omni.models.liveact.decoder import StreamingDecoder
+from sglang_omni.models.liveact.model import (
+    BLOCK_LATENTS,
+    SEED,
+    TIMESTEPS,
+    WINDOW_FRAMES,
+    LiveActModel,
+    LiveActState,
+    portrait_pixels,
+)
+from sglang_omni.models.liveact.transformer import MEMORY_LATENTS, LiveActTransformer
+
+EXIF_ORIENTATION = 0x0112
+HEADS = 4
+HEAD_DIM = 32
+LAYERS = 2
+LATENT_CHANNELS = 16
+SIZE = 64
+
+
+def tiny_model() -> LiveActModel:
+    """LiveActModel's chunk steps over a two-layer transformer and a small VAE on the CPU, with speech features that are the speech's first sample."""
+    torch.manual_seed(0)
+    transformer = LiveActTransformer(
+        in_dim=LATENT_CHANNELS + 20,
+        dim=HEADS * HEAD_DIM,
+        ffn_dim=256,
+        freq_dim=256,
+        out_dim=LATENT_CHANNELS,
+        num_heads=HEADS,
+        num_layers=LAYERS,
+        eps=1e-6,
+        text_len=8,
+        audio_window=5,
+        intermediate_dim=32,
+        output_dim=64,
+        context_tokens=4,
+        vae_scale=4,
+    )
+    vae = AutoencoderKLWan(base_dim=8, z_dim=LATENT_CHANNELS, dim_mult=[1, 2, 2, 2])
+    for parameter in [*transformer.parameters(), *vae.parameters()]:
+        parameter.data.normal_(0, 0.05)
+    # Note (Junnan Li): The model holds bf16 weights and caches, as it does on the GPU.
+    transformer.to(torch.bfloat16)
+    vae.to(torch.bfloat16)
+    model = object.__new__(LiveActModel)
+    model.device = torch.device("cpu")
+    model.width = model.height = SIZE
+    model.transformer = transformer.eval()
+    model.forward = model.transformer
+    model.vae = vae.eval()
+    model.latent_mean = torch.zeros(1, LATENT_CHANNELS, 1, 1, 1, dtype=torch.bfloat16)
+    model.latent_inv_std = torch.ones(1, LATENT_CHANNELS, 1, 1, 1, dtype=torch.bfloat16)
+    model.decoder = StreamingDecoder(model.vae, model.latent_mean, model.latent_inv_std)
+    model.frame_tokens = (SIZE // 16) ** 2
+    model.cache = {
+        step: {
+            layer: {
+                name: torch.zeros(
+                    1,
+                    model.frame_tokens * (MEMORY_LATENTS + BLOCK_LATENTS),
+                    HEADS,
+                    HEAD_DIM,
+                    dtype=torch.bfloat16,
+                )
+                for name in ("k", "v")
+            }
+            for layer in range(LAYERS)
+        }
+        for step in range(len(TIMESTEPS) - 1)
+    }
+    model.timesteps = [torch.tensor([step]) for step in TIMESTEPS]
+    model.generator = torch.Generator()
+    with torch.no_grad():
+        model.context = transformer.embed_context(
+            torch.randn(5, 4096, dtype=torch.bfloat16),
+            torch.randn(1, 257, 1280, dtype=torch.bfloat16),
+        )
+    model.condition = torch.randn(
+        20, MEMORY_LATENTS + BLOCK_LATENTS, SIZE // 8, SIZE // 8, dtype=torch.bfloat16
+    )
+
+    def audio_features(speech: np.ndarray) -> torch.Tensor:
+        return torch.full(
+            (1, WINDOW_FRAMES, 5, 12, 768), float(speech[0]), dtype=torch.bfloat16
+        )
+
+    model.audio_features = audio_features
+    model.first_state = LiveActState(
+        generator_state=torch.Generator().manual_seed(SEED).get_state(), first=True
+    )
+    return model
+
+
+def cpu_autocast(monkeypatch) -> None:
+    autocast = torch.autocast
+    # Note (Junnan Li): The model autocasts on CUDA; on the CPU the same autocast runs as the CPU's.
+    monkeypatch.setattr(
+        torch, "autocast", lambda device_type, **kwargs: autocast("cpu", **kwargs)
+    )
+
+
+def render_chunks(
+    model: LiveActModel, speeches: list[np.ndarray]
+) -> tuple[list[LiveActState], list[np.ndarray]]:
+    states = [model.first_state]
+    videos = []
+    for speech in speeches:
+        state, video = model.render(states[-1], speech)
+        states.append(state)
+        videos.append(video)
+    return states, videos
+
+
+def test_a_chunk_rendered_again_from_its_state_draws_its_noise(monkeypatch):
+    """An interrupt renders a taken-back chunk again from its state's generator; the memory is the model's own, so the transformer here ignores it."""
+    cpu_autocast(monkeypatch)
+    model = tiny_model()
+    model.forward = lambda latent, *args, **kwargs: torch.zeros_like(latent)
+    latents = []
+    decode = model.decoder.decode
+    monkeypatch.setattr(
+        model.decoder,
+        "decode",
+        lambda latent, first: latents.append(latent) or decode(latent, first),
+    )
+    speeches = [np.full(1, value, dtype=np.float32) for value in (0.1, 0.2, 0.3)]
+    states, _ = render_chunks(model, speeches)
+    again, _ = model.render(states[1], speeches[1])
+    assert torch.equal(latents[-1], latents[-3])
+    assert torch.equal(again.generator_state, states[2].generator_state)
+
+
+def test_a_session_starts_over_from_the_first_state(monkeypatch):
+    """A Session's first chunk runs block 0 again, which rewrites the memory and restarts the decoder's causal cache, so a new Session's chunks repeat the first Session's whatever the caches held."""
+    cpu_autocast(monkeypatch)
+    model = tiny_model()
+    speeches = [np.full(1, value, dtype=np.float32) for value in (0.1, 0.2, 0.3)]
+    states, videos = render_chunks(model, speeches)
+    again_states, again = render_chunks(model, speeches)
+    for video, repeated in zip(videos, again, strict=True):
+        np.testing.assert_array_equal(repeated, video)
+    for state, repeated in zip(states, again_states, strict=True):
+        assert torch.equal(repeated.generator_state, state.generator_state)
+
+
+def test_a_portrait_stored_on_its_side_is_turned_upright():
+    """A picture whose orientation tag says it is stored turned is animated the way it is shown."""
+    stored = np.zeros((300, 600, 3), dtype=np.uint8)
+    stored[:, 250:350] = 255
+    picture = Image.fromarray(stored)
+    picture.getexif()[EXIF_ORIENTATION] = 6
+    pixels = portrait_pixels(picture, SIZE, SIZE)
+    assert pixels.shape == (1, 3, 1, SIZE, SIZE)
+    assert pixels[0, 0, 0, SIZE // 2].min() == 1
+    assert pixels[0, 0, 0, 0, SIZE // 2] == -1 and pixels[0, 0, 0, -1, SIZE // 2] == -1
