@@ -19,6 +19,13 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
     """Single-stage ASR pipeline for Cohere ASR v2 checkpoints."""
 
     architecture: ClassVar[str] = "CohereAsrV2ForConditionalGeneration"
+    allow_audio_chunking: ClassVar[bool] = True
+    # The feature extractor keeps clips up to max_audio_clip_s - overlap_chunk_second
+    # (35 - 5 s in processor_config.json) whole and splits longer ones itself.
+    max_native_clip_s: ClassVar[float] = 30.0
+    # note (0xjeffro): the model card reports language detection degrading below
+    # 4 s and advises merging shorter segments, so no final chunk is shorter.
+    min_tail_s: ClassVar[float] = 4.0
 
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         "asr": EngineStageConfig,
