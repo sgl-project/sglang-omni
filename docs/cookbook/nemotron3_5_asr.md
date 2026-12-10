@@ -55,8 +55,10 @@ curl http://localhost:8000/v1/audio/transcriptions \
 ```
 
 The response has the OpenAI verbose shape. `text` is the transcript with its
-locale tags removed, `language` is the locale the model emitted, and the single
-segment spans the whole file rather than carrying a model-derived timestamp:
+locale tags removed. `language` is the detected locale, or the requested
+language when the model tagged none and the request did not use `auto`. The
+single segment spans the whole file rather than carrying a model-derived
+timestamp:
 
 ```json
 {
