@@ -38,9 +38,8 @@ class TurnDetectionFactoryArgs(FactoryArgs):
     """The semantic EOU model and stage defaults; a session's `turn_detection` overrides eagerness."""
 
     eou_backend: Literal["smart_turn", "p99_mini"] = "smart_turn"
-    # Non-None prevents pipeline model_path injection; each backend resolves its own default.
-    model_path: str = ""
-    "The selected model file, directory, or Hugging Face repository; omitted uses its pinned default."
+    model_path: str = SMART_TURN_MODEL_REPO
+    "The selected model file, directory, or Hugging Face repository."
     eagerness: Literal["low", "medium", "high"] = "medium"
     threshold: float | None = Field(default=None, ge=0, le=1)
     prefix_padding_ms: int | None = Field(default=None, ge=0)

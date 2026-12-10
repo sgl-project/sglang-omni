@@ -1465,7 +1465,7 @@ Without semantic turn detection, an utterance ends when server VAD hears `silenc
 
 With the default `eou_backend: smart_turn`, the stage loads the BSD-2 licensed `smart-turn-v3.2-gpu.onnx` from the Hugging Face repository `pipecat-ai/smart-turn-v3` through the Hugging Face cache, or from the file or directory `stages.turn_detection.factory.model_path` names, and verifies its SHA-256 at startup. The stage's `factory.eagerness` (`low`, `medium` or `high`, default `medium`) sets how readily a pause ends the turn: `high` takes a shorter silence on a confident score and gives up a held pause sooner, `low` waits longer. The profile sets the fused detector's `silence_duration_ms` to 160, the pause it scores as a candidate end; a client that selects `{"type": "server_vad"}` on this profile gets the VAD's boundaries unchanged, with that pause.
 
-`eou_backend: p99_mini` opts the fused stage into p99lab turn-1-mini. With no `model_path`, it downloads `onnx/turn-1-mini.step.onnx` from `p99lab/turn-1-mini` at revision `d548240397d5449901559eb09f87cdfcad70420e` and verifies SHA-256 `e747b182d685c7db489a3ea2e12bdcd65bac506fcddec00ed3cd0bf9f209fd11`. It runs on `CPUExecutionProvider`; a load or checksum error fails stage construction without switching to Smart Turn. The model is Apache-2.0 licensed, and its required attribution is in `third_party/p99lab/turn-1-mini/NOTICE`. Mini remains opt-in because it has known regressions on some difficult pauses. Its threshold is 0.36; High timing matches the measured policy, while Medium and Low use existing presets that have not been empirically qualified.
+`eou_backend: p99_mini` selects [p99lab's turn-1-mini](https://huggingface.co/p99lab/turn-1-mini), an Apache-2.0 model by Rupesh Kollaikal. Set `model_path` to a local ONNX file, a local checkpoint directory, a Hugging Face repository, or a repository with `@revision`; the selected checkpoint must expose the supported P99 Mini v1 ONNX contract. The weights are resolved by the standard checkpoint loader and run on `CPUExecutionProvider`. The model takes 2,560 mono 16 kHz samples per step (160 ms), returns eight 20 ms probabilities, and the endpoint policy applies its 0.36 threshold to the last probability only when that step has completed. Its v1 evaluation is English-only; the model card notes difficult pauses inside numbers, letters, and email addresses. Keep it opt-in and evaluate it on the languages and audio conditions you serve. Model and training-data attribution is in `sglang_omni/audio/NOTICE-p99-mini`.
 
 | Eagerness | Fast wait | Maximum pause |
 | --- | ---: | ---: |
@@ -1477,6 +1477,7 @@ Mini is selectable on a graph that contains the fused `turn_detection` node. A g
 
 ```bash
 --turn_detection.factory.eou_backend p99_mini \
+--turn_detection.factory.model_path p99lab/turn-1-mini \
 --turn_detection.factory.eagerness high \
 --turn_detection.factory.silence_duration_ms 160
 ```
@@ -1488,11 +1489,12 @@ stages:
   turn_detection:
     factory:
       eou_backend: p99_mini
+      model_path: p99lab/turn-1-mini
       eagerness: high
       silence_duration_ms: 160
 ```
 
-The Mini backend also accepts a local model file or directory and verifies either against the pinned SHA-256. A Hub path must name the pinned repository. Each ONNX step consumes 2,560 samples (160 ms), and its probability becomes available only after that step completes. This change does not qualify enabling Mini by default in bundled profiles or production.
+Use `p99lab/turn-1-mini@<revision>` to select a Hub revision or provide a local ONNX path instead. This configuration applies to an already-fused graph; selecting the backend does not migrate a standalone VAD graph. Mini is not enabled by default in bundled profiles.
 
 A client selects the behaviour per session with the standard field, `{"turn_detection": {"type": "semantic_vad", "eagerness": "high"}}`; `session.created` lists `semantic_vad` under `turn_control` when the graph has the fused node. A graph that opts into semantic detection declares `turn_detection` with `input:pcm16` and `input:session`, removes its `vad` node, and routes consumers and publication to `turn_detection:session`. For example, in `examples/qwen3_omni/session_h200.yaml`, replace the `vad` node with `turn_detection`, change the dialog edge to `turn_detection:session`, and publish `turn_detection: [session]`. Split graphs that feed a separate VAD node into `turn_detection` fail when the profile loads; remove that VAD node from the semantic path, let `turn_detection` read PCM and session controls directly, move VAD overrides to `stages.turn_detection.factory`, and route downstream consumers and publication through `turn_detection:session`.
 
@@ -1943,7 +1945,7 @@ Declared as `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", 
 | Option | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `eou_backend` | `smart_turn` or `p99_mini` | `smart_turn` | Selects the semantic EOU model when the stage is constructed. |
-| `model_path` | string or omitted | Selected backend's pinned default | The selected model file or directory; each backend accepts its pinned Hugging Face repository. |
+| `model_path` | string | `pipecat-ai/smart-turn-v3` | The model file, local checkpoint directory, Hugging Face repository, or repository with `@revision`. Set it explicitly when selecting `p99_mini`. |
 | `eagerness` | `low`, `medium` or `high` | `medium` | How readily a pause ends the turn: the silence a confident, a likely and an unlikely end of turn needs. |
 | `threshold` | number 0 to 1 | `0.5` | Speech probability above which a frame is speech. |
 | `prefix_padding_ms` | integer ≥ 0 | `300` | Audio before the first speech frame that belongs to the utterance. |

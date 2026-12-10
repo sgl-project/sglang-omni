@@ -8,11 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
-from sglang_omni.audio.p99_mini import (
-    P99_MINI_END_OF_TURN_THRESHOLD,
-    P99MiniModel,
-    P99MiniStream,
-)
+from sglang_omni.audio.p99_mini import P99MiniModel, P99MiniStream
 from sglang_omni.audio.semantic_vad import (
     SemanticEOUModel,
     SemanticVADConfig,
@@ -53,6 +49,7 @@ from sglang_omni.scheduling.session import (
 )
 
 TurnDetectionMode = Literal["server_vad", "semantic_vad"] | None
+P99_MINI_END_OF_TURN_THRESHOLD: float = 0.36
 
 
 def timeline_sample_at_time_ms(time_ms: float, origin_ms: float | None) -> int:
@@ -677,7 +674,7 @@ class TurnDetectionHooks(SessionHooks):
 def create_scheduler(
     *,
     eou_backend: Literal["smart_turn", "p99_mini"] = "smart_turn",
-    model_path: str | None = None,
+    model_path: str = SMART_TURN_MODEL_REPO,
     eagerness: str = "medium",
     threshold: float = VADConfig.threshold,
     prefix_padding_ms: int = VADConfig.prefix_padding_ms,
@@ -693,11 +690,11 @@ def create_scheduler(
         background_margin_db=background_margin_db,
     )
     if eou_backend == "smart_turn":
-        eou_model = SmartTurnEOU.load(model_path or SMART_TURN_MODEL_REPO)
+        eou_model = SmartTurnEOU.load(model_path)
         mini_model = None
     elif eou_backend == "p99_mini":
         eou_model = None
-        mini_model = P99MiniModel.load(model_path or None)
+        mini_model = P99MiniModel.load(model_path)
     else:
         raise ValueError(f"Unsupported semantic EOU backend: {eou_backend}")
     return SessionScheduler(

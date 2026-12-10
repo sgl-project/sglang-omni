@@ -2,7 +2,6 @@
 """The fused turn detection stage and its realtime Session contract."""
 
 import asyncio
-import hashlib
 import sys
 import threading
 import types
@@ -18,11 +17,7 @@ import pytest
 import sglang_omni.audio.p99_mini as p99_mini
 from sglang_omni.audio.p99_mini import (
     P99_MINI_MODEL_FILENAME,
-    P99_MINI_MODEL_REPO,
-    P99_MINI_MODEL_REVISION,
-    P99_MINI_OUTPUT_NAMES,
-    P99_MINI_OUTPUT_SHAPES,
-    P99_MINI_STATE_SHAPES,
+    P99_MINI_OUTPUT_FRAME_COUNT,
     P99_MINI_STEP_SAMPLES,
     P99MiniModel,
     P99MiniStream,
@@ -96,6 +91,23 @@ PROFILE_PATH = (
     "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone/launch.yaml"
 )
 SERVER_PROFILE_PATH = "examples/streaming_cascade/profiles/qwen3-asr-qwen3.8-27b-vivian-tts-tool/launch.yaml"
+FAKE_MINI_STATE_SHAPES: dict[str, tuple[int, ...]] = {
+    "state_audio": (1, 304),
+    "state_conv1": (1, 80, 2),
+    "state_conv2": (1, 256, 2),
+    "state_k": (6, 4, 60, 64),
+    "state_v": (6, 4, 60, 64),
+    "state_k_valid": (60,),
+    "state_h6": (60, 256),
+}
+FAKE_MINI_OUTPUT_SHAPES: dict[str, tuple[int, ...]] = {
+    "probs": (P99_MINI_OUTPUT_FRAME_COUNT,),
+    **{
+        f"new_{state_name}": state_shape
+        for state_name, state_shape in FAKE_MINI_STATE_SHAPES.items()
+    },
+}
+FAKE_MINI_OUTPUT_NAMES: list[str] = list(FAKE_MINI_OUTPUT_SHAPES)
 
 
 def fake_silero_module() -> types.ModuleType:
@@ -154,8 +166,8 @@ class FakeMiniInferenceSession:
             for input_name, input_shape in {
                 "audio": [1, P99_MINI_STEP_SAMPLES],
                 **{
-                    state_input_name: list(state_shape)
-                    for state_input_name, state_shape in P99_MINI_STATE_SHAPES.items()
+                    state_name: list(state_shape)
+                    for state_name, state_shape in FAKE_MINI_STATE_SHAPES.items()
                 },
             }.items()
         ]
@@ -167,7 +179,7 @@ class FakeMiniInferenceSession:
                 shape=list(output_shape),
                 type="tensor(float)",
             )
-            for output_name, output_shape in P99_MINI_OUTPUT_SHAPES.items()
+            for output_name, output_shape in FAKE_MINI_OUTPUT_SHAPES.items()
         ]
 
     def get_providers(self) -> list[str]:
@@ -176,16 +188,16 @@ class FakeMiniInferenceSession:
     def run(
         self, output_names: Sequence[str], feed: dict[str, np.ndarray]
     ) -> list[np.ndarray]:
-        assert list(output_names) == P99_MINI_OUTPUT_NAMES
+        assert list(output_names) == FAKE_MINI_OUTPUT_NAMES
         self.audio_inputs.append(feed["audio"].copy())
         self.state_audio_inputs.append(float(feed["state_audio"].flat[0]))
         if self.probability_steps:
             probabilities = self.probability_steps.popleft()
         else:
-            probabilities = np.full(8, 0.1, dtype=np.float32)
+            probabilities = np.full(P99_MINI_OUTPUT_FRAME_COUNT, 0.1, dtype=np.float32)
         return [
             probabilities,
-            *(feed[state_name] + 1 for state_name in P99_MINI_STATE_SHAPES),
+            *(feed[state_name] + 1 for state_name in FAKE_MINI_STATE_SHAPES),
         ]
 
 
@@ -616,13 +628,13 @@ def test_factory_resolution_preserves_omitted_and_null_defaults(
         config.stage_named(TURN_DETECTION_STAGE), config
     )
     assert arguments["eou_backend"] == "smart_turn"
-    assert arguments["model_path"] == ""
+    assert arguments["model_path"] == SMART_TURN_MODEL_REPO
     scheduler = create_turn_scheduler(**arguments)
     assert scheduler.session_hooks.vad_config.background_margin_db == expected_margin_db
     assert scheduler.session_hooks.vad_config.silence_duration_ms == expected_silence_ms
 
 
-def test_factory_loads_only_selected_backend_and_keeps_smart_turn_path(
+def test_factory_loads_only_selected_backend_and_uses_explicit_mini_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     smart_turn_model = FakeEndOfTurn([])
@@ -631,9 +643,18 @@ def test_factory_loads_only_selected_backend_and_keeps_smart_turn_path(
     load_mini = Mock(return_value=mini_model)
     monkeypatch.setattr(SmartTurnEOU, "load", classmethod(load_smart_turn))
     monkeypatch.setattr(P99MiniModel, "load", classmethod(load_mini))
-    smart_turn_model_path = "models/custom-smart-turn.onnx"
-    smart_turn_scheduler = create_turn_scheduler(model_path=smart_turn_model_path)
+    smart_turn_scheduler = create_turn_scheduler()
+    load_smart_turn.assert_called_once_with(SmartTurnEOU, SMART_TURN_MODEL_REPO)
+    load_mini.assert_not_called()
+
     stage_document = turn_detection_stage().model_dump()
+    stage_document["factory"] = {
+        **stage_document["factory"],
+        "eou_backend": "p99_mini",
+        "model_path": "p99lab/turn-1-mini@revision",
+        "eagerness": "high",
+        "silence_duration_ms": 160,
+    }
     config = AudioSessionPipelineConfig(
         model_path="unused",
         stages=[stage_document],
@@ -645,48 +666,20 @@ def test_factory_loads_only_selected_backend_and_keeps_smart_turn_path(
         },
         session_publish={"turn_detection": ["session"]},
     )
-    config_manager = ConfigManager(config)
-    config = config_manager.merge_config(
-        config_manager.parse_extra_args(
-            ["--turn_detection.factory.eou_backend", "p99_mini"]
-        )
-    )
     arguments = resolve_stage_factory_args(
         config.stage_named(TURN_DETECTION_STAGE), config
     )
     mini_scheduler = create_turn_scheduler(**arguments)
 
     assert arguments["eou_backend"] == "p99_mini"
-    assert arguments["model_path"] == ""
-    load_smart_turn.assert_called_once_with(SmartTurnEOU, smart_turn_model_path)
-    load_mini.assert_called_once_with(P99MiniModel, None)
+    assert arguments["model_path"] == "p99lab/turn-1-mini@revision"
+    load_mini.assert_called_once_with(P99MiniModel, "p99lab/turn-1-mini@revision")
     assert smart_turn_scheduler.session_hooks.eou_model is smart_turn_model
     assert smart_turn_scheduler.session_hooks.mini_model is None
     assert mini_scheduler.session_hooks.eou_model is None
     assert mini_scheduler.session_hooks.mini_model is mini_model
-
-    mini_path_manager = ConfigManager(config)
-    config_with_mini_path = mini_path_manager.merge_config(
-        mini_path_manager.parse_extra_args(
-            [
-                "--turn_detection.factory.model_path",
-                "models/custom-mini.onnx",
-                "--turn_detection.factory.eagerness",
-                "high",
-                "--turn_detection.factory.silence_duration_ms",
-                "160",
-            ]
-        )
-    )
-    mini_path_arguments = resolve_stage_factory_args(
-        config_with_mini_path.stage_named(TURN_DETECTION_STAGE),
-        config_with_mini_path,
-    )
-    assert mini_path_arguments["model_path"] == "models/custom-mini.onnx"
-    configured_mini_scheduler = create_turn_scheduler(**mini_path_arguments)
-    load_mini.assert_called_with(P99MiniModel, "models/custom-mini.onnx")
-    assert configured_mini_scheduler.session_hooks.eagerness == "high"
-    assert configured_mini_scheduler.session_hooks.vad_config.silence_duration_ms == 160
+    assert mini_scheduler.session_hooks.eagerness == "high"
+    assert mini_scheduler.session_hooks.vad_config.silence_duration_ms == 160
 
 
 @pytest.mark.parametrize(
@@ -867,32 +860,24 @@ def test_mini_authoritative_endpoint_clears_the_previous_utterance_score() -> No
     assert len(inference_session.audio_inputs) == 2
 
 
-def test_p99_mini_resolves_pinned_cpu_model_and_rejects_bad_checksum(
+def test_p99_mini_uses_local_and_hub_checkpoints_and_validates_contract(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    model_file = tmp_path / P99_MINI_MODEL_FILENAME
+    checkpoint_dir = tmp_path / "checkpoint"
+    model_file = checkpoint_dir / P99_MINI_MODEL_FILENAME
     model_file.parent.mkdir(parents=True)
     model_file.write_bytes(b"deterministic fake ONNX artifact")
-    model_sha256 = hashlib.sha256(model_file.read_bytes()).hexdigest()
     inference_session = FakeMiniInferenceSession()
-    download_model = Mock(return_value=str(model_file))
     create_session = Mock(return_value=inference_session)
 
     runtime_module = types.ModuleType("onnxruntime")
     runtime_module.SessionOptions = types.SimpleNamespace
     runtime_module.ExecutionMode = types.SimpleNamespace(ORT_SEQUENTIAL="sequential")
     runtime_module.InferenceSession = create_session
-    monkeypatch.setattr(p99_mini, "P99_MINI_MODEL_SHA256", model_sha256)
-    monkeypatch.setattr(p99_mini, "hf_hub_download", download_model)
     monkeypatch.setattr(p99_mini, "ort", runtime_module)
 
-    model = P99MiniModel.load()
+    model = P99MiniModel.load(str(checkpoint_dir))
 
-    download_model.assert_called_once_with(
-        repo_id=P99_MINI_MODEL_REPO,
-        filename=P99_MINI_MODEL_FILENAME,
-        revision=P99_MINI_MODEL_REVISION,
-    )
     options = create_session.call_args.kwargs["sess_options"]
     create_session.assert_called_once_with(
         str(model_file),
@@ -903,38 +888,54 @@ def test_p99_mini_resolves_pinned_cpu_model_and_rejects_bad_checksum(
     assert options.inter_op_num_threads == 1
     assert options.execution_mode == "sequential"
     assert model.inference_session is inference_session
-    assert p99_mini.resolve_model_path(str(tmp_path)) == model_file
+    assert model.state_shapes == FAKE_MINI_STATE_SHAPES
+    assert model.output_names == FAKE_MINI_OUTPUT_NAMES
 
-    monkeypatch.chdir(tmp_path)
-    missing_model_dir = Path("models/empty")
-    missing_model_dir.mkdir(parents=True)
-    download_model.reset_mock()
-    with pytest.raises(FileNotFoundError):
-        p99_mini.resolve_model_path(str(missing_model_dir))
-    download_model.assert_not_called()
-    with pytest.raises(FileNotFoundError):
-        p99_mini.resolve_model_path("other/turn-1-mini")
-    download_model.assert_not_called()
+    local_model_file = tmp_path / "custom.onnx"
+    local_model_file.write_bytes(b"local ONNX artifact")
+    P99MiniModel.load(str(local_model_file))
+    create_session.assert_called_with(
+        str(local_model_file),
+        sess_options=options,
+        providers=["CPUExecutionProvider"],
+    )
+
+    resolve_repo = Mock(return_value=str(checkpoint_dir))
+    monkeypatch.setattr(p99_mini, "resolve_checkpoint", resolve_repo)
+    P99MiniModel.load("p99lab/turn-1-mini@test-revision")
+    resolve_repo.assert_called_once_with("p99lab/turn-1-mini@test-revision")
+    create_session.assert_called_with(
+        str(model_file),
+        sess_options=options,
+        providers=["CPUExecutionProvider"],
+    )
 
     invalid_inference_session = FakeMiniInferenceSession()
-    invalid_inference_session.get_inputs = lambda: [
-        types.SimpleNamespace(
-            name="audio",
-            shape=[1, P99_MINI_STEP_SAMPLES - 1],
-            type="tensor(float)",
-        )
-    ]
+    invalid_inference_session.get_inputs = Mock(
+        return_value=[
+            types.SimpleNamespace(
+                name="audio",
+                shape=[1, P99_MINI_STEP_SAMPLES - 1],
+                type="tensor(float)",
+            )
+        ]
+    )
     create_session.return_value = invalid_inference_session
-    with pytest.raises(RuntimeError, match="ONNX input or output contract"):
-        P99MiniModel.load()
+    with pytest.raises(RuntimeError, match="ONNX input contract"):
+        P99MiniModel.load(str(local_model_file))
 
-    wrong_model_file = Path("wrong.onnx")
-    wrong_model_file.write_bytes(b"wrong model")
-    monkeypatch.setattr(p99_mini, "P99_MINI_MODEL_SHA256", "0" * 64)
-    create_session.reset_mock()
-    with pytest.raises(ValueError, match="checksum mismatch"):
-        P99MiniModel.load(str(wrong_model_file))
-    create_session.assert_not_called()
+    invalid_output_inference_session = FakeMiniInferenceSession()
+    invalid_output_arguments = invalid_output_inference_session.get_outputs()
+    invalid_probability_argument = next(
+        argument for argument in invalid_output_arguments if argument.name == "probs"
+    )
+    invalid_probability_argument.shape = [7]
+    invalid_output_inference_session.get_outputs = Mock(
+        return_value=invalid_output_arguments
+    )
+    create_session.return_value = invalid_output_inference_session
+    with pytest.raises(RuntimeError, match="ONNX output contract"):
+        P99MiniModel.load(str(local_model_file))
 
 
 def test_p99_mini_stream_processes_only_complete_steps_and_uses_the_last_probability() -> (

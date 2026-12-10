@@ -8,11 +8,7 @@ dynamic = ["version"]
 description = "Multi-stage pipeline framework for omni models"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = [
-    "LICENSE",
-    "third_party/p99lab/turn-1-mini/LICENSE",
-    "third_party/p99lab/turn-1-mini/NOTICE",
-]
+license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.13"
 dependencies = [
     # Core dependencies
@@ -215,6 +211,7 @@ version = {attr = "sglang_omni.__version__"}
 
 # Non-Python data files that must ship with the wheel.
 [tool.setuptools.package-data]
+"sglang_omni.audio" = ["NOTICE-p99-mini"]
 "sglang_omni.models.auk" = ["LICENSE"]
 "sglang_omni.models.ellsa2" = ["normalization.json"]
 "sglang_omni.models.fishaudio_s2_pro" = ["fish_speech/configs/*.yaml"]
