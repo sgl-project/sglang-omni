@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Iterable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import torch
 import torch.nn.functional as F
@@ -28,6 +28,7 @@ from torch import nn
 from transformers import WhisperConfig
 from transformers.activations import ACT2FN
 
+from sglang_omni.models.whisper_asr.decode_graph import WhisperDecodeGraphRunner
 from sglang_omni.models.whisper_asr.encoder_cuda_graph import (
     WhisperEncoderCudaGraphRunner,
 )
@@ -54,6 +55,14 @@ logger = logging.getLogger(__name__)
 
 _QKV_SHARDS = {"q_proj": 0, "k_proj": 1, "v_proj": 2}
 _KV_SHARDS = {"k_proj": 0, "v_proj": 1}
+
+
+class DensePrefillReplay(Protocol):
+    def prompt_length_of(self, forward_batch: ForwardBatch) -> int | None: ...
+
+    def run(
+        self, forward_batch: ForwardBatch, prompt_length: int
+    ) -> LogitsProcessorOutput: ...
 
 
 class WhisperDecoderLayerNorm(nn.LayerNorm):
@@ -486,6 +495,8 @@ class WhisperForConditionalGeneration(nn.Module):
         self.end_layer = int(config.decoder_layers) * 2
         self.encoder_graph_runner: WhisperEncoderCudaGraphRunner | None = None
         self.start_of_transcript: WhisperStartOfTranscript | None = None
+        self.decode_graph_runner: WhisperDecodeGraphRunner | None = None
+        self.dense_prefill_runner: DensePrefillReplay | None = None
 
     def init_encoder_graphs(
         self,
@@ -644,6 +655,21 @@ class WhisperForConditionalGeneration(nn.Module):
         **kwargs: object,
     ) -> LogitsProcessorOutput:
         del kwargs
+        if self.decode_graph_runner is not None and self.decode_graph_runner.can_run(
+            forward_batch
+        ):
+            return self.decode_graph_runner.replay(forward_batch)
+        else:
+            pass
+        prompt_length = (
+            None
+            if self.dense_prefill_runner is None
+            else self.dense_prefill_runner.prompt_length_of(forward_batch)
+        )
+        if prompt_length is not None:
+            return self.dense_prefill_runner.run(forward_batch, prompt_length)
+        else:
+            pass
 
         cross_attention_states = self.batch_precomputed_encoder_states(forward_batch)
         if cross_attention_states is None:
