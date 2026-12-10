@@ -20,6 +20,8 @@ func (a *app) boxVoiceLine() string {
 	b := &a.box
 	if b.session != "" && a.sess.ID == b.session && a.sess.State.Live() {
 		switch {
+		case a.sess.Polishing:
+			return i18n.T("Polishing the instruction…") // what was heard shows above it until then
 		case a.sess.State == session.Recording, a.sess.State == session.Recognizing && a.sess.Partial != "":
 			return a.sess.Partial // the live text stays while the last of it is recognised (VX-141)
 		case a.sess.State == session.Recognizing:
@@ -89,7 +91,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
 		Limit:   box.limit, FocusText: box.focusText, ShowTip: box.showTip,
 		Recording: recording, EnterSends: !recording || a.prefs.Features.ReturnFinishes, Heard: !a.sess.HeardAt.IsZero(), Motion: a.overlayMotion(), Phase: a.overlayPhase(), Wave: a.overlayWave(),
-		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay), Palette: a.prefs.Appearance.Palette,
+		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay), Palette: a.prefs.Appearance.Palette, DarkFace: a.prefs.Overlay.Dark,
 	}
 	if state.Conversation {
 		state.Card, state.CardSessionID, state.CardWidth = a.boxCardView(), a.ov.projection.view.SessionID, a.boxFaceWidth()
@@ -165,7 +167,7 @@ func (a *app) boxSync() {
 	if a.box.win == nil {
 		a.box.win, a.box.panel = a.newBoxWin(false), false
 	}
-	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, ovAnswer, boxWinH))
+	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), a.prefs.Overlay.Dark)
 	if style != a.box.style {
 		a.box.style = style
 		a.box.win.SetVibrancyStyle(style)
@@ -174,6 +176,7 @@ func (a *app) boxSync() {
 	if !a.box.winShown {
 		a.box.area = a.overlayArea()
 	}
+	a.boxDragged() // a frame from a stale place would move it back
 	if frame := a.boxFrame(); frame != a.box.frame {
 		a.box.frame = frame
 		a.box.win.SetContentBounds(frame)
@@ -262,6 +265,9 @@ func (a *app) boxFrame() mygo.Rectangle {
 	w, h := a.boxFace()
 	frame, area := layout.Frame(a.box.area, a.prefs.Overlay, w, h), a.box.area
 	frame.X, frame.Y = frame.X+a.box.dragged.x, frame.Y+a.box.dragged.y
+	if a.box.dragging {
+		return frame // the user's place: back on the screen once it is let go
+	}
 	if a.box.resize.edges != 0 {
 		return a.box.resize.resizedFrame(frame) // on the screen once let go
 	}
@@ -269,11 +275,16 @@ func (a *app) boxFrame() mygo.Rectangle {
 }
 
 // boxDragged keeps where the user dragged the card to (its face drags
-// the window). Main thread.
+// the window), as overlayDragged does for the answer card. Main thread.
 func (a *app) boxDragged() {
 	// A resize from the left or top edge moves the window itself.
-	if a.box.win != nil && a.box.winShown && a.box.resize.edges == 0 {
-		a.boxDraggedTo(a.box.win.ContentBounds())
+	if a.box.win == nil || !a.box.winShown || a.box.resize.edges != 0 {
+		return
+	}
+	bounds, moved, dragging := draggedBounds(a.box.win, a.box.frame, a.box.dragging, a.box.area)
+	a.box.dragging = dragging
+	if moved {
+		a.boxDraggedTo(bounds)
 	}
 }
 

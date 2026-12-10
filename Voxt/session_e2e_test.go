@@ -23,6 +23,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models/modelstest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -273,7 +274,7 @@ func TestSessionReturnFinishes(t *testing.T) {
 			set, keys, _ := fileSetup(t, "finished sentence", chat)
 			ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger))
 			a := newSessionApp(t, ev, set, keys)
-			a.pump("the recording", func() bool { return a.sess.State == session.Recording })
+			a.pump("the recording's audio", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
 			if !strings.Contains(a.hotkeysSent, `"id":"finish"`) {
 				t.Fatal("Return is not bound while Transcribe records")
 			}
@@ -767,7 +768,7 @@ func TestSessionInputSwitches(t *testing.T) {
 	if s := a.sess; s.Device != "AirPods Pro" || s.State != session.Recording {
 		t.Fatalf("after the switch %+v", s)
 	}
-	if text, _ := pillLine(a.pillSession()); text != "Switched the microphone to AirPods Pro. Recording continues." {
+	if text, _ := pillLineFor(i18n.CurrentTranslator(), a.pillSession(), time.Now()); text != "Switched the microphone to AirPods Pro. Recording continues." {
 		t.Errorf("the pill says %q", text)
 	}
 	a.pump("the end", func() bool { return a.sess.State.Ended() })

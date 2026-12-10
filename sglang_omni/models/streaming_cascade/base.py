@@ -6,6 +6,7 @@ import math
 import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
+from dataclasses import asdict, dataclass
 from functools import partial
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
 
@@ -94,10 +95,11 @@ class AssistantToolCall(BaseModel):
 
 
 class ChatMessage(BaseModel):
-    """One history entry; uncertain marks an assistant reply cut where the listener may have heard part of the next sentence, is_cut an assistant reply the listener cut before its end, and style_starts the offsets in an assistant reply where a style the model named begins. None of these fields goes into the request; is_cut and style_starts change how the prompt shows the reply. An assistant entry that called tools carries them in tool_calls, and a tool entry answers the call named by tool_call_id."""
+    """One history entry; uncertain marks an assistant reply cut where the listener may have heard part of the next sentence, is_cut an assistant reply the listener cut before its end, and style_starts the offsets in an assistant reply where a style the model named begins. None of these fields goes into the request; is_cut and style_starts change how the prompt shows the reply. An assistant entry that called tools carries them in tool_calls, and a tool entry answers the call named by tool_call_id. A user entry may carry the camera frame of its utterance as a data URL in image_url."""
 
     role: Literal["system", "user", "assistant", "tool"]
     content: str = ""
+    image_url: str | None = None
     tool_calls: list[AssistantToolCall] | None = None
     tool_call_id: str | None = None
     uncertain: bool = False
@@ -129,15 +131,33 @@ def with_language(
         return {**payload, "language": language}
 
 
+@dataclass(frozen=True, kw_only=True)
+class SpeakerSegment:
+    """Words of one speaker in an utterance, from start_ms to end_ms."""
+
+    speaker: str
+    start_ms: float
+    end_ms: float
+    text: str
+
+
 def transcript_chunk(
-    text: str, is_final: bool, language: str | None = None
+    text: str,
+    is_final: bool,
+    language: str | None = None,
+    segments: list[SpeakerSegment] | None = None,
 ) -> TimedChunk:
+    payload = with_language({"text": text, "is_final": is_final}, language)
     return TimedChunk(
         TRANSCRIPT,
         0,
         0,
         0,
-        with_language({"text": text, "is_final": is_final}, language),
+        (
+            payload
+            if segments is None
+            else {**payload, "segments": [asdict(segment) for segment in segments]}
+        ),
         format=TRANSCRIPT_FORMAT,
     )
 

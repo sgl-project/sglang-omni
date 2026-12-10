@@ -152,7 +152,7 @@ SGLang selects the XPUGraph backend on XPU. The B60 validation uses
 `mem_fraction_static=0.70` to leave enough memory for all eight encoder graph
 buckets; `0.80` leaves too little graph-capture headroom on a 24 GB card.
 
-**Ascend NPU**
+### Ascend NPU
 
 ```bash
 sgl-omni serve \
@@ -256,7 +256,7 @@ sgl-omni serve \
   --port 8000
 ```
 
-The selector takes its top 16 with FlashInfer's top-k kernel. The Docker image ships that kernel prebuilt. Without FlashInfer's prebuilt kernels, the first start compiles it, which took about 13 minutes on an H200 host, and later starts reuse it. Install them with `uv pip install flashinfer-jit-cache==0.7.2 --index-url https://flashinfer.ai/whl/cu130` to skip the compile.
+The selector takes its top 16 with FlashInfer's top-k kernel. The Docker image ships that kernel prebuilt. Without FlashInfer's prebuilt kernels, the first start compiles it, which took about 13 minutes on an H200 host, and later starts reuse it. Install them with `uv pip install flashinfer-jit-cache==0.7.4 --index-url https://flashinfer.ai/whl/cu130` to skip the compile.
 
 The notes below apply to both drafts:
 
@@ -303,51 +303,39 @@ Thanks to the Moss team for providing the benchmark datasets, we prepare movies8
 
 
 ```bash
-# Short-sequence ASR / diarization
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize \
-  --dataset movies800times \
-  --concurrency 16 \
+# Start the server once; the benchmarks below run against it.
+sgl-omni serve --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize --port 8000 \
   --asr.engine.max_running_requests 16 \
   --asr.engine.cuda_graph_max_bs 16 \
-  --mem-fraction-static 0.80 \
+  --mem-fraction-static 0.80
+
+# Short-sequence ASR / diarization
+python -m benchmarks run asr/movies800times \
+  --concurrency 16 \
   --output-dir results/moss_transcribe_diarize_movies800times
 
 # note (Xinyu): Add one dedicated request-event profiling pass after the measured
 # evaluation. This pass is excluded from reported accuracy and speed metrics.
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize \
-  --dataset movies800times \
+python -m benchmarks run asr/movies800times \
   --concurrency 16 \
   --profile-events \
-  --profile-event-dir /tmp/moss_td_bench_profile \
+  --profile-dir /tmp/moss_td_bench_profile \
   --output-dir results/moss_transcribe_diarize_movies800times_profile
 
-# Long-sequence ASR / diarization
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize \
-  --dataset aishell4_long \
+# Long-sequence ASR / diarization (sends a 65536 token budget, with an 1800 s timeout)
+python -m benchmarks run asr/aishell4-long \
   --concurrency 16 \
-  --asr.engine.max_running_requests 16 \
-  --asr.engine.cuda_graph_max_bs 16 \
-  --mem-fraction-static 0.80 \
-  --max-new-tokens 65536 \
-  --request-timeout-s 1800 \
   --output-dir results/moss_transcribe_diarize_aishell4_long
 
-# Long-sequence English podcast ASR / diarization
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize \
-  --dataset googletime \
+# Long-sequence English podcast ASR / diarization (same budget and timeout)
+python -m benchmarks run asr/googletime \
   --concurrency 16 \
-  --asr.engine.max_running_requests 16 \
-  --asr.engine.cuda_graph_max_bs 16 \
-  --mem-fraction-static 0.80 \
-  --max-new-tokens 65536 \
-  --request-timeout-s 1800 \
   --output-dir results/moss_transcribe_diarize_googletime
 ```
 
 `--profile-events` starts request-level event recording through the serve
 profiler endpoints, runs one extra pass, and adds its `stage_breakdown`,
-`hop_breakdown`, and speed metrics under `profile` in both
-`transcribe_diarize_results.json` and `transcribe_diarize_speed_results.json`.
+`hop_breakdown`, and speed metrics under the load's `profile` in `results.json`.
 The event directory is a server-side path, so report generation requires the
 benchmark process to see the same filesystem. For router or DP deployments,
 pass every worker serve URL with a comma-separated `--profile-urls` value.
@@ -383,7 +371,7 @@ Here we provide the benchmark results of movies800times on a single H200 141GB G
 - **RTF mean** — Average ratio of processing time to input audio duration per request. `<1` is faster than real time.
 - **audio_s/s** — Total seconds of input audio processed divided by total benchmark wall-clock time.
 
-To reproduce the results, follow the commands above or the entry point in [`benchmark_asr_transcribe_diarize.py`](https://github.com/sgl-project/sglang-omni/blob/main/benchmarks/eval/benchmark_asr_transcribe_diarize.py).
+To reproduce the results, follow the commands above. `python -m benchmarks list -v` shows each benchmark's dataset and defaults.
 
 ## Acknowledgments
 

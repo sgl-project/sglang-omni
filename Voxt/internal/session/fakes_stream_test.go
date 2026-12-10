@@ -51,6 +51,7 @@ type fakeStreamer struct {
 	// liveResult is the last stream's StreamRequest.LiveResult.
 	liveResult            bool
 	earlyPieces           bool
+	keepSilence           bool
 	supportsEarlyPieces   bool
 	closeLeavesEventsOpen bool
 }
@@ -106,7 +107,7 @@ func (f *fakeStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Str
 	}
 	f.mu.Lock()
 	f.streams = append(f.streams, s)
-	f.hints, f.prompt, f.liveResult, f.earlyPieces = req.Hints, req.Prompt, req.LiveResult, req.EarlyPieces
+	f.hints, f.prompt, f.liveResult, f.earlyPieces, f.keepSilence = req.Hints, req.Prompt, req.LiveResult, req.EarlyPieces, req.KeepSilence
 	f.mu.Unlock()
 	return s, nil
 }

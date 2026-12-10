@@ -400,7 +400,7 @@ def token_stream_builder(
     request_id: str, request: SophonThinkerRequestData, output: OutgoingMessage
 ) -> list[OutgoingMessage]:
     """One message per reply token to each stream target: the talker needs every id, decode detokenizes for the client."""
-    if output.data is None or request.req.inflight_middle_chunks > 0:
+    if output.data is None:
         return []
     else:
         token_id = int(output.data)
