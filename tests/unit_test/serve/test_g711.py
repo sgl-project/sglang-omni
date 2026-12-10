@@ -27,5 +27,6 @@ def test_ulaw_minimum_decodes_to_negative_full_scale() -> None:
 
 def test_upsample_carries_previous_sample_across_chunks() -> None:
     decoder = G711StreamDecoder("g711_ulaw")
-    assert pcm16(decoder.decode(b"\xff")) == [0, 0]
-    assert pcm16(decoder.decode(b"\x00")) == [-32124, -16062]
+    output = decoder.decode(b"\xff") + decoder.decode(b"\x00")
+    assert pcm16(output) == [0, 0, -16062, -32124]
+    assert G711StreamDecoder("g711_ulaw").decode(b"\xff\x00") == output
