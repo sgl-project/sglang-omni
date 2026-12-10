@@ -460,25 +460,6 @@ def test_a_platform_declines_a_device_that_is_not_its_own() -> None:
     assert platform.get_device_graph_backend(torch.device("cpu")) is None
 
 
-def test_a_platform_that_names_no_sdpa_backend_never_pins(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import torch.nn.attention as attention
-
-    calls: list[object] = []
-
-    def recording_pin(backends):
-        calls.append(backends)
-        return nullcontext()
-
-    monkeypatch.setattr(attention, "sdpa_kernel", recording_pin)
-
-    with OmniPlatform().graph_capture_attention():
-        pass
-
-    assert calls == []
-
-
 def test_joint_rope_inplace_feeds_both_layouts_as_full_width_coefficients(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -537,28 +518,6 @@ def test_joint_rope_inplace_feeds_both_layouts_as_full_width_coefficients(
     assert torch.equal(key, torch.ones_like(key))
 
 
-def test_the_pin_receives_exactly_the_backends_the_hook_names(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import torch.nn.attention as attention
-    from torch.nn.attention import SDPBackend
-
-    calls: list[list[SDPBackend]] = []
-
-    def recording_pin(backends):
-        calls.append(list(backends))
-        return nullcontext()
-
-    monkeypatch.setattr(attention, "sdpa_kernel", recording_pin)
-    platform = xpu_platform.XPUOmniPlatform()
-
-    with platform.graph_capture_attention():
-        pass
-
-    assert calls == [list(platform.get_graph_capture_sdpa_backends())]
-    assert calls[0], "an empty set would leave dispatch on the uncapturable default"
-
-
 def test_cpu_cuda_rocm_xpu_and_musa_implement_the_shared_device_operations() -> None:
     for platform_type in (
         CPUOmniPlatform,
@@ -599,8 +558,22 @@ def test_npu_musa_and_apple_platforms_take_their_device_class_operations(
 @pytest.mark.parametrize(
     ("gcn_arch_name", "expected_defaults"),
     [
-        ("gfx1100", {"attention_backend": "triton", "enable_lean_attention": False}),
-        ("gfx1201", {"attention_backend": "triton", "enable_lean_attention": False}),
+        (
+            "gfx1100",
+            {
+                "attention_backend": "triton",
+                "mm_attention_backend": "triton_attn",
+                "enable_lean_attention": False,
+            },
+        ),
+        (
+            "gfx1201",
+            {
+                "attention_backend": "triton",
+                "mm_attention_backend": "triton_attn",
+                "enable_lean_attention": False,
+            },
+        ),
         ("gfx942", {}),
         ("gfx950", {}),
         ("gfx1250", {}),

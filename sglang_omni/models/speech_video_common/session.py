@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Protocol
 
 import numpy as np
 
-from sglang_omni.models.musetalk.formats import JPEG_FRAME, VIDEO
-from sglang_omni.models.musetalk.timeline import (
+from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
+from sglang_omni.models.speech_video_common.timeline import (
     TIMELINE_RATE_HZ,
     ReplyTrack,
     timeline_sample,
@@ -28,6 +28,8 @@ from sglang_omni.proto.streams import (
     control_type,
 )
 from sglang_omni.scheduling.session import ChunkEmitter, SessionContext, SessionHooks
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -66,19 +68,34 @@ class ChunkGeometry:
         return self.lookahead_samples * 1000 / TIMELINE_RATE_HZ
 
 
-class ChunkRenderer(Protocol):
+class RendererState:
+    """What a model's renderer carries from one chunk of a Session to its next; only that renderer reads it."""
+
+
+class ChunkRenderer:
+    """One model's renderer behind the speech video session."""
+
     geometry: ChunkGeometry
     idle_picture: bytes
 
-    def render(self, first_frame: int, speech: np.ndarray) -> list[bytes]: ...
+    def create_state(self) -> RendererState:
+        """The state a Session's first chunk renders from."""
+        raise NotImplementedError
+
+    def render(
+        self, state: RendererState, speech: np.ndarray
+    ) -> tuple[RendererState, list[bytes]]:
+        """A chunk's frames as JPEG bytes, and the state the Session's next chunk renders from."""
+        raise NotImplementedError
 
 
 @dataclass(kw_only=True)
 class SpeechSession:
     replies: ReplyTrack
+    # note (ratish): The renderer's state after the Session's last chunk; the session stores it and only the renderer reads it.
+    state: RendererState
     emit: ChunkEmitter | None = None
     fail: Callable[[BaseException], None] | None = None
-    frame: int = 0
     # Note (Junnan Li): Nothing else of the Session is published while a chunk renders, so its output stays in timeline order.
     is_rendering: bool = False
     # Note (Junnan Li): The user's audio is the Session's clock.
@@ -89,9 +106,10 @@ class SpeechSession:
     cursor: int | None = None
     error: BaseException | None = None
     shown: bool = False
-    # Note (Junnan Li): The start and first frame of each chunk rendered ahead, so an interrupt can take back the chunks it cut.
-    history: list[tuple[int, int]] = field(default_factory=list)
-    pending_interrupts: list[int | None] = field(default_factory=list)
+    # Note (Junnan Li): The start of each chunk rendered ahead and the state it rendered from, so an interrupt can take back the chunks it cut.
+    history: list[tuple[int, RendererState]] = field(default_factory=list)
+    # note (ratish): Each interrupt's turn and the user's audio position when it came, which is where its reply was heard to end.
+    pending_interrupts: list[tuple[int | None, int]] = field(default_factory=list)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -99,7 +117,7 @@ class ChunkWork:
     session_identity: SessionIdentity
     session: SpeechSession
     start: int
-    frame: int
+    state: RendererState
     turns: list[int | None]
     speech: np.ndarray
 
@@ -135,7 +153,8 @@ class SpeechVideoHooks(SessionHooks):
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         with self.lock:
             self.sessions[session_identity] = SpeechSession(
-                replies=ReplyTrack.at_rate(self.speech_sample_rate_hz)
+                replies=ReplyTrack.at_rate(self.speech_sample_rate_hz),
+                state=self.renderer.create_state(),
             )
             if self.thread is None:
                 self.thread = threading.Thread(
@@ -213,7 +232,9 @@ class SpeechVideoHooks(SessionHooks):
         if control_type(event) == INTERRUPT:
             with self.lock:
                 session = self.sessions[session_identity]
-                session.pending_interrupts.append(event.turn)
+                session.pending_interrupts.append(
+                    (event.turn, self.user_position(session))
+                )
                 if not session.is_rendering:
                     self.apply_interrupts(session)
                 else:
@@ -247,51 +268,46 @@ class SpeechVideoHooks(SessionHooks):
 
     def apply_interrupts(self, session: SpeechSession) -> None:
         while session.pending_interrupts:
-            self.rewind(session, session.pending_interrupts.pop(0))
+            self.rewind(session, *session.pending_interrupts.pop(0))
 
-    def rewind(self, session: SpeechSession, turn: int | None) -> None:
+    def rewind(self, session: SpeechSession, turn: int | None, position: int) -> None:
         replies = session.replies
         if session.cursor is None:
             replies.interrupt(turn, at=0)
             return
         else:
-            cut = [
-                reply
-                for reply in replies.replies
-                if reply.start is not None and (turn is None or reply.turn == turn)
-            ]
-        # Note (Junnan Li): Chunks render ahead of their frames, and the client drops a cut reply's frames not yet due, so the node renders again from the first chunk it can still replace.
-        floor = (
-            math.ceil((session.user_end + self.render_lead) / self.frame_samples)
-            * self.frame_samples
-        )
-        earliest = max(
-            floor, min((reply.start for reply in cut), default=session.cursor)
-        )
-        back = [
-            (start, frame)
-            for start, frame in session.history
-            if earliest <= start < session.cursor
-        ]
-        if back:
-            start, frame = min(back)
-            kept = [
+            heard = position // self.frame_samples * self.frame_samples
+            unheard = [
                 reply
                 for reply in replies.replies
                 if reply.start is not None
-                and reply not in cut
-                and reply.start < session.cursor
-                and replies.end(reply) > start
+                and (turn is None or reply.turn == turn)
+                and replies.end(reply) > max(heard, reply.start)
+            ]
+        if unheard:
+            # note (ratish): The client drops a cut reply's frames it has not shown and holds its last picture, so the chunk the cut falls in is rendered again with the reply ended where the user heard it end.
+            cut = max(heard, min(reply.start for reply in unheard))
+            back = [
+                (start, state)
+                for start, state in session.history
+                if start + self.geometry.chunk_samples > cut
             ]
         else:
-            start, frame, kept = session.cursor, session.frame, []
-        if not kept:
-            session.cursor = start
-            session.frame = frame
-            session.history = [h for h in session.history if h[0] < start]
+            cut, back = heard, []
+        if back:
+            session.cursor, session.state = min(back, key=lambda entry: entry[0])
+            session.history = [
+                entry for entry in session.history if entry[0] < session.cursor
+            ]
         else:
             pass
-        replies.interrupt(turn, at=session.cursor)
+        replies.interrupt(turn, at=max(cut, session.cursor))
+
+    def user_position(self, session: SpeechSession) -> int:
+        # note (ratish): Between packets the user's audio runs on with the clock, so a stalled uplink does not stop a reply's picture.
+        return session.user_end + round(
+            (self.clock() - session.user_end_at) * TIMELINE_RATE_HZ
+        )
 
     def speaks(self, session: SpeechSession, start: int) -> bool:
         return (
@@ -304,12 +320,10 @@ class SpeechVideoHooks(SessionHooks):
     def lead_wait_s(self, session: SpeechSession) -> float:
         """Seconds until the chunk at the cursor is within the output lead of the user's audio; not above zero once it is."""
         assert session.cursor is not None
-        # note (ratish): Between packets the user's audio runs on with the clock, so a stalled uplink does not stop a reply's picture.
-        user_position = session.user_end + round(
-            (self.clock() - session.user_end_at) * TIMELINE_RATE_HZ
-        )
         chunk_end = session.cursor + self.geometry.chunk_samples
-        return (chunk_end - self.max_output_lead - user_position) / TIMELINE_RATE_HZ
+        return (
+            chunk_end - self.max_output_lead - self.user_position(session)
+        ) / TIMELINE_RATE_HZ
 
     def advance(self, session: SpeechSession) -> None:
         if session.cursor is None:
@@ -367,7 +381,7 @@ class SpeechVideoHooks(SessionHooks):
         has_audio = last is None or last.is_done or replies.end(last) >= until
         if not self.speaks(session, start):
             return None
-        # note (ratish): A chunk renders no further ahead than a reply's audio is delivered, so its frames leave at the rate they show and an interrupt takes back at most the lead.
+        # note (ratish): A chunk renders no further ahead than a reply's audio is delivered, so its frames leave at the rate they show and an interrupt takes back at most the lead and the chunk it falls in.
         elif not session.user_ended and self.lead_wait_s(session) > 0:
             return None
         # Note (Junnan Li): A chunk waits for its audio only until the user's audio comes within the render lead of it, so its frames stay on time.
@@ -387,23 +401,26 @@ class SpeechVideoHooks(SessionHooks):
             turn = turn if playing is None else playing
             # note (ratish): The frames of a cut reply are dropped on their way to the client, and the frames that close its mouth have to arrive.
             turns.append(None if turn in replies.interrupted_turns else turn)
+        # note (ratish): An interrupt is heard at the user's position, which runs on with the clock, so a chunk that ends before it is never rendered again.
+        heard = self.user_position(session)
         session.history = [
-            (old, frame)
-            for old, frame in session.history
-            if old + geometry.chunk_samples > session.user_end
-        ] + [(start, session.frame)]
+            (old, state)
+            for old, state in session.history
+            if old + geometry.chunk_samples > heard
+        ] + [(start, session.state)]
         work = ChunkWork(
             session_identity=session_identity,
             session=session,
             start=start,
-            frame=session.frame,
+            state=session.state,
             turns=turns,
             speech=replies.window(
                 start - geometry.context_samples, geometry.window_samples
             ),
         )
         session.cursor = start + geometry.chunk_samples
-        replies.drop_finished(session.cursor - geometry.context_samples)
+        # note (ratish): A chunk taken back renders again with the same window, so a finished reply stays until no chunk still in the history reads it.
+        replies.drop_finished(session.history[0][0] - geometry.context_samples)
         return work
 
     def is_open(self, work: ChunkWork) -> bool:
@@ -459,7 +476,7 @@ class SpeechVideoHooks(SessionHooks):
     def render_sessions(self) -> None:
         while (work := self.take_work()) is not None:
             try:
-                jpegs = self.renderer.render(work.frame, work.speech)
+                state, jpegs = self.renderer.render(work.state, work.speech)
                 with self.lock:
                     if self.is_open(work):
                         for index, turn in enumerate(work.turns):
@@ -471,7 +488,7 @@ class SpeechVideoHooks(SessionHooks):
                             )
                     else:
                         pass
-                    work.session.frame = work.frame + self.geometry.chunk_frames
+                    work.session.state = state
                     work.session.is_rendering = False
                     if self.is_open(work):
                         self.advance(work.session)
@@ -480,11 +497,14 @@ class SpeechVideoHooks(SessionHooks):
                     self.wake.notify_all()
             # Note (Junnan Li): One thread renders every Session, so an error fails the Session of its chunk and the thread serves the others.
             except Exception as error:
+                # note (ratish): Only the error's text leaves the stage with the failed Session, so its traceback is logged here.
+                logger.exception(f"a chunk of {work.session_identity} failed")
                 self.fail_session(work, error)
 
 
 __all__ = [
     "ChunkGeometry",
     "ChunkRenderer",
+    "RendererState",
     "SpeechVideoHooks",
 ]

@@ -284,7 +284,7 @@ func (a *app) firstOmniASR() (id, dir string) {
 	if a.models == nil || a.local == nil {
 		return "", ""
 	}
-	for _, m := range automaticSpeechFor(a.meetingLang(), a.local.Installed(local.ASR)) {
+	for _, m := range a.meetingAutomaticASR(a.local.Installed(local.ASR)) {
 		if m.Stream { // an Omni model
 			return m.ID, a.models.Dir(m.ID)
 		}
