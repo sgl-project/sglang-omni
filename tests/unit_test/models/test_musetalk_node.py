@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import pytest
 import yaml
@@ -154,6 +155,8 @@ def test_the_one_gpu_musetalk_profile_is_the_two_gpu_profile_with_every_model_on
     assert one_gpu_chat.pop(one_gpu_chat.index("--mem-fraction-static") + 1) == "0.70"
     two_gpu_chat.pop(two_gpu_chat.index("--mem-fraction-static") + 1)
     assert one_gpu_services == two_gpu_services
+    assert one_gpu.pop("service_startup_policy", "sequential") == "sequential"
+    assert two_gpu.pop("service_startup_policy") == "gpu_aware"
     assert one_gpu == two_gpu
 
 
@@ -183,7 +186,10 @@ def started_services(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     started: list[str] = []
 
     @asynccontextmanager
-    async def record_services(services: list[ServiceConfig]) -> AsyncIterator[None]:
+    async def record_services(
+        services: list[ServiceConfig],
+        service_startup_policy: Literal["sequential", "gpu_aware"],
+    ) -> AsyncIterator[None]:
         started.extend(service.name for service in services)
         yield
 
