@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from typing import Protocol, get_args
 
@@ -22,7 +22,7 @@ from sglang_omni.serve.realtime.constants import (
     CLOSE_REASON_SESSION_OPEN_TIMEOUT,
 )
 from sglang_omni.serve.realtime.control import ControlEvent
-from sglang_omni.serve.realtime.output import OutputEvent
+from sglang_omni.serve.realtime.output import OutputEvent, PlaybackControl
 from sglang_omni.serve.realtime.schema import (
     GrantedCapabilities,
     Interaction,
@@ -119,6 +119,8 @@ class Capabilities:
     input_modalities: tuple[str, ...] = ("audio",)
     max_image_bytes: int = 512 * 1024
     sampling_parameters: tuple[str, ...] = ()
+    # The functions the session asks the client to run, which the client may declare as tools.
+    function_names: tuple[str, ...] = ()
     supports_reference_audio: bool = False
     voices: tuple[str, ...] = ()
     supports_instruction_updates: bool = False
@@ -134,6 +136,7 @@ class Capabilities:
     native_input_frame_samples: int | None = None
     # Note (Junnan Li): Only the ports the protocol does not interpret; reply audio is the granted output format above.
     plugin_output_ports: tuple[PluginPort, ...] = ()
+    supports_priority_output_control: bool = False
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -202,6 +205,7 @@ class Capabilities:
             supports_truncate=self.supports_truncate,
             supports_cancel=self.supports_cancel,
             supports_resume=False,
+            supports_priority_output_control=self.supports_priority_output_control,
             partial_style=self.partial_style,
             pressure_policy="reject",
             strict_order=True,
@@ -278,10 +282,16 @@ class OutputSink(Protocol):
     ) -> Awaitable[None]: ...
 
 
+PlaybackControlSink = Callable[[PlaybackControl], None]
+
+
 class InteractionAdapter:
     """Adapters override what they support; the runtime never probes for methods."""
 
     def set_limits(self, limits: RuntimeLimits) -> None:
+        pass
+
+    def set_playback_control_sink(self, sink: PlaybackControlSink | None) -> None:
         pass
 
     async def open(
@@ -304,6 +314,9 @@ class InteractionAdapter:
 
     async def truncate(self, item_id: str, audio_end_ms: float) -> None:
         raise ProtocolError("not_supported", "this session does not truncate responses")
+
+    async def answer_call(self, call_id: str, output: str) -> None:
+        raise ProtocolError("not_supported", "this session makes no function calls")
 
     async def commit(self) -> None:
         raise ProtocolError(

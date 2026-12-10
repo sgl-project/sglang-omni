@@ -22,6 +22,24 @@ Use the selector below to generate the exact launch command for your configurati
 <div id="sgl-server-gen-mount"></div>
 ```
 
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). The Thinker runs on NPUs 2 and 3, the Talker on NPU 1, and the encoders and Code2Wav on NPU 0. This configuration disables graph replay for both the Thinker and the Talker.
+
+```bash
+sgl-omni serve \
+  --model-path Qwen/Qwen3-Omni-30B-A3B-Instruct \
+  --thinker.engine.disable_cuda_graph true \
+  --thinker.gpu "[2, 3]" \
+  --thinker.tp_size 2 \
+  --talker_ar.gpu 1 \
+  --code2wav.gpu 0 \
+  --talker_ar.engine.disable_cuda_graph true \
+  --image_encoder.gpu 0
+```
+
+For a [spoken reply](../basic_usage/omni.md#speech-output), set `modalities` to `["text", "audio"]` in the request.
+
 ## Compatibility Matrix
 
 Colocated topology requires `--config examples/configs/qwen3_omni_colocated_h20.yaml` (or `qwen3_omni_colocated_h200.yaml` on H200) to set per-stage GPU memory budgets.
@@ -284,7 +302,7 @@ sgl-omni serve \
 - **Prefill drain.** With overlap, the scheduler processes every prefill's result before it chooses the next batch by default, so a new request's first text token does not wait for the verify round launched after its prefill. Decode rounds still overlap. `--thinker.factory.prefill_drain_below_batch_size N` drains a prefill only while fewer than N requests are decoding, and values below 2 never drain. It applies only with the draft and overlap.
 - **Preprocessing.** The DFlash command above and `examples/configs/qwen3_omni_dflash.yaml` set `--preprocessing.factory.max_concurrency 4`. The draft serves requests faster, so with serial preprocessing more of them wait for it, and at 16 requests first text p95 was more than 5% later than the server without a draft in every scheduling mode. With 4 on both servers, the default was within 5% at every load from 1 to 16 requests on one H200. Preprocessing stays serial by default because threaded preprocessing changes how requests are batched in the thinker, which changed greedy answers in the Video-MME CI ([#1958](https://github.com/sgl-project/sglang-omni/pull/1958)); on MMMU, two serial runs already disagreed on as many answers as a serial and a threaded run.
 - **Overlap trade-offs.** Overlap can improve decode throughput, but prefill-heavy workloads or short outputs may have higher TTFT and lower throughput. The table below shows both on one H200.
-- **Prefill boundary.** Set `SGLANG_DISABLE_CONSECUTIVE_PREFILL_OVERLAP=1` before launch to process the previous prefill batch's result before launching the next consecutive prefill batch. This can lower TTFT at a throughput cost; decode rounds still follow `async_decode_min_batch_size`.
+- **Prefill boundary.** Set `SGLANG_DISABLE_OVERLAP_AFTER_PREFILL=1` before launch to process a prefill batch's result before the next batch is scheduled. This can lower TTFT at a throughput cost; decode rounds still follow `async_decode_min_batch_size`.
 - **Execution failure.** A failure during speculative overlap stops the pipeline and fails pending requests.
 - **Speech output.** The commands above serve text only; drop `--text-only` to also serve speech. The draft speeds up the thinker only; the talker decodes without one and sets the pace, so speech requests gain little: on two H100s DFlash gave 4–8% more throughput on SeedTTS at 4–8 requests, while on open-ended spoken answers it was even on throughput and first audio p50 came 8–49 ms later. A talker that reads the thinker's final layer is unsupported with a draft; `Qwen/Qwen3-Omni-30B-A3B-Instruct` reads layer 24 of 48.
 - **Sessions.** The session profile takes either draft with synchronous decoding. With a SpeechSpec draft, its 8,192-token context bounds the whole conversation, so add `--thinker.factory.max_seq_len 8192 --preprocessing.factory.max_seq_len 8192` to the session command along with the draft flags above.
@@ -332,10 +350,10 @@ CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.speculative_sweep \
   --draft-config examples/configs/qwen3_omni_dflash.yaml \
   --workload omni-mmmu --output-dir results/sweep/qwen3_omni_dflash_smoke \
   --concurrencies 1,2 --repeats 1 --max-samples 4 --order AB \
-  --skip-gpu-cleanup -- --repo-id zhaochenyang20/mmmu-ci-50 --max-tokens 128
+  --skip-gpu-cleanup -- --dataset-source zhaochenyang20/mmmu-ci-50 --max-tokens 128
 ```
 
-`--skip-gpu-cleanup` stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove `--max-samples`, `--concurrencies`, `--repeats`, `--order` and the client arguments after `--`. Use `-- --repo-id PATH` to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add `--prefix-cache` before `--`. Check the cached prompt token share in the report to verify reuse.
+`--skip-gpu-cleanup` stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove `--max-samples`, `--concurrencies`, `--repeats`, `--order` and the client arguments after `--`. Use `-- --dataset-source PATH` to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add `--prefix-cache` before `--`. Check the cached prompt token share in the report to verify reuse.
 
 The report includes accuracy, request throughput, end-to-end and first-text p95 latency, failures, sampled GPU memory, and KV and acceptance statistics from the server log.
 

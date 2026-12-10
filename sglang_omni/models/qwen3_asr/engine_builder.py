@@ -9,9 +9,11 @@ from typing import TYPE_CHECKING, Callable
 
 import torch
 from sglang.srt.environ import envs
-from sglang.srt.managers.mm_utils import init_mm_embedding_cache
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import get_hip_version, is_gfx95_supported
 from transformers import (
     AutoFeatureExtractor,
@@ -133,6 +135,7 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             pass
         self.max_running_requests = max_running_requests
         self.draft_checkpoint: TemporaryDirectory[str] | None = None
+        self.speculative_worker_class: type[BaseSpecWorker] | None = None
         self.max_new_tokens = max_new_tokens
         self.enable_async_decode = enable_async_decode
         self.enable_plain_fallback = enable_plain_fallback
@@ -254,6 +257,9 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         self.apply_platform_attention_defaults(defaults)
         if self.mm_attention_backend is not None:
             defaults["mm_attention_backend"] = self.mm_attention_backend
+        elif current_platform.is_xpu() and not self.uses_cpu():
+            # note (siju-samuel): xpu_attn reads max_seqlen back to the host, which fails every encoder graph capture and leaves the audio tower eager.
+            defaults["mm_attention_backend"] = "triton_attn"
         else:
             sm_version = get_visible_gpu_sm_version(self.gpu_id)
             if sm_version is not None and sm_version >= 100:
@@ -395,19 +401,21 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         # note (wilsonzheng0327): the reserve was sized before the server args resolved.
         if self.draft_checkpoint is None:
             pass
-        elif get_alloc_reserve_per_decode() != self.speculative_reserve_tokens:
+        elif get_decode_reserve() != self.speculative_reserve_tokens:
             raise RuntimeError(
                 f"Qwen3-ASR sized its context for a {self.speculative_reserve_tokens}-token "
-                f"speculative reserve, but the scheduler reserves {get_alloc_reserve_per_decode()}"
+                f"speculative reserve, but the scheduler reserves {get_decode_reserve()}"
             )
         else:
             pass
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
-        algorithm = overrides.get("speculative_algorithm")
-        if algorithm is None:
+        algorithm = SpeculativeAlgorithm.from_string(
+            overrides.get("speculative_algorithm")
+        )
+        if algorithm.is_none():
             pass
-        elif algorithm != "DFLASH":
+        elif not algorithm.is_dflash():
             raise ValueError(
                 "Qwen3-ASR speculative decoding currently supports DFLASH only"
             )
@@ -427,24 +435,12 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             # note (WilsonZheng0327): Draft modules import Triton kernels unavailable on Torch MPS hosts.
             from sglang_omni.speculative.dflash_draft import (
                 dflash_speculative_reserve_tokens,
-                materialize_draft_checkpoint,
+                prepare_dflash_draft,
             )
 
-            draft_model_path = overrides.get("speculative_draft_model_path")
-            draft_revision = overrides.get("speculative_draft_model_revision")
-            if not isinstance(draft_model_path, str) or not draft_model_path:
-                raise ValueError(
-                    "Qwen3-ASR DFlash requires speculative_draft_model_path"
-                )
-            elif draft_revision is not None and not isinstance(draft_revision, str):
-                raise ValueError("speculative_draft_model_revision must be a string")
-            else:
-                pass
-            self.draft_checkpoint = materialize_draft_checkpoint(
-                draft_model_path, draft_revision, allow_non_causal=True
+            self.draft_checkpoint, self.speculative_worker_class = prepare_dflash_draft(
+                overrides, allow_non_causal=True
             )
-            overrides["speculative_draft_model_path"] = self.draft_checkpoint.name
-            overrides["speculative_draft_model_revision"] = None
             # note (wilsonzheng0327): async decode under a draft is speculative overlap, which SGLang turns on through its overlap scheduler.
             overrides["disable_overlap_schedule"] = not self.enable_async_decode
             overrides["enable_mixed_chunk"] = False
@@ -501,18 +497,13 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         self.context_length = int(server_args.context_length)
 
     def infra_kwargs(self) -> InfrastructureOptions:
-        if self.draft_checkpoint is None:
+        if self.speculative_worker_class is None:
             return {}
         else:
-            # note (WilsonZheng0327): Draft modules import Triton kernels unavailable on Torch MPS hosts.
-            from sglang_omni.speculative.dflash_draft import (
-                ReducedVocabularyDFlashWorker,
-            )
-
             # note (wilsonzheng0327): the worker is built for overlap or for the synchronous verify loop, so the choice must reach it at construction.
             return {
                 "supports_speculative_decoding": True,
-                "speculative_worker_class": ReducedVocabularyDFlashWorker,
+                "speculative_worker_class": self.speculative_worker_class,
                 "enable_async_decode": self.enable_async_decode,
             }
 

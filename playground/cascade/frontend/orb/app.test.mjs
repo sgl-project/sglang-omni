@@ -5,6 +5,7 @@ import vm from "node:vm";
 
 import { ReplyMediaGate } from "./reply_media_gate.js";
 import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
+import { MotionView, PLAYOUT_DELAY_MS, SMPLH_FLAME_MOTION, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
@@ -12,13 +13,13 @@ const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").rep
 const settingsSource = readFileSync(new URL("../../../realtime/frontend/orb/settings.js", import.meta.url), "utf8");
 const pageSource = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 
-// The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock
-// and panelOptions what it constructed the panel with.
-function createApp(sessionOptions) {
+// The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock and panelOptions what it constructed the panel with; pageConfig adds the window.DEMO_* settings a deployment's config.js sets.
+function createApp(sessionOptions, capabilities = null, pageConfig = {}) {
   const sockets = [];
   const posted = [];
   const locks = [];
   const panelOptions = [];
+  const copied = [];
   const elements = new Map();
   const clock = { ms: 12345 };
   const documentListeners = {};
@@ -30,17 +31,24 @@ function createApp(sessionOptions) {
     JPEG_FRAME,
     VideoFrameView,
     jpegFrameRenderer,
-    window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
+    MotionView,
+    PLAYOUT_DELAY_MS,
+    SMPLH_FLAME_MOTION,
+    smplhFlameMotionRenderer,
+    window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {}, ...pageConfig },
     location: { search: "" },
     URLSearchParams,
     performance: { now: () => clock.ms },
-    navigator: { mediaDevices: { getUserMedia: async () => { throw new Error("No microphone in playback test"); } } },
+    navigator: {
+      mediaDevices: { getUserMedia: async () => { throw new Error("No microphone in playback test"); } },
+      clipboard: { writeText: async (text) => { copied.push(text); } },
+    },
     document: {
       documentElement: { dataset: {} },
       hidden: false,
       addEventListener(name, listener) { documentListeners[name] = listener; },
       getElementById: (id) => {
-        if (!elements.has(id)) elements.set(id, { dataset: {}, addEventListener() {}, setAttribute() {} });
+        if (!elements.has(id)) elements.set(id, { dataset: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute() {} });
         return elements.get(id);
       },
     },
@@ -53,8 +61,11 @@ function createApp(sessionOptions) {
     ResizeObserver: class { observe() {} },
     Orb: class {},
     Settings: class {
-      constructor(ui, options) { panelOptions.push(options); }
-      async init() {}
+      constructor(ui, options) {
+        panelOptions.push(options);
+        this.capabilities = null;
+      }
+      async init() { this.capabilities = capabilities; }
       lock(locked) { locks.push(locked); }
       sessionOptions() { return sessionOptions; }
       micConstraint() { return {}; }
@@ -101,6 +112,7 @@ function createApp(sessionOptions) {
     locks,
     panelOptions,
     posted,
+    copied,
     clock,
     run: (source) => vm.runInContext(source, context),
     hide: () => {
@@ -132,6 +144,14 @@ test("the page has every element and every session.js export the shared settings
   assert.deepEqual(importedNames.filter((name) => typeof session[name] !== "function"), []);
 });
 
+test("the card's copy button copies the blocks alone, not the card's label or the button's own text", async () => {
+  const app = createApp({});
+  app.run('ui.screenText.textContent = "lsof -i :8080"; ui.screenCopy.textContent = "Copy"; ui.screenCopy.listeners.click();');
+  await Promise.resolve();
+  assert.deepEqual(app.copied, ["lsof -i :8080"]);
+  assert.equal(app.run("ui.screenCopy.textContent"), "Copied");
+});
+
 test("the page offers no text-only replies, since its captions and truncate follow audio playback", () => {
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   assert.equal(app.panelOptions.length, 1);
@@ -158,6 +178,59 @@ test("the page sends only output_modalities while the panel is empty and the cho
     audio: { input: { turn_detection: { type: "semantic_vad", eagerness: "high" } } },
     sglang: { sampling: { temperature: 0.2, max_new_tokens_per_unit: 128 } },
   });
+});
+
+test("a page whose server offers the ELLSA 2 motion port requests the body when it opens, and a page without the port requests none", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const requested = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    requested.push(url);
+    return { ok: false, text: async () => "no SMPL-X model" };
+  });
+  const options = { instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null };
+  createApp(options, { plugin_output_ports: [{ modality: "video", format: "jpeg_frame", params: {} }] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requested, []);
+  createApp(options, { plugin_output_ports: [{ modality: "motion", format: "smplh_flame_motion", params: { fps: 30 } }] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requested, ["/api/smplx_body"]);
+});
+
+test("with the ELLSA 2 motion port, the page queues a reply's motion frames and an interrupt drops the reply's motion", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  const motion = { modality: "motion", format: "smplh_flame_motion", params: { fps: 30 } };
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [motion] } } } });
+  socket.receive({ type: "response.created", response: { id: "resp_1" } });
+  const frames = Buffer.from(new Float32Array(24 * 264).buffer).toString("base64");
+  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "motion", format: "smplh_flame_motion", t_start_ms: 0, duration_ms: 800, payload_b64: frames });
+  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "motion", format: "smplh_flame_motion", t_start_ms: 800, duration_ms: 800, payload_b64: frames });
+  await app.settled();
+  assert.equal(app.run('motionView.queue.filter((entry) => entry.responseId === "resp_1").length'), 48);
+  socket.receive({ type: "response.done", response: { id: "resp_1", status: "cancelled" } });
+  await app.settled();
+  assert.equal(app.run('motionView.queue.filter((entry) => entry.responseId === "resp_1").length'), 0);
+});
+
+test("with the ELLSA 2 motion port, a reply's audio waits for its first motion frame, and the motion after it is timed from the voice", async () => {
+  const motion = { modality: "motion", format: "smplh_flame_motion", params: { fps: 30, follows_replies: true, reply_media_wait_ms: 1000 } };
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [motion] } } } });
+  socket.receive({ type: "response.created", response: { id: "resp_1" } });
+  socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(480).toString("base64") });
+  await app.settled();
+  const pushes = () => app.posted.filter((message) => message.type === "push" && message.responseId === "resp_1");
+  assert.equal(pushes().length, 0);
+  const frames = Buffer.from(new Float32Array(24 * 264).buffer).toString("base64");
+  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "motion", format: "smplh_flame_motion", t_start_ms: 800, duration_ms: 800, payload_b64: frames });
+  await app.settled();
+  app.run("motionView.due()");
+  assert.equal(pushes().length, 0);
+  app.clock.ms += app.run("PLAYOUT_DELAY_MS");
+  app.run("motionView.due()");
+  assert.equal(pushes().length, 1);
+  assert.equal(app.run('motionView.voiceStartedAtMs.get("resp_1")'), app.clock.ms);
 });
 
 // A call whose Session has a drawn port that follows replies, after the first audio of resp_1 arrived; pushes() lists the replies whose audio reached the playback.
@@ -241,4 +314,23 @@ test("with a jpeg_frame port, frames that arrive after a reply's voice started s
   }
   await app.settled();
   assert.equal(Buffer.from(app.run("videoView.due()")).toString(), "talk2");
+});
+
+test("the status counts a call up when the deployment sets no cap, and down to an ended call when it sets one", async () => {
+  for (const { pageConfig, callMilliseconds, statusText, isCallOpen } of [
+    { pageConfig: {}, callMilliseconds: 660_000, statusText: "11:00", isCallOpen: true },
+    { pageConfig: { DEMO_SESSION_CAP_S: 240 }, callMilliseconds: 240_000, statusText: "0:00", isCallOpen: false },
+  ]) {
+    const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null }, null, pageConfig);
+    const { socket } = await firstSessionUpdate(app);
+    socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 } } } } });
+    await app.settled();
+    app.run("tick()");
+    app.clock.ms += callMilliseconds;
+    app.run("tick()");
+    assert.equal(app.run("ui.statusText.textContent"), statusText);
+    assert.equal(app.run("ui.warning.textContent") === "Session time limit reached. Start a new conversation to continue.", !isCallOpen);
+    await app.settled();
+    assert.equal(socket.sent.some((event) => event.type === "session.close"), !isCallOpen);
+  }
 });
