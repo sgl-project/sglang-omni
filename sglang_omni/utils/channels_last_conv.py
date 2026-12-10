@@ -78,7 +78,11 @@ def channels_last_conv1d(
             bias,
             groups=conv.groups,
         )
-        return output.squeeze(2).transpose(1, 2)
+        output = output.squeeze(2).transpose(1, 2)
+        # muDNN may return NCHW even for a channels-last input. MUSA consumers
+        # index BLC rows with a unit channel stride, while CUDA already preserves
+        # the expected layout without an extra copy.
+        return output.contiguous() if output.device.type == "musa" else output
     else:
         # note (ratish): cuDNN has no fast channels-last engine for some dilated
         # shapes; viewed as (B, C, L / d, d) the conv is undilated along L / d, one
