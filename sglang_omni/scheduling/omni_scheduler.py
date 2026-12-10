@@ -1989,6 +1989,16 @@ class OmniScheduler(Generic[RequestDataT]):
                 pass
         wake_event.wait(_ADMISSION_WAKE_TIMEOUT_S)
         wake_event.clear()
+        # A done future has already fired its callback. Dropping it here keeps a
+        # busy stretch from holding finished builds and their encoder states; if
+        # it still waits for admission at the next idle pass it is watched again
+        # and its callback runs at once.
+        for key, future in list(watched.items()):
+            done = getattr(future, "done", None)
+            if done is not None and done():
+                del watched[key]
+            else:
+                pass
 
     def queued_admission_count(self) -> int:
         return (

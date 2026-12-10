@@ -187,6 +187,8 @@ def test_admission_wake_returns_when_deferred_future_completes(monkeypatch) -> N
         timer.join()
     assert time.monotonic() - start < 5.0
     assert future.done()
+    # The finished future is not held past the wait that saw it complete.
+    assert scheduler.admission_wake_watched == {}
 
     # A future that finished before the scheduler parked wakes it at once.
     scheduler.pending_request_admissions.clear()
