@@ -31,6 +31,7 @@ from sglang_omni.proto.streams import (
     SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
+    TENTATIVE_BARGE_IN_SPEECH_IDS,
     TEXT_DELTA,
     TRANSCRIPT_FORMAT,
     TRUNCATE,
@@ -349,7 +350,10 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
             and chunk.format == TRANSCRIPT_FORMAT
             and chunk.payload["is_final"]
         )
-        assert final.payload[SPEECH_ID] == boundary_start.payload[SPEECH_ID]
+        assert final.payload[TENTATIVE_BARGE_IN_SPEECH_IDS] == [
+            boundary_start.payload[SPEECH_ID]
+        ]
+        assert SPEECH_ID not in final.payload
 
         if confirmed:
             assert control_type(presentation_control) == INTERRUPT

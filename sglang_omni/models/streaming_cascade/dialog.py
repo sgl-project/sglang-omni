@@ -41,6 +41,7 @@ from sglang_omni.proto.streams import (
     TENTATIVE_BARGE_IN_GROUP_ID,
     TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TENTATIVE_BARGE_IN_REPLY_TURN,
+    TENTATIVE_BARGE_IN_SPEECH_IDS,
     TEXT_DELTA,
     TOOL_CALL,
     TRANSCRIPT_FORMAT,
@@ -493,7 +494,10 @@ class Dialog(StreamComponent):
                 image_url = f"data:{media_type};base64,{base64.b64encode(image).decode('ascii')}"
             else:
                 image_url = None
-            if self.tentative_barge_in and SPEECH_ID in chunk.payload:
+            if (
+                self.tentative_barge_in
+                and TENTATIVE_BARGE_IN_SPEECH_IDS in chunk.payload
+            ):
                 self.handle_automatic_final(chunk, image_url)
             else:
                 self.queue_input(
@@ -583,9 +587,9 @@ class Dialog(StreamComponent):
     ) -> None:
         assert self.emit is not None
         payload = chunk.payload
-        speech_id = payload[SPEECH_ID]
+        speech_ids = payload[TENTATIVE_BARGE_IN_SPEECH_IDS]
         group_id = payload[TENTATIVE_BARGE_IN_GROUP_ID]
-        self.last_consumed_automatic_final_id = speech_id
+        self.last_consumed_automatic_final_id = speech_ids[-1]
         pending = self.pending_automatic_input
         if pending is None:
             pending = PendingAutomaticInput(group_id=group_id)
@@ -1008,7 +1012,7 @@ class Dialog(StreamComponent):
             self.should_follow_up
             and self.reply is None
             and not self.waiting
-            and (not self.is_user_speaking)
+            and not self.is_user_speaking
             and not self.unresolved_automatic_groups
         ):
             self.follow_up()

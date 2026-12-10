@@ -55,6 +55,7 @@ TRUNCATE = "truncate"
 SPEECH_STARTED = "speech.started"  # {"t_ms": float}
 SPEECH_STOPPED = "speech.stopped"  # {"t_ms": float}
 SPEECH_ID = "speech_id"
+TENTATIVE_BARGE_IN_SPEECH_IDS = "_omni_tentative_barge_in_speech_ids"
 TENTATIVE_BARGE_IN_GROUP_ID = "_omni_tentative_barge_in_group_id"
 TENTATIVE_BARGE_IN_GROUP_COMPLETE = "_omni_tentative_barge_in_group_complete"
 TENTATIVE_BARGE_IN_REPLY_TURN = "_omni_tentative_barge_in_reply_turn"
@@ -62,6 +63,7 @@ TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID = "_omni_tentative_barge_in_origin_group_id"
 TENTATIVE_BARGE_IN_INTERNAL_FIELDS = frozenset(
     {
         SPEECH_ID,
+        TENTATIVE_BARGE_IN_SPEECH_IDS,
         TENTATIVE_BARGE_IN_GROUP_ID,
         TENTATIVE_BARGE_IN_GROUP_COMPLETE,
         TENTATIVE_BARGE_IN_REPLY_TURN,

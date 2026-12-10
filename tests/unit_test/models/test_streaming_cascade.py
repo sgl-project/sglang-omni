@@ -103,6 +103,7 @@ from sglang_omni.proto.streams import (
     SPEECH_STOPPED,
     TENTATIVE_BARGE_IN_GROUP_COMPLETE,
     TENTATIVE_BARGE_IN_GROUP_ID,
+    TENTATIVE_BARGE_IN_SPEECH_IDS,
     TEXT_DELTA,
     TRANSCRIPT_FORMAT,
     TRUNCATE,
@@ -1662,49 +1663,61 @@ async def test_cascade_recognizer_receives_sample_sliced_lookback_audio() -> Non
 
 
 async def automatic_utterance_input(
-    speech_id: int = 37,
+    speech_ids: tuple[int, ...] = (37,),
     image: bytes | None = None,
 ) -> AsyncIterator[TimedChunk]:
     yield replace(
         control_chunk(SEGMENTATION_MODE, enabled=True),
         format=SESSION_CONTROL_INTERNAL,
     )
-    yield replace(
-        control_chunk(SPEECH_STARTED, t_ms=0, **{SPEECH_ID: speech_id}),
-        format=SESSION_CONTROL_INTERNAL,
-    )
-    yield TimedChunk(AUDIO, 0, 20, 0, bytes(640), format=PCM16)
+    for index, speech_id in enumerate(speech_ids):
+        yield replace(
+            control_chunk(
+                SPEECH_STARTED,
+                t_ms=index * 20,
+                **{SPEECH_ID: speech_id},
+            ),
+            format=SESSION_CONTROL_INTERNAL,
+        )
+        yield TimedChunk(AUDIO, index * 20, 20, index, bytes(640), format=PCM16)
+    else:
+        pass
     if image is not None:
-        yield camera_frame(10, image)
+        yield camera_frame((len(speech_ids) - 1) * 20 + 10, image)
     else:
         pass
     yield replace(
-        control_chunk(SPEECH_STOPPED, t_ms=20),
+        control_chunk(SPEECH_STOPPED, t_ms=len(speech_ids) * 20),
         format=SESSION_CONTROL_INTERNAL,
     )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "image",
+    ("speech_ids", "image"),
     [
-        pytest.param(None, id="audio-only"),
-        pytest.param(b"\x89PNG camera frame", id="camera-frame"),
+        pytest.param((37,), None, id="audio-only"),
+        pytest.param((37,), b"\x89PNG camera frame", id="camera-frame"),
+        pytest.param((37, 38), b"\x89PNG camera frame", id="shared-utterance"),
     ],
 )
 async def test_cascade_recognizer_carries_boundary_identity_to_automatic_final(
+    speech_ids: tuple[int, ...],
     image: bytes | None,
 ) -> None:
     recognizer = CapturingUtteranceRecognizer()
     outputs: list[TimedChunk] = []
-    await recognizer.process(automatic_utterance_input(image=image), outputs.append)
+    await recognizer.process(
+        automatic_utterance_input(speech_ids=speech_ids, image=image), outputs.append
+    )
     finals = [
         output
         for output in outputs
         if output.format == TRANSCRIPT_FORMAT and output.payload["is_final"]
     ]
     assert len(finals) == 1
-    assert finals[0].payload[SPEECH_ID] == 37
+    assert finals[0].payload[TENTATIVE_BARGE_IN_SPEECH_IDS] == list(speech_ids)
+    assert SPEECH_ID not in finals[0].payload
     assert finals[0].payload["text"] == "captured"
     assert finals[0].payload["language"] == "English"
     if image is None:
@@ -1718,7 +1731,9 @@ async def test_cascade_recognizer_without_a_final_fails_instead_of_emitting_empt
     recognizer = CapturingUtteranceRecognizer(emit_final=False)
     outputs: list[TimedChunk] = []
     with pytest.raises(RuntimeError, match="ended before the final transcript"):
-        await recognizer.process(automatic_utterance_input(1), outputs.append)
+        await recognizer.process(
+            automatic_utterance_input(speech_ids=(1,)), outputs.append
+        )
     assert all(
         output.format != TRANSCRIPT_FORMAT or not output.payload["is_final"]
         for output in outputs
@@ -2898,11 +2913,12 @@ async def test_same_kind_configuration_adopts_pending_recovery_input() -> None:
     image = b"\x89PNG pending frame"
     image_url = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
     empty_state_bytes = session.component.state_bytes()
-    first = transcript_chunk("What is the weather", True, "English", speech_id=1)
+    first = transcript_chunk("What is the weather", True, "English")
     first = replace(
         first,
         payload={
             **first.payload,
+            TENTATIVE_BARGE_IN_SPEECH_IDS: [1],
             "image": image,
             TENTATIVE_BARGE_IN_GROUP_ID: 1,
             TENTATIVE_BARGE_IN_GROUP_COMPLETE: False,
@@ -2921,11 +2937,12 @@ async def test_same_kind_configuration_adopts_pending_recovery_input() -> None:
     assert session.component.config.language == "Chinese"
     assert session.component.state_bytes() == pending_state_bytes
 
-    second = transcript_chunk("in Paris?", True, None, speech_id=2)
+    second = transcript_chunk("in Paris?", True, None)
     second = replace(
         second,
         payload={
             **second.payload,
+            TENTATIVE_BARGE_IN_SPEECH_IDS: [2],
             TENTATIVE_BARGE_IN_GROUP_ID: 1,
             TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
         },
@@ -2943,11 +2960,12 @@ async def test_same_kind_configuration_adopts_pending_recovery_input() -> None:
 
     await session.append(text_chunk("It is sunny.", 1))
     await session.append(control_chunk(TURN_DONE, turn=1))
-    third = transcript_chunk("What about tomorrow?", True, "English", speech_id=3)
+    third = transcript_chunk("What about tomorrow?", True, "English")
     third = replace(
         third,
         payload={
             **third.payload,
+            TENTATIVE_BARGE_IN_SPEECH_IDS: [3],
             TENTATIVE_BARGE_IN_GROUP_ID: 2,
             TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
         },

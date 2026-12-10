@@ -73,22 +73,29 @@ class TentativeBargeInPolicy:
 
     def transcript_final(
         self,
-        speech_id: int,
+        speech_ids: list[int],
         text: str,
         active_reply_turn: int | None,
         reply_origin_group_id: int | None,
     ) -> BargeInObservation | None:
-        if speech_id <= self.latest_final_speech_id:
+        if not speech_ids:
+            raise RuntimeError("automatic final has no speech IDs")
+        else:
+            pass
+        if all(speech_id <= self.latest_final_speech_id for speech_id in speech_ids):
             return None
         else:
             group = self.current_group
-        if group is None or speech_id not in group.pending_speech_ids:
+        if (
+            group is None
+            or speech_ids != sorted(group.pending_speech_ids)[: len(speech_ids)]
+        ):
             raise RuntimeError(
-                f"transcript final has no speech start for ID {speech_id}"
+                f"transcript final does not match pending speech IDs: {speech_ids}"
             )
         else:
-            group.pending_speech_ids.remove(speech_id)
-            self.latest_final_speech_id = speech_id
+            group.pending_speech_ids.difference_update(speech_ids)
+            self.latest_final_speech_id = speech_ids[-1]
         has_text = bool(text.strip())
         if has_text:
             group.has_nonempty_final = True

@@ -39,6 +39,7 @@ from sglang_omni.proto.streams import (
     SESSION_INPUT_SAMPLE_RATE_HZ,
     SPEECH_ID,
     SPEECH_STARTED,
+    TENTATIVE_BARGE_IN_SPEECH_IDS,
     TRANSCRIPT_FORMAT,
     control_type,
 )
@@ -56,7 +57,7 @@ class OpenUtterance:
         self.audio: asyncio.Queue[TimedChunk | None] = asyncio.Queue()
         self.speech_start_ms: float | None = None
         self.frame: TimedChunk | None = None
-        self.speech_id: int | None = None
+        self.speech_ids: list[int] = []
         self.task = asyncio.ensure_future(self.pump(transcribe, emit))
 
     async def pump(
@@ -71,9 +72,9 @@ class OpenUtterance:
                 and transcript.payload["is_final"]
             ):
                 received_final = True
-                fields: dict[str, int | bytes] = {}
-                if self.speech_id is not None:
-                    fields[SPEECH_ID] = self.speech_id
+                fields: dict[str, int | bytes | list[int]] = {}
+                if self.speech_ids:
+                    fields[TENTATIVE_BARGE_IN_SPEECH_IDS] = self.speech_ids.copy()
                 else:
                     pass
                 if self.frame is not None:
@@ -162,7 +163,7 @@ class UtteranceRecognizer(StreamComponent):
                             else max(current.speech_start_ms, speech_ms)
                         )
                         if SPEECH_ID in chunk.payload:
-                            current.speech_id = chunk.payload[SPEECH_ID]
+                            current.speech_ids.append(chunk.payload[SPEECH_ID])
                         else:
                             pass
                     else:

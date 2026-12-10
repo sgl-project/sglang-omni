@@ -45,13 +45,12 @@ from sglang_omni.proto.streams import (
     MESSAGES,
     REPLY_RETIRED,
     RESUME_OUTPUT,
-    SPEECH_ID,
     SPEECH_STARTED,
+    TENTATIVE_BARGE_IN_SPEECH_IDS,
     TRANSCRIPT_FORMAT,
     TURN_DONE,
     TURN_EMPTY,
     TURN_INTERRUPTED,
-    TURN_QUEUED,
     TURN_STARTED,
     YIELD_OUTPUT,
     control_type,
@@ -668,7 +667,7 @@ class CoordinatorSessions:
             kind == "data"
             and chunk.format == TRANSCRIPT_FORMAT
             and chunk.payload["is_final"]
-            and SPEECH_ID in chunk.payload
+            and TENTATIVE_BARGE_IN_SPEECH_IDS in chunk.payload
         )
         should_observe = kind == "data" and (
             private_output
@@ -678,10 +677,7 @@ class CoordinatorSessions:
                 TURN_STARTED,
                 TURN_EMPTY,
                 TURN_INTERRUPTED,
-                TURN_DONE,
-                TURN_QUEUED,
                 SPEECH_STARTED,
-                REPLY_RETIRED,
             )
             or chunk.format == MESSAGES
             or is_automatic_final

@@ -60,6 +60,7 @@ from sglang_omni.proto.streams import (
     TENTATIVE_BARGE_IN_INTERNAL_FIELDS,
     TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TENTATIVE_BARGE_IN_REPLY_TURN,
+    TENTATIVE_BARGE_IN_SPEECH_IDS,
     TRANSCRIPT_FORMAT,
     TURN_DONE,
     TURN_EMPTY,
@@ -205,11 +206,11 @@ class SessionGraphRunner(CoordinatorSessions):
             node_name == sources.transcript_source
             and output.format == TRANSCRIPT_FORMAT
             and output.payload["is_final"]
-            and SPEECH_ID in output.payload
+            and TENTATIVE_BARGE_IN_SPEECH_IDS in output.payload
         ):
             payload = output.payload
             observation = policy.transcript_final(
-                payload[SPEECH_ID],
+                payload[TENTATIVE_BARGE_IN_SPEECH_IDS],
                 payload["text"],
                 graph.active_reply_turn,
                 graph.active_reply_origin_group_id,
