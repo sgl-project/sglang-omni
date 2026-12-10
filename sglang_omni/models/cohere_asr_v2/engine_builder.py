@@ -7,15 +7,27 @@ import logging
 from collections.abc import Callable
 
 import torch
+from sglang.srt.layers.attention.flashinfer_backend import (
+    FlashInferAttnBackend,
+    WrapperDispatch,
+)
+from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
+    DecodeCudaGraphRunner,
+)
 from sglang.srt.server_args import ServerArgs
 from transformers import AutoConfig, AutoTokenizer, GenerationConfig
 from transformers.models.cohere_asr.feature_extraction_cohere_asr import (
     CohereAsrFeatureExtractor,
 )
 
+from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     register_cohere_asr_v2_hf_config,
+)
+from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
+    CohereAsrV2DecodeAttentionMetadata,
+    CohereAsrV2DecodeIndicesUpdater,
 )
 from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
 from sglang_omni.models.cohere_asr_v2.encoder_cuda_graph import (
@@ -48,6 +60,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
     get_prefill_cuda_graph_backend,
 )
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.types import DeferredAdmission
 
 logger = logging.getLogger(__name__)
@@ -89,6 +102,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         enable_encoder_cuda_graph: bool,
         wake_on_admission_ready: bool = False,
         enable_prefill_cuda_graph: bool = False,
+        reuse_decode_cross_attention_plan: bool = False,
         request_build_max_workers: int = 1,
         request_build_max_pending: int | None = None,
         early_request_builds: bool = False,
@@ -110,6 +124,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         self.enable_encoder_cuda_graph = enable_encoder_cuda_graph
         self.wake_on_admission_ready = wake_on_admission_ready
         self.enable_prefill_cuda_graph = enable_prefill_cuda_graph
+        self.reuse_decode_cross_attention_plan = reuse_decode_cross_attention_plan
         # Request builds (audio decode, resample, CPU log-mel) run on the scheduler
         # thread unless request_build_max_workers > 1 gives them a pool.
         self.request_build_max_workers = request_build_max_workers
@@ -288,6 +303,43 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             decoder_max_length=self.decoder_max_length,
             audio_encoder_service=self.audio_encoder_service,
         )
+
+    def post_scheduler_setup(
+        self,
+        scheduler: OmniScheduler[CohereAsrV2RequestData],
+        model_runner: ModelRunner[CohereAsrV2RequestData],
+    ) -> None:
+        """Plan decode cross-attention from host encoder lengths, keeping the plan across steps."""
+        del scheduler
+        if not self.reuse_decode_cross_attention_plan:
+            return
+        else:
+            pass
+        sglang_runner = model_runner.tp_worker.model_runner
+        attn_backend = sglang_runner.attn_backend
+        graph_runner = sglang_runner.decode_cuda_graph_runner
+        if (
+            not isinstance(attn_backend, FlashInferAttnBackend)
+            or attn_backend.dispatch_reason != WrapperDispatch.CROSS_ATTENTION
+            or not isinstance(graph_runner, DecodeCudaGraphRunner)
+            or graph_runner.attn_backend is not attn_backend
+            or not graph_runner.is_encoder_decoder
+        ):
+            logger.info(
+                f"{self.model_name} decode cross-attention plan reuse needs "
+                "FlashInfer decode CUDA graphs; it stays off"
+            )
+        else:
+            metadata = CohereAsrV2DecodeAttentionMetadata(graph_runner)
+            attn_backend.indices_updater_decode = CohereAsrV2DecodeIndicesUpdater(
+                sglang_runner, attn_backend, metadata
+            )
+            graph_runner.can_run_graph = metadata.can_run_graph
+            sglang_runner.model.decode_attention_metadata = metadata
+            logger.info(
+                f"{self.model_name} decode cross-attention plans come from host "
+                "encoder lengths and are kept while the decode batch is unchanged"
+            )
 
     def extra_scheduler_callbacks(self) -> dict[str, Callable[[], None]]:
         if self.audio_encoder_service is None:

@@ -22,6 +22,9 @@ from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     CohereAsrV2Config,
     CohereAsrV2DecoderConfig,
 )
+from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
+    CohereAsrV2DecodeAttentionMetadata,
+)
 from sglang_omni.models.cohere_asr_v2.encoder import (
     CohereAsrV2Encoder,
     CohereAsrV2FeedForward,
@@ -233,6 +236,7 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
         self.end_layer = 2 * config.decoder_config.num_hidden_layers
         # Set by the engine builder once SGLang's own graphs are captured.
         self.encoder_graph_runner: CohereAsrV2EncoderCudaGraphRunner | None = None
+        self.decode_attention_metadata: CohereAsrV2DecodeAttentionMetadata | None = None
 
     @property
     def language_model(self) -> CohereAsrV2Decoder:
@@ -316,6 +320,13 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
             expected_frames,
         )
         return encoder_states
+
+    def prepare_for_forward(self, forward_batch: ForwardBatch) -> None:
+        """SGLang calls this before every forward; decode replays plan from the host lengths it records."""
+        if self.decode_attention_metadata is not None:
+            self.decode_attention_metadata.observe_forward(forward_batch)
+        else:
+            pass
 
     def forward(
         self,

@@ -19,10 +19,18 @@ from sglang.srt.model_executor.model_runner_components.attention_backend_setup i
 from sglang.srt.model_executor.model_runner_components.cuda_graph_setup import (
     GraphCapture,
 )
+from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
+    DecodeCudaGraphRunner,
+)
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from torch import nn
 
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
+from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
+    CohereAsrV2DecodeAttentionMetadata,
+    CohereAsrV2DecodeIndicesUpdater,
+)
 
 
 class FutureMap:
@@ -227,3 +235,185 @@ def test_record_completion_alternates_two_events() -> None:
 
     assert events[0] is events[2] and events[1] is events[3]
     assert events[0] is not events[1]
+
+
+class CrossAttentionPlanRecorder:
+    """Stands in for the FlashInfer plan call, which needs a GPU, and records each plan's host lengths."""
+
+    def __init__(self) -> None:
+        self.plans: list[tuple[str, list[int]]] = []
+
+    def __call__(
+        self,
+        wrapper: SimpleNamespace,
+        paged_kernel_lens: torch.Tensor,
+        paged_kernel_lens_sum: int,
+        kv_indptr: torch.Tensor,
+        kv_start_idx: torch.Tensor,
+        spec_info: None,
+        *,
+        seq_lens_cpu: torch.Tensor,
+        fixed_split_size: int | None,
+        disable_split_kv: bool | None,
+        plan: object,
+        req_pool_indices: torch.Tensor,
+    ) -> None:
+        assert seq_lens_cpu.tolist() == paged_kernel_lens.tolist()
+        self.plans.append((wrapper.name, seq_lens_cpu.tolist()))
+
+
+def make_cohere_decode_updater() -> (
+    tuple[CohereAsrV2DecodeIndicesUpdater, CrossAttentionPlanRecorder, torch.Tensor]
+):
+    # Rows past a replay's live batch keep the lengths an earlier, larger batch copied.
+    graph_encoder_lengths = torch.full((8,), 7, dtype=torch.int32)
+    graph_runner = SimpleNamespace(
+        buffers=SimpleNamespace(encoder_lens=graph_encoder_lengths),
+        can_run_graph=lambda forward_batch: True,
+        is_encoder_decoder=True,
+    )
+    updater = object.__new__(CohereAsrV2DecodeIndicesUpdater)
+    updater.metadata = CohereAsrV2DecodeAttentionMetadata(graph_runner)
+    updater.kv_indptr = [torch.zeros(9, dtype=torch.int32) for _ in range(2)]
+    recorder = CrossAttentionPlanRecorder()
+    updater.call_begin_forward = recorder
+    return updater, recorder, graph_encoder_lengths
+
+
+def replay_cohere_decode(
+    updater: CohereAsrV2DecodeIndicesUpdater,
+    graph_encoder_lengths: torch.Tensor,
+    request_ids: list[str],
+    encoder_lengths: list[int],
+    *,
+    observed: bool = True,
+) -> None:
+    """One graph replay of a four-row bucket: the model hook, the buffer copy, then the plan."""
+    iteration_ids = object()
+    if observed:
+        updater.metadata.observe_forward(
+            SimpleNamespace(
+                forward_mode=ForwardMode.DECODE,
+                spec_info=None,
+                iteration_ids=iteration_ids,
+                rids=request_ids,
+                encoder_lens_cpu=encoder_lengths,
+            )
+        )
+    else:
+        pass
+    graph_encoder_lengths[: len(encoder_lengths)] = torch.tensor(encoder_lengths)
+    decoder_lengths = torch.full((4,), 2, dtype=torch.int32)
+    updater.update_cross_attention(
+        decoder_lengths,
+        decoder_lengths,
+        8,
+        [
+            SimpleNamespace(name="self", is_cuda_graph_enabled=True),
+            SimpleNamespace(name="cross", is_cuda_graph_enabled=True),
+        ],
+        graph_encoder_lengths[:4],
+        None,
+        plan=iteration_ids,
+        req_pool_indices=torch.zeros(4, dtype=torch.int64),
+    )
+
+
+def test_cohere_decode_replays_keep_the_cross_attention_plan_until_the_batch_changes() -> (
+    None
+):
+    """Only a changed batch or an intervening prefill re-plans cross-attention, from the replay buffer's lengths."""
+    updater, recorder, graph_encoder_lengths = make_cohere_decode_updater()
+
+    replay_cohere_decode(updater, graph_encoder_lengths, ["a", "b"], [3, 5])
+    replay_cohere_decode(updater, graph_encoder_lengths, ["a", "b"], [3, 5])
+    updater.metadata.observe_forward(
+        SimpleNamespace(forward_mode=ForwardMode.EXTEND, spec_info=None)
+    )
+    replay_cohere_decode(updater, graph_encoder_lengths, ["a", "b"], [3, 5])
+    replay_cohere_decode(updater, graph_encoder_lengths, ["a", "c"], [3, 5])
+    replay_cohere_decode(updater, graph_encoder_lengths, ["a", "c", "d"], [3, 5, 9])
+    replay_cohere_decode(updater, graph_encoder_lengths, ["a", "c"], [3, 5])
+
+    decoder_plan = ("self", [2, 2, 2, 2])
+    assert recorder.plans == [
+        decoder_plan,
+        ("cross", [3, 5, 7, 7]),
+        decoder_plan,
+        decoder_plan,
+        ("cross", [3, 5, 7, 7]),
+        decoder_plan,
+        ("cross", [3, 5, 7, 7]),
+        decoder_plan,
+        ("cross", [3, 5, 9, 7]),
+        decoder_plan,
+        ("cross", [3, 5, 9, 7]),
+    ]
+
+
+def test_cohere_decode_replay_without_host_lengths_plans_from_the_device_lengths() -> (
+    None
+):
+    """A replay the model hook did not see plans from the device buffer, and later plans still match it."""
+    updater, recorder, graph_encoder_lengths = make_cohere_decode_updater()
+
+    replay_cohere_decode(updater, graph_encoder_lengths, ["a", "b"], [3, 5])
+    replay_cohere_decode(
+        updater, graph_encoder_lengths, ["e", "f", "g"], [4, 4, 4], observed=False
+    )
+    replay_cohere_decode(updater, graph_encoder_lengths, ["a", "b"], [3, 5])
+
+    assert [plan for plan in recorder.plans if plan[0] == "cross"] == [
+        ("cross", [3, 5, 7, 7]),
+        ("cross", [4, 4, 4, 7]),
+        ("cross", [3, 5, 4, 7]),
+    ]
+
+
+class DeviceEncoderLengths:
+    def __gt__(self, other: int) -> torch.Tensor:
+        raise AssertionError("the decode graph check read the device encoder lengths")
+
+
+def test_cohere_decode_graph_check_reads_only_host_encoder_lengths() -> None:
+    graph_runner = object.__new__(DecodeCudaGraphRunner)
+    graph_runner.model_runner = SimpleNamespace(
+        model=nn.Module(), spec_algorithm=SpeculativeAlgorithm.NONE
+    )
+    graph_runner.ragged_verify_mode = False
+    graph_runner.captured_req_width = 1
+    graph_runner.require_mlp_tp_gather = False
+    graph_runner.record_nolora_graph = False
+    graph_runner.disable_padding = False
+    graph_runner._verify_logits_processor = (  # noqa: leading-underscore  # upstream name
+        None
+    )
+    graph_runner.max_bs = 4
+    graph_runner.require_mlp_sync = False
+    graph_runner.is_encoder_decoder = True
+    graph_runner.enable_two_batch_overlap = False
+    graph_runner.buffers = SimpleNamespace(
+        encoder_lens=torch.zeros(4, dtype=torch.int32)
+    )
+    metadata = CohereAsrV2DecodeAttentionMetadata(graph_runner)
+
+    def decode_batch(
+        encoder_lengths: list[int], device_lengths: object
+    ) -> SimpleNamespace:
+        return SimpleNamespace(
+            replace_embeds=None,
+            ragged_verify_layout=None,
+            spec_info=None,
+            beam=None,
+            lora_ids=None,
+            batch_size=len(encoder_lengths),
+            encoder_lens=device_lengths,
+            encoder_lens_cpu=encoder_lengths,
+        )
+
+    assert metadata.can_run_graph(decode_batch([3, 5], DeviceEncoderLengths()))
+    assert not metadata.can_run_graph(
+        decode_batch([3, 5, 5, 5, 5], DeviceEncoderLengths())
+    )
+    assert graph_runner.is_encoder_decoder
+    assert not metadata.can_run_graph(decode_batch([3, 0], torch.tensor([3, 0])))

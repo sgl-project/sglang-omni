@@ -92,6 +92,19 @@ def test_pipeline_prefills_through_breakable_cuda_graphs() -> None:
     assert factory_parameters["enable_prefill_cuda_graph"].default is False
 
 
+def test_pipeline_leaves_decode_cross_attention_plan_reuse_off() -> None:
+    """Cross-attention plan reuse is opt-in: --asr.factory.reuse_decode_cross_attention_plan true."""
+    config = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    )
+    typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
+    assert typed_kwargs["reuse_decode_cross_attention_plan"] is False
+    factory_parameters = inspect.signature(
+        create_sglang_cohere_asr_v2_executor
+    ).parameters
+    assert factory_parameters["reuse_decode_cross_attention_plan"].default is False
+
+
 def test_native_clip_limit_matches_the_feature_extractor() -> None:
     """Chunks the route cuts must stay whole in the feature extractor (processor_config.json: 35 s, 5 s)."""
     feature_extractor = CohereAsrFeatureExtractor(
