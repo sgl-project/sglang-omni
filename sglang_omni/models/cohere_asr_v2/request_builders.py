@@ -28,6 +28,10 @@ from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
 from sglang_omni.models.cohere_asr_v2.encoder_service import (
     CohereAsrV2PreLMEncoderService,
 )
+from sglang_omni.models.cohere_asr_v2.host_log_mel import (
+    HostLogMelExtractor,
+    max_single_chunk_seconds,
+)
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.exact_text_streaming import ExactTextStreamState
@@ -133,13 +137,6 @@ def build_decoder_prompt_ids(
     return prompt_ids
 
 
-def max_single_chunk_seconds(feature_extractor: CohereAsrFeatureExtractor) -> float:
-    """Longest audio the feature extractor keeps whole instead of splitting into chunks."""
-    return float(
-        feature_extractor.max_audio_clip_s - feature_extractor.overlap_chunk_second
-    )
-
-
 def make_cohere_asr_v2_scheduler_adapters(
     *,
     tokenizer: PreTrainedTokenizerBase,
@@ -161,6 +158,11 @@ def make_cohere_asr_v2_scheduler_adapters(
     pad_token_id = int(hf_config.pad_token_id)
     vocab_size = int(hf_config.vocab_size)
     decode_transcript = TranscriptDecoder(tokenizer)
+    log_mel = HostLogMelExtractor(feature_extractor)
+    encoder_frames_by_mel_frames = encoder_output_lengths(
+        hf_config.encoder_config,
+        torch.arange(log_mel.mel_frame_count(int(max_duration_s * sample_rate)) + 1),
+    ).tolist()
 
     def request_builder(
         payload: StagePayload,
@@ -175,21 +177,10 @@ def make_cohere_asr_v2_scheduler_adapters(
             target_sample_rate=sample_rate,
             max_duration_s=max_duration_s,
         )
-        extracted = feature_extractor(
-            prepared.waveform,
-            sampling_rate=sample_rate,
-            return_tensors="pt",
-            return_attention_mask=True,
-        )
         # note (0xjeffro): the extractor's mask leaves out its last frame; keeping only
         # the masked frames encodes the same states as passing the mask to the encoder.
-        mel_frames = int(extracted["attention_mask"].sum())
-        features = extracted["input_features"][:, :mel_frames]
-        encoder_frames = int(
-            encoder_output_lengths(
-                hf_config.encoder_config, torch.tensor([mel_frames])
-            )[0]
-        )
+        features = log_mel(prepared.waveform)
+        encoder_frames = encoder_frames_by_mel_frames[features.shape[1]]
 
         prompt_token_ids = build_decoder_prompt_ids(
             tokenizer, language, DEFAULT_TRANSCRIPT_MODE
