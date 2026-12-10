@@ -54,12 +54,14 @@ Pick extras with `--extras` (comma-separated). `[eval]` adds SeedTTS/WER tools
 and tests; `[all]` is an alias. See [Fun-CosyVoice3](#fun-cosyvoice3-text-to-speech-single-xpu),
 [Zonos2](#zonos2-moe-tts-single-xpu), [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu),
 and [Haru](#haru-full-duplex-speech-to-speech-single-xpu) for their optional dependencies,
+`[fishaudio-s2-pro]` for the Fish Audio S2-Pro Descript DAC stack,
 and [Fish Audio Drama 3](#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel) for
 packages that install outside the manifest.
 
 ```bash
 scripts/xpu/install_xpu.sh --extras eval           # core + SeedTTS/WER eval + tests
 scripts/xpu/install_xpu.sh --extras all            # alias for eval
+scripts/xpu/install_xpu.sh --extras fishaudio-s2-pro # Fish Audio S2-Pro codec
 ```
 
 Or do it manually (the same steps the script automates):
