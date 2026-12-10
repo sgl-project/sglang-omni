@@ -33,7 +33,6 @@ from sglang_omni.models.liveact.transformer import (
     LiveActTransformer,
 )
 from sglang_omni.models.speech_video_common.session import RendererState
-from sglang_omni.utils.device import device_guard
 
 LIVEACT_REPO = "Soul-AILab/LiveAct"
 LIVEACT_REVISION = "1bcdef1d8941edf2a9a6e1d21f5657f0a69fcd37"
@@ -322,28 +321,25 @@ class LiveActModel:
     @torch.no_grad()
     def render(
         self, state: LiveActState, speech: np.ndarray
-    ) -> tuple[LiveActState, np.ndarray | None]:
-        with device_guard(self.device):
-            self.generator.set_state(state.generator_state)
-            audio = self.audio_features(speech)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                # Note (Junnan Li): Block 0 reads the portrait, and none of its frames are shown.
-                if state.first:
-                    self.run_block(0, audio, update_cache=False)
-                else:
-                    pass
-                video = self.run_block(1, audio, update_cache=not state.first)
-            next_state = LiveActState(
-                generator_state=self.generator.get_state(), first=False
-            )
-            if video is None:
-                return next_state, None
+    ) -> tuple[LiveActState, torch.Tensor | None]:
+        self.generator.set_state(state.generator_state)
+        audio = self.audio_features(speech)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            # Note (Junnan Li): Block 0 reads the portrait, and none of its frames are shown.
+            if state.first:
+                self.run_block(0, audio, update_cache=False)
             else:
                 pass
-            frames = ((video[0].float().permute(1, 2, 3, 0) + 1.0) * 127.5).clamp(
-                0, 255
-            )
-            return next_state, frames.to(torch.uint8).cpu().numpy()
+            video = self.run_block(1, audio, update_cache=not state.first)
+        next_state = LiveActState(
+            generator_state=self.generator.get_state(), first=False
+        )
+        if video is None:
+            return next_state, None
+        else:
+            pass
+        frames = ((video[0].float() + 1.0) * 127.5).clamp(0, 255)
+        return next_state, frames.to(torch.uint8).transpose(0, 1)
 
 
 __all__ = [
