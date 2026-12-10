@@ -72,7 +72,8 @@ def test_streaming_after_rejection(tts_server: NpuServer, text: str) -> None:
             assert len(pcm) % 2 == 0 and any(pcm)
 
 
-def test_full_seedtts(tts_server: NpuServer, tts_output: Path) -> None:
+@pytest.mark.parametrize("stream", [False, True], ids=["nonstream", "stream"])
+def test_full_seedtts(tts_server: NpuServer, tts_output: Path, stream: bool) -> None:
     config = TtsSeedttsBenchmarkConfig(
         meta=SEEDTTS_DATASET_ID,
         model=tts_server.model_path,
@@ -83,7 +84,8 @@ def test_full_seedtts(tts_server: NpuServer, tts_output: Path) -> None:
         voice_clone=False,
         token_count=CUSTOM_VOICE.token_count,
         device="npu:0",
-        output_dir=str(tts_output / "en"),
+        stream=stream,
+        output_dir=str(tts_output / ("en-stream" if stream else "en")),
         warmup=1,
         **Qwen3TTSPipelineConfig.generation_admission_defaults(),
     )
