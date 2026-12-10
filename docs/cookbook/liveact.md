@@ -90,6 +90,7 @@ Set these under `stages.liveact` in `launch.yaml`, or on the command line as `--
 | `width`, `height` | `416`, `720` | `416`, `720` | Output frame size, multiples of 16; the authors use 416x720 and 512x512. |
 | `gpu` | `0` | `2` | GPU of the stage process. |
 | `runtime_gpu_ids` | the stage GPU | `[2, 3]` | One or two GPUs, starting with `gpu`; on two, with `allow_child_processes: true`, the transformer splits its attention heads over them. |
+| `fp8` | `true` | default | On H100, runs the transformer blocks' linear layers in FP8; `false` keeps them in bf16. |
 
 The pipeline option `max_output_lead_ms` bounds how far ahead of real time a reply's audio is delivered and its chunks render; the stage renders a chunk from `render_lead_ms` before its first frame is due, so it raises the bound to the chunk plus `render_lead_ms` where it is less (4500 ms in the bundled profile, with `render_lead_ms` 2900). The `jpeg_frame` port advertises `reply_media_wait_ms = 1600 + 100 + render_lead_ms` (4600 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
 

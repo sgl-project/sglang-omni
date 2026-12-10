@@ -24,6 +24,7 @@ from sglang_omni.models.liveact.encoders import (
     clip_features,
     text_context,
 )
+from sglang_omni.models.liveact.fp8_kernels import quantize_linears, supports_fp8
 from sglang_omni.models.liveact.node import CHUNK_FRAMES, FPS, LOOKAHEAD_FRAMES
 from sglang_omni.models.liveact.tempo import tempo
 from sglang_omni.models.liveact.transformer import (
@@ -94,6 +95,7 @@ class LiveActModel:
         height: int,
         prompt: str,
         group: dist.ProcessGroup | None = None,
+        fp8: bool = True,
     ) -> None:
         self.device = device
         self.width = width
@@ -141,6 +143,11 @@ class LiveActModel:
         del state
         self.transformer.freqs = self.transformer.freqs.to(device)
         self.transformer.eval().requires_grad_(False)
+        if fp8 and supports_fp8(device):
+            for block in self.transformer.blocks:
+                quantize_linears(block)
+        else:
+            pass
         self.forward = self.transformer
         self.vae = AutoencoderKLWan()
         self.vae.load_state_dict(

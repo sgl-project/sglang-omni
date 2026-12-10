@@ -39,6 +39,7 @@ class LiveActFactoryArgs(FactoryArgs):
     height: int | None = Field(default=None, ge=16)
     render_lead_ms: float | None = Field(default=None, ge=0)
     tail_ms: float | None = Field(default=None, ge=0)
+    fp8: bool | None = None
 
 
 class LiveActStageConfig(ChunkRendererStageConfig):
