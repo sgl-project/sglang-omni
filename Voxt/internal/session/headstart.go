@@ -488,7 +488,7 @@ func (h *headStart) reuse(c *headCall, old []spokenWord, changes []headChange, a
 			return llm.Response{}, false
 		}
 		resp, ok := c.resp, false
-		if resp.Text, ok = putRight(resp.Text, old, changes); ok {
+		if resp.Text, ok = putRight(resp.Text, ask.text, old, changes); ok {
 			h.r.logf("debug", "the language model was asked about this part ahead of the final text, %d of its words put right", len(changes))
 		}
 		return resp, ok

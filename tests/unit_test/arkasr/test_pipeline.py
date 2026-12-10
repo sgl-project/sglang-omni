@@ -493,12 +493,19 @@ def write_ark_dflash_checkpoint(directory: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("draft_tokens", "context_length", "fail_build", "expected_context_length"),
+    (
+        "draft_tokens",
+        "dflash_block_size",
+        "context_length",
+        "fail_build",
+        "expected_context_length",
+    ),
     [
-        (None, None, False, 1280),
-        (4, None, False, 1272),
-        (4, 2048, False, 2048),
-        (None, None, True, 1280),
+        (None, None, None, False, 1280),
+        (4, None, None, False, 1272),
+        (8, 4, None, False, 1272),
+        (4, None, 2048, False, 2048),
+        (None, None, None, True, 1280),
     ],
 )
 @pytest.mark.parametrize("platform", ["cuda", "xpu"])
@@ -506,6 +513,7 @@ def test_arkasr_dflash_build(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     draft_tokens: int | None,
+    dflash_block_size: int | None,
     context_length: int | None,
     fail_build: bool,
     expected_context_length: int,
@@ -527,6 +535,7 @@ def test_arkasr_dflash_build(
         "speculative_draft_model_path": str(tmp_path),
         "speculative_draft_model_revision": "pinned",
         "speculative_num_draft_tokens": draft_tokens,
+        "speculative_dflash_block_size": dflash_block_size,
     }
     if context_length is not None:
         overrides["context_length"] = context_length

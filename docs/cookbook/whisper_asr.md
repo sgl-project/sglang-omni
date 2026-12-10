@@ -30,7 +30,7 @@ sgl-omni serve \
   --port 8000
 ```
 
-When an automatic MPS profile applies, this command starts two replicas on one [NVIDIA H200](../basic_usage/mps_dp.md#default-replica-counts-on-an-h200) or six on one [NVIDIA B200](../basic_usage/mps_dp.md#default-replica-counts-on-a-b200). Add `--mps off` to run one replica.
+When an automatic MPS profile applies, this command starts two replicas on one [NVIDIA H200](../basic_usage/mps_dp.md#default-replica-counts-on-an-h200) or six on one [NVIDIA B200](../basic_usage/mps_dp.md#default-replica-counts-on-a-b200). If the profile fails the launch's configuration or placement checks, the launch keeps the model's own configuration. Add `--mps off` to choose one replica explicitly.
 
 On CUDA, the first startup can take several minutes while decode graphs are captured. Both standard and speculative serving disable `torch.compile` by default. To enable it, set `stages.asr.engine.enable_torch_compile: true` in the pipeline configuration.
 
@@ -107,7 +107,7 @@ the prompt keeps fewer prev-context tokens when `max_new_tokens` is large;
 
 ## Beam Search
 
-Set `beam_width` above 1 to decode with beam search. The response keeps the best hypothesis in `text` and returns all `beam_width` hypotheses, best first, in `sglext.n_best`, a SGLang-Omni extension:
+Set `beam_width` above 1 to decode with beam search. The response keeps the best hypothesis in `text` and returns up to `beam_width` hypotheses in descending score order in `sglext.n_best`, a SGLang-Omni extension.
 
 ```bash
 curl -X POST http://localhost:8000/v1/audio/transcriptions \
@@ -117,18 +117,29 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
   -F response_format=json
 ```
 
+This response excerpt shows one hypothesis.
+
 ```json
 {
   "text": "...",
   "sglext": {
     "n_best": [
-      {"text": "...", "cum_logprob": -0.14, "score": -0.005, "finish_reason": "stop"}
+      {
+        "text": "...",
+        "cum_logprob": -0.14,
+        "score": -0.07,
+        "finish_reason": "stop",
+        "token_ids": [286, 50257],
+        "token_logprobs": [-0.12, -0.02]
+      }
     ]
   }
 }
 ```
 
-`cum_logprob` is the hypothesis's raw cumulative log-probability and `score` is `cum_logprob` divided by the number of generated tokens, which is the order of the list. Selection and stopping follow Hugging Face `generate` with `num_beams`, `length_penalty=1.0` and `early_stopping=False`, and every beam gets Whisper's suppress, begin-suppress and timestamp rules before selection. `beam_search_diversity_rate` adds `rate * parent_beam_index` to each candidate's ranking, where `parent_beam_index` is the previous-step rank (from 0) of the beam the candidate extends, as TensorRT-LLM's beam search kernel does; the returned log-probabilities stay raw. Set `beam_search_diversity_mode=rank` to add `rate * (rank_within_parent % beam_width)` instead, the rule #4331 first specified; which of the two transcribes better at a given rate depends on the model.
+`token_ids` lists generated decoder tokens after the prompt, including the final stop token when `finish_reason` is `stop`. `token_logprobs` gives the corresponding unrenormalized log-probabilities after any repetition penalty. Their sum is `cum_logprob` up to float32 rounding. With the default length penalty, `score` is `cum_logprob` divided by the number of generated tokens.
+
+Selection and stopping follow Hugging Face `generate` with `num_beams`, `length_penalty=1.0` and `early_stopping=False`. Whisper applies its suppress, begin-suppress and timestamp rules before candidate selection. The diversity bonus affects ranking only. By default, `beam_search_diversity_rate` adds `rate * parent_beam_index` to each candidate's selection score, where `parent_beam_index` is the previous-step rank (from 0) of the beam the candidate extends, as in TensorRT-LLM's beam search. Set `beam_search_diversity_mode=rank` to use `rate * (rank_within_parent % beam_width)`, the rule #4331 first specified. Which mode transcribes better at a given rate depends on the model.
 
 Greedy and beam requests share one server and one decode step, and beam requests take the async-decode lookahead as greedy requests do. A beam step selects its candidates on the device when it launches and commits them after it resolves, so a group runs one more step after the step that finishes it, and that step is discarded. A decode step whose batch also holds a timestamped greedy request runs without the lookahead, as it does without beams.
 

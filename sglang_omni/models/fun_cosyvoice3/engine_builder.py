@@ -7,6 +7,7 @@ import importlib
 import logging
 import os
 from collections.abc import Callable
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -86,6 +87,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         self.checkpoint_root: str | None = None
         self.device: str | None = None
         self.has_draft_model: bool = False
+        self.draft_checkpoint: TemporaryDirectory[str] | None = None
 
         # note (Dayuxiaoshui): both ONNX sessions get a pool of this size, so
         # cap it at the host core count instead of trusting the default of 16.
@@ -211,9 +213,10 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
             # note (wilsonzheng0327): SGLang reads the draft config while resolving
             # the server args, so the stage-vocabulary copy must exist before that.
             overrides["speculative_algorithm"] = SpeculativeAlgorithm.DSPARK.name
-            overrides["speculative_draft_model_path"] = materialize_draft_checkpoint(
+            self.draft_checkpoint = materialize_draft_checkpoint(
                 draft_model_path, overrides.get("speculative_draft_model_revision")
             )
+            overrides["speculative_draft_model_path"] = self.draft_checkpoint.name
             overrides["speculative_draft_model_revision"] = None
             overrides["speculative_dspark_block_size"] = DRAFT_TOKENS_PER_STEP
             # note (wilsonzheng0327): matches the scheduler's per-decode reservation,
