@@ -931,6 +931,24 @@ One difference is not a precision choice. The style clip is encoded at load by t
 
 Every figure above is from one Arc Pro B60 and torch 2.14.0+xpu; there was no CUDA card here to measure against.
 
+### FlashHead (avatar rendering stage, single XPU)
+
+The `flashhead` stage animates a talking head from one portrait and the agent's reply audio, publishing one 512x512 JPEG per frame at 25 fps on the `jpeg_frame` port. It needs `Soul-AILab/SoulX-FlashHead-1_3B` at revision `74d81686a7bd750b276ec1ade295bc4077c5868a`, of which only `Model_Lite/` (5.7 GiB) and `VAE_LTX/` (1.6 GiB) are read, and `facebook/wav2vec2-base-960h` at revision `22aad52d435eb6dbaf354bdad9b0da84ce7d6156`; they download on first start. See [docs/cookbook/flashhead.md](../cookbook/flashhead.md).
+
+The stage needs no XPU-specific configuration. `--flashhead.gpu` selects its card, the transformer and the LTX-Video VAE load in bfloat16 and the wav2vec2 encoder in float32 as on CUDA, the rotary tables are float64 on the device, and the portrait is decoded, scaled and cropped on the CPU by Pillow. Two things differ from CUDA. The chunk's frames are encoded to JPEG on the host, because torchvision encodes on the device through nvjpeg alone; before that the stage raised `encode_jpeg ... Input tensor should be on CPU` and published nothing. And `torch.compile(mode="reduce-overhead")` compiles, but Inductor declines to record the graph (`skipping cudagraphs due to multiple devices: device(type='xpu', index=N)`), so the compiled kernels carry the speed-up on their own. Over two interleaved rounds of the three, a chunk took p50 547 and 684 ms under `reduce-overhead`, 575 and 651 ms under `mode="default"`, and 900 and 948 ms eager, so compiling is worth about 1.6x and the two compile modes do not separate.
+
+Measured on one Arc Pro B60 23.91 GiB with torch 2.14.0+xpu and the stage alone on the card, driving `create_scheduler` and its Session hooks directly. The stage was ready 24.5 s after start with a warm Inductor cache, 12.0 s of it the two warm-up chunks, and 197 s cold, 143 s of it the warm-up. It held 3.99 GiB allocated and 10.93 GiB reserved, peaking at 9.67 GiB allocated while a chunk renders, and reserved memory did not move over 8 further chunks. A 960 ms chunk of 24 frames took p50 561 to 571 ms and p95 569 to 592 ms over three runs of 20 chunks, so RTF 0.58 to 0.60, and a reply's first chunk costs the same as the rest because nothing is captured. Two of the bundled profile's stage options need overriding here. Its `render_lead_ms: 350` is below that p50, so a reply's first chunk misses its lead; pass `--flashhead.factory.render_lead_ms 960`, the stage's own default. Its `max_open_sessions: 2` cannot keep time either, because one thread renders every Session: two overlapping replies need about 1.12 s of rendering per 960 ms chunk, so pass `--flashhead.factory.max_open_sessions 1` on this card. A 5.4 s reply published 145 frames carrying its turn, every one a 512x512 JPEG, 40.0 ms apart, the first at the reply's start plus the render lead; an interrupt mid-reply published one further frame of that turn and then held the picture; and a second Session rendered 73 frames of its own reply while the first kept serving, with no error in either.
+
+A chunk re-rendered from the same state and the same speech is not bit-identical on this card. The transformer, the VAE and the whole of `generate` reproduce bit for bit given the same audio; the wav2vec2 encoder does not, because the feature projection and each encoder layer vary by about 5e-7 in float32 run to run, and the four diffusion steps carry that into the pixels: over three renders of one chunk, the published frames differed by 1.4/255 on average and at most 36/255, on 65 percent of pixels. The frames stay valid and the drift is invisible at that scale, but do not expect a repeated render to match byte for byte.
+
+**Verified**
+
+```bash
+pytest tests/unit_test/flashhead/test_flashhead_model.py -v
+```
+
+**Unverified on XPU.** The cookbook's bundled profile was not run here: Inkling-2-Mini holds 64.4 GB on its own card in that profile, against 23.91 GiB on a B60, so only the stage was validated. Qwen3-ASR and Qwen3-TTS have XPU sections of their own above; the profile's forced-alignment worker has no XPU path and runs on the CPU, as the ELLSA 2 section notes. Nothing here was compared against a CUDA card, because this host has none.
+
 ### Nemotron VoiceChat (speech-to-speech, two XPUs)
 
 Follow the [Nemotron VoiceChat prerequisites](../cookbook/nemotron_voicechat.md#prerequisites)
