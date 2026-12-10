@@ -1,15 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import inspect
 from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 import yaml
 from PIL import Image, UnidentifiedImageError
 
 from sglang_omni.config.manager import ConfigManager
-from sglang_omni.models.liveact.node import LIVEACT_STAGE, liveact_stage
-from sglang_omni.models.liveact.renderer import GEOMETRY
+from sglang_omni.models.liveact import renderer
+from sglang_omni.models.liveact.node import (
+    LIVEACT_STAGE,
+    LiveActFactoryArgs,
+    liveact_stage,
+)
+from sglang_omni.models.liveact.renderer import GEOMETRY, create_scheduler, load_model
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.proto.streams import INTERRUPT, PCM_F32
@@ -141,3 +148,23 @@ def test_a_chunk_is_one_model_block_and_its_window_the_blocks_speech():
     assert GEOMETRY.chunk_ms == 1600
     assert GEOMETRY.window_samples == (53 + 2) * 800
     assert GEOMETRY.lookahead_ms == 100
+
+
+def test_the_fp8_option_is_a_factory_argument_on_by_default():
+    """fp8 reaches create_scheduler under its own name, and is on unless a profile turns it off."""
+    assert LiveActFactoryArgs.model_fields["fp8"].default is None
+    assert inspect.signature(create_scheduler).parameters["fp8"].default is True
+    assert LiveActFactoryArgs(fp8=False).model_dump(exclude_none=True) == {"fp8": False}
+
+
+@pytest.mark.parametrize("fp8", [True, False])
+def test_the_model_is_loaded_with_the_stages_fp8_option(monkeypatch, tmp_path, fp8):
+    class Model:
+        def __init__(self, device, image, **kwargs) -> None:
+            self.kwargs = kwargs
+
+    monkeypatch.setattr(renderer, "LiveActModel", Model)
+    image = tmp_path / "portrait.png"
+    Image.new("RGB", (64, 64)).save(image)
+    model = load_model(torch.device("cpu"), None, str(image), 64, 64, "prompt", fp8)
+    assert model.kwargs["fp8"] is fp8
