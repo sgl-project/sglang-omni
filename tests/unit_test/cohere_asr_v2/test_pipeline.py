@@ -21,6 +21,7 @@ from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     CohereAsrV2DecoderConfig,
 )
 from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
+from sglang_omni.models.cohere_asr_v2.engine_builder import CohereAsrV2EngineBuilder
 from sglang_omni.models.cohere_asr_v2.request_builders import (
     build_decoder_prompt_ids,
     max_single_chunk_seconds,
@@ -92,17 +93,16 @@ def test_pipeline_prefills_through_breakable_cuda_graphs() -> None:
     assert factory_parameters["enable_prefill_cuda_graph"].default is False
 
 
-def test_pipeline_leaves_decode_cross_attention_plan_reuse_off() -> None:
-    """Cross-attention plan reuse is opt-in: --asr.factory.reuse_decode_cross_attention_plan true."""
+def test_pipeline_reuses_decode_cross_attention_plans() -> None:
+    """The pipeline turns on cross-attention plan reuse; the stage factory and engine builder keep it off."""
     config = CohereAsrV2PipelineConfig(
         model_path="CohereLabs/cohere-transcribe-2.0-nano"
     )
     typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
-    assert typed_kwargs["reuse_decode_cross_attention_plan"] is False
-    factory_parameters = inspect.signature(
-        create_sglang_cohere_asr_v2_executor
-    ).parameters
-    assert factory_parameters["reuse_decode_cross_attention_plan"].default is False
+    assert typed_kwargs["reuse_decode_cross_attention_plan"] is True
+    for factory in (create_sglang_cohere_asr_v2_executor, CohereAsrV2EngineBuilder):
+        parameters = inspect.signature(factory).parameters
+        assert parameters["reuse_decode_cross_attention_plan"].default is False
 
 
 def test_native_clip_limit_matches_the_feature_extractor() -> None:
