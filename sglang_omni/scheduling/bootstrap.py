@@ -208,8 +208,7 @@ def create_sglang_infrastructure(
         tp_rank=tp_rank,
     )
     if stage_cpu_ids is not None and os.sched_getaffinity(0) != stage_cpu_ids:
-        # SGLang's OpenMP binding left this thread on the rank's first core, and
-        # every thread the stage starts afterwards would inherit it.
+        # Every thread the stage starts next inherits this thread's one core.
         bind_groups = os.environ.get(CPU_OMP_THREADS_BIND, "all")
         rank_groups = (
             get_cpu_ids_by_node() if bind_groups == "all" else bind_groups.split("|")

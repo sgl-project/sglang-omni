@@ -304,7 +304,6 @@ class ModelRunner(Generic[RequestDataInput]):
         else:
             pass
         if need_alloc:
-            # Asking for pinned memory without an accelerator raises.
             pin_memory = is_pin_memory_available(self.device)
             bufs = [
                 torch.empty(shape, dtype=dtype, device="cpu", pin_memory=pin_memory)
