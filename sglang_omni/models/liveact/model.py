@@ -34,7 +34,6 @@ from sglang_omni.models.liveact.transformer import (
     LiveActTransformer,
 )
 from sglang_omni.models.speech_video_common.session import RendererState
-from sglang_omni.utils.device import device_guard
 
 LIVEACT_REPO = "Soul-AILab/LiveAct"
 LIVEACT_REVISION = "1bcdef1d8941edf2a9a6e1d21f5657f0a69fcd37"
@@ -349,37 +348,32 @@ class LiveActModel:
     @torch.no_grad()
     def render(
         self, state: LiveActState, speech: np.ndarray
-    ) -> tuple[LiveActState, np.ndarray | None]:
-        with device_guard(self.device):
-            if state.first and self.primed:
-                for tensor, primed in zip(
-                    self.memory(), self.primed_memory, strict=True
-                ):
-                    tensor.copy_(primed)
-                # Note (Junnan Li): The decoder replaces its cache entries rather than writing into them, so the primed entries are kept without a copy.
-                self.decoder.cache = list(self.primed_decoder_cache)
+    ) -> tuple[LiveActState, torch.Tensor | None]:
+        if state.first and self.primed:
+            for tensor, primed in zip(self.memory(), self.primed_memory, strict=True):
+                tensor.copy_(primed)
+            # Note (Junnan Li): The decoder replaces its cache entries rather than writing into them, so the primed entries are kept without a copy.
+            self.decoder.cache = list(self.primed_decoder_cache)
+        else:
+            pass
+        self.generator.set_state(state.generator_state)
+        audio = self.audio_features(speech)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            # Note (Junnan Li): Unprimed, a Session's first chunk also runs block 0, which reads the portrait, and shows none of its frames.
+            if state.first and not self.primed:
+                self.run_block(0, audio, update_cache=False)
             else:
                 pass
-            self.generator.set_state(state.generator_state)
-            audio = self.audio_features(speech)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                # Note (Junnan Li): Unprimed, a Session's first chunk also runs block 0, which reads the portrait, and shows none of its frames.
-                if state.first and not self.primed:
-                    self.run_block(0, audio, update_cache=False)
-                else:
-                    pass
-                video = self.run_block(1, audio, update_cache=not state.first)
-            next_state = LiveActState(
-                generator_state=self.generator.get_state(), first=False
-            )
-            if video is None:
-                return next_state, None
-            else:
-                pass
-            frames = ((video[0].float().permute(1, 2, 3, 0) + 1.0) * 127.5).clamp(
-                0, 255
-            )
-            return next_state, frames.to(torch.uint8).cpu().numpy()
+            video = self.run_block(1, audio, update_cache=not state.first)
+        next_state = LiveActState(
+            generator_state=self.generator.get_state(), first=False
+        )
+        if video is None:
+            return next_state, None
+        else:
+            pass
+        frames = ((video[0].float() + 1.0) * 127.5).clamp(0, 255)
+        return next_state, frames.to(torch.uint8).transpose(0, 1)
 
 
 __all__ = [

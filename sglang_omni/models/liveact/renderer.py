@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
-import io
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +12,7 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 from PIL import Image
+from torchvision.io import encode_jpeg
 
 from sglang_omni.models.liveact.model import (
     DEFAULT_PROMPT,
@@ -126,15 +126,23 @@ class LiveActRenderer(ChunkRenderer):
         # Note (Junnan Li): The other GPUs' processes run every chunk's steps with this one.
         self.followers = followers
         self.geometry = GEOMETRY
-        self.pool = ThreadPoolExecutor(max_workers=CHUNK_FRAMES)
         # Note (Junnan Li): A thread's first chunk on the GPU pays its setup, so every chunk runs on the one thread the warm-up primed.
         self.device_thread = ThreadPoolExecutor(max_workers=1)
         self.idle_picture = b""
 
-    def encode(self, frame: np.ndarray) -> bytes:
-        out = io.BytesIO()
-        Image.fromarray(frame).save(out, format="JPEG", quality=JPEG_QUALITY)
-        return out.getvalue()
+    def render_jpegs(
+        self, state: LiveActState, speech: np.ndarray
+    ) -> tuple[LiveActState, list[bytes]]:
+        with device_guard(self.model.device):
+            next_state, frames = self.model.render(state, speech)
+            assert frames is not None
+            jpegs = encode_jpeg(list(frames), quality=JPEG_QUALITY)
+            sizes = [jpeg.numel() for jpeg in jpegs]
+            data = torch.cat(jpegs).cpu().numpy()
+        offsets = np.cumsum([0, *sizes])
+        return next_state, [
+            data[start:end].tobytes() for start, end in zip(offsets[:-1], offsets[1:])
+        ]
 
     def create_state(self) -> LiveActState:
         return self.model.first_state
@@ -145,10 +153,10 @@ class LiveActRenderer(ChunkRenderer):
         assert isinstance(state, LiveActState)
         for _, conn in self.followers:
             conn.send((state, speech))
-        next_state, frames = self.device_thread.submit(
-            self.model.render, state, speech
+        next_state, jpegs = self.device_thread.submit(
+            self.render_jpegs, state, speech
         ).result()
-        return next_state, list(self.pool.map(self.encode, frames))
+        return next_state, jpegs
 
     def close(self) -> None:
         for _, conn in self.followers:

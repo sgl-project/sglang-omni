@@ -117,7 +117,7 @@ def cpu_autocast(monkeypatch) -> None:
 
 def render_chunks(
     model: LiveActModel, speeches: list[np.ndarray]
-) -> tuple[list[LiveActState], list[np.ndarray]]:
+) -> tuple[list[LiveActState], list[torch.Tensor]]:
     states = [model.first_state]
     videos = []
     for speech in speeches:
@@ -155,7 +155,7 @@ def test_a_session_starts_over_from_the_first_state(monkeypatch, prime):
     states, videos = render_chunks(model, speeches)
     again_states, again = render_chunks(model, speeches)
     for video, repeated in zip(videos, again, strict=True):
-        np.testing.assert_array_equal(repeated, video)
+        assert torch.equal(repeated, video)
     for state, repeated in zip(states, again_states, strict=True):
         assert torch.equal(repeated.generator_state, state.generator_state)
 
