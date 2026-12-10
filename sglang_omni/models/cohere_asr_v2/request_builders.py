@@ -220,6 +220,7 @@ def make_cohere_asr_v2_scheduler_adapters(
                 "asr_latency_s": engine_time_s,
                 "usage": {"engine_time_s": engine_time_s},
                 "modality": "text",
+                "finish_reason": data.finish_reason,
             },
         )
 
