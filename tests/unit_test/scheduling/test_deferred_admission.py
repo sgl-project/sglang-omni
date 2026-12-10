@@ -233,6 +233,16 @@ def test_admission_wake_timeout_bounds_unsignaled_wait() -> None:
     scheduler.hold("r2")
     scheduler.sleep_during_idle()
     assert len(scheduler.admission_wake_watched) == 1
+    # Once nothing waits, the watched futures are released.
+    import queue
+
+    scheduler.pending_request_admissions.clear()
+    scheduler.tp_size = 1
+    scheduler.inbox = queue.Queue()
+    scheduler.inbox.put("msg")
+    scheduler.sleep_during_idle()
+    assert scheduler.admission_wake_watched == {}
+    assert scheduler.idle_wait_message == "msg"
 
 
 def test_cohere_config_turns_admission_wake_on() -> None:

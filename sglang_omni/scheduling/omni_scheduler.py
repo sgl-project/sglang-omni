@@ -1919,7 +1919,8 @@ class OmniScheduler(Generic[RequestDataT]):
         return req_data
 
     def sleep_during_idle(self) -> None:
-        wake_event = self.admission_wake_event
+        # Schedulers built without __init__ (test doubles) carry no wake state and poll.
+        wake_event = getattr(self, "admission_wake_event", None)
         pending_futures: list[object] = []
         with self.request_admission_lock:
             request_admission_pending = bool(
@@ -1941,6 +1942,11 @@ class OmniScheduler(Generic[RequestDataT]):
             else:
                 self.wait_for_admission_wakeup(wake_event, pending_futures)
             return
+        else:
+            pass
+        if wake_event is not None and self.admission_wake_watched:
+            # Drop watched futures (and the encoder states they hold) once nothing waits.
+            self.admission_wake_watched.clear()
         else:
             pass
         if self.tp_size > 1 and not self.is_entry_rank:
