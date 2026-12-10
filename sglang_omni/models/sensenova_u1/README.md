@@ -20,9 +20,9 @@ sglang generate \
 
 The external package replaces the in-tree SenseNova pipeline registration while both implementations coexist. The package registers the model classes shipped under `sglang_omni.vendor.sensenova_u1`; it does not import SGLang's SenseNova model implementation. Keep the environment variable set for the launcher and all worker processes.
 
-## Two-device tensor parallelism
+## Tensor parallelism
 
-Serve SenseNova-U1.5-8B-MoT on two CUDA GPUs or two Ascend NPUs with the same command. Make both devices visible to the process.
+Use 1, 2, 4 or 8 devices for a single SenseNova-U1.5-8B-MoT replica. Set `tp_size` to the number of devices in `runtime_gpu_ids` and make those devices visible to the process. This example uses two CUDA GPUs or two Ascend NPUs.
 
 ```bash
 sgl-omni serve --model-path "$MODEL_PATH" \
@@ -30,7 +30,7 @@ sgl-omni serve --model-path "$MODEL_PATH" \
   --generation.factory.server_args_overrides.tp_size 2
 ```
 
-TP2 dispatches one request per batch (`batching_max_size=1`). A single request can still generate multiple images in sequence. Leave `use_fsdp_inference` disabled.
+A single request for multiple images generates them in sequence. Leave `use_fsdp_inference` disabled.
 
 Both `/v1/images/generations` and `/v1/images/edits` accept the Cache-DiT settings below.
 
@@ -119,7 +119,7 @@ With Cache-DiT on, a request is rejected with status 400 when its settings use a
 
 The cache stays mounted between requests. A request with the same settings and guidance branches refreshes it, a request with different ones mounts it again, and a request with Cache-DiT off removes it.
 
-On a single device with `batching_max_size` above 1, text-to-image requests with the same Cache-DiT switch and settings can share a batch, as in SGLang's other image pipelines. The cache then decides for the whole batch at each step whether to reuse the middle layers, so a request's output can depend on the requests batched with it.
+With `batching_max_size` above 1, text-to-image requests with the same Cache-DiT switch and settings can share a batch, as in SGLang's other image pipelines. The cache then decides for the whole batch at each step whether to reuse the middle layers, so a request's output can depend on the requests batched with it.
 
 ## Devices smaller than the checkpoint
 

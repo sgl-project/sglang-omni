@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise the native SenseNova worker on two CPU ranks."""
+"""Exercise the native SenseNova worker on CPU tensor-parallel ranks."""
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from sglang.multimodal_gen.runtime.distributed import (
     init_distributed_environment,
     initialize_model_parallel,
 )
+from sglang.multimodal_gen.runtime.managers.scheduler import Scheduler
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch, Req
 from sglang.multimodal_gen.runtime.server_args import ServerArgs, set_global_server_args
 from transformers import AutoTokenizer
@@ -32,9 +34,10 @@ from sglang_omni.vendor.sensenova_u1.image_edit import build_it2i_queries
 from sglang_omni.vendor.sensenova_u1.image_edit_memory import (
     estimate_it2i_prefix_memory_bytes,
 )
+from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
 from tests.unit_test.fixtures.sensenova import (
     mock_cpu_device_memory,
-    tiny_sensenova_model,
+    tiny_sensenova_config,
     tiny_sensenova_tokenizer,
     torch_fused_op_backend,
 )
@@ -89,7 +92,7 @@ def edit_budget(stage: SenseNovaU1GenerationStage) -> int:
     return estimate_it2i_prefix_memory_bytes(stage.model, lengths, (64, 64), sizes)
 
 
-def check_tp_generation(rank: int, checkpoint: Path) -> None:
+def check_tp_generation(rank: int, tp_size: int, checkpoint: Path) -> None:
     torch.set_num_threads(1)
     args = SimpleNamespace(
         model_path=str(checkpoint),
@@ -107,7 +110,8 @@ def check_tp_generation(rank: int, checkpoint: Path) -> None:
     with pytest.MonkeyPatch.context() as monkeypatch, torch_fused_op_backend():
         mock_cpu_device_memory(monkeypatch)
         reference = SenseNovaU1GenerationStage(
-            tiny_sensenova_model(2), AutoTokenizer.from_pretrained(checkpoint)
+            NEOChatModel.from_pretrained(checkpoint),
+            AutoTokenizer.from_pretrained(checkpoint),
         )
         expected_think, _ = generate(
             reference, args, edit=False, cache=True, seed=7, think_mode=True
@@ -129,14 +133,15 @@ def check_tp_generation(rank: int, checkpoint: Path) -> None:
             model_path=str(checkpoint),
             pipeline_class_name="SenseNovaU1Pipeline",
             pipeline_config=SenseNovaU1PipelineConfig(model_precision="fp32"),
-            num_gpus=2,
-            tp_size=2,
+            num_gpus=tp_size,
+            tp_size=tp_size,
+            batching_max_size=2,
             pin_cpu_memory=False,
         )
         set_global_server_args(args)
         monkeypatch.setenv("PYTORCH_ALLOC_CONF", "expandable_segments:False")
         init_distributed_environment(
-            world_size=2,
+            world_size=tp_size,
             rank=rank,
             local_rank=rank,
             distributed_init_method=(checkpoint / "rendezvous").as_uri(),
@@ -145,7 +150,9 @@ def check_tp_generation(rank: int, checkpoint: Path) -> None:
         )
         try:
             initialize_model_parallel(
-                tensor_parallel_degree=2, sequence_parallel_degree=1, backend="gloo"
+                tensor_parallel_degree=tp_size,
+                sequence_parallel_degree=1,
+                backend="gloo",
             )
             pipeline = SenseNovaU1Pipeline(str(checkpoint), args)
             stage = pipeline.get_stage("sensenova_u1_generation_stage")
@@ -155,7 +162,9 @@ def check_tp_generation(rank: int, checkpoint: Path) -> None:
             for name in ("gate_proj", "up_proj"):
                 local = getattr(mlp, name).weight
                 full = getattr(reference_mlp, name).weight
-                torch.testing.assert_close(local, full.chunk(2)[rank], rtol=0, atol=0)
+                torch.testing.assert_close(
+                    local, full.chunk(tp_size)[rank], rtol=0, atol=0
+                )
 
             budget = edit_budget(stage)
             assert budget < single_rank_budget
@@ -218,6 +227,25 @@ def check_tp_generation(rank: int, checkpoint: Path) -> None:
             torch.testing.assert_close(
                 second.output[0], next_image.output[0], rtol=2e-4, atol=2e-4
             )
+            scheduler = Scheduler.__new__(Scheduler)
+            scheduler.server_args = args
+            requests = []
+            for prompt, seed in (("a red apple", 7), ("word7", 8)):
+                options = replace(
+                    sampling, prompt=prompt, seed=seed, num_outputs_per_prompt=1
+                )
+                item = Req(sampling_params=options)
+                options.apply_request_extra(item)
+                requests.append(item)
+            merged = scheduler._try_merge_generation_reqs(
+                requests
+            )  # noqa: leading-underscore -- use the runtime request merge.
+            assert merged is not None
+            images = stage.forward(merged, args).output
+            for image, item in zip(images, requests, strict=True):
+                expected_image = reference.forward(item, args).output[0]
+                torch.testing.assert_close(image, expected_image, rtol=2e-4, atol=2e-4)
+
             think_result, _ = generate(
                 stage, args, edit=False, cache=True, seed=7, think_mode=True
             )
@@ -230,16 +258,24 @@ def check_tp_generation(rank: int, checkpoint: Path) -> None:
 
 
 @pytest.mark.skipif(not dist.is_gloo_available(), reason="requires Gloo")
-def test_two_rank_generation_and_editing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("tp_size", [2, 4, 8])
+def test_tensor_parallel_generation_and_editing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tp_size: int
 ) -> None:
     monkeypatch.setenv("SGLANG_DIFFUSION_PLATFORM_OVERRIDE", "cpu")
-    model = tiny_sensenova_model(2)
+    config = tiny_sensenova_config(num_hidden_layers=2)
+    config.llm_config.num_attention_heads = 16
+    config.llm_config.num_key_value_heads = 8
+    config.llm_config.hidden_size = 128
+    config.vision_config.llm_hidden_size = (config.llm_config.hidden_size,)
+    config.llm_config.vocab_size = 64
+    # note (Wes): This checkpoint emits one word before the think terminator on the last LM head shard.
+    torch.manual_seed(12)
+    model = NEOChatModel(config).eval()
     model.save_pretrained(tmp_path)
     tokenizer = tiny_sensenova_tokenizer()
-    # note (Wes): Put the think terminator on the second LM head shard to exercise the logits gather.
     vocab_size = model.config.llm_config.vocab_size
     tokenizer.add_tokens([f"word{i}" for i in range(len(tokenizer), vocab_size - 1)])
     tokenizer.add_tokens(["</think>"])
     tokenizer.save_pretrained(tmp_path)
-    mp.spawn(check_tp_generation, args=(tmp_path,), nprocs=2)
+    mp.spawn(check_tp_generation, args=(tp_size, tmp_path), nprocs=tp_size)

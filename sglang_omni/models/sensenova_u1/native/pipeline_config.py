@@ -142,21 +142,24 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
         return True
 
     def validate_server_args(self, server_args: ServerArgs) -> None:
-        is_tp2 = server_args.num_gpus == 2 and server_args.tp_size == 2
-        if server_args.num_gpus != 1 and not (is_tp2 and server_args.sp_degree == 1):
+        tp_size = server_args.tp_size
+        if (
+            tp_size not in (1, 2, 4, 8)
+            or server_args.num_gpus != tp_size
+            or server_args.dp_size != 1
+            or server_args.sp_degree != 1
+        ):
             raise ValueError(
-                "SenseNova supports a single device or num_gpus=2 with tp_size=2 and sp_degree=1."
-            )
-        elif is_tp2 and server_args.batching_max_size > 1:
-            raise ValueError(
-                "SenseNova TP2 requires --batching-max-size 1 for independent requests."
+                "SenseNova requires tp_size in (1, 2, 4, 8), num_gpus=tp_size, dp_size=1 and sp_degree=1."
             )
         elif (
-            is_tp2
+            tp_size > 1
             and server_args.is_arg_explicitly_set("use_fsdp_inference")
             and server_args.use_fsdp_inference
         ):
-            raise ValueError("SenseNova TP2 does not support --use-fsdp-inference.")
+            raise ValueError(
+                "Multi-device SenseNova TP does not support --use-fsdp-inference."
+            )
         else:
             pass
         if server_args.enable_torch_compile:

@@ -213,6 +213,9 @@ def test_npu_startup_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     ).pipeline_config_cls()
     server_args = SimpleNamespace(
         num_gpus=1,
+        tp_size=1,
+        dp_size=1,
+        sp_degree=1,
         enable_torch_compile=False,
         lora_path=None,
         is_arg_explicitly_set=lambda option: False,
@@ -275,12 +278,18 @@ def test_npu_startup_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("num_gpus", "overrides", "error"),
     [
-        (2, {"tp_size": 1}, "tp_size=2 and sp_degree=1"),
-        (2, {"sp_degree": 2}, "tp_size=2 and sp_degree=1"),
-        (2, {"batching_max_size": 2}, "--batching-max-size 1"),
-        (2, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
-        (2, {"use_fsdp_inference": False}, None),
         (1, {"batching_max_size": 2}, None),
+        (2, {"use_fsdp_inference": False}, None),
+        (4, {}, None),
+        (8, {}, None),
+        (3, {}, "tp_size in"),
+        (16, {}, "tp_size in"),
+        (4, {"tp_size": 2}, "num_gpus=tp_size"),
+        (4, {"dp_size": 2}, "dp_size=1"),
+        (4, {"sp_degree": 2}, "sp_degree=1"),
+        (2, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
+        (4, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
+        (8, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
     ],
 )
 def test_native_parallel_startup_options(
@@ -290,6 +299,7 @@ def test_native_parallel_startup_options(
     config = model_info.pipeline_config_cls()
     options = {
         "tp_size": num_gpus,
+        "dp_size": 1,
         "sp_degree": 1,
         "batching_max_size": 1,
         "use_fsdp_inference": False,
@@ -317,6 +327,9 @@ def test_offload_default_is_reset_but_explicit_request_is_rejected(
     ).pipeline_config_cls()
     server_args = SimpleNamespace(
         num_gpus=1,
+        tp_size=1,
+        dp_size=1,
+        sp_degree=1,
         dit_cpu_offload=True,
         enable_torch_compile=False,
         lora_path=None,
@@ -369,6 +382,9 @@ def test_worker_enables_expandable_segments_unless_configured(
     config.validate_server_args(
         SimpleNamespace(
             num_gpus=1,
+            tp_size=1,
+            dp_size=1,
+            sp_degree=1,
             enable_torch_compile=False,
             lora_path=None,
             is_arg_explicitly_set=lambda option: False,

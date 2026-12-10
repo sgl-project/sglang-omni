@@ -759,6 +759,9 @@ def test_invalid_server_settings_fail_startup(
         monkeypatch.setenv(variable, value)
     server_args = SimpleNamespace(
         num_gpus=1,
+        tp_size=1,
+        dp_size=1,
+        sp_degree=1,
         enable_torch_compile=False,
         lora_path=None,
         is_arg_explicitly_set=lambda option: False,
