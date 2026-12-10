@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tuned fused-MoE Triton configs for the Drama 3 experts on H100.
+"""Tuned fused-MoE Triton configs for the Drama 3 experts on H100 and RTX 4090.
 
 sglang has no config for this expert shape, so its kernel runs one 64-row tile
 that is mostly padding at Drama 3 token counts. The configs choose tiling only.
@@ -8,6 +8,8 @@ that is mostly padding at Drama 3 token counts. The configs choose tiling only.
 from __future__ import annotations
 
 import logging
+import os
+from functools import partial
 
 import triton
 from sglang.srt.layers.moe.moe_runner.triton_utils import fused_moe_triton_config
@@ -15,10 +17,12 @@ from sglang.srt.layers.moe.moe_runner.triton_utils import fused_moe_triton_confi
 logger = logging.getLogger(__name__)
 
 DEVICE_NAME = "NVIDIA H100 80GB HBM3"
+RTX_4090 = "NVIDIA GeForce RTX 4090"
 TRITON_VERSION = "3.8.0"
 # note (Wenyao Gao): (E, N, dtype, block_n, block_k) as sglang's get_moe_configs
 # receives them.
 EXPERT_SHAPE = (256, 512, "fp8_w8a8", 128, 128)
+RTX_4090_TP2_SHAPE = (256, 256, "fp8_w8a8", 128, 128)
 
 # note (Wenyao Gao): sglang's get_default_config for this shape, which does not
 # depend on M; token counts that were not tuned keep it.
@@ -70,6 +74,17 @@ CONFIGS = {
     **TUNED_CONFIGS,
 }
 
+# note (RobinWitch): Adjacent keys keep the nearest-tile lookup on the default from 17 rows onward. The two projections share the expert sort and its row tile.
+RTX_4090_TILE = {
+    "BLOCK_SIZE_M": 16,
+    "BLOCK_SIZE_N": 32,
+    "BLOCK_SIZE_K": 128,
+    "GROUP_SIZE_M": 1,
+    "num_warps": 2,
+}
+RTX_4090_UP = {16: {**RTX_4090_TILE, "num_stages": 4}, 17: DEFAULT_CONFIG}
+RTX_4090_DOWN = {16: {**RTX_4090_TILE, "num_stages": 2}, 17: DEFAULT_CONFIG}
+
 
 SGLANG_GET_MOE_CONFIGS = fused_moe_triton_config.get_moe_configs
 
@@ -82,17 +97,23 @@ def get_moe_configs(
     block_k: int | None = 0,
     per_channel_quant: bool = False,
     down_moe: bool = False,
+    *,
+    device_name: str,
 ) -> dict[int, dict[str, int]] | None:
-    """sglang's get_moe_configs, returning CONFIGS for the Drama 3 expert shape. A
-    down_moe lookup of that shape still reads sglang's files first; without a
-    down-projection file, sglang retries the up lookup here and also gets CONFIGS."""
+    """Keep the H100 down-projection fallback and tune each TP2 projection on RTX 4090."""
+    if device_name == RTX_4090:
+        expert_shape = RTX_4090_TP2_SHAPE
+        configs = RTX_4090_DOWN if down_moe else RTX_4090_UP
+    else:
+        expert_shape = EXPERT_SHAPE
+        configs = None if down_moe else CONFIGS
     if (
-        (E, N, dtype, block_n, block_k) == EXPERT_SHAPE
+        configs is not None
+        and (E, N, dtype, block_n, block_k) == expert_shape
         and not per_channel_quant
-        and not down_moe
         and not fused_moe_triton_config.get_exec().deterministic.enable_deterministic_inference
     ):
-        return CONFIGS
+        return configs
     else:
         return SGLANG_GET_MOE_CONFIGS(
             E,
@@ -106,16 +127,24 @@ def get_moe_configs(
 
 
 def install_tuned_moe_configs() -> None:
-    """Serve CONFIGS for the Drama 3 expert shape, down projection included, from
-    sglang's config lookup; other shapes, devices and Triton versions keep sglang's."""
+    """Install only on validated devices, respecting explicit RTX 4090 config directories."""
     device_name = fused_moe_triton_config.get_device_name()
-    if device_name != DEVICE_NAME or triton.__version__ != TRITON_VERSION:
+    if (
+        device_name not in (DEVICE_NAME, RTX_4090)
+        or triton.__version__ != TRITON_VERSION
+        or (device_name == RTX_4090 and "SGLANG_MOE_CONFIG_DIR" in os.environ)
+    ):
         logger.info(
             f"Drama 3 fused MoE: no tuned configs for {device_name} "
             f"under Triton {triton.__version__}"
         )
     else:
-        fused_moe_triton_config.get_moe_configs = get_moe_configs
+        fused_moe_triton_config.get_moe_configs = partial(
+            get_moe_configs, device_name=device_name
+        )
+        token_counts = (
+            "1-16 (TP2)" if device_name == RTX_4090 else sorted(TUNED_CONFIGS)
+        )
         logger.info(
-            f"Drama 3 fused MoE: tuned configs for token counts {sorted(TUNED_CONFIGS)}"
+            f"Drama 3 fused MoE: {device_name} tuned token counts {token_counts}"
         )
