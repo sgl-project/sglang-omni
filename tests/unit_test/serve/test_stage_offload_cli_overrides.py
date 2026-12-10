@@ -49,6 +49,7 @@ def test_auk_cli_enables_all_stages_and_preserves_default_config() -> None:
     config = AuKPipelineConfig(model_path="/models/auk")
     for stage in config.stages[1:]:
         stage.factory.device = "cuda"
+    config.stage_named("auk_engine").factory.enable_dit_cuda_graph = True
     result = apply_stage_offload_cli_overrides(
         config, stage_offload_components="conditioning,dit,vae"
     )
