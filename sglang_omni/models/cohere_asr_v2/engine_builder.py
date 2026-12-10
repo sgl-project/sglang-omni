@@ -17,6 +17,9 @@ from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     register_cohere_asr_v2_hf_config,
 )
 from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
+from sglang_omni.models.cohere_asr_v2.encoder_cuda_graph import (
+    CohereAsrV2EncoderCudaGraphRunner,
+)
 from sglang_omni.models.cohere_asr_v2.encoder_service import (
     CohereAsrV2PreLMEncoderService,
 )
@@ -53,12 +56,14 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         enable_pre_lm_encoder: bool,
         pre_lm_max_batch_size: int,
         pre_lm_max_batch_wait_ms: float,
+        enable_encoder_cuda_graph: bool,
     ) -> None:
         self.max_running_requests = max_running_requests
         self.stream_emit_interval_s = stream_emit_interval_s
         self.enable_pre_lm_encoder = enable_pre_lm_encoder
         self.pre_lm_max_batch_size = pre_lm_max_batch_size
         self.pre_lm_max_batch_wait_ms = pre_lm_max_batch_wait_ms
+        self.enable_encoder_cuda_graph = enable_encoder_cuda_graph
         self.audio_encoder_service: CohereAsrV2PreLMEncoderService | None = None
         self.context_length = 0
 
@@ -73,7 +78,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             GenerationConfig.from_pretrained(checkpoint_dir).max_length
         )
         feature_extractor = self.feature_extractor
-        longest_chunk_mel_frames = (
+        self.longest_chunk_mel_frames = (
             int(feature_extractor.max_audio_clip_s * feature_extractor.sampling_rate)
             // feature_extractor.hop_length
             + 1
@@ -81,7 +86,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         longest_chunk_encoder_frames = int(
             encoder_output_lengths(
                 self.hf_config.encoder_config,
-                torch.tensor([longest_chunk_mel_frames]),
+                torch.tensor([self.longest_chunk_mel_frames]),
             )[0]
         )
         self.context_length = longest_chunk_encoder_frames + self.decoder_max_length
@@ -92,15 +97,10 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
             "enable_torch_compile": False,
-            # note (0xjeffro): SGLang writes a request's encoder frames into the KV
-            # pool only in a prefill that starts at its first token, so a chunk may
-            # not end inside them.
             "chunked_prefill_size": 0,
             # note (0xjeffro): without chunking SGLang sizes its activation reserve
             # from this cap
             "max_prefill_tokens": 6144,
-            # note (0xjeffro): a cached prefix that covers only part of the encoder
-            # frames trips SGLang's whole-encoder assertion, as for Whisper.
             "disable_radix_cache": True,
             "sampling_backend": "pytorch",
             "dtype": dtype,
@@ -110,8 +110,6 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         if attention_backend is not None:
             defaults["attention_backend"] = attention_backend
         elif current_platform.is_cuda():
-            # note (0xjeffro): SGLang picks flashinfer for its own encoder-decoder
-            # model by architecture name; cross-attention graphs need it here too.
             defaults["attention_backend"] = "flashinfer"
         else:
             pass
@@ -125,6 +123,34 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             )
         else:
             pass
+
+    def setup_model_resources(
+        self,
+        model: CohereAsrV2ForConditionalGeneration,
+        server_args: ServerArgs,
+        *,
+        generation_cuda_graph_enabled: bool,
+    ) -> None:
+        if not self.enable_encoder_cuda_graph:
+            return
+        else:
+            pass
+        device = model.encoder_bridge.weight.device
+        graph_backend = current_platform.get_device_graph_backend(device)
+        if graph_backend is None:
+            logger.info(f"{self.model_name} encoder graphs are unavailable on {device}")
+        else:
+            model.encoder_graph_runner = CohereAsrV2EncoderCudaGraphRunner(
+                model.encoder,
+                model.encoder_bridge,
+                graph_backend=graph_backend,
+                max_batch_size=self.pre_lm_max_batch_size,
+                max_mel_frames=self.longest_chunk_mel_frames,
+            )
+            logger.info(
+                f"{self.model_name} encoder graphs enabled (captured per batch and "
+                f"length bucket on first use, max_batch={self.pre_lm_max_batch_size})"
+            )
 
     def setup_runtime_resources(
         self, model: CohereAsrV2ForConditionalGeneration, server_args: ServerArgs

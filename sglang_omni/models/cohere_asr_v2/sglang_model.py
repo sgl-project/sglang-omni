@@ -27,6 +27,9 @@ from sglang_omni.models.cohere_asr_v2.encoder import (
     CohereAsrV2FeedForward,
     encoder_output_lengths,
 )
+from sglang_omni.models.cohere_asr_v2.encoder_cuda_graph import (
+    CohereAsrV2EncoderCudaGraphRunner,
+)
 
 # Checkpoint key prefixes mapped onto this module tree, first match wins.
 CHECKPOINT_PREFIX_RENAMES = (
@@ -223,13 +226,16 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
         self.logits_processor = LogitsProcessor(config)
         self.start_layer = 0
         self.end_layer = 2 * config.decoder_config.num_hidden_layers
+        # Set by the engine builder once SGLang's own graphs are captured.
+        self.encoder_graph_runner: CohereAsrV2EncoderCudaGraphRunner | None = None
 
     def encode_audio(self, mel_features: list[torch.Tensor]) -> list[torch.Tensor]:
         """Encode [mel_frames, mel_bins] clips into one [frames, decoder_hidden] tensor each."""
         reference = self.encoder_bridge.weight
-        mel_lengths = torch.tensor(
-            [features.shape[0] for features in mel_features], device=reference.device
+        host_mel_lengths = torch.tensor(
+            [features.shape[0] for features in mel_features]
         )
+        mel_lengths = host_mel_lengths.to(reference.device)
         padded = pad_sequence(
             [
                 features.to(reference.device, reference.dtype)
@@ -237,8 +243,18 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
             ],
             batch_first=True,
         )
-        encoder_states = self.encoder_bridge(self.encoder(padded, mel_lengths))
-        frame_counts = encoder_output_lengths(self.config.encoder_config, mel_lengths)
+        encoder_states = (
+            None
+            if self.encoder_graph_runner is None
+            else self.encoder_graph_runner.encode(padded, mel_lengths)
+        )
+        if encoder_states is None:
+            encoder_states = self.encoder_bridge(self.encoder(padded, mel_lengths))
+        else:
+            pass
+        frame_counts = encoder_output_lengths(
+            self.config.encoder_config, host_mel_lengths
+        )
         return [
             encoder_states[row, :frame_count]
             for row, frame_count in enumerate(frame_counts.tolist())

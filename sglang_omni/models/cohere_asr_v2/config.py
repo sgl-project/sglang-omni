@@ -45,6 +45,7 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
                 enable_pre_lm_encoder=True,
                 pre_lm_max_batch_size=8,
                 pre_lm_max_batch_wait_ms=0.0,
+                enable_encoder_cuda_graph=True,
             ),
             gpu=0,
             terminal=True,

@@ -18,6 +18,7 @@ def create_sglang_cohere_asr_v2_executor(
     enable_pre_lm_encoder: bool,
     pre_lm_max_batch_size: int,
     pre_lm_max_batch_wait_ms: float,
+    enable_encoder_cuda_graph: bool,
     device: str | None = None,
     gpu_id: int | None = None,
     dtype: str = "bfloat16",
@@ -29,6 +30,7 @@ def create_sglang_cohere_asr_v2_executor(
         enable_pre_lm_encoder=enable_pre_lm_encoder,
         pre_lm_max_batch_size=pre_lm_max_batch_size,
         pre_lm_max_batch_wait_ms=pre_lm_max_batch_wait_ms,
+        enable_encoder_cuda_graph=enable_encoder_cuda_graph,
     ).build(
         model_path,
         device=device,
