@@ -83,6 +83,8 @@ SUPPORTED_LANGUAGES = frozenset(
 )
 AUTO_LANGUAGE_TOKEN = "<|unklang|>"
 PROMPT_PREFIX_TOKENS = ("▁", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>")
+# Every decoder prompt is the prefix, the transcript mode and the language token.
+DECODER_PROMPT_LENGTH = len(PROMPT_PREFIX_TOKENS) + 2
 # The served transcript mode until the API carries one.
 DEFAULT_TRANSCRIPT_MODE: TranscriptMode = "verbatim"
 

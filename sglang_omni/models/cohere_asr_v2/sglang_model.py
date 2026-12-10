@@ -194,8 +194,13 @@ class CohereAsrV2Decoder(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
+        input_embeds: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        hidden_states = self.embed_tokens(input_ids)
+        # A prefill graph replays this body from the embeddings the outer forward
+        # computed, so it takes them as an input.
+        hidden_states = (
+            self.embed_tokens(input_ids) if input_embeds is None else input_embeds
+        )
         for layer in self.layers:
             hidden_states = layer(hidden_states, positions, forward_batch)
         return self.final_norm(hidden_states)
@@ -228,6 +233,15 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
         self.end_layer = 2 * config.decoder_config.num_hidden_layers
         # Set by the engine builder once SGLang's own graphs are captured.
         self.encoder_graph_runner: CohereAsrV2EncoderCudaGraphRunner | None = None
+
+    @property
+    def language_model(self) -> CohereAsrV2Decoder:
+        """The decoder body, under the name SGLang's prefill graphs look it up by.
+
+        A property rather than a second child module keeps the decoder's
+        parameters under one name.
+        """
+        return self.decoder
 
     def encode_audio(self, mel_features: list[torch.Tensor]) -> list[torch.Tensor]:
         """Encode [mel_frames, mel_bins] clips into one [frames, decoder_hidden] tensor each."""
@@ -316,7 +330,12 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
             )
         else:
             pass
-        hidden_states = self.decoder(input_ids, positions, forward_batch)
+        hidden_states = self.decoder(
+            input_ids,
+            positions,
+            forward_batch,
+            input_embeds=self.decoder.embed_tokens(input_ids),
+        )
         return self.logits_processor(
             input_ids, hidden_states, self.lm_head, forward_batch
         )

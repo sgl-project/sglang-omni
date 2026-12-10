@@ -13,6 +13,7 @@ from transformers.models.cohere_asr.feature_extraction_cohere_asr import (
     CohereAsrFeatureExtractor,
 )
 
+from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     register_cohere_asr_v2_hf_config,
 )
@@ -23,7 +24,12 @@ from sglang_omni.models.cohere_asr_v2.encoder_cuda_graph import (
 from sglang_omni.models.cohere_asr_v2.encoder_service import (
     CohereAsrV2PreLMEncoderService,
 )
+from sglang_omni.models.cohere_asr_v2.prefill_cuda_graph import (
+    CohereAsrV2PrefillCudaGraphRunner,
+    prefill_graph_attention_layers,
+)
 from sglang_omni.models.cohere_asr_v2.request_builders import (
+    DECODER_PROMPT_LENGTH,
     CohereAsrV2RequestData,
     CohereAsrV2StreamOutputBuilder,
     make_cohere_asr_v2_scheduler_adapters,
@@ -38,15 +44,39 @@ from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
     SchedulerExtras,
 )
-from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
+from sglang_omni.scheduling.generation_batch_policy import (
+    CudaGraphBackend,
+    get_prefill_cuda_graph_backend,
+)
 from sglang_omni.scheduling.types import DeferredAdmission
 
 logger = logging.getLogger(__name__)
 
 
+def prefill_cuda_graph_token_buckets(
+    *, max_running_requests: int, max_prefill_tokens: int | None
+) -> list[int]:
+    """One prefill graph per admissible request count.
+
+    Every request prefills the same fixed-length decoder prompt, so a prefill
+    holds a whole multiple of that length and replays its own captured shape
+    without padding.
+    """
+    max_requests = (
+        max_running_requests
+        if max_prefill_tokens is None
+        else min(max_running_requests, max_prefill_tokens // DECODER_PROMPT_LENGTH)
+    )
+    return [
+        DECODER_PROMPT_LENGTH * request_count
+        for request_count in range(1, max(max_requests, 1) + 1)
+    ]
+
+
 class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
     model_name = "Cohere ASR v2"
     model_arch_override = "CohereAsrV2ForConditionalGeneration"
+    supports_breakable_prefill_cuda_graph = True
 
     def __init__(
         self,
@@ -58,6 +88,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         pre_lm_max_batch_wait_ms: float,
         enable_encoder_cuda_graph: bool,
         wake_on_admission_ready: bool = False,
+        enable_prefill_cuda_graph: bool = False,
         request_build_max_workers: int = 1,
         request_build_max_pending: int | None = None,
         early_request_builds: bool = False,
@@ -78,6 +109,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         self.pre_lm_max_batch_wait_ms = pre_lm_max_batch_wait_ms
         self.enable_encoder_cuda_graph = enable_encoder_cuda_graph
         self.wake_on_admission_ready = wake_on_admission_ready
+        self.enable_prefill_cuda_graph = enable_prefill_cuda_graph
         # Request builds (audio decode, resample, CPU log-mel) run on the scheduler
         # thread unless request_build_max_workers > 1 gives them a pool.
         self.request_build_max_workers = request_build_max_workers
@@ -136,7 +168,11 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             "disable_radix_cache": True,
             "sampling_backend": "pytorch",
             "dtype": dtype,
-            "cuda_graph_backend_prefill": CudaGraphBackend.DISABLED,
+            "cuda_graph_backend_prefill": (
+                CudaGraphBackend.BREAKABLE
+                if self.enable_prefill_cuda_graph
+                else CudaGraphBackend.DISABLED
+            ),
         }
         attention_backend = current_platform.get_encoder_decoder_attention_backend()
         if attention_backend is not None:
@@ -155,6 +191,43 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             )
         else:
             pass
+        if (
+            overrides.get("cuda_graph_backend_prefill") != CudaGraphBackend.BREAKABLE
+            or "cuda_graph_bs_prefill" in overrides
+        ):
+            return
+        else:
+            pass
+        max_prefill_tokens = overrides.get("max_prefill_tokens")
+        buckets = prefill_cuda_graph_token_buckets(
+            max_running_requests=int(overrides["max_running_requests"]),
+            max_prefill_tokens=(
+                None if max_prefill_tokens is None else int(max_prefill_tokens)
+            ),
+        )
+        overrides["cuda_graph_bs_prefill"] = buckets
+        overrides["cuda_graph_max_bs_prefill"] = buckets[-1]
+
+    def setup_model(
+        self,
+        *,
+        model_worker: ModelWorker,
+        checkpoint_dir: str,
+        device: str,
+        gpu_id: int,
+        server_args: ServerArgs,
+    ) -> None:
+        """Register the decoder's attention layers and runner for breakable prefill graphs."""
+        del checkpoint_dir, device, gpu_id
+        if get_prefill_cuda_graph_backend(server_args) != CudaGraphBackend.BREAKABLE:
+            return
+        else:
+            pass
+        sglang_runner = model_worker.model_runner
+        sglang_runner.extra_prefill_graph_attention_layers = (
+            prefill_graph_attention_layers(sglang_runner.model)
+        )
+        sglang_runner.prefill_graph_runner_class = CohereAsrV2PrefillCudaGraphRunner
 
     def setup_model_resources(
         self,
