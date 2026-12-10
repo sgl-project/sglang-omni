@@ -85,7 +85,7 @@ Set these under `stages.liveact` in `launch.yaml`, or on the command line as `--
 | `image` | required | none | The portrait; it is scaled to cover `width` x `height` and cropped around its center. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
 | `prompt` | `一个人在说话` | default | The text prompt, encoded once at start. |
-| `render_lead_ms` | `1600` | `2900` | How far past the current frame a reply starts, which gives its first chunk time to render. |
+| `render_lead_ms` | `1600` | `1200` | How far past the current frame a reply starts, which gives its first chunk time to render. |
 | `tail_ms` | `0` | `400` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
 | `width`, `height` | `416`, `720` | `416`, `720` | Output frame size, multiples of 16; the authors use 416x720 and 512x512. |
 | `gpu` | `0` | `2` | GPU of the stage process. |
@@ -93,7 +93,7 @@ Set these under `stages.liveact` in `launch.yaml`, or on the command line as `--
 | `fp8` | `true` | default | On H100, runs the transformer blocks' linear layers in FP8; `false` keeps them in bf16. |
 | `prime` | `true` | default | Runs the first block once on silence at start and starts every Session from it; `false` runs it on each Session's first chunk, as `generate.py` does. |
 
-The pipeline option `max_output_lead_ms` bounds how far ahead of real time a reply's audio is delivered and its chunks render; the stage renders a chunk from `render_lead_ms` before its first frame is due, so it raises the bound to the chunk plus `render_lead_ms` where it is less (4500 ms in the bundled profile, with `render_lead_ms` 2900). The `jpeg_frame` port advertises `reply_media_wait_ms = 1600 + 100 + render_lead_ms` (4600 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
+The pipeline option `max_output_lead_ms` bounds how far ahead of real time a reply's audio is delivered and its chunks render; the stage renders a chunk from `render_lead_ms` before its first frame is due, so it raises the bound to the chunk plus `render_lead_ms` where it is less (2800 ms in the bundled profile, with `render_lead_ms` 1200). The `jpeg_frame` port advertises `reply_media_wait_ms = 1600 + 100 + render_lead_ms` (2900 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
 
 ## Troubleshooting
 

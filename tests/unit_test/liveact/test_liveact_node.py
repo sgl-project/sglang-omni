@@ -97,7 +97,7 @@ def test_the_liveact_profile_is_the_inkling_profile_with_a_speech_video_node_on_
         720,
     )
     assert port.params["chunk_ms"] == 1600
-    assert port.params["reply_media_wait_ms"] == 1600 + 100 + 2900
+    assert port.params["reply_media_wait_ms"] == 1600 + 100 + 1200
 
 
 def test_only_the_streaming_cascade_offers_the_liveact_stage():

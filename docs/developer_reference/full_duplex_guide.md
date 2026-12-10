@@ -2017,7 +2017,7 @@ The stage runs SoulX-LiveAct (`Soul-AILab/LiveAct`, Apache-2.0) in its own proce
 | `fp8` | boolean | `true` | On H100, the transformer blocks' linear layers run in FP8. |
 | `prime` | boolean | `true` | The block that reads the portrait runs once at start, and every Session starts from it. |
 
-`qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` is the bundled profile; it runs the stage on GPUs 2 and 3 with `render_lead_ms: 2900`, above a chunk's render time, so a reply's first frame is rendered when it is due:
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` is the bundled profile; it runs the stage on GPUs 2 and 3 with `render_lead_ms: 1200`, above a chunk's render time, so a reply's first frame is rendered when it is due:
 
 ```bash
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact/launch.yaml \
