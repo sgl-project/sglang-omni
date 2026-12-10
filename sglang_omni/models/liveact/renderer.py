@@ -5,9 +5,13 @@ import io
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
+from multiprocessing.connection import Connection
+from multiprocessing.process import BaseProcess
 
 import numpy as np
 import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
 from PIL import Image
 
 from sglang_omni.models.liveact.model import (
@@ -33,6 +37,7 @@ from sglang_omni.models.speech_video_common.session import (
     SpeechVideoHooks,
 )
 from sglang_omni.scheduling.session import DEFAULT_MAX_CONCURRENCY, SessionScheduler
+from sglang_omni.utils.connection import find_available_port
 from sglang_omni.utils.device import device_guard, resolve_device_spec
 
 logger = logging.getLogger(__name__)
@@ -47,11 +52,68 @@ GEOMETRY = ChunkGeometry(
 JPEG_QUALITY = 80
 # Note (Junnan Li): A Session's first chunk runs a block that keeps the memory and its second one that updates it, so the warm-up runs both before the stage is ready.
 WARMUP_CHUNKS = 2
+# Note (Junnan Li): the memory follows the authors' two-GPU code, which splits a block's frames between two GPUs.
+MAX_GPUS = 2
+FOLLOWER_EXIT_TIMEOUT_S = 5.0
+
+
+def load_model(
+    device: torch.device,
+    group: dist.ProcessGroup | None,
+    image: str,
+    width: int,
+    height: int,
+    prompt: str,
+) -> LiveActModel:
+    with device_guard(device):
+        model = LiveActModel(
+            device,
+            Image.open(image),
+            width=width,
+            height=height,
+            prompt=prompt,
+            group=group,
+        )
+    return model
+
+
+def init_group(rank: int, world: int, port: int, device: torch.device) -> None:
+    torch.cuda.set_device(device)
+    dist.init_process_group(
+        "nccl",
+        init_method=f"tcp://127.0.0.1:{port}",
+        rank=rank,
+        world_size=world,
+        device_id=device,
+    )
+
+
+def follow(
+    rank: int,
+    world: int,
+    port: int,
+    gpu: int,
+    image: str,
+    width: int,
+    height: int,
+    prompt: str,
+    conn: Connection,
+) -> None:
+    device = torch.device("cuda", gpu)
+    init_group(rank, world, port, device)
+    model = load_model(device, dist.group.WORLD, image, width, height, prompt)
+    while (message := conn.recv()) is not None:
+        model.render(*message)
+    dist.destroy_process_group()
 
 
 class LiveActRenderer(ChunkRenderer):
-    def __init__(self, model: LiveActModel) -> None:
+    def __init__(
+        self, model: LiveActModel, followers: list[tuple[BaseProcess, Connection]]
+    ) -> None:
         self.model = model
+        # Note (Junnan Li): The other GPUs' processes run every chunk's steps with this one.
+        self.followers = followers
         self.geometry = GEOMETRY
         self.pool = ThreadPoolExecutor(max_workers=CHUNK_FRAMES)
         # Note (Junnan Li): A thread's first chunk on the GPU pays its setup, so every chunk runs on the one thread the warm-up primed.
@@ -70,10 +132,23 @@ class LiveActRenderer(ChunkRenderer):
         self, state: RendererState, speech: np.ndarray
     ) -> tuple[LiveActState, list[bytes]]:
         assert isinstance(state, LiveActState)
+        for _, conn in self.followers:
+            conn.send((state, speech))
         next_state, frames = self.device_thread.submit(
             self.model.render, state, speech
         ).result()
         return next_state, list(self.pool.map(self.encode, frames))
+
+    def close(self) -> None:
+        for _, conn in self.followers:
+            conn.send(None)
+        # Note (Junnan Li): A follower's destroy_process_group returns only once this one's has, so the group goes first.
+        if self.followers:
+            dist.destroy_process_group()
+        else:
+            pass
+        for process, _ in self.followers:
+            process.join(FOLLOWER_EXIT_TIMEOUT_S)
 
 
 def create_scheduler(
@@ -87,13 +162,34 @@ def create_scheduler(
     prompt: str = DEFAULT_PROMPT,
     render_lead_ms: float | None = None,
     tail_ms: float = 0.0,
+    runtime_gpu_ids: list[int] | None = None,
 ) -> SessionScheduler:
     device = torch.device(resolve_device_spec(None, gpu_id))
-    with device_guard(device):
-        model = LiveActModel(
-            device, Image.open(image), width=width, height=height, prompt=prompt
+    gpus = runtime_gpu_ids or [device.index]
+    if len(gpus) > MAX_GPUS:
+        raise ValueError(
+            f"the liveact stage runs on at most {MAX_GPUS} GPUs, not runtime_gpu_ids {gpus}"
         )
-    renderer = LiveActRenderer(model)
+    else:
+        pass
+    followers = []
+    if len(gpus) > 1:
+        port = find_available_port("127.0.0.1")
+        context = mp.get_context("spawn")
+        for rank, gpu in enumerate(gpus[1:], start=1):
+            parent, child = context.Pipe()
+            process = context.Process(
+                target=follow,
+                args=(rank, len(gpus), port, gpu, image, width, height, prompt, child),
+                daemon=True,
+            )
+            process.start()
+            followers.append((process, parent))
+        init_group(0, len(gpus), port, device)
+        model = load_model(device, dist.group.WORLD, image, width, height, prompt)
+    else:
+        model = load_model(device, None, image, width, height, prompt)
+    renderer = LiveActRenderer(model, followers)
     silence = np.zeros(GEOMETRY.window_samples, dtype=np.float32)
     state = renderer.create_state()
     for index in range(WARMUP_CHUNKS):
@@ -107,7 +203,7 @@ def create_scheduler(
         else:
             pass
     render_lead_ms = render_lead_or_chunk_ms(render_lead_ms)
-    return SessionScheduler(
+    scheduler = SessionScheduler(
         SpeechVideoHooks(
             renderer,
             speech_sample_rate_hz,
@@ -119,6 +215,13 @@ def create_scheduler(
         max_open_sessions=1,
         max_concurrency=DEFAULT_MAX_CONCURRENCY,
     )
+
+    def shutdown() -> None:
+        scheduler.release_sessions_on_scheduler_stop()
+        renderer.close()
+
+    scheduler.shutdown_callback = shutdown
+    return scheduler
 
 
 __all__ = ["GEOMETRY", "LiveActRenderer", "create_scheduler"]

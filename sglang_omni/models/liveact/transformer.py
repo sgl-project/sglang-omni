@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
 from einops import rearrange
@@ -57,6 +58,24 @@ def attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor
     ).transpose(1, 2)
 
 
+def sequence_to_heads(x: torch.Tensor, group: dist.ProcessGroup) -> torch.Tensor:
+    world = dist.get_world_size(group)
+    b, s, h, d = x.shape
+    x = x.reshape(b, s, world, h // world, d).permute(2, 0, 1, 3, 4).contiguous()
+    out = torch.empty_like(x)
+    dist.all_to_all_single(out, x, group=group)
+    return out.permute(1, 0, 2, 3, 4).reshape(b, world * s, h // world, d)
+
+
+def heads_to_sequence(x: torch.Tensor, group: dist.ProcessGroup) -> torch.Tensor:
+    world = dist.get_world_size(group)
+    b, s, h, d = x.shape
+    x = x.reshape(b, world, s // world, h, d).permute(1, 0, 2, 3, 4).contiguous()
+    out = torch.empty_like(x)
+    dist.all_to_all_single(out, x, group=group)
+    return out.permute(1, 2, 0, 3, 4).reshape(b, s // world, world * h, d)
+
+
 class RMSNorm(nn.Module):
     def __init__(self, dim: int, eps: float = 1e-5) -> None:
         super().__init__()
@@ -87,7 +106,14 @@ class LayerNorm(nn.LayerNorm):
 
 
 class SelfAttention(nn.Module):
-    def __init__(self, dim: int, num_heads: int, eps: float) -> None:
+    def __init__(
+        self,
+        dim: int,
+        num_heads: int,
+        eps: float,
+        group: dist.ProcessGroup | None,
+        rank: int,
+    ) -> None:
         super().__init__()
         self.num_heads = num_heads
         self.head_dim = dim // num_heads
@@ -103,16 +129,39 @@ class SelfAttention(nn.Module):
         self.memory_proj_v = nn.Conv1d(
             dim, dim, MEMORY_KERNEL, stride=MEMORY_KERNEL, groups=dim, bias=False
         )
+        self.group = group
+        self.rank = rank
 
     def compress(self, frames: torch.Tensor) -> torch.Tensor:
         b, n, h, c = frames.shape
+        channels = h * c
+        first = self.rank * channels
         # Note (Junnan Li): the authors compress values with memory_proj_k too, and the checkpoint was trained that way.
-        x = self.memory_proj_k(frames.view(b, n, h * c).transpose(1, 2))
+        x = F.conv1d(
+            frames.reshape(b, n, channels).transpose(1, 2),
+            self.memory_proj_k.weight[first : first + channels],
+            stride=MEMORY_KERNEL,
+            groups=channels,
+        )
         return x.view(b, h, c, n // MEMORY_KERNEL).permute(0, 3, 1, 2)
 
     def update_memory(self, cache: torch.Tensor, fs: int) -> None:
-        cache[:, 2 * fs : 3 * fs].copy_(self.compress(cache[:, 2 * fs : 7 * fs]))
-        cache[:, 3 * fs : 4 * fs].copy_(self.compress(cache[:, 7 * fs : 12 * fs]))
+        m = MEMORY_LATENTS * fs
+        if self.group is None:
+            cache[:, 2 * fs : 3 * fs].copy_(self.compress(cache[:, 2 * fs : 7 * fs]))
+            cache[:, 3 * fs : 4 * fs].copy_(self.compress(cache[:, 7 * fs : 12 * fs]))
+        else:
+            # Note (Junnan Li): the authors' two-GPU code splits the memory and the block between the GPUs by frames and compresses each GPU's own frames, so its memory differs from one GPU's.
+            low = self.compress(
+                torch.cat([cache[:, 2 * fs : 3 * fs], cache[:, m : m + 4 * fs]], dim=1)
+            )
+            high = self.compress(
+                torch.cat(
+                    [cache[:, 3 * fs : m], cache[:, m + 4 * fs : m + 6 * fs]], dim=1
+                )
+            )
+            cache[:, 2 * fs : 3 * fs].copy_(low)
+            cache[:, 3 * fs : 4 * fs].copy_(high)
         cache[:, 4 * fs : 6 * fs].copy_(cache[:, 12 * fs : 14 * fs])
 
     def forward(
@@ -129,6 +178,10 @@ class SelfAttention(nn.Module):
         q = self.norm_q(self.q(x)).view(b, s, n, d)
         k = self.norm_k(self.k(x)).view(b, s, n, d)
         v = self.v(x).view(b, s, n, d)
+        if self.group is not None:
+            q, k, v = (sequence_to_heads(t, self.group) for t in (q, k, v))
+        else:
+            pass
         k_cache, v_cache = cache["k"], cache["v"]
         fs = grid[1] * grid[2]
         if update_cache:
@@ -145,6 +198,10 @@ class SelfAttention(nn.Module):
         roped_q = rope_apply(q, grid, freqs, start // fs).type_as(v)
         roped_k = rope_apply(k_cache, grid, freqs, 0).type_as(v)
         out = attention(roped_q, roped_k[:, :end], v_cache[:, :end]).type_as(x)
+        if self.group is not None:
+            out = heads_to_sequence(out, self.group)
+        else:
+            pass
         return self.o(out.flatten(2))
 
 
@@ -203,11 +260,19 @@ class AudioAttention(nn.Module):
 
 class Block(nn.Module):
     def __init__(
-        self, dim: int, ffn_dim: int, num_heads: int, eps: float, audio_dim: int
+        self,
+        dim: int,
+        ffn_dim: int,
+        num_heads: int,
+        eps: float,
+        audio_dim: int,
+        group: dist.ProcessGroup | None,
+        rank: int,
     ) -> None:
         super().__init__()
+        self.rank = rank
         self.norm1 = LayerNorm(dim, eps)
-        self.self_attn = SelfAttention(dim, num_heads, eps)
+        self.self_attn = SelfAttention(dim, num_heads, eps, group, rank)
         self.norm3 = LayerNorm(dim, eps, elementwise_affine=True)
         self.cross_attn = CrossAttention(dim, num_heads, eps)
         self.norm2 = LayerNorm(dim, eps)
@@ -249,9 +314,12 @@ class Block(nn.Module):
         x = x + self.cross_attn(self.norm3(x), context)
         if not skip_audio:
             fs = grid[1] * grid[2]
-            x_a = self.audio_cross_attn(self.norm_x(x), audio, grid[0], start // fs)
+            frames = x.shape[1] // fs
+            x_a = self.audio_cross_attn(
+                self.norm_x(x), audio, frames, start // fs + self.rank * frames
+            )
             # Note (Junnan Li): the reference frame takes no speech.
-            if start == 0:
+            if start == 0 and self.rank == 0:
                 x_a[:, :fs] = 0
             else:
                 pass
@@ -332,8 +400,14 @@ class LiveActTransformer(nn.Module):
         vae_scale: int,
         text_dim: int = 4096,
         clip_dim: int = 1280,
+        group: dist.ProcessGroup | None = None,
     ) -> None:
         super().__init__()
+        self.group = group
+        if group is None:
+            self.rank, self.world = 0, 1
+        else:
+            self.rank, self.world = dist.get_rank(group), dist.get_world_size(group)
         self.dim = dim
         self.freq_dim = freq_dim
         self.out_dim = out_dim
@@ -351,7 +425,10 @@ class LiveActTransformer(nn.Module):
         )
         self.time_projection = nn.Sequential(nn.SiLU(), nn.Linear(dim, dim * 6))
         self.blocks = nn.ModuleList(
-            [Block(dim, ffn_dim, num_heads, eps, output_dim) for _ in range(num_layers)]
+            [
+                Block(dim, ffn_dim, num_heads, eps, output_dim, group, self.rank)
+                for _ in range(num_layers)
+            ]
         )
         self.head = Head(dim, out_dim, eps)
         self.img_emb = nn.Module()
@@ -433,6 +510,10 @@ class LiveActTransformer(nn.Module):
         )
         tokens = self.audio_proj(first, latter)
         audio = torch.concat(tokens.split(1), dim=2).to(x.dtype)
+        if self.group is not None:
+            x = x.chunk(self.world, dim=1)[self.rank]
+        else:
+            pass
         for index, block in enumerate(self.blocks):
             x = block(
                 x,
@@ -448,6 +529,12 @@ class LiveActTransformer(nn.Module):
                 skip_audio,
             )
         x = self.head(x, e)
+        if self.group is not None:
+            parts = [torch.empty_like(x) for _ in range(self.world)]
+            dist.all_gather(parts, x.contiguous(), group=self.group)
+            x = torch.cat(parts, dim=1)
+        else:
+            pass
         f, h, w = grid
         x = x[0, : f * h * w].view(f, h, w, *PATCH_SIZE, self.out_dim)
         x = torch.einsum("fhwpqrc->cfphqwr", x)

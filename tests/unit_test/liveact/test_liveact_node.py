@@ -86,8 +86,8 @@ def test_the_liveact_profile_is_the_inkling_profile_with_a_speech_video_node_on_
     assert (port.modality, port.format) == (VIDEO, JPEG_FRAME)
     assert (port.params["fps"], port.params["width"], port.params["height"]) == (
         20,
-        512,
-        512,
+        416,
+        720,
     )
     assert port.params["chunk_ms"] == 1600
     assert port.params["reply_media_wait_ms"] == 1600 + 100 + 2900

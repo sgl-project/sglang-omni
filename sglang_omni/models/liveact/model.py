@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.distributed as dist
 import torch.nn.functional as F
 from diffusers import AutoencoderKLWan
 from diffusers.loaders.single_file_utils import convert_wan_vae_to_diffusers
@@ -90,6 +91,7 @@ class LiveActModel:
         width: int,
         height: int,
         prompt: str,
+        group: dist.ProcessGroup | None = None,
     ) -> None:
         self.device = device
         self.width = width
@@ -120,7 +122,8 @@ class LiveActModel:
                         "context_tokens",
                         "vae_scale",
                     )
-                }
+                },
+                group=group,
             )
         expected = self.transformer.state_dict().keys()
         state = {}
@@ -169,12 +172,12 @@ class LiveActModel:
         )
         cache_tokens = self.frame_tokens * (MEMORY_LATENTS + BLOCK_LATENTS)
         self.decoder = StreamingDecoder(self.vae, self.latent_mean, self.latent_inv_std)
-        heads = config["num_heads"]
+        heads = config["num_heads"] // self.transformer.world
         self.cache = {
             step: {
                 layer: {
                     name: torch.zeros(
-                        [1, cache_tokens, heads, config["dim"] // heads],
+                        [1, cache_tokens, heads, config["dim"] // config["num_heads"]],
                         dtype=torch.bfloat16,
                         device=device,
                     )
@@ -263,7 +266,7 @@ class LiveActModel:
 
     def run_block(
         self, block: int, audio: torch.Tensor, update_cache: bool
-    ) -> torch.Tensor:
+    ) -> torch.Tensor | None:
         if block == 0:
             start, end = 0, MEMORY_LATENTS
         else:
@@ -293,6 +296,11 @@ class LiveActModel:
             x0 = latent - noise * (timestep[0] / 1000)
             after = self.timesteps[step + 1][0] / 1000
             latent = (1 - after) * x0 + self.randn(x0.shape) * after
+        # Note (Junnan Li): The first GPU decodes the frames.
+        if self.transformer.rank > 0:
+            return None
+        else:
+            pass
         return self.decoder.decode(latent, block == 0)
 
     @torch.no_grad()
