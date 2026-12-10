@@ -489,3 +489,82 @@ def test_windows_of_a_24_khz_reply_join_as_one_resampling_of_the_whole_reply():
     for start in range(0, 32000 - 3200, 3200):
         window = track.window(start, 3200)
         assert np.abs(window - reference[start : start + 3200]).max() < 1e-4
+
+
+def reply_start_hooks(renderer, tail_ms: float = 0.0) -> SpeechVideoHooks:
+    return SpeechVideoHooks(
+        renderer,
+        SPEECH_RATE_HZ,
+        render_lead_ms=80,
+        max_output_lead_ms=1000,
+        tail_ms=tail_ms,
+        start_chunk_at_reply=True,
+        clock=Clock(),
+    )
+
+
+def test_a_replys_first_chunk_starts_on_its_first_frame_when_the_chunk_is_longer_than_the_lead():
+    """With start_chunk_at_reply, the held frames up to a reply placed 80 ms past the cursor go out at once and its 200 ms chunks start at the reply."""
+    renderer = ScriptedRenderer()
+    hooks = reply_start_hooks(renderer)
+    session = Session(hooks)
+    try:
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(500, turn=1)
+        session.wait_outputs(17)
+        reply = hooks.sessions[session.identity].replies.replies[0]
+        assert reply.start == 280 * 16
+        assert session.timeline()[:17] == [(40 * k, None) for k in range(7)] + [
+            (280 + 40 * k, 1) for k in range(10)
+        ]
+        assert [chunk.payload for chunk in session.outputs[5:12]] == [b"", b""] + [
+            f"w1:{k}".encode() for k in range(5)
+        ]
+        first = renderer.windows[0]
+        assert not first[:1600].any()
+        assert np.allclose(first[1600 + 40 :], 0.5, atol=0.02)
+    finally:
+        stop(hooks, renderer)
+
+
+def replies_after_a_short_one(tail_ms: float) -> tuple[ScriptedRenderer, Session]:
+    """A 200 ms reply placed at 280 ms, then a long one that arrives while the first one's chunk renders and is placed at 560 ms, 80 ms past its end."""
+    renderer = ScriptedRenderer()
+    session = Session(reply_start_hooks(renderer, tail_ms))
+    renderer.gate.clear()
+    session.user(0)
+    session.wait_outputs(5)
+    session.speech(200, turn=1)
+    session.turn_done(1)
+    assert renderer.rendering.wait(WAIT_S)
+    session.speech(2000, turn=2)
+    renderer.gate.set()
+    session.wait_outputs(17)
+    return renderer, session
+
+
+def test_a_reply_after_a_silent_gap_starts_a_chunk_of_its_own():
+    renderer, session = replies_after_a_short_one(tail_ms=0)
+    try:
+        session.wait_outputs(19)
+        assert session.timeline()[12:19] == [(480, None), (520, None)] + [
+            (560 + 40 * k, 2) for k in range(5)
+        ]
+        assert [chunk.payload for chunk in session.outputs[12:19]] == [b"", b""] + [
+            f"w2:{k}".encode() for k in range(5)
+        ]
+    finally:
+        stop(session.hooks, renderer)
+
+
+def test_a_reply_within_the_tail_of_the_one_before_goes_on_in_its_chunk():
+    """The frames after a reply close its mouth, so a reply that starts within its tail is rendered in the chunk the tail starts."""
+    renderer, session = replies_after_a_short_one(tail_ms=200)
+    try:
+        assert session.timeline()[12:17] == [(480, 1), (520, 1)] + [
+            (560 + 40 * k, 2) for k in range(3)
+        ]
+        assert renderer.first_frames[:2] == [0, 5]
+    finally:
+        stop(session.hooks, renderer)
