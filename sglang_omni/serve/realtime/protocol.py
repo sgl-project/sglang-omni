@@ -32,6 +32,12 @@ from sglang_omni.serve.realtime.constants import (
 )
 from sglang_omni.serve.realtime.control import ControlEvent, Failure
 from sglang_omni.serve.realtime.g711 import G711StreamDecoder
+from sglang_omni.serve.realtime.g711_output import G711StreamEncoder
+from sglang_omni.serve.realtime.output import (
+    AudioDelta,
+    AudioFinished,
+    ResponseFinished,
+)
 from sglang_omni.serve.realtime.projection import project_control, project_output
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import (
@@ -117,12 +123,41 @@ class SharedRealtimeSession:
         await self.runtime.close(CLOSE_REASON_DISCONNECT)
 
     async def send(self) -> None:
+        output_encoders: dict[str, G711StreamEncoder] = {}
         async for envelope in self.runtime.outputs():
-            if isinstance(envelope.event, ControlEvent):
-                server_event = project_control(envelope.event)
+            event = envelope.event
+            if isinstance(event, ControlEvent):
+                server_event = project_control(event)
             else:
+                audio_payload = None
+                if isinstance(event, AudioDelta):
+                    output_format = self.runtime.granted.get("output_audio_format")
+                    g711_format = (
+                        G711_AUDIO_FORMATS.get(output_format["type"])
+                        if output_format
+                        else None
+                    )
+                    if g711_format is not None:
+                        encoder = output_encoders.get(event.response_id)
+                        if encoder is None:
+                            encoder = G711StreamEncoder(
+                                g711_format,
+                                self.runtime.capabilities.output_sample_rate_hz,
+                            )
+                            output_encoders[event.response_id] = encoder
+                        else:
+                            pass
+                        audio_payload = encoder.encode(event.pcm)
+                    else:
+                        pass
+                elif isinstance(event, (AudioFinished, ResponseFinished)):
+                    output_encoders.pop(event.response_id, None)
+                else:
+                    pass
                 server_event = project_output(
-                    envelope.event, output_modalities=envelope.output_modalities
+                    event,
+                    output_modalities=envelope.output_modalities,
+                    audio_payload=audio_payload,
                 )
             server_event["event_id"] = "evt_" + uuid.uuid4().hex
             if envelope.unit is not None:
@@ -145,7 +180,7 @@ class SharedRealtimeSession:
                 pass
             self.runtime.output_buffer.before_send(envelope)
             await self.websocket.send_text(json.dumps(server_event, allow_nan=False))
-            if not isinstance(envelope.event, ControlEvent):
+            if not isinstance(event, ControlEvent):
                 self.runtime.mark_activity()
             else:
                 pass

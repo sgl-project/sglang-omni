@@ -2,6 +2,7 @@
 """Wire formats and close reasons of shared realtime sessions."""
 
 G711_SAMPLE_RATE_HZ = 8000
+G711_OUTPUT_PCM_SAMPLE_RATES_HZ = (16000, 24000)
 G711_AUDIO_FORMATS = {
     "audio/pcma": "g711_alaw",
     "audio/pcmu": "g711_ulaw",

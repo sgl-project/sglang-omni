@@ -356,8 +356,18 @@ async def open_runtime(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("input_type", ["audio/pcma", "audio/pcmu"])
-async def test_adapter_receives_pcm_when_wire_input_is_g711(input_type: str) -> None:
+@pytest.mark.parametrize(
+    ("input_type", "input_rate", "output_type", "output_rate"),
+    [
+        ("audio/pcma", 8000, "audio/pcm", 24000),
+        ("audio/pcmu", 8000, "audio/pcm", 24000),
+        ("audio/pcm", 16000, "audio/pcmu", 8000),
+        ("audio/pcma", 8000, "audio/pcmu", 8000),
+    ],
+)
+async def test_adapter_receives_pcm_when_wire_formats_are_g711(
+    input_type: str, input_rate: int, output_type: str, output_rate: int
+) -> None:
     adapter_configs: list[SessionConfiguration] = []
 
     class PcmAdapter(GatedAdapter):
@@ -372,8 +382,8 @@ async def test_adapter_receives_pcm_when_wire_input_is_g711(input_type: str) -> 
 
     wire_config: SessionConfiguration = {
         "audio": {
-            "input": {"format": {"type": input_type, "rate": 8000}},
-            "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+            "input": {"format": {"type": input_type, "rate": input_rate}},
+            "output": {"format": {"type": output_type, "rate": output_rate}},
         }
     }
     capabilities = Capabilities(
@@ -387,6 +397,10 @@ async def test_adapter_receives_pcm_when_wire_input_is_g711(input_type: str) -> 
         assert (
             runtime.granted["input_audio_format"]
             == wire_config["audio"]["input"]["format"]
+        )
+        assert (
+            runtime.granted["output_audio_format"]
+            == wire_config["audio"]["output"]["format"]
         )
 
     assert [config["audio"] for config in adapter_configs] == [

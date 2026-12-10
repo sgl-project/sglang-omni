@@ -313,6 +313,7 @@ class SessionNegotiation:
             dict(type="audio/pcm", rate=self.capabilities.output_sample_rate_hz),
         )
         granted["input_audio_format"] = audio["input"]["format"]
+        granted["output_audio_format"] = audio["output"]["format"]
         session_type: SessionType = "realtime"
         candidate.update(
             {

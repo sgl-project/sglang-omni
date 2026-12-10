@@ -21,6 +21,7 @@ from sglang_omni.serve.realtime.constants import (
     CLOSE_REASON_SESSION_IDLE_TIMEOUT,
     CLOSE_REASON_SESSION_OPEN_TIMEOUT,
     G711_AUDIO_FORMATS,
+    G711_OUTPUT_PCM_SAMPLE_RATES_HZ,
     G711_SAMPLE_RATE_HZ,
 )
 from sglang_omni.serve.realtime.control import ControlEvent
@@ -194,15 +195,18 @@ class Capabilities:
     ) -> list[AudioFormat]:
         if direction == "input":
             sample_rate_hz = self.input_sample_rate_hz
+            supports_g711 = (
+                "audio" in self.input_modalities
+                and sample_rate_hz == DEFAULT_SAMPLE_RATE_HZ
+            )
         else:
             sample_rate_hz = self.output_sample_rate_hz
+            supports_g711 = (
+                "audio" in self.output_modalities
+                and sample_rate_hz in G711_OUTPUT_PCM_SAMPLE_RATES_HZ
+            )
         formats: list[AudioFormat] = [dict(type="audio/pcm", rate=sample_rate_hz)]
-        if (
-            direction == "input"
-            and self.interaction == "native"
-            and "audio" in self.input_modalities
-            and sample_rate_hz == DEFAULT_SAMPLE_RATE_HZ
-        ):
+        if self.interaction == "native" and supports_g711:
             formats.extend(
                 dict(type=format_type, rate=G711_SAMPLE_RATE_HZ)
                 for format_type in G711_AUDIO_FORMATS
@@ -244,6 +248,11 @@ class Capabilities:
         input_audio_formats = self.supported_audio_formats("input")
         if len(input_audio_formats) > 1:
             granted["input_audio_formats"] = input_audio_formats
+        else:
+            pass
+        output_audio_formats = self.supported_audio_formats("output")
+        if len(output_audio_formats) > 1:
+            granted["output_audio_formats"] = output_audio_formats
         else:
             pass
 

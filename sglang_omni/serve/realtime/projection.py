@@ -155,6 +155,7 @@ def project_output(
     event: OutputEvent,
     *,
     output_modalities: tuple[str, ...] | None = None,
+    audio_payload: bytes | None = None,
 ) -> ServerEvent:
     if isinstance(event, ResponseStarted):
         return dict(
@@ -218,7 +219,8 @@ def project_output(
             content_index=0,
         )
         if isinstance(event, AudioDelta):
-            server_event["delta"] = base64.b64encode(event.pcm).decode("ascii")
+            payload = event.pcm if audio_payload is None else audio_payload
+            server_event["delta"] = base64.b64encode(payload).decode("ascii")
         elif isinstance(event, TextDelta):
             server_event["delta"] = event.text
         elif isinstance(event, TextFinished) and (
