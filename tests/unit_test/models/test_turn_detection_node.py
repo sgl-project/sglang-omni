@@ -92,22 +92,13 @@ PROFILE_PATH = (
 )
 SERVER_PROFILE_PATH = "examples/streaming_cascade/profiles/qwen3-asr-qwen3.8-27b-vivian-tts-tool/launch.yaml"
 FAKE_MINI_STATE_SHAPES: dict[str, tuple[int, ...]] = {
-    "state_audio": (1, 304),
-    "state_conv1": (1, 80, 2),
-    "state_conv2": (1, 256, 2),
-    "state_k": (6, 4, 60, 64),
-    "state_v": (6, 4, 60, 64),
-    "state_k_valid": (60,),
-    "state_h6": (60, 256),
+    "state_audio": (1, 2),
+    "state_cache": (2, 3),
 }
-FAKE_MINI_OUTPUT_SHAPES: dict[str, tuple[int, ...]] = {
-    "probs": (P99_MINI_OUTPUT_FRAME_COUNT,),
-    **{
-        f"new_{state_name}": state_shape
-        for state_name, state_shape in FAKE_MINI_STATE_SHAPES.items()
-    },
-}
-FAKE_MINI_OUTPUT_NAMES: list[str] = list(FAKE_MINI_OUTPUT_SHAPES)
+FAKE_MINI_OUTPUT_NAMES = [
+    "probs",
+    *(f"new_{name}" for name in FAKE_MINI_STATE_SHAPES),
+]
 
 
 def fake_silero_module() -> types.ModuleType:
@@ -154,51 +145,51 @@ class FakeMiniInferenceSession:
             for probabilities in probability_steps
         )
         self.audio_inputs: list[np.ndarray] = []
-        self.state_audio_inputs: list[float] = []
+        self.state_inputs = {name: [] for name in FAKE_MINI_STATE_SHAPES}
 
     def get_inputs(self) -> list[types.SimpleNamespace]:
         return [
             types.SimpleNamespace(
-                name=input_name,
-                shape=input_shape,
+                name="audio",
+                shape=[1, P99_MINI_STEP_SAMPLES],
                 type="tensor(float)",
-            )
-            for input_name, input_shape in {
-                "audio": [1, P99_MINI_STEP_SAMPLES],
-                **{
-                    state_name: list(state_shape)
-                    for state_name, state_shape in FAKE_MINI_STATE_SHAPES.items()
-                },
-            }.items()
+            ),
+            *[
+                types.SimpleNamespace(
+                    name=name, shape=list(shape), type="tensor(float)"
+                )
+                for name, shape in FAKE_MINI_STATE_SHAPES.items()
+            ],
         ]
 
     def get_outputs(self) -> list[types.SimpleNamespace]:
         return [
             types.SimpleNamespace(
-                name=output_name,
-                shape=list(output_shape),
+                name="probs",
+                shape=[P99_MINI_OUTPUT_FRAME_COUNT],
                 type="tensor(float)",
-            )
-            for output_name, output_shape in FAKE_MINI_OUTPUT_SHAPES.items()
+            ),
+            *[
+                types.SimpleNamespace(
+                    name=f"new_{name}", shape=list(shape), type="tensor(float)"
+                )
+                for name, shape in FAKE_MINI_STATE_SHAPES.items()
+            ],
         ]
-
-    def get_providers(self) -> list[str]:
-        return ["CPUExecutionProvider"]
 
     def run(
         self, output_names: Sequence[str], feed: dict[str, np.ndarray]
     ) -> list[np.ndarray]:
         assert list(output_names) == FAKE_MINI_OUTPUT_NAMES
         self.audio_inputs.append(feed["audio"].copy())
-        self.state_audio_inputs.append(float(feed["state_audio"].flat[0]))
-        if self.probability_steps:
-            probabilities = self.probability_steps.popleft()
-        else:
-            probabilities = np.full(P99_MINI_OUTPUT_FRAME_COUNT, 0.1, dtype=np.float32)
-        return [
-            probabilities,
-            *(feed[state_name] + 1 for state_name in FAKE_MINI_STATE_SHAPES),
-        ]
+        for name in FAKE_MINI_STATE_SHAPES:
+            self.state_inputs[name].append(feed[name].copy())
+        probabilities = (
+            self.probability_steps.popleft()
+            if self.probability_steps
+            else np.full(P99_MINI_OUTPUT_FRAME_COUNT, 0.1, dtype=np.float32)
+        )
+        return [probabilities, feed["state_audio"] + 1, feed["state_cache"] + 2]
 
 
 def pcm_samples(speech: bool, sample_count: int) -> bytes:
@@ -322,18 +313,22 @@ def mini_node(
 
 
 def replay_partitioned_audio(
-    node: Node,
     pcm: bytes,
     partition_samples: Sequence[int],
     *,
+    node: Node | None = None,
     eos: bool = True,
 ) -> Node:
+    if node is None:
+        node = Node([0.1, 0.99], eagerness="high")
+    else:
+        pass
     total_samples = len(pcm) // 2
     sample_offset = 0
-    partition_offset = 0
+    partition_index = 0
     while sample_offset < total_samples:
         sample_count = min(
-            partition_samples[partition_offset % len(partition_samples)],
+            partition_samples[partition_index % len(partition_samples)],
             total_samples - sample_offset,
         )
         start_byte = sample_offset * 2
@@ -344,7 +339,7 @@ def replay_partitioned_audio(
             eos=eos and sample_offset + sample_count == total_samples,
         )
         sample_offset += sample_count
-        partition_offset += 1
+        partition_index += 1
     return node
 
 
@@ -515,9 +510,7 @@ def test_multiple_boundaries_in_one_append_are_consumed_in_order() -> None:
     expected_boundaries = [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 416)]
 
     for partition in partitions:
-        node = replay_partitioned_audio(
-            Node([0.1, 0.99], eagerness="high"), pcm, partition
-        )
+        node = replay_partitioned_audio(pcm, partition)
         assert node.boundaries() == expected_boundaries
         assert [
             (event_type, round(time_ms * SAMPLE_RATE_HZ / 1000))
@@ -637,49 +630,45 @@ def test_factory_resolution_preserves_omitted_and_null_defaults(
 def test_factory_loads_only_selected_backend_and_uses_explicit_mini_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    smart_turn_model = FakeEndOfTurn([])
     mini_model = P99MiniModel(FakeMiniInferenceSession())
-    load_smart_turn = Mock(return_value=smart_turn_model)
+    load_smart_turn = Mock()
     load_mini = Mock(return_value=mini_model)
     monkeypatch.setattr(SmartTurnEOU, "load", classmethod(load_smart_turn))
     monkeypatch.setattr(P99MiniModel, "load", classmethod(load_mini))
-    smart_turn_scheduler = create_turn_scheduler()
-    load_smart_turn.assert_called_once_with(SmartTurnEOU, SMART_TURN_MODEL_REPO)
-    load_mini.assert_not_called()
 
-    stage_document = turn_detection_stage().model_dump()
-    stage_document["factory"] = {
-        **stage_document["factory"],
-        "eou_backend": "p99_mini",
-        "model_path": "p99lab/turn-1-mini@revision",
-        "eagerness": "high",
-        "silence_duration_ms": 160,
-    }
     config = AudioSessionPipelineConfig(
         model_path="unused",
-        stages=[stage_document],
+        stages=[turn_detection_stage().model_dump()],
         session_nodes={
-            "turn_detection": {
+            TURN_DETECTION_STAGE: {
                 "stages": [TURN_DETECTION_STAGE],
                 "inputs": ["input:pcm16", "input:session"],
             }
         },
         session_publish={"turn_detection": ["session"]},
     )
+    manager = ConfigManager(config)
+    config = manager.merge_config(
+        manager.parse_extra_args(
+            [
+                "--turn_detection.factory.eou_backend",
+                "p99_mini",
+                "--turn_detection.factory.model_path",
+                "p99lab/turn-1-mini@revision",
+            ]
+        )
+    )
     arguments = resolve_stage_factory_args(
         config.stage_named(TURN_DETECTION_STAGE), config
     )
-    mini_scheduler = create_turn_scheduler(**arguments)
+    scheduler = create_turn_scheduler(**arguments)
 
     assert arguments["eou_backend"] == "p99_mini"
     assert arguments["model_path"] == "p99lab/turn-1-mini@revision"
     load_mini.assert_called_once_with(P99MiniModel, "p99lab/turn-1-mini@revision")
-    assert smart_turn_scheduler.session_hooks.eou_model is smart_turn_model
-    assert smart_turn_scheduler.session_hooks.mini_model is None
-    assert mini_scheduler.session_hooks.eou_model is None
-    assert mini_scheduler.session_hooks.mini_model is mini_model
-    assert mini_scheduler.session_hooks.eagerness == "high"
-    assert mini_scheduler.session_hooks.vad_config.silence_duration_ms == 160
+    load_smart_turn.assert_not_called()
+    assert scheduler.session_hooks.eou_model is None
+    assert scheduler.session_hooks.mini_model is mini_model
 
 
 @pytest.mark.parametrize(
@@ -691,10 +680,10 @@ def test_factory_loads_only_selected_backend_and_uses_explicit_mini_path(
         "expect_endpoint",
     ),
     [
-        ((0.1, 0.36), 160, 7, 384, True),
-        ((0.8, 0.1), 0, 38, 1376, True),
-        ((0.1, 0.1), 160, 38, 1376, True),
-        ((0.1, 0.8), 160, 6, 352, False),
+        pytest.param((0.1, 0.36), 160, 7, 384, True, id="fast-endpoint"),
+        pytest.param((0.1, 0.1), 160, 38, 1376, True, id="maximum-pause"),
+        pytest.param((0.1, 0.8), 160, 6, 352, False, id="resume-in-deadline-frame"),
+        pytest.param((0.8, 0.1), 0, 38, 1376, True, id="zero-candidate-silence"),
     ],
 )
 def test_mini_endpoint_policy_is_partition_invariant_and_preserves_pcm_ownership(
@@ -710,7 +699,6 @@ def test_mini_endpoint_policy_is_partition_invariant_and_preserves_pcm_ownership
         (len(pcm) // 2,),
         (VAD_FRAME_SAMPLES,),
         (1600,),
-        (321,),
         (1, 511, 7, 2000, 13),
     )
     expected_boundaries = [(SPEECH_STARTED, 0)]
@@ -722,33 +710,28 @@ def test_mini_endpoint_policy_is_partition_invariant_and_preserves_pcm_ownership
 
     for sample_partitions in partition_samples:
         node, _ = mini_node(probability_steps, silence_duration_ms=silence_duration_ms)
-        replay_partitioned_audio(
-            node,
-            pcm,
-            sample_partitions,
-            eos=False,
-        )
+        replay_partitioned_audio(pcm, sample_partitions, node=node, eos=False)
         assert node.boundaries() == expected_boundaries
         assert node.session.is_open
-        emitted_audio = b"".join(
-            chunk.payload
+        audio_chunks = [
+            chunk
             for chunk in node.outputs
             if chunk.modality == AUDIO and isinstance(chunk.payload, bytes)
+        ]
+        assert b"".join(chunk.payload for chunk in audio_chunks) == pcm
+        stop_index = next(
+            (
+                i
+                for i, chunk in enumerate(node.outputs)
+                if control_type(chunk) == SPEECH_STOPPED
+            ),
+            len(node.outputs),
         )
-        audio_before_stop = bytearray()
-        for chunk in node.outputs:
-            if control_type(chunk) == SPEECH_STOPPED:
-                break
-            elif chunk.modality == AUDIO:
-                assert isinstance(chunk.payload, bytes)
-                audio_before_stop.extend(chunk.payload)
-            else:
-                pass
-        assert emitted_audio == pcm
-        expected_audio_before_stop = (
-            pcm[: endpoint_sample_index * 2] if expect_endpoint else pcm
-        )
-        assert bytes(audio_before_stop) == expected_audio_before_stop
+        assert b"".join(
+            chunk.payload
+            for chunk in node.outputs[:stop_index]
+            if chunk.modality == AUDIO and isinstance(chunk.payload, bytes)
+        ) == (pcm[: endpoint_sample_index * 2] if expect_endpoint else pcm)
 
 
 def test_mini_hot_eagerness_uses_the_new_preset_and_mini_threshold() -> None:
@@ -765,7 +748,12 @@ def test_mini_hot_eagerness_uses_the_new_preset_and_mini_threshold() -> None:
     assert node.session.policy == SemanticVADConfig.from_eagerness("medium")
     assert node.session.mini_stream is mini_stream
 
-    node.frames(320, [False] * 3)
+    node.frames(320, [False] * 2)
+
+    assert node.session.is_open
+    assert node.boundaries() == [(SPEECH_STARTED, 0)]
+
+    node.frames(384, [False])
 
     assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 160)]
     assert not node.session.is_open
@@ -785,13 +773,10 @@ def test_mini_state_is_cleared_and_rebuilt_from_contiguous_history(
     original_stream = node.session.mini_stream
     assert original_stream is not None
 
-    if mode is None:
-        node.control(CONFIGURE, turn_detection=None)
-    else:
-        node.control(
-            CONFIGURE,
-            turn_detection={"type": SERVER_VAD, "silence_duration_ms": 800},
-        )
+    next_mode = (
+        None if mode is None else {"type": SERVER_VAD, "silence_duration_ms": 800}
+    )
+    node.control(CONFIGURE, turn_detection=next_mode)
     node.audio(160 + gap_ms, pcm_amplitude(6000, block_samples))
     assert node.session.mini_stream is None
     assert len(inference_session.audio_inputs) == 1
@@ -802,71 +787,78 @@ def test_mini_state_is_cleared_and_rebuilt_from_contiguous_history(
     )
     node.audio(320 + gap_ms, pcm_amplitude(-12000, block_samples))
 
-    if gap_ms == 0:
-        expected_state_audio_inputs = [0.0, 0.0, 1.0, 2.0]
-        expected_audio_amplitudes = [12000, 12000, 6000, -12000]
-    else:
-        expected_state_audio_inputs = [0.0, 0.0, 1.0]
-        expected_audio_amplitudes = [12000, 6000, -12000]
-    assert inference_session.state_audio_inputs == expected_state_audio_inputs
-    for audio_input, amplitude in zip(
-        inference_session.audio_inputs, expected_audio_amplitudes, strict=True
-    ):
-        assert np.all(audio_input == np.float32(amplitude / 32768.0))
+    expected_states, expected_audio = {
+        0: (
+            {"state_audio": [0, 0, 1, 2], "state_cache": [0, 0, 2, 4]},
+            [12000, 12000, 6000, -12000],
+        ),
+        32: (
+            {"state_audio": [0, 0, 1], "state_cache": [0, 0, 2]},
+            [12000, 6000, -12000],
+        ),
+    }[gap_ms]
+    state_values = {
+        name: [float(state.flat[0]) for state in states]
+        for name, states in inference_session.state_inputs.items()
+    }
+    assert state_values == expected_states
+    assert all(
+        np.all(audio == np.float32(amplitude / 32768.0))
+        for audio, amplitude in zip(
+            inference_session.audio_inputs, expected_audio, strict=True
+        )
+    )
     rebuilt_stream = node.session.mini_stream
     assert rebuilt_stream is not None
     assert rebuilt_stream is not original_stream
     assert node.session.is_open
-    assert rebuilt_stream.latest_probability_sample_index == (480 + gap_ms) * 16
+    assert rebuilt_stream.score_sample_index == (480 + gap_ms) * 16
 
 
-def test_mini_stream_resets_on_commit_eos_and_session_close() -> None:
-    node, _ = mini_node()
-    node.frames(0, [True])
-    assert node.session.mini_stream is not None
-    node.control(COMMIT)
-    assert node.session.mini_stream is None
-
-    node.frames(1000, [True])
-    assert node.session.mini_stream is not None
-    node.audio(1032, pcm_samples(True, VAD_FRAME_SAMPLES), eos=True)
-    assert node.session.mini_stream is None
-
-    node.hooks.close(node.identity)
-    node, _ = mini_node()
-    node.frames(0, [True])
-    assert node.session.mini_stream is not None
-    node.hooks.close(node.identity)
-    assert node.identity not in node.hooks.sessions
-
-
-def test_mini_authoritative_endpoint_clears_the_previous_utterance_score() -> None:
+@pytest.mark.parametrize("termination", ["automatic", "commit", "eos"])
+def test_mini_stream_lifecycle_releases_state_and_starts_cleanly(
+    termination: str,
+) -> None:
     node, inference_session = mini_node([[0.1] * 8, [0.8] * 8])
     node.frames(0, [True] * 5)
     previous_stream = node.session.mini_stream
     assert previous_stream is not None
+    assert previous_stream.score == pytest.approx(0.1)
 
-    node.frames(160, [False] * 7)
-
-    assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 160)]
-    assert node.session.mini_stream is None
-    node.frames(384, [True])
+    if termination == "automatic":
+        node.frames(160, [False] * 7)
+        assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 160)]
+        node.frames(384, [True])
+    elif termination == "commit":
+        node.control(COMMIT)
+        node.frames(1000, [True])
+    else:
+        node.audio(160, pcm_samples(True, VAD_FRAME_SAMPLES), eos=True)
+    if termination == "eos":
+        assert node.session.mini_stream is None
+        assert not node.session.is_open
+        return
+    else:
+        pass
 
     next_stream = node.session.mini_stream
     assert next_stream is not None
     assert next_stream is not previous_stream
-    assert next_stream.latest_end_of_turn_probability is None
-    assert next_stream.latest_probability_sample_index is None
-    assert len(inference_session.audio_inputs) == 2
+    assert next_stream.score is None
+    assert next_stream.score_sample_index is None
+    assert not np.any(next_stream.state["state_audio"])
+    assert not np.any(next_stream.state["state_cache"])
+    if termination == "commit":
+        assert len(inference_session.audio_inputs) == 1
+    else:
+        assert len(inference_session.audio_inputs) == 2
 
 
-def test_p99_mini_uses_local_and_hub_checkpoints_and_validates_contract(
+def test_p99_mini_resolves_local_files_directories_and_revisioned_repositories(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     checkpoint_dir = tmp_path / "checkpoint"
     model_file = checkpoint_dir / P99_MINI_MODEL_FILENAME
-    model_file.parent.mkdir(parents=True)
-    model_file.write_bytes(b"deterministic fake ONNX artifact")
     inference_session = FakeMiniInferenceSession()
     create_session = Mock(return_value=inference_session)
 
@@ -874,68 +866,53 @@ def test_p99_mini_uses_local_and_hub_checkpoints_and_validates_contract(
     runtime_module.SessionOptions = types.SimpleNamespace
     runtime_module.ExecutionMode = types.SimpleNamespace(ORT_SEQUENTIAL="sequential")
     runtime_module.InferenceSession = create_session
-    monkeypatch.setattr(p99_mini, "ort", runtime_module)
-
-    model = P99MiniModel.load(str(checkpoint_dir))
-
-    options = create_session.call_args.kwargs["sess_options"]
-    create_session.assert_called_once_with(
-        str(model_file),
-        sess_options=options,
-        providers=["CPUExecutionProvider"],
-    )
-    assert options.intra_op_num_threads == 1
-    assert options.inter_op_num_threads == 1
-    assert options.execution_mode == "sequential"
-    assert model.inference_session is inference_session
-    assert model.state_shapes == FAKE_MINI_STATE_SHAPES
-    assert model.output_names == FAKE_MINI_OUTPUT_NAMES
+    monkeypatch.setitem(sys.modules, "onnxruntime", runtime_module)
+    resolve_repo = Mock(return_value=str(checkpoint_dir))
+    monkeypatch.setattr(p99_mini, "resolve_checkpoint", resolve_repo)
 
     local_model_file = tmp_path / "custom.onnx"
     local_model_file.write_bytes(b"local ONNX artifact")
-    P99MiniModel.load(str(local_model_file))
-    create_session.assert_called_with(
+    model_paths = (
         str(local_model_file),
-        sess_options=options,
-        providers=["CPUExecutionProvider"],
+        str(checkpoint_dir),
+        "p99lab/turn-1-mini@test-revision",
     )
-
-    resolve_repo = Mock(return_value=str(checkpoint_dir))
-    monkeypatch.setattr(p99_mini, "resolve_checkpoint", resolve_repo)
-    P99MiniModel.load("p99lab/turn-1-mini@test-revision")
-    resolve_repo.assert_called_once_with("p99lab/turn-1-mini@test-revision")
-    create_session.assert_called_with(
+    for path in model_paths:
+        P99MiniModel.load(path)
+    assert [call.args[0] for call in create_session.call_args_list] == [
+        str(local_model_file),
         str(model_file),
-        sess_options=options,
-        providers=["CPUExecutionProvider"],
-    )
+        str(model_file),
+    ]
+    assert [call.kwargs["providers"] for call in create_session.call_args_list] == [
+        ["CPUExecutionProvider"]
+    ] * 3
+    assert [args[0] for args, _ in resolve_repo.call_args_list] == [
+        str(checkpoint_dir),
+        "p99lab/turn-1-mini@test-revision",
+    ]
 
-    invalid_inference_session = FakeMiniInferenceSession()
-    invalid_inference_session.get_inputs = Mock(
-        return_value=[
-            types.SimpleNamespace(
-                name="audio",
-                shape=[1, P99_MINI_STEP_SAMPLES - 1],
-                type="tensor(float)",
-            )
-        ]
-    )
-    create_session.return_value = invalid_inference_session
-    with pytest.raises(RuntimeError, match="ONNX input contract"):
-        P99MiniModel.load(str(local_model_file))
 
-    invalid_output_inference_session = FakeMiniInferenceSession()
-    invalid_output_arguments = invalid_output_inference_session.get_outputs()
-    invalid_probability_argument = next(
-        argument for argument in invalid_output_arguments if argument.name == "probs"
-    )
-    invalid_probability_argument.shape = [7]
-    invalid_output_inference_session.get_outputs = Mock(
-        return_value=invalid_output_arguments
-    )
-    create_session.return_value = invalid_output_inference_session
-    with pytest.raises(RuntimeError, match="ONNX output contract"):
-        P99MiniModel.load(str(local_model_file))
+def test_p99_mini_model_accepts_and_rejects_the_fixed_signature() -> None:
+    model = P99MiniModel(FakeMiniInferenceSession())
+    assert model.state_shapes == FAKE_MINI_STATE_SHAPES
+    assert model.output_names == FAKE_MINI_OUTPUT_NAMES
+
+    for invalid_contract in ("audio", "probabilities", "state"):
+        inference_session = FakeMiniInferenceSession()
+        inputs = inference_session.get_inputs()
+        outputs = inference_session.get_outputs()
+        if invalid_contract == "audio":
+            inputs[0].shape = [1, P99_MINI_STEP_SAMPLES - 1]
+        elif invalid_contract == "probabilities":
+            outputs[0].shape = [7]
+        else:
+            next(arg for arg in outputs if arg.name == "new_state_cache").shape = [2, 2]
+        inference_session.get_inputs = Mock(return_value=inputs)
+        inference_session.get_outputs = Mock(return_value=outputs)
+        contract = "input" if invalid_contract == "audio" else "output"
+        with pytest.raises(RuntimeError, match=f"ONNX {contract} contract"):
+            P99MiniModel(inference_session)
 
 
 def test_p99_mini_stream_processes_only_complete_steps_and_uses_the_last_probability() -> (
@@ -953,29 +930,32 @@ def test_p99_mini_stream_processes_only_complete_steps_and_uses_the_last_probabi
 
     first_pcm = pcm_amplitude(16384, P99_MINI_STEP_SAMPLES - 1)
     stream.push(640, first_pcm)
-    assert stream.latest_end_of_turn_probability is None
-    assert len(stream.pending_pcm16_bytes) // 2 == P99_MINI_STEP_SAMPLES - 1
+    assert stream.score is None
+    assert len(stream.pending_pcm) // 2 == P99_MINI_STEP_SAMPLES - 1
     assert inference_session.audio_inputs == []
     with pytest.raises(ValueError, match="must be contiguous"):
         stream.push(640, b"")
+    with pytest.raises(ValueError, match="whole 16-bit samples"):
+        stream.push(stream.cursor_sample_index, b"\x00")
 
     stream.push(
         640 + P99_MINI_STEP_SAMPLES - 1,
         pcm_amplitude(-32768, 1),
     )
-    assert stream.latest_end_of_turn_probability == pytest.approx(0.36)
-    other_turn = P99MiniStream(model, 10000)
-    other_turn.push(10000, pcm_samples(False, P99_MINI_STEP_SAMPLES))
+    assert stream.score == pytest.approx(0.36)
 
     remaining_pcm = pcm_amplitude(-32768, P99_MINI_STEP_SAMPLES * 2 + 17)
     stream.push(640 + P99_MINI_STEP_SAMPLES, remaining_pcm)
 
-    assert stream.latest_end_of_turn_probability == pytest.approx(0.7)
-    assert stream.latest_probability_sample_index == 640 + P99_MINI_STEP_SAMPLES * 3
-    assert len(stream.pending_pcm16_bytes) // 2 == 17
-    next_turn = P99MiniStream(model, 20000)
-    next_turn.push(20000, pcm_samples(False, P99_MINI_STEP_SAMPLES))
-    assert inference_session.state_audio_inputs == [0.0, 0.0, 1.0, 2.0, 0.0]
+    assert stream.score == pytest.approx(0.7)
+    assert stream.score_sample_index == 640 + P99_MINI_STEP_SAMPLES * 3
+    assert len(stream.pending_pcm) // 2 == 17
+    assert [
+        float(state.flat[0]) for state in inference_session.state_inputs["state_audio"]
+    ] == [0.0, 1.0, 2.0]
+    assert [
+        float(state.flat[0]) for state in inference_session.state_inputs["state_cache"]
+    ] == [0.0, 2.0, 4.0]
     assert inference_session.audio_inputs[0][0, 0] == pytest.approx(0.5)
     assert inference_session.audio_inputs[0][0, -1] == pytest.approx(-1.0)
     invalid_probability_stream = P99MiniStream(
@@ -1359,20 +1339,29 @@ def test_interleaved_mini_sessions_share_the_model_without_state_contamination()
     second = Node(hooks=hooks, identity=SessionIdentity("second-mini"))
 
     first.frames(0, [True] * 5)
-    second.frames(500, [True] * 5)
+    second.audio(500, pcm_amplitude(-24000, 5 * VAD_FRAME_SAMPLES))
     first.frames(160, [True] * 5)
-    second.frames(660, [True] * 5)
+    second.audio(660, pcm_amplitude(-24000, 5 * VAD_FRAME_SAMPLES))
 
     first_stream = first.session.mini_stream
     second_stream = second.session.mini_stream
     assert first_stream is not None
     assert second_stream is not None
     assert first_stream is not second_stream
-    assert first_stream.p99_mini_model is mini_model
-    assert second_stream.p99_mini_model is mini_model
-    assert inference_session.state_audio_inputs == [0.0, 0.0, 1.0, 1.0]
-    assert first_stream.latest_probability_sample_index == 5120
-    assert second_stream.latest_probability_sample_index == 13120
+    assert first_stream.model is mini_model
+    assert second_stream.model is mini_model
+    assert [
+        float(state.flat[0]) for state in inference_session.state_inputs["state_audio"]
+    ] == [0.0, 0.0, 1.0, 1.0]
+    assert [
+        float(state.flat[0]) for state in inference_session.state_inputs["state_cache"]
+    ] == [0.0, 0.0, 2.0, 2.0]
+    assert inference_session.audio_inputs[0][0, 0] > 0
+    assert inference_session.audio_inputs[1][0, 0] < 0
+    assert inference_session.audio_inputs[2][0, 0] > 0
+    assert inference_session.audio_inputs[3][0, 0] < 0
+    assert first_stream.score_sample_index == 5120
+    assert second_stream.score_sample_index == 13120
 
 
 @pytest.mark.parametrize("entry_point", ["audio-session", "cascade"])

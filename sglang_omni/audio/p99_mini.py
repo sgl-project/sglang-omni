@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
-import onnxruntime as ort
 
 from sglang_omni.utils.checkpoint import resolve_checkpoint
+
+if TYPE_CHECKING:
+    import onnxruntime as ort
+else:
+    pass
 
 P99_MINI_MODEL_FILENAME: str = "onnx/turn-1-mini.step.onnx"
 P99_MINI_STEP_SAMPLES: int = 2560
@@ -21,76 +25,54 @@ class P99MiniModel:
     """One shared CPU session that creates isolated recurrent streams."""
 
     def __init__(self, inference_session: ort.InferenceSession) -> None:
-        self.inference_session: ort.InferenceSession = inference_session
-        input_arguments = {
-            argument.name: argument for argument in inference_session.get_inputs()
+        self.inference_session = inference_session
+        inputs = {
+            argument.name: (tuple(argument.shape or ()), argument.type)
+            for argument in inference_session.get_inputs()
         }
-        output_arguments = {
-            argument.name: argument for argument in inference_session.get_outputs()
-        }
-        audio_argument = input_arguments.get("audio")
-        state_arguments = {
-            name: argument
-            for name, argument in input_arguments.items()
-            if name != "audio"
-        }
-        state_shapes_are_fixed = bool(state_arguments) and all(
-            name.startswith("state_")
-            and argument.type == "tensor(float)"
-            and bool(argument.shape)
-            and all(
-                isinstance(dimension, int) and dimension > 0
-                for dimension in argument.shape
+        audio = inputs.pop("audio", None)
+        if (
+            audio != ((1, P99_MINI_STEP_SAMPLES), "tensor(float)")
+            or not inputs
+            or any(
+                not name.startswith("state_")
+                or dtype != "tensor(float)"
+                or not shape
+                or any(
+                    not isinstance(dimension, int) or dimension <= 0
+                    for dimension in shape
+                )
+                for name, (shape, dtype) in inputs.items()
             )
-            for name, argument in state_arguments.items()
-        )
-        input_contract_matches = (
-            audio_argument is not None
-            and tuple(audio_argument.shape) == (1, P99_MINI_STEP_SAMPLES)
-            and audio_argument.type == "tensor(float)"
-            and state_shapes_are_fixed
-        )
-        if not input_contract_matches:
+        ):
             raise RuntimeError("Unexpected p99 Mini ONNX input contract")
         else:
             pass
-        state_shapes = {
-            name: tuple(int(dimension) for dimension in argument.shape)
-            for name, argument in state_arguments.items()
+        self.state_shapes = {name: shape for name, (shape, _) in inputs.items()}
+        expected_outputs = {
+            "probs": (
+                (P99_MINI_OUTPUT_FRAME_COUNT,),
+                "tensor(float)",
+            ),
+            **{
+                f"new_{name}": (shape, "tensor(float)")
+                for name, shape in self.state_shapes.items()
+            },
         }
-        expected_output_names = {
-            "probs",
-            *(f"new_{state_name}" for state_name in state_shapes),
+        outputs = {
+            argument.name: (tuple(argument.shape or ()), argument.type)
+            for argument in inference_session.get_outputs()
         }
-        probability_argument = output_arguments.get("probs")
-        output_contract_matches = (
-            set(output_arguments) == expected_output_names
-            and probability_argument is not None
-            and tuple(probability_argument.shape) == (P99_MINI_OUTPUT_FRAME_COUNT,)
-            and probability_argument.type == "tensor(float)"
-            and all(
-                tuple(output_arguments[f"new_{state_name}"].shape) == state_shape
-                and output_arguments[f"new_{state_name}"].type == "tensor(float)"
-                for state_name, state_shape in state_shapes.items()
-            )
-        )
-        if not output_contract_matches:
+        if outputs != expected_outputs:
             raise RuntimeError("Unexpected p99 Mini ONNX output contract")
         else:
             pass
-        if inference_session.get_providers() != ["CPUExecutionProvider"]:
-            raise RuntimeError("p99 Mini must use CPUExecutionProvider")
-        else:
-            pass
-
-        self.state_shapes: dict[str, tuple[int, ...]] = state_shapes
-        self.output_names: list[str] = [
-            "probs",
-            *(f"new_{state_name}" for state_name in self.state_shapes),
-        ]
+        self.output_names = list(expected_outputs)
 
     @classmethod
     def load(cls, model_path: str) -> P99MiniModel:
+        import onnxruntime as ort
+
         path = Path(model_path).expanduser()
         if path.is_file():
             onnx_path = path
@@ -112,74 +94,60 @@ class P99MiniModel:
 class P99MiniStream:
     """One turn's PCM buffer, recurrent state, and latest causal score."""
 
-    def __init__(self, p99_mini_model: P99MiniModel, start_sample_index: int) -> None:
-        self.p99_mini_model: P99MiniModel = p99_mini_model
-        self.cursor_sample_index: int = start_sample_index
-        self.pending_pcm16_bytes: bytearray = bytearray()
-        self.state_input_arrays: dict[str, np.ndarray] = {
-            state_name: np.zeros(state_shape, dtype=np.float32)
-            for state_name, state_shape in self.p99_mini_model.state_shapes.items()
+    def __init__(self, model: P99MiniModel, start_sample_index: int) -> None:
+        self.model = model
+        self.cursor_sample_index = start_sample_index
+        self.pending_pcm = bytearray()
+        self.state = {
+            name: np.zeros(shape, dtype=np.float32)
+            for name, shape in self.model.state_shapes.items()
         }
-        self.latest_end_of_turn_probability: float | None = None
-        self.latest_probability_sample_index: int | None = None
+        self.score: float | None = None
+        self.score_sample_index: int | None = None
 
-    def push(self, start_sample_index: int, pcm16_audio: bytes) -> None:
+    def push(self, start_sample_index: int, pcm16: bytes) -> None:
         if start_sample_index != self.cursor_sample_index:
             raise ValueError("p99 Mini PCM must be contiguous within a turn")
         else:
             pass
-        if len(pcm16_audio) % 2:
+        if len(pcm16) % 2:
             raise ValueError("p99 Mini PCM must contain whole 16-bit samples")
         else:
             pass
 
-        self.pending_pcm16_bytes.extend(pcm16_audio)
-        self.cursor_sample_index += len(pcm16_audio) // 2
+        self.pending_pcm.extend(pcm16)
+        self.cursor_sample_index += len(pcm16) // 2
         consumed_byte_count = 0
-        while (
-            len(self.pending_pcm16_bytes) - consumed_byte_count >= P99_MINI_STEP_BYTES
-        ):
+        while len(self.pending_pcm) - consumed_byte_count >= P99_MINI_STEP_BYTES:
             audio_step = (
                 np.frombuffer(
-                    self.pending_pcm16_bytes,
+                    self.pending_pcm,
                     dtype="<i2",
                     count=P99_MINI_STEP_SAMPLES,
                     offset=consumed_byte_count,
                 ).astype(np.float32)
                 / 32768.0
             )
-            inference_outputs = self.p99_mini_model.inference_session.run(
-                self.p99_mini_model.output_names,
+            outputs = self.model.inference_session.run(
+                self.model.output_names,
                 {
                     "audio": audio_step.reshape(1, P99_MINI_STEP_SAMPLES),
-                    **self.state_input_arrays,
+                    **self.state,
                 },
             )
-            end_of_turn_probability = float(inference_outputs[0].reshape(-1)[-1])
-            if (
-                not math.isfinite(end_of_turn_probability)
-                or not 0.0 <= end_of_turn_probability <= 1.0
-            ):
-                raise RuntimeError(
-                    "p99 Mini returned invalid probability: "
-                    f"{end_of_turn_probability}"
-                )
+            score = float(outputs[0].reshape(-1)[-1])
+            if not 0.0 <= score <= 1.0:
+                raise RuntimeError(f"p99 Mini returned invalid probability: {score}")
             else:
                 pass
-            self.state_input_arrays = dict(
-                zip(
-                    self.p99_mini_model.state_shapes,
-                    inference_outputs[1:],
-                    strict=True,
-                )
-            )
+            self.state = dict(zip(self.model.state_shapes, outputs[1:], strict=True))
             consumed_byte_count += P99_MINI_STEP_BYTES
-            self.latest_end_of_turn_probability = end_of_turn_probability
-            self.latest_probability_sample_index = (
+            self.score = score
+            self.score_sample_index = (
                 self.cursor_sample_index
-                - (len(self.pending_pcm16_bytes) - consumed_byte_count) // 2
+                - (len(self.pending_pcm) - consumed_byte_count) // 2
             )
         if consumed_byte_count:
-            del self.pending_pcm16_bytes[:consumed_byte_count]
+            del self.pending_pcm[:consumed_byte_count]
         else:
             pass

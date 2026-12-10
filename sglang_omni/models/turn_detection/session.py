@@ -278,7 +278,10 @@ class TurnDetectionHooks(SessionHooks):
                 frame_completed = (
                     session.detector_session.detector.samples_consumed > consumed_before
                 )
-                self.push_mini_audio_slice(session, audio_slice, frame_completed)
+                if self.mini_model is not None:
+                    self.push_mini_audio_slice(session, audio_slice, frame_completed)
+                else:
+                    pass
                 pending_audio.append(audio_slice)
                 byte_offset = end_byte
                 if frame_completed:
@@ -415,10 +418,7 @@ class TurnDetectionHooks(SessionHooks):
     def utterance_pcm_at_frame_end(self, session: TurnSession) -> bytes:
         origin_ms = session.detector_session.origin_ms
         assert origin_ms is not None
-        frame_end_sample = (
-            timeline_sample_at_time_ms(origin_ms, origin_ms)
-            + session.detector_session.detector.samples_consumed
-        )
+        frame_end_sample = self.completed_frame_end_sample(session)
         window_start_sample = max(
             timeline_sample_at_time_ms(session.turn_start_ms, origin_ms),
             frame_end_sample
@@ -465,7 +465,6 @@ class TurnDetectionHooks(SessionHooks):
             session.pause_start_ms = t_ms
             assert session.policy is not None
             if self.mini_model is not None:
-                session.pause_probability = None
                 session.required_silence_ms = session.policy.max_pause_ms
             else:
                 assert self.eou_model is not None
@@ -521,7 +520,6 @@ class TurnDetectionHooks(SessionHooks):
             elif mode == SEMANTIC_VAD:
                 assert policy is not None
                 if self.mini_model is not None:
-                    session.pause_probability = None
                     session.required_silence_ms = policy.max_pause_ms
                 else:
                     session.required_silence_ms = policy.required_silence_ms(
@@ -558,11 +556,7 @@ class TurnDetectionHooks(SessionHooks):
         audio_slice: TimedChunk,
         frame_completed: bool,
     ) -> None:
-        if (
-            self.mini_model is None
-            or session.mode != SEMANTIC_VAD
-            or not session.is_open
-        ):
+        if session.mode != SEMANTIC_VAD or not session.is_open:
             return
         else:
             pass
@@ -650,11 +644,7 @@ class TurnDetectionHooks(SessionHooks):
     ) -> bool:
         assert session.policy is not None
         stream = session.mini_stream
-        if (
-            stream is None
-            or stream.latest_end_of_turn_probability is None
-            or stream.latest_probability_sample_index is None
-        ):
+        if stream is None or stream.score is None or stream.score_sample_index is None:
             return False
         else:
             pass
@@ -662,9 +652,9 @@ class TurnDetectionHooks(SessionHooks):
             session.policy.immediate_silence_ms * SESSION_INPUT_SAMPLE_RATE_HZ // 1000
         )
         return (
-            stream.latest_end_of_turn_probability >= P99_MINI_END_OF_TURN_THRESHOLD
+            stream.score >= P99_MINI_END_OF_TURN_THRESHOLD
             and pause_start_sample_index
-            < stream.latest_probability_sample_index
+            < stream.score_sample_index
             <= completed_frame_end_sample_index
             and completed_frame_end_sample_index - pause_start_sample_index
             >= fast_wait_sample_count
