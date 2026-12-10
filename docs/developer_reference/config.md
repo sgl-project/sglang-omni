@@ -240,6 +240,8 @@ The same stage switch also enables Omni HTTP-process speech playback metrics on 
 | `sglang_omni:audio_playback_underrun_seconds` | Histogram | Largest estimated playback-buffer underrun per completed stream with at least two non-empty audio chunks, in seconds. |
 | `sglang_omni:audio_continuity_ok_total{threshold_ms}` | Counter | Completed streams with at least two non-empty audio chunks and a maximum underrun no larger than 50, 100, or 200 milliseconds. |
 
+The RTF and E2E latency histograms carry a `stream="true|false"` label to separate streaming and non-streaming requests. RTF buckets include 0.02 and 0.05. Continuity counters export zero for all thresholds before any stream passes.
+
 
 ## `StageConfig` Reference
 

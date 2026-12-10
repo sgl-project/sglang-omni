@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Measure generated audio as it leaves the HTTP server."""
 
-import base64
 import json
 import logging
 import time
-import uuid
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from sglang_omni.serve.audio_metrics import AudioMetrics
+from sglang_omni.serve.audio_metrics import AudioMetrics, AudioResponseState
 
 logger = logging.getLogger(__name__)
 
@@ -32,17 +30,17 @@ class SpeechMetricsMiddleware:
         else:
             pass
 
-        request_id = str(uuid.uuid4())
         state = scope.setdefault("state", {})
         started_at_nanoseconds = time.perf_counter_ns()
-        self.metrics.start(request_id, started_at_nanoseconds)
-        response_request_id = request_id
+        response_state = AudioResponseState(started_at_ns=started_at_nanoseconds)
+        response_request_id = "unknown"
         first_chunk_at_nanoseconds: int | None = None
         bytes_per_second = 0
         payload_count = 0
         is_audio_response = False
         is_sse_response = False
         is_wav_stream = False
+        metrics_failed = False
         sse_completed = False
         finished_at_nanoseconds: int | None = None
 
@@ -64,71 +62,99 @@ class SpeechMetricsMiddleware:
                 else:
                     pass
                 self.metrics.chunk(
-                    request_id, sent_at_nanoseconds, payload_size / bytes_per_second
+                    response_state, sent_at_nanoseconds, payload_size / bytes_per_second
                 )
 
         async def send_audio(message: Message) -> None:
             nonlocal bytes_per_second, is_audio_response, is_sse_response
             nonlocal is_wav_stream, sse_completed, finished_at_nanoseconds
-            nonlocal response_request_id
+            nonlocal response_request_id, metrics_failed
             await send(message)
             sent_at_nanoseconds = time.perf_counter_ns()
-            if message["type"] == "http.response.start":
-                headers = dict(message.get("headers", []))
-                response_request_id = headers.get(
-                    b"x-request-id", request_id.encode()
-                ).decode()
-                content_type = headers.get(b"content-type", b"")
-                is_streaming = state.get("audio_streaming", False)
-                is_sse_response = (
-                    message["status"] < 400
-                    and is_streaming
-                    and content_type.startswith(b"text/event-stream")
-                )
-                is_audio_response = message["status"] < 400 and (
-                    content_type.startswith(b"audio/") or is_sse_response
-                )
-                is_wav_stream = content_type.startswith(b"audio/wav")
-                if is_audio_response and is_streaming:
-                    sample_rate = int(headers[b"x-sample-rate"])
-                    channels = int(headers[b"x-channels"])
-                    bit_depth = int(headers[b"x-bit-depth"])
-                    bytes_per_second = sample_rate * channels * bit_depth // 8
-                else:
-                    pass
-            elif message["type"] == "http.response.body":
-                body = message.get("body", b"")
-                if body and is_sse_response:
-                    for line in body.split(b"\n"):
-                        if line.startswith(b"data: "):
-                            event = json.loads(line[6:])
-                            if event["type"] == "speech.audio.delta":
-                                measure_payload(
-                                    len(base64.b64decode(event["audio"])),
-                                    event["response_format"] == "wav",
-                                    sent_at_nanoseconds,
-                                )
-                            elif event["type"] == "speech.audio.done":
-                                sse_completed = True
-                            else:
-                                pass
+            if metrics_failed:
+                return
+            else:
+                pass
+            try:
+                if message["type"] == "http.response.start":
+                    headers = dict(message.get("headers", []))
+                    response_request_id = headers.get(
+                        b"x-request-id", b"unknown"
+                    ).decode()
+                    content_type = headers.get(b"content-type", b"")
+                    is_streaming = state.get("audio_streaming", False)
+                    is_sse_response = (
+                        message["status"] < 400
+                        and is_streaming
+                        and content_type.startswith(b"text/event-stream")
+                    )
+                    is_audio_response = message["status"] < 400 and (
+                        content_type.startswith(b"audio/") or is_sse_response
+                    )
+                    is_wav_stream = content_type.startswith(b"audio/wav")
+                    if is_audio_response and is_streaming:
+                        sample_rate = int(headers[b"x-sample-rate"])
+                        channels = int(headers[b"x-channels"])
+                        bit_depth = int(headers[b"x-bit-depth"])
+                        bytes_per_second = sample_rate * channels * bit_depth // 8
+                        if bytes_per_second <= 0:
+                            raise ValueError("Invalid audio byte rate")
                         else:
                             pass
-                elif body and bytes_per_second:
-                    measure_payload(len(body), is_wav_stream, sent_at_nanoseconds)
+                    else:
+                        pass
+                elif message["type"] == "http.response.body":
+                    body = message.get("body", b"")
+                    if body and is_sse_response:
+                        for line in body.split(b"\n"):
+                            if line.startswith(b"data: "):
+                                event = json.loads(line[6:])
+                                if event["type"] == "speech.audio.delta":
+                                    encoded_audio = event["audio"]
+                                    if not isinstance(encoded_audio, str):
+                                        raise ValueError(
+                                            "Audio delta must be a base64 string"
+                                        )
+                                    else:
+                                        pass
+                                    measure_payload(
+                                        len(encoded_audio) // 4 * 3
+                                        - encoded_audio[-2:].count("="),
+                                        event["response_format"] == "wav",
+                                        sent_at_nanoseconds,
+                                    )
+                                elif event["type"] == "speech.audio.done":
+                                    sse_completed = True
+                                else:
+                                    pass
+                            else:
+                                pass
+                    elif body and bytes_per_second:
+                        measure_payload(len(body), is_wav_stream, sent_at_nanoseconds)
+                    else:
+                        pass
                 else:
                     pass
-            else:
-                pass
-            if (
-                message["type"] == "http.response.body"
-                and is_audio_response
-                and not message.get("more_body", False)
-                and (not is_sse_response or sse_completed)
-            ):
-                finished_at_nanoseconds = sent_at_nanoseconds
-            else:
-                pass
+                if (
+                    message["type"] == "http.response.body"
+                    and is_audio_response
+                    and not message.get("more_body", False)
+                    and (not is_sse_response or sse_completed)
+                ):
+                    finished_at_nanoseconds = sent_at_nanoseconds
+                else:
+                    pass
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+                ZeroDivisionError,
+            ) as error:
+                metrics_failed = True
+                logger.warning(
+                    f"Skipping speech metrics after parsing failure: {error}"
+                )
 
         try:
             await self.app(scope, receive, send_audio)
@@ -147,11 +173,12 @@ class SpeechMetricsMiddleware:
                 )
             else:
                 pass
-            if finished_at_nanoseconds is not None:
+            if finished_at_nanoseconds is not None and not metrics_failed:
                 self.metrics.finish(
-                    request_id,
+                    response_state,
                     finished_at_nanoseconds,
                     audio_duration_s=state.get("audio_duration_s"),
+                    is_streaming=state.get("audio_streaming", False),
                 )
             else:
-                self.metrics.abort(request_id)
+                pass

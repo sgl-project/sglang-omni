@@ -16,8 +16,8 @@ from prometheus_client import CollectorRegistry
 from starlette.types import Message, Receive, Scope, Send
 
 from sglang_omni.serve.audio_metrics import (
-    ORPHANED_STATE_TTL_NS,
     AudioMetrics,
+    AudioResponseState,
     create_omni_metrics,
 )
 from sglang_omni.serve.speech_metrics import SpeechMetricsMiddleware
@@ -53,24 +53,38 @@ def test_rtf_covers_complete_request_for_both_response_modes(streamed: bool) -> 
     """Non-streaming RTF omitted talker work when it measured only the final vocoder stage."""
     registry = CollectorRegistry()
     metrics = AudioMetrics(registry)
-    metrics.start("request", 1_000_000_000)
+    response_state = AudioResponseState(started_at_ns=1_000_000_000)
     if streamed:
-        metrics.chunk("request", 1_100_000_000, 0.25)
-        metrics.chunk("request", 1_200_000_000, 0.25)
+        metrics.chunk(response_state, 1_100_000_000, 0.25)
+        metrics.chunk(response_state, 1_200_000_000, 0.25)
     else:
         pass
-    metrics.finish("request", 3_000_000_000, audio_duration_s=0.5)
-    assert registry.get_sample_value("sglang_omni:audio_rtf_sum") == 4.0
-    assert registry.get_sample_value("sglang_omni:audio_rtf_count") == 1
+    metrics.finish(
+        response_state, 3_000_000_000, audio_duration_s=0.5, is_streaming=streamed
+    )
+    assert (
+        registry.get_sample_value(
+            "sglang_omni:audio_rtf_sum", {"stream": str(streamed).lower()}
+        )
+        == 4.0
+    )
+    assert (
+        registry.get_sample_value(
+            "sglang_omni:audio_rtf_count", {"stream": str(streamed).lower()}
+        )
+        == 1
+    )
 
 
 def test_stream_timing_and_continuity() -> None:
     registry = CollectorRegistry()
     metrics = AudioMetrics(registry)
-    metrics.start("request-1", 1_000_000_000)
-    metrics.chunk("request-1", 1_200_000_000, 0.1)
-    metrics.chunk("request-1", 1_350_000_000, 0.1)
-    metrics.finish("request-1", 1_400_000_000, audio_duration_s=None)
+    response_state = AudioResponseState(started_at_ns=1_000_000_000)
+    metrics.chunk(response_state, 1_200_000_000, 0.1)
+    metrics.chunk(response_state, 1_350_000_000, 0.1)
+    metrics.finish(
+        response_state, 1_400_000_000, audio_duration_s=None, is_streaming=True
+    )
 
     assert registry.get_sample_value(
         "sglang_omni:audio_ttfp_seconds_sum"
@@ -78,7 +92,9 @@ def test_stream_timing_and_continuity() -> None:
     assert registry.get_sample_value(
         "sglang_omni:audio_duration_seconds_sum"
     ) == pytest.approx(0.2)
-    assert registry.get_sample_value("sglang_omni:audio_rtf_sum") == pytest.approx(2.0)
+    assert registry.get_sample_value(
+        "sglang_omni:audio_rtf_sum", {"stream": "true"}
+    ) == pytest.approx(2.0)
     assert registry.get_sample_value(
         "sglang_omni:audio_playback_underrun_seconds_sum"
     ) == pytest.approx(0.05)
@@ -104,6 +120,22 @@ def test_stream_timing_and_continuity() -> None:
                 "continuity_count": 1,
             },
         ),
+        *[
+            (
+                [(b"content-type", b"text/event-stream"), *PCM_HEADERS],
+                [
+                    sse_delta(bytes(byte_count), "pcm", is_named=False),
+                    sse_frame({"type": "speech.audio.done"}, is_named=False),
+                ],
+                {"audio_streaming": True},
+                {
+                    "duration_count": 1,
+                    "duration_sum": byte_count / 48000,
+                    "ttfp_count": 1,
+                },
+            )
+            for byte_count in (4801, 4802)
+        ],
         (
             [(b"content-type", b"audio/wav"), *PCM_HEADERS],
             [WAV_HEADER, PCM_CHUNK],
@@ -154,6 +186,8 @@ def test_stream_timing_and_continuity() -> None:
     ],
     ids=[
         "pcm-stream",
+        "sse-two-padding-bytes",
+        "sse-one-padding-byte",
         "wav-stream",
         "sse",
         "named-sse-wav",
@@ -279,8 +313,16 @@ def test_client_disconnect_is_not_a_completed_response(
     assert registry.get_sample_value(
         "sglang_omni:audio_chunk_interval_seconds_count"
     ) == max(failed_payload - 1, 0)
-    assert registry.get_sample_value("sglang_omni:audio_e2e_latency_seconds_count") == 0
-    assert registry.get_sample_value("sglang_omni:audio_rtf_count") == 0
+    assert (
+        registry.get_sample_value(
+            "sglang_omni:audio_e2e_latency_seconds_count", {"stream": "true"}
+        )
+        == 0
+    )
+    assert (
+        registry.get_sample_value("sglang_omni:audio_rtf_count", {"stream": "true"})
+        == 0
+    )
     assert (
         registry.get_sample_value("sglang_omni:audio_playback_underrun_seconds_count")
         == 0
@@ -359,9 +401,14 @@ def test_send_timing_excludes_response_cleanup(
         ("audio_playback_underrun_seconds", 0.4),
         ("audio_rtf", 4.0),
     ):
-        assert registry.get_sample_value(f"sglang_omni:{metric}_sum") == pytest.approx(
-            expected
-        )
+        assert registry.get_sample_value(
+            f"sglang_omni:{metric}_sum",
+            (
+                {"stream": "true"}
+                if metric in ("audio_e2e_latency_seconds", "audio_rtf")
+                else None
+            ),
+        ) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("chunk_count", [0, 1, 2])
@@ -369,16 +416,18 @@ def test_continuity_requires_multiple_audio_chunks(chunk_count: int) -> None:
     """Single-chunk streams inflated continuity rates despite having no chunk boundary."""
     registry = CollectorRegistry()
     metrics = AudioMetrics(registry)
-    metrics.start("request", 0)
+    response_state = AudioResponseState(started_at_ns=0)
     for index in range(chunk_count):
-        metrics.chunk("request", (index + 1) * 50_000_000, 0.1)
-    metrics.finish("request", 200_000_000, audio_duration_s=None)
+        metrics.chunk(response_state, (index + 1) * 50_000_000, 0.1)
+    metrics.finish(
+        response_state, 200_000_000, audio_duration_s=None, is_streaming=True
+    )
     assert registry.get_sample_value("sglang_omni:audio_duration_seconds_count") == (
         1 if chunk_count else 0
     )
-    assert registry.get_sample_value("sglang_omni:audio_rtf_count") == (
-        1 if chunk_count else 0
-    )
+    assert registry.get_sample_value(
+        "sglang_omni:audio_rtf_count", {"stream": "true"}
+    ) == (1 if chunk_count else 0)
     assert registry.get_sample_value(
         "sglang_omni:audio_playback_underrun_seconds_count"
     ) == (1 if chunk_count >= 2 else 0)
@@ -386,51 +435,57 @@ def test_continuity_requires_multiple_audio_chunks(chunk_count: int) -> None:
         assert registry.get_sample_value(
             "sglang_omni:audio_continuity_ok_total",
             {"threshold_ms": str(threshold_milliseconds)},
-        ) == (1 if chunk_count >= 2 else None)
+        ) == (1 if chunk_count >= 2 else 0)
 
 
-def test_scrape_serves_audio_and_prunes_abandoned_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("path", ["/metrics", "/metrics/"])
+@pytest.mark.parametrize("openmetrics", [False, True])
+def test_scrape_preserves_negotiation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, openmetrics: bool
 ) -> None:
+    """The replacement scrape lost slash, gzip and OpenMetrics support for stage metrics."""
     monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path))
     omni_metrics = create_omni_metrics()
     app = FastAPI()
     omni_metrics.mount(app)
-    omni_metrics.audio.start("completed", 1)
-    omni_metrics.audio.finish("completed", 2, audio_duration_s=0.5)
-    omni_metrics.audio.start("abandoned", 1)
-    omni_metrics.audio.chunk("abandoned", 2, 0.1)
-    monkeypatch.setattr(
-        "sglang_omni.serve.audio_metrics.time.perf_counter_ns",
-        lambda: ORPHANED_STATE_TTL_NS + 3,
-    )
-
-    response = TestClient(app).get("/metrics")
-
-    assert response.status_code == 200
-    assert "sglang_omni:audio_duration_seconds_sum 0.5" in response.text
+    response_state = AudioResponseState(started_at_ns=1)
     omni_metrics.audio.finish(
-        "abandoned", ORPHANED_STATE_TTL_NS + 4, audio_duration_s=None
+        response_state, 2, audio_duration_s=0.5, is_streaming=False
     )
-    assert (
-        omni_metrics.registry.get_sample_value(
-            "sglang_omni:audio_duration_seconds_count"
-        )
-        == 1
+    accept = (
+        "application/openmetrics-text; version=1.0.0"
+        if openmetrics
+        else "text/plain; version=0.0.4"
     )
+    response = TestClient(app).get(
+        path,
+        headers={"Accept": accept, "Accept-Encoding": "gzip"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert response.headers["content-encoding"] == "gzip"
+    assert response.headers["content-type"].startswith(
+        "application/openmetrics-text" if openmetrics else "text/plain"
+    )
+    metric_prefix = "sglang_omni_" if openmetrics else "sglang_omni:"
+    assert f"{metric_prefix}audio_duration_seconds_sum 0.5" in response.text
+    assert response.text.endswith("# EOF\n") == openmetrics
 
 
 def test_multiprocess_host_exports_audio_once(tmp_path: Path) -> None:
     """A server started with PROMETHEUS_MULTIPROC_DIR already set exported each audio family twice, which Prometheus rejects."""
     script = """
-from prometheus_client import generate_latest
+from prometheus_client import Counter, generate_latest
 
-from sglang_omni.serve.audio_metrics import create_omni_metrics
+from sglang_omni.serve.audio_metrics import AudioResponseState, create_omni_metrics
 
+stage_counter = Counter("sglang:stage_requests", "Stage requests", registry=None)
+stage_counter.inc(3)
 omni_metrics = create_omni_metrics()
-omni_metrics.audio.start("request", 0)
-omni_metrics.audio.finish("request", 1, audio_duration_s=0.5)
+response_state = AudioResponseState(started_at_ns=0)
+omni_metrics.audio.finish(response_state, 1, audio_duration_s=0.5, is_streaming=False)
 text = generate_latest(omni_metrics.registry).decode()
+assert "sglang:stage_requests_total 3.0" in text, text
 assert text.count("# TYPE sglang_omni:audio_duration_seconds histogram") == 1, text
 assert "sglang_omni:audio_duration_seconds_sum 0.5" in text, text
 """
@@ -440,3 +495,95 @@ assert "sglang_omni:audio_duration_seconds_sum 0.5" in text, text
         timeout=60,
         env={"PROMETHEUS_MULTIPROC_DIR": str(tmp_path), "PATH": ""},
     )
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        ([], sse_delta(PCM_CHUNK, "pcm", False)),
+        ([(b"x-sample-rate", b"invalid"), *PCM_HEADERS[1:]], b"data: {}\n\n"),
+        ([(b"x-sample-rate", b"0"), *PCM_HEADERS[1:]], b"data: {}\n\n"),
+        (PCM_HEADERS, b"data: {invalid\n\n"),
+        (PCM_HEADERS, b"data: {}\n\n"),
+        (
+            PCM_HEADERS,
+            b'data: {"type":"speech.audio.delta","audio":[],"response_format":"pcm"}\n\n',
+        ),
+    ],
+)
+def test_metrics_parse_failure_does_not_interrupt_response(
+    headers: list[tuple[bytes, bytes]], body: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Malformed metrics metadata used to kill a response after its first successful send."""
+    registry = CollectorRegistry()
+    delivered: list[Message] = []
+    messages = [
+        {
+            "type": "http.response.start",
+            "status": 200,
+            "headers": [(b"content-type", b"text/event-stream"), *headers],
+        },
+        {"type": "http.response.body", "body": body, "more_body": True},
+        {
+            "type": "http.response.body",
+            "body": sse_frame({"type": "speech.audio.done"}, False),
+            "more_body": False,
+        },
+    ]
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        scope["state"]["audio_streaming"] = True
+        for message in messages:
+            await send(message)
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b""}
+
+    async def send(message: Message) -> None:
+        delivered.append(message)
+
+    asyncio.run(
+        SpeechMetricsMiddleware(app, AudioMetrics(registry))(
+            {"type": "http", "path": "/v1/audio/speech", "method": "POST"},
+            receive,
+            send,
+        )
+    )
+    assert delivered == messages
+    assert caplog.text.count("Skipping speech metrics") == 1
+    assert (
+        registry.get_sample_value("sglang_omni:audio_rtf_count", {"stream": "true"})
+        == 0
+    )
+
+
+def test_continuity_exports_zero_when_all_streams_stall() -> None:
+    """Continuity ratios returned no data when every completed stream exceeded every threshold."""
+    registry = CollectorRegistry()
+    metrics = AudioMetrics(registry)
+    for threshold_ms in (50, 100, 200):
+        assert (
+            registry.get_sample_value(
+                "sglang_omni:audio_continuity_ok_total",
+                {"threshold_ms": str(threshold_ms)},
+            )
+            == 0
+        )
+    response_state = AudioResponseState(started_at_ns=0)
+    metrics.chunk(response_state, 100_000_000, 0.1)
+    metrics.chunk(response_state, 1_200_000_000, 0.1)
+    metrics.finish(
+        response_state, 1_300_000_000, audio_duration_s=None, is_streaming=True
+    )
+    assert (
+        registry.get_sample_value("sglang_omni:audio_playback_underrun_seconds_count")
+        == 1
+    )
+    for threshold_ms in (50, 100, 200):
+        assert (
+            registry.get_sample_value(
+                "sglang_omni:audio_continuity_ok_total",
+                {"threshold_ms": str(threshold_ms)},
+            )
+            == 0
+        )
