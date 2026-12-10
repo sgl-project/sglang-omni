@@ -3,10 +3,8 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
@@ -44,8 +42,8 @@ from sglang_omni.scheduling.engine_factory import (
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.types import DeferredAdmission
 from sglang_omni.speculative.dflash_draft import (
-    ReducedVocabularyDFlashWorker,
-    materialize_draft_checkpoint,
+    dflash_speculative_reserve_tokens,
+    prepare_dflash_draft,
 )
 from sglang_omni.utils import checkpoint
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
@@ -255,12 +253,9 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         elif not (current_platform.is_cuda() or current_platform.is_xpu()):
             raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
-            self.draft_checkpoint = materialize_draft_checkpoint(
-                str(draft_model_path), overrides.get("speculative_draft_model_revision")
+            self.draft_checkpoint, self.speculative_worker_class = prepare_dflash_draft(
+                overrides
             )
-            overrides["speculative_draft_model_path"] = self.draft_checkpoint.name
-            overrides["speculative_draft_model_revision"] = None
-            self.speculative_worker_class = ReducedVocabularyDFlashWorker
             # note (wilsonzheng0327): async decode under a draft means speculative overlap, so it stays off unless the operator asks for it.
             if self.enable_async_decode is None:
                 self.enable_async_decode = False
@@ -270,16 +265,10 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             # note (wilsonzheng0327): the compiled path made each DFlash verify step several times slower (no gain at c1 despite 6.8 accepted tokens), while decode without a draft still gains from it.
             overrides["enable_torch_compile"] = False
             if not has_context_length_override:
-                draft_config = json.loads(
-                    (Path(self.draft_checkpoint.name) / "config.json").read_text()
-                )
-                draft_tokens = overrides.get("speculative_num_draft_tokens")
-                if draft_tokens is None:
-                    draft_tokens = draft_config["dflash_config"]["block_size"]
-                else:
-                    pass
                 # note (Ruilin Gao): verification reserves two effective draft blocks.
-                self.context_length += 2 * int(draft_tokens)
+                self.context_length += dflash_speculative_reserve_tokens(
+                    overrides, self.draft_checkpoint.name
+                )
             else:
                 pass
 

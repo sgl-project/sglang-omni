@@ -42,6 +42,7 @@ from sglang_omni.serve.protocol import (
     ChatCompletionResponse,
     CreateSpeechRequest,
     SpeechStreamOutcome,
+    TranscriptionHypothesis,
 )
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.serve.speech_stream_outcomes import SpeechStreamOutcomes
@@ -1784,6 +1785,7 @@ def test_chat_request_leaves_unset_sampling_fields_out_of_params(
         "top_k",
         "min_p",
         "repetition_penalty",
+        "presence_penalty",
         "seed",
     } & set(params)
 
@@ -1826,6 +1828,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
         top_k=-1,
         min_p=0.0,
         repetition_penalty=1.0,
+        presence_penalty=0.5,
         seed=7,
     )
 
@@ -1839,6 +1842,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
             "top_k",
             "min_p",
             "repetition_penalty",
+            "presence_penalty",
             "seed",
         )
     } == {
@@ -1847,6 +1851,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
         "top_k": -1,
         "min_p": 0.0,
         "repetition_penalty": 1.0,
+        "presence_penalty": 0.5,
         "seed": 7,
     }
 
@@ -4949,12 +4954,16 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
                     cum_logprob=-1.25,
                     score=-0.25,
                     finish_reason="stop",
+                    token_ids=[50364, 10, 20, 50424],
+                    token_logprobs=[-0.1, -0.4, -0.5, -0.25],
                 ),
                 TranscriptHypothesis(
                     text="<|0.00|>hello, there.<|1.20|>",
                     cum_logprob=-2.5,
                     score=-0.42,
                     finish_reason="stop",
+                    token_ids=[50364, 10, 11, 20, 50424],
+                    token_logprobs=[-0.2, -0.6, -0.7, -0.5, -0.5],
                 ),
             ],
             no_speech_prob=0.0125,
@@ -4995,12 +5004,16 @@ def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
                 "cum_logprob": -1.25,
                 "score": -0.25,
                 "finish_reason": "stop",
+                "token_ids": [50364, 10, 20, 50424],
+                "token_logprobs": [-0.1, -0.4, -0.5, -0.25],
             },
             {
                 "text": "hello, there.",
                 "cum_logprob": -2.5,
                 "score": -0.42,
                 "finish_reason": "stop",
+                "token_ids": [50364, 10, 11, 20, 50424],
+                "token_logprobs": [-0.2, -0.6, -0.7, -0.5, -0.5],
             },
         ]
     }
@@ -5130,6 +5143,61 @@ def test_speech_to_text_rejects_probabilities_it_cannot_return(
     assert response.status_code == 400
     assert message in response.text
     assert transcription_client.requests == []
+
+
+@pytest.mark.parametrize(
+    ("hypothesis_payload", "expected_token_ids", "expected_token_logprobs"),
+    [
+        (
+            {
+                "text": "hello",
+                "cum_logprob": -0.5,
+                "score": -0.25,
+                "finish_reason": "stop",
+                "token_ids": [101, 50257],
+                "token_logprobs": [-0.3, -0.2],
+            },
+            [101, 50257],
+            [-0.3, -0.2],
+        ),
+        (
+            {
+                "text": "hello",
+                "cum_logprob": -0.5,
+                "score": -0.25,
+                "finish_reason": "stop",
+            },
+            [],
+            [],
+        ),
+    ],
+    ids=["with_token_logprobs", "legacy_server_without_token_logprobs"],
+)
+def test_client_default_result_builder_decodes_n_best_token_logprobs(
+    hypothesis_payload: dict[str, object],
+    expected_token_ids: list[int],
+    expected_token_logprobs: list[float],
+) -> None:
+    stage_result = {
+        "text": "hello",
+        "n_best": [hypothesis_payload],
+    }
+
+    chunk = Client.default_result_builder("transcription-2", stage_result)
+
+    assert chunk.n_best == [
+        TranscriptHypothesis(
+            text="hello",
+            cum_logprob=-0.5,
+            score=-0.25,
+            finish_reason="stop",
+            token_ids=expected_token_ids,
+            token_logprobs=expected_token_logprobs,
+        )
+    ]
+    protocol_hypothesis = TranscriptionHypothesis.model_validate(hypothesis_payload)
+    assert protocol_hypothesis.token_ids == expected_token_ids
+    assert protocol_hypothesis.token_logprobs == expected_token_logprobs
 
 
 @pytest.mark.parametrize(

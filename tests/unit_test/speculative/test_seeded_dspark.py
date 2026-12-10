@@ -454,8 +454,19 @@ def test_prewarm_covers_single_and_changing_decode_batches(
         ) -> torch.Tensor:
             return torch.full((seeds.numel(), column_count), 0.5)
 
+        def verify_noise(
+            seeds: torch.Tensor,
+            positions: torch.Tensor,
+            *,
+            draft_count: int,
+            vocab_size: int,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            return torch.full((seeds.numel(), draft_count), 0.5), torch.full(
+                (seeds.numel(), vocab_size), 0.5
+            )
+
         monkeypatch.setattr(seeded_dspark, "seeded_exponential_noise", noise)
-        monkeypatch.setattr(seeded_dspark, "seeded_uniform_noise", noise)
+        monkeypatch.setattr(seeded_dspark, "seeded_verify_noise", verify_noise)
     counter = CompileCounter()
     proposer.sample_block = torch.compile(
         seeded_dspark.sample_draft_block, dynamic=True, fullgraph=True, backend=counter
