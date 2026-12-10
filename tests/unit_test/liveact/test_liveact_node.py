@@ -19,6 +19,10 @@ INKLING_PROFILE = (
     ROOT
     / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml"
 )
+LIVEACT_PROFILE = (
+    ROOT
+    / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact/launch.yaml"
+)
 SPEECH_RATE_HZ = 24000
 LIVEACT_NODE = {
     "stages": [LIVEACT_STAGE],
@@ -58,6 +62,32 @@ def test_a_cascade_with_the_liveact_stage_publishes_its_frames_on_the_input_time
         20,
         416,
         720,
+    )
+    assert port.params["chunk_ms"] == 1600
+    assert port.params["reply_media_wait_ms"] == 1600 + 100 + 2900
+
+
+def test_the_liveact_profile_is_the_inkling_profile_with_a_speech_video_node_on_the_liveact_stage():
+    liveact = yaml.safe_load(LIVEACT_PROFILE.read_text())
+    inkling = yaml.safe_load(INKLING_PROFILE.read_text())
+    assert liveact.pop("stages").keys() == {LIVEACT_STAGE}
+    assert liveact.pop("max_output_lead_ms") > 1600
+    assert liveact["session_nodes"].pop("speech_video") == LIVEACT_NODE
+    assert liveact["session_publish"].pop("speech_video") == [JPEG_FRAME]
+    assert liveact.pop("model_path") == str(LIVEACT_PROFILE.parent.relative_to(ROOT))
+    inkling.pop("model_path")
+    assert liveact == inkling
+    config = ConfigManager.from_file(str(LIVEACT_PROFILE)).config
+    assert "speech_video" in config.session_graph().reading_nodes("tts", PCM_F32)
+    assert config.stage_factory_kwargs(LIVEACT_STAGE) == {
+        "max_output_lead_ms": config.max_output_lead_ms
+    }
+    (port,) = config.session_ports().plugin_output
+    assert (port.modality, port.format) == (VIDEO, JPEG_FRAME)
+    assert (port.params["fps"], port.params["width"], port.params["height"]) == (
+        20,
+        512,
+        512,
     )
     assert port.params["chunk_ms"] == 1600
     assert port.params["reply_media_wait_ms"] == 1600 + 100 + 2900
