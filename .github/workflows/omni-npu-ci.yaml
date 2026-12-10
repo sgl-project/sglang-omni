@@ -144,9 +144,11 @@ jobs:
         env:
           SOURCE_SHA: ${{ github.event_name == 'schedule' && github.sha || steps.approval.outputs.head_sha }}
         run: |
+          # note (cocoa): Pin the digest so TTS and ASR use the same image even if the daily tag moves.
           manifest=$(docker buildx imagetools inspect "$NPU_CI_IMAGE" --format '{{json .Manifest}}')
           digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<< "$manifest")
           image="${NPU_CI_IMAGE%%@*}@$digest"
+          # note (cocoa): A2 needs the 910B image. The ARM64 architecture alone cannot distinguish it from the A3 image.
           image_config=$(docker buildx imagetools inspect "$image" --format '{{json .Image}}')
           if ! jq -e '
             .os == "linux" and .architecture == "arm64" and
@@ -155,6 +157,7 @@ jobs:
             echo '::error::NPU_CI_IMAGE must be an ARM64/910B image produced by Release Docker Images (NPU).'
             exit 1
           fi
+          # note (cocoa): Model jobs keep the image's dependencies, so compare its build inputs with those in the commit under test.
           image_revision=$(jq -r '.config.Labels["org.opencontainers.image.revision"] // ""' <<< "$image_config")
           if [[ ! "$image_revision" =~ ^[0-9a-f]{40}$ ]]; then
             echo '::error::NPU_CI_IMAGE must record its source commit in org.opencontainers.image.revision.'
