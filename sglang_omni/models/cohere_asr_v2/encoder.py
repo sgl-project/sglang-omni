@@ -12,6 +12,11 @@ from torch import nn
 from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     CohereAsrV2EncoderConfig,
 )
+from sglang_omni.models.cohere_asr_v2.encoder_rotary import (
+    HAS_TRITON,
+    ROTARY_KERNEL_DTYPE,
+    rotate_query_and_key,
+)
 
 
 def encoder_output_lengths(
@@ -131,6 +136,8 @@ class CohereAsrV2SelfAttention(nn.Module):
         )
         self.q_norm = nn.RMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = nn.RMSNorm(self.head_dim, eps=config.rms_norm_eps)
+        # Set by CohereAsrV2Encoder.enable_exact_fusions where Triton can run.
+        self.use_rotary_kernel = False
 
     def forward(
         self,
@@ -141,13 +148,16 @@ class CohereAsrV2SelfAttention(nn.Module):
     ) -> torch.Tensor:
         batch_size, num_frames, _ = hidden_states.shape
         head_shape = (batch_size, num_frames, self.num_heads, self.head_dim)
-        query = self.q_norm(self.linear_q(hidden_states).view(head_shape)).transpose(
-            1, 2
-        )
-        key = self.k_norm(self.linear_k(hidden_states).view(head_shape)).transpose(1, 2)
+        query = self.q_norm(self.linear_q(hidden_states).view(head_shape))
+        key = self.k_norm(self.linear_k(hidden_states).view(head_shape))
         value = self.linear_v(hidden_states).view(head_shape).transpose(1, 2)
-        query = query * rotary_cos + rotate_half(query) * rotary_sin
-        key = key * rotary_cos + rotate_half(key) * rotary_sin
+        if self.use_rotary_kernel:
+            query, key = rotate_query_and_key(query, key, rotary_cos, rotary_sin)
+        else:
+            query = query.transpose(1, 2)
+            key = key.transpose(1, 2)
+            query = query * rotary_cos + rotate_half(query) * rotary_sin
+            key = key * rotary_cos + rotate_half(key) * rotary_sin
         attention_output = F.scaled_dot_product_attention(
             query, key, value, attn_mask=key_mask
         )
@@ -178,12 +188,12 @@ class CohereAsrV2ConvolutionModule(nn.Module):
         )
 
     def forward(
-        self, hidden_states: torch.Tensor, valid_frames: torch.Tensor
+        self, hidden_states: torch.Tensor, invalid_frames: torch.Tensor
     ) -> torch.Tensor:
         hidden_states = F.glu(
             self.pointwise_conv1(hidden_states.transpose(1, 2)), dim=1
         )
-        hidden_states = hidden_states.masked_fill(~valid_frames[:, None, :], 0.0)
+        hidden_states = hidden_states.masked_fill(invalid_frames[:, None, :], 0.0)
         hidden_states = self.depthwise_conv(hidden_states)
         # note (0xjeffro): always inference statistics, whatever the module's train flag.
         hidden_states = F.batch_norm(
@@ -205,6 +215,8 @@ class CohereAsrV2ConformerLayer(nn.Module):
     def __init__(self, config: CohereAsrV2EncoderConfig) -> None:
         super().__init__()
         self.feed_forward_residual_scale = config.feed_forward_residual_scale
+        # True while the scale lives in both feed-forward down projections.
+        self.feed_forward_scale_folded = False
         self.norm_feed_forward1 = nn.RMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
@@ -222,27 +234,50 @@ class CohereAsrV2ConformerLayer(nn.Module):
             config.hidden_size, config.intermediate_size, config.mlp_bias
         )
 
+    @torch.no_grad()
+    def fold_feed_forward_residual_scale(self, folded: bool) -> None:
+        """Move the macaron scale into both down projections, or back out of them.
+
+        A power-of-two scale multiplies every product, partial sum and rounding of a projection exactly, so moving it changes no output bit.
+        """
+        if folded == self.feed_forward_scale_folded:
+            return
+        else:
+            pass
+        scale = self.feed_forward_residual_scale
+        mantissa, _ = math.frexp(scale)
+        assert abs(mantissa) == 0.5, f"{scale} is not a power of two"
+        down_projection_factor = scale if folded else 1.0 / scale
+        for feed_forward in (self.feed_forward1, self.feed_forward2):
+            for parameter in feed_forward.down_proj.parameters():
+                parameter.mul_(down_projection_factor)
+        self.feed_forward_scale_folded = folded
+
+    def feed_forward_residual(self, feed_forward_output: torch.Tensor) -> torch.Tensor:
+        if self.feed_forward_scale_folded:
+            return feed_forward_output
+        else:
+            return self.feed_forward_residual_scale * feed_forward_output
+
     def forward(
         self,
         hidden_states: torch.Tensor,
         rotary_cos: torch.Tensor,
         rotary_sin: torch.Tensor,
         key_mask: torch.Tensor,
-        valid_frames: torch.Tensor,
+        invalid_frames: torch.Tensor,
     ) -> torch.Tensor:
-        hidden_states = (
-            hidden_states
-            + self.feed_forward_residual_scale
-            * self.feed_forward1(self.norm_feed_forward1(hidden_states))
+        hidden_states = hidden_states + self.feed_forward_residual(
+            self.feed_forward1(self.norm_feed_forward1(hidden_states))
         )
         hidden_states = hidden_states + self.self_attn(
             self.norm_self_att(hidden_states), rotary_cos, rotary_sin, key_mask
         )
         hidden_states = hidden_states + self.conv(
-            self.norm_conv(hidden_states), valid_frames
+            self.norm_conv(hidden_states), invalid_frames
         )
-        return hidden_states + self.feed_forward_residual_scale * self.feed_forward2(
-            self.norm_feed_forward2(hidden_states)
+        return hidden_states + self.feed_forward_residual(
+            self.feed_forward2(self.norm_feed_forward2(hidden_states))
         )
 
 
@@ -267,6 +302,60 @@ class CohereAsrV2Encoder(nn.Module):
             ),
             persistent=False,
         )
+        self.exact_fusions = False
+        # [cos, sin] rows of every frame up to its length, set by enable_exact_fusions.
+        self.rotary_table: torch.Tensor | None = None
+
+    def rotary_cos_sin(
+        self, num_frames: int, dtype: torch.dtype
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """[frames, head_dim] rotary tables; each entry depends only on its frame and dimension."""
+        positions = torch.arange(
+            num_frames,
+            device=self.rotary_inverse_frequencies.device,
+            dtype=torch.float32,
+        )
+        angles = positions[:, None] * self.rotary_inverse_frequencies[None, :]
+        angles = torch.cat((angles, angles), dim=-1)
+        return angles.cos().to(dtype), angles.sin().to(dtype)
+
+    def fold_feed_forward_residual_scales(self, folded: bool) -> None:
+        for layer in self.layers:
+            layer.fold_feed_forward_residual_scale(folded)
+
+    @torch.no_grad()
+    def enable_exact_fusions(self, *, max_encoder_frames: int) -> bool:
+        """Run every later forward with fewer kernels and the same output bits.
+
+        Folds the macaron scale into the down projections, builds the rotary tables for up to max_encoder_frames once, builds the frame masks once per forward instead of once per layer, and rotates query and key in one Triton launch per layer where Triton runs. Returns whether that rotary kernel is in use.
+        """
+        encoder_weight = self.pre_encode.out.weight
+        use_rotary_kernel = (
+            HAS_TRITON
+            and encoder_weight.device.type == "cuda"
+            and encoder_weight.dtype == ROTARY_KERNEL_DTYPE
+        )
+        self.fold_feed_forward_residual_scales(True)
+        self.rotary_table = torch.stack(
+            self.rotary_cos_sin(max_encoder_frames, encoder_weight.dtype)
+        )
+        for layer in self.layers:
+            layer.self_attn.use_rotary_kernel = use_rotary_kernel
+        if use_rotary_kernel:
+            # Compile the kernel now rather than inside the first request or capture.
+            warmup_heads = torch.zeros(
+                1,
+                1,
+                self.config.num_attention_heads,
+                self.config.head_dim,
+                device=encoder_weight.device,
+                dtype=encoder_weight.dtype,
+            )
+            rotate_query_and_key(warmup_heads, warmup_heads, *self.rotary_table[:, :1])
+        else:
+            pass
+        self.exact_fusions = True
+        return use_rotary_kernel
 
     def forward(
         self, input_features: torch.Tensor, mel_lengths: torch.Tensor
@@ -278,22 +367,33 @@ class CohereAsrV2Encoder(nn.Module):
         """
         hidden_states = self.pre_encode(input_features, mel_lengths)
         num_frames = hidden_states.shape[1]
-
-        positions = torch.arange(
-            num_frames, device=hidden_states.device, dtype=torch.float32
-        )
-        angles = positions[:, None] * self.rotary_inverse_frequencies[None, :]
-        angles = torch.cat((angles, angles), dim=-1)
-        rotary_cos = angles.cos().to(hidden_states.dtype)
-        rotary_sin = angles.sin().to(hidden_states.dtype)
-
+        if self.rotary_table is not None and num_frames <= self.rotary_table.shape[1]:
+            rotary_cos, rotary_sin = self.rotary_table[:, :num_frames]
+        else:
+            rotary_cos, rotary_sin = self.rotary_cos_sin(
+                num_frames, hidden_states.dtype
+            )
         valid_frames = frame_mask(
             encoder_output_lengths(self.config, mel_lengths), num_frames
         )
-        key_mask = valid_frames[:, None, None, :]
+        if self.exact_fusions:
+            invalid_frames = ~valid_frames
+            # Attention turns a boolean mask into this additive one on every call.
+            key_mask = torch.where(
+                valid_frames[:, None, None, :],
+                hidden_states.new_zeros(()),
+                hidden_states.new_full((), float("-inf")),
+            )
+        else:
+            invalid_frames = None
+            key_mask = valid_frames[:, None, None, :]
 
         for layer in self.layers:
             hidden_states = layer(
-                hidden_states, rotary_cos, rotary_sin, key_mask, valid_frames
+                hidden_states,
+                rotary_cos,
+                rotary_sin,
+                key_mask,
+                ~valid_frames if invalid_frames is None else invalid_frames,
             )
         return self.final_norm(hidden_states)

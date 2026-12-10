@@ -84,6 +84,9 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
                 enable_device_resample=True,
                 # Each encoder graph replay computes those features before the encoder.
                 encoder_graph_mel_frontend=True,
+                # Fused encoder kernels that keep every bit: one rotary launch per
+                # layer, the macaron scale folded into the feed-forward weights.
+                encoder_exact_fusions=True,
             ),
             gpu=0,
             terminal=True,

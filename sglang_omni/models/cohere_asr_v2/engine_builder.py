@@ -26,6 +26,7 @@ from sglang_omni.models.cohere_asr_v2.decode_replay_fill import (
 )
 from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
 from sglang_omni.models.cohere_asr_v2.encoder_cuda_graph import (
+    MEL_FRAME_BUCKET,
     CohereAsrV2EncoderCudaGraphRunner,
 )
 from sglang_omni.models.cohere_asr_v2.encoder_service import (
@@ -100,6 +101,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         pre_lm_max_batch_size: int,
         pre_lm_max_batch_wait_ms: float,
         enable_encoder_cuda_graph: bool,
+        encoder_exact_fusions: bool = False,
         wake_on_admission_ready: bool = False,
         enable_prefill_cuda_graph: bool = False,
         reuse_decode_cross_attention_plan: bool = False,
@@ -126,6 +128,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         self.pre_lm_max_batch_size = pre_lm_max_batch_size
         self.pre_lm_max_batch_wait_ms = pre_lm_max_batch_wait_ms
         self.enable_encoder_cuda_graph = enable_encoder_cuda_graph
+        self.encoder_exact_fusions = encoder_exact_fusions
         self.wake_on_admission_ready = wake_on_admission_ready
         self.enable_prefill_cuda_graph = enable_prefill_cuda_graph
         self.reuse_decode_cross_attention_plan = reuse_decode_cross_attention_plan
@@ -311,6 +314,25 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             logger.info(
                 f"{self.model_name} computes log-mel features on {device}"
                 f" (resampling there: {self.enable_device_resample})"
+            )
+        else:
+            pass
+        if self.encoder_exact_fusions:
+            # Encoder graph buckets pad the longest chunk by less than one mel bucket.
+            longest_bucket_encoder_frames = encoder_output_lengths(
+                self.hf_config.encoder_config,
+                torch.tensor([self.longest_chunk_mel_frames + MEL_FRAME_BUCKET - 1]),
+            )
+            use_rotary_kernel = model.encoder.enable_exact_fusions(
+                max_encoder_frames=int(longest_bucket_encoder_frames[0])
+            )
+            rotary_path = (
+                "one Triton launch per layer" if use_rotary_kernel else "eager"
+            )
+            logger.info(
+                f"{self.model_name} encoder exact fusions enabled: "
+                f"rotary {rotary_path}, macaron scale folded into the down "
+                "projections, masks and rotary tables built once per forward"
             )
         else:
             pass

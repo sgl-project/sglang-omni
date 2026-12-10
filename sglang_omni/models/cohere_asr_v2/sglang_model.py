@@ -475,6 +475,8 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         targets = {**dict(self.named_parameters()), **dict(self.named_buffers())}
         decoder_config = self.config.decoder_config
+        # Checkpoint tensors carry the unfolded macaron scale; it is folded again below.
+        self.encoder.fold_feed_forward_residual_scales(False)
         loaded: set[str] = set()
         for checkpoint_name, weight in weights:
             if checkpoint_name.startswith(CHECKPOINT_SKIPPED_PREFIXES):
@@ -498,6 +500,7 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
                 pass
             default_weight_loader(targets[name], weight)
             loaded.add(name)
+        self.encoder.fold_feed_forward_residual_scales(self.encoder.exact_fusions)
         missing = set(dict(self.named_parameters())) - loaded
         if missing:
             raise RuntimeError(f"Cohere ASR v2 checkpoint is missing {sorted(missing)}")

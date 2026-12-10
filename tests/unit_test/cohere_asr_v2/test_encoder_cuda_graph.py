@@ -245,3 +245,55 @@ def test_waveform_graph_replay_matches_the_eager_frontend_and_encoder() -> None:
         (1, MEL_FRAME_BUCKET),
     }
     assert runner.graphs == {}
+
+
+@pytest.mark.accelerator
+def test_exact_fusions_keep_every_bit_eager_and_replayed() -> None:
+    """The Triton rotary launch, folded macaron scale and once-per-forward masks change no bit.
+
+    The fused encoder still captures into the mel-feature graphs and into the graphs that run the log-mel frontend first, and keeps every bit in both.
+    """
+    model = graph_model().to(torch.bfloat16)
+    mel_bins = model.config.encoder_config.num_mel_bins
+    extractor = tiny_extractor()
+    device = torch.device("cuda")
+    model.mel_frontend = CohereAsrV2MelFrontend(extractor, device)
+    model.resampler = CohereAsrV2Resampler(device, SAMPLE_RATE)
+    batches = [
+        [torch.randn(length, mel_bins) for length in (300, 41, 177)],
+        [torch.randn(30, mel_bins)],
+    ]
+    waveform_batches = [
+        dithered_clips(extractor, lengths)
+        for lengths in ((48_037, 6_600, 28_400), (4_800,))
+    ]
+    with torch.inference_mode():
+        model.encoder_graph_runner = None
+        plain = [model.encode_audio(clips) for clips in batches]
+        model.encoder_graph_runner = runner_for(model, device, model.mel_frontend)
+        plain += [model.encode_audio(clips) for clips in batches]
+        plain += [
+            model.encode_waveforms(
+                clips, [SAMPLE_RATE] * len(clips), [None] * len(clips)
+            )
+            for clips in waveform_batches
+        ]
+        # 48 encoder frames cover the eager batches but not the 512 mel frame bucket, so both the table and the per-forward rotary path run.
+        assert model.encoder.enable_exact_fusions(max_encoder_frames=48)
+        model.encoder_graph_runner = None
+        fused = [model.encode_audio(clips) for clips in batches]
+        runner = runner_for(model, device, model.mel_frontend)
+        model.encoder_graph_runner = runner
+        fused += [model.encode_audio(clips) for clips in batches]
+        fused += [
+            model.encode_waveforms(
+                clips, [SAMPLE_RATE] * len(clips), [None] * len(clips)
+            )
+            for clips in waveform_batches
+        ]
+    captured_buckets = {(4, 2 * MEL_FRAME_BUCKET), (1, MEL_FRAME_BUCKET)}
+    assert set(runner.graphs) == captured_buckets
+    assert set(runner.waveform_graphs) == captured_buckets
+    for plain_states, fused_states in zip(plain, fused):
+        for expected, actual in zip(plain_states, fused_states):
+            assert torch.equal(actual, expected)

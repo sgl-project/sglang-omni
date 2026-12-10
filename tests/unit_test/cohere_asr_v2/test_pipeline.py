@@ -239,6 +239,18 @@ def test_encoder_graphs_keep_the_log_mel_frontend_out_without_device_features_or
     ) is not mel_frontend_inside
 
 
+def test_pipeline_runs_exact_encoder_fusions_and_factories_keep_them_off() -> None:
+    """The pipeline turns on the exact encoder fusions; the stage factory and engine builder keep them off."""
+    config = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    )
+    typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
+    assert typed_kwargs["encoder_exact_fusions"] is True
+    for factory in (create_sglang_cohere_asr_v2_executor, CohereAsrV2EngineBuilder):
+        parameters = inspect.signature(factory).parameters
+        assert parameters["encoder_exact_fusions"].default is False
+
+
 def test_native_clip_limit_matches_the_feature_extractor() -> None:
     """Chunks the route cuts must stay whole in the feature extractor (processor_config.json: 35 s, 5 s)."""
     feature_extractor = CohereAsrFeatureExtractor(
@@ -439,6 +451,34 @@ def test_load_weights_fills_every_parameter_from_checkpoint_names() -> None:
             pass
         assert torch.equal(tensor, loaded.to(tensor.dtype)), name
     assert model.lm_head.weight is model.decoder.embed_tokens.weight
+
+
+def test_exact_encoder_fusions_keep_every_bit_across_weight_reloads() -> None:
+    """The fused encoder matches the plain one bit for bit, also after the checkpoint loads again.
+
+    The macaron scale lives in the stored down projections once folded, so a reload must neither leave them unscaled nor scale them twice.
+    """
+    torch.manual_seed(0)
+    model = tiny_model()
+    # A negative batch-norm variance would turn every frame into NaN.
+    weights = {
+        name: tensor.abs() if name.endswith("running_var") else tensor
+        for name, tensor in checkpoint_weights(model).items()
+    }
+    model.load_weights(weights.items())
+    encoder = model.encoder
+    lengths = torch.tensor([40, 23, 57])
+    features = torch.randn(
+        len(lengths), int(lengths.max()), encoder.config.num_mel_bins
+    )
+    with torch.no_grad():
+        plain = encoder(features, lengths)
+        encoder.enable_exact_fusions(max_encoder_frames=16)
+        fused = encoder(features, lengths)
+        model.load_weights(weights.items())
+        reloaded = encoder(features, lengths)
+    assert torch.equal(fused, plain)
+    assert torch.equal(reloaded, plain)
 
 
 def test_load_weights_rejects_a_checkpoint_missing_a_parameter() -> None:
