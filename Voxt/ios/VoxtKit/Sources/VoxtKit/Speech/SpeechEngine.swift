@@ -119,20 +119,25 @@ public struct AppleSpeechEngine: SpeechEngine {
     }
 }
 
-/// An OpenAI-compatible speech service, through the Go core
-/// (internal/asr/openai, as on macOS).
+/// A remote speech service, through the Go core (internal/providers.NewASR:
+/// OpenAI-compatible uploads and WebSocket streams such as Aliyun Qwen3-ASR).
 public struct RemoteSpeechEngine: SpeechEngine {
     public var core: CoreService
+    public var preset: String
     public var endpoint: String
     public var model: String
     public var key: String?
+    public var appID: String
     public var scratch: URL
 
-    public init(core: CoreService, endpoint: String, model: String, key: String?, scratch: URL = FileManager.default.temporaryDirectory) {
+    public init(core: CoreService, preset: String = "openai", endpoint: String, model: String, key: String?,
+                appID: String = "", scratch: URL = FileManager.default.temporaryDirectory) {
         self.core = core
+        self.preset = preset
         self.endpoint = endpoint
         self.model = model
         self.key = key
+        self.appID = appID
         self.scratch = scratch
     }
 
@@ -140,8 +145,15 @@ public struct RemoteSpeechEngine: SpeechEngine {
         let url = try input.recording.write(to: scratch)
         defer { try? FileManager.default.removeItem(at: url) }
         let result = try await core.transcribe(SpeechRequest(
-            path: url.path, endpoint: endpoint.isEmpty ? nil : endpoint, model: model.isEmpty ? nil : model,
-            key: key, language: input.language, prompt: nil, terms: input.terms
+            path: url.path,
+            preset: preset.isEmpty ? nil : preset,
+            endpoint: endpoint.isEmpty ? nil : endpoint,
+            model: model.isEmpty ? nil : model,
+            key: key,
+            appID: appID.isEmpty ? nil : appID,
+            language: input.language,
+            prompt: nil,
+            terms: input.terms
         ))
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
