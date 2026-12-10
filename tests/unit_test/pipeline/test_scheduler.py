@@ -3594,9 +3594,7 @@ def test_spec_admission_takes_presence_penalty_over_from_sglang(
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_plain_fallback = True
     scheduler.max_req_len = 100
-    monkeypatch.setattr(
-        omni_scheduler_module, "get_alloc_reserve_per_decode", lambda: 16
-    )
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = draft_algorithm
     scheduler.model_runner = SimpleNamespace(
