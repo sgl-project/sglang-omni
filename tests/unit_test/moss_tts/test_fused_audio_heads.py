@@ -64,11 +64,20 @@ def test_ready_never_stacks_lazily() -> None:
     assert stub.fused_audio_heads_ready() is False
 
 
-def plain_mode_stub(n_audio: int = 2) -> SimpleNamespace:
-    heads = [SimpleNamespace(weight=torch.randn(2, 4))]
-    heads.extend(SimpleNamespace(weight=torch.randn(8, 4)) for _ in range(n_audio))
+def plain_mode_stub(
+    n_audio: int = 2, head_dtype: torch.dtype = torch.float32
+) -> SimpleNamespace:
+    heads = [SimpleNamespace(weight=torch.randn(2, 4, dtype=head_dtype))]
+    heads.extend(
+        SimpleNamespace(weight=torch.randn(8, 4, dtype=head_dtype))
+        for _ in range(n_audio)
+    )
     processors = [
-        SimpleNamespace(use_fp32_lm_head=False, rl_on_policy_target=None)
+        SimpleNamespace(
+            use_fp32_lm_head=False,
+            use_fp32_lm_head_output=False,
+            rl_on_policy_target=None,
+        )
         for _ in range(n_audio + 1)
     ]
     stub = SimpleNamespace(lm_heads=heads, logits_processors=processors)
@@ -78,13 +87,21 @@ def plain_mode_stub(n_audio: int = 2) -> SimpleNamespace:
     return stub
 
 
-def test_plain_mode_gate_accepts_default_configuration() -> None:
-    assert plain_mode_stub().audio_heads_use_plain_lm_head() is True
+@pytest.mark.parametrize("head_dtype", [torch.float32, torch.bfloat16])
+def test_plain_mode_gate_accepts_default_configuration(
+    head_dtype: torch.dtype,
+) -> None:
+    assert (
+        plain_mode_stub(head_dtype=head_dtype).audio_heads_use_plain_lm_head() is True
+    )
 
 
-def test_plain_mode_gate_rejects_fp32_lm_head() -> None:
+@pytest.mark.parametrize(
+    "precision_mode", ["use_fp32_lm_head", "use_fp32_lm_head_output"]
+)
+def test_plain_mode_gate_rejects_fp32_lm_head(precision_mode: str) -> None:
     stub = plain_mode_stub()
-    stub.logits_processors[1].use_fp32_lm_head = True
+    setattr(stub.logits_processors[1], precision_mode, True)
     assert stub.audio_heads_use_plain_lm_head() is False
 
 
@@ -138,7 +155,11 @@ def share_stub(
         ),
         pp_group=SimpleNamespace(is_last_rank=True),
         logits_processors=[
-            SimpleNamespace(use_fp32_lm_head=False, rl_on_policy_target=None)
+            SimpleNamespace(
+                use_fp32_lm_head=False,
+                use_fp32_lm_head_output=False,
+                rl_on_policy_target=None,
+            )
             for _ in range(n_audio + 1)
         ],
         stacked_audio_head_weight=None,

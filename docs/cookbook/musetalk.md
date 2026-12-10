@@ -76,6 +76,8 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
 
 The server starts the `asr`, `tts` and `chat` services in that order, reusing a service already answering on its port, then the cascade. Each `--mem-fraction-static` is a share of the GPU memory still free when its service starts, so the memory above holds only for this order, after the alignment worker. If you start the services yourself, start them in the same order.
 
+On a shared machine, start both commands with `CUDA_VISIBLE_DEVICES` set to your GPU. The worker's `cuda:0`, the stage's `gpu: 0` and each service's `CUDA_VISIBLE_DEVICES: "0"` count into that list, so the worker, the stage and the services the server starts all run on that GPU. A service already answering on its port is reused on the GPU it was started with.
+
 In two starts, the three services were started in this order before the server, which reused them. They were ready 441 s and 446 s after they started, against 431 s and 441 s for the two-GPU profile. The `speech_video` stage compiles the MuseTalk UNet and VAE decoder with `torch.compile` and renders four warm-up chunks. With a warm compile cache, in either profile, the stage was ready 19 to 22 s after it took its GPU and the cascade 67 to 71 s after the services. A cache filled on GPU 1 does not serve GPU 0, so the first start of this profile after the two-GPU profile took 81 s for the stage and 130 s for the cascade. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
 
 On 2× H100, start the alignment worker with `--device cuda:1`, then serve `examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk/launch.yaml` with the same arguments. That profile starts `chat` before `asr` and `tts`.
@@ -115,7 +117,7 @@ Set these under `stages.speech_video` in `launch.yaml`, or on the command line a
 | `max_open_sessions` | `1` | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
 | `gpu` | `0` | `0`, or `1` in the two-GPU profile | GPU of the stage process. |
 
-The `jpeg_frame` port advertises `reply_media_wait_ms = chunk_ms + 80 + render_lead_ms` (360 ms in both bundled profiles), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
+The `jpeg_frame` port advertises `reply_media_wait_ms = chunk_ms + 80 + render_lead_ms` (360 ms in both bundled profiles), how long after a reply's first audio its first frame is due when that audio arrives in real time; the playground holds a reply's audio at most that long.
 
 ## Performance
 

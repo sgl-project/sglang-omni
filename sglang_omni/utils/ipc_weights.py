@@ -239,7 +239,7 @@ class SglangIpcSerializer:
 
     @staticmethod
     def serialize(obj: dict[str, torch.Tensor]) -> bytes:
-        from sglang.srt.utils.common import MultiprocessingSerializer
+        from sglang.srt.utils import MultiprocessingSerializer
         from sglang.srt.utils.patch_torch import monkey_patch_torch_reductions
 
         monkey_patch_torch_reductions()
@@ -247,7 +247,7 @@ class SglangIpcSerializer:
 
     @staticmethod
     def deserialize(data: bytes | bytearray) -> dict[str, torch.Tensor]:
-        from sglang.srt.utils.common import MultiprocessingSerializer
+        from sglang.srt.utils import MultiprocessingSerializer
         from sglang.srt.utils.patch_torch import monkey_patch_torch_reductions
 
         monkey_patch_torch_reductions()

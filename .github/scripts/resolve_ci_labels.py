@@ -208,6 +208,7 @@ MODEL_DIRECTORIES_BY_PRESET = {
     "minicpmo": ("minicpm_o",),
 }
 MAX_TARGETS_PER_SUGGESTION = 2
+XPU_TEST_PATH_BY_MODEL_LABEL = {"run-qwen3-asr-1.7b": "tests/unit_test/qwen3_asr"}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -215,6 +216,7 @@ class CiPlan:
     enabled_stage_names: frozenset[str]
     preset_by_stage_name: dict[str, str]
     runs_tts_serving: bool
+    intel_xpu_test_paths: tuple[str, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -478,10 +480,18 @@ def resolve_ci_plan(labels: frozenset[str], seed: str) -> CiPlan:
     runs_tts_serving = TTS_STAGE_LABEL in labels or (
         "tts" in enabled_stage_names and HIGGS_TTS_MODEL_LABEL in labels
     )
+    if "intel_xpu" in enabled_stage_names:
+        intel_xpu_test_paths = tuple(
+            XPU_TEST_PATH_BY_MODEL_LABEL[model_label]
+            for model_label in sorted(labels & XPU_TEST_PATH_BY_MODEL_LABEL.keys())
+        )
+    else:
+        intel_xpu_test_paths = ()
     return CiPlan(
         enabled_stage_names=enabled_stage_names,
         preset_by_stage_name=preset_by_stage_name,
         runs_tts_serving=runs_tts_serving,
+        intel_xpu_test_paths=intel_xpu_test_paths,
     )
 
 
@@ -498,6 +508,7 @@ def format_github_outputs(plan: CiPlan) -> list[str]:
     mps_preset = plan.preset_by_stage_name.get("mps", "")
     output_lines.append(f"mps_ci_config={MPS_CONFIG_BY_PRESET.get(mps_preset, '')}")
     output_lines.append(f"run_tts_serving={str(plan.runs_tts_serving).lower()}")
+    output_lines.append(f"intel_xpu_test_paths={' '.join(plan.intel_xpu_test_paths)}")
     is_self_hosted = should_run_pr_test(plan.enabled_stage_names)
     output_lines.append(f"run_self_hosted={str(is_self_hosted).lower()}")
     return output_lines
