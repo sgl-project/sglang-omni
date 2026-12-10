@@ -14,7 +14,7 @@ Checked names:
 
 Nested functions, and classes defined inside functions, may keep a leading
 underscore. Dunder names, a lone "_", and vendor copies are ignored. A line
-may opt out with "# noqa: leading-underscore". On a class, def, with, if,
+may opt out with "# noqa: LOU001". On a class, def, with, if,
 or other block, the noqa covers the header, not the body. ALLOWED_DEFS is only
 the existing third-party method exceptions; those names are also ignored as
 attributes in the same file.
@@ -38,7 +38,7 @@ SOURCE_ROOT = REPO_ROOT / "sglang_omni"
 TESTS_ROOT = REPO_ROOT / "tests"
 LINTED_ROOTS = (SOURCE_ROOT, TESTS_ROOT)
 VENDOR_ROOT = SOURCE_ROOT / "vendor"
-NOQA_CODE = "leading-underscore"
+NOQA_CODE = "LOU001"
 
 # (posix path relative to repo root, definition name)
 ALLOWED_DEFS: frozenset[tuple[str, str]] = frozenset(
