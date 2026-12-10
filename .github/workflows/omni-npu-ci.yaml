@@ -1,7 +1,11 @@
 name: NPU Model CI
+run-name: >-
+  ${{ github.event_name == 'pull_request_target'
+      && format('NPU Model CI (PR #{0} @ {1})', github.event.pull_request.number, github.event.pull_request.head.sha)
+      || format('NPU Model CI ({0})', github.ref_name) }}
 
 on:
-  pull_request:
+  pull_request_target:
     branches: [main]
     types: [opened, labeled, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -13,9 +17,12 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
+  actions: read
   contents: read
   checks: read
+  issues: read
   pull-requests: read
+  statuses: read
 
 env:
   NPU_CI_IMAGE: swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-910b
@@ -26,13 +33,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      npu: ${{ github.event_name != 'pull_request' && 'true' || steps.filter.outputs.npu }}
+      npu: ${{ github.event_name != 'pull_request_target' && 'true' || steps.filter.outputs.npu }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dorny/paths-filter@v3
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request_target'
         id: filter
         with:
           filters: |
@@ -46,6 +53,7 @@ jobs:
               - '.dockerignore'
               - 'docker/npu.Dockerfile'
               - '.github/scripts/resolve_ci_labels.py'
+              - '.github/scripts/pr_ci_approval.py'
               - '.github/scripts/pr_ci_gate.py'
               - '.github/workflows/omni-npu-ci.yaml'
 
@@ -56,12 +64,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
-      exact_sha: ${{ steps.meta.outputs.exact_sha }}
-      run_npu: ${{ github.event_name != 'pull_request' && 'true' || steps.plan.outputs.run_npu }}
+      approved: ${{ github.event_name == 'schedule' && 'true' || steps.approval.outputs.approved }}
+      exact_sha: ${{ github.event_name == 'schedule' && github.sha || steps.approval.outputs.head_sha }}
+      run_npu: ${{ github.event_name != 'pull_request_target' && 'true' || steps.plan.outputs.run_npu }}
       image: ${{ steps.image.outputs.image }}
     steps:
       - name: Fetch latest PR gate state
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request_target'
         id: pr
         uses: actions/github-script@v7
         with:
@@ -72,14 +81,17 @@ jobs:
               repo: context.repo.repo,
               pull_number: context.issue.number,
             });
-            core.setOutput('labels', JSON.stringify(pr.labels.map(label => label.name)));
+            const labels = pr.labels.map(label => label.name);
+            const selected = labels.includes('run-npu-ci');
+            core.setOutput('labels', JSON.stringify(labels));
             core.setOutput('draft', pr.draft ? 'true' : 'false');
-            if (pr.head.sha !== context.payload.pull_request.head.sha) {
+            core.setOutput('is_selected', selected);
+            if (selected && pr.head.sha !== context.payload.pull_request.head.sha) {
               core.setFailed('This run is stale; run CI for the latest PR commit.');
             }
 
       - name: Log PR gate state
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request_target'
         env:
           LABELS_JSON: ${{ steps.pr.outputs.labels }}
           PR_DRAFT: ${{ steps.pr.outputs.draft }}
@@ -88,19 +100,19 @@ jobs:
           echo "PR draft: $PR_DRAFT"
 
       - name: Block draft PR
-        if: github.event_name == 'pull_request' && fromJson(steps.pr.outputs.draft)
+        if: steps.pr.outputs.is_selected == 'true' && steps.pr.outputs.draft == 'true'
         run: |
           echo 'PR is draft. Blocking NPU CI.'
           exit 1
 
       - name: Checkout workflow scripts
+        if: github.event_name != 'pull_request_target' || steps.pr.outputs.is_selected == 'true'
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Resolve CI stages
-        if: github.event_name == 'pull_request'
+        if: steps.pr.outputs.is_selected == 'true'
         id: plan
         env:
           LABELS_JSON: ${{ steps.pr.outputs.labels }}
@@ -110,30 +122,38 @@ jobs:
             --seed "$GITHUB_RUN_ID" \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Resolve exact SHA
-        id: meta
+      - name: Check PR CI approval
+        id: approval
+        if: github.event_name == 'workflow_dispatch' || steps.plan.outputs.run_npu == 'true'
         env:
-          EXACT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: echo "exact_sha=$EXACT_SHA" >> "$GITHUB_OUTPUT"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python .github/scripts/pr_ci_approval.py check-approval --github-output "$GITHUB_OUTPUT"
+
+      - name: Skip unapproved PR
+        if: github.event_name == 'pull_request_target' && steps.plan.outputs.run_npu == 'true' && steps.approval.outputs.approved != 'true'
+        env:
+          HEAD_SHA: ${{ steps.approval.outputs.head_sha }}
+        run: |
+          echo "::error::NPU CI requires maintainer approval. Comment '/approve-ci ${HEAD_SHA:0:12}' on the PR."
+          exit 1
 
       - name: Check PR lint and mergeability
-        if: github.event_name == 'pull_request' && steps.plan.outputs.run_self_hosted == 'true'
+        if: github.event_name == 'pull_request_target' && steps.approval.outputs.approved == 'true' && steps.plan.outputs.run_npu == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python .github/scripts/pr_ci_gate.py
 
-      - name: Manual or scheduled preflight
-        if: github.event_name != 'pull_request'
-        run: echo 'Manual and scheduled runs bypass the PR lint/mergeability gate.'
-
-      - uses: docker/setup-buildx-action@v3
-        if: github.event_name != 'pull_request' || steps.plan.outputs.run_npu == 'true'
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        if: github.event_name == 'schedule' || steps.approval.outputs.approved == 'true'
 
       - name: Resolve and validate NPU image
-        if: github.event_name != 'pull_request' || steps.plan.outputs.run_npu == 'true'
+        if: github.event_name == 'schedule' || steps.approval.outputs.approved == 'true'
         id: image
         timeout-minutes: 5
         shell: bash
+        env:
+          SOURCE_SHA: ${{ github.event_name == 'schedule' && github.sha || steps.approval.outputs.head_sha }}
         run: |
           manifest=$(docker buildx imagetools inspect "$NPU_CI_IMAGE" --format '{{json .Manifest}}')
           digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<< "$manifest")
@@ -151,10 +171,10 @@ jobs:
             echo '::error::NPU_CI_IMAGE must record its source commit in org.opencontainers.image.revision.'
             exit 1
           fi
-          git fetch --no-tags --depth=1 origin "$image_revision"
+          git fetch --no-tags --depth=1 origin "$image_revision" "$SOURCE_SHA"
           image_inputs=(.dockerignore docker/npu.Dockerfile pyproject_npu.toml scripts/npu)
-          if ! git diff --quiet "$image_revision" HEAD -- "${image_inputs[@]}"; then
-            git diff --name-only "$image_revision" HEAD -- "${image_inputs[@]}"
+          if ! git diff --quiet "$image_revision" "$SOURCE_SHA" -- "${image_inputs[@]}"; then
+            git diff --name-only "$image_revision" "$SOURCE_SHA" -- "${image_inputs[@]}"
             echo '::error::NPU image inputs differ from this checkout. Build and publish a matching 910B test image with Release Docker Images (NPU), then update NPU_CI_IMAGE in this workflow. The model jobs do not upgrade the NPU runtime.'
             exit 1
           fi
@@ -170,6 +190,7 @@ jobs:
     if: >-
       needs.check-changes.outputs.npu == 'true' &&
       needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
       needs.preflight.outputs.run_npu == 'true'
     environment: npu-ci
     runs-on: linux-aarch64-a2-sglang-omni-fed-2
@@ -213,8 +234,14 @@ jobs:
       - name: Checkout PR code
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.preflight.outputs.exact_sha }}
+          ref: ${{ needs.preflight.outputs.exact_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET' }}
           persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        env:
+          EXPECTED_SHA: ${{ needs.preflight.outputs.exact_sha }}
+        run: test -n "$EXPECTED_SHA" && test "$(git -c safe.directory="$PWD" rev-parse HEAD)" = "$EXPECTED_SHA"
 
       - name: Check NPU runtime
         run: |

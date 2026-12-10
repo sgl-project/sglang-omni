@@ -37,6 +37,7 @@ MANAGED_WORKFLOW_NAMES_BY_PATH = {
     ".github/workflows/omni-ci.yaml": "Omni CI",
     ".github/workflows/omni-cpu-ci.yaml": "CPU CI",
     ".github/workflows/omni-xpu-ci.yaml": "XPU CI",
+    ".github/workflows/omni-npu-ci.yaml": "NPU Model CI",
     MAC_CI_WORKFLOW_PATH: "Mac CI",
     ".github/workflows/mac-metal-ci.yaml": "Mac Metal CI",
 }
