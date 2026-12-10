@@ -69,14 +69,13 @@ class TranscriptDecoder:
                 break
             else:
                 pass
-            trimmed = self.tokenizer.decode(
-                token_ids[:-drop], skip_special_tokens=True
-            )
+            trimmed = self.tokenizer.decode(token_ids[:-drop], skip_special_tokens=True)
             if not trimmed.endswith("\ufffd"):
                 return trimmed
             else:
                 pass
         return text
+
 
 # Copied from prompt_slots in the checkpoint's processor_config.json.
 SUPPORTED_LANGUAGES = frozenset(

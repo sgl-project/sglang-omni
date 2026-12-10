@@ -1,0 +1,318 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Unit tests for the Cohere ASR v2 config, prompt and model (CPU-only, no checkpoint download)."""
+
+from __future__ import annotations
+
+import inspect
+from types import SimpleNamespace
+
+import pytest
+import torch
+from sglang.srt.hf_transformers.common import get_hf_text_config
+from transformers.models.cohere_asr.feature_extraction_cohere_asr import (
+    CohereAsrFeatureExtractor,
+)
+
+from sglang_omni.config.runtime import resolve_stage_typed_kwargs
+from sglang_omni.models.cohere_asr_v2 import sglang_model
+from sglang_omni.models.cohere_asr_v2.config import CohereAsrV2PipelineConfig
+from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
+    CohereAsrV2Config,
+    CohereAsrV2DecoderConfig,
+)
+from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
+from sglang_omni.models.cohere_asr_v2.request_builders import (
+    build_decoder_prompt_ids,
+    max_single_chunk_seconds,
+    resolve_language,
+)
+from sglang_omni.models.cohere_asr_v2.stages import create_sglang_cohere_asr_v2_executor
+from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
+from sglang_omni.serve.openai_errors import is_bad_request_error
+from tests.unit_test.fixtures.cohere_asr_v2 import (
+    tiny_audio_model,
+    tiny_config,
+    tiny_model,
+)
+
+ARCHITECTURE = "CohereAsrV2ForConditionalGeneration"
+
+
+def test_registry_and_stage_factory_accept_the_pipeline_defaults() -> None:
+    """Every factory knob the pipeline config sets is a parameter of the stage factory."""
+    assert (
+        PIPELINE_CONFIG_REGISTRY.get_config(ARCHITECTURE) is CohereAsrV2PipelineConfig
+    )
+    config = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    )
+    factory_parameters = inspect.signature(
+        create_sglang_cohere_asr_v2_executor
+    ).parameters
+    typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
+    assert set(typed_kwargs) <= set(factory_parameters), set(typed_kwargs) - set(
+        factory_parameters
+    )
+
+
+def test_native_clip_limit_matches_the_feature_extractor() -> None:
+    """Chunks the route cuts must stay whole in the feature extractor (processor_config.json: 35 s, 5 s)."""
+    feature_extractor = CohereAsrFeatureExtractor(
+        max_audio_clip_s=35, overlap_chunk_second=5
+    )
+    chunking = CohereAsrV2PipelineConfig(model_path="unused").resolved_audio_chunking
+    assert chunking.allow_audio_chunking
+    assert chunking.max_audio_clip_s <= chunking.max_native_clip_s
+    assert chunking.max_native_clip_s == max_single_chunk_seconds(feature_extractor)
+
+
+def test_hf_config_serves_the_decoder_as_its_text_config() -> None:
+    """SGLang sizes the engine from the text config; transformers may ask for the encoder side."""
+    config = tiny_config()
+    assert get_hf_text_config(config) is config.decoder_config
+    assert config.get_text_config() is config.decoder_config
+    # transformers asks with encoder=True too; the decoder-only signature used to raise here.
+    assert isinstance(config.get_text_config(encoder=True), CohereAsrV2Config)
+    serialized = config.to_dict()
+    assert "text_config" not in serialized
+    reloaded = CohereAsrV2Config.from_dict(serialized)
+    assert reloaded.decoder_config.num_key_value_heads == 2
+
+
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [(None, None), ("en", "en"), (" EN-us ", "en"), ("zh_CN", "zh"), ("cn", "zh")],
+)
+def test_resolve_language_accepts_codes_and_region_suffixes(
+    language: str | None, code: str | None
+) -> None:
+    assert resolve_language(language) == code
+
+
+@pytest.mark.parametrize("language", ["ru", "", "english"])
+def test_unsupported_language_is_a_bad_request(language: str) -> None:
+    """An unsupported hint must reach the client as HTTP 400, not a server error."""
+    with pytest.raises(ValueError) as error:
+        resolve_language(language)
+    assert is_bad_request_error(error.value)
+
+
+class RecordingTokenizer:
+    """Maps tokens to ids in order of first use, like a vocabulary lookup."""
+
+    unk_token_id = 0
+
+    def __init__(self) -> None:
+        self.vocabulary: dict[str, int] = {}
+
+    def convert_tokens_to_ids(self, tokens: list[str]) -> list[int]:
+        return [
+            self.vocabulary.setdefault(token, len(self.vocabulary) + 1)
+            for token in tokens
+        ]
+
+
+@pytest.mark.parametrize(
+    ("language", "mode", "tokens"),
+    [
+        # Copied from the checkpoint's chat_template.jinja, after the decoder start piece.
+        ("en", "verbatim", ["<|verbatim|>", "<|en|>"]),
+        (None, "clean", ["<|clean|>", "<|unklang|>"]),
+    ],
+)
+def test_decoder_prompt_follows_the_checkpoint_chat_template(
+    language: str | None, mode: str, tokens: list[str]
+) -> None:
+    tokenizer = RecordingTokenizer()
+    prompt_ids = build_decoder_prompt_ids(tokenizer, language, mode)
+    expected = ["▁", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", *tokens]
+    assert prompt_ids == tokenizer.convert_tokens_to_ids(expected)
+
+
+def test_expanded_key_value_heads_match_grouped_query_attention() -> None:
+    """Each query head must read the key/value head the checkpoint's grouping gives it."""
+    num_key_value_heads, num_heads, head_dim, hidden_size = 2, 4, 3, 5
+    weight = torch.randn(num_key_value_heads * head_dim, hidden_size)
+    hidden_states = torch.randn(7, hidden_size)
+    grouped = (hidden_states @ weight.T).view(7, num_key_value_heads, head_dim)
+    # Reference semantics: query head h reads key/value head h // (num_heads // num_key_value_heads).
+    reference = grouped[
+        :, torch.arange(num_heads) // (num_heads // num_key_value_heads)
+    ]
+    expanded = sglang_model.expand_key_value_heads(
+        weight, num_key_value_heads, num_heads
+    )
+    torch.testing.assert_close(
+        (hidden_states @ expanded.T).view(7, num_heads, head_dim), reference
+    )
+
+
+def test_encoder_output_lengths_match_the_subsampling_convolutions() -> None:
+    encoder = tiny_audio_model().encoder
+    for mel_frames in (1, 2, 7, 8, 9, 50, 103):
+        features = torch.randn(1, mel_frames, encoder.config.num_mel_bins)
+        with torch.no_grad():
+            frames = encoder.pre_encode(features, torch.tensor([mel_frames])).shape[1]
+        expected = encoder_output_lengths(encoder.config, torch.tensor([mel_frames]))
+        assert frames == int(expected[0]), mel_frames
+
+
+def test_padded_batch_rows_match_single_clips() -> None:
+    """Right padding in a batch must not change any clip's valid encoder frames."""
+    torch.manual_seed(0)
+    encoder = tiny_audio_model().encoder
+    clips = [
+        torch.randn(length, encoder.config.num_mel_bins) for length in (40, 23, 57)
+    ]
+    lengths = torch.tensor([clip.shape[0] for clip in clips])
+    # Junk padding: only the mask may keep it out of the valid frames.
+    padded = torch.randn(len(clips), int(lengths.max()), encoder.config.num_mel_bins)
+    for row, clip in enumerate(clips):
+        padded[row, : clip.shape[0]] = clip
+    frame_counts = encoder_output_lengths(encoder.config, lengths)
+    with torch.no_grad():
+        batched = encoder(padded, lengths)
+        for row, clip in enumerate(clips):
+            single = encoder(clip[None], lengths[row : row + 1])[0]
+            valid = int(frame_counts[row])
+            torch.testing.assert_close(batched[row, :valid], single[:valid])
+
+
+def test_masked_trailing_frames_encode_like_a_sliced_clip() -> None:
+    """The request builder drops the frames the feature extractor masks, which must not change the states."""
+    torch.manual_seed(0)
+    encoder = tiny_audio_model().encoder
+    for valid_mel_frames in (39, 40):
+        # An odd length puts the masked frame inside the last valid convolution window.
+        features = torch.randn(1, valid_mel_frames + 1, encoder.config.num_mel_bins)
+        valid_mel = torch.tensor([valid_mel_frames])
+        valid = int(encoder_output_lengths(encoder.config, valid_mel)[0])
+        with torch.no_grad():
+            masked = encoder(features, valid_mel)[0, :valid]
+            sliced = encoder(features[:, :valid_mel_frames], valid_mel)[0, :valid]
+        torch.testing.assert_close(masked, sliced)
+
+
+def checkpoint_name(module_name: str) -> str:
+    """The checkpoint key a module parameter loads from (the inverse of the model's renames)."""
+    renames = {
+        "decoder.embed_tokens.": "transf_decoder._decoder.embedding.token_embedding.",
+        "encoder_bridge.": "transf_decoder._decoder.encoder_bridge.",
+        "decoder.": "transf_decoder._decoder.",
+    }
+    for module_prefix, checkpoint_prefix in renames.items():
+        if module_name.startswith(module_prefix):
+            return checkpoint_prefix + module_name.removeprefix(module_prefix)
+        else:
+            pass
+    return module_name
+
+
+def checkpoint_weights(
+    model: sglang_model.CohereAsrV2ForConditionalGeneration,
+) -> dict[str, torch.Tensor]:
+    decoder_config: CohereAsrV2DecoderConfig = model.config.decoder_config
+    grouped_rows = decoder_config.num_key_value_heads * decoder_config.head_dim
+    weights: dict[str, torch.Tensor] = {}
+    for name, tensor in model.state_dict().items():
+        if name.startswith("lm_head."):
+            continue
+        else:
+            pass
+        shape = list(tensor.shape)
+        if ".self_attention.k_proj." in name or ".self_attention.v_proj." in name:
+            shape[0] = grouped_rows
+        else:
+            pass
+        if tensor.is_floating_point():
+            weights[checkpoint_name(name)] = torch.randn(shape)
+        else:
+            weights[checkpoint_name(name)] = torch.randint(0, 9, shape)
+    # Heads the model does not serve.
+    weights["aux_ctc.heads.8.net.1.weight"] = torch.randn(3, 4, 1)
+    weights["preprocessor.featurizer.window"] = torch.randn(4)
+    return weights
+
+
+def test_load_weights_fills_every_parameter_from_checkpoint_names() -> None:
+    model = tiny_model()
+    weights = checkpoint_weights(model)
+    model.load_weights(weights.items())
+    decoder_config = model.config.decoder_config
+    for name, tensor in model.state_dict().items():
+        if name.startswith("lm_head."):
+            continue
+        else:
+            pass
+        loaded = weights[checkpoint_name(name)]
+        if ".self_attention.k_proj." in name or ".self_attention.v_proj." in name:
+            loaded = sglang_model.expand_key_value_heads(
+                loaded,
+                decoder_config.num_key_value_heads,
+                decoder_config.num_attention_heads,
+            )
+        else:
+            pass
+        assert torch.equal(tensor, loaded.to(tensor.dtype)), name
+    assert model.lm_head.weight is model.decoder.embed_tokens.weight
+
+
+def test_load_weights_rejects_a_checkpoint_missing_a_parameter() -> None:
+    model = tiny_model()
+    weights = checkpoint_weights(model)
+    weights.pop("transf_decoder._decoder.final_norm.weight")
+    with pytest.raises(RuntimeError, match="final_norm"):
+        model.load_weights(weights.items())
+
+
+def prefill_batch(
+    items: list[list[SimpleNamespace]], encoder_lengths: list[int], cached: list[bool]
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        forward_mode=SimpleNamespace(
+            is_decode=lambda: False, is_target_verify=lambda: False
+        ),
+        encoder_cached=cached,
+        mm_inputs=[SimpleNamespace(mm_items=request_items) for request_items in items],
+        encoder_lens_cpu=encoder_lengths,
+    )
+
+
+def test_prefill_keeps_request_order_across_precomputed_and_inline_clips() -> None:
+    """Cross-attention slots follow request order, whichever path encoded each clip."""
+    torch.manual_seed(0)
+    model = tiny_audio_model()
+    mel_bins = model.config.encoder_config.num_mel_bins
+    inline_features = torch.randn(1, 30, mel_bins)
+    inline_frames = int(
+        encoder_output_lengths(model.config.encoder_config, torch.tensor([30]))[0]
+    )
+    first = torch.randn(4, 32)
+    last = torch.randn(6, 32)
+    batch = prefill_batch(
+        [
+            [SimpleNamespace(precomputed_embeddings=first, feature=None)],
+            [SimpleNamespace(precomputed_embeddings=torch.randn(9, 32), feature=None)],
+            [SimpleNamespace(precomputed_embeddings=None, feature=inline_features)],
+            [SimpleNamespace(precomputed_embeddings=last, feature=None)],
+        ],
+        encoder_lengths=[4, 9, inline_frames, 6],
+        cached=[False, True, False, False],
+    )
+    with torch.no_grad():
+        states = model.pending_encoder_states(batch)
+        inline = model.encode_audio([inline_features[0]])[0]
+    torch.testing.assert_close(states, torch.cat([first, inline, last]))
+
+
+def test_decode_steps_do_not_rewrite_encoder_states() -> None:
+    model = tiny_audio_model()
+    batch = prefill_batch(
+        [[SimpleNamespace(precomputed_embeddings=torch.randn(4, 32), feature=None)]],
+        encoder_lengths=[4],
+        cached=[False],
+    )
+    batch.forward_mode = SimpleNamespace(
+        is_decode=lambda: True, is_target_verify=lambda: False
+    )
+    assert model.pending_encoder_states(batch) is None

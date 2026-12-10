@@ -208,6 +208,11 @@ tests/
     │   ├── test_encoder_service.py
     │   ├── test_pipeline.py
     │   └── test_stream_output_builder.py
+    ├── cohere_asr_v2/
+    │   ├── test_encoder_cuda_graph.py
+    │   ├── test_encoder_service.py
+    │   ├── test_pipeline.py
+    │   └── test_request_builders.py
     ├── moss_transcribe_diarize/
     │   ├── test_encoder_cache.py
     │   ├── test_encoder_service.py
@@ -655,6 +660,11 @@ that happened to contain an older version of the test.
   - streaming output: request-contract validation, chunked-prefill gating,
     rate-limited and terminal flushes, UTF-8 boundaries, per-request state,
     and `join(deltas).strip() == done.text`.
+- `unit_test/cohere_asr_v2/`: Cohere ASR v2 unit tests:
+  - pipeline config and stage factory kwargs, the long-audio clip limit against the feature extractor, the decoder served as the HF text config, language hints and their HTTP 400, and the decoder prompt from the checkpoint's chat template
+  - grouped key/value heads expanded per query head, checkpoint-name weight loading, encoder frame counts and padding masks, and prefill order across precomputed and inline clips
+  - request layout (one pad slot per valid encoder frame), the single-chunk limit, deferred admission through the encoder service, and stream deltas that join to the final transcript
+  - encoder service results, per-clip retry after a failed batch, and close; encoder CUDA graph buckets on CPU and a CUDA-only graph-vs-eager parity check
 - `unit_test/fun_asr/`: Fun-ASR-Nano unit tests:
   - pipeline config and stage factory: single `asr` stage, `max_running_requests=64`,
     auto static KV budget, pre-LM encoder/cache defaults, scheduler-owned

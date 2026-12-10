@@ -126,6 +126,9 @@ class CohereAsrV2Config(PretrainedConfig):
         vocab_size: int = 16384,
         tie_word_embeddings: bool = True,
         is_encoder_decoder: bool = True,
+        pad_token_id: int = 2,
+        bos_token_id: int = 4,
+        eos_token_id: int = 3,
         decoder_start_token_id: int = 13764,
         **kwargs: object,
     ) -> None:
@@ -157,6 +160,9 @@ class CohereAsrV2Config(PretrainedConfig):
         super().__init__(
             tie_word_embeddings=tie_word_embeddings,
             is_encoder_decoder=is_encoder_decoder,
+            pad_token_id=pad_token_id,
+            bos_token_id=bos_token_id,
+            eos_token_id=eos_token_id,
             decoder_start_token_id=decoder_start_token_id,
             **kwargs,
         )
