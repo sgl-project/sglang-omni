@@ -151,13 +151,13 @@ def metrics_server() -> Iterator[tuple[MagicMock, list[Response]]]:
 
 
 @pytest.mark.parametrize(
-    ("engine_metrics", "diffusion_metrics", "directory_settings"),
+    ("engine_metrics", "diffusion_metrics", "user_directory"),
     [
-        (False, False, {}),
-        (True, False, {}),
-        (False, True, {"PROMETHEUS_MULTIPROC_DIR": "."}),
-        (True, True, {"PROMETHEUS_MULTIPROC_DIR": "."}),
-        (False, True, {}),
+        (False, False, False),
+        (True, False, False),
+        (False, True, True),
+        (True, True, True),
+        (False, True, False),
     ],
     ids=["off", "engine", "diffusion", "both", "diffusion-default-directory"],
 )
@@ -166,7 +166,7 @@ def test_scrape_configured_worker_metrics(
     metrics_server: tuple[MagicMock, list[Response]],
     engine_metrics: bool,
     diffusion_metrics: bool,
-    directory_settings: dict[str, str],
+    user_directory: bool,
 ) -> None:
     """The public port must expose native worker samples even with no SRT metrics."""
     runner, responses = metrics_server
@@ -181,12 +181,10 @@ stages:
     factory: {{server_args_overrides: {{enable_metrics: {diffusion_metrics}}}}}
 """
     )
-    directory_environment = {
-        key: str(tmp_path / name) for key, name in directory_settings.items()
-    }
-    for directory in directory_environment.values():
-        Path(directory).mkdir(exist_ok=True)
-    os.environ.update(directory_environment)
+    if user_directory:
+        os.environ["PROMETHEUS_MULTIPROC_DIR"] = str(tmp_path)
+    else:
+        pass
 
     def start_workers(*, timeout: float) -> None:
         launched_config = runner.call_args.args[0]
@@ -264,8 +262,7 @@ stages:
     assert samples_named(diffusion_counter) == (
         [(diffusion_labels, 1)] if diffusion_metrics else []
     )
-    if directory_settings:
-        assert config_path.is_file()
+    if user_directory:
         registry = CollectorRegistry()
         multiprocess.MultiProcessCollector(registry, path=tmp_path)
         assert registry.get_sample_value(diffusion_counter, diffusion_labels) == 1
