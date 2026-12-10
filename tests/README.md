@@ -14,7 +14,8 @@ tests/
 │   ├── test_tts_latency_ci.py
 │   ├── test_asr_ci_multi_speaker.py
 │   ├── test_asr_ci_seedtts.py
-│   └── test_fun_asr_realtime.py
+│   ├── test_fun_asr_realtime.py
+│   └── test_haru_realtime.py
 └── unit_test/
     ├── benchmarks/
     │   ├── test_duplex_*.py
@@ -24,6 +25,7 @@ tests/
     ├── ci/
     │   ├── test_ci_stage_suggestion.py
     │   ├── test_ensure_hf_models.py
+    │   ├── test_parallel_accelerator_pytest.py
     │   ├── test_pr_ci_approval.py
     │   ├── test_pr_description.py
     │   ├── test_pr_labeler.py
@@ -151,6 +153,12 @@ tests/
     │   └── test_vocoder_streaming.py
     ├── llada2_uni/
     │   └── test_request_builders.py
+    ├── miburi/
+    │   ├── test_gesture_stage.py
+    │   ├── test_miburi_config.py
+    │   ├── test_miburi_gesture_xpu.py
+    │   ├── test_miburi_loading.py
+    │   └── test_miburi_motion.py
     ├── minimax_music3/
     │   ├── test_core.py
     │   └── test_request_builders.py
@@ -370,6 +378,12 @@ Relevant model CI ownership:
   and drives `/v1/realtime?intent=transcription` over a real WebSocket:
   manual commit across several rollback refreshes, server-VAD finalization
   without a commit, and recovery after a mid-decode disconnect.
+- `test_haru_realtime.py`: starts Haru-4B from `HARU_MODEL_PATH` with
+  `--enable-realtime`, so startup warmup runs, then drives `/v1/realtime` over
+  a real WebSocket twice with the same seed and reference voice: frames arrive
+  before the 400 ms unit completes, the tail pads to one unit, and the second
+  session replays the first byte for byte. Marked `accelerator`; skipped
+  without the checkpoint or `haru-speech`.
 - `utils.py`: shared fixture/helpers for talker/TTS WER CI —
   stops the upstream model server, runs `delete_gpu_process.sh --kill-orphans`, then launches
   a Qwen3-ASR router. It also owns the WER ASR concurrency constant
@@ -598,6 +612,16 @@ that happened to contain an older version of the test.
     builder resolved once, the CUDA Graph config it declared reads back through
     `resolution_result` and the generation batch policy accessors, and the
     encoder memory reserve is applied to the declared fraction.
+  - session unit KV admission (`test_session_row_admission.py`): a unit SGLang's
+    prefill budget refuses for KV while nothing is running or admitted is marked
+    for a `session_capacity_exhausted` end; a unit held behind other work, or
+    held back for another reason, keeps waiting.
+  - session unit KV refusal through the real scheduler, bridge, streaming
+    session and a four-page CPU KV pool (`test_session_kv_refusal.py`): the
+    refused unit leaves the waiting queue and the bridge with a
+    `session_capacity_exhausted` error, its session keeps its KV until it
+    closes, the unit queued behind it is admitted on the next pass, and the
+    session's next unit is admitted once capacity returns.
 - `unit_test/qwen3_asr/`: Qwen3-ASR unit tests:
   - pipeline config and stage factory `max_running_requests=64` default,
     async-decode default,
@@ -967,6 +991,16 @@ that happened to contain an older version of the test.
   session voice, role prompt and sampling; the `/v1/realtime` events, and a
   session over the WebSocket against a scripted pipeline). CPU only, no
   weights; runner and request tests need SGLang but start no engine.
+
+- `unit_test/miburi/`: MIBURI on tiny random native models: release-layout
+  checkpoint keys mapped onto the gesture LM and motion codecs (every tensor
+  loaded or named unused, weight norms folded), codec features to
+  `smplx_motion` rows, the gesture stage's session contract (one 80 ms motion
+  chunk per agent frame, idle slices in silence, batched sessions keeping the
+  codes and, up to batched rounding, the motion they have alone), and the
+  speech and gesture Session graph config. No weights; the `accelerator` cases
+  put the same tiny runtime on the device for the gesture frame's device graph
+  and its replay, a session, and the loader's weight placement.
 
 - `unit_test/llada2_uni/`: LLaDA2-Uni request lowering to the upstream
   diffusion-language-model token-array contract.

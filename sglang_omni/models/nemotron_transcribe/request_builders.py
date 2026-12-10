@@ -34,6 +34,7 @@ from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import DeferredAdmission, StreamOutputBuilder
+from sglang_omni.utils.audio import audio_item_identity
 
 SAMPLE_RATE = 16000
 AUDIO_TOKEN = "<|audio|>"
@@ -147,14 +148,13 @@ def make_scheduler_adapters(
 
         audio_item = MultimodalDataItem(
             modality=Modality.AUDIO,
-            hash=prepared.fingerprint_int,
             feature=None if cached_embedding is not None else waveform,
             model_specific_data={
                 "num_audio_tokens": n_audio,
                 "audio_fingerprint": prepared.fingerprint,
             },
         )
-        audio_item.set_pad_value()
+        audio_item.set_identity(audio_item_identity(prepared.fingerprint))
         input_ids = (
             prompt_ids[:audio_start]
             + [audio_item.pad_value] * n_audio
