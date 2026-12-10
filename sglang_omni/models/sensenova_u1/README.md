@@ -30,7 +30,7 @@ sgl-omni serve --model-path "$MODEL_PATH" \
   --generation.factory.server_args_overrides.tp_size 2
 ```
 
-A single request for multiple images generates them in sequence. Leave `use_fsdp_inference` disabled.
+A single request for multiple images generates them in sequence. Startup refuses `--use-fsdp-inference`.
 
 Cancellation does not stop generation early when the stage uses more than one device. An aborted request keeps the stage busy until its generation finishes.
 

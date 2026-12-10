@@ -315,7 +315,7 @@ def startup_server_args(
         (4, {"tp_size": 2}, "num_gpus=tp_size"),
         (4, {"dp_size": 2}, "dp_size=1"),
         (4, {"sp_degree": 2}, "sp_degree=1"),
-        (2, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
+        (1, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
         (3, {}, r"tp_size=3 .* supports tp_size in \[1, 2, 4, 8\]"),
     ],
 )

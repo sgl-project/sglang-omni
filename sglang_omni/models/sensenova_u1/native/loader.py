@@ -22,9 +22,7 @@ from sglang.multimodal_gen.runtime.loader.fsdp_load import maybe_load_fsdp_model
 from sglang.multimodal_gen.runtime.loader.utils import _list_safetensors_files
 from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
-from sglang.multimodal_gen.runtime.utils.hf_diffusers_utils import (
-    maybe_download_model,
-)
+from sglang.multimodal_gen.runtime.utils.hf_diffusers_utils import maybe_download_model
 from sglang.multimodal_gen.runtime.utils.precision_types import PRECISION_TO_TYPE
 from transformers import (
     AutoConfig,
@@ -320,9 +318,10 @@ def load_model_and_tokenizer(
     current_platform.set_device(model_device)
     checkpoint_config = AutoConfig.from_pretrained(model_path, **load_options)
     if server_args.tp_size > 1:
+        # note (Wes): The config and tokenizer calls above leave a cached snapshot without weights; naming the index makes maybe_download_model fetch the shards instead of returning that snapshot.
         checkpoint_dir = maybe_download_model(
             model_path,
-            allow_patterns=["*.safetensors", "*.safetensors.index.json"],
+            allow_patterns=["*.safetensors", CHECKPOINT_INDEX_FILE_NAME],
             revision=server_args.revision,
         )
         model = maybe_load_fsdp_model(
