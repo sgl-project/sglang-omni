@@ -247,6 +247,8 @@ def create_scheduler(
             # Note (Junnan Li): A chunk's frames are due from its first, so it starts rendering its render lead before that one.
             max_output_lead_ms=max(max_output_lead_ms, CHUNK_MS + render_lead_ms),
             tail_ms=tail_ms,
+            # Note (Junnan Li): A chunk renders in most of its 1.6 s, so a reply's second chunk is on time only if its first starts on the reply's first frame.
+            start_chunk_at_reply=True,
         ),
         max_open_sessions=1,
         max_concurrency=DEFAULT_MAX_CONCURRENCY,
