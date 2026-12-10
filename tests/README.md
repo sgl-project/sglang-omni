@@ -25,6 +25,7 @@ tests/
     ├── ci/
     │   ├── test_ci_stage_suggestion.py
     │   ├── test_ensure_hf_models.py
+    │   ├── test_parallel_accelerator_pytest.py
     │   ├── test_pr_ci_approval.py
     │   ├── test_pr_description.py
     │   ├── test_pr_labeler.py
@@ -155,6 +156,7 @@ tests/
     ├── miburi/
     │   ├── test_gesture_stage.py
     │   ├── test_miburi_config.py
+    │   ├── test_miburi_gesture_xpu.py
     │   ├── test_miburi_loading.py
     │   └── test_miburi_motion.py
     ├── minimax_music3/
@@ -996,7 +998,9 @@ that happened to contain an older version of the test.
   `smplx_motion` rows, the gesture stage's session contract (one 80 ms motion
   chunk per agent frame, idle slices in silence, batched sessions keeping the
   codes and, up to batched rounding, the motion they have alone), and the
-  speech and gesture Session graph config. CPU only, no weights.
+  speech and gesture Session graph config. No weights; the `accelerator` cases
+  put the same tiny runtime on the device for the gesture frame's device graph
+  and its replay, a session, and the loader's weight placement.
 
 - `unit_test/llada2_uni/`: LLaDA2-Uni request lowering to the upstream
   diffusion-language-model token-array contract.

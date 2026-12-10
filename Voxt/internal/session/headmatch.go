@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -168,15 +169,65 @@ func differences(a, b []spokenWord) ([]span, bool) {
 	return out, true
 }
 
-// putRight is answer, the clean-up of old, with the changes: each is
-// placed by the words around it, which the answer must hold once.
-func putRight(answer string, old []spokenWord, changes []headChange) (string, bool) {
+// putRight is answer, the clean-up of old, with the changes from final:
+// each is placed by the words around it, which the answer must hold once.
+func putRight(answer, final string, old []spokenWord, changes []headChange) (string, bool) {
 	words := spokenWords(answer)
 	type edit struct {
 		start, end int
 		with       string
 	}
 	var edits []edit
+	// A word put next to a Chinese character is spaced from it the way the
+	// answer spaces Chinese from Latin, or the final text where the answer
+	// has no such place: some users space them, some do not.
+	chineseSpaced, known := spacesLatin(answer)
+	if !known {
+		chineseSpaced, _ = spacesLatin(final)
+	}
+	// fit widens an edit over the spaces that part it from a word on either
+	// side and puts back the space its new neighbours need (gap): a word put
+	// into "CMU 读" or after "跑一跑" in a spaced answer makes "CMU 毕读" and
+	// "跑一跑 CI", not "CMU毕 读" and "跑一跑CI".
+	fit := func(e edit) edit {
+		start, end := e.start, e.end
+		for start > 0 && answer[start-1] == ' ' {
+			start--
+		}
+		for end < len(answer) && answer[end] == ' ' {
+			end++
+		}
+		before, _ := utf8.DecodeLastRuneInString(answer[:start])
+		after, _ := utf8.DecodeRuneInString(answer[end:])
+		hasBefore := start > 0 && headWord.MatchString(string(before))
+		hasAfter := end < len(answer) && headWord.MatchString(string(after))
+		spacedBefore, spacedAfter := start < e.start, end > e.end
+		if e.start == e.end { // the spaces a word goes into parted its two neighbours
+			spacedBefore = spacedBefore || spacedAfter
+			spacedAfter = spacedBefore
+		}
+		with := e.with
+		if hasBefore {
+			e.start = start
+		}
+		if hasAfter {
+			e.end = end
+		}
+		switch {
+		case with == "" && hasBefore && hasAfter:
+			e.with = gap(before, after, spacedBefore || spacedAfter, chineseSpaced)
+		case with != "":
+			first, _ := utf8.DecodeRuneInString(with)
+			last, _ := utf8.DecodeLastRuneInString(with)
+			if hasBefore {
+				e.with = gap(before, first, spacedBefore, chineseSpaced) + e.with
+			}
+			if hasAfter {
+				e.with += gap(last, after, spacedAfter, chineseSpaced)
+			}
+		}
+		return e
+	}
 	for _, c := range changes {
 		at := -1
 		for k := 1; k <= headContext && at < 0; k++ {
@@ -204,21 +255,13 @@ func putRight(answer string, old []spokenWord, changes []headChange) (string, bo
 		switch n := c.i2 - c.i1; {
 		case n > 0:
 			e.start, e.end = words[at].start, words[at+n-1].end
-			if c.with == "" && e.start > 0 && answer[e.start-1] == ' ' {
-				e.start--
-			}
 		case at > 0:
 			e.start = words[at-1].end
 			e.end = e.start
-			last, _ := utf8.DecodeLastRuneInString(answer[:e.start])
-			first, _ := utf8.DecodeRuneInString(c.with)
-			if last < utf8.RuneSelf && first < utf8.RuneSelf {
-				e.with = " " + c.with
-			}
 		default:
 			return "", false
 		}
-		edits = append(edits, e)
+		edits = append(edits, fit(e))
 	}
 	slices.SortFunc(edits, func(a, b edit) int { return b.start - a.start })
 	for i, e := range edits {
@@ -228,6 +271,51 @@ func putRight(answer string, old []spokenWord, changes []headChange) (string, bo
 		answer = answer[:e.start] + e.with + answer[e.end:]
 	}
 	return answer, true
+}
+
+// gap is what goes between neighbouring words a and b of an answer: a
+// space between a Chinese character and a Latin letter or digit when the
+// answer spaces them (chineseSpaced), nothing between two Chinese
+// characters, else a space between two Latin words or where there was one
+// (spaced).
+func gap(a, b rune, spaced, chineseSpaced bool) string {
+	switch {
+	case chineseLatin(a, b):
+		if chineseSpaced {
+			return " "
+		}
+		return ""
+	case unicode.Is(unicode.Han, a) && unicode.Is(unicode.Han, b):
+		return ""
+	case spaced || a < utf8.RuneSelf && b < utf8.RuneSelf:
+		return " "
+	}
+	return ""
+}
+
+// chineseLatin says whether a and b are a Chinese character and a Latin
+// letter or digit side by side, either way round (% after a number too).
+func chineseLatin(a, b rune) bool {
+	latin := func(r rune) bool { return r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r)) }
+	han := func(r rune) bool { return unicode.Is(unicode.Han, r) }
+	return han(a) && latin(b) || (latin(a) || a == '%') && han(b)
+}
+
+// spacesLatin says whether text puts a space between a Chinese character
+// and a Latin letter or digit at more such places than not, and known
+// false when it has none.
+func spacesLatin(text string) (spaced, known bool) {
+	var with, without int
+	runes := []rune(text)
+	for i := 1; i < len(runes); i++ {
+		switch {
+		case chineseLatin(runes[i-1], runes[i]):
+			without++
+		case i >= 2 && runes[i-1] == ' ' && chineseLatin(runes[i-2], runes[i]):
+			with++
+		}
+	}
+	return with > without, with+without > 0
 }
 
 // tailAfter is the rest of the live text after the stretches the speech

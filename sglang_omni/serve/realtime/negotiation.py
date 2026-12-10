@@ -36,6 +36,8 @@ def admission_fields(
     admission_config = copy.deepcopy(config)
     admission_config.pop("output_modalities", None)
     admission_config.get("audio", {}).get("input", {}).pop("turn_detection", None)
+    admission_config.pop("tools", None)
+    admission_config.pop("tool_choice", None)
     if capabilities.supports_instruction_updates:
         admission_config.pop("instructions", None)
     else:
@@ -92,6 +94,18 @@ class SessionNegotiation:
             raise ProtocolError("invalid_request", "model differs from deployment")
         elif candidate.get("type", "realtime") != "realtime":
             raise ProtocolError("invalid_request", "session type is unavailable")
+        elif any(
+            tool["name"] not in self.capabilities.function_names
+            for tool in candidate.get("tools", [])
+        ):
+            raise ProtocolError(
+                "not_applicable", "function is unavailable", "session.tools"
+            )
+        elif candidate.get("tool_choice", "auto") != "auto":
+            # note (cuzmi): The model alone decides when it calls a function, so a client can neither require a call nor rule one out.
+            raise ProtocolError(
+                "not_applicable", "tool choice is unavailable", "session.tool_choice"
+            )
         else:
             pass
         self.validate_audio(candidate)
@@ -167,6 +181,17 @@ class SessionNegotiation:
                 "invalid_request",
                 "max_tail_units requires natural finish",
                 "session.sglang.max_tail_units",
+            )
+        else:
+            pass
+        if (
+            extension.get("priority_output_control", False)
+            and not self.capabilities.supports_priority_output_control
+        ):
+            raise ProtocolError(
+                "not_applicable",
+                "priority output control is unavailable",
+                "session.sglang.priority_output_control",
             )
         else:
             pass

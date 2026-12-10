@@ -15,9 +15,8 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeAlias
 
 import torch
-from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
-from sglang.srt.utils.common import async_h2d, is_pin_memory_available
+from sglang.srt.utils import async_h2d, is_pin_memory_available
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.prefill_inputs import (
@@ -31,7 +30,7 @@ from sglang_omni.sampling.seed import (
     derive_sampling_seed,
     resolve_row_seed,
 )
-from sglang_omni.scheduling.beam_search import OmniBeamCoordinator
+from sglang_omni.scheduling.beam_search import OmniBeamCoordinator, capture_beam_logits
 from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
     RequestDataInput,
@@ -39,8 +38,10 @@ from sglang_omni.scheduling.types import (
     SchedulerOutput,
     SchedulerRequest,
     sampled_logprobs_to_list,
+    speculative_presence_penalty_of,
 )
-from sglang_omni.speculative.repetition_penalty import (
+from sglang_omni.speculative.output_penalties import (
+    apply_verify_presence_penalty,
     apply_verify_repetition_penalty,
     record_committed_tokens,
     verify_penalty_temporary_bytes,
@@ -54,7 +55,6 @@ if TYPE_CHECKING:
         CaptureHiddenMode,
         ForwardBatch,
     )
-    from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 
     from sglang_omni.models.dots_tts.model_runner import DotsFlowLaunchBuf
     from sglang_omni.models.personaplex.model_runner import PersonaPlexFrameBatch
@@ -185,7 +185,7 @@ class ModelRunner(Generic[RequestDataInput]):
     # note(YzXiao): opt in when next-round inputs are ready before CPU result collection and pending outputs retain their own storage.
     supports_speculative_async_decode: bool = False
 
-    # What applies repetition_penalty exactly in speculative verify: the model's own draft worker, or apply_speculative_repetition_penalty on SGLang's verify rows. None refuses a request that sets it.
+    # What applies repetition_penalty exactly in speculative verify: the model's own draft worker, or apply_speculative_output_penalties on SGLang's verify rows, which also applies the presence_penalty that select_decode_path takes over from SGLang. None refuses a request that sets either.
     speculative_repetition_penalty_owner: (
         Literal["draft_worker", "verify_logits"] | None
     ) = None
@@ -502,6 +502,16 @@ class ModelRunner(Generic[RequestDataInput]):
                 schedule_batch,
                 scheduler_output.requests,
             )
+            if (
+                not is_prefill
+                and self.beam_coordinator is not None
+                and self.beam_coordinator.has_live_groups
+                and schedule_batch.beam_tail is not None
+            ):
+                # note (zhumengzhiren): finalize then waits once, after the group's staged copies, where each reader of the device ids would wait for the stream.
+                self.stage_token_ids(batch_result, batch_result.next_token_ids)
+            else:
+                pass
         return self.finalize(
             batch_result,
             forward_batch,
@@ -604,7 +614,7 @@ class ModelRunner(Generic[RequestDataInput]):
             pending.event.synchronize()
             self.async_query_miss += 1
         # Skip reqs finished or retracted in a prior (lagged) step so _finalize
-        # neither re-emits nor re-frees their KV (mirrors _resolve_and_process).
+        # neither re-emits nor re-frees their KV.
         skip_rids = {
             req.request_id
             for req in pending.scheduler_output.requests
@@ -710,7 +720,7 @@ class ModelRunner(Generic[RequestDataInput]):
                 and self.beam_coordinator.has_live_groups
             ):
                 # Sampling rewrites the logits in place and covers only one row per request.
-                capture_pre_sample_logits(
+                capture_beam_logits(
                     schedule_batch, forward_batch, batch_result.logits_output
                 )
             else:
@@ -788,17 +798,18 @@ class ModelRunner(Generic[RequestDataInput]):
         return any(request_suppress_tokens(request) for request in requests)
 
     def speculative_penalized_rows(self, requests: list[Req]) -> list[int]:
-        """Batch rows whose repetition_penalty this runner applies in speculative verify."""
+        """Batch rows whose output penalties this runner applies in speculative verify."""
         if self.speculative_repetition_penalty_owner == "verify_logits":
             return [
                 index
                 for index, request in enumerate(requests)
                 if request.sampling_params.repetition_penalty != 1.0
+                or speculative_presence_penalty_of(request) != 0.0
             ]
         else:
             return []
 
-    def apply_speculative_repetition_penalty(
+    def apply_speculative_output_penalties(
         self,
         verify_logits: torch.Tensor,
         verify_batch: ForwardBatch,
@@ -806,8 +817,12 @@ class ModelRunner(Generic[RequestDataInput]):
     ) -> None:
         """Penalize each verify row over its committed output and the drafts before it.
 
+        presence_penalty subtracts before repetition_penalty scales, the order SGLang
+        accumulates the two in, because a logit that the subtraction takes below zero
+        is scaled rather than divided.
+
         Args:
-            verify_logits: [requests, block, vocab], scaled in place.
+            verify_logits: [requests, block, vocab], penalized in place.
         """
         penalized_rows = self.speculative_penalized_rows(
             [request.data.req for request in requests]
@@ -839,22 +854,41 @@ class ModelRunner(Generic[RequestDataInput]):
             else:
                 chunks.append(range(row, row + 1))
         for chunk in chunks:
-            repetition_penalties = torch.tensor(
-                [
-                    requests[row].data.req.sampling_params.repetition_penalty
-                    for row in chunk
-                ],
-                dtype=torch.float32,
-                pin_memory=pin_memory,
-            ).to(self.device, non_blocking=True)
-            apply_verify_repetition_penalty(
-                verify_logits[chunk.start : chunk.stop],
-                verify_input_ids[chunk.start : chunk.stop].long(),
-                committed_token_presence[
-                    verify_batch.req_pool_indices[chunk.start : chunk.stop], :-1
-                ],
-                repetition_penalties,
-            )
+            chunk_requests = [requests[row].data.req for row in chunk]
+            chunk_logits = verify_logits[chunk.start : chunk.stop]
+            chunk_input_ids = verify_input_ids[chunk.start : chunk.stop].long()
+            chunk_presence = committed_token_presence[
+                verify_batch.req_pool_indices[chunk.start : chunk.stop], :-1
+            ]
+            presence_values = [
+                speculative_presence_penalty_of(request) for request in chunk_requests
+            ]
+            repetition_values = [
+                request.sampling_params.repetition_penalty for request in chunk_requests
+            ]
+            # A chunk whose penalties are all neutral skips that pass, decided on the host so no launch waits on the device.
+            if any(value != 0.0 for value in presence_values):
+                apply_verify_presence_penalty(
+                    chunk_logits,
+                    chunk_input_ids,
+                    chunk_presence,
+                    torch.tensor(
+                        presence_values, dtype=torch.float32, pin_memory=pin_memory
+                    ).to(self.device, non_blocking=True),
+                )
+            else:
+                pass
+            if any(value != 1.0 for value in repetition_values):
+                apply_verify_repetition_penalty(
+                    chunk_logits,
+                    chunk_input_ids,
+                    chunk_presence,
+                    torch.tensor(
+                        repetition_values, dtype=torch.float32, pin_memory=pin_memory
+                    ).to(self.device, non_blocking=True),
+                )
+            else:
+                pass
 
     def speculative_masks_min_p_of(self, requests: list[Req]) -> bool:
         """Whether apply_speculative_min_p would mask a verify row of these requests."""
@@ -903,7 +937,7 @@ class ModelRunner(Generic[RequestDataInput]):
     def record_speculative_output(
         self, batch: ScheduleBatch, result: GenerationBatchResult, *, is_prefill: bool
     ) -> None:
-        """Mark the tokens a speculative step committed, for the rows apply_speculative_repetition_penalty scales.
+        """Mark the tokens a speculative step committed, for the rows apply_speculative_output_penalties penalizes.
 
         A prefill restarts a request's history from the output it kept through a retraction.
         """
@@ -929,12 +963,21 @@ class ModelRunner(Generic[RequestDataInput]):
         request_slots = batch.req_pool_indices.index_select(0, row_index)
         if is_prefill:
             committed_token_presence[request_slots] = False
-            histories = [batch.reqs[row].output_ids for row in penalized_rows]
+            # Drop an id no column of the presence buffer holds, as the sampler pass does.
+            recorded_vocab_size = committed_token_presence.shape[1] - 1
+            histories = [
+                [
+                    token_id
+                    for token_id in batch.reqs[row].output_ids
+                    if 0 <= token_id < recorded_vocab_size
+                ]
+                for row in penalized_rows
+            ]
             if any(histories):
                 longest_history = max(len(history) for history in histories)
                 history_ids = torch.tensor(
                     [
-                        history + [0] * (longest_history - len(history))
+                        list(history) + [0] * (longest_history - len(history))
                         for history in histories
                     ],
                     dtype=torch.int64,
@@ -1232,6 +1275,8 @@ class ModelRunner(Generic[RequestDataInput]):
         view and diverge from sync — gate those batches to sync. Over-gating only
         costs throughput, under-gating is a silent divergence. Runners override
         for other fallbacks.
+
+        A beam leader is eligible: its own sample is discarded, and the beam step selects on the device when it launches and commits after the step resolves.
         """
 
         def _history_free(req: Req) -> bool:
@@ -1242,7 +1287,6 @@ class ModelRunner(Generic[RequestDataInput]):
                 and sp.presence_penalty == 0.0
                 and sp.min_new_tokens == 0
                 and req.custom_logit_processor is None
-                and req.beam_group is None
             )
 
         return all(_history_free(req) for req in batch.reqs)
@@ -1357,6 +1401,8 @@ class ModelRunner(Generic[RequestDataInput]):
     ) -> torch.Tensor:
         self.apply_codec_suppress_tokens(logits_output, requests)
         self.process_sampling_logits(logits_output, requests)
+        # Not folded into process_sampling_logits, which a runner overrides without calling up.
+        self.apply_sampler_presence_penalty(logits_output, requests)
         self.install_sampling_seeds(forward_batch, requests)
         wants_rollout_logprob = any(sr.data.return_logprob for sr in requests)
         if wants_rollout_logprob:
@@ -1390,6 +1436,53 @@ class ModelRunner(Generic[RequestDataInput]):
             pass
         return next_token_ids
 
+    def apply_sampler_presence_penalty(
+        self, logits_output: LogitsProcessorOutput, requests: list[SchedulerRequest]
+    ) -> None:
+        """Subtract the presence penalty SGLang's penalizers no longer apply under a draft.
+
+        select_decode_path takes the value off sampling_params on the speculative path, so verify
+        rows get it from apply_speculative_output_penalties and every row this sampler draws gets it
+        here, over the output the request kept through a retraction.
+        """
+        if self.speculative_repetition_penalty_owner != "verify_logits":
+            return
+        else:
+            pass
+        logits = logits_output.next_token_logits
+        vocab_size = logits.shape[-1]
+        rows, token_ids, penalties = [], [], []
+        for row, request in enumerate(requests):
+            penalty = speculative_presence_penalty_of(request.data.req)
+            if penalty == 0.0:
+                continue
+            else:
+                pass
+            # One subtraction per distinct token, as the penalizer's scatter of one value gives.
+            retained = {
+                token_id
+                for token_id in request.data.req.output_ids
+                if 0 <= token_id < vocab_size
+            }
+            rows.extend([row] * len(retained))
+            token_ids.extend(retained)
+            penalties.extend([penalty] * len(retained))
+        if not rows:
+            return
+        else:
+            pass
+        pin_memory = is_pin_memory_available(self.device)
+        row_indices = torch.tensor(rows, dtype=torch.long, pin_memory=pin_memory).to(
+            self.device, non_blocking=True
+        )
+        token_indices = torch.tensor(
+            token_ids, dtype=torch.long, pin_memory=pin_memory
+        ).to(self.device, non_blocking=True)
+        subtracted = torch.tensor(
+            penalties, dtype=torch.float32, pin_memory=pin_memory
+        ).to(self.device, non_blocking=True)
+        logits[row_indices, token_indices] -= subtracted
+
     def process_sampling_logits(
         self, logits_output: LogitsProcessorOutput, requests: list[SchedulerRequest]
     ) -> None:
@@ -1409,8 +1502,10 @@ class ModelRunner(Generic[RequestDataInput]):
         seed; this keeps TP ranks in sync without mutating the public request seed.
         """
         sampling_info = forward_batch.sampling_info
-        if sampling_info.sampling_seed is not None:
-            self.validate_seeded_batch(sampling_info)
+        if sampling_info.rows_with_seed is not None:
+            # note (ratish): these fill an unseeded row by the order rows were filled in this process and leave user seeds unmasked; replaced with seeds that depend on the request alone.
+            sampling_info.sampling_seed = None
+        elif sampling_info.sampling_seed is not None:
             return
         else:
             pass
@@ -1419,7 +1514,6 @@ class ModelRunner(Generic[RequestDataInput]):
             return
         else:
             pass
-        self.validate_seeded_batch(sampling_info)
         for sp in sampling_params:
             if sp.sampling_seed is not None and not (
                 0 <= sp.sampling_seed <= SAMPLING_SEED_MASK
@@ -1455,32 +1549,6 @@ class ModelRunner(Generic[RequestDataInput]):
         ).to(sampling_info.device, non_blocking=True)
         self.sampling_seed_batch_key = batch_key
         self.sampling_seed_batch_tensor = sampling_info.sampling_seed
-
-    def validate_seeded_batch(self, sampling_info: SamplingBatchInfo) -> None:
-        """Refuse a seeded min_p batch unless this runner's sampler applies min_p to it."""
-        if sampling_info.need_min_p_sampling:
-            # note (wilsonzheng0327): imported here, as model_worker does, so that runners
-            # without an SGLang model runner, such as the Torch-MPS ones, never load it.
-            from sglang_omni.model_runner.sglang_model_runner import (
-                PyTorchSeededSampler,
-            )
-
-            if isinstance(self.tp_worker.model_runner.sampler, PyTorchSeededSampler):
-                pass
-            else:
-                self.validate_seeded_sampling_supported(sampling_info)
-        else:
-            pass
-
-    @staticmethod
-    def validate_seeded_sampling_supported(sampling_info: SamplingBatchInfo) -> None:
-        if sampling_info.need_min_p_sampling:
-            raise ValueError(
-                "SGLang seeded sampling does not support min_p yet; set min_p=0 "
-                "or omit request seed"
-            )
-        else:
-            pass
 
     @staticmethod
     def enable_sampler_logprobs(forward_batch: ForwardBatch, batch_size: int) -> None:
@@ -1531,29 +1599,14 @@ class ModelRunner(Generic[RequestDataInput]):
             data = sched_req.data
             # note (wilsonzheng0327): a middle prefill chunk samples a token the scheduler
             # never commits, so its logprob would leave one more logprob than tokens.
-            if data.return_logprob and not self.is_chunked_request(sched_req):
+            if data.return_logprob and data.req.extend_end >= len(
+                data.req.full_untruncated_fill_ids
+            ):
                 data.output_token_logprobs.append(
                     [logprobs[row_idx], token_ids[row_idx]]
                 )
             else:
                 pass
-
-    @staticmethod
-    def is_chunked_request(sched_req: SchedulerRequest) -> bool:
-        """Whether this row is a prefill chunk before the request's last one."""
-        try:
-            req = sched_req.data.req
-        except AttributeError:
-            return False
-        if req is None:
-            return False
-        else:
-            pass
-        try:
-            middle_chunks = req.inflight_middle_chunks
-        except AttributeError:
-            return False
-        return int(middle_chunks) > 0
 
     @staticmethod
     def req_is_retracted(req: Req) -> bool:

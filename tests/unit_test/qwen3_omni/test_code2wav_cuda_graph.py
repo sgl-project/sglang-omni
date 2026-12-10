@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -1273,11 +1273,11 @@ class PhaseRecordingBackend(FakeCudaBackend):
 
 
 @pytest.mark.parametrize("is_xpu", [False, True], ids=["non_xpu", "xpu"])
-def test_capture_pins_cover_warmup_capture_and_the_equivalence_check(
+def test_the_xpu_mask_covers_warmup_capture_and_the_equivalence_check(
     monkeypatch: pytest.MonkeyPatch, is_xpu: bool
 ) -> None:
     """_verify_equivalence compares with torch.equal, so an eager reference taken
-    outside the pins can reject a good capture and disable the runner."""
+    outside the mask can reject a good capture and disable the runner."""
     from transformers import masking_utils
 
     from sglang_omni import platforms
@@ -1285,18 +1285,7 @@ def test_capture_pins_cover_warmup_capture_and_the_equivalence_check(
     events: list[str] = []
     phase = ["eager"]
 
-    @contextmanager
-    def recording_pin():
-        events.append("pin_enter")
-        try:
-            yield
-        finally:
-            events.append("pin_exit")
-
     monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: is_xpu)
-    monkeypatch.setattr(
-        platforms.current_platform, "graph_capture_attention", recording_pin
-    )
     original_probe = masking_utils.find_packed_sequence_indices
     seen_probe: list[object] = []
     model = FakeModel()
@@ -1318,11 +1307,9 @@ def test_capture_pins_cover_warmup_capture_and_the_equivalence_check(
     )
 
     assert runner.stats()["build"]["published_graph_count"] == 1
-    inner = ["warmup"] * 2 + ["capture", "eager", "replay"]
+    assert events == ["warmup"] * 2 + ["capture", "eager", "replay"]
     if is_xpu:
-        assert events == ["pin_enter", *inner, "pin_exit"]
         assert all(probe is not original_probe for probe in seen_probe)
     else:
-        assert events == inner, "no pin may be entered off XPU"
         assert all(probe is original_probe for probe in seen_probe)
     assert masking_utils.find_packed_sequence_indices is original_probe

@@ -594,6 +594,12 @@ class StageConfig(BaseModel):
         else:
             pass
 
+    def check_launch_inputs(self) -> None:
+        """Check the files this stage's factory reads, before the pipeline's services start.
+
+        A stage type overrides this code-level hook and raises ValueError for a file its factory would refuse, because the factory runs only after every service has booted.
+        """
+
 
 class EngineStageConfig(StageConfig):
     """Stage whose factory drives an SGLang engine, so ``engine.*`` exists."""
@@ -824,7 +830,9 @@ class PipelineConfig(BaseModel):
     )
     "Seconds without input or output before a shared realtime session closes."
     services: list[ServiceConfig] = Field(default_factory=list)
-    "The services started in this order before the pipeline, each waited for until its /v1/models answers."
+    "The services started before the pipeline, with readiness dependencies from the startup policy."
+    service_startup_policy: Literal["sequential", "gpu_aware"] = "sequential"
+    "Whether services may start concurrently when their GPU resources are disjoint."
 
     def model_dump(self, **kwargs: Unpack[ModelDumpOptions]) -> dict[str, object]:
         """Dump with each stage serialized by its runtime class.
