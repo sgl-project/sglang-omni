@@ -43,7 +43,7 @@ import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from sglang.srt.utils.common import (
+from sglang.srt.entrypoints.server_utils import (
     add_prometheus_middleware,
     set_prometheus_multiproc_dir,
 )
@@ -727,6 +727,8 @@ async def run_server(
         )
     else:
         pass
+    for stage in pipeline_config.stages:
+        stage.check_launch_inputs()
     # 0. Check port availability before loading models
     port = find_available_port(host, port)
     export_server_port(port)

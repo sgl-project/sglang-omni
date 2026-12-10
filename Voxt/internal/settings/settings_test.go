@@ -427,7 +427,9 @@ func TestMigrateShortcuts(t *testing.T) {
 		"rewrite":{"hotkeys":[{"keys":"Fn+Control","trigger":"tap"}]},
 		"pasteLast":{"keys":"Control+Command+V","trigger":"tap"}}}`
 	s, err := Migrate([]byte(old))
-	if err != nil || !reflect.DeepEqual(s.Features, Defaults().Features) || s.Version != Version {
+	want := Defaults().Features
+	want.Meeting.Speakers = true // kept for an existing install (version 8)
+	if err != nil || !reflect.DeepEqual(s.Features, want) || s.Version != Version {
 		t.Fatalf("old defaults: %+v %v", s.Features, err)
 	}
 	chosen := `{"version":3,"features":{

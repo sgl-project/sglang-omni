@@ -23,6 +23,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -290,7 +291,7 @@ func TestChatGPTRevokedSignIn(t *testing.T) {
 		t.Fatalf("end %+v", a.sess)
 	}
 	msg, _, action := sessionProblemText(a.sess.Problem)
-	if action != actionSignIn || !strings.Contains(msg, "Sign in again") || noticeActionLabel(action) != "Sign in" {
+	if action != actionSignIn || !strings.Contains(msg, "Sign in again") || noticeActionLabelFor(i18n.CurrentTranslator(), action) != "Sign in" {
 		t.Errorf("%q %q", msg, action)
 	}
 	if len(requests()) != 0 {
@@ -312,7 +313,7 @@ func TestChatGPTRevokedSignIn(t *testing.T) {
 func TestChatGPTUsageNotice(t *testing.T) {
 	spent := &llm.Error{Code: llm.CodeUsageLimit}
 	msg, _, action := sessionProblemText(&session.Problem{Code: session.ProblemLLM, Err: spent, Degraded: true})
-	if !strings.Contains(msg, "the recognised text was inserted") || !strings.Contains(msg, "no usage left") || action != actionUsage || noticeActionLabel(action) != "Manage usage" {
+	if !strings.Contains(msg, "the recognised text was inserted") || !strings.Contains(msg, "no usage left") || action != actionUsage || noticeActionLabelFor(i18n.CurrentTranslator(), action) != "Manage usage" {
 		t.Errorf("degraded %q %q", msg, action)
 	}
 	if txt := degradedLLMText(&session.Problem{Err: spent}, true); !strings.Contains(txt, "Notes") {

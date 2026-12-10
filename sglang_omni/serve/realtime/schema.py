@@ -14,7 +14,7 @@ from pydantic import (
     TypeAdapter,
     field_validator,
 )
-from typing_extensions import TypedDict
+from typing_extensions import Required, TypedDict
 
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
@@ -28,7 +28,11 @@ SessionState = Literal["CREATED", "OPEN", "CLOSING", "CLOSED"]
 MAX_EVENT_ID_LENGTH = 256
 Interaction = Literal["native", "turn_based"]
 TailPolicy = Literal["flush", "pad", "reject"]
+FinishMode = Literal["input_end", "natural"]
+DEFAULT_MAX_TAIL_UNITS = 60
+MAX_TAIL_UNITS = 120
 PartialStyle = Literal["append_only", "revising"]
+ToolChoice = Literal["auto", "none", "required"]
 
 
 class AudioFormat(TypedDict):
@@ -107,6 +111,10 @@ class SamplingConfig(TypedDict, total=False):
     audio_top_k: Annotated[int, Field(ge=-1)]
     max_new_tokens: Annotated[int, Field(ge=1)]
     seed: Annotated[int, Field(ge=0)]
+    guidance_scale: Annotated[float, Field(ge=1, le=2)]
+    speak_first: bool
+    eop_bias: float
+    dry: bool
 
 
 class AudioReference(BaseModel):
@@ -137,12 +145,22 @@ class AudioReference(BaseModel):
 class SessionExtension(TypedDict, total=False):
     interaction: Interaction
     tail_policy: TailPolicy
+    finish_mode: FinishMode
+    max_tail_units: Annotated[int, Field(ge=1, le=MAX_TAIL_UNITS)]
     timebase: TimebaseConfig
     sampling: SamplingConfig
+    priority_output_control: bool
     voice: str
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
+
+
+class FunctionTool(TypedDict, total=False):
+    type: Required[Literal["function"]]
+    name: Required[str]
+    description: str
+    parameters: dict[str, object]
 
 
 class SessionConfiguration(TypedDict, total=False):
@@ -151,6 +169,8 @@ class SessionConfiguration(TypedDict, total=False):
     instructions: str
     output_modalities: list[str]
     audio: AudioConfig
+    tools: list[FunctionTool]
+    tool_choice: ToolChoice
     sglang: SessionExtension
 
 
@@ -180,6 +200,8 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_truncate: bool
     supports_cancel: bool
     supports_resume: bool
+    supports_natural_finish: bool
+    supports_priority_output_control: bool
     partial_style: PartialStyle
     pressure_policy: Literal["reject"]
     strict_order: bool
@@ -247,6 +269,21 @@ class ConversationItemTruncateEvent(ClientEvent):
     audio_end_ms: float
 
 
+class FunctionCallOutputItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    type: Literal["function_call_output"]
+    call_id: str = Field(min_length=1)
+    output: str
+
+
+class ConversationItemCreateEvent(ClientEvent):
+    """The result of a function call the session asked the client to run."""
+
+    type: Literal["conversation.item.create"]
+    item: FunctionCallOutputItem
+
+
 class SessionCommandEvent(ClientEvent):
     type: Literal[
         "input_audio_buffer.clear",
@@ -263,6 +300,7 @@ CLIENT_EVENT: TypeAdapter[
     | AudioAppendEvent
     | ImageAppendEvent
     | ConversationItemTruncateEvent
+    | ConversationItemCreateEvent
     | SessionCommandEvent
 ] = TypeAdapter(
     Annotated[
@@ -270,6 +308,7 @@ CLIENT_EVENT: TypeAdapter[
         | AudioAppendEvent
         | ImageAppendEvent
         | ConversationItemTruncateEvent
+        | ConversationItemCreateEvent
         | SessionCommandEvent,
         Field(discriminator="type"),
     ]

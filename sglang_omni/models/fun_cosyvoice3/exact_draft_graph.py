@@ -2,6 +2,7 @@
 """Capture the exact CosyVoice proposal in the draft graph tail."""
 
 import torch
+from sglang.srt.kernel_plugins.nvidia.binding import megakernel_draft_sampler
 from sglang.srt.speculative.dspark_components.dspark_draft import DraftNoise
 from sglang.srt.speculative.dspark_components.dspark_draft_sampler import (
     DsparkDraftSampler,
@@ -42,9 +43,8 @@ class ExactDraftGraphSampler(DsparkDraftSampler):
             greedy_draft=False,
         )
         assert draft_model.confidence_head is None
-        assert (
-            self._megakernel_steps is None
-        )  # noqa: leading-underscore  # a megakernel step would skip the exact markov block
+        # note (ratish): a megakernel sampler would skip the exact markov block.
+        assert megakernel_draft_sampler(draft_model) is None
         self.step_logits = torch.empty(
             (max_batch_size, gamma, TOTAL_VOCAB_SIZE),
             dtype=torch.float32,
