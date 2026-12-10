@@ -506,6 +506,25 @@ func TestLanguageMismatch(t *testing.T) {
 	}
 }
 
+func TestTranslateInto(t *testing.T) {
+	for _, tc := range []struct {
+		target, main, text, want string
+	}{
+		{"en", "zh", "早上好，团队。", "en"},
+		{"en", "zh", "Good morning, team.", "zh-Hans"},
+		{"fr", "en", "Good morning", "fr"},
+		{"fr", "en", "Bonjour, je suis en retard ce matin.", "en"},
+		{"en", "es", "Where is the meeting this afternoon?", "es"},
+		{"en", "es", "Hola, gracias por el trabajo.", "en"},
+		{"fr", "en", "Voxt", "fr"},
+		{"en", "", "Good morning", "en"},
+	} {
+		if got := TranslateInto(tc.target, tc.main, tc.text); got != tc.want {
+			t.Errorf("TranslateInto(%q, %q, %q) = %q, want %q", tc.target, tc.main, tc.text, got, tc.want)
+		}
+	}
+}
+
 func TestTemplateSet(t *testing.T) {
 	for code, want := range map[string]string{"zh": Chinese, "zh-Hans": Chinese, "yue": Chinese, "cmn": Chinese, "en": English, "ja": English, "": English, "xx": English} {
 		if got := TemplateSet(code); got != want {
