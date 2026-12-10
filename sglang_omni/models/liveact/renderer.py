@@ -160,7 +160,8 @@ class LiveActRenderer(ChunkRenderer):
             return self.model.first_state(seed)
 
     def prepare_state(self, settings: SessionSettings) -> Future[LiveActState]:
-        return self.on_gpus("first_state", self.first_state, SEED)
+        seed = SEED if settings.seed is None else settings.seed
+        return self.on_gpus("first_state", self.first_state, seed)
 
     def render(
         self, state: RendererState, speech: np.ndarray

@@ -16,9 +16,15 @@ from sglang_omni.models.liveact.node import (
     LiveActFactoryArgs,
     liveact_stage,
 )
-from sglang_omni.models.liveact.renderer import GEOMETRY, create_scheduler, load_model
+from sglang_omni.models.liveact.renderer import (
+    GEOMETRY,
+    LiveActRenderer,
+    create_scheduler,
+    load_model,
+)
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
+from sglang_omni.models.speech_video_common.session import SessionSettings
 from sglang_omni.proto.streams import INTERRUPT, PCM_F32
 
 ROOT = Path(__file__).parents[3]
@@ -181,3 +187,21 @@ def test_the_model_is_loaded_with_the_stages_fp8_and_prime_options(
     )
     assert model.kwargs["fp8"] is fp8
     assert model.kwargs["prime"] is prime
+
+
+def test_a_sessions_first_state_is_drawn_from_its_seed_or_42():
+    class Model:
+        device = torch.device("cpu")
+
+        def __init__(self) -> None:
+            self.seeds: list[int] = []
+
+        def first_state(self, seed: int) -> int:
+            self.seeds.append(seed)
+            return seed
+
+    model = Model()
+    liveact = LiveActRenderer(model, [])
+    assert liveact.prepare_state(SessionSettings(seed=7)).result() == 7
+    assert liveact.prepare_state(SessionSettings()).result() == 42
+    assert model.seeds == [7, 42]
