@@ -442,10 +442,10 @@ def create_tts_engine_executor(
 
     llama_cpp = load_llama_cpp()
     concrete_device = resolve_concrete_device(device, gpu_id)
-    if concrete_device.type not in ("cpu", "cuda", "xpu", "musa"):
+    if concrete_device.type not in ("cpu", "cuda", "xpu", "musa", "npu"):
         raise ValueError(
-            "Audar-TTS llama.cpp engine runs on cuda, xpu, musa or cpu only; resolved "
-            f"device={concrete_device}"
+            "Audar-TTS llama.cpp engine runs on cuda, xpu, musa, npu or cpu only; "
+            f"resolved device={concrete_device}"
         )
     elif concrete_device.type == "xpu":
         if not has_llama_cpp_backend("SYCL"):
@@ -461,6 +461,17 @@ def create_tts_engine_executor(
         use_cpu_backend = not has_llama_cpp_backend("MUSA")
         if use_cpu_backend:
             logger.warning("llama.cpp MUSA backend not detected; falling back to CPU.")
+        else:
+            pass
+    else:
+        pass
+    if concrete_device.type == "npu":
+        # note (fanth): a quantization the CANN backend does not cover falls back
+        # operator by operator to the host CPU, which measures slower than running the
+        # whole engine there, so the NPU configuration names a gguf_filename it covers.
+        use_cpu_backend = not has_llama_cpp_backend("CANN")
+        if use_cpu_backend:
+            logger.warning("llama.cpp CANN backend not detected; falling back to CPU.")
         else:
             pass
     else:
