@@ -21,6 +21,9 @@ from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
 from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
     install_cohere_asr_v2_decode_cross_attention_plan_reuse,
 )
+from sglang_omni.models.cohere_asr_v2.decode_replay_fill import (
+    install_cohere_asr_v2_decode_replay_fill,
+)
 from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
 from sglang_omni.models.cohere_asr_v2.encoder_cuda_graph import (
     CohereAsrV2EncoderCudaGraphRunner,
@@ -95,6 +98,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         wake_on_admission_ready: bool = False,
         enable_prefill_cuda_graph: bool = False,
         reuse_decode_cross_attention_plan: bool = False,
+        fast_decode_replay_fill: bool = False,
         request_build_max_workers: int = 1,
         request_build_max_pending: int | None = None,
         early_request_builds: bool = False,
@@ -117,6 +121,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         self.wake_on_admission_ready = wake_on_admission_ready
         self.enable_prefill_cuda_graph = enable_prefill_cuda_graph
         self.reuse_decode_cross_attention_plan = reuse_decode_cross_attention_plan
+        self.fast_decode_replay_fill = fast_decode_replay_fill
         # Request builds (audio decode, resample, CPU log-mel) run on the scheduler
         # thread unless request_build_max_workers > 1 gives them a pool.
         self.request_build_max_workers = request_build_max_workers
@@ -301,12 +306,20 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         scheduler: OmniScheduler[CohereAsrV2RequestData],
         model_runner: ModelRunner[CohereAsrV2RequestData],
     ) -> None:
-        """Plan decode cross-attention from host encoder lengths, keeping the plan across steps."""
+        """Install the decode graph fast paths the factory enables.
+
+        The fast replay fill installs first, so the plan reuse's eager load_batch
+        wrapper calls the fill's: an eager load drops both what the fill knows
+        and the host encoder lengths.
+        """
         del scheduler
+        sglang_runner = model_runner.tp_worker.model_runner
+        if self.fast_decode_replay_fill:
+            install_cohere_asr_v2_decode_replay_fill(sglang_runner)
+        else:
+            pass
         if self.reuse_decode_cross_attention_plan:
-            install_cohere_asr_v2_decode_cross_attention_plan_reuse(
-                model_runner.tp_worker.model_runner
-            )
+            install_cohere_asr_v2_decode_cross_attention_plan_reuse(sglang_runner)
         else:
             pass
 

@@ -105,6 +105,19 @@ def test_pipeline_reuses_decode_cross_attention_plans() -> None:
         assert parameters["reuse_decode_cross_attention_plan"].default is False
 
 
+def test_pipeline_leaves_the_fast_decode_replay_fill_off() -> None:
+    """The fast decode replay fill is opt-in: --asr.factory.fast_decode_replay_fill true."""
+    config = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    )
+    typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
+    assert typed_kwargs["fast_decode_replay_fill"] is False
+    factory_parameters = inspect.signature(
+        create_sglang_cohere_asr_v2_executor
+    ).parameters
+    assert factory_parameters["fast_decode_replay_fill"].default is False
+
+
 def test_native_clip_limit_matches_the_feature_extractor() -> None:
     """Chunks the route cuts must stay whole in the feature extractor (processor_config.json: 35 s, 5 s)."""
     feature_extractor = CohereAsrFeatureExtractor(

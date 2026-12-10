@@ -10,7 +10,12 @@ from sglang.srt.layers.attention.flashinfer_backend import (
     WrapperDispatch,
 )
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
-from sglang.srt.model_executor.cuda_graph_buffer_registry import build_decode_registry
+from sglang.srt.model_executor.cuda_graph_buffer_registry import (
+    CudaGraphBufferRegistry,
+    GraphSlot,
+    build_decode_registry,
+    build_prefill_registry,
+)
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.model_executor.forward_context import (
     ForwardContext,
@@ -31,6 +36,9 @@ from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
 from sglang.srt.model_executor.runner.eager_runner import (
     EagerRunner as NativeEagerRunner,
 )
+from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
+    PrefillCudaGraphRunner,
+)
 from sglang.srt.runtime_context import get_parallel
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from torch import nn
@@ -42,7 +50,13 @@ from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
     CohereAsrV2DecodeAttentionMetadata,
     CohereAsrV2DecodeIndicesUpdater,
 )
+from sglang_omni.models.cohere_asr_v2.decode_replay_fill import (
+    install_cohere_asr_v2_decode_replay_fill,
+)
 from sglang_omni.models.cohere_asr_v2.engine_builder import CohereAsrV2EngineBuilder
+from sglang_omni.models.cohere_asr_v2.prefill_cuda_graph import (
+    CohereAsrV2PrefillCudaGraphRunner,
+)
 
 
 class FutureMap:
@@ -435,28 +449,29 @@ EAGER_MAX_TOKENS = 40
 
 
 @dataclasses.dataclass
-class EagerBatchInputs:
-    """The ForwardBatch fields the eager runner's input registry copies."""
+class DecodeInputs:
+    """The ForwardBatch fields the decode graph and eager registries read."""
 
     batch_size: int
-    input_ids: torch.Tensor
-    positions: torch.Tensor
-    out_cache_loc: torch.Tensor
-    req_pool_indices: torch.Tensor
-    seq_lens: torch.Tensor
-    seq_lens_cpu: torch.Tensor
-    encoder_lens: torch.Tensor
+    input_ids: torch.Tensor | None = None
+    positions: torch.Tensor | None = None
+    out_cache_loc: torch.Tensor | None = None
+    req_pool_indices: torch.Tensor | None = None
+    seq_lens: torch.Tensor | None = None
+    seq_lens_cpu: torch.Tensor | None = None
+    encoder_lens: torch.Tensor | None = None
     mrope_positions: torch.Tensor | None = None
+    input_embeds: torch.Tensor | None = None
 
 
 def make_eager_batch(
     encoder_lengths: list[int], tokens_per_request: int
-) -> EagerBatchInputs:
+) -> DecodeInputs:
     """One request per encoder length: a prefill of tokens_per_request tokens each, or a decode at one."""
     request_count = len(encoder_lengths)
     token_count = request_count * tokens_per_request
     sequence_lengths = torch.full((request_count,), 9, dtype=torch.int64)
-    return EagerBatchInputs(
+    return DecodeInputs(
         batch_size=request_count,
         input_ids=torch.arange(token_count),
         positions=torch.arange(token_count) % tokens_per_request,
@@ -662,3 +677,240 @@ def test_cohere_decode_replay_after_an_eager_forward_plans_the_rows_it_wrote(
         ("eager cross", [3, 5, 9, 21, 22]),
         ("cross", [3, 5, 9, 21]),
     ]
+
+
+DECODE_GRAPH_BATCH_SIZES = (1, 2, 4, 8, 12, 16)
+
+
+@dataclasses.dataclass
+class PrefillGraphBuffers:
+    input_ids: torch.Tensor
+
+
+def make_cohere_decode_registry() -> CudaGraphBufferRegistry:
+    """Decode graph inputs as capture leaves them: holding whatever its warm-up batches wrote."""
+    registry = build_decode_registry(
+        device=torch.device("cpu"),
+        max_bs=16,
+        max_num_token=16,
+        seq_len_fill_value=1,
+        cache_loc_dtype=torch.int64,
+        is_encoder_decoder=True,
+        encoder_len_fill_value=7,
+        require_gathered_buffer=True,
+        share_pool=False,
+    )
+    for name in registry.slot_names():
+        buffer = registry.get_slot(name).buffer
+        buffer.copy_(torch.arange(buffer.numel()).view(buffer.shape) * 3 + 5)
+    return registry
+
+
+def make_cohere_eager_runner(
+    decode_registry: CudaGraphBufferRegistry,
+) -> NativeEagerRunner:
+    """An eager runner whose batch-axis buffers are the decode graph's, as the process-wide buffer pool coalesces them."""
+    eager_runner = object.__new__(NativeEagerRunner)
+    eager_runner._eager_registry = (
+        build_decode_registry(  # noqa: leading-underscore  # upstream attribute
+            device=torch.device("cpu"),
+            max_bs=16,
+            max_num_token=EAGER_MAX_TOKENS,
+            seq_len_fill_value=0,
+            cache_loc_dtype=torch.int64,
+            is_encoder_decoder=True,
+            encoder_len_fill_value=7,
+            register_global_num_tokens=False,
+            share_pool=False,
+            source=SimpleNamespace(
+                input_ids=torch.zeros(EAGER_MAX_TOKENS, dtype=torch.int64),
+                positions=torch.zeros(EAGER_MAX_TOKENS, dtype=torch.int64),
+                out_cache_loc=torch.zeros(EAGER_MAX_TOKENS, dtype=torch.int64),
+                mrope_positions=torch.zeros(3, EAGER_MAX_TOKENS, dtype=torch.int64),
+                **{
+                    name: decode_registry.get_slot(name).buffer
+                    for name in (
+                        "req_pool_indices",
+                        "seq_lens",
+                        "seq_lens_cpu",
+                        "encoder_lens",
+                    )
+                },
+            ),
+        )
+    )
+    return eager_runner
+
+
+def make_cohere_sglang_runner(
+    decode_registry: CudaGraphBufferRegistry,
+    eager_runner: NativeEagerRunner,
+    prefill_runner: NativeEagerRunner | PrefillCudaGraphRunner,
+) -> SimpleNamespace:
+    graph_runner = object.__new__(DecodeCudaGraphRunner)
+    graph_runner.model_runner = SimpleNamespace(
+        spec_algorithm=SpeculativeAlgorithm.NONE
+    )
+    graph_runner.is_dllm = False
+    graph_runner.buffer_registry = decode_registry
+    return SimpleNamespace(
+        decode_cuda_graph_runner=graph_runner,
+        prefill_cuda_graph_runner=prefill_runner,
+        eager_runner=eager_runner,
+    )
+
+
+def make_decode_inputs(
+    request_slots: torch.Tensor, encoder_lengths: torch.Tensor, step: int
+) -> DecodeInputs:
+    """One decode step: fresh token, position, cache-slot and length tensors around the batch-held ones."""
+    batch_size = request_slots.shape[0]
+    sequence_lengths = request_slots * 2 + step
+    return DecodeInputs(
+        batch_size=batch_size,
+        input_ids=torch.arange(batch_size) + 100 * step,
+        positions=sequence_lengths - 1,
+        out_cache_loc=torch.arange(batch_size) * 5 + step,
+        req_pool_indices=request_slots,
+        seq_lens=sequence_lengths,
+        seq_lens_cpu=sequence_lengths.clone(),
+        encoder_lens=encoder_lengths,
+    )
+
+
+def test_cohere_fast_decode_replay_fill_writes_the_shared_fill_bytes() -> None:
+    """Every decode graph input buffer matches the shared fill after steady, filter, merge, prefill, recapture and fallback steps."""
+    shared_registry = make_cohere_decode_registry()
+    fast_registry = make_cohere_decode_registry()
+    shared_eager_runner = make_cohere_eager_runner(shared_registry)
+    fast_eager_runner = make_cohere_eager_runner(fast_registry)
+    sglang_runner = make_cohere_sglang_runner(
+        fast_registry, fast_eager_runner, fast_eager_runner
+    )
+
+    def recapture(registry: CudaGraphBufferRegistry) -> None:
+        for name in registry.slot_names():
+            registry.get_slot(name).buffer.fill_(3)
+
+    sglang_runner.decode_cuda_graph_runner.capture = lambda: recapture(fast_registry)
+    assert install_cohere_asr_v2_decode_replay_fill(sglang_runner) is not None
+
+    def fill(inputs: DecodeInputs, skip_slots: frozenset[str] = frozenset()) -> None:
+        padded_bs = min(
+            size for size in DECODE_GRAPH_BATCH_SIZES if size >= inputs.batch_size
+        )
+        shape = dict(
+            raw_bs=inputs.batch_size,
+            padded_bs=padded_bs,
+            raw_num_tokens=inputs.batch_size,
+            padded_num_tokens=padded_bs,
+            skip_slots=skip_slots,
+        )
+        CudaGraphBufferRegistry.fill_from(shared_registry, inputs, **shape)
+        fast_registry.fill_from(inputs, **shape)
+        for name in shared_registry.slot_names():
+            assert torch.equal(
+                fast_registry.get_slot(name).buffer,
+                shared_registry.get_slot(name).buffer,
+            ), name
+
+    def eager_prefill(request_slots: torch.Tensor) -> None:
+        prefill_inputs = make_decode_inputs(request_slots, request_slots + 50, step=9)
+        NativeEagerRunner.load_batch(shared_eager_runner, prefill_inputs)
+        fast_eager_runner.load_batch(prefill_inputs)
+
+    request_slots = torch.arange(10)
+    encoder_lengths = request_slots + 20
+    fill(make_decode_inputs(request_slots, encoder_lengths, step=1))
+    held_buffers = [
+        fast_registry.get_slot(name).buffer
+        for name in ("req_pool_indices", "encoder_lens", "mrope_positions")
+    ]
+    versions = [
+        buffer._version
+        for buffer in held_buffers  # noqa: leading-underscore  # torch's write counter
+    ]
+    fill(make_decode_inputs(request_slots, encoder_lengths, step=2))
+    assert versions == [
+        buffer._version
+        for buffer in held_buffers  # noqa: leading-underscore  # torch's write counter
+    ]
+    eager_prefill(torch.arange(14) + 30)
+    fill(make_decode_inputs(request_slots, encoder_lengths, step=3))
+    request_slots, encoder_lengths = request_slots[1:], encoder_lengths[1:]
+    fill(make_decode_inputs(request_slots, encoder_lengths, step=4))
+    request_slots = torch.cat([request_slots, torch.tensor([40, 41])])
+    encoder_lengths = torch.cat([encoder_lengths, torch.tensor([60, 61])])
+    fill(make_decode_inputs(request_slots, encoder_lengths, step=5))
+    request_slots, encoder_lengths = request_slots[1:], encoder_lengths[1:]
+    fill(make_decode_inputs(request_slots, encoder_lengths, step=6))
+    request_slots[0] = 45
+    fill(make_decode_inputs(request_slots, encoder_lengths, step=7))
+    sglang_runner.decode_cuda_graph_runner.capture()
+    recapture(shared_registry)
+    fill(make_decode_inputs(request_slots, encoder_lengths, step=8))
+    rope_inputs = make_decode_inputs(request_slots[:3], encoder_lengths[:3], step=9)
+    rope_inputs.mrope_positions = torch.ones(3, 3, dtype=torch.int64)
+    fill(rope_inputs)
+    fill(
+        make_decode_inputs(
+            torch.cat([request_slots, torch.tensor([46])]),
+            torch.cat([encoder_lengths, torch.tensor([66])]),
+            step=10,
+        ),
+        skip_slots=frozenset({"input_ids", "positions"}),
+    )
+    fill(make_decode_inputs(request_slots, encoder_lengths, step=11))
+
+
+@pytest.mark.parametrize("writer", ["prefill_graph_buffers", "kv_canary_slot"])
+def test_cohere_fast_decode_replay_fill_stays_off_beside_writers_it_cannot_see(
+    writer: str,
+) -> None:
+    registry = make_cohere_decode_registry()
+    eager_runner = make_cohere_eager_runner(registry)
+    if writer == "prefill_graph_buffers":
+        prefill_runner = object.__new__(PrefillCudaGraphRunner)
+        prefill_runner.buffers = PrefillGraphBuffers(
+            input_ids=registry.get_slot("positions").buffer[:4]
+        )
+        prefill_runner.buffer_registry = CudaGraphBufferRegistry(
+            device=torch.device("cpu"), max_bs=1, max_num_tokens=4
+        )
+    else:
+        prefill_runner = eager_runner
+        registry.register_slot(
+            GraphSlot("rids_int", lambda bs, tokens: (bs,), torch.int64, axis="bs")
+        )
+
+    sglang_runner = make_cohere_sglang_runner(registry, eager_runner, prefill_runner)
+
+    assert install_cohere_asr_v2_decode_replay_fill(sglang_runner) is None
+    assert "fill_from" not in vars(registry)
+    assert "load_batch" not in vars(eager_runner)
+
+
+def test_cohere_fast_decode_replay_fill_installs_beside_the_cohere_prefill_graphs() -> (
+    None
+):
+    """Breakable prefill graphs keep their own input buffers, so the fill stays on beside them."""
+    registry = make_cohere_decode_registry()
+    eager_runner = make_cohere_eager_runner(registry)
+    prefill_runner = object.__new__(CohereAsrV2PrefillCudaGraphRunner)
+    prefill_runner.buffers = PrefillGraphBuffers(
+        input_ids=torch.zeros(6 * 16, dtype=torch.int64)
+    )
+    prefill_runner.buffer_registry = build_prefill_registry(
+        device=torch.device("cpu"),
+        max_bs=16,
+        max_num_token=6 * 16,
+        cache_loc_dtype=torch.int64,
+        share_pool=False,
+    )
+    sglang_runner = make_cohere_sglang_runner(registry, eager_runner, prefill_runner)
+
+    replay_fill = install_cohere_asr_v2_decode_replay_fill(sglang_runner)
+
+    assert replay_fill is not None
+    assert vars(registry)["fill_from"] == replay_fill.fill_from
+    assert "load_batch" in vars(eager_runner)
