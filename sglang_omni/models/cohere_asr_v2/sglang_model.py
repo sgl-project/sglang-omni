@@ -199,6 +199,10 @@ class CohereAsrV2Decoder(nn.Module):
 
 
 class CohereAsrV2ForConditionalGeneration(nn.Module):
+    # note (0xjeffro): the checkpoint also ships FP8 encoder scales for another
+    # runtime in a second safetensors file that this model does not read.
+    allow_patterns_overrides = ["model.safetensors"]
+
     def __init__(
         self,
         config: CohereAsrV2Config,

@@ -1,11 +1,36 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Request preprocessing for Cohere ASR v2: language hints and decoder prompt ids."""
+"""StagePayload <-> SGLang request adapters for Cohere ASR v2."""
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Literal
 
+import torch
+from sglang.srt.managers.schedule_batch import (
+    Modality,
+    MultimodalDataItem,
+    MultimodalInputs,
+    Req,
+)
+from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
+from transformers.models.cohere_asr.feature_extraction_cohere_asr import (
+    CohereAsrFeatureExtractor,
+)
+
+from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
+    CohereAsrV2Config,
+)
+from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
+from sglang_omni.preprocessing.transcription import prepare_audio
+from sglang_omni.proto import StagePayload
+from sglang_omni.scheduling.exact_text_streaming import ExactTextStreamState
+from sglang_omni.scheduling.message import OutgoingMessage
+from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
+from sglang_omni.scheduling.types import RequestOutput
 
 TranscriptMode = Literal["verbatim", "clean"]
 
@@ -15,6 +40,18 @@ SUPPORTED_LANGUAGES = frozenset(
 )
 AUTO_LANGUAGE_TOKEN = "<|unklang|>"
 PROMPT_PREFIX_TOKENS = ("▁", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>")
+# The served transcript mode until the API carries one.
+DEFAULT_TRANSCRIPT_MODE: TranscriptMode = "verbatim"
+
+
+@dataclass
+class CohereAsrV2RequestData(SGLangARRequestData):
+    prompt_token_ids: list[int] | None = None
+    output_ids: list[int] | None = None
+    audio_duration_s: float = 0.0
+    language: str | None = None
+    engine_start_s: float = 0.0
+    text_stream_state: ExactTextStreamState | None = None
 
 
 def resolve_language(language: str | None) -> str | None:
@@ -49,3 +86,187 @@ def build_decoder_prompt_ids(
     prompt_ids = tokenizer.convert_tokens_to_ids(prompt_tokens)
     assert tokenizer.unk_token_id not in prompt_ids, (prompt_tokens, prompt_ids)
     return prompt_ids
+
+
+def max_single_chunk_seconds(feature_extractor: CohereAsrFeatureExtractor) -> float:
+    """Longest audio the feature extractor keeps whole instead of splitting into chunks."""
+    return float(
+        feature_extractor.max_audio_clip_s - feature_extractor.overlap_chunk_second
+    )
+
+
+def make_cohere_asr_v2_scheduler_adapters(
+    *,
+    tokenizer: PreTrainedTokenizerBase,
+    feature_extractor: CohereAsrFeatureExtractor,
+    hf_config: CohereAsrV2Config,
+    decoder_max_length: int,
+) -> tuple[
+    Callable[[StagePayload], CohereAsrV2RequestData],
+    Callable[[CohereAsrV2RequestData], StagePayload],
+]:
+    """Build the request builder and result adapter; decoder_max_length counts prompt and output."""
+    sample_rate = int(feature_extractor.sampling_rate)
+    max_duration_s = max_single_chunk_seconds(feature_extractor)
+    eos_token_id = int(tokenizer.eos_token_id)
+    pad_token_id = int(hf_config.pad_token_id)
+    vocab_size = int(hf_config.vocab_size)
+
+    def request_builder(payload: StagePayload) -> CohereAsrV2RequestData:
+        params = payload.request.params or {}
+        raw_language = params.get("language")
+        language = resolve_language(None if raw_language is None else str(raw_language))
+        temperature = float(params.get("temperature") or 0.0)
+        prepared = prepare_audio(
+            payload,
+            source_name="Cohere ASR v2",
+            target_sample_rate=sample_rate,
+            max_duration_s=max_duration_s,
+        )
+        extracted = feature_extractor(
+            prepared.waveform,
+            sampling_rate=sample_rate,
+            return_tensors="pt",
+            return_attention_mask=True,
+        )
+        # note (0xjeffro): the extractor's mask leaves out its last frame; keeping only
+        # the masked frames encodes the same states as passing the mask to the encoder.
+        mel_frames = int(extracted["attention_mask"].sum())
+        features = extracted["input_features"][:, :mel_frames]
+        encoder_frames = int(
+            encoder_output_lengths(
+                hf_config.encoder_config, torch.tensor([mel_frames])
+            )[0]
+        )
+
+        prompt_token_ids = build_decoder_prompt_ids(
+            tokenizer, language, DEFAULT_TRANSCRIPT_MODE
+        )
+        output_budget = decoder_max_length - len(prompt_token_ids)
+        requested_max_new_tokens = params.get("max_new_tokens")
+        max_new_tokens = (
+            output_budget
+            if requested_max_new_tokens is None
+            else min(int(requested_max_new_tokens), output_budget)
+        )
+        input_ids = [pad_token_id] * encoder_frames + prompt_token_ids
+
+        audio_item = MultimodalDataItem(
+            modality=Modality.AUDIO,
+            hash=prepared.fingerprint_int,
+            feature=features,
+            model_specific_data={
+                "audio_fingerprint": prepared.fingerprint,
+                "num_audio_tokens": encoder_frames,
+            },
+        )
+        sampling_params = SamplingParams(
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_p=1.0,
+            stop_token_ids=[eos_token_id],
+        )
+        sampling_params.normalize(tokenizer=None)
+        req = Req(
+            rid=payload.request_id,
+            origin_input_text="",
+            origin_input_ids=input_ids,
+            sampling_params=sampling_params,
+            vocab_size=vocab_size,
+            extra_key=prepared.fingerprint,
+        )
+        req.multimodal_inputs = MultimodalInputs(
+            mm_items=[audio_item], num_image_tokens=encoder_frames
+        )
+        req._codec_suppress_tokens = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        return CohereAsrV2RequestData(
+            input_ids=torch.tensor(input_ids, dtype=torch.long),
+            req=req,
+            prompt_token_ids=prompt_token_ids,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            audio_duration_s=prepared.duration_s,
+            language=language,
+            engine_start_s=time.perf_counter(),
+            stage_payload=payload,
+        )
+
+    def result_adapter(data: CohereAsrV2RequestData) -> StagePayload:
+        payload = data.stage_payload
+        text = tokenizer.decode(data.output_ids or [], skip_special_tokens=True).strip()
+        engine_time_s = time.perf_counter() - data.engine_start_s
+        return StagePayload(
+            request_id=payload.request_id,
+            request=payload.request,
+            data={
+                "text": text,
+                "language": data.language,
+                "duration_s": data.audio_duration_s,
+                "asr_latency_s": engine_time_s,
+                "usage": {"engine_time_s": engine_time_s},
+                "modality": "text",
+            },
+        )
+
+    return request_builder, result_adapter
+
+
+class CohereAsrV2StreamOutputBuilder:
+    """Emit the growth of the decoded transcript, so the deltas join to the final text."""
+
+    def __init__(
+        self, tokenizer: PreTrainedTokenizerBase, interval_seconds: float
+    ) -> None:
+        self.tokenizer = tokenizer
+        self.interval_seconds = interval_seconds
+
+    def decode(self, token_ids: list[int]) -> str:
+        return self.tokenizer.decode(token_ids, skip_special_tokens=True)
+
+    def __call__(
+        self,
+        request_id: str,
+        request_data: CohereAsrV2RequestData,
+        request_output: RequestOutput,
+    ) -> list[OutgoingMessage]:
+        payload = request_data.stage_payload
+        if payload is None or not (payload.request.params or {}).get("stream", False):
+            return []
+        else:
+            pass
+        if request_data.text_stream_state is None:
+            # note (0xjeffro): decoding the whole prefix each time keeps the space a
+            # word-start piece carries, which decoding a lone delta would drop.
+            request_data.text_stream_state = ExactTextStreamState(
+                decoder=self.decode, interval_seconds=self.interval_seconds
+            )
+        else:
+            pass
+        token_id = None if request_output.data is None else int(request_output.data)
+        delta = request_data.text_stream_state.step(
+            token_id,
+            terminal=request_output.finished,
+            now_seconds=time.perf_counter(),
+        )
+        if not delta:
+            return []
+        else:
+            return [
+                OutgoingMessage(
+                    request_id=request_id,
+                    type="stream",
+                    target=None,
+                    data={"text": delta, "modality": "text", "stage_name": "asr"},
+                    metadata={"modality": "text", "token_id": token_id},
+                )
+            ]
+
+    def flush(
+        self, request_id: str, request_data: CohereAsrV2RequestData
+    ) -> list[OutgoingMessage]:
+        """Emit the rest of the transcript when the scheduler finishes the request."""
+        return self(
+            request_id,
+            request_data,
+            RequestOutput(request_id=request_id, data=None, finished=True),
+        )
