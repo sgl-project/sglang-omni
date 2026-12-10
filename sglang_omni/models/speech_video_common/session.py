@@ -6,6 +6,7 @@ import math
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -72,6 +73,21 @@ class RendererState:
     """What a model's renderer carries from one chunk of a Session to its next; only that renderer reads it."""
 
 
+# Note (Junnan Li): The state a Session's chunks render from until its preparation is done; a chunk taken from it renders from the prepared state.
+PREPARING = RendererState()
+
+
+@dataclass(frozen=True, kw_only=True)
+class SessionSettings:
+    """What a Session's request sets for its renderer; a setting it leaves out is None, and the renderer uses its own default."""
+
+    seed: int | None = None
+
+    @classmethod
+    def from_request(cls, request: OmniRequest) -> SessionSettings:
+        return cls(seed=request.params.get("seed"))
+
+
 class ChunkRenderer:
     """One model's renderer behind the speech video session."""
 
@@ -81,6 +97,17 @@ class ChunkRenderer:
     def create_state(self) -> RendererState:
         """The state a Session's first chunk renders from."""
         raise NotImplementedError
+
+    def prepare_state(self, settings: SessionSettings) -> Future[RendererState]:
+        """The state a Session's first chunk renders from, for the Session's settings.
+
+        A renderer whose state takes work on its device returns at once and
+        completes the Future there; the Session's chunks wait for it, and its
+        open does not.
+        """
+        prepared: Future[RendererState] = Future()
+        prepared.set_result(self.create_state())
+        return prepared
 
     def render(
         self, state: RendererState, speech: np.ndarray
@@ -94,6 +121,7 @@ class SpeechSession:
     replies: ReplyTrack
     # note (ratish): The renderer's state after the Session's last chunk; the session stores it and only the renderer reads it.
     state: RendererState
+    prepared: Future[RendererState]
     emit: ChunkEmitter | None = None
     fail: Callable[[BaseException], None] | None = None
     # Note (Junnan Li): Nothing else of the Session is published while a chunk renders, so its output stays in timeline order.
@@ -154,9 +182,14 @@ class SpeechVideoHooks(SessionHooks):
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         with self.lock:
+            prepared = self.renderer.prepare_state(
+                SessionSettings.from_request(request)
+            )
+            state = prepared.result() if prepared.done() else PREPARING
             self.sessions[session_identity] = SpeechSession(
                 replies=ReplyTrack.at_rate(self.speech_sample_rate_hz),
-                state=self.renderer.create_state(),
+                state=state,
+                prepared=prepared,
             )
             if self.thread is None:
                 self.thread = threading.Thread(
@@ -165,6 +198,15 @@ class SpeechVideoHooks(SessionHooks):
                 self.thread.start()
             else:
                 pass
+        # Note (Junnan Li): A Future already done runs a callback as it is added, so the callback, which takes the lock, is added after it.
+        if state is PREPARING:
+            prepared.add_done_callback(lambda _: self.notify())
+        else:
+            pass
+
+    def notify(self) -> None:
+        with self.lock:
+            self.wake.notify_all()
 
     def attach_output_stream(
         self, session_identity: SessionIdentity, emit: ChunkEmitter
@@ -456,6 +498,7 @@ class SpeechVideoHooks(SessionHooks):
                 session.cursor is None
                 or session.error is not None
                 or session.is_rendering
+                or not session.prepared.done()
             ):
                 continue
             else:
@@ -497,10 +540,15 @@ class SpeechVideoHooks(SessionHooks):
         assert work.session.fail is not None
         work.session.fail(error)
 
+    def renders_from(self, work: ChunkWork) -> RendererState:
+        return work.session.prepared.result() if work.state is PREPARING else work.state
+
     def render_sessions(self) -> None:
         while (work := self.take_work()) is not None:
             try:
-                state, jpegs = self.renderer.render(work.state, work.speech)
+                state, jpegs = self.renderer.render(
+                    self.renders_from(work), work.speech
+                )
                 with self.lock:
                     if self.is_open(work):
                         for index, turn in enumerate(work.turns):
@@ -530,5 +578,6 @@ __all__ = [
     "ChunkGeometry",
     "ChunkRenderer",
     "RendererState",
+    "SessionSettings",
     "SpeechVideoHooks",
 ]

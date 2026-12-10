@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import threading
+from concurrent.futures import Future
 from dataclasses import dataclass
 
 import numpy as np
@@ -12,6 +13,7 @@ from sglang_omni.models.speech_video_common.session import (
     ChunkGeometry,
     ChunkRenderer,
     RendererState,
+    SessionSettings,
     SpeechVideoHooks,
 )
 from sglang_omni.models.speech_video_common.timeline import ReplyTrack
@@ -566,5 +568,82 @@ def test_a_reply_within_the_tail_of_the_one_before_goes_on_in_its_chunk():
             (560 + 40 * k, 2) for k in range(3)
         ]
         assert renderer.first_frames[:2] == [0, 5]
+    finally:
+        stop(session.hooks, renderer)
+
+
+class PreparingRenderer(ScriptedRenderer):
+    """A renderer whose Sessions' first state is the Future the test completes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prepared: Future[RendererState] = Future()
+        self.settings: list[SessionSettings] = []
+
+    def prepare_state(self, settings: SessionSettings) -> Future[RendererState]:
+        self.settings.append(settings)
+        return self.prepared
+
+
+def test_a_session_opens_before_its_first_state_is_prepared_and_its_first_chunk_waits_for_it():
+    renderer = PreparingRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(500, turn=1)
+        assert renderer.windows == []
+        renderer.prepared.set_result(ScriptedState(first_frame=7))
+        session.wait_outputs(10)
+        assert [chunk.payload for chunk in session.outputs[5:10]] == [
+            f"w1:{k}".encode() for k in range(5)
+        ]
+        assert renderer.first_frames[0] == 7
+    finally:
+        stop(session.hooks, renderer)
+
+
+def test_a_sessions_seed_reaches_its_renderer_from_the_request():
+    """The request's seed is a setting of the Session; a request without one leaves the renderer's default."""
+    renderer = PreparingRenderer()
+    hooks = video_hooks(renderer)
+    try:
+        hooks.open(SessionIdentity("seeded"), OmniRequest(None, params={"seed": 7}))
+        hooks.open(SessionIdentity("default"), OmniRequest(None))
+        assert renderer.settings == [SessionSettings(seed=7), SessionSettings()]
+    finally:
+        stop(hooks, renderer)
+
+
+def test_a_failed_preparation_fails_its_session_at_its_first_chunk():
+    renderer = PreparingRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        renderer.prepared.set_exception(RuntimeError("no portrait"))
+        session.user(0)
+        session.speech(500, turn=1)
+        session.wait_for(lambda: session.errors)
+        assert str(session.errors[0]) == "no portrait"
+        assert renderer.windows == []
+    finally:
+        stop(session.hooks, renderer)
+
+
+def test_a_first_chunk_rendered_again_after_an_interrupt_renders_from_the_prepared_state():
+    renderer = PreparingRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        renderer.gate.clear()
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(2000, turn=1)
+        renderer.prepared.set_result(ScriptedState(first_frame=7))
+        assert renderer.rendering.wait(WAIT_S)
+        session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        session.user(200)
+        renderer.gate.set()
+        session.wait_outputs(15)
+        assert renderer.first_frames[:2] == [7, 7]
+        assert not renderer.windows[1].any()
     finally:
         stop(session.hooks, renderer)
