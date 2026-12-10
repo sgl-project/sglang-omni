@@ -1,5 +1,3 @@
-//go:build darwin
-
 package main
 
 // Headless end-to-end tests on a real Mac (VOXTNEW_MAC_E2E=1), for what
@@ -38,7 +36,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -119,10 +116,10 @@ func startMacHelper(t *testing.T, bin string, env ...string) *macHelper {
 	pid := h.Status().PID
 	t.Cleanup(func() {
 		h.Stop()
-		for i := 0; i < 50 && syscall.Kill(pid, 0) == nil; i++ {
+		for i := 0; i < 50 && e2eProcessAlive(pid); i++ {
 			time.Sleep(100 * time.Millisecond)
 		}
-		if syscall.Kill(pid, 0) == nil {
+		if e2eProcessAlive(pid) {
 			t.Errorf("the helper (pid %d) is still running", pid)
 		}
 		h.mu.Lock()

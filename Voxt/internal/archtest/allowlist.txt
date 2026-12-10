@@ -10,4 +10,3 @@
 # path                                  lines  # why it is long; the batch that splits it
 #
 # (none: refactor R1–R3 split every file that was over the limit)
-mac_e2e_test.go                         802    # the Windows port's //go:build darwin tag and its comment; the next split takes it

@@ -30,3 +30,4 @@ mygo_windows_*.syso
 !*.txt
 !*.wav
 !*.log
+/helper-windows.exe

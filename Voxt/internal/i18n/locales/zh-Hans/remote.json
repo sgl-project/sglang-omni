@@ -54,7 +54,6 @@
   "From your app in the Volcengine speech console. Use its Access Token as the key below. Keys from the newer console need no App ID.": "火山引擎语音控制台里应用的 App ID，下面的密钥填它的 Access Token。新版控制台的 API Key 不需要 App ID。",
   "Generation settings": "生成设置",
   "Get a key": "获取密钥",
-  "How long Voxt waits for an answer before it inserts the recognised text instead. Automatic waits 20 seconds to a minute, longer for long text.": "Voxt 等语言模型回答的时间，超时后改为插入识别原文。自动：等 20 秒到 1 分钟，文字长时等得更久。",
   "If the language model does not answer by then, Voxt inserts the text as recognised, without the clean-up. Automatic waits 20 seconds to a minute, depending on the text's length.": "Voxt 等不到语言模型回答时，会插入未整理的原文。“自动”按文字长短等待 20 秒到 1 分钟。",
   "Include usage in streamed responses": "流式响应中包含用量",
   "Keep the model loaded for": "模型保留时长",
@@ -164,9 +163,6 @@
   "Waiting for the answer…": "等待回答…",
   "Waiting for the browser…": "正在等待浏览器…",
   "Warm up when recording starts": "开始录音时预热",
-  "When a feature's language model does not answer, Voxt asks the next language model you set up in this page's order, once, even one you chose for another feature. Translate asks its own fallback model first. The fallback provider, including an external API, receives the same request. A used-up plan does not switch.": "功能所用的语言模型没有回应时，Voxt 按本页顺序改问你设置的下一个语言模型，只换一次，即使它是你给别的功能选的。翻译先问自己设的备用模型。备用服务（包括外部 API）会收到同一份请求。套餐额度用完时不换。",
-  "When a feature's language model does not answer, Voxt asks the next language-model server on this Mac you set up, once, even one you chose for another feature. Translate asks its own fallback model first. Voxt never switches to an external API you did not choose for that feature. A used-up plan does not switch.": "功能所用的语言模型没有回应时，Voxt 会改问你在这台 Mac 上设置的下一个语言模型服务，只换一次，即使它是你给别的功能选的。翻译先问自己设的备用模型。Voxt 不会换到你没给这个功能选的外部 API。套餐额度用完时不换。",
-  "When a feature's language model does not answer, Voxt asks the next language-model server on this PC you set up, once, even one you chose for another feature. Translate asks its own fallback model first. Voxt never switches to an external API you did not choose for that feature. A used-up plan does not switch.": "某个功能的语言模型没有应答时，Voxt 会询问你在这台电脑上设置的下一个语言模型服务，只问一次，哪怕是你为别的功能选的那个。翻译会先问它自己的备用模型。Voxt 不会切换到你没有为该功能选择的外部 API。套餐用完不会触发切换。",
   "When a feature's language model fails or does not answer, Voxt asks the other language models in the order below, one after another, until one answers. Translate asks the model below first, even with this off. Each model asked, an external API too, receives the same request. A used-up plan does not switch.": "某个功能的语言模型失败或没有回应时，Voxt 按下面的顺序依次询问其他语言模型，直到有一个回答。翻译会先问下面选的模型，即使这里关着也一样。每个被问到的模型（包括外部 API）都会收到同样的请求。套餐用完不会切换。",
   "You are signed in. You can close this tab and go back to Voxt.": "已登录，可以关闭这个标签页，回到 Voxt。",
   "Your recordings are sent to %s to be recognised.": "你的录音会发给 %s 识别。"

@@ -74,11 +74,11 @@ func (r *run) llmChatContext(parent context.Context, req llm.Request) (llm.Respo
 		}
 		req.Timeout = min(req.Timeout, remaining)
 	}
-	r.usedLLM = true
 	r.m.mu.Unlock()
 	if client == nil {
 		return llm.Response{}, errors.New("no language model is ready")
 	}
+	r.usedLLM.Store(true)
 	ctx, cancel := context.WithTimeout(parent, req.Timeout)
 	defer cancel()
 	hint := ""

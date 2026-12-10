@@ -1,5 +1,3 @@
-//go:build darwin
-
 package main
 
 import (
@@ -8,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
@@ -104,7 +101,7 @@ func TestMacHelperOutputMute(t *testing.T) {
 	killed := startMacHelper(t, bin)
 	r, at = mute(killed)
 	pid := killed.Status().PID
-	syscall.Kill(pid, syscall.SIGKILL)
+	e2eForceKill(pid)
 	killed.Stop() // no restart
 	rec := macCall[proto.OutputRecoverResult](t, h0, proto.MethodOutputRecover, proto.OutputRecoverParams{Journal: journal})
 	if len(rec.Restored) != 1 || rec.Restored[0].UID != uid {

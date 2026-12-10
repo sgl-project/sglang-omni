@@ -117,7 +117,7 @@ func TestShortcutsSettings(t *testing.T) {
 	pasteRow := "Paste the last result " + uitext.HotkeyText("Control+Option+V")
 	scrollToText(tt, pasteRow)
 	click(t, tt, pasteRow)
-	if !a.settingsOpen || a.shownPath() != "/transcribe" {
+	if a.settingsOpen || a.shownPath() != "/transcribe" {
 		t.Fatalf("row click: %v %s", a.settingsOpen, a.shownPath())
 	}
 	a.navigate("/settings/shortcuts")

@@ -421,6 +421,7 @@ func (lp *livePolish) clean(ctx context.Context, job liveResult, before string, 
 			return true
 		}
 		reqCtx, cancel := context.WithTimeout(ctx, req.Timeout)
+		lp.r.usedLLM.Store(true)              // the live path asks the language model too
 		resp, err := lp.llm.Chat(reqCtx, req) // note (luojiaxuan): no picture and no snapshot change: newLivePolish runs only without a picture
 		cancel()
 		if err != nil {
