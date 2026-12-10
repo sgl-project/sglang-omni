@@ -32,7 +32,7 @@ Add `--enable-realtime` when the server should also accept live audio; see
 CUDA graphs, so wait in another terminal until `/health` returns HTTP 200:
 
 ```bash
-curl -i http://localhost:8000/health
+curl -fS http://localhost:8000/health
 ```
 
 The stage options, from the encoder right context to the session budgets, are
