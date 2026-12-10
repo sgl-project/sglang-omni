@@ -12,6 +12,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // keptApp starts the app over dir with sessions on and reads the saved
@@ -140,6 +141,57 @@ func TestSessionsSurviveRestart(t *testing.T) {
 	a.newSession()
 	if a.slot != 2 {
 		t.Fatalf("new session id %d, want 2", a.slot)
+	}
+}
+
+// Wall 164 across a restart: session 1's card was closed, and the saved
+// sessions still name its conversation, so its card comes back.
+func TestClosedCardSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	t.Run("before restart", func(t *testing.T) {
+		a := twoSessions(t, dir)
+		conv := a.answer.conv
+		a.closeAnswer()
+		a.pump("the closed card's conversation on disk", func() bool {
+			return conv != "" && strings.Contains(savedDoc(t, a), conv)
+		})
+	})
+	a, _ := keptApp(t, dir, "", &fakeChat{texts: []string{"three"}}, "shorter", true)
+	if len(a.slots) != 2 || a.slots[0].answer.text != "one" {
+		t.Fatalf("restored: %+v", a.slots)
+	}
+}
+
+// TestCardlessTranslateCardIsNotKept: a Translate card shown with its card
+// off (text it cannot replace) is outside the sessions (wall 177): the
+// session keeps its own card, the one under it, not the translation.
+func TestCardlessTranslateCardIsNotKept(t *testing.T) {
+	a := twoSessions(t, t.TempDir())
+	own := a.answer
+	a.under = own
+	a.answer = answerCard{open: true, id: "tr-1", conv: "tr-1", kind: store.KindTranslate, text: "早上好"}
+	a.keepSessions()
+	a.pump("the session's own card on disk", func() bool {
+		doc := savedDoc(t, a)
+		return own.conv != "" && strings.Contains(doc, own.conv)
+	})
+	if doc := savedDoc(t, a); strings.Contains(doc, "tr-1") {
+		t.Errorf("the Translate card was kept as the session's: %s", doc)
+	}
+}
+
+// TestCardlessTranslateCardDoesNotPark: a Translate card shown with its
+// card switch off stays behind on a switch; back in the session, its own
+// card shows, not the translation (VX-177).
+func TestCardlessTranslateCardDoesNotPark(t *testing.T) {
+	a := twoSessions(t, t.TempDir())
+	own := a.answer
+	a.under = own
+	a.answer = answerCard{open: true, id: "tr-1", conv: "tr-1", kind: store.KindTranslate, text: "早上好"}
+	a.switchSession(1)
+	a.switchSession(0)
+	if !a.answer.open || a.answer.conv != own.conv || a.under.open {
+		t.Errorf("back in the session it shows %s over %s, want its own card %q", cardLog(a.answer), cardLog(a.under), own.conv)
 	}
 }
 
@@ -290,5 +342,32 @@ func TestDeletedEntryUntitlesSession(t *testing.T) {
 	labels, _ := menuLabels(a)
 	if got := strings.Join(labels, " | "); got != "Sessions | 1 New session* | 2 My haiku | New session | Rename session" {
 		t.Fatalf("menu: %q", got)
+	}
+}
+
+// TestDeletingSessionsKeepsTheRest: after a restart the user deletes an
+// earlier session and opens a new one; the later session keeps its card
+// and title, on screen and on disk over the next restart (wall 158).
+func TestDeletingSessionsKeepsTheRest(t *testing.T) {
+	dir := t.TempDir()
+	t.Run("before restart", func(t *testing.T) { twoSessions(t, dir) })
+	t.Run("delete and open a new one", func(t *testing.T) {
+		a, _ := keptApp(t, dir, "", &fakeChat{}, "", true)
+		a.switchSession(1)
+		a.deleteSession(0)
+		a.newSession()
+		n := a.slotIndex(1)
+		if n < 0 || a.slots[n].name != "My haiku" || !a.slots[n].answer.open || a.slots[n].answer.text != "two" {
+			t.Fatalf("the kept session after delete and new: %+v", a.slots)
+		}
+		a.pump("the sessions on disk", func() bool {
+			doc := savedDoc(t, a)
+			return strings.Contains(doc, "My haiku") && !strings.Contains(doc, "Docs status") && strings.Contains(doc, `"current":2`)
+		})
+	})
+	a, _ := keptApp(t, dir, "", &fakeChat{}, "", true)
+	n := a.slotIndex(1)
+	if len(a.slots) != 2 || n < 0 || a.slots[n].answer.text != "two" || a.slots[n].name != "My haiku" {
+		t.Fatalf("after the second restart: %+v", a.slots)
 	}
 }

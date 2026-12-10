@@ -153,6 +153,12 @@ func (r *run) write(raw, selection string) {
 			}
 		}
 	}
+	if kind == store.KindRewrite && r.req.Text == nil {
+		// A spoken instruction, after the window's review: a user who
+		// cancels there has sent nothing. A send again carries the
+		// instruction the first run polished.
+		raw = r.polishInstruction(raw)
+	}
 	if kind == store.KindRewrite && raw == "" && r.typed != "" {
 		// Nothing said: the typed text is the instruction, in the request,
 		// the card's conversation and the history.
@@ -286,22 +292,19 @@ func (r *run) write(raw, selection string) {
 	r.finish(Done, problem, res.Content, o)
 }
 
-// askOrFallback asks the language model and, when it fails, the
-// fallback model once, which then is the session's model: later
-// requests, the snapshot and the history entry use it.
+// askOrFallback asks the language model and, when it fails, each
+// fallback model in turn; the one asked last is the session's model:
+// later requests, the snapshot and the history entry use it.
 func (r *run) askOrFallback(in compose.Input) (compose.Answer, string, bool, error) {
 	res, profile, truncated, err := r.ask(in)
-	if !r.useFallback(err) {
-		return res, profile, truncated, err
+	for r.useFallback(err) && r.swapFallback(err) {
+		res, profile, truncated, err = r.ask(in)
 	}
-	if !r.swapFallback(err) {
-		return res, profile, truncated, err
-	}
-	return r.ask(in)
+	return res, profile, truncated, err
 }
 
-// useFallback says a failed request may go to the fallback model once:
-// there is one, the session goes on (not cancelled, skipped, stopped or
+// useFallback says a failed request may go to the fallback model: there
+// is one, the session goes on (not cancelled, skipped, stopped or
 // asked to rethink), and the failure is not the user's to manage — a
 // used-up plan is, so moving to another paid service without asking
 // would spend it unseen.
@@ -309,6 +312,7 @@ func (r *run) useFallback(err error) bool {
 	if err == nil || r.ctx.Err() != nil || r.skipped.Load() || r.stopped.Load() || r.rethink.Load() || llm.Code(err) == llm.CodeUsageLimit {
 		return false
 	}
+	r.openNextFallback()
 	r.m.mu.Lock()
 	canFallback := r.cleanupDecisionOpenLocked() && r.svc.Fallback != nil
 	r.m.mu.Unlock()
@@ -336,6 +340,29 @@ func (r *run) swapFallback(err error) bool {
 		r.logf("warning", "language model %s (model %s) failed: %v: asking the fallback %s (model %s)", failed.ID, failed.Model, err, fallback.ID, fallback.Model)
 	}
 	return swapped
+}
+
+// openNextFallback opens the next model on the list when there is no
+// fallback to swap in: only once a model failed, since opening one may
+// start a model server. It runs outside the lock.
+func (r *run) openNextFallback() {
+	r.m.mu.Lock()
+	next := r.svc.NextFallback
+	if r.svc.Fallback != nil {
+		next = nil
+	}
+	r.m.mu.Unlock()
+	if next == nil {
+		return
+	}
+	llm, info := next(r.ctx) // cancelling the session stops the open
+	r.m.mu.Lock()
+	defer r.m.mu.Unlock()
+	if llm == nil {
+		r.svc.NextFallback = nil // the list is used up
+	} else if r.svc.Fallback == nil {
+		r.svc.Fallback, r.svc.FallbackInfo = llm, info
+	}
 }
 
 // ask sends one request and streams its answer into the snapshot. It

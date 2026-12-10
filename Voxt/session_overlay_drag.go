@@ -5,11 +5,17 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 )
 
+// draggedWindow is a window draggedBounds reads: *mygo.Window, or a test's fake.
+type draggedWindow interface {
+	ContentBounds() mygo.Rectangle
+	NativeHandle() uintptr
+}
+
 // Tests fake both. With server, overlayWindowBounds asks the window server:
 // AppKit's frame trails it while the user drags the window.
 var (
 	overlayPointerDown  = macx.MouseButtonDown
-	overlayWindowBounds = func(w *mygo.Window, server bool) mygo.Rectangle {
+	overlayWindowBounds = func(w draggedWindow, server bool) mygo.Rectangle {
 		if server {
 			if frame, ok := macx.WindowServerFrame(w.NativeHandle()); ok {
 				return mygo.Rectangle(frame)
@@ -26,7 +32,7 @@ func (a *app) overlayDragged() {
 	if a.ov.win == nil || !a.ov.shown || a.ov.resize.edges != 0 {
 		return
 	}
-	bounds, moved, dragging := draggedBounds(a.ov.win, a.ov.frame, a.ov.dragging)
+	bounds, moved, dragging := draggedBounds(a.ov.win, a.ov.frame, a.ov.dragging, a.ov.area)
 	a.ov.dragging = dragging
 	if moved {
 		a.overlayDraggedTo(bounds)
@@ -35,12 +41,16 @@ func (a *app) overlayDragged() {
 
 // draggedBounds is where window is, whether frame did not put it there, and
 // whether the user is dragging it. The window server checks AppKit's late reports.
-func draggedBounds(window *mygo.Window, frame mygo.Rectangle, dragging bool) (mygo.Rectangle, bool, bool) {
+// macOS keeps a window below the menu bar: a frame above the work area
+// (area) lands at its top, which is no drag (wall 180: a growing preview
+// read it as one and jumped to the card's other side).
+func draggedBounds(window draggedWindow, frame mygo.Rectangle, dragging bool, area mygo.Rectangle) (mygo.Rectangle, bool, bool) {
 	down := overlayPointerDown()
 	bounds := overlayWindowBounds(window, false)
 	if down || dragging || bounds.X != frame.X || bounds.Y != frame.Y {
 		bounds = overlayWindowBounds(window, true)
 	}
-	moved := bounds.X != frame.X || bounds.Y != frame.Y
+	kept := !dragging && bounds.X == frame.X && frame.Y < area.Y && bounds.Y == area.Y
+	moved := !kept && (bounds.X != frame.X || bounds.Y != frame.Y)
 	return bounds, moved, down && (dragging || moved)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -64,21 +65,40 @@ func sessionResolvers(lm local.Services) (session.Resolver, session.ASRResolver,
 				result.LLM, result.LLMInfo = client, sessionModel(opened)
 			}
 		}
-		for _, id := range fallbackCandidates(kind, s, ready, model.ID) {
-			client, opened, err := lm.LLM(ctx, id)
-			if err != nil || opened.ID != id {
-				if err != nil {
-					result.Err = err
+		// Fallbacks open one at a time, when the one before has failed:
+		// each may start a model server.
+		candidates := fallbackCandidates(kind, s, ready, model.ID)
+		var mu sync.Mutex
+		var openErr error
+		next := func(ctx context.Context) (session.LLM, session.Model) {
+			mu.Lock()
+			defer mu.Unlock()
+			for len(candidates) > 0 {
+				id := candidates[0]
+				candidates = candidates[1:]
+				client, opened, err := lm.LLM(ctx, id)
+				if err == nil && opened.ID == id {
+					return client, sessionModel(opened)
 				}
-				continue
+				if err != nil {
+					openErr = err
+				}
 			}
-			if result.LLM == nil {
-				result.LLM, result.LLMInfo = client, sessionModel(opened)
-			} else {
-				result.Fallback, result.FallbackInfo = client, sessionModel(opened)
-			}
-			break
+			return nil, session.Model{}
 		}
+		if result.LLM == nil {
+			result.LLM, result.LLMInfo = next(ctx)
+		} else {
+			result.Fallback, result.FallbackInfo = next(ctx)
+		}
+		if result.LLM != nil {
+			result.NextFallback = next
+		}
+		mu.Lock()
+		if openErr != nil {
+			result.Err = openErr
+		}
+		mu.Unlock()
 		if result.LLM != nil {
 			result.Outcome = session.LLMAvailable
 		}
@@ -95,7 +115,7 @@ func sessionResolvers(lm local.Services) (session.Resolver, session.ASRResolver,
 		}
 		resolved := resolveLLM(ctx, kind, s)
 		services.LLM, services.LLMInfo = resolved.LLM, resolved.LLMInfo
-		services.Fallback, services.FallbackInfo = resolved.Fallback, resolved.FallbackInfo
+		services.Fallback, services.FallbackInfo, services.NextFallback = resolved.Fallback, resolved.FallbackInfo, resolved.NextFallback
 		return services, nil
 	}
 	return resolve, resolveASR, resolveLLM

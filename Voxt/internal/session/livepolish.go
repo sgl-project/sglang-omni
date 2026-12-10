@@ -173,10 +173,10 @@ func newLivePolish(r *run) *livePolish {
 	client, llmInfo, llmCtx := r.svc.LLM, r.svc.LLMInfo, r.llmCtx
 	r.m.mu.Unlock()
 	if r.req.Kind != store.KindTranscribe || r.settings.Features.Transcribe.CleanAfterStop || !r.transcribeCleanup() ||
-		client == nil || len(r.glossary()) > compose.GlossaryAllUpTo || r.shot != nil || len(r.req.Images) > 0 {
+		client == nil || len(r.glossary()) > r.clean().liveMaxTerms || r.shot != nil || len(r.req.Images) > 0 {
 		return nil
 	}
-	if r.llmOnThisMac(llmInfo.ID) {
+	if r.llmOnThisMac(llmInfo.ID) && !r.clean().liveOnLocalLLM {
 		r.logf("info", "no clean-up while recording: the language model %s runs on this Mac", llmInfo.ID)
 		return nil
 	}
@@ -271,7 +271,7 @@ func (lp *livePolish) next() (liveResult, bool) {
 	}
 	for {
 		open := lp.open()
-		src, full := blockOf(open)
+		src, full := blockOf(open, lp.r.clean().liveBlockChars)
 		if src == "" {
 			return liveResult{}, false
 		}
@@ -290,17 +290,18 @@ func (lp *livePolish) next() (liveResult, bool) {
 }
 
 // note (luojiaxuan): blockOf is the stretch of open to clean: the longest one that ends a
-// sentence within compose.PieceChars characters; full when open is longer
-// (the stretch is a block of its own, the text after it the next block's).
-func blockOf(open string) (string, bool) {
+// sentence within most characters (settings.CleanTuning.LiveBlockChars,
+// compose.PieceChars); full when open is longer (the stretch is a block of
+// its own, the text after it the next block's).
+func blockOf(open string, most int) (string, bool) {
 	src := ""
 	for _, end := range compose.SentenceEnds(open) {
-		if utf8.RuneCountInString(open[:end]) > compose.PieceChars {
+		if utf8.RuneCountInString(open[:end]) > most {
 			break
 		}
 		src = open[:end]
 	}
-	return src, src != "" && utf8.RuneCountInString(open) > compose.PieceChars
+	return src, src != "" && utf8.RuneCountInString(open) > most
 }
 
 // note (luojiaxuan): work cleans the stretches next gives, one request at a
@@ -326,7 +327,7 @@ func (lp *livePolish) work() {
 		f := &liveFlight{liveResult: job, ctx: ctx, cancel: cancel, done: make(chan struct{}), updates: make(chan struct{}, 1)}
 		lp.flight = f
 		lp.cond.Broadcast()
-		before := liveContext(joinResults(lp.blocks, lp.text))
+		before := liveContext(joinResults(lp.blocks, lp.text), lp.r.contextChars())
 		lp.mu.Unlock()
 		start := time.Now()
 		res, err := lp.clean(ctx, job, before, f)
