@@ -131,6 +131,7 @@ class SpeechVideoHooks(SessionHooks):
         render_lead_ms: float,
         max_output_lead_ms: float,
         tail_ms: float = 0.0,
+        start_chunk_at_reply: bool = False,
         input_sample_rate_hz: int = SESSION_INPUT_SAMPLE_RATE_HZ,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -143,6 +144,7 @@ class SpeechVideoHooks(SessionHooks):
         self.render_lead = timeline_sample(render_lead_ms)
         self.max_output_lead = timeline_sample(max_output_lead_ms)
         self.tail = timeline_sample(tail_ms)
+        self.start_chunk_at_reply = start_chunk_at_reply
         self.clock = clock
         self.sessions: dict[SessionIdentity, SpeechSession] = {}
         # Note (Junnan Li): advance, next_chunk and next_work run with the lock held.
@@ -339,6 +341,28 @@ class SpeechVideoHooks(SessionHooks):
         ):
             self.emit_frame(session, session.cursor, None, b"")
             session.cursor += self.frame_samples
+        upcoming = min(
+            (
+                reply.start
+                for reply in session.replies.replies
+                if reply.start is not None and reply.start > session.cursor
+            ),
+            default=None,
+        )
+        # Note (Junnan Li): The held frames up to the reply go out now, so the reply's first chunk starts on its first frame and the next one is on time.
+        if (
+            self.start_chunk_at_reply
+            and upcoming is not None
+            and session.replies.turn_at(
+                session.cursor - self.tail, self.tail + upcoming - session.cursor
+            )
+            is None
+        ):
+            while session.cursor < upcoming:
+                self.emit_frame(session, session.cursor, None, b"")
+                session.cursor += self.frame_samples
+        else:
+            pass
 
     def emit_frame(
         self, session: SpeechSession, start: int, turn: int | None, jpeg: bytes
