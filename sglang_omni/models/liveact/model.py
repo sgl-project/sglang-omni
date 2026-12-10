@@ -171,7 +171,15 @@ class LiveActModel:
             width // (PATCH_SIZE[2] * VAE_STRIDE[2])
         )
         cache_tokens = self.frame_tokens * (MEMORY_LATENTS + BLOCK_LATENTS)
-        self.decoder = StreamingDecoder(self.vae, self.latent_mean, self.latent_inv_std)
+        self.decoder = StreamingDecoder(
+            self.vae,
+            self.latent_mean,
+            self.latent_inv_std,
+            height // VAE_STRIDE[1],
+            group,
+            self.transformer.rank,
+            self.transformer.world,
+        )
         heads = config["num_heads"] // self.transformer.world
         self.cache = {
             step: {
@@ -296,12 +304,12 @@ class LiveActModel:
             x0 = latent - noise * (timestep[0] / 1000)
             after = self.timesteps[step + 1][0] / 1000
             latent = (1 - after) * x0 + self.randn(x0.shape) * after
-        # Note (Junnan Li): The first GPU decodes the frames.
-        if self.transformer.rank > 0:
+        if self.transformer.rank >= self.decoder.parts:
             return None
         else:
             pass
-        return self.decoder.decode(latent, block == 0)
+        video = self.decoder.decode(latent, block == 0)
+        return video if self.transformer.rank == 0 else None
 
     @torch.no_grad()
     def render(
