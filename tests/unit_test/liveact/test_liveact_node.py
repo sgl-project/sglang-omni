@@ -171,6 +171,9 @@ def test_the_model_is_loaded_with_the_stages_fp8_and_prime_options(
             self.kwargs = kwargs
             self.primed = False
 
+        def compile(self) -> None:
+            pass
+
         def prime(self, silence: np.ndarray) -> None:
             self.primed = True
 

@@ -54,7 +54,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --liveact.factory.image /path/to/portrait.png --enable-realtime --port 8765
 ```
 
-The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveact` stage loads the model, encodes the prompt and the portrait once, runs the first block once on silence, from which every Session starts, and renders two warm-up chunks. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
+The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveact` stage loads the model, encodes the prompt and the portrait once, compiles the transformer and the VAE decoder with `torch.compile`, runs the first block once on silence, from which every Session starts, and renders two warm-up chunks; compiling takes minutes on a first start. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
 
 Check readiness in another terminal:
 

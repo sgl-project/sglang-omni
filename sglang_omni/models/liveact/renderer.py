@@ -50,7 +50,7 @@ GEOMETRY = ChunkGeometry(
     lookahead_samples=LOOKAHEAD_FRAMES * FRAME_SAMPLES,
 )
 JPEG_QUALITY = 80
-# Note (Junnan Li): A Session's first chunk runs a block that keeps the memory and its second one that updates it, so the warm-up runs both before the stage is ready.
+# Note (Junnan Li): A Session's first chunk compiles the graphs of a block that keeps the memory, and of block 0 unless priming did, and the second those of every later chunk, which update it.
 WARMUP_CHUNKS = 2
 # Note (Junnan Li): the memory follows the authors' two-GPU code, which splits a block's frames between two GPUs.
 MAX_GPUS = 2
@@ -77,6 +77,7 @@ def load_model(
             group=group,
             fp8=fp8,
         )
+        model.compile()
         if prime:
             model.prime(np.zeros(GEOMETRY.window_samples, dtype=np.float32))
         else:
