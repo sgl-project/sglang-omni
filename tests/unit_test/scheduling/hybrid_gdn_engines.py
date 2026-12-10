@@ -16,6 +16,7 @@ import queue
 import tempfile
 import threading
 import time
+from array import array
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,7 +108,7 @@ class GreedyRequestBuilder:
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=job.input_ids,
+            origin_input_ids=array("q", job.input_ids),
             sampling_params=sampling_params,
             vocab_size=self.vocab_size,
         )

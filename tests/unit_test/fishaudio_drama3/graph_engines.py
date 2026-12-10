@@ -15,16 +15,19 @@ from pathlib import Path
 
 import torch
 from sglang.kernels.ops.attention import decode_attention
-from sglang.srt.layers import radix_attention
 from sglang.srt.layers.attention.hybrid_linear_attn_backend import (
     HybridLinearAttnBackend,
 )
 from sglang.srt.layers.attention.triton_backend import TritonAttnBackend
 from sglang.srt.layers.moe.fused_moe_triton import FusedMoE
 from sglang.srt.layers.quantization.fp8 import Fp8MoEMethod
+from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool, HybridReqToTokenPool
 from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
     PrefillCudaGraphRunner,
+)
+from sglang.srt.model_executor.runner_backend_utils.breakable_cuda_graph import (
+    eager_on_graph,
 )
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
@@ -51,7 +54,6 @@ from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputP
 from sglang_omni.utils.port_claim import claim_tcp_port
 from tests.unit_test.fishaudio_drama3.graph_fixtures import (
     CUDA_GRAPH_BATCH_SIZES,
-    PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
     ExpertPath,
     GraphEngineFacts,
     GraphEngineRun,
@@ -100,9 +102,7 @@ class GraphRecordingEngineBuilder(Drama3EngineBuilder):
             async_decode_min_batch_size=spec.async_decode_min_batch_size,
         )
         self.spec = spec
-        self.capture_break_recorder = CaptureBreakRecorder(
-            radix_attention.breakable_unified_attention_with_output
-        )
+        self.capture_break_recorder = CaptureBreakRecorder()
         self.lean_choice_recorder = LeanChoiceRecorder(
             decode_attention.lean_capture_policy,
             decode_attention.lean_decode_seqlen_gate,
@@ -153,8 +153,9 @@ class GraphRecordingEngineBuilder(Drama3EngineBuilder):
             model_worker.model_runner.req_to_token_pool.size, torch.device(device)
         )
         sampling.sample_top_k_top_p = DrawRecorder(model, sampling.sample_top_k_top_p)
-        radix_attention.breakable_unified_attention_with_output = (
-            self.capture_break_recorder
+        RadixAttention._eager_attention = eager_on_graph(  # noqa: leading-underscore
+            RadixAttention._eager_attention.__wrapped__,  # noqa: leading-underscore
+            on_capture=self.capture_break_recorder,
         )
         tower_prefill = model.model.tower_prefill
         assert tower_prefill is not None
@@ -537,8 +538,8 @@ def run_engine(spec: GraphEngineSpec) -> GraphEngineRun:
                 "cuda_graph_bs": CUDA_GRAPH_BATCH_SIZES,
                 "cuda_graph_max_bs": max(CUDA_GRAPH_BATCH_SIZES),
                 "cuda_graph_backend_prefill": "breakable",
-                "cuda_graph_bs_prefill": PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
-                "cuda_graph_max_bs_prefill": max(PREFILL_CUDA_GRAPH_TOKEN_COUNTS),
+                "cuda_graph_bs_prefill": spec.prefill_cuda_graph_token_counts,
+                "cuda_graph_max_bs_prefill": max(spec.prefill_cuda_graph_token_counts),
             },
         )
     model = scheduler.tp_worker.model_runner.model
