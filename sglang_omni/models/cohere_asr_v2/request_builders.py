@@ -37,6 +37,47 @@ from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
 
 TranscriptMode = Literal["verbatim", "clean"]
 
+
+class TranscriptDecoder:
+    """Decode output ids to text without a trailing partial character.
+
+    The tokenizer spells rare characters as byte-fallback tokens and decodes a
+    run of byte tokens together: when the run ends inside a UTF-8 sequence, the
+    whole run (including characters it already completed) becomes U+FFFD. A
+    streamed prefix could then lose a character it had already emitted, so the
+    trailing incomplete byte tokens are left out until the character completes.
+    """
+
+    MAX_PARTIAL_BYTES = 3
+
+    def __init__(self, tokenizer: PreTrainedTokenizerBase) -> None:
+        self.tokenizer = tokenizer
+        self.byte_token_ids = frozenset(
+            token_id
+            for token, token_id in tokenizer.get_vocab().items()
+            if len(token) == 6 and token.startswith("<0x") and token.endswith(">")
+        )
+
+    def __call__(self, token_ids: list[int]) -> str:
+        text = self.tokenizer.decode(token_ids, skip_special_tokens=True)
+        if not text.endswith("\ufffd"):
+            return text
+        else:
+            pass
+        for drop in range(1, min(self.MAX_PARTIAL_BYTES, len(token_ids)) + 1):
+            if token_ids[-drop] not in self.byte_token_ids:
+                break
+            else:
+                pass
+            trimmed = self.tokenizer.decode(
+                token_ids[:-drop], skip_special_tokens=True
+            )
+            if not trimmed.endswith("\ufffd"):
+                return trimmed
+            else:
+                pass
+        return text
+
 # Copied from prompt_slots in the checkpoint's processor_config.json.
 SUPPORTED_LANGUAGES = frozenset(
     ("ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh")
@@ -118,6 +159,7 @@ def make_cohere_asr_v2_scheduler_adapters(
     eos_token_id = int(tokenizer.eos_token_id)
     pad_token_id = int(hf_config.pad_token_id)
     vocab_size = int(hf_config.vocab_size)
+    decode_transcript = TranscriptDecoder(tokenizer)
 
     def request_builder(
         payload: StagePayload,
@@ -208,7 +250,7 @@ def make_cohere_asr_v2_scheduler_adapters(
 
     def result_adapter(data: CohereAsrV2RequestData) -> StagePayload:
         payload = data.stage_payload
-        text = tokenizer.decode(data.output_ids or [], skip_special_tokens=True).strip()
+        text = decode_transcript(list(data.output_ids or [])).strip()
         engine_time_s = time.perf_counter() - data.engine_start_s
         return StagePayload(
             request_id=payload.request_id,
@@ -235,9 +277,7 @@ class CohereAsrV2StreamOutputBuilder:
     ) -> None:
         self.tokenizer = tokenizer
         self.interval_seconds = interval_seconds
-
-    def decode(self, token_ids: list[int]) -> str:
-        return self.tokenizer.decode(token_ids, skip_special_tokens=True)
+        self.decode = TranscriptDecoder(tokenizer)
 
     def __call__(
         self,
