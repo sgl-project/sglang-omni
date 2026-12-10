@@ -8,9 +8,22 @@ import os
 
 import torch
 from safetensors import safe_open
-from sglang.multimodal_gen.runtime.distributed import get_local_torch_device
+from sglang.multimodal_gen.runtime.distributed import (
+    get_local_torch_device,
+    get_tp_group,
+)
+from sglang.multimodal_gen.runtime.layers.linear import (
+    ColumnParallelLinear,
+    RowParallelLinear,
+)
+from sglang.multimodal_gen.runtime.layers.vocab_parallel_embedding import (
+    VocabParallelEmbedding,
+)
+from sglang.multimodal_gen.runtime.loader.fsdp_load import maybe_load_fsdp_model
+from sglang.multimodal_gen.runtime.loader.utils import _list_safetensors_files
 from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
+from sglang.multimodal_gen.runtime.utils.hf_diffusers_utils import snapshot_download
 from sglang.multimodal_gen.runtime.utils.precision_types import PRECISION_TO_TYPE
 from transformers import (
     AutoConfig,
@@ -21,7 +34,12 @@ from transformers import (
 )
 from transformers.utils import cached_file
 
-from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import NEOMoELLMConfig
+from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import (
+    NEOChatConfig,
+    NEOMoELLMConfig,
+)
+from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
+from sglang_omni.vendor.sensenova_u1.modeling_qwen3 import Qwen3RotaryEmbedding
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +221,105 @@ def build_spanning_device_map(
     return device_map
 
 
+class ColumnParallelProjection(ColumnParallelLinear):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        output, _ = super().forward(x)
+        return output
+
+
+class RowParallelProjection(RowParallelLinear):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        output, _ = super().forward(x)
+        return output
+
+
+class TensorParallelSenseNovaModel(NEOChatModel):
+    param_names_mapping = {}
+
+    def __init__(self, config: NEOChatConfig) -> None:
+        language = config.llm_config
+        tensor_parallel_size = get_tp_group().world_size
+        if isinstance(language, NEOMoELLMConfig):
+            raise ValueError(
+                "SenseNova tensor parallelism requires a dense language backbone."
+            )
+        elif (
+            language.num_attention_heads % tensor_parallel_size
+            or language.num_key_value_heads % tensor_parallel_size
+        ):
+            raise ValueError(
+                "SenseNova attention and KV head counts must be divisible by the tensor parallel size."
+            )
+        else:
+            pass
+        super().__init__(config)
+        self.language_model.model.embed_tokens = VocabParallelEmbedding(
+            language.vocab_size, language.hidden_size
+        )
+        self.language_model.lm_head = ColumnParallelProjection(
+            language.hidden_size, language.vocab_size, bias=False, gather_output=True
+        )
+        for layer in self.language_model.model.layers:
+            attention = layer.self_attn
+            for name, projection in (
+                ("q_proj", ColumnParallelProjection),
+                ("k_proj", ColumnParallelProjection),
+                ("v_proj", ColumnParallelProjection),
+                ("o_proj", RowParallelProjection),
+            ):
+                for suffix in ("", "_mot_gen"):
+                    attribute = name + suffix
+                    dense = getattr(attention, attribute)
+                    setattr(
+                        attention,
+                        attribute,
+                        projection(
+                            dense.in_features,
+                            dense.out_features,
+                            bias=dense.bias is not None,
+                        ),
+                    )
+            for mlp in (layer.mlp, layer.mlp_mot_gen):
+                mlp.gate_proj = ColumnParallelProjection(
+                    language.hidden_size, language.intermediate_size, bias=False
+                )
+                mlp.up_proj = ColumnParallelProjection(
+                    language.hidden_size, language.intermediate_size, bias=False
+                )
+                mlp.down_proj = RowParallelProjection(
+                    language.intermediate_size, language.hidden_size, bias=False
+                )
+
+    def sample_image_noise(
+        self,
+        shape: tuple[int, int, int, int],
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+        seed: int | list[int],
+    ) -> torch.Tensor:
+        group = get_tp_group()
+        if group.is_first_rank:
+            noise = super().sample_image_noise(
+                shape, device=device, dtype=dtype, seed=seed
+            )
+        else:
+            noise = torch.empty(shape, device=device, dtype=dtype)
+        return group.broadcast(noise)
+
+    def post_load_weights(self) -> None:
+        # Rotary frequencies are derived buffers and absent from the checkpoint.
+        device = self.language_model.model.embed_tokens.weight.device
+        for module in self.modules():
+            if isinstance(module, Qwen3RotaryEmbedding):
+                module.inv_freq, module.attention_scaling = module.rope_init_fn(
+                    module.config, device
+                )
+                module.original_inv_freq = module.inv_freq
+            else:
+                pass
+
+
 def load_model_and_tokenizer(
     model_path: str,
     server_args: ServerArgs,
@@ -224,6 +341,30 @@ def load_model_and_tokenizer(
     model_device = get_local_torch_device()
     current_platform.set_device(model_device)
     checkpoint_config = AutoConfig.from_pretrained(model_path, **load_options)
+    if server_args.tp_size > 1:
+        if os.path.isdir(model_path):
+            checkpoint_dir = model_path
+        else:
+            checkpoint_dir = snapshot_download(
+                model_path,
+                allow_patterns=["*.safetensors", "*.safetensors.index.json"],
+                revision=server_args.revision,
+            )
+        model = maybe_load_fsdp_model(
+            model_cls=TensorParallelSenseNovaModel,
+            init_params={"config": checkpoint_config},
+            weight_dir_list=_list_safetensors_files(
+                checkpoint_dir, index_file=CHECKPOINT_INDEX_FILE_NAME
+            ),
+            device=model_device,
+            hsdp_replicate_dim=1,
+            hsdp_shard_dim=1,
+            param_dtype=model_dtype,
+            reduce_dtype=torch.float32,
+        )
+        return {"model": model, "tokenizer": tokenizer}
+    else:
+        pass
     device_map = build_spanning_device_map(
         model_path,
         checkpoint_config.llm_config,

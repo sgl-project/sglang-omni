@@ -217,6 +217,7 @@ def _randn_with_seed(shape, *, device, dtype, seed: int | list[int]) -> torch.Te
 
 
 class NEOChatModel(PreTrainedModel):
+    sample_image_noise = staticmethod(_randn_with_seed)
     config_class = NEOChatConfig
     main_input_name = "pixel_values"
     base_model_prefix = "language_model"
@@ -832,7 +833,7 @@ class NEOChatModel(PreTrainedModel):
             if self.noise_scale_mode == "dynamic_sqrt":
                 noise_scale = math.sqrt(noise_scale)
         noise_scale = min(noise_scale, self.noise_scale_max_value)
-        image_prediction = noise_scale * _randn_with_seed(
+        image_prediction = noise_scale * self.sample_image_noise(
             (batch_size, 3, image_size[1], image_size[0]),
             device=device,
             dtype=dtype,

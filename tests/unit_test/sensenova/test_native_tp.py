@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the native SenseNova worker on two CPU ranks."""
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+pytest.importorskip("sglang")
+
+import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
+from PIL import Image
+from sglang.multimodal_gen.runtime.distributed import (
+    cleanup_dist_env_and_memory,
+    get_tp_group,
+    init_distributed_environment,
+    initialize_model_parallel,
+)
+from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch, Req
+from sglang.multimodal_gen.runtime.server_args import ServerArgs, set_global_server_args
+from transformers import AutoTokenizer
+
+from sglang_omni.models.sensenova_u1.native.generation import SenseNovaU1GenerationStage
+from sglang_omni.models.sensenova_u1.native.pipeline import SenseNovaU1Pipeline
+from sglang_omni.models.sensenova_u1.native.pipeline_config import (
+    SenseNovaU1PipelineConfig,
+)
+from sglang_omni.models.sensenova_u1.native.sampling import SenseNovaU1SamplingParams
+from sglang_omni.vendor.sensenova_u1.image_edit import build_it2i_queries
+from sglang_omni.vendor.sensenova_u1.image_edit_memory import (
+    estimate_it2i_prefix_memory_bytes,
+)
+from tests.unit_test.fixtures.sensenova import (
+    mock_cpu_device_memory,
+    tiny_sensenova_model,
+    tiny_sensenova_tokenizer,
+    torch_fused_op_backend,
+)
+
+
+def generate(
+    stage: SenseNovaU1GenerationStage,
+    args: ServerArgs,
+    *,
+    edit: bool,
+    cache: bool,
+    seed: int,
+    think_mode: bool = False,
+) -> tuple[OutputBatch, int]:
+    sampling = SenseNovaU1SamplingParams.from_user_sampling_params_args(
+        args.model_path,
+        args,
+        prompt="edit" if edit else "a red apple",
+        image_path=["red.png", "blue.png"] if edit else None,
+        width=64,
+        height=64,
+        num_inference_steps=4,
+        guidance_scale=4 if edit else 1,
+        seed=seed,
+        think_mode=think_mode,
+        generator_device="cpu",
+        enable_cache_dit=cache,
+        cache_dit_params={
+            "Fn_compute_blocks": 1,
+            "Bn_compute_blocks": 0,
+            "max_warmup_steps": 0,
+            "residual_diff_threshold": 1.0,
+            "max_continuous_cached_steps": -1,
+        },
+    )
+    request = Req(sampling_params=sampling)
+    sampling.apply_request_extra(request)
+    if edit:
+        request.condition_image = [
+            Image.new("RGB", (32, 32), color) for color in ("red", "blue")
+        ]
+    last_layer = stage.model.language_model.model.layers[-1]
+    with patch.object(last_layer, "forward", wraps=last_layer.forward) as forwards:
+        result = stage.forward(request, args)
+    return result, forwards.call_count
+
+
+def edit_budget(stage: SenseNovaU1GenerationStage) -> int:
+    sizes = [(32, 32), (32, 32)]
+    queries = build_it2i_queries(stage.model, "edit", sizes, 4, 1)
+    lengths = [len(stage.tokenizer(query).input_ids) for query in queries]
+    return estimate_it2i_prefix_memory_bytes(stage.model, lengths, (64, 64), sizes)
+
+
+def check_tp_generation(rank: int, checkpoint: Path) -> None:
+    torch.set_num_threads(1)
+    args = SimpleNamespace(
+        model_path=str(checkpoint),
+        pipeline_class_name="SenseNovaU1Pipeline",
+        pipeline_config=SenseNovaU1PipelineConfig(model_precision="fp32"),
+        num_gpus=1,
+        tp_size=1,
+        revision=None,
+        trust_remote_code=False,
+        pin_cpu_memory=False,
+        comfyui_mode=False,
+        output_path=None,
+    )
+    set_global_server_args(args)
+    with pytest.MonkeyPatch.context() as monkeypatch, torch_fused_op_backend():
+        mock_cpu_device_memory(monkeypatch)
+        reference = SenseNovaU1GenerationStage(
+            tiny_sensenova_model(2), AutoTokenizer.from_pretrained(checkpoint)
+        )
+        expected_think, _ = generate(
+            reference, args, edit=False, cache=True, seed=7, think_mode=True
+        )
+        expected_think_text = expected_think.usage["think_text"]
+        assert expected_think_text.endswith("</think>")
+        assert expected_think_text.removesuffix("</think>").strip()
+        single_rank_budget = edit_budget(reference)
+        expected = {}
+        for edit in (False, True):
+            for cache in (True, False):
+                expected[edit, cache] = generate(
+                    reference, args, edit=edit, cache=cache, seed=7
+                )
+            assert expected[edit, True][1] < expected[edit, False][1]
+
+        next_image, _ = generate(reference, args, edit=False, cache=False, seed=8)
+        args = ServerArgs(
+            model_path=str(checkpoint),
+            pipeline_class_name="SenseNovaU1Pipeline",
+            pipeline_config=SenseNovaU1PipelineConfig(model_precision="fp32"),
+            num_gpus=2,
+            tp_size=2,
+            pin_cpu_memory=False,
+        )
+        set_global_server_args(args)
+        monkeypatch.setenv("PYTORCH_ALLOC_CONF", "expandable_segments:False")
+        init_distributed_environment(
+            world_size=2,
+            rank=rank,
+            local_rank=rank,
+            distributed_init_method=(checkpoint / "rendezvous").as_uri(),
+            backend="gloo",
+            timeout=60,
+        )
+        try:
+            initialize_model_parallel(
+                tensor_parallel_degree=2, sequence_parallel_degree=1, backend="gloo"
+            )
+            pipeline = SenseNovaU1Pipeline(str(checkpoint), args)
+            stage = pipeline.get_stage("sensenova_u1_generation_stage")
+            mlp = stage.model.language_model.model.layers[0].mlp_mot_gen
+            reference_mlp = reference.model.language_model.model.layers[0].mlp_mot_gen
+            mlp._pack_npu_gate_up_weights()  # noqa: leading-underscore -- exercise Ascend weight packing on a real shard.
+            for name in ("gate_proj", "up_proj"):
+                local = getattr(mlp, name).weight
+                full = getattr(reference_mlp, name).weight
+                torch.testing.assert_close(local, full.chunk(2)[rank], rtol=0, atol=0)
+
+            budget = edit_budget(stage)
+            assert budget < single_rank_budget
+            free_bytes = 4 * 1024**3 if rank == 0 else budget - 1
+            monkeypatch.setattr(
+                torch.cpu, "mem_get_info", lambda device: (free_bytes, 0)
+            )
+            with pytest.raises(
+                ValueError, match=f"available budget of {budget - 1} bytes"
+            ):
+                generate(stage, args, edit=True, cache=False, seed=7)
+            free_bytes = 4 * 1024**3 if rank == 0 else budget
+
+            for edit, cache in (
+                (False, False),
+                (False, True),
+                (True, True),
+                (True, False),
+            ):
+                with patch.object(
+                    dist, "all_reduce", wraps=dist.all_reduce
+                ) as reductions:
+                    result, calls = generate(
+                        stage, args, edit=edit, cache=cache, seed=7 + rank
+                    )
+                # Cache hits depend on a scalar similarity shared by the TP ranks.
+                if cache:
+                    assert any(
+                        call.args[0].numel() == 1
+                        and call.kwargs.get("group") is get_tp_group().device_group
+                        for call in reductions.call_args_list
+                    )
+                expected_result, expected_calls = expected[edit, cache]
+                assert calls == expected_calls
+                torch.testing.assert_close(
+                    result.output[0], expected_result.output[0], rtol=2e-4, atol=2e-4
+                )
+            sampling = SenseNovaU1SamplingParams.from_user_sampling_params_args(
+                str(checkpoint),
+                args,
+                prompt="a red apple",
+                width=64,
+                height=64,
+                num_inference_steps=4,
+                guidance_scale=1,
+                seed=7,
+                generator_device="cpu",
+                num_outputs_per_prompt=2,
+                enable_cache_dit=False,
+            )
+            request = Req(sampling_params=sampling)
+            sampling.apply_request_extra(request)
+            first, second = pipeline.forward_batch_sequentially([request], args)
+            torch.testing.assert_close(
+                first.output[0],
+                expected[False, False][0].output[0],
+                rtol=2e-4,
+                atol=2e-4,
+            )
+            torch.testing.assert_close(
+                second.output[0], next_image.output[0], rtol=2e-4, atol=2e-4
+            )
+            think_result, _ = generate(
+                stage, args, edit=False, cache=True, seed=7, think_mode=True
+            )
+            assert think_result.usage["think_text"] == expected_think_text
+            torch.testing.assert_close(
+                think_result.output[0], expected_think.output[0], rtol=2e-4, atol=2e-4
+            )
+        finally:
+            cleanup_dist_env_and_memory()
+
+
+@pytest.mark.skipif(not dist.is_gloo_available(), reason="requires Gloo")
+def test_two_rank_generation_and_editing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SGLANG_DIFFUSION_PLATFORM_OVERRIDE", "cpu")
+    model = tiny_sensenova_model(2)
+    model.save_pretrained(tmp_path)
+    tokenizer = tiny_sensenova_tokenizer()
+    # note (Wes): Put the think terminator on the second LM head shard to exercise the logits gather.
+    vocab_size = model.config.llm_config.vocab_size
+    tokenizer.add_tokens([f"word{i}" for i in range(len(tokenizer), vocab_size - 1)])
+    tokenizer.add_tokens(["</think>"])
+    tokenizer.save_pretrained(tmp_path)
+    mp.spawn(check_tp_generation, args=(tmp_path,), nprocs=2)

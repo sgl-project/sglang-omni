@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import torch
 from sglang.multimodal_gen.runtime.disaggregation.roles import RoleType
+from sglang.multimodal_gen.runtime.distributed.group_coordinator import GroupCoordinator
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch, Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages.base import PipelineStage
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
@@ -60,11 +61,20 @@ class SenseNovaU1GenerationOptions:
 
 
 class SenseNovaU1GenerationStage(PipelineStage):
-    def __init__(self, model: NEOChatModel, tokenizer: PreTrainedTokenizerBase) -> None:
+    def __init__(
+        self,
+        model: NEOChatModel,
+        tokenizer: PreTrainedTokenizerBase,
+        *,
+        tp_group: GroupCoordinator | None = None,
+    ) -> None:
         super().__init__()
         self.model: NEOChatModel = model
         self.tokenizer: PreTrainedTokenizerBase = tokenizer
-        self.cache_dit: SenseNovaCacheDit = SenseNovaCacheDit()
+        self.tp_group: GroupCoordinator | None = tp_group
+        self.cache_dit: SenseNovaCacheDit = SenseNovaCacheDit(
+            tp_group=tp_group.device_group if tp_group is not None else None
+        )
 
     @property
     def role_affinity(self) -> RoleType:
@@ -145,6 +155,20 @@ class SenseNovaU1GenerationStage(PipelineStage):
             reusable_memory_bytes = device_module.memory_reserved(
                 model_device
             ) - device_module.memory_allocated(model_device)
+            memory_budget_bytes = free_memory_bytes + reusable_memory_bytes
+            if self.tp_group is not None:
+                # note (Wes): If one rank rejects the edit alone, its peers block in the decoder's all-reduce.
+                group_budget_bytes = torch.tensor(
+                    memory_budget_bytes, dtype=torch.int64, device="cpu"
+                )
+                torch.distributed.all_reduce(
+                    group_budget_bytes,
+                    op=torch.distributed.ReduceOp.MIN,
+                    group=self.tp_group.cpu_group,
+                )
+                memory_budget_bytes = int(group_budget_bytes.item())
+            else:
+                pass
             with self.progress_bar(
                 range(int(batch.num_inference_steps)), batch=batch
             ) as steps:
@@ -161,7 +185,7 @@ class SenseNovaU1GenerationStage(PipelineStage):
                     seed=seeds[0],
                     timestep_shift=generation_options.timestep_shift,
                     t_eps=generation_options.t_eps,
-                    memory_budget_bytes=free_memory_bytes + reusable_memory_bytes,
+                    memory_budget_bytes=memory_budget_bytes,
                 )
         else:
             generation_result = self.model.t2i_generate(

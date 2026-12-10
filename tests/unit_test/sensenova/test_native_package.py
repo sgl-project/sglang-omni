@@ -272,11 +272,40 @@ def test_npu_startup_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_parallel_request_fails_before_loading_weights() -> None:
+@pytest.mark.parametrize(
+    ("num_gpus", "overrides", "error"),
+    [
+        (2, {"tp_size": 1}, "tp_size=2 and sp_degree=1"),
+        (2, {"sp_degree": 2}, "tp_size=2 and sp_degree=1"),
+        (2, {"batching_max_size": 2}, "--batching-max-size 1"),
+        (2, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
+        (2, {"use_fsdp_inference": False}, None),
+        (1, {"batching_max_size": 2}, None),
+    ],
+)
+def test_native_parallel_startup_options(
+    num_gpus: int, overrides: dict[str, int | bool], error: str | None
+) -> None:
     model_info = get_model_info("sensenova/SenseNova-U1.5-8B-MoT", backend="sglang")
     config = model_info.pipeline_config_cls()
-    with pytest.raises(ValueError, match="num_gpus=1"):
-        config.validate_server_args(SimpleNamespace(num_gpus=2))
+    options = {
+        "tp_size": num_gpus,
+        "sp_degree": 1,
+        "batching_max_size": 1,
+        "use_fsdp_inference": False,
+    } | overrides
+    server_args = SimpleNamespace(
+        num_gpus=num_gpus,
+        enable_torch_compile=False,
+        lora_path=None,
+        is_arg_explicitly_set=lambda option: option in overrides,
+        **options,
+    )
+    if error is None:
+        config.validate_server_args(server_args)
+    else:
+        with pytest.raises(ValueError, match=error):
+            config.validate_server_args(server_args)
 
 
 @pytest.mark.parametrize("explicit_offload", [False, True])
