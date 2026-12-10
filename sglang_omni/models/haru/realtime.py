@@ -51,6 +51,7 @@ from sglang_omni.serve.realtime.types import (
 SEED_BITS = 63
 # note (Haoling Pu): Haru's text runs ahead of its speech, so a response ends on 2 s of quiet output audio, not on PAD tokens.
 TURN_END_QUIET_FRAMES = 15
+# note (Haoling Pu): Measured on Haru-4B: listening frames have RMS p99 13-24 and speech frames a median of 1,300 or more; every threshold from 75 to 400 ends the same responses.
 QUIET_FRAME_RMS = 100
 
 
@@ -139,7 +140,7 @@ class HaruOutput:
         else:
             pass
         if self.quiet_frames == TURN_END_QUIET_FRAMES:
-            # note (Haoling Pu): The audio stream goes on in the next response, so `pause` tells a client to keep playing what it has buffered.
+            # note (Haoling Pu): The audio stream goes on in the next response, so the pause reason tells a client to keep playing what it has buffered.
             events.extend(self.finish("completed", "pause"))
         else:
             pass

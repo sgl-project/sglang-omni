@@ -187,6 +187,7 @@ def test_a_session_request_always_carries_its_seed() -> None:
 
 
 def test_a_response_ends_once_haru_has_been_quiet_for_2_s_after_speaking() -> None:
+    """A call kept one response, so its text grew until the history limit closed the call."""
     haru_output = HaruOutput()
     speech_pcm = (10 * QUIET_FRAME_RMS).to_bytes(2, "little") * INPUT_FRAME_SAMPLES
     quiet_pcm = (QUIET_FRAME_RMS - 1).to_bytes(2, "little") * INPUT_FRAME_SAMPLES
