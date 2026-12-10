@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import numpy as np
+import pytest
 import torch
 from diffusers import AutoencoderKLWan
 from PIL import Image
@@ -25,8 +26,8 @@ LATENT_CHANNELS = 16
 SIZE = 64
 
 
-def tiny_model() -> LiveActModel:
-    """LiveActModel's chunk steps over a two-layer transformer and a small VAE on the CPU, with speech features that are the speech's first sample."""
+def tiny_model(prime: bool = True) -> LiveActModel:
+    """LiveActModel's chunk steps over a two-layer transformer and a small VAE on the CPU, primed or not, with speech features that are the speech's first sample."""
     torch.manual_seed(0)
     transformer = LiveActTransformer(
         in_dim=LATENT_CHANNELS + 20,
@@ -98,6 +99,11 @@ def tiny_model() -> LiveActModel:
     model.first_state = LiveActState(
         generator_state=torch.Generator().manual_seed(SEED).get_state(), first=True
     )
+    model.primed = False
+    if prime:
+        model.prime(np.zeros(1, dtype=np.float32))
+    else:
+        pass
     return model
 
 
@@ -140,10 +146,11 @@ def test_a_chunk_rendered_again_from_its_state_draws_its_noise(monkeypatch):
     assert torch.equal(again.generator_state, states[2].generator_state)
 
 
-def test_a_session_starts_over_from_the_first_state(monkeypatch):
-    """A Session's first chunk runs block 0 again, which rewrites the memory and restarts the decoder's causal cache, so a new Session's chunks repeat the first Session's whatever the caches held."""
+@pytest.mark.parametrize("prime", [True, False])
+def test_a_session_starts_over_from_the_first_state(monkeypatch, prime):
+    """A Session's first chunk restores the primed memory and decoder cache, or runs block 0 again unprimed, so a new Session's chunks repeat the first Session's whatever the caches held."""
     cpu_autocast(monkeypatch)
-    model = tiny_model()
+    model = tiny_model(prime)
     speeches = [np.full(1, value, dtype=np.float32) for value in (0.1, 0.2, 0.3)]
     states, videos = render_chunks(model, speeches)
     again_states, again = render_chunks(model, speeches)
@@ -151,6 +158,25 @@ def test_a_session_starts_over_from_the_first_state(monkeypatch):
         np.testing.assert_array_equal(repeated, video)
     for state, repeated in zip(states, again_states, strict=True):
         assert torch.equal(repeated.generator_state, state.generator_state)
+
+
+@pytest.mark.parametrize("prime", [True, False])
+def test_an_unprimed_session_runs_block_0_on_its_first_chunk(monkeypatch, prime):
+    """Primed, every chunk runs one block; unprimed, a Session's first chunk runs block 0 before its own, as the authors' pipeline does."""
+    cpu_autocast(monkeypatch)
+    model = tiny_model(prime)
+    model.forward = lambda latent, *args, **kwargs: torch.zeros_like(latent)
+    blocks = []
+    run_block = model.run_block
+    monkeypatch.setattr(
+        model,
+        "run_block",
+        lambda block, *args, **kwargs: blocks.append(block)
+        or run_block(block, *args, **kwargs),
+    )
+    speeches = [np.full(1, value, dtype=np.float32) for value in (0.1, 0.2)]
+    render_chunks(model, speeches)
+    assert blocks == ([1, 1] if prime else [0, 1, 1])
 
 
 def test_a_portrait_stored_on_its_side_is_turned_upright():

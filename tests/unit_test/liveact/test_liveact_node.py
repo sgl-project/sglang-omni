@@ -150,21 +150,35 @@ def test_a_chunk_is_one_model_block_and_its_window_the_blocks_speech():
     assert GEOMETRY.lookahead_ms == 100
 
 
-def test_the_fp8_option_is_a_factory_argument_on_by_default():
-    """fp8 reaches create_scheduler under its own name, and is on unless a profile turns it off."""
-    assert LiveActFactoryArgs.model_fields["fp8"].default is None
-    assert inspect.signature(create_scheduler).parameters["fp8"].default is True
-    assert LiveActFactoryArgs(fp8=False).model_dump(exclude_none=True) == {"fp8": False}
+def test_the_output_changing_options_are_factory_arguments_on_by_default():
+    """fp8 and prime reach create_scheduler under their own names, and both are on unless a profile turns them off."""
+    parameters = inspect.signature(create_scheduler).parameters
+    for option in ("fp8", "prime"):
+        assert LiveActFactoryArgs.model_fields[option].default is None
+        assert parameters[option].default is True
+    assert LiveActFactoryArgs(fp8=False, prime=False).model_dump(exclude_none=True) == {
+        "fp8": False,
+        "prime": False,
+    }
 
 
-@pytest.mark.parametrize("fp8", [True, False])
-def test_the_model_is_loaded_with_the_stages_fp8_option(monkeypatch, tmp_path, fp8):
+@pytest.mark.parametrize("fp8, prime", [(True, True), (False, False)])
+def test_the_model_is_loaded_with_the_stages_fp8_and_prime_options(
+    monkeypatch, tmp_path, fp8, prime
+):
     class Model:
         def __init__(self, device, image, **kwargs) -> None:
             self.kwargs = kwargs
+            self.primed = False
+
+        def prime(self, silence: np.ndarray) -> None:
+            self.primed = True
 
     monkeypatch.setattr(renderer, "LiveActModel", Model)
     image = tmp_path / "portrait.png"
     Image.new("RGB", (64, 64)).save(image)
-    model = load_model(torch.device("cpu"), None, str(image), 64, 64, "prompt", fp8)
+    model = load_model(
+        torch.device("cpu"), None, str(image), 64, 64, "prompt", fp8, prime
+    )
     assert model.kwargs["fp8"] is fp8
+    assert model.primed is prime

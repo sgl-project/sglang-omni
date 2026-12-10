@@ -13,6 +13,8 @@ from einops import rearrange
 PATCH_SIZE = (1, 2, 2)
 # Note (Junnan Li): the KV cache holds 6 latent frames of memory (the reference frame, a compressed past and the last two frames) before the block's frames.
 MEMORY_LATENTS = 6
+# Note (Junnan Li): update_memory rewrites the memory from its third frame on; the first two keep block 0's.
+KEPT_MEMORY_LATENTS = 2
 MEMORY_KERNEL = 5
 CLIP_TOKENS = 257
 
@@ -553,4 +555,4 @@ class LiveActTransformer(nn.Module):
         )
 
 
-__all__ = ["LayerNorm", "MEMORY_LATENTS", "LiveActTransformer"]
+__all__ = ["KEPT_MEMORY_LATENTS", "LayerNorm", "MEMORY_LATENTS", "LiveActTransformer"]

@@ -65,6 +65,7 @@ def load_model(
     height: int,
     prompt: str,
     fp8: bool,
+    prime: bool,
 ) -> LiveActModel:
     with device_guard(device):
         model = LiveActModel(
@@ -76,6 +77,10 @@ def load_model(
             group=group,
             fp8=fp8,
         )
+        if prime:
+            model.prime(np.zeros(GEOMETRY.window_samples, dtype=np.float32))
+        else:
+            pass
     return model
 
 
@@ -100,11 +105,14 @@ def follow(
     height: int,
     prompt: str,
     fp8: bool,
+    prime: bool,
     conn: Connection,
 ) -> None:
     device = torch.device("cuda", gpu)
     init_group(rank, world, port, device)
-    model = load_model(device, dist.group.WORLD, image, width, height, prompt, fp8)
+    model = load_model(
+        device, dist.group.WORLD, image, width, height, prompt, fp8, prime
+    )
     while (message := conn.recv()) is not None:
         model.render(*message)
     dist.destroy_process_group()
@@ -167,6 +175,7 @@ def create_scheduler(
     tail_ms: float = 0.0,
     runtime_gpu_ids: list[int] | None = None,
     fp8: bool = True,
+    prime: bool = True,
 ) -> SessionScheduler:
     device = torch.device(resolve_device_spec(None, gpu_id))
     gpus = runtime_gpu_ids or [device.index]
@@ -194,6 +203,7 @@ def create_scheduler(
                     height,
                     prompt,
                     fp8,
+                    prime,
                     child,
                 ),
                 daemon=True,
@@ -201,9 +211,11 @@ def create_scheduler(
             process.start()
             followers.append((process, parent))
         init_group(0, len(gpus), port, device)
-        model = load_model(device, dist.group.WORLD, image, width, height, prompt, fp8)
+        model = load_model(
+            device, dist.group.WORLD, image, width, height, prompt, fp8, prime
+        )
     else:
-        model = load_model(device, None, image, width, height, prompt, fp8)
+        model = load_model(device, None, image, width, height, prompt, fp8, prime)
     renderer = LiveActRenderer(model, followers)
     silence = np.zeros(GEOMETRY.window_samples, dtype=np.float32)
     state = renderer.create_state()

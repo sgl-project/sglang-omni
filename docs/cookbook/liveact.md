@@ -54,7 +54,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --liveact.factory.image /path/to/portrait.png --enable-realtime --port 8765
 ```
 
-The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveact` stage loads the model, encodes the prompt and the portrait once and renders two warm-up chunks. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
+The server starts the `chat`, `asr` and `tts` services in order, reusing a service already answering on its port, then the cascade. The `liveact` stage loads the model, encodes the prompt and the portrait once, runs the first block once on silence, from which every Session starts, and renders two warm-up chunks. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
 
 Check readiness in another terminal:
 
@@ -91,11 +91,12 @@ Set these under `stages.liveact` in `launch.yaml`, or on the command line as `--
 | `gpu` | `0` | `2` | GPU of the stage process. |
 | `runtime_gpu_ids` | the stage GPU | `[2, 3]` | One or two GPUs, starting with `gpu`; on two, with `allow_child_processes: true`, the transformer splits its attention heads over them. |
 | `fp8` | `true` | default | On H100, runs the transformer blocks' linear layers in FP8; `false` keeps them in bf16. |
+| `prime` | `true` | default | Runs the first block once on silence at start and starts every Session from it; `false` runs it on each Session's first chunk, as `generate.py` does. |
 
 The pipeline option `max_output_lead_ms` bounds how far ahead of real time a reply's audio is delivered and its chunks render; the stage renders a chunk from `render_lead_ms` before its first frame is due, so it raises the bound to the chunk plus `render_lead_ms` where it is less (4500 ms in the bundled profile, with `render_lead_ms` 2900). The `jpeg_frame` port advertises `reply_media_wait_ms = 1600 + 100 + render_lead_ms` (4600 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
 
 ## Troubleshooting
 
 - **Startup fails without an image or a speech sample rate.** `image` and `speech_sample_rate_hz` have no default; without them, or with an image that is not a picture or is cut short, `sgl-omni serve` stops before it starts any service and the error names the stage.
-- **The stage runs out of memory.** At 416x720 the model and its KV cache do not fit one 80 GB GPU; split the stage over two GPUs with `runtime_gpu_ids`, or lower `width` and `height`.
+- **The stage runs out of memory.** Above 448x448 the model, its KV cache and the copy of the first block's caches do not fit one 80 GB GPU; split the stage over two GPUs with `runtime_gpu_ids`, or lower `width` and `height`.
 - **A second conversation is refused.** The stage holds one Session, since the model's caches hold one, so a second Session is rejected with `admission_rejected` while the first is open.
