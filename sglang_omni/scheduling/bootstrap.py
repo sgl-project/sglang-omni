@@ -36,7 +36,7 @@ from sglang_omni.vendor.sglang.server_args import override_server_args
 
 logger = logging.getLogger(__name__)
 
-# The cores SGLang gives each CPU rank, as groups separated by a vertical bar.
+# One group of cores per rank, separated by a vertical bar.
 CPU_OMP_THREADS_BIND = "SGLANG_CPU_OMP_THREADS_BIND"
 
 
@@ -208,11 +208,8 @@ def create_sglang_infrastructure(
         tp_rank=tp_rank,
     )
     if stage_cpu_ids is not None and os.sched_getaffinity(0) != stage_cpu_ids:
-        # SGLang binds each OpenMP thread of a CPU engine to one core, which
-        # leaves this thread on the rank's first core, and every thread the
-        # stage starts afterwards inherits that single core. Widen it back to
-        # the cores SGLang assigned this rank, never past the mask the stage
-        # started with.
+        # SGLang's OpenMP binding left this thread on the rank's first core, and
+        # every thread the stage starts afterwards would inherit it.
         bind_groups = os.environ.get(CPU_OMP_THREADS_BIND, "all")
         rank_groups = (
             get_cpu_ids_by_node() if bind_groups == "all" else bind_groups.split("|")
@@ -224,8 +221,7 @@ def create_sglang_infrastructure(
         )
         os.sched_setaffinity(0, rank_cpu_ids or stage_cpu_ids)
         if rank_cpu_ids and torch.get_num_threads() > len(rank_cpu_ids):
-            # A thread count derived for the whole host oversubscribes the cores
-            # this rank keeps, the same way a bound stage process caps it.
+            # A count derived for the whole host oversubscribes these cores.
             torch.set_num_threads(len(rank_cpu_ids))
         else:
             pass

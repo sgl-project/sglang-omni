@@ -126,7 +126,13 @@ def test_cpu_engine_factory_leaves_every_graph_off(
     """The stage defaults ask for decode and prefill graphs that a CPU engine
     cannot record, which SGLang only reports once capture starts.
     """
-    monkeypatch.setattr(engine_module, "current_platform", CPUOmniPlatform())
+    monkeypatch.setattr(config_module, "current_platform", CPUOmniPlatform())
+    engine_stage = next(
+        stage for stage in default_stages(True) if stage.name == "tts_engine"
+    )
+
+    assert engine_stage.engine.disable_cuda_graph is True
+
     monkeypatch.setattr(engine_module, "resolve_checkpoint", lambda path: path)
     monkeypatch.setattr(
         engine_module, "load_checkpoint_config", lambda path: DENSE_CHECKPOINT_CONFIG
@@ -151,6 +157,7 @@ def test_cpu_engine_factory_leaves_every_graph_off(
             enable_async_decode=True,
             enable_fused_flow_head=True,
             device="cpu",
+            server_args_overrides=engine_stage.engine.overrides(),
         )
 
     assert captured["disable_cuda_graph"] is True
@@ -164,7 +171,6 @@ def test_cpu_engine_result_carries_latents_without_a_side_stream(
     """torch.cpu.Stream takes no device, so the side stream the result copy runs
     on used to raise TypeError while the CPU stage was still being built.
     """
-    monkeypatch.setattr(engine_module, "current_platform", CPUOmniPlatform())
     monkeypatch.setattr(
         engine_module, "resolve_concrete_device", lambda *arguments: torch.device("cpu")
     )

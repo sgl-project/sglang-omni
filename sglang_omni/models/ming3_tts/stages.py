@@ -60,7 +60,6 @@ from sglang_omni.models.ming3_tts.sglang_model import (
 from sglang_omni.models.ming3_tts.vocoder import create_vocoder_executor
 from sglang_omni.modules.ming_audio.flow.aggregator import Aggregator
 from sglang_omni.modules.ming_audio.vae.modeling_audio_vae import AudioVAE
-from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
 from sglang_omni.scheduling.generation_batch_policy import (
@@ -82,7 +81,7 @@ from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.audio import decode_audio_data_uri, load_audio
 from sglang_omni.utils.audio_features import cached_fbank
 from sglang_omni.utils.checkpoint import resolve_checkpoint
-from sglang_omni.utils.device import resolve_concrete_device, supports_device_streams
+from sglang_omni.utils.device import has_device_streams, resolve_concrete_device
 
 logger = logging.getLogger(__name__)
 
@@ -598,12 +597,6 @@ def create_tts_engine_executor(
         json_model_override_args=json.dumps({"architectures": [backbone_architecture]}),
         disable_radix_cache=True,
     )
-    if current_platform.is_cpu():
-        # The stage defaults ask for decode and prefill graphs that a CPU engine
-        # cannot record, and capture is where that would otherwise surface.
-        overrides["disable_cuda_graph"] = True
-    else:
-        pass
     operator_selected_prefill = operator_selected_prefill_backend(overrides)
     defaults_full_prefill = False
     overrides.setdefault("chunked_prefill_size", max_seq_len if dense else -1)
@@ -735,9 +728,8 @@ def create_tts_engine_executor(
         )
 
     device_module = torch.get_device_module(resolved_device)
-    # CPU has no side stream to overlap the copy with, and a None stream makes
-    # the scope in build_result a no-op.
-    if supports_device_streams(resolved_device):
+    # A None stream makes the scope in build_result a no-op.
+    if has_device_streams(resolved_device):
         result_stream = device_module.Stream(device=resolved_device)
     else:
         result_stream = None

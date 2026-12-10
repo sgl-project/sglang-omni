@@ -23,9 +23,7 @@ from sglang_omni.utils.hf import try_resolve_ming3_dense_tts
 PACKAGE = "sglang_omni.models.ming3_tts"
 MAX_SEQUENCE_LENGTH = 4096
 MAX_RUNNING_REQUESTS = 32
-# A CPU engine derives its KV pool from host RAM, so mem_fraction_static alone
-# reserves a share of the whole machine; these bytes hold every sequence
-# admission allows instead.
+# A fraction of host RAM would hand the KV pool a share of the whole machine.
 CPU_KV_CACHE_BYTES = 2 * 1024**3
 
 
@@ -82,7 +80,7 @@ def default_stages(dense: bool = False) -> list[StageConfig]:
                     CPU_KV_CACHE_BYTES if current_platform.is_cpu() else None
                 ),
                 cuda_graph_max_bs=MAX_RUNNING_REQUESTS,
-                disable_cuda_graph=False,
+                disable_cuda_graph=current_platform.is_cpu(),
                 enable_torch_compile=False,
             ),
             next="vocoder",
