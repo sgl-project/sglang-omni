@@ -149,6 +149,7 @@ class SessionExtension(TypedDict, total=False):
     max_tail_units: Annotated[int, Field(ge=1, le=MAX_TAIL_UNITS)]
     timebase: TimebaseConfig
     sampling: SamplingConfig
+    priority_output_control: bool
     voice: str
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
@@ -200,6 +201,7 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_cancel: bool
     supports_resume: bool
     supports_natural_finish: bool
+    supports_priority_output_control: bool
     partial_style: PartialStyle
     pressure_policy: Literal["reject"]
     strict_order: bool

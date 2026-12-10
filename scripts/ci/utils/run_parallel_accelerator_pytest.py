@@ -347,7 +347,6 @@ def build_lane_environment(
     base_environment: dict[str, str],
     omp_threads: int,
     compile_threads: int | None,
-    clear_master_port: bool = False,
 ) -> dict[str, str]:
     """Build environment variables controlling intra-worker CPU thread pools."""
     lane_environment = dict(base_environment)
@@ -357,11 +356,8 @@ def build_lane_environment(
         lane_environment["TORCHINDUCTOR_COMPILE_THREADS"] = str(max(1, compile_threads))
     else:
         pass
-    if clear_master_port:
-        # note (0xtoward): Unset inherited MASTER_PORT so concurrent xdist workers claim distinct NCCL ports via resolve_nccl_port.
-        lane_environment.pop("MASTER_PORT", None)
-    else:
-        pass
+    # Independent lanes must select rendezvous ports from their own runtime.
+    lane_environment.pop("MASTER_PORT", None)
     return lane_environment
 
 
@@ -576,7 +572,6 @@ def run_parallel_shard(configuration: ParallelRunnerConfiguration) -> int:
             base_environment=base_environment,
             omp_threads=max(1, available_cpus // max(1, configuration.workers)),
             compile_threads=1,
-            clear_master_port=True,
         )
         parallel_returncode = run_pytest_subprocess(
             parallel_command,
