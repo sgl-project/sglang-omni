@@ -174,6 +174,18 @@ def test_an_unprimed_session_runs_block_0_on_its_first_chunk(monkeypatch, prime)
     assert blocks == [0, 1, 1]
 
 
+@pytest.mark.parametrize("prime", [True, False])
+def test_a_sessions_seed_draws_its_noise(monkeypatch, prime):
+    cpu_autocast(monkeypatch)
+    model = tiny_model(prime)
+    speech = np.full(1, 0.1, dtype=np.float32)
+    _, seeded = model.render(model.first_state(7), speech)
+    _, again = model.render(model.first_state(7), speech)
+    _, default = model.render(model.first_state(SEED), speech)
+    assert torch.equal(again, seeded)
+    assert not torch.equal(default, seeded)
+
+
 def test_a_portrait_stored_on_its_side_is_turned_upright():
     """A picture whose orientation tag says it is stored turned is animated the way it is shown."""
     stored = np.zeros((300, 600, 3), dtype=np.uint8)
