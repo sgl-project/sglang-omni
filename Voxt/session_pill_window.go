@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // pillOverlaySync keeps the pill window on pillModeNow; overlaySync
@@ -159,7 +160,9 @@ func (a *app) currentPillOverlayLayout() sessionOverlayLayout {
 	model.Radius = faceRadius(a.prefs.Overlay, a.pill.mode, a.pill.h)
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay)
 	model.Palette = a.prefs.Appearance.Palette
+	model.DarkFace = a.prefs.Overlay.Dark
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
+	model.AlignLeft = a.prefs.Overlay.Align == settings.AlignLeft
 	model.Top = a.prefs.Overlay.Position == "top"
 	model.Reveal, model.Measured = a.pill.reveal, a.pill.textW
 	return model
@@ -185,7 +188,7 @@ func (a *app) pillOverlaySize(mode overlayMode) (width, height int, exact bool) 
 		WorkArea: a.pill.area,
 		Overlay: sessionOverlayLayoutStyle{
 			Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
-			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines,
+			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, Dark: overlay.Dark,
 		},
 		Memory:   sessionOverlayLayoutMemory{LiveID: a.pill.live.id, LiveWidth: a.pill.live.w},
 		Measured: a.pill.textW,
@@ -280,7 +283,7 @@ func (a *app) pillDragged() {
 	if a.pill.win == nil || !a.pill.shown {
 		return
 	}
-	bounds, moved, dragging := draggedBounds(a.pill.win, a.pill.frame, a.pill.dragging)
+	bounds, moved, dragging := draggedBounds(a.pill.win, a.pill.frame, a.pill.dragging, a.pill.area)
 	a.pill.dragging = dragging
 	if !moved {
 		return
@@ -351,8 +354,7 @@ func (a *app) syncPillOverlayMaterial() {
 	if a.pill.win == nil {
 		return
 	}
-	style := mygo.VibrancyStyle{Top: layout.Pad, Right: layout.Pad, Bottom: layout.Pad, Left: layout.Pad,
-		Radius: float64(faceRadius(a.prefs.Overlay, a.pill.mode, a.pill.h)), Dark: true}
+	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, a.pill.mode, a.pill.h), a.prefs.Overlay.Dark)
 	if style != a.pill.style {
 		a.pill.style = style
 		a.pill.win.SetVibrancyStyle(style)

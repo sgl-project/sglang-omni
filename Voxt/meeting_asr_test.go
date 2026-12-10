@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +14,9 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 type meetingDiarizerFake struct{ fakeTranscriptions }
@@ -51,10 +54,51 @@ func TestMeetingDiarizerRequiresInstalledMTD(t *testing.T) {
 	provider := &meetingDiarizerFake{}
 	a.local = &meetingMTDLocal{provider: provider}
 	a.prefs.General.MainLanguage = "en" // an unknown language keeps the selected model
+	a.prefs.Features.Meeting.Speakers = true
 	d, err = a.meetingDiarizer(context.Background())
 	if err != nil || d != provider {
 		t.Fatalf("with MTD: diarizer %v, err %v", d, err)
 	}
+}
+
+// Speaker labels are off by default: with MTD installed a meeting neither
+// diarizes nor opens MTD on Automatic while another model knows the
+// language, so both tracks are recognised while it records. In the
+// weekly-meeting benchmark MTD made the summary wait about a minute
+// longer and got 14% of the words wrong against 8%.
+func TestMeetingSpeakerLabelsOffByDefault(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprintf("speakers %t", on), func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.prefs.General.MainLanguage = "zh"
+			a.prefs.Features.Meeting.Speakers = on
+			a.local = &meetingMTDLocal{provider: &meetingDiarizerFake{}}
+			if d, err := a.meetingDiarizer(context.Background()); err != nil || (d != nil) != on {
+				t.Errorf("diarizer %v, err %v; want one %t", d, err, on)
+			}
+			l := &meetingGateLocal{}
+			a.local = l
+			if _, err := a.meetingTrackASR(context.Background(), meeting.SourceSystem); err != nil {
+				t.Fatal(err)
+			}
+			want := models.ASRAccurate
+			if on {
+				want = models.ASRMoss
+			}
+			if l.opened != want {
+				t.Errorf("Automatic opened %s, want %s", l.opened, want)
+			}
+		})
+	}
+	t.Run("MTD alone still opens", func(t *testing.T) {
+		a, _, _ := newTestApp(t)
+		a.prefs.General.MainLanguage = "zh"
+		l := &meetingMTDLocal{provider: &meetingDiarizerFake{}}
+		a.local = l
+		if _, err := a.meetingTrackASR(context.Background(), meeting.SourceSystem); err != nil {
+			t.Fatalf("the one installed model: %v", err)
+		}
+	})
 }
 
 // A meeting gives its speech model the language hint dictation gives it
@@ -140,6 +184,7 @@ func TestMeetingDiarizerLanguageGate(t *testing.T) {
 			a, _, _ := newTestApp(t)
 			a.local = &meetingMTDLocal{provider: provider}
 			a.prefs.General.MainLanguage = tc.main
+			a.prefs.Features.Meeting.Speakers = true
 			d, err := a.meetingDiarizer(context.Background())
 			if err != nil {
 				t.Fatal(err)
@@ -148,6 +193,37 @@ func TestMeetingDiarizerLanguageGate(t *testing.T) {
 				t.Errorf("%s: diarizer %v", tc.main, d)
 			}
 		})
+	}
+}
+
+// A meeting writes Chinese in the script its spoken language names, else
+// dictation's (#4534); left to the model, in the Chinese the user reads.
+func TestMeetingScript(t *testing.T) {
+	for _, c := range []struct {
+		main, meet string
+		reads      []string
+		want       string
+	}{
+		{"zh-Hans", "", nil, "zh-Hans"},
+		{"zh-Hant", "", nil, "zh-Hant"},
+		{"zh-Hans", "zh-Hant", nil, "zh-Hant"},
+		{"zh-Hans", "ja", nil, ""},
+		{"", "", []string{"zh-Hans-US", "en-US"}, "zh-Hans"}, // the user's Mac, an English Voxt
+		{"en", "", []string{"en-US", "zh-Hant-TW"}, "zh-Hant"},
+		{"", "", []string{"en-US"}, ""},
+		{"", "en", []string{"zh-Hans-CN"}, ""},
+	} {
+		var s settings.Settings
+		s.General.MainLanguage, s.Features.Meeting.Lang = c.main, c.meet
+		if got := meetingScript(s, "en", c.reads); got != c.want {
+			t.Errorf("main %q, meeting %q, reads %q: script %q, want %q", c.main, c.meet, c.reads, got, c.want)
+		}
+	}
+	a, _, _ := newTestApp(t)
+	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
+	a.prefs.General.MainLanguage = "zh-Hant"
+	if ta, err := a.meetingTrackASR(context.Background(), meeting.SourceMic); err != nil || ta.Script != "zh-Hant" {
+		t.Fatalf("track: script %q, %v", ta.Script, err)
 	}
 }
 
@@ -205,6 +281,7 @@ func TestMeetingTrackASRLanguageGate(t *testing.T) {
 			a.prefs.General.MainLanguage = tc.main
 			a.prefs.Features.Meeting.Lang = tc.meetingLang
 			a.prefs.Features.Meeting.ASR = tc.explicit
+			a.prefs.Features.Meeting.Speakers = true // MTD is first only with speaker labels (TestMeetingSpeakerLabelsOffByDefault)
 			if _, err := a.meetingTrackASR(context.Background(), meeting.SourceMic); err != nil {
 				t.Fatal(err)
 			}
@@ -241,4 +318,45 @@ func TestMeetingTrackASRLanguageGate(t *testing.T) {
 			t.Errorf("opened %s, want System dictation", l.opened)
 		}
 	})
+}
+
+type fakeTrackVADModel struct {
+	opens, closes int
+}
+
+func (m *fakeTrackVADModel) Speech(context.Context, []byte, int) ([]vad.Segment, error) {
+	return nil, nil
+}
+func (m *fakeTrackVADModel) Open(context.Context) (vad.ModelStream, error) {
+	m.opens++
+	return &fakeTrackVADStream{m: m}, nil
+}
+
+type fakeTrackVADStream struct{ m *fakeTrackVADModel }
+
+func (s *fakeTrackVADStream) Feed([]byte) ([]float64, error) { return []float64{0.05}, nil }
+func (s *fakeTrackVADStream) Chunk() int                     { return 512 }
+func (s *fakeTrackVADStream) Threshold() float64             { return 0.5 }
+func (s *fakeTrackVADStream) Close()                         { s.m.closes++ }
+
+type fakeVADASR struct {
+	fakeTranscriptions
+	model vad.Model
+}
+
+func (f *fakeVADASR) VAD() vad.Model { return f.model }
+
+// #4683: meetingTrackASR passes the speech model's vad.Model (Silero) into
+// TrackASR.VADModel instead of failing a type assertion to vad.ModelStream.
+func TestMeetingTrackASRWiresVADModel(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	model := &fakeTrackVADModel{}
+	a.local = &fakeLocal{ASRP: &fakeVADASR{model: model}}
+	ta, err := a.meetingTrackASR(context.Background(), meeting.SourceMic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ta.VADModel != model {
+		t.Fatalf("TrackASR.VADModel = %v, want %v", ta.VADModel, model)
+	}
 }

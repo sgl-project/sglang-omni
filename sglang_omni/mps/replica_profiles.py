@@ -7,7 +7,6 @@ import os
 import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 
 from pydantic import ValidationError
 
@@ -28,6 +27,7 @@ from sglang_omni.mps.runtime import (
 from sglang_omni.mps.state import MpsGpuPaths
 from sglang_omni.pipeline.replicas import expand_replica_stages
 from sglang_omni.platforms import current_platform
+from sglang_omni.utils.checkpoint import names_hub_repo
 
 ProfileValue = int | float | str | list[int]
 
@@ -383,6 +383,47 @@ REPLICA_PROFILES: tuple[ReplicaProfile, ...] = (
             "stages.vocoder.process": "vocoder",
         },
     ),
+    # note (Jiaxin Deng): measured with sglang-omni 2748ec0b3 against the model's own config. Whisper and Qwen3-ASR keep the engine's own request limits, and their 2 replicas split the GPU's memory; Drama 3 keeps each stage's B200 budget in GB and the B200 limits.
+    ReplicaProfile(
+        config_cls="WhisperASRPipelineConfig",
+        model_path="openai/whisper-large-v3",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("asr",),
+        settings={
+            "stages.asr.gpu_memory_fraction": 0.46,
+            "stages.asr.engine.mem_fraction_static": 0.966,
+            "stages.asr.engine.max_running_requests": 64,
+            "stages.asr.engine.max_total_tokens": 73816,
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Qwen3ASRPipelineConfig",
+        model_path="Qwen/Qwen3-ASR-1.7B",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("asr",),
+        settings={
+            "stages.asr.gpu_memory_fraction": 0.46,
+            "stages.asr.engine.mem_fraction_static": 0.966,
+            "stages.asr.engine.max_running_requests": 64,
+            "stages.asr.engine.max_total_tokens": 157670,
+        },
+    ),
+    ReplicaProfile(
+        config_cls="Drama3PipelineConfig",
+        model_path="fishaudio/drama-3",
+        gpu=H200,
+        num_replicas=2,
+        replicated_processes=("preprocessing", "pipeline"),
+        settings={
+            "stages.tts_engine.gpu_memory_fraction": 0.3687,
+            "stages.tts_engine.engine.max_running_requests": 16,
+            "stages.tts_engine.engine.max_queued_requests": 16,
+            "stages.tts_engine.engine.cuda_graph_max_bs": 32,
+            "stages.vocoder.gpu_memory_fraction": 0.0851,
+        },
+    ),
 )
 
 
@@ -417,15 +458,11 @@ def decide_replica_profile(
 
     It applies when no source sizes or places the replicas, the pipeline sits on one idle GPU of the measured model, MPS can start there (no state left by an earlier run blocks a new launch from joining the GPU's daemon), and the launch accepts the profiled config.
     """
-    model_path_parts = Path(config.model_path).parts
     candidates = [
         profile
         for profile in REPLICA_PROFILES
         if profile.config_cls == type(config).__name__
-        and (
-            profile.model_path == config.model_path.partition("@")[0]
-            or "models--" + profile.model_path.replace("/", "--") in model_path_parts
-        )
+        and names_hub_repo(config.model_path, profile.model_path)
     ]
     if not candidates:
         return ReplicaProfileDecision(profile=None, writes={}, message=None)

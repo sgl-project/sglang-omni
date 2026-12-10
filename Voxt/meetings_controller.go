@@ -44,13 +44,16 @@ type meetingsView struct {
 	hasMore    bool
 	detail     *meetingDetail
 	detailView *meetingDetailViewState
+	typing     summaryTyping
 	// The detail's other inputs that change outside its own events, to rebuild it when they do.
 	detailMTD    bool
 	detailActive bool
-	locale       string
-	translator   *i18n.Translator
-	listItems    []meetingItemViewState
-	listKey      meetingListCacheKey
+	// detailFinishing: meetingFinishingSince of the open meeting
+	detailFinishing time.Time
+	locale          string
+	translator      *i18n.Translator
+	listItems       []meetingItemViewState
+	listKey         meetingListCacheKey
 }
 
 type meetingsState struct {
@@ -139,7 +142,8 @@ func (a *app) prepareMeetingsPage() {
 	if a.mv.detail != nil {
 		canUseLLM := len(a.installed(local.LLM)) > 0
 		if a.mv.detailView == nil || a.mv.detailView.CanUseLLM != canUseLLM || a.mv.locale != i18n.Locale() ||
-			a.mv.detailMTD != a.meetingMTDInstalled() || a.mv.detailActive != a.meetingActive() {
+			a.mv.detailMTD != a.meetingMTDInstalled() || a.mv.detailActive != a.meetingActive() ||
+			!a.mv.detailFinishing.Equal(a.meetingFinishingSince(a.mv.detail.id)) {
 			a.rebuildMeetingDetail()
 		}
 		if a.mvUI.detail == nil {

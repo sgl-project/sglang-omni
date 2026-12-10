@@ -16,6 +16,8 @@ from sglang_omni.serve.realtime.output import ResponseFinished
 IDENTITY = SessionIdentity("session", 0)
 HIDDEN_SIZE = 4
 CODEC_VOCAB_SIZE = 16
+# note (0xtoward): The checkpoint's talker request limit; these few units never roll the history over.
+TALKER_MAX_REQUEST_LENGTH = 4095
 
 
 class Unit(NamedTuple):
@@ -60,7 +62,9 @@ def talker_model() -> SimpleNamespace:
 
 
 def run_talker(units: list[Unit]) -> list[Spoken]:
-    adapter = TalkerAdapter(talker_model())
+    adapter = TalkerAdapter(
+        talker_model(), max_request_length=TALKER_MAX_REQUEST_LENGTH
+    )
     adapter.open(IDENTITY, None)
     spoken = []
     for unit in units:
@@ -97,7 +101,7 @@ def run_talker(units: list[Unit]) -> list[Spoken]:
             masks_chunk_boundary_eos = request_data.talker_model_inputs[
                 "masks_chunk_boundary_eos"
             ]
-            min_new_tokens = request_data.req.sampling_params.min_new_tokens
+            min_new_tokens = request_data.talker_model_inputs["min_new_tokens"]
             request_data.output_ids = list(range(unit.committed_tokens))
             adapter.result(IDENTITY, request_data)
         spoken.append(
@@ -253,7 +257,9 @@ def test_a_reply_the_model_ends_speaks_the_text_the_talker_still_owes(
     assert run_talker(units) == expected
 
 
-def voice(text: str, *, end_of_turn: bool, is_speech_cut: bool) -> OutputChunk:
+def voice(
+    text: str, *, end_of_turn: bool, is_speech_cut: bool, is_input_end: bool = False
+) -> OutputChunk:
     return OutputChunk(
         IDENTITY,
         0,
@@ -268,8 +274,10 @@ def voice(text: str, *, end_of_turn: bool, is_speech_cut: bool) -> OutputChunk:
             is_listen=False,
             model_end_of_turn=end_of_turn,
             is_speech_cut=is_speech_cut,
+            delegates=[],
         ),
         None,
+        eos=is_input_end,
         turn=1,
     )
 
@@ -296,3 +304,32 @@ def test_the_reply_status_follows_the_last_units_speech(
     events = converter(voice(" there.", end_of_turn=True, is_speech_cut=is_speech_cut))
     (finished,) = [event for event in events if isinstance(event, ResponseFinished)]
     assert (finished.status, finished.reason, finished.text) == (status, reason, text)
+
+
+@pytest.mark.parametrize(
+    ("is_input_end", "tail_cap_reached", "reason"),
+    [
+        (True, False, "input_end"),
+        (True, True, "max_output_tokens"),
+        (False, False, "max_output_tokens"),
+    ],
+)
+def test_a_cut_reply_reports_why_it_stopped(
+    is_input_end: bool, tail_cap_reached: bool, reason: str
+) -> None:
+    """An input boundary cut, a natural-tail cap, and a token budget cut are distinct on response.done."""
+    converter = OutputConverter()
+    converter(voice(" Hello", end_of_turn=False, is_speech_cut=False))
+    converter.tail_cap_reached = tail_cap_reached
+
+    events = converter(
+        voice(
+            " there.",
+            end_of_turn=True,
+            is_speech_cut=True,
+            is_input_end=is_input_end,
+        )
+    )
+
+    (finished,) = [event for event in events if isinstance(event, ResponseFinished)]
+    assert (finished.status, finished.reason) == ("incomplete", reason)

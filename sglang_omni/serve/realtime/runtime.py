@@ -27,6 +27,7 @@ from sglang_omni.serve.realtime.constants import (
     CLOSE_REASON_DISCONNECT,
     CLOSE_REASON_IDLE_TIMEOUT,
     CLOSE_REASON_INTERNAL,
+    CLOSE_REASON_OUTPUT_BUDGET_EXHAUSTED,
     CLOSE_REASON_SESSION_UPDATE_TIMEOUT,
 )
 from sglang_omni.serve.realtime.control import (
@@ -43,9 +44,15 @@ from sglang_omni.serve.realtime.control import (
     Updated,
 )
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
-from sglang_omni.serve.realtime.output import OutputEvent, ResponseStatus, TurnFailure
+from sglang_omni.serve.realtime.output import (
+    OutputEvent,
+    PlaybackControl,
+    ResponseStatus,
+    TurnFailure,
+)
 from sglang_omni.serve.realtime.output_buffer import OutputBuffer
 from sglang_omni.serve.realtime.schema import (
+    DEFAULT_MAX_TAIL_UNITS,
     GrantedCapabilities,
     SessionConfiguration,
     SessionState,
@@ -57,6 +64,7 @@ from sglang_omni.serve.realtime.types import (
     Capabilities,
     Envelope,
     InteractionAdapter,
+    OutputBudgetError,
     ProtocolError,
     RuntimeLimits,
     SessionOpenTimeoutError,
@@ -101,9 +109,11 @@ class SessionRuntime:
         self.pending_frames: dict[int, list[tuple[float, bytes]]] = {}
         self.ready_observations: dict[int, SessionUnitReadyObservation] | None = None
         self.next_unit_index = 0
+        self.next_frame_sequence = 0
         # note (wenyao): A turn-based session ends turns with its own VAD, so holding audio until a unit fills would end turns up to a unit late.
         self.forwards_partial_units = capabilities.interaction == "turn_based"
         self.open_unit_samples = 0
+        self.open_unit_padding_samples = 0
         self.open_unit_start_sample = 0
         self.cleared_unit_receipt: Unit | None = None
         self.is_input_ended = False
@@ -211,6 +221,23 @@ class SessionRuntime:
             self.output_buffer.emit(event, producing_unit, modalities)
             self.mark_activity()
 
+    def enqueue_playback_control(self, event: PlaybackControl) -> None:
+        if self.state != "OPEN" or self.close_task is not None:
+            return
+        else:
+            pass
+        try:
+            enqueued = self.output_buffer.enqueue_playback_control(event)
+        except OutputBudgetError as exc:
+            self.fail(str(exc), CLOSE_REASON_OUTPUT_BUDGET_EXHAUSTED)
+            return
+        else:
+            pass
+        if enqueued:
+            self.mark_activity()
+        else:
+            pass
+
     def require_open(self) -> None:
         if self.state != "OPEN":
             raise ProtocolError("invalid_state", "session is not OPEN")
@@ -230,7 +257,8 @@ class SessionRuntime:
             candidate, granted = self.negotiation.negotiate(
                 self.config, self.state, patch
             )
-            if self.state == "CREATED":
+            is_opening = self.state == "CREATED"
+            if is_opening:
                 adapter = self.adapter_factory()
                 adapter.set_limits(self.limits)
                 self.is_admitting = True
@@ -279,6 +307,11 @@ class SessionRuntime:
                     copy.deepcopy(public_config),
                 )
             )
+            if is_opening:
+                for event in self.adapter.startup_output():
+                    await self.emit(event)
+            else:
+                pass
 
     async def open_adapter(
         self,
@@ -288,6 +321,10 @@ class SessionRuntime:
     ) -> bool:
         """Open the adapter and clean up if admission fails."""
         try:
+            if candidate.get("sglang", {}).get("priority_output_control", False):
+                adapter.set_playback_control_sink(self.enqueue_playback_control)
+            else:
+                pass
             await asyncio.wait_for(
                 adapter.open(self.session_id, candidate, self.emit),
                 self.limits.cleanup_timeout_s,
@@ -352,21 +389,25 @@ class SessionRuntime:
                 )
             else:
                 pass
-            pending_unit_count_before = (
-                self.uncut_unit_bytes // self.capabilities.native_unit_bytes
-            )
+            frame_samples = self.capabilities.native_input_frame_samples
+            if frame_samples is not None:
+                ready_bytes = frame_samples * PCM16_BYTES_PER_SAMPLE
+                next_ready_index = self.next_frame_sequence
+                pending_bytes_before = len(self.pending_pcm)
+            else:
+                ready_bytes = self.capabilities.native_unit_bytes
+                next_ready_index = self.next_unit_index
+                pending_bytes_before = self.uncut_unit_bytes
             self.pending_pcm.extend(pcm)
             self.accepted_samples += len(pcm) // PCM16_BYTES_PER_SAMPLE
             self.next_append_sequence += 1
-            pending_unit_count_after = (
-                self.uncut_unit_bytes // self.capabilities.native_unit_bytes
-            )
+            pending_unit_count_before = pending_bytes_before // ready_bytes
             newly_ready_unit_count = (
-                pending_unit_count_after - pending_unit_count_before
-            )
+                pending_bytes_before + len(pcm)
+            ) // ready_bytes - pending_unit_count_before
             if newly_ready_unit_count:
                 self.mark_ready_units(
-                    self.next_unit_index + pending_unit_count_before,
+                    next_ready_index + pending_unit_count_before,
                     newly_ready_unit_count,
                 )
             else:
@@ -436,6 +477,7 @@ class SessionRuntime:
                 )
                 self.next_unit_index += 1
                 self.open_unit_samples = 0
+                self.open_unit_padding_samples = 0
                 if self.is_unit_in_flight:
                     self.cleared_unit_receipt = receipt
                 else:
@@ -467,6 +509,14 @@ class SessionRuntime:
             await self.adapter.truncate(item_id, audio_end_ms)
             self.mark_activity()
 
+    async def answer_call(self, call_id: str, output: str) -> None:
+        """Hand the session the result of a function call it asked the client to run."""
+        async with self.command_lock:
+            self.require_open()
+            assert self.adapter is not None
+            await self.adapter.answer_call(call_id, output)
+            self.mark_activity()
+
     async def commit(self) -> None:
         """End the user's turn where the client says it ends, after the audio appended before it."""
         async with self.command_lock:
@@ -496,16 +546,23 @@ class SessionRuntime:
             else:
                 pass
             self.is_input_ended = True
-            pending_unit_count = (
-                self.uncut_unit_bytes // self.capabilities.native_unit_bytes
-            )
-            has_partial_unit = bool(
-                self.uncut_unit_bytes % self.capabilities.native_unit_bytes
-            )
+            frame_samples = self.capabilities.native_input_frame_samples
+            if frame_samples is not None:
+                next_ready_index = self.next_frame_sequence
+                pending_unit_count, partial_samples = divmod(
+                    self.pending_samples, frame_samples
+                )
+                has_partial_unit = bool(partial_samples)
+            else:
+                next_ready_index = self.next_unit_index
+                pending_unit_count, partial_bytes = divmod(
+                    self.uncut_unit_bytes, self.capabilities.native_unit_bytes
+                )
+                has_partial_unit = bool(partial_bytes)
             if has_partial_unit:
-                self.mark_ready_units(self.next_unit_index + pending_unit_count, 1)
+                self.mark_ready_units(next_ready_index + pending_unit_count, 1)
             elif not pending_unit_count:
-                self.mark_ready_units(self.next_unit_index, 1)
+                self.mark_ready_units(next_ready_index, 1)
             else:
                 pass
             self.end_event_id = event_id
@@ -591,8 +648,70 @@ class SessionRuntime:
             receipt = None
         return unit, receipt
 
+    def cut_native_input_frame(self, frame_samples: int) -> tuple[Unit, Unit | None]:
+        """Dispatch whole model frames and acknowledge one enclosing wire unit."""
+        real_samples = min(frame_samples, self.pending_samples)
+        start_sample = self.accepted_samples - self.pending_samples
+        frame_bytes = real_samples * PCM16_BYTES_PER_SAMPLE
+        pcm = bytes(self.pending_pcm[:frame_bytes])
+        del self.pending_pcm[:frame_bytes]
+        if self.open_unit_samples == 0:
+            self.open_unit_start_sample = start_sample
+        else:
+            pass
+        self.open_unit_samples += real_samples
+        has_input_ended = self.is_input_ended and not self.pending_pcm
+        needs_padding = has_input_ended and self.capabilities.tail_policy == "pad"
+        if needs_padding and self.open_unit_samples:
+            padding_samples = frame_samples - real_samples
+            self.open_unit_padding_samples += padding_samples
+            self.padding_samples += padding_samples
+            pcm += bytes(padding_samples * PCM16_BYTES_PER_SAMPLE)
+        else:
+            pass
+        has_full_unit = (
+            self.open_unit_samples + self.open_unit_padding_samples
+        ) * PCM16_BYTES_PER_SAMPLE == self.capabilities.native_unit_bytes
+        is_eos = has_input_ended and (
+            has_full_unit or not needs_padding or self.open_unit_samples == 0
+        )
+        ready_observation = (
+            self.ready_observations.pop(self.next_frame_sequence, None)
+            if self.ready_observations is not None
+            else None
+        )
+        unit = Unit(
+            self.next_unit_index,
+            start_sample,
+            pcm,
+            real_samples,
+            is_eos,
+            tuple(self.granted["output_modalities"]),
+            ready_observation=ready_observation,
+            input_sequence=self.next_frame_sequence,
+        )
+        self.next_frame_sequence += 1
+        if (has_full_unit or is_eos) and self.open_unit_samples:
+            receipt = replace(
+                unit,
+                start_sample=self.open_unit_start_sample,
+                real_samples=self.open_unit_samples,
+            )
+            self.next_unit_index += 1
+            self.open_unit_samples = 0
+            self.open_unit_padding_samples = 0
+        else:
+            receipt = None
+        return unit, receipt
+
     async def pump(self) -> None:
         assert self.adapter is not None
+        frame_samples = self.capabilities.native_input_frame_samples
+        ready_bytes = (
+            frame_samples * PCM16_BYTES_PER_SAMPLE
+            if frame_samples is not None
+            else self.capabilities.native_unit_bytes
+        )
         try:
             while self.state == "OPEN":
                 await self.input_ready.wait()
@@ -606,8 +725,7 @@ class SessionRuntime:
                         and (
                             not self.pending_pcm
                             if self.forwards_partial_units
-                            else len(self.pending_pcm)
-                            < self.capabilities.native_unit_bytes
+                            else len(self.pending_pcm) < ready_bytes
                         )
                     ):
                         continue
@@ -618,6 +736,8 @@ class SessionRuntime:
                     ):
                         self.pending_commits -= 1
                         unit = None
+                    elif frame_samples is not None:
+                        unit, receipt = self.cut_native_input_frame(frame_samples)
                     else:
                         unit, receipt = self.cut_next_unit()
                     self.is_unit_in_flight = True
@@ -631,9 +751,22 @@ class SessionRuntime:
                     continue
                 else:
                     pass
+                is_input_terminal = unit.eos
+                is_natural_finish = is_input_terminal and (
+                    self.config.get("sglang", {}).get("finish_mode") == "natural"
+                )
+                input_unit = unit
+                if is_natural_finish and unit.real_samples:
+                    unit = replace(unit, eos=False)
+                else:
+                    pass
                 self.processing_unit.set(unit)
                 try:
-                    consumption = await self.adapter.process(unit)
+                    consumption = (
+                        0
+                        if is_natural_finish and not unit.real_samples
+                        else await self.adapter.process(unit)
+                    )
                 finally:
                     self.is_unit_in_flight = False
                 self.mark_activity()
@@ -676,7 +809,7 @@ class SessionRuntime:
                 else:
                     pass
                 self.cleared_unit_receipt = None
-                if not unit.eos:
+                if not is_input_terminal:
                     self.input_ready.set()
                 elif self.close_task is not None:
                     return
@@ -691,6 +824,19 @@ class SessionRuntime:
                             self.end_event_id,
                         )
                     )
+                    if is_natural_finish:
+                        self.is_unit_in_flight = True
+                        try:
+                            await self.adapter.finish_tail(
+                                input_unit,
+                                self.config["sglang"].get(
+                                    "max_tail_units", DEFAULT_MAX_TAIL_UNITS
+                                ),
+                            )
+                        finally:
+                            self.is_unit_in_flight = False
+                    else:
+                        pass
                     return
         except asyncio.CancelledError:
             if self.close_task is None:

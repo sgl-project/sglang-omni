@@ -103,6 +103,7 @@ from sglang_omni.models.qwen3_tts.streaming_vocoder import (
 )
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.cache_key import PromptRowCacheKeys
 from sglang_omni.profiler.event_recorder import (
     RequestEventBuffer,
@@ -130,7 +131,7 @@ from sglang_omni.scheduling.speaker_cache import (
     get_speaker_artifact_cache,
 )
 from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleScheduler
-from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.scheduling.types import RequestOutput, SchedulerOutput
 from sglang_omni.serve.openai_api import extract_model_info_stage_data
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.utils import cuda_staging
@@ -381,7 +382,10 @@ def test_qwen3_tts_config_and_registry_contracts() -> None:
         "create_sglang_tts_engine_executor"
     )
     assert config.terminal_stages == ["vocoder"]
-    assert config.gpu_placement == {"tts_engine": 0, "vocoder": 0}
+    expected_gpu_map = (
+        {} if current_platform.is_cpu() else {"tts_engine": 0, "vocoder": 0}
+    )
+    assert config.gpu_placement == expected_gpu_map
     assert stages["tts_engine"].factory.device is None
     assert stages["vocoder"].factory.device is None
     assert {stage.process for stage in config.stages} == {"pipeline"}
@@ -828,7 +832,8 @@ def test_qwen3_tts_breakable_prefill_enabled_by_default() -> None:
     assert overrides["cuda_graph_backend_prefill"] is CudaGraphBackend.BREAKABLE
     assert "cuda_graph_bs_prefill" not in overrides
     assert "cuda_graph_max_bs_prefill" not in overrides
-    assert overrides["disable_cuda_graph"] is False
+    assert defaults["disable_cuda_graph"] is False
+    assert overrides["disable_cuda_graph"] is defaults["disable_cuda_graph"]
 
 
 @pytest.mark.parametrize("is_npu", [False, True])
@@ -2388,6 +2393,7 @@ def test_qwen3_tts_reference_code_batcher_encodes_on_dedicated_cuda_stream() -> 
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="requires two visible CUDA devices",
@@ -2431,6 +2437,7 @@ def test_qwen3_tts_preprocessing_pool_thread_stays_on_the_stream_card(
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="requires two visible CUDA devices",
@@ -9633,17 +9640,14 @@ def test_qwen3_tts_collect_codes_excludes_semantic_eos(
     requests = [
         SimpleNamespace(
             request_id="active",
-            data=Qwen3TTSSGLangRequestData(
-                req=SimpleNamespace(inflight_middle_chunks=0)
-            ),
+            data=Qwen3TTSSGLangRequestData(req=SimpleNamespace()),
         ),
         SimpleNamespace(
             request_id="eos",
-            data=Qwen3TTSSGLangRequestData(
-                req=SimpleNamespace(inflight_middle_chunks=0)
-            ),
+            data=Qwen3TTSSGLangRequestData(req=SimpleNamespace()),
         ),
     ]
+    scheduler_output = SimpleNamespace(requests=requests, chunked_request=None)
 
     runner.collect_codes(result, forward_batch, schedule_batch, requests)
 
@@ -9652,7 +9656,7 @@ def test_qwen3_tts_collect_codes_excludes_semantic_eos(
 
     runner.post_process_outputs(
         result,
-        SimpleNamespace(requests=requests),
+        scheduler_output,
         {
             "active": RequestOutput("active", data=7),
             "eos": RequestOutput("eos", data=42),
@@ -9665,7 +9669,7 @@ def test_qwen3_tts_collect_codes_excludes_semantic_eos(
     assert requests[1].data.output_codes == []
     assert len(requests[1].data.pending_feedback_queue) == 0
 
-    runner.post_process_outputs(result, SimpleNamespace(requests=requests), {})
+    runner.post_process_outputs(result, scheduler_output, {})
     assert len(requests[0].data.output_codes) == 1
 
 
@@ -9746,7 +9750,6 @@ def test_qwen3_tts_steady_decode_reports_cuda_graph_ready(
     data = SimpleNamespace(
         req=SimpleNamespace(
             sampling_params=SimpleNamespace(repetition_penalty=1.0),
-            inflight_middle_chunks=0,
         ),
         output_codes=[],
         pending_feedback_queue=[torch.ones(4)],
@@ -9763,7 +9766,7 @@ def test_qwen3_tts_steady_decode_reports_cuda_graph_ready(
     )
 
     output = runner.execute(
-        SimpleNamespace(requests=[request], batch_data=schedule_batch)
+        SchedulerOutput(requests=[request], batch_data=schedule_batch)
     )
 
     assert output.can_run_cuda_graph is True
@@ -11291,9 +11294,13 @@ def test_qwen3_tts_config_loads_frontend_only_outside_engine_process(
     # A split frontend declares its own gpu, the way the documented recipe does.
     fractions = {"preprocessing": 0.05, "tts_engine": 0.75, "vocoder": 0.12}
     for index, stage in enumerate(split.stages):
-        update = {"gpu_memory_fraction": fractions[stage.name]}
+        update = {}
+        if not current_platform.is_cpu():
+            update["gpu_memory_fraction"] = fractions[stage.name]
         if stage.name == "preprocessing":
-            update.update({"process": "tts_frontend", "gpu": 0})
+            update["process"] = "tts_frontend"
+            if not current_platform.is_cpu():
+                update["gpu"] = 0
         split.stages[index] = stage.model_copy(update=update)
     assert split.preprocessing_in_own_process() is True
     assert split.stage_factory_kwargs("preprocessing") == {"load_frontend": True}
@@ -11307,9 +11314,11 @@ def test_qwen3_tts_config_loads_frontend_only_outside_engine_process(
         "vocoder": "pipeline",
     }
     placement = build_stage_placement_plan(split)
-    assert placement.gpus[0].total_gpu_memory_fraction == pytest.approx(0.92)
-    assert placement.gpus[0].missing_fraction_stage_names == ()
-
+    if current_platform.is_cpu():
+        assert placement.gpus == {}
+    else:
+        assert placement.gpus[0].total_gpu_memory_fraction == pytest.approx(0.92)
+        assert placement.gpus[0].missing_fraction_stage_names == ()
     split.enable_deterministic_inference = True
     assert split.stage_factory_kwargs("preprocessing") == {
         "load_frontend": True,
@@ -11379,6 +11388,7 @@ def test_qwen3_tts_split_preprocessing_loads_the_frontend_on_the_placed_gpu(
     assert seen["float32_encoder"] is (model_type == "base")
 
 
+@pytest.mark.skipif(current_platform.is_cpu(), reason="GPU placement test")
 def test_qwen3_tts_shared_gpu_layout_demands_no_preprocessing_fraction() -> None:
     """Sharing the engine's process, preprocessing has no GPU budget to declare.
 

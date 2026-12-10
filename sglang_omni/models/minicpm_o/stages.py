@@ -7,11 +7,14 @@ import logging
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
+from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import AutoConfig, AutoTokenizer
 
@@ -26,6 +29,9 @@ from sglang_omni.models.minicpm_o.components.audio_encoder import MiniCPMOAudioE
 from sglang_omni.models.minicpm_o.components.code2wav import MiniCPMOCode2Wav
 from sglang_omni.models.minicpm_o.components.image_encoder import MiniCPMOImageEncoder
 from sglang_omni.models.minicpm_o.components.preprocessor import MiniCPMOPreprocessor
+from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
+    SpeakerReferenceEncoder,
+)
 from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
 from sglang_omni.models.minicpm_o.merge import build_decode_result
 from sglang_omni.models.minicpm_o.native_config import (
@@ -35,6 +41,7 @@ from sglang_omni.models.minicpm_o.native_config import (
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_encoder_request
 from sglang_omni.models.minicpm_o.routing import TALKER_STAGE, code2wav_reference_audio
+from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.event_recorder import emit as emit_event
 from sglang_omni.proto import StagePayload
@@ -46,6 +53,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     validate_generation_batch_policy,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.reference_encoder import ReferenceEncodeService
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
@@ -111,6 +119,31 @@ def create_preprocessing_executor(
 
 ENCODER_CACHE_MAX_ENTRIES = 64
 ENCODER_CACHE_MAX_BYTES = 4 * 1024**3
+
+
+def create_reference_executor(
+    model_path: str, *, max_concurrency: int, cache_entries: int, cache_bytes: int
+) -> SimpleScheduler[StagePayload, StagePayload]:
+    encoder = SpeakerReferenceEncoder(
+        Path(resolve_model_path(model_path)) / "assets" / "token2wav"
+    )
+    service = ReferenceEncodeService(
+        encoder, max_items=cache_entries, max_bytes=cache_bytes
+    )
+
+    def prepare_reference(payload: StagePayload) -> StagePayload:
+        reference = code2wav_reference_audio(payload)
+        assert reference is not None
+        payload.data = MiniCPMOPipelineState(
+            reference_features=service.get_or_encode(reference)
+        ).to_dict()
+        return payload
+
+    return SimpleScheduler(
+        prepare_reference,
+        max_concurrency=max_concurrency,
+        shutdown_callback=service.close,
+    )
 
 
 def create_encoder_executor(
@@ -509,7 +542,11 @@ def create_code2wav_executor(
             reference = code2wav_reference_audio(payload)
         except ValueError:
             return
-        model.prefetch_reference(payload.request_id, reference)
+        model.prefetch_reference(
+            payload.request_id,
+            reference,
+            features=MiniCPMOPipelineState.from_dict(payload.data).reference_features,
+        )
 
     def vocode_and_release(payloads: list[StagePayload]) -> list[StagePayload]:
         try:
@@ -545,6 +582,18 @@ def create_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:
             eos_token_id=eos_token_id,
             is_streaming=is_streaming,
         ),
+    )
+
+
+def speculative_reserve_tokens(server_args: ServerArgs) -> int:
+    """KV slots SGLang reserves past a request's tokens at each speculative step, for a chain draft."""
+    cfg = resolved_view(server_args)
+    # note (wilsonzheng0327): get_decode_reserve needs the published config,
+    # which exists only once the worker starts; this is its page-size-1 or top-1 case,
+    # and the thinker checks the two agree once its scheduler is built.
+    return 2 * max(
+        cfg.speculative_num_steps * cfg.speculative_eagle_topk,
+        cfg.speculative_num_draft_tokens,
     )
 
 
@@ -613,6 +662,18 @@ def create_sglang_thinker_executor_from_config(
             pass
         # note (0xtoward): the draft worker verifies whole blocks without mixed-chunk prefill.
         overrides["enable_mixed_chunk"] = False
+    server_args = build_sglang_server_args(
+        model_path,
+        context_length=max_seq_len,
+        **overrides,
+    )
+    if speculative_algorithm.is_none():
+        speculative_reserve = 0
+    else:
+        # note (wilsonzheng0327): each speculative step reserves KV slots past a request's
+        # tokens, so the context grows by that reserve and every request that fits
+        # max_seq_len without the draft still fits with it.
+        speculative_reserve = speculative_reserve_tokens(server_args)
         # The draft has its own positional capacity; the target serves within it.
         draft_context_length = int(
             AutoConfig.from_pretrained(
@@ -627,11 +688,24 @@ def create_sglang_thinker_executor_from_config(
             )
         else:
             pass
-    server_args = build_sglang_server_args(
-        model_path,
-        context_length=max_seq_len,
-        **overrides,
-    )
+        # note (wilsonzheng0327): the reserve stays within the draft's positions, so at
+        # max_seq_len near that limit admission refuses the requests the reserve leaves no room for.
+        engine_context_length = min(
+            max_seq_len + speculative_reserve, draft_context_length
+        )
+        # note (wilsonzheng0327): a capped KV pool holds the same reserve, so a request
+        # that fits the cap without a draft still fits with one.
+        if "max_total_tokens" in overrides:
+            overrides["max_total_tokens"] = (
+                int(overrides["max_total_tokens"]) + speculative_reserve
+            )
+        else:
+            pass
+        server_args = build_sglang_server_args(
+            model_path,
+            context_length=engine_context_length,
+            **overrides,
+        )
     validate_generation_batch_policy(
         model_name="MiniCPM-o thinker",
         server_args=server_args,
@@ -654,6 +728,15 @@ def create_sglang_thinker_executor_from_config(
         async_decode_min_batch_size=async_decode_min_batch_size,
         speech_enabled=speech_enabled,
     )
+    if speculative_algorithm.is_none():
+        pass
+    elif get_decode_reserve() != speculative_reserve:
+        raise RuntimeError(
+            f"MiniCPM-o thinker sized its context for a {speculative_reserve}-token "
+            f"speculative reserve, but the scheduler reserves {get_decode_reserve()}"
+        )
+    else:
+        pass
     logger.info(
         f"sglang_ar_started stage=thinker gpu_id={gpu_id} "
         f"post_load_avail_mem={avail_gpu_mem(gpu_id)} pid={os.getpid()}"
