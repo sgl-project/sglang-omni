@@ -58,7 +58,9 @@ def tiny_model() -> LiveActModel:
     model.vae = vae.eval()
     model.latent_mean = torch.zeros(1, LATENT_CHANNELS, 1, 1, 1, dtype=torch.bfloat16)
     model.latent_inv_std = torch.ones(1, LATENT_CHANNELS, 1, 1, 1, dtype=torch.bfloat16)
-    model.decoder = StreamingDecoder(model.vae, model.latent_mean, model.latent_inv_std)
+    model.decoder = StreamingDecoder(
+        model.vae, model.latent_mean, model.latent_inv_std, SIZE // 8, None, 0, 1
+    )
     model.frame_tokens = (SIZE // 16) ** 2
     model.cache = {
         step: {
