@@ -35,9 +35,6 @@ jobs:
     outputs:
       npu: ${{ github.event_name != 'pull_request_target' && 'true' || steps.filter.outputs.npu }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - uses: dorny/paths-filter@v3
         if: github.event_name == 'pull_request_target'
         id: filter
@@ -83,21 +80,13 @@ jobs:
             });
             const labels = pr.labels.map(label => label.name);
             const selected = labels.includes('run-npu-ci');
+            core.info(`PR labels: ${JSON.stringify(labels)}, draft: ${pr.draft}`);
             core.setOutput('labels', JSON.stringify(labels));
             core.setOutput('draft', pr.draft ? 'true' : 'false');
             core.setOutput('is_selected', selected);
             if (selected && pr.head.sha !== context.payload.pull_request.head.sha) {
               core.setFailed('This run is stale; run CI for the latest PR commit.');
             }
-
-      - name: Log PR gate state
-        if: github.event_name == 'pull_request_target'
-        env:
-          LABELS_JSON: ${{ steps.pr.outputs.labels }}
-          PR_DRAFT: ${{ steps.pr.outputs.draft }}
-        run: |
-          echo "PR labels: $LABELS_JSON"
-          echo "PR draft: $PR_DRAFT"
 
       - name: Block draft PR
         if: steps.pr.outputs.is_selected == 'true' && steps.pr.outputs.draft == 'true'
@@ -186,9 +175,8 @@ jobs:
 
   models:
     name: ${{ matrix.model }} (NPU)
-    needs: [check-changes, preflight]
+    needs: preflight
     if: >-
-      needs.check-changes.outputs.npu == 'true' &&
       needs.preflight.result == 'success' &&
       needs.preflight.outputs.approved == 'true' &&
       needs.preflight.outputs.run_npu == 'true'
@@ -207,11 +195,11 @@ jobs:
         include:
           - model: qwen3-tts
             suite: tests/test_model/test_npu_tts.py
-            config: examples/configs/qwen3_tts_0_6b_customvoice_npu.yaml
+            config: &tts_config examples/configs/qwen3_tts_0_6b_customvoice_npu.yaml
             timeout_minutes: 240
           - model: qwen3-asr
             suite: tests/test_model/test_npu_asr.py
-            config: examples/configs/qwen3_asr_ascend910.yaml
+            config: &asr_config examples/configs/qwen3_asr_ascend910.yaml
             timeout_minutes: 60
     # The runner pool shares devices; different PRs must not use them together.
     concurrency:
@@ -224,10 +212,10 @@ jobs:
       OMP_NUM_THREADS: '8'
       HF_HUB_OFFLINE: '1'
       OMNI_NPU_TTS_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
-      OMNI_NPU_TTS_CONFIG: examples/configs/qwen3_tts_0_6b_customvoice_npu.yaml
+      OMNI_NPU_TTS_CONFIG: *tts_config
       OMNI_NPU_TTS_OUTPUT: ${{ github.workspace }}/npu-ci-results/tts
       OMNI_NPU_ASR_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-ASR-1.7B
-      OMNI_NPU_ASR_CONFIG: examples/configs/qwen3_asr_ascend910.yaml
+      OMNI_NPU_ASR_CONFIG: *asr_config
       OMNI_NPU_ASR_CASES: tests/data/npu_asr/cases.json
       OMNI_NPU_ASR_OUTPUT: ${{ github.workspace }}/npu-ci-results/asr
     steps:
@@ -261,7 +249,6 @@ jobs:
           python -m pip install pytest==8.3.2 jiwer==4.0.0 rapidfuzz==3.14.1 zhon==2.0.2 more-itertools==10.8.0
           # Use Whisper's text normalizer without pulling its CUDA Triton dependency.
           python -m pip install --no-deps openai-whisper==20250625
-          python -c 'from benchmarks.tasks.asr import normalize_text; normalize_text("hello", "en"); normalize_text("你好", "zh")'
           python -m pip freeze > npu-ci-results/packages.txt
 
       - name: Prepare full SeedTTS dataset
