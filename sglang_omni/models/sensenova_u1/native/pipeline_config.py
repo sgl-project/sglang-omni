@@ -201,14 +201,6 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
             )
         elif tp_size > 1 and current_platform.is_xpu():
             raise ValueError("SenseNova on Intel XPU requires tp_size=1.")
-        elif (
-            tp_size > 1
-            and server_args.is_arg_explicitly_set("use_fsdp_inference")
-            and server_args.use_fsdp_inference
-        ):
-            raise ValueError(
-                "Multi-device SenseNova TP does not support --use-fsdp-inference."
-            )
         elif tp_size > 1:
             checkpoint_config = AutoConfig.from_pretrained(
                 server_args.model_path,
@@ -260,6 +252,7 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
                 "component quantization ignored layers"
             ),
             "component_precisions": "component precision overrides",
+            "use_fsdp_inference": "FSDP inference",
         }
         for option_name, option_description in unsupported_runtime_options.items():
             if server_args.is_arg_explicitly_set(

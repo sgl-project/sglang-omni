@@ -5,13 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+from typing import ClassVar
 
 import torch
 from safetensors import safe_open
-from sglang.multimodal_gen.runtime.distributed import (
-    get_local_torch_device,
-    get_tp_group,
-)
+from sglang.multimodal_gen.runtime.distributed import get_local_torch_device
 from sglang.multimodal_gen.runtime.layers.linear import (
     ColumnParallelLinear,
     RowParallelLinear,
@@ -24,7 +22,9 @@ from sglang.multimodal_gen.runtime.loader.fsdp_load import maybe_load_fsdp_model
 from sglang.multimodal_gen.runtime.loader.utils import _list_safetensors_files
 from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
-from sglang.multimodal_gen.runtime.utils.hf_diffusers_utils import snapshot_download
+from sglang.multimodal_gen.runtime.utils.hf_diffusers_utils import (
+    maybe_download_model,
+)
 from sglang.multimodal_gen.runtime.utils.precision_types import PRECISION_TO_TYPE
 from transformers import (
     AutoConfig,
@@ -35,9 +35,6 @@ from transformers import (
 )
 from transformers.utils import cached_file
 
-from sglang_omni.models.sensenova_u1.native.pipeline_config import (
-    check_tensor_parallel_size,
-)
 from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import (
     NEOChatConfig,
     NEOMoELLMConfig,
@@ -238,11 +235,10 @@ class RowParallelProjection(RowParallelLinear):
 
 
 class TensorParallelSenseNovaModel(NEOChatModel):
-    param_names_mapping = {}
+    param_names_mapping: ClassVar[dict[str, str]] = {}
 
     def __init__(self, config: NEOChatConfig) -> None:
         language = config.llm_config
-        check_tensor_parallel_size(language, get_tp_group().world_size)
         super().__init__(config)
         self.language_model.model.embed_tokens = VocabParallelEmbedding(
             language.vocab_size,
@@ -253,55 +249,44 @@ class TensorParallelSenseNovaModel(NEOChatModel):
             language.hidden_size, language.vocab_size, bias=False, gather_output=True
         )
         for layer in self.language_model.model.layers:
-            attention = layer.self_attn
-            for name, projection in (
-                ("q_proj", ColumnParallelProjection),
-                ("k_proj", ColumnParallelProjection),
-                ("v_proj", ColumnParallelProjection),
-                ("o_proj", RowParallelProjection),
-            ):
-                for suffix in ("", "_mot_gen"):
-                    attribute = name + suffix
-                    dense = getattr(attention, attribute)
-                    setattr(
-                        attention,
-                        attribute,
-                        projection(
-                            dense.in_features,
-                            dense.out_features,
-                            bias=dense.bias is not None,
-                        ),
-                    )
-            for mlp in (layer.mlp, layer.mlp_mot_gen):
-                mlp.gate_proj = ColumnParallelProjection(
-                    language.hidden_size, language.intermediate_size, bias=False
+            replacements: list[
+                tuple[
+                    torch.nn.Module,
+                    str,
+                    type[ColumnParallelProjection] | type[RowParallelProjection],
+                ]
+            ] = [
+                (layer.self_attn, name + suffix, projection)
+                for name, projection in (
+                    ("q_proj", ColumnParallelProjection),
+                    ("k_proj", ColumnParallelProjection),
+                    ("v_proj", ColumnParallelProjection),
+                    ("o_proj", RowParallelProjection),
                 )
-                mlp.up_proj = ColumnParallelProjection(
-                    language.hidden_size, language.intermediate_size, bias=False
+                for suffix in ("", "_mot_gen")
+            ] + [
+                (mlp, name, projection)
+                for mlp in (layer.mlp, layer.mlp_mot_gen)
+                for name, projection in (
+                    ("gate_proj", ColumnParallelProjection),
+                    ("up_proj", ColumnParallelProjection),
+                    ("down_proj", RowParallelProjection),
                 )
-                mlp.down_proj = RowParallelProjection(
-                    language.intermediate_size, language.hidden_size, bias=False
+            ]
+            for parent, attribute, projection in replacements:
+                dense = getattr(parent, attribute)
+                setattr(
+                    parent,
+                    attribute,
+                    projection(
+                        dense.in_features,
+                        dense.out_features,
+                        bias=dense.bias is not None,
+                    ),
                 )
-
-    def sample_image_noise(
-        self,
-        shape: tuple[int, int, int, int],
-        *,
-        device: torch.device,
-        dtype: torch.dtype,
-        seed: int | list[int],
-    ) -> torch.Tensor:
-        group = get_tp_group()
-        if group.is_first_rank:
-            noise = super().sample_image_noise(
-                shape, device=device, dtype=dtype, seed=seed
-            )
-        else:
-            noise = torch.empty(shape, device=device, dtype=dtype)
-        return group.broadcast(noise)
 
     def post_load_weights(self) -> None:
-        # Rotary frequencies are derived buffers and absent from the checkpoint.
+        # note (Wes): Rotary frequencies are derived buffers and absent from the checkpoint.
         device = self.language_model.model.embed_tokens.weight.device
         for module in self.modules():
             if isinstance(module, Qwen3RotaryEmbedding):
@@ -335,14 +320,11 @@ def load_model_and_tokenizer(
     current_platform.set_device(model_device)
     checkpoint_config = AutoConfig.from_pretrained(model_path, **load_options)
     if server_args.tp_size > 1:
-        if os.path.isdir(model_path):
-            checkpoint_dir = model_path
-        else:
-            checkpoint_dir = snapshot_download(
-                model_path,
-                allow_patterns=["*.safetensors", "*.safetensors.index.json"],
-                revision=server_args.revision,
-            )
+        checkpoint_dir = maybe_download_model(
+            model_path,
+            allow_patterns=["*.safetensors", "*.safetensors.index.json"],
+            revision=server_args.revision,
+        )
         model = maybe_load_fsdp_model(
             model_cls=TensorParallelSenseNovaModel,
             init_params={"config": checkpoint_config},

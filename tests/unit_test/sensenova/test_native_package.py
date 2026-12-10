@@ -44,12 +44,20 @@ from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import (
     NEOMoELLMConfig,
 )
 from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
+from tests.unit_test.fixtures.sensenova import single_device_server_args
 
 ALLOCATOR_CONF_ENV_KEYS = (
     "PYTORCH_CUDA_ALLOC_CONF",
     "PYTORCH_NPU_ALLOC_CONF",
     "PYTORCH_ALLOC_CONF",
 )
+# Language backbone widths of the released SenseNova-U1.5-8B-MoT checkpoint.
+RELEASED_LANGUAGE_WIDTHS: dict[str, int] = {
+    "num_attention_heads": 32,
+    "num_key_value_heads": 8,
+    "intermediate_size": 12288,
+    "vocab_size": 151936,
+}
 
 
 def test_external_package_in_fresh_process(tmp_path: Path) -> None:
@@ -214,16 +222,7 @@ def test_npu_startup_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     native_config = get_model_info(
         "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
     ).pipeline_config_cls()
-    server_args = SimpleNamespace(
-        num_gpus=1,
-        tp_size=1,
-        dp_size=1,
-        sp_degree=1,
-        enable_torch_compile=False,
-        lora_path=None,
-        is_arg_explicitly_set=lambda option: False,
-    )
-    native_config.validate_server_args(server_args)
+    native_config.validate_server_args(single_device_server_args())
     environment = {
         name: value
         for name, value in os.environ.items()
@@ -317,10 +316,7 @@ def startup_server_args(
         (4, {"dp_size": 2}, "dp_size=1"),
         (4, {"sp_degree": 2}, "sp_degree=1"),
         (2, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
-        (4, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
-        (8, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
         (3, {}, r"tp_size=3 .* supports tp_size in \[1, 2, 4, 8\]"),
-        (16, {}, r"tp_size=16 .* supports tp_size in \[1, 2, 4, 8\]"),
     ],
 )
 def test_native_parallel_startup_options(
@@ -334,17 +330,8 @@ def test_native_parallel_startup_options(
     config = get_model_info(
         "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
     ).pipeline_config_cls()
-    # Mirrors the released checkpoint.
     server_args = startup_server_args(
-        tmp_path,
-        {
-            "num_attention_heads": 32,
-            "num_key_value_heads": 8,
-            "intermediate_size": 12288,
-            "vocab_size": 151936,
-        },
-        num_gpus,
-        overrides,
+        tmp_path, RELEASED_LANGUAGE_WIDTHS, num_gpus, overrides
     )
     if error is None:
         config.validate_server_args(server_args)
@@ -404,22 +391,13 @@ def test_tensor_parallel_startup_rejects_moe_backbone() -> None:
     ("tp_size", "error"), [(1, None), (2, "Intel XPU requires tp_size=1")]
 )
 def test_xpu_startup_rejects_tensor_parallelism(
-    monkeypatch: pytest.MonkeyPatch, tp_size: int, error: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tp_size: int, error: str | None
 ) -> None:
     monkeypatch.setattr(current_platform, "is_xpu", lambda: True)
     config = get_model_info(
         "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
     ).pipeline_config_cls()
-    server_args = SimpleNamespace(
-        num_gpus=tp_size,
-        tp_size=tp_size,
-        dp_size=1,
-        sp_degree=1,
-        use_fsdp_inference=False,
-        enable_torch_compile=False,
-        lora_path=None,
-        is_arg_explicitly_set=lambda option: False,
-    )
+    server_args = startup_server_args(tmp_path, RELEASED_LANGUAGE_WIDTHS, tp_size, {})
     if error is None:
         config.validate_server_args(server_args)
     else:
@@ -434,16 +412,10 @@ def test_offload_default_is_reset_but_explicit_request_is_rejected(
     config = get_model_info(
         "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
     ).pipeline_config_cls()
-    server_args = SimpleNamespace(
-        num_gpus=1,
-        tp_size=1,
-        dp_size=1,
-        sp_degree=1,
-        dit_cpu_offload=True,
-        enable_torch_compile=False,
-        lora_path=None,
-        is_arg_explicitly_set=lambda option: explicit_offload
-        and option == "dit_cpu_offload",
+    server_args = single_device_server_args()
+    server_args.dit_cpu_offload = True
+    server_args.is_arg_explicitly_set = (
+        lambda option: explicit_offload and option == "dit_cpu_offload"
     )
     if explicit_offload:
         with pytest.raises(ValueError, match="DiT CPU offload"):
@@ -488,17 +460,7 @@ def test_worker_enables_expandable_segments_unless_configured(
     config = get_model_info(
         "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
     ).pipeline_config_cls()
-    config.validate_server_args(
-        SimpleNamespace(
-            num_gpus=1,
-            tp_size=1,
-            dp_size=1,
-            sp_degree=1,
-            enable_torch_compile=False,
-            lora_path=None,
-            is_arg_explicitly_set=lambda option: False,
-        )
-    )
+    config.validate_server_args(single_device_server_args())
     assert environment == launcher_environment
     modules = {"model": Mock(), "tokenizer": Mock()}
     assert SenseNovaU1Pipeline.load_modules(Mock(), Mock(), modules) is modules

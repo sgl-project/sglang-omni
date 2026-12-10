@@ -16,6 +16,7 @@ from sglang_omni.vendor.sensenova_u1.image_edit_memory import (
 )
 from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import (
     NEOChatModel,
+    _randn_with_seed,
     clear_flash_kv_cache,
     prepare_flash_kv_cache,
 )
@@ -319,7 +320,7 @@ def it2i_generate(
         else:
             pass
         noise_scale = min(noise_scale, model.noise_scale_max_value)
-        image_prediction = noise_scale * model.sample_image_noise(
+        image_prediction = noise_scale * _randn_with_seed(
             (batch_size, 3, image_size[1], image_size[0]),
             device=device,
             dtype=dtype,
