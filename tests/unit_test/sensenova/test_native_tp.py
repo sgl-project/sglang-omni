@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the native SenseNova worker on CPU tensor-parallel ranks."""
-from dataclasses import fields, replace
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -19,6 +19,7 @@ from sglang.multimodal_gen.runtime.distributed import (
     init_distributed_environment,
     initialize_model_parallel,
 )
+from sglang.multimodal_gen.runtime.managers.scheduler import Scheduler
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch, Req
 from sglang.multimodal_gen.runtime.server_args import ServerArgs, set_global_server_args
 from transformers import AutoTokenizer
@@ -235,28 +236,15 @@ def check_tp_generation(rank: int, tp_size: int, checkpoint: Path) -> None:
                 )
                 item = Req(sampling_params=options)
                 options.apply_request_extra(item)
-                assert args.pipeline_config.supports_dynamic_batching_for_request(item)
                 requests.append(item)
-            assert args.pipeline_config.supports_dynamic_batching()
-            first_options, second_options = (item.sampling_params for item in requests)
-            differing_fields = [
-                field
-                for field in fields(first_options)
-                if getattr(first_options, field.name)
-                != getattr(second_options, field.name)
-            ]
-            # The scheduler batches requests whose sampling fields differ only where marked batch_sig_exclude.
-            assert {field.name for field in differing_fields} == {"prompt", "seed"}
-            assert all(
-                field.metadata.get("batch_sig_exclude", False)
-                for field in differing_fields
+            scheduler = Scheduler.__new__(Scheduler)
+            scheduler.server_args = args
+            merge_requests = (
+                scheduler._try_merge_generation_reqs  # noqa: leading-underscore -- the scheduler has no public merge.
             )
-            # A dynamic batch carries the member prompts and per-member seeds on one request.
-            merged_options = replace(sampling, num_outputs_per_prompt=1)
-            merged = Req(sampling_params=merged_options)
-            merged_options.apply_request_extra(merged)
-            merged.prompt = [item.prompt for item in requests]
-            merged.extra["dynamic_batch_seeds"] = [item.seed for item in requests]
+            merged = merge_requests(requests)
+            assert merged is not None
+            assert merged.prompt == [item.prompt for item in requests]
             images = stage.forward(merged, args).output
             for image, item in zip(images, requests, strict=True):
                 expected_image = reference.forward(item, args).output[0]

@@ -22,7 +22,7 @@ The external package replaces the in-tree SenseNova pipeline registration while 
 
 ## Tensor parallelism
 
-Use 1, 2, 4 or 8 devices for a single SenseNova-U1.5-8B-MoT replica. These are the sizes that divide its attention heads, KV heads, MLP width and vocabulary; startup refuses any other size and lists the supported ones. Set `tp_size` to the number of devices in `runtime_gpu_ids` and make those devices visible to the process. This example uses two CUDA GPUs or two Ascend NPUs. Intel XPU supports only `tp_size=1`.
+Use 1, 2, 4 or 8 devices for a single SenseNova-U1.5-8B-MoT replica. These are the sizes that divide its attention heads, KV heads, MLP width, vocabulary and padded embedding rows; startup refuses any other size and lists the supported ones. Set `tp_size` to the number of devices in `runtime_gpu_ids` and make those devices visible to the process. This example uses two CUDA GPUs or two Ascend NPUs. Intel XPU supports only `tp_size=1`.
 
 ```bash
 sgl-omni serve --model-path "$MODEL_PATH" \

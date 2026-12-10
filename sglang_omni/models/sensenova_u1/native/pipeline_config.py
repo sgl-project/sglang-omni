@@ -9,6 +9,10 @@ from sglang.multimodal_gen.configs.pipeline_configs.model_deployment_config impo
     ModelDeploymentConfig,
 )
 from sglang.multimodal_gen.configs.task_type import ModelTaskType
+from sglang.multimodal_gen.runtime.layers.vocab_parallel_embedding import (
+    DEFAULT_VOCAB_PADDING_SIZE,
+    pad_vocab_size,
+)
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
@@ -37,12 +41,16 @@ def check_tensor_parallel_size(
         )
     else:
         pass
-    # note (Wes): Each rank holds whole attention and KV heads and an equal share of the MLP and vocabulary columns.
+    # note (Wes): The embedding splits its rows after padding them to a multiple of 64; the LM head splits the vocabulary unpadded.
+    embedding_rows = pad_vocab_size(
+        language_config.vocab_size, DEFAULT_VOCAB_PADDING_SIZE
+    )
     shared_divisor = math.gcd(
         language_config.num_attention_heads,
         language_config.num_key_value_heads,
         language_config.intermediate_size,
         language_config.vocab_size,
+        embedding_rows,
     )
     if shared_divisor % tensor_parallel_size:
         supported_sizes = [
@@ -52,8 +60,9 @@ def check_tensor_parallel_size(
             f"SenseNova tp_size={tensor_parallel_size} must divide the "
             f"{language_config.num_attention_heads} attention heads, "
             f"{language_config.num_key_value_heads} KV heads, MLP width "
-            f"{language_config.intermediate_size} and vocabulary size "
-            f"{language_config.vocab_size}; this checkpoint supports tp_size in "
+            f"{language_config.intermediate_size}, vocabulary size "
+            f"{language_config.vocab_size} and its {embedding_rows} padded "
+            f"embedding rows; this checkpoint supports tp_size in "
             f"{supported_sizes}."
         )
     else:

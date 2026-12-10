@@ -17,6 +17,7 @@ from sglang.multimodal_gen.runtime.layers.linear import (
     RowParallelLinear,
 )
 from sglang.multimodal_gen.runtime.layers.vocab_parallel_embedding import (
+    DEFAULT_VOCAB_PADDING_SIZE,
     VocabParallelEmbedding,
 )
 from sglang.multimodal_gen.runtime.loader.fsdp_load import maybe_load_fsdp_model
@@ -244,7 +245,9 @@ class TensorParallelSenseNovaModel(NEOChatModel):
         check_tensor_parallel_size(language, get_tp_group().world_size)
         super().__init__(config)
         self.language_model.model.embed_tokens = VocabParallelEmbedding(
-            language.vocab_size, language.hidden_size
+            language.vocab_size,
+            language.hidden_size,
+            padding_size=DEFAULT_VOCAB_PADDING_SIZE,
         )
         self.language_model.lm_head = ColumnParallelProjection(
             language.hidden_size, language.vocab_size, bias=False, gather_output=True

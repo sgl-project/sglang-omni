@@ -278,6 +278,34 @@ def test_npu_startup_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def startup_server_args(
+    checkpoint: Path,
+    language_widths: dict[str, int],
+    num_gpus: int,
+    overrides: dict[str, int | bool],
+) -> SimpleNamespace:
+    NEOChatConfig(
+        llm_config={"architectures": ["Qwen3ForCausalLM"]} | language_widths
+    ).save_pretrained(checkpoint)
+    options = {
+        "tp_size": num_gpus,
+        "dp_size": 1,
+        "sp_degree": 1,
+        "batching_max_size": 1,
+        "use_fsdp_inference": False,
+    } | overrides
+    return SimpleNamespace(
+        num_gpus=num_gpus,
+        model_path=str(checkpoint),
+        trust_remote_code=False,
+        revision=None,
+        enable_torch_compile=False,
+        lora_path=None,
+        is_arg_explicitly_set=lambda option: option in overrides,
+        **options,
+    )
+
+
 @pytest.mark.parametrize(
     ("num_gpus", "overrides", "error"),
     [
@@ -303,41 +331,68 @@ def test_native_parallel_startup_options(
     error: str | None,
 ) -> None:
     monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
-    # Mirrors the released checkpoint: 32 attention heads, 8 KV heads, MLP width 12288, 151936 tokens.
-    checkpoint_config = NEOChatConfig(
-        llm_config={
-            "architectures": ["Qwen3ForCausalLM"],
+    config = get_model_info(
+        "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
+    ).pipeline_config_cls()
+    # Mirrors the released checkpoint.
+    server_args = startup_server_args(
+        tmp_path,
+        {
             "num_attention_heads": 32,
             "num_key_value_heads": 8,
             "intermediate_size": 12288,
             "vocab_size": 151936,
-        }
-    )
-    checkpoint_config.save_pretrained(tmp_path)
-    model_info = get_model_info("sensenova/SenseNova-U1.5-8B-MoT", backend="sglang")
-    config = model_info.pipeline_config_cls()
-    options = {
-        "tp_size": num_gpus,
-        "dp_size": 1,
-        "sp_degree": 1,
-        "batching_max_size": 1,
-        "use_fsdp_inference": False,
-    } | overrides
-    server_args = SimpleNamespace(
-        num_gpus=num_gpus,
-        model_path=str(tmp_path),
-        trust_remote_code=False,
-        revision=None,
-        enable_torch_compile=False,
-        lora_path=None,
-        is_arg_explicitly_set=lambda option: option in overrides,
-        **options,
+        },
+        num_gpus,
+        overrides,
     )
     if error is None:
         config.validate_server_args(server_args)
     else:
         with pytest.raises(ValueError, match=error):
             config.validate_server_args(server_args)
+
+
+@pytest.mark.parametrize(
+    ("tp_size", "intermediate_size", "vocab_size", "supported_sizes"),
+    [
+        # Only the MLP width is odd.
+        (2, 12289, 151936, r"\[1\]"),
+        # The 96-token vocabulary splits three ways, but its embedding pads to 128 rows.
+        (3, 96, 96, r"\[1, 2\]"),
+        # The 98-token vocabulary pads to 128 embedding rows, but the LM head splits the 98 unpadded.
+        (4, 12288, 98, r"\[1, 2\]"),
+    ],
+)
+def test_tensor_parallel_startup_checks_mlp_and_vocabulary_splits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tp_size: int,
+    intermediate_size: int,
+    vocab_size: int,
+    supported_sizes: str,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
+    attention_heads = 8 * tp_size
+    key_value_heads = 2 * tp_size
+    config = get_model_info(
+        "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
+    ).pipeline_config_cls()
+    server_args = startup_server_args(
+        tmp_path,
+        {
+            "num_attention_heads": attention_heads,
+            "num_key_value_heads": key_value_heads,
+            "intermediate_size": intermediate_size,
+            "vocab_size": vocab_size,
+        },
+        tp_size,
+        {},
+    )
+    with pytest.raises(
+        ValueError, match=rf"tp_size={tp_size} .* supports tp_size in {supported_sizes}"
+    ):
+        config.validate_server_args(server_args)
 
 
 def test_tensor_parallel_startup_rejects_moe_backbone() -> None:
