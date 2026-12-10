@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 import torch
+from sglang.srt.server_args import ServerArgs
 from transformers import AutoConfig, AutoTokenizer, GenerationConfig
 from transformers.models.cohere_asr.feature_extraction_cohere_asr import (
     CohereAsrFeatureExtractor,
@@ -15,6 +17,9 @@ from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     register_cohere_asr_v2_hf_config,
 )
 from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
+from sglang_omni.models.cohere_asr_v2.encoder_service import (
+    CohereAsrV2PreLMEncoderService,
+)
 from sglang_omni.models.cohere_asr_v2.request_builders import (
     CohereAsrV2RequestData,
     CohereAsrV2StreamOutputBuilder,
@@ -31,6 +36,9 @@ from sglang_omni.scheduling.engine_factory import (
     SchedulerExtras,
 )
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
+from sglang_omni.scheduling.types import DeferredAdmission
+
+logger = logging.getLogger(__name__)
 
 
 class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
@@ -38,10 +46,20 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
     model_arch_override = "CohereAsrV2ForConditionalGeneration"
 
     def __init__(
-        self, *, max_running_requests: int, stream_emit_interval_s: float
+        self,
+        *,
+        max_running_requests: int,
+        stream_emit_interval_s: float,
+        enable_pre_lm_encoder: bool,
+        pre_lm_max_batch_size: int,
+        pre_lm_max_batch_wait_ms: float,
     ) -> None:
         self.max_running_requests = max_running_requests
         self.stream_emit_interval_s = stream_emit_interval_s
+        self.enable_pre_lm_encoder = enable_pre_lm_encoder
+        self.pre_lm_max_batch_size = pre_lm_max_batch_size
+        self.pre_lm_max_batch_wait_ms = pre_lm_max_batch_wait_ms
+        self.audio_encoder_service: CohereAsrV2PreLMEncoderService | None = None
         self.context_length = 0
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
@@ -108,8 +126,28 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         else:
             pass
 
+    def setup_runtime_resources(
+        self, model: CohereAsrV2ForConditionalGeneration, server_args: ServerArgs
+    ) -> None:
+        if self.enable_pre_lm_encoder:
+            self.audio_encoder_service = CohereAsrV2PreLMEncoderService(
+                model,
+                max_batch_size=self.pre_lm_max_batch_size,
+                max_batch_wait_ms=self.pre_lm_max_batch_wait_ms,
+            )
+            logger.info(
+                f"{self.model_name} pre-LM encoder enabled "
+                f"(max_batch={self.pre_lm_max_batch_size}, "
+                f"max_batch_wait_ms={self.pre_lm_max_batch_wait_ms})"
+            )
+        else:
+            pass
+
     def make_adapters(self, model: CohereAsrV2ForConditionalGeneration) -> tuple[
-        Callable[[StagePayload], CohereAsrV2RequestData],
+        Callable[
+            [StagePayload],
+            CohereAsrV2RequestData | DeferredAdmission[CohereAsrV2RequestData],
+        ],
         Callable[[CohereAsrV2RequestData], StagePayload],
     ]:
         return make_cohere_asr_v2_scheduler_adapters(
@@ -117,7 +155,21 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             feature_extractor=self.feature_extractor,
             hf_config=model.config,
             decoder_max_length=self.decoder_max_length,
+            audio_encoder_service=self.audio_encoder_service,
         )
+
+    def extra_scheduler_callbacks(self) -> dict[str, Callable[[], None]]:
+        if self.audio_encoder_service is None:
+            return {}
+        else:
+            return {"shutdown_callback": self.audio_encoder_service.close}
+
+    def cleanup_build_failure(self) -> None:
+        if self.audio_encoder_service is not None:
+            self.audio_encoder_service.close()
+            self.audio_encoder_service = None
+        else:
+            pass
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[CohereAsrV2RequestData]:
         return {

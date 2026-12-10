@@ -224,8 +224,8 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
         self.start_layer = 0
         self.end_layer = 2 * config.decoder_config.num_hidden_layers
 
-    def encode_audio(self, mel_features: list[torch.Tensor]) -> torch.Tensor:
-        """Encode [mel_frames, mel_bins] clips into concatenated [frames, decoder_hidden] states."""
+    def encode_audio(self, mel_features: list[torch.Tensor]) -> list[torch.Tensor]:
+        """Encode [mel_frames, mel_bins] clips into one [frames, decoder_hidden] tensor each."""
         reference = self.encoder_bridge.weight
         mel_lengths = torch.tensor(
             [features.shape[0] for features in mel_features], device=reference.device
@@ -239,12 +239,10 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
         )
         encoder_states = self.encoder_bridge(self.encoder(padded, mel_lengths))
         frame_counts = encoder_output_lengths(self.config.encoder_config, mel_lengths)
-        return torch.cat(
-            [
-                encoder_states[row, :frame_count]
-                for row, frame_count in enumerate(frame_counts.tolist())
-            ]
-        )
+        return [
+            encoder_states[row, :frame_count]
+            for row, frame_count in enumerate(frame_counts.tolist())
+        ]
 
     def pending_encoder_states(
         self, forward_batch: ForwardBatch
@@ -258,6 +256,9 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
             return None
         else:
             pass
+        # Clips the encoder service already encoded keep their slot; the rest are
+        # encoded here in one batch and fill the remaining slots in order.
+        clip_states: list[torch.Tensor | None] = []
         mel_features: list[torch.Tensor] = []
         expected_frames = 0
         for index, multimodal_inputs in enumerate(forward_batch.mm_inputs):
@@ -266,13 +267,20 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
             else:
                 pass
             for item in multimodal_inputs.mm_items:
-                mel_features.append(torch.as_tensor(item.feature).squeeze(0))
+                if item.precomputed_embeddings is not None:
+                    clip_states.append(torch.as_tensor(item.precomputed_embeddings))
+                else:
+                    clip_states.append(None)
+                    mel_features.append(torch.as_tensor(item.feature).squeeze(0))
             expected_frames += int(forward_batch.encoder_lens_cpu[index])
-        if not mel_features:
+        if not clip_states:
             return None
         else:
             pass
-        encoder_states = self.encode_audio(mel_features)
+        encoded = iter(self.encode_audio(mel_features) if mel_features else [])
+        encoder_states = torch.cat(
+            [next(encoded) if states is None else states for states in clip_states]
+        )
         assert encoder_states.shape[0] == expected_frames, (
             encoder_states.shape,
             expected_frames,

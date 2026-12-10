@@ -25,12 +25,15 @@ from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     CohereAsrV2Config,
 )
 from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
+from sglang_omni.models.cohere_asr_v2.encoder_service import (
+    CohereAsrV2PreLMEncoderService,
+)
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.exact_text_streaming import ExactTextStreamState
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
-from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
 
 TranscriptMode = Literal["verbatim", "clean"]
 
@@ -101,8 +104,12 @@ def make_cohere_asr_v2_scheduler_adapters(
     feature_extractor: CohereAsrFeatureExtractor,
     hf_config: CohereAsrV2Config,
     decoder_max_length: int,
+    audio_encoder_service: CohereAsrV2PreLMEncoderService | None,
 ) -> tuple[
-    Callable[[StagePayload], CohereAsrV2RequestData],
+    Callable[
+        [StagePayload],
+        CohereAsrV2RequestData | DeferredAdmission[CohereAsrV2RequestData],
+    ],
     Callable[[CohereAsrV2RequestData], StagePayload],
 ]:
     """Build the request builder and result adapter; decoder_max_length counts prompt and output."""
@@ -112,7 +119,9 @@ def make_cohere_asr_v2_scheduler_adapters(
     pad_token_id = int(hf_config.pad_token_id)
     vocab_size = int(hf_config.vocab_size)
 
-    def request_builder(payload: StagePayload) -> CohereAsrV2RequestData:
+    def request_builder(
+        payload: StagePayload,
+    ) -> CohereAsrV2RequestData | DeferredAdmission[CohereAsrV2RequestData]:
         params = payload.request.params or {}
         raw_language = params.get("language")
         language = resolve_language(None if raw_language is None else str(raw_language))
@@ -179,7 +188,7 @@ def make_cohere_asr_v2_scheduler_adapters(
             mm_items=[audio_item], num_image_tokens=encoder_frames
         )
         req._codec_suppress_tokens = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-        return CohereAsrV2RequestData(
+        request_data = CohereAsrV2RequestData(
             input_ids=torch.tensor(input_ids, dtype=torch.long),
             req=req,
             prompt_token_ids=prompt_token_ids,
@@ -190,6 +199,12 @@ def make_cohere_asr_v2_scheduler_adapters(
             engine_start_s=time.perf_counter(),
             stage_payload=payload,
         )
+        if audio_encoder_service is None:
+            return request_data
+        else:
+            return DeferredAdmission(
+                value=request_data, ready=audio_encoder_service.submit(audio_item)
+            )
 
     def result_adapter(data: CohereAsrV2RequestData) -> StagePayload:
         payload = data.stage_payload
