@@ -39,8 +39,6 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
             name="asr",
             process="asr",
             factory_path=f"{PACKAGE}.stages.create_sglang_cohere_asr_v2_executor",
-            # note (0xjeffro): the batch cap Whisper ASR and ARK-ASR start from, until
-            # B300 measurements for this model set its own.
             factory=FactoryArgs(max_running_requests=64, stream_emit_interval_s=0.05),
             gpu=0,
             terminal=True,
