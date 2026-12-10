@@ -43,6 +43,7 @@ type settingsMeetingActions interface {
 	setMeetingAutoStart(auto bool)
 	setMeetingASR(speechModelID string)
 	setMeetingLanguage(languageCode string)
+	setMeetingSpeakers(on bool)
 	setMeetingLLM(languageModelID string)
 	setMeetingTranslateTarget(languageCode string)
 	autosaveMeetingCorrectionStyle(changed, focused bool)

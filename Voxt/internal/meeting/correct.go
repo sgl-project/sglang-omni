@@ -5,9 +5,11 @@ package meeting
 // the speech context dictation sends, before the summary reads the text.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,23 +29,18 @@ type TranscriptContext struct {
 	Speech string
 }
 
-// A correction request holds at most this many lines and runes of text. A
-// whole meeting's transcript usually fits one request: every extra request
-// is another full round trip of queueing on the language model. Variables
-// only so a test can batch a small transcript the way a long one is.
-var (
-	correctBatchLines = 250
-	correctBatchRunes = 20000
-)
-
 const correctionRequest = `You proofread a meeting transcript that speech recognition wrote. The user message is a JSON array of its lines: [{"i": number, "text": "..."}].`
 
 // DefaultCorrectionStyle is the built-in transcript-correction behavior.
 const DefaultCorrectionStyle = `1. Fix what recognition got wrong, from the context of the meeting: words and characters that sound like the right ones, misheard names, product names and terms (write the glossary's terms as it gives them), and the punctuation.
-2. Drop stutters ("I I I") and filler sounds (um, uh, 嗯, 呃). Keep everything else as it was said, in the language it was said in: do not rewrite, summarize, translate, merge, split, reorder or add anything.
+2. Drop only filler sounds (um, uh, 嗯, 呃) and a single word stuttered on the spot ("I I I" becomes "I"). Keep every other word as it was said, in the language it was said in, even when it looks redundant: repeated words and phrases, false starts, and the words a speaker takes back ("ten, no, twenty" stays as it is). Leave numbers in the form recognition wrote them, words or digits. Do not rewrite, shorten, summarize, translate, merge, split, reorder or add anything.
 3. Leave a word you cannot make out as it is.`
 
 const correctionResponse = `Answer with only a JSON array, one item for each line, with its i: [{"i": number, "text": "the corrected line"}].`
+
+// correctionGlossaryUser is the system prompt's line for a dictionary
+// whose terms come in the user message.
+const correctionGlossaryUser = `The user message may start with a glossary of the terms its lines mention, before the JSON array: write those terms as it gives them.`
 
 const correctPrompt = correctionRequest + "\n\n" + DefaultCorrectionStyle + "\n\n" + correctionResponse
 
@@ -54,10 +51,6 @@ const correctPrompt = correctionRequest + "\n\n" + DefaultCorrectionStyle + "\n\
 // the field gets the request retried without it (OpenAI.chat's relax).
 // It is a cap: a preset whose settings turn thinking off (DeepSeek's)
 // keeps it off rather than reasoning at low effort.
-// correctTurnsKept is how many earlier batches a correction with turns
-// carries (settings.MeetingTuning.CorrectTurns).
-const correctTurnsKept = 2
-
 var correctionThinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: "low", Cap: true}
 
 // CorrectTranscript has the language model correct a stored meeting's
@@ -65,8 +58,9 @@ var correctionThinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: "low", Cap
 // answer leaves out or empties stays as it was recognised, and so does a
 // whole batch whose request fails; the other batches still land, in one
 // atomic save (the same per-part fallback as dictation, behavior.md
-// 5.31a). When the final pass overlapped the first track's correction,
-// the batches it finished are reused, not asked again.
+// 5.31a). The lines corrected while the meeting recorded or during the
+// final pass are reused, not asked again; the rest join the conversation
+// of the pieces corrected while it recorded, as a dictation's rest does.
 func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	mt, segs, err := m.cfg.Store.Meeting(ctx, id)
 	if err != nil {
@@ -75,11 +69,9 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	if m.cfg.LLM == nil {
 		return fmt.Errorf("meeting: no language model")
 	}
-	m.mu.Lock()
-	overlap := m.cfg.correctOverlap
-	m.mu.Unlock()
+	overlap := m.overlapFor(id)
 	var speculative map[string]string
-	if overlap != nil && overlap.meeting == id {
+	if overlap != nil {
 		speculative = overlap.take()
 	}
 	currentSettings := m.cfg.Settings()
@@ -93,23 +85,21 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	}
 	fixed := map[int]string{}
 	var firstErr error
-	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
-	var ask [][]store.MeetingSegment
-	for _, batch := range c.batches(segs) {
-		if !speculativelyCorrected(batch, speculative) {
-			ask = append(ask, batch)
-			continue
-		}
-		for _, s := range batch {
-			if t := speculative[s.Text]; t != s.Text {
-				fixed[s.Idx] = t
-			}
+	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), clean: m.cfg.clean(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
+	var rest []store.MeetingSegment
+	for _, s := range segs {
+		t, ok := speculative[s.Text]
+		if !ok {
+			rest = append(rest, s)
+		} else if t != s.Text {
+			fixed[s.Idx] = t
 		}
 	}
+	ask := c.batches(rest)
 	errs := make([]error, len(ask))
 	var mu sync.Mutex
 	llm.Together(len(ask), c.at(), func(i int) {
-		got, err := overlap.correctBatch(ctx, c, ask[i])
+		got, err := c.batch(ctx, ask[i])
 		mu.Lock()
 		defer mu.Unlock()
 		if errs[i] = err; err != nil {
@@ -134,80 +124,74 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	return firstErr
 }
 
-// speculativelyCorrected says whether the overlap corrected every line
-// of the batch during the final pass.
-func speculativelyCorrected(batch []store.MeetingSegment, speculative map[string]string) bool {
-	if speculative == nil {
-		return false
-	}
-	for _, s := range batch {
-		if _, ok := speculative[s.Text]; !ok {
-			return false
-		}
-	}
-	return len(batch) > 0
-}
-
-// correctionBatches splits the lines with text into requests.
-func correctionBatches(segs []store.MeetingSegment) [][]store.MeetingSegment {
-	return correctionBatchesOf(segs, correctBatchLines, correctBatchRunes)
-}
-
-// correctionBatchesOf splits them into batches of at most lines lines and
-// runes runes (a longer line is a batch of its own).
-func correctionBatchesOf(segs []store.MeetingSegment, lines, runes int) [][]store.MeetingSegment {
-	var out [][]store.MeetingSegment
-	var cur []store.MeetingSegment
-	size := 0
-	for _, s := range segs {
-		if strings.TrimSpace(s.Text) == "" {
-			continue
-		}
-		n := len([]rune(s.Text))
-		if len(cur) > 0 && (len(cur) == lines || size+n > runes) {
-			out = append(out, cur)
-			cur, size = nil, 0
-		}
-		cur = append(cur, s)
-		size += n
-	}
-	if len(cur) > 0 {
-		out = append(out, cur)
-	}
-	return out
-}
-
 type correctLine struct {
 	I    int    `json:"i"`
 	Text string `json:"text"`
 }
 
-// corrector asks one pass's batches (settings.MeetingTuning): with
-// CorrectTurns, each batch after the ones before it, as earlier turns of
-// one conversation; else each on its own, together at a time.
+// corrector asks batches of a dictation's part size (behavior.md 5.31c),
+// each on its own, together at a time: as turns, the weekly-meeting
+// benchmark's 52-minute meeting took 63 times the prompt tokens, was no
+// faster, and kept fewer terms.
 type corrector struct {
 	chat     SummaryChat
 	tc       TranscriptContext
 	style    string
 	tuning   settings.MeetingTuning
+	clean    settings.CleanTuning // a dictation's part size and switches
 	together int
-	turns    []llm.Message // the batches asked so far and their answers
 	log      func(msg string)
 	now      func() time.Time // the meeting's clock, for the log's timing
 }
 
-// at is how many batches are asked at once: one with CorrectTurns, whose
-// batches each carry the answers before it.
-func (c *corrector) at() int {
-	if c.tuning.CorrectTurns {
-		return 1
-	}
-	return max(c.together, 1)
+// at is how many batches are asked at once.
+func (c *corrector) at() int { return max(c.together, 1) }
+
+// conversation is the turns of the summary asked while a meeting records
+// (summary_live.go): each request's message and its answer, in order.
+type conversation struct {
+	mu    sync.Mutex
+	turns []llm.Message
 }
 
-// batches splits segs as the tuning says.
+// tooLong reports a request the model refused as longer than its context:
+// in words Voxt knows as a context limit, or a plain 400 (some services
+// say it in other words).
+func tooLong(err error) bool {
+	c := llm.Code(err)
+	return c == llm.CodeContextLength || c == llm.CodeBadRequest
+}
+
+func (v *conversation) get() []llm.Message {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.turns)
+}
+
+// add keeps a batch's message and answer; an empty answer is an empty
+// array, the turn a batch with nothing to fix would get.
+func (v *conversation) add(asked llm.Message, answer string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.turns = append(v.turns, asked, llm.Message{Role: llm.Assistant, Content: cmp.Or(strings.TrimSpace(answer), "[]")})
+}
+
+// batches groups the lines with text into requests as a dictation groups
+// its sentences into parts (compose.Batches): of at most the dictation's
+// part size in words (settings.CleanTuning.PartWords), a longer line alone.
 func (c *corrector) batches(segs []store.MeetingSegment) [][]store.MeetingSegment {
-	return correctionBatchesOf(segs, settings.Or(c.tuning.CorrectBatchLines, correctBatchLines), settings.Or(c.tuning.CorrectBatchRunes, correctBatchRunes))
+	var lines []store.MeetingSegment
+	var sizes []int
+	for _, s := range segs {
+		if strings.TrimSpace(s.Text) != "" {
+			lines, sizes = append(lines, s), append(sizes, compose.Words(s.Text))
+		}
+	}
+	var out [][]store.MeetingSegment
+	for _, k := range compose.Batches(sizes, settings.Or(c.clean.PartWords, compose.PieceWords)) {
+		out, lines = append(out, lines[:k]), lines[k:]
+	}
+	return out
 }
 
 // batch asks for one batch; it returns the corrected text by segment
@@ -229,29 +213,35 @@ func (c *corrector) batch(ctx context.Context, batch []store.MeetingSegment) (ma
 	if effort := c.tuning.CorrectThinking; effort != "" {
 		thinking = &llm.Thinking{Mode: llm.ThinkEffort, Effort: effort, Cap: true}
 	}
-	ask := llm.Message{Role: llm.User, Content: string(user)}
-	msgs := append([]llm.Message{{Role: llm.System, Content: correctSystem(tc, text.String(), style)}}, c.turns...)
+	// Each batch on its own, not as turns of one conversation as a
+	// dictation's parts go (behavior.md 5.31c). The system prompt is the
+	// same from batch to batch, so the service's prompt cache keeps it.
+	system, glossary := correctSystem(tc, text.String(), style)
+	msgs := []llm.Message{{Role: llm.System, Content: system}, {Role: llm.User, Content: glossary + string(user)}}
 	start := c.now()
-	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: append(msgs, ask)})
+	resp, err := chat.Chat(ctx, llm.Request{Temperature: &zero, Thinking: thinking, Messages: msgs})
+	took := c.now().Sub(start).Round(time.Millisecond)
+	var got map[int]string
+	if err == nil {
+		got = parseCorrection(resp.Text, batch)
+	}
 	if c.log != nil {
-		c.log(fmt.Sprintf("correction batch of %d lines (%d earlier turns, thinking %s): %d output tokens, %v in all, failed %t",
-			len(batch), len(c.turns)/2, thinking.Effort, resp.Usage.CompletionTokens, c.now().Sub(start).Round(time.Millisecond), err != nil))
+		// Lines answered shows an answer the JSON parse lost; cached shows the system prompt reused;
+		// thinking is what went out, which the user's settings may have lowered.
+		c.log(fmt.Sprintf("correction batch of %d lines (thinking %s): %d lines answered, %d output tokens, %v in all (%d prompt, %d cached), failed %t",
+			len(batch), cmp.Or(resp.Effort, "default"), len(got), resp.Usage.CompletionTokens, took, resp.Usage.PromptTokens, resp.Usage.CachedTokens, err != nil))
 	}
 	if err != nil {
 		return nil, err
 	}
-	got := parseCorrection(resp.Text, batch)
-	// An empty answer is no turn (the Messages API refuses one), and only the
-	// last correctTurnsKept batches go along, so the input stays bounded.
-	if c.tuning.CorrectTurns && strings.TrimSpace(resp.Text) != "" && len(got) > 0 {
-		c.turns = append(c.turns, ask, llm.Message{Role: llm.Assistant, Content: resp.Text})
-		c.turns = c.turns[max(0, len(c.turns)-2*correctTurnsKept):]
-	}
 	return got, nil
 }
 
-// correctSystem is the system prompt: the rules, then the user's context.
-func correctSystem(tc TranscriptContext, text, style string) string {
+// correctSystem is the system prompt: the rules, then the user's context;
+// and what opens a batch's user message. A dictionary too large to send
+// whole sends the terms text mentions there, as dictation does, so the
+// system prompt is the same for every batch.
+func correctSystem(tc TranscriptContext, text, style string) (string, string) {
 	prompt := correctPrompt
 	if style = strings.TrimSpace(style); style != "" {
 		prompt = correctionRequest + "\n\n" + style + "\n\n" + correctionResponse
@@ -260,13 +250,17 @@ func correctSystem(tc TranscriptContext, text, style string) string {
 	if s := strings.TrimSpace(tc.Speech); s != "" {
 		parts = append(parts, "What the meeting is about, in the user's words:\n"+s)
 	}
-	if g := compose.Glossary(tc.Terms, text, compose.English); g != "" {
+	var user string
+	if g := compose.Glossary(tc.Terms, "", compose.English); g != "" { // the whole dictionary: it is small
 		parts = append(parts, "Glossary:\n"+g)
+	} else if g := compose.Glossary(tc.Terms, text, compose.English); g != "" {
+		parts = append(parts, correctionGlossaryUser)
+		user = "Glossary of the terms in these lines:\n" + g + "\n\n"
 	}
 	if n := strings.TrimSpace(tc.Notes); n != "" {
 		parts = append(parts, "The user's dictionary notes:\n"+n)
 	}
-	return strings.Join(parts, "\n\n")
+	return strings.Join(parts, "\n\n"), user
 }
 
 // parseCorrection reads the answer's array (bare or in a code fence);
@@ -287,6 +281,9 @@ func parseCorrection(raw string, batch []store.MeetingSegment) map[int]string {
 	}
 	for _, l := range lines {
 		if t := strings.TrimSpace(l.Text); t != "" && asked[l.I] {
+			if !hasWords(t) {
+				t = "" // every word was a filler ("嗯" → "。"): the line goes
+			}
 			out[l.I] = t
 		}
 	}

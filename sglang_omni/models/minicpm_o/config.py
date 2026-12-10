@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from pydantic import Field
 
@@ -216,7 +216,8 @@ def speech_stages() -> list[StageConfig]:
         # note (MayDomine): each engine requires a separate process-global TP group.
         talker_stage(gpu=0, process="talker"),
         # note (zhaochenyang20): sharing a CUDA context lets the stage streams overlap.
-        code2wav_stage(gpu=0, process="talker"),
+        # note (0xtoward): under MPS, its own process keeps vocoding off the talker's GIL.
+        code2wav_stage(gpu=0, process="code2wav"),
     ]
 
 
@@ -253,6 +254,7 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
 
     terminal_stages_fn: str | None = f"{PKG}.routing.resolve_terminal_stages"
     stages: list[StageConfig] = Field(default_factory=speech_stages)
+    mps: Literal["off", "on", "auto"] = "auto"
 
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, bool]:
         if stage_name in (THINKER_STAGE, "preprocessing"):
@@ -260,6 +262,18 @@ class MiniCPMOSpeechPipelineConfig(MiniCPMOPipelineConfig):
         else:
             pass
         return {}
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        # note (ratish): this module loads without the serving stack; the platform comes with it.
+        from sglang_omni.platforms import current_platform
+
+        env_defaults = super().resolved_stage_env_defaults(stage_name)
+        if stage_name == "talker" and current_platform.is_cuda():
+            # note (ratish): a graph load whose batch and token count are not padded skips the reset pass over its input slots, and its dense integer inputs copy in one launch.
+            env_defaults.setdefault("SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH", "1")
+        else:
+            pass
+        return env_defaults
 
 
 EntryClass = MiniCPMOSpeechPipelineConfig
