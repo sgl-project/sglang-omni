@@ -15,11 +15,13 @@ from transformers.models.cohere_asr.feature_extraction_cohere_asr import (
 )
 
 from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
+from sglang_omni.models.cohere_asr_v2.host_log_mel import HostLogMelExtractor
 from sglang_omni.models.cohere_asr_v2.request_builders import (
     CohereAsrV2RequestData,
     CohereAsrV2StreamOutputBuilder,
     make_cohere_asr_v2_scheduler_adapters,
 )
+from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
 from sglang_omni.serve.openai_errors import is_bad_request_error
@@ -133,6 +135,88 @@ def test_request_drops_the_frame_the_feature_extractor_masks() -> None:
     )
     item = request_builder(payload).req.multimodal_inputs.mm_items[0]
     assert item.feature.shape[1] == int(extracted["attention_mask"].sum())
+
+
+def extractor_features(waveform: np.ndarray) -> torch.Tensor:
+    """The feature extractor's masked frames, which the request builder used to send."""
+    extracted = CohereAsrFeatureExtractor(max_audio_clip_s=35, overlap_chunk_second=5)(
+        waveform,
+        sampling_rate=SAMPLE_RATE,
+        return_tensors="pt",
+        return_attention_mask=True,
+    )
+    return extracted["input_features"][:, : int(extracted["attention_mask"].sum())]
+
+
+def assert_same_bits(actual: torch.Tensor, expected: torch.Tensor) -> None:
+    """Exact equality that also holds for NaN, which a one-frame clip's zero variance gives."""
+    assert actual.dtype == expected.dtype == torch.float32
+    assert actual.shape == expected.shape
+    assert torch.equal(
+        actual.contiguous().view(torch.int32), expected.contiguous().view(torch.int32)
+    )
+
+
+def int16_noise(num_samples: int) -> np.ndarray:
+    noise = np.random.default_rng(num_samples).standard_normal(num_samples)
+    return (3000 * noise).clip(-32768, 32767).astype(np.int16)
+
+
+@pytest.mark.parametrize(
+    "num_samples",
+    [0, 1, 159, 160, 8000, 80000, 478400, 480000],
+    ids=lambda n: f"{n}samples",
+)
+def test_host_log_mel_matches_the_feature_extractor_bit_for_bit(
+    num_samples: int,
+) -> None:
+    """Empty, single-sample and one-frame clips too; the caller's waveform keeps its values."""
+    waveform = int16_noise(num_samples).astype(np.float32) / 32768.0
+    original = waveform.copy()
+    log_mel = HostLogMelExtractor(
+        CohereAsrFeatureExtractor(max_audio_clip_s=35, overlap_chunk_second=5)
+    )
+    assert_same_bits(log_mel(waveform), extractor_features(waveform))
+    assert np.array_equal(waveform, original)
+
+
+@pytest.mark.parametrize("source_rate", [8000, 16000, 24000, 44100])
+@pytest.mark.parametrize("seconds", [0.0, 0.5, 5.0, 29.9, 30.0])
+def test_request_features_match_the_feature_extractor_bit_for_bit(
+    source_rate: int, seconds: float
+) -> None:
+    """int16 WAVs resampled to the model rate; 0 s stands for one sample, as an empty WAV does not decode."""
+    buffer = io.BytesIO()
+    soundfile.write(
+        buffer,
+        int16_noise(max(1, round(seconds * source_rate))),
+        source_rate,
+        format="WAV",
+        subtype="PCM_16",
+    )
+    payload = StagePayload(
+        request_id="req-1",
+        request=OmniRequest(inputs={"audio_bytes": buffer.getvalue()}, params={}),
+        data={},
+    )
+    waveform = prepare_audio(
+        payload, source_name="Cohere ASR v2", target_sample_rate=SAMPLE_RATE
+    ).waveform
+    expected = extractor_features(waveform)
+    encoder_frames = int(
+        encoder_output_lengths(
+            tiny_config().encoder_config, torch.tensor([expected.shape[1]])
+        )[0]
+    )
+    request_builder, _ = adapters()
+    data = request_builder(payload)
+    item = data.req.multimodal_inputs.mm_items[0]
+    assert_same_bits(item.feature, expected)
+    assert item.model_specific_data["num_audio_tokens"] == encoder_frames
+    assert data.req.multimodal_inputs.num_image_tokens == encoder_frames
+    assert data.input_ids.tolist() == (
+        [tiny_config().pad_token_id] * encoder_frames + data.prompt_token_ids
+    )
 
 
 @pytest.mark.parametrize(
