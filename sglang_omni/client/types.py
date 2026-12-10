@@ -132,6 +132,8 @@ class SamplingParams:
     stop_token_ids: list[int] = field(default_factory=list)
     seed: int | None = None
     max_new_tokens: int | None = None
+    # note (zheyuan-lin): last, so a positional caller keeps the slots it already had.
+    presence_penalty: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         # note (ratish): a field the caller left unset stays out, so the stage
@@ -145,6 +147,7 @@ class SamplingParams:
             "repetition_penalty": self.repetition_penalty,
             "seed": self.seed,
             "max_new_tokens": self.max_new_tokens,
+            "presence_penalty": self.presence_penalty,
         }
         return {
             **{name: value for name, value in values.items() if value is not None},
