@@ -48,6 +48,8 @@ def test_stage_factory_metrics_labels(
     custom_labels = {"team": "audio"}
     if num_replicas > 1 and enable_metrics:
         custom_labels["stage_replica"] = "shared"
+    else:
+        pass
     config = apply_engine_writes(
         config,
         {
