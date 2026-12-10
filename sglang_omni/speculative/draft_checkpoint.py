@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Adapt speculators DSpark checkpoint metadata to the serving runtime."""
+"""Loadable temporary copies of draft checkpoints, and the DSpark one."""
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,15 +13,38 @@ from huggingface_hub import snapshot_download
 DRAFT_ARCHITECTURE = "ReducedVocabularyDSparkDraftModel"
 
 
+def resolve_draft_directory(draft_model_path: str, revision: str | None) -> str:
+    """The draft's local directory: the path itself, or its downloaded snapshot."""
+    if os.path.isdir(draft_model_path):
+        return draft_model_path
+    else:
+        return snapshot_download(draft_model_path, revision=revision)
+
+
+def write_draft_checkpoint(
+    source_directory: str,
+    draft_config: dict[str, object],
+    linked_file_names: list[str],
+    *,
+    prefix: str,
+) -> TemporaryDirectory[str]:
+    """Write a draft config beside links to source files; the caller releases the copy once loaded."""
+    draft_checkpoint = TemporaryDirectory(prefix=prefix)
+    with open(os.path.join(draft_checkpoint.name, "config.json"), "w") as config_file:
+        json.dump(draft_config, config_file, indent=2)
+    for file_name in linked_file_names:
+        os.symlink(
+            os.path.realpath(os.path.join(source_directory, file_name)),
+            os.path.join(draft_checkpoint.name, file_name),
+        )
+    return draft_checkpoint
+
+
 def materialize_draft_checkpoint(
     draft_model_path: str, revision: str | None
 ) -> TemporaryDirectory[str]:
     """Flatten a speculators DSpark config and retain its checkpoint-local heads."""
-    source_directory = Path(draft_model_path)
-    if not source_directory.is_dir():
-        source_directory = Path(snapshot_download(draft_model_path, revision=revision))
-    else:
-        pass
+    source_directory = Path(resolve_draft_directory(draft_model_path, revision))
     source_config = json.loads((source_directory / "config.json").read_text())
     draft_config = {
         **source_config["transformer_layer_config"],
@@ -43,9 +67,9 @@ def materialize_draft_checkpoint(
             "block_size": source_config["block_size"],
         },
     }
-    draft_checkpoint = TemporaryDirectory(prefix="dspark-draft-")
-    draft_directory = Path(draft_checkpoint.name)
-    (draft_directory / "config.json").write_text(json.dumps(draft_config, indent=2))
-    for source_file in source_directory.glob("*.safetensors*"):
-        (draft_directory / source_file.name).symlink_to(source_file.resolve())
-    return draft_checkpoint
+    return write_draft_checkpoint(
+        str(source_directory),
+        draft_config,
+        [source_file.name for source_file in source_directory.glob("*.safetensors*")],
+        prefix="dspark-draft-",
+    )
