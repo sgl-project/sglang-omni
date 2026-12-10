@@ -40,6 +40,7 @@ DEFAULT_CONTEXT_LENGTH = 32_768
 PROMPT_CUDA_GRAPH_MAX_POSITIONS = 2048
 # Measured on an Arc Pro B60: 9.92 GiB of weights on a 23.91 GiB card, where SGLang's automatic fraction scales its activation reserve from max_prefill_tokens, resolves to -0.128 and leaves the KV cache nothing. A stage default, so a configured fraction still replaces it.
 XPU_MEM_FRACTION_STATIC = 0.85
+NVFP4_GROUP_SIZE = 16
 
 
 class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
@@ -89,6 +90,55 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             "dtype": haru_config["dtype"],
             "haru_config": haru_config,
         }
+        quantization_config = haru_config.get("quantization_config")
+        if quantization_config is None:
+            pass
+        elif "quantized_modules" not in quantization_config:
+            backbone_config["quantization_config"] = dict(quantization_config)
+        else:
+            quant_method = quantization_config.get("quant_method")
+            quant_algorithm = quantization_config.get("quant_algo")
+            quantized_modules = quantization_config["quantized_modules"]
+            kv_cache_quant_algorithm = quantization_config.get("kv_cache_quant_algo")
+            if (
+                quant_method != "modelopt"
+                or quant_algorithm != "NVFP4"
+                or not quantized_modules
+                or not all(
+                    ".mlp.experts." in module_pattern
+                    for module_pattern in quantized_modules
+                )
+            ):
+                raise ValueError(
+                    f"Unsupported Haru quantization config: "
+                    f"quant_method={quant_method!r}, "
+                    f"quant_algo={quant_algorithm!r}, "
+                    f"quantized_modules={quantized_modules!r}"
+                )
+            elif kv_cache_quant_algorithm is not None:
+                raise ValueError(
+                    f"Unsupported Haru KV cache quantization: "
+                    f"{kv_cache_quant_algorithm!r}"
+                )
+            else:
+                # note (YzXiao101): SGLang ignores quantized_modules, so experts-only NVFP4 is translated to ModelOpt MIXED_PRECISION under the lm prefix.
+                expert_quantization_recipe = {
+                    "quant_algo": "NVFP4",
+                    "group_size": quantization_config.get(
+                        "group_size", NVFP4_GROUP_SIZE
+                    ),
+                }
+                backbone_config["quantization_config"] = {
+                    "quant_method": "modelopt",
+                    "quant_algo": "MIXED_PRECISION",
+                    "kv_cache_quant_algo": None,
+                    "quantized_layers": {
+                        f"lm.layers.{layer_index}.mlp.experts.0.gate_proj": (
+                            expert_quantization_recipe
+                        )
+                        for layer_index in range(haru_config["lm"]["num_hidden_layers"])
+                    },
+                }
         shim = Path(tempfile.mkdtemp(prefix="sglang-omni-haru-"))
         atexit.register(shutil.rmtree, shim, ignore_errors=True)
         index_file = self.source_directory / "model.safetensors.index.json"

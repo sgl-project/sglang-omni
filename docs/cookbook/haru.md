@@ -6,6 +6,7 @@
 |---|---|---|
 | [`higurashi-ai/Haru-4B`](https://huggingface.co/higurashi-ai/Haru-4B) | Qwen3.5-4B (dense) | 1 CUDA GPU |
 | [`higurashi-ai/Haru-122B-A10B-Preview`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) | Continually pretrained from `Qwen/Qwen3.5-122B-A10B` (122B total, 10B active) | 4 × 80 GB CUDA GPUs (`tp_size: 4`; ~247 GB bf16 checkpoint) |
+| [`higurashi-ai/Haru-122B-A10B-Preview-NVFP4`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-NVFP4) | Same backbone with NVFP4 routed experts | 1 × 141 GB H200 (`tp_size: 1`; ~75 GB checkpoint) |
 
 The model weights are released under the Apache-2.0 license, and the audio codec parameters come from [microsoft/VibeVoice](https://github.com/microsoft/VibeVoice) (MIT).
 
@@ -35,6 +36,12 @@ Haru-122B-A10B-Preview on four 80 GB CUDA GPUs with tensor parallelism (`example
 
 ```bash
 sgl-omni serve --config examples/haru/session_122b_h100.yaml --model-path higurashi-ai/Haru-122B-A10B-Preview --enable-realtime --port 8000
+```
+
+Haru-122B-A10B-Preview-NVFP4 on one 141 GB H200 (no YAML config needed; ~75 GB of weights fit under the default memory fraction):
+
+```bash
+sgl-omni serve --model-path higurashi-ai/Haru-122B-A10B-Preview-NVFP4 --enable-realtime --port 8000
 ```
 
 `--enable-realtime` is required because Haru serves only `/v1/realtime`. `--model-path` also accepts a local checkpoint directory containing `config.json`, `tokenizer.json`, and `model.safetensors` (or `model.safetensors.index.json` with its weight shards). On four 80 GB H100s, each rank holds about 59 GB of weights alongside the codec, MeanFlow head, and audio projectors; `mem_fraction_static: 0.85` leaves about 6 GB per rank for session caches and 12 GB to run.
@@ -117,20 +124,22 @@ Server-side pipeline settings are passed as CLI flags to `sgl-omni serve` or set
 - **Research preview behavior.** Haru-122B-A10B-Preview is a research preview and Haru-4B is a pretrained base model. Output depends strongly on the character card (`instructions`) and voice reference (`reference_audio`), and the model can stay silent in some conversations.
 - **Realtime-only endpoint.** Haru serves `/v1/realtime` only; `/v1/chat/completions` and `/v1/audio/speech` are not supported.
 - **CUDA or Intel XPU.** Requires NVIDIA CUDA or Intel XPU without pipeline or expert parallelism (`pp_size == 1`, `ep_size == 1`). Only Haru-4B is validated on XPU; see [Haru on Intel XPU](../other_platforms/installation_xpu.md#haru-full-duplex-speech-to-speech-single-xpu).
+- **NVFP4 on Hopper.** On H200, `Haru-122B-A10B-Preview-NVFP4` runs through SGLang's Marlin W4A16 MoE kernels. The first launch takes about 10 minutes to compile and cache the kernels; subsequent starts reuse the cache. Because Marlin uses atomic adds, repeated seeded sessions are not bit-exact and greedy outputs can diverge slightly.
 - **Reference audio limits.** `session.sglang.reference_audio` (or its alias `session.sglang.tts_reference_audio`; passing both is rejected) must be a nonempty PCM16 WAV, 8–48 kHz, mono or stereo, at most **30 seconds** and **1 MiB**. Haru ships without voice clips; only use voices you have the right to use.
 - **Session state and context.** Each session holds at most **32,768** positions (about 70 minutes minus prompt at 7.5 Hz) and closes with `context_exhausted` when full. `instructions`, `reference_audio`, and `sampling` are fixed after the first `session.update`, and `conversation.item.truncate` is not supported.
 
 ## Next steps
 
-Protocol details, close codes, and the browser playground are documented in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-haru). For model cards, character-card templates, and upstream details, see [higurashi-ai/Haru-122B-A10B-Preview](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview), [higurashi-ai/Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B), and [higurashi-ai/Haru](https://github.com/higurashi-ai/Haru).
+Protocol details, close codes, and the browser playground are documented in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-haru). For model cards, character-card templates, and upstream details, see [higurashi-ai/Haru-122B-A10B-Preview](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview), [higurashi-ai/Haru-122B-A10B-Preview-NVFP4](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-NVFP4), [higurashi-ai/Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B), and [higurashi-ai/Haru](https://github.com/higurashi-ai/Haru).
 
 ## Benchmark results
 
-Measured on an 8×H100 80 GB node (Haru-122B-A10B-Preview with `tp_size: 4` and `mem_fraction_static: 0.85`; Haru-4B on one H100 80 GB), against the **133 ms** (7.5 Hz) frame budget:
+Measured on 8×H100 80 GB and H200 141 GB nodes (Haru-122B-A10B-Preview with `tp_size: 4` and `mem_fraction_static: 0.85`; Haru-122B-A10B-Preview-NVFP4 on one H200 with `--max_sessions 48`; Haru-4B on one H100 80 GB), against the **133 ms** (7.5 Hz) frame budget:
 
 | Model | GPUs | Per-frame latency p50 | Max concurrent (0 frames > 133 ms) | Steady-state p99 at max |
 |---|---|---:|---:|---:|
 | Haru-4B | 1 × H100 80 GB | 9.8 ms | - | - |
 | Haru-122B-A10B-Preview | 4 × H100 80 GB (TP=4) | 13.5 ms | 24 | 55 ms |
+| Haru-122B-A10B-Preview-NVFP4 | 1 × H200 141 GB (TP=1) | 13.5 ms | 40 | 81 ms |
 
-Concurrency for Haru-122B-A10B-Preview was measured with 40 s conversations joining 1 s apart: up to 24 concurrent conversations completed with zero frames over 133 ms including while new sessions joined, with steady-state p99 per-frame latency of 55 ms at 24.
+Concurrency for Haru-122B-A10B-Preview was measured with 40 s conversations joining 1 s apart: up to 24 concurrent conversations completed with zero frames over 133 ms including while new sessions joined, with steady-state p99 per-frame latency of 55 ms at 24. On 1 × H200, Haru-122B-A10B-Preview-NVFP4 was measured with 56 s conversations joining 1 s apart: up to 40 concurrent conversations completed with zero frames over 133 ms including joins, with steady-state p99 per-frame latency of 81 ms at 40.
