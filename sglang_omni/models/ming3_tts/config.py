@@ -23,7 +23,6 @@ from sglang_omni.utils.hf import try_resolve_ming3_dense_tts
 PACKAGE = "sglang_omni.models.ming3_tts"
 MAX_SEQUENCE_LENGTH = 4096
 MAX_RUNNING_REQUESTS = 32
-# A fraction of host RAM would hand the KV pool a share of the whole machine.
 CPU_KV_CACHE_BYTES = 2 * 1024**3
 
 

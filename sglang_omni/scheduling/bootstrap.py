@@ -36,7 +36,6 @@ from sglang_omni.vendor.sglang.server_args import override_server_args
 
 logger = logging.getLogger(__name__)
 
-# One group of cores per rank, separated by a vertical bar.
 CPU_OMP_THREADS_BIND = "SGLANG_CPU_OMP_THREADS_BIND"
 
 
@@ -143,6 +142,12 @@ def create_sglang_infrastructure(
     that sets supports_speculative_decoding gets the draft worker
     (speculative_worker_class, else the algorithm's own) attached to its model
     worker, sharing its request and KV allocators; any other stage is refused.
+
+    A CPU engine leaves this thread on the first core of the rank SGLang bound
+    it to, which every thread the stage starts next would inherit, so the thread
+    goes back to the cores that rank was assigned, never past the mask the stage
+    started with, and the intra-op thread count is capped to them because the
+    count derived for the whole host oversubscribes them.
     """
     # ModelWorker publishes server_args as the process-wide runtime context
     # once its pre-publish declarations are made; publishing again would
@@ -208,7 +213,6 @@ def create_sglang_infrastructure(
         tp_rank=tp_rank,
     )
     if stage_cpu_ids is not None and os.sched_getaffinity(0) != stage_cpu_ids:
-        # Every thread the stage starts next inherits this thread's one core.
         bind_groups = os.environ.get(CPU_OMP_THREADS_BIND, "all")
         rank_groups = (
             get_cpu_ids_by_node() if bind_groups == "all" else bind_groups.split("|")
@@ -220,7 +224,6 @@ def create_sglang_infrastructure(
         )
         os.sched_setaffinity(0, rank_cpu_ids or stage_cpu_ids)
         if rank_cpu_ids and torch.get_num_threads() > len(rank_cpu_ids):
-            # A count derived for the whole host oversubscribes these cores.
             torch.set_num_threads(len(rank_cpu_ids))
         else:
             pass

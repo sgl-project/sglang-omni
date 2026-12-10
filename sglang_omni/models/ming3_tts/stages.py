@@ -728,7 +728,6 @@ def create_tts_engine_executor(
         )
 
     device_module = torch.get_device_module(resolved_device)
-    # A None stream makes the scope in build_result a no-op.
     if has_device_streams(resolved_device):
         result_stream = device_module.Stream(device=resolved_device)
     else:
