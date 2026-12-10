@@ -96,14 +96,7 @@ def tiny_model(prime: bool = True) -> LiveActModel:
         )
 
     model.audio_features = audio_features
-    model.first_state = LiveActState(
-        generator_state=torch.Generator().manual_seed(SEED).get_state(), first=True
-    )
-    model.primed = False
-    if prime:
-        model.prime(np.zeros(1, dtype=np.float32))
-    else:
-        pass
+    model.prime = prime
     return model
 
 
@@ -118,7 +111,7 @@ def cpu_autocast(monkeypatch) -> None:
 def render_chunks(
     model: LiveActModel, speeches: list[np.ndarray]
 ) -> tuple[list[LiveActState], list[torch.Tensor]]:
-    states = [model.first_state]
+    states = [model.first_state(SEED)]
     videos = []
     for speech in speeches:
         state, video = model.render(states[-1], speech)
@@ -148,7 +141,7 @@ def test_a_chunk_rendered_again_from_its_state_draws_its_noise(monkeypatch):
 
 @pytest.mark.parametrize("prime", [True, False])
 def test_a_session_starts_over_from_the_first_state(monkeypatch, prime):
-    """A Session's first chunk restores the primed memory and decoder cache, or runs block 0 again unprimed, so a new Session's chunks repeat the first Session's whatever the caches held."""
+    """A Session runs block 0 again, at its open primed or on its first chunk unprimed, so a new Session's chunks repeat the first Session's whatever the caches held."""
     cpu_autocast(monkeypatch)
     model = tiny_model(prime)
     speeches = [np.full(1, value, dtype=np.float32) for value in (0.1, 0.2, 0.3)]
@@ -162,7 +155,7 @@ def test_a_session_starts_over_from_the_first_state(monkeypatch, prime):
 
 @pytest.mark.parametrize("prime", [True, False])
 def test_an_unprimed_session_runs_block_0_on_its_first_chunk(monkeypatch, prime):
-    """Primed, every chunk runs one block; unprimed, a Session's first chunk runs block 0 before its own, as the authors' pipeline does."""
+    """Primed, a Session's open runs block 0 and every chunk one block; unprimed, a Session's first chunk runs block 0 before its own, as the authors' pipeline does."""
     cpu_autocast(monkeypatch)
     model = tiny_model(prime)
     model.forward = lambda latent, *args, **kwargs: torch.zeros_like(latent)
@@ -174,9 +167,11 @@ def test_an_unprimed_session_runs_block_0_on_its_first_chunk(monkeypatch, prime)
         lambda block, *args, **kwargs: blocks.append(block)
         or run_block(block, *args, **kwargs),
     )
-    speeches = [np.full(1, value, dtype=np.float32) for value in (0.1, 0.2)]
-    render_chunks(model, speeches)
-    assert blocks == ([1, 1] if prime else [0, 1, 1])
+    state = model.first_state(SEED)
+    assert blocks == ([0] if prime else [])
+    for speech in (0.1, 0.2):
+        state, _ = model.render(state, np.full(1, speech, dtype=np.float32))
+    assert blocks == [0, 1, 1]
 
 
 def test_a_portrait_stored_on_its_side_is_turned_upright():

@@ -28,7 +28,6 @@ from sglang_omni.models.liveact.fp8_kernels import quantize_linears, supports_fp
 from sglang_omni.models.liveact.node import CHUNK_FRAMES, FPS, LOOKAHEAD_FRAMES
 from sglang_omni.models.liveact.tempo import tempo
 from sglang_omni.models.liveact.transformer import (
-    KEPT_MEMORY_LATENTS,
     MEMORY_LATENTS,
     PATCH_SIZE,
     LiveActTransformer,
@@ -54,6 +53,7 @@ AUDIO_GAIN = 3.0
 VAE_STRIDE = (4, 8, 8)
 BLOCK_LATENTS = CHUNK_FRAMES // VAE_STRIDE[0]
 WINDOW_FRAMES = (MEMORY_LATENTS + BLOCK_LATENTS - 1) * VAE_STRIDE[0] + 1
+WINDOW_SAMPLES = (WINDOW_FRAMES + LOOKAHEAD_FRAMES) * (SAMPLE_RATE_HZ // FPS)
 TIMESTEPS = (1000.0, 937.5, 833.33333333, 0.0)
 AUDIO_STEPS = (1, 2)
 SEED = 42
@@ -94,8 +94,10 @@ class LiveActModel:
         prompt: str,
         group: dist.ProcessGroup | None = None,
         fp8: bool = True,
+        prime: bool = True,
     ) -> None:
         self.device = device
+        self.prime = prime
         self.width = width
         self.height = height
         snapshot = Path(
@@ -240,14 +242,6 @@ class LiveActModel:
             )
             mask[:, :, 0] = 1
             self.condition = torch.concat([mask, latents], dim=1)[0]
-        # Note (Junnan Li): A Session starts from the seed, as the authors' pipeline does.
-        self.first_state = LiveActState(
-            generator_state=torch.Generator(device).manual_seed(SEED).get_state(),
-            first=True,
-        )
-        self.primed = False
-        self.primed_memory: list[torch.Tensor] = []
-        self.primed_decoder_cache: tuple[torch.Tensor | str | None, ...] = ()
 
     def compile(self) -> None:
         self.forward = torch.compile(self.transformer)
@@ -325,46 +319,31 @@ class LiveActModel:
         video = self.decoder.decode(latent, block == 0)
         return video if self.transformer.rank == 0 else None
 
-    def memory(self) -> list[torch.Tensor]:
-        # Note (Junnan Li): Only block 0 writes the memory's first frames, and it runs once, at priming, so a Session's first chunk restores the rest.
-        start = KEPT_MEMORY_LATENTS * self.frame_tokens
-        end = MEMORY_LATENTS * self.frame_tokens
-        return [
-            tensor[:, start:end]
-            for layers in self.cache.values()
-            for names in layers.values()
-            for tensor in names.values()
-        ]
-
     @torch.no_grad()
-    def prime(self, silence: np.ndarray) -> None:
-        # Note (Junnan Li): block 0 runs once, on silence, and every Session starts from its caches, as the authors' real-time demo does, so a first chunk runs one block.
-        self.generator.manual_seed(SEED)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            self.run_block(0, self.audio_features(silence), update_cache=False)
-        self.primed_memory = [tensor.clone() for tensor in self.memory()]
-        self.primed_decoder_cache = tuple(self.decoder.cache)
-        self.primed = True
-        self.first_state = LiveActState(
-            generator_state=self.generator.get_state(), first=True
-        )
+    def first_state(self, seed: int) -> LiveActState:
+        """The state a Session's first chunk renders from, its noise drawn from seed."""
+        self.generator.manual_seed(seed)
+        # Note (Junnan Li): Primed, block 0 runs here on silence, when the Session opens, so its first chunk runs one block; the authors run it on a task's first speech, as an unprimed Session's first chunk does.
+        if self.prime:
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                self.run_block(
+                    0,
+                    self.audio_features(np.zeros(WINDOW_SAMPLES, dtype=np.float32)),
+                    update_cache=False,
+                )
+        else:
+            pass
+        return LiveActState(generator_state=self.generator.get_state(), first=True)
 
     @torch.no_grad()
     def render(
         self, state: LiveActState, speech: np.ndarray
     ) -> tuple[LiveActState, torch.Tensor | None]:
-        if state.first and self.primed:
-            for tensor, primed in zip(self.memory(), self.primed_memory, strict=True):
-                tensor.copy_(primed)
-            # Note (Junnan Li): The decoder replaces its cache entries rather than writing into them, so the primed entries are kept without a copy.
-            self.decoder.cache = list(self.primed_decoder_cache)
-        else:
-            pass
         self.generator.set_state(state.generator_state)
         audio = self.audio_features(speech)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             # Note (Junnan Li): Unprimed, a Session's first chunk also runs block 0, which reads the portrait, and shows none of its frames.
-            if state.first and not self.primed:
+            if state.first and not self.prime:
                 self.run_block(0, audio, update_cache=False)
             else:
                 pass

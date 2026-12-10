@@ -169,13 +169,9 @@ def test_the_model_is_loaded_with_the_stages_fp8_and_prime_options(
     class Model:
         def __init__(self, device, image, **kwargs) -> None:
             self.kwargs = kwargs
-            self.primed = False
 
         def compile(self) -> None:
             pass
-
-        def prime(self, silence: np.ndarray) -> None:
-            self.primed = True
 
     monkeypatch.setattr(renderer, "LiveActModel", Model)
     image = tmp_path / "portrait.png"
@@ -184,4 +180,4 @@ def test_the_model_is_loaded_with_the_stages_fp8_and_prime_options(
         torch.device("cpu"), None, str(image), 64, 64, "prompt", fp8, prime
     )
     assert model.kwargs["fp8"] is fp8
-    assert model.primed is prime
+    assert model.kwargs["prime"] is prime
