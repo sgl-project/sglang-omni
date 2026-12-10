@@ -3428,7 +3428,17 @@ class Stage:
         else:
             pass
         completed_gen = self.completed_requests.get(request_id)
-        if completed_gen is not None and generation > 0 and generation < completed_gen:
+        if completed_gen is not None and generation < completed_gen:
+            if generation == 0:
+                logger.warning(
+                    "Stage %s: dropping untagged payload (generation=0) for %s "
+                    "after generation %d completed",
+                    self.name,
+                    request_id,
+                    completed_gen,
+                )
+            else:
+                pass
             return True
         else:
             pass

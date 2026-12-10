@@ -1531,7 +1531,8 @@ def build_bare_omni_cache_scheduler(
     scheduler.previous_pending_decode = None
     scheduler.request_admission_lock = threading.Lock()
     scheduler.pending_request_builds = {}
-    scheduler.aborted_request_build_futures = {}
+    scheduler.aborted_build_futures = {}
+    scheduler.aborted_completion_futures = {}
     scheduler.early_request_builds = False
     scheduler.early_request_build_futures = {}
     scheduler.early_request_build_declined_ids = set()
@@ -1932,7 +1933,8 @@ def test_tp_collect_admin_results_skips_stale_op_id() -> None:
     [
         ((False, "RuntimeError: same"), False, "failed"),
         ((True, None), True, "partial_failure"),
-        ((False, "RuntimeError: other"), True, "partial_failure"),
+        ((False, "RuntimeError: rank 1 detail"), False, "failed"),
+        ((False, "ValueError: other"), True, "partial_failure"),
     ],
 )
 def test_tp_flush_only_terminates_worker_when_ranks_diverge(
@@ -2227,7 +2229,8 @@ def test_omni_scheduler_flush_refuses_aborted_running_request_build() -> None:
         early_fut.result(timeout=5)
 
     assert scheduler.has_pending_cache_writes() is False
-    assert not scheduler.aborted_request_build_futures
+    assert not scheduler.aborted_build_futures
+    assert not scheduler.aborted_completion_futures
     assert cache.get("pending") == b"late-encode"
     assert cache.get("early") == b"late-encode"
     ok = scheduler.run_admin_action(ADMIN_FLUSH_CACHE, {})
@@ -2291,7 +2294,8 @@ def test_omni_scheduler_flush_refuses_aborted_deferred_admission() -> None:
     assert scheduler.run_admin_action(ADMIN_FLUSH_CACHE, {})["success"] is False
     chained_ready.finished = True
     assert scheduler.has_pending_cache_writes() is False
-    assert not scheduler.aborted_request_build_futures
+    assert not scheduler.aborted_build_futures
+    assert not scheduler.aborted_completion_futures
 
     # (c) inline admit_or_defer_built_request after concurrent abort still tracks ready without cancelling.
     late_ready: Future[None] = Future()
@@ -3099,6 +3103,21 @@ def test_late_old_generation_traffic_does_not_corrupt_reused_decode_or_flush() -
         )
         assert "req-1" not in decode_stage.aborted
         assert decode_control.completions == []
+
+        # An untagged (generation=0) payload after gen=2 completed must be dropped
+        # without clearing the tombstone or reopening active_requests.
+        await decode_stage.receive_local_payload(
+            "req-1",
+            "thinker",
+            StagePayload(
+                request_id="req-1",
+                request=OmniRequest(inputs="untagged"),
+                data={"round": 0},
+            ),
+            generation=0,
+        )
+        assert decode_stage.completed_requests["req-1"] == 2
+        assert "req-1" not in decode_stage.active_requests
 
     asyncio.run(run())
 

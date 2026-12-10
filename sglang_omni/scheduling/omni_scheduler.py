@@ -573,7 +573,8 @@ class OmniScheduler(Generic[RequestDataT]):
                 Future[RequestDataT | DeferredAdmission[RequestDataT]],
             ],
         ] = {}
-        self.aborted_request_build_futures: dict[int, CompletionFuture] = {}
+        self.aborted_build_futures: dict[int, Future[Any]] = {}
+        self.aborted_completion_futures: dict[int, CompletionFuture] = {}
         self.pending_request_admissions: dict[
             str, tuple[StagePayload, bool, DeferredAdmission[RequestDataT]]
         ] = {}
@@ -4445,10 +4446,10 @@ class OmniScheduler(Generic[RequestDataT]):
                 else:
                     pass
             else:
-                self.aborted_request_build_futures[id(future)] = future
+                self.aborted_build_futures[id(future)] = future
                 callback_targets.append(future)
         elif not future.done():
-            self.aborted_request_build_futures[id(future)] = future
+            self.aborted_completion_futures[id(future)] = future
         else:
             pass
 
@@ -4460,7 +4461,7 @@ class OmniScheduler(Generic[RequestDataT]):
         nested = self.extract_deferred_ready(future)
         callback_targets: list[Future[Any]] = []
         with self.request_admission_lock:
-            self.aborted_request_build_futures.pop(id(future), None)
+            self.aborted_build_futures.pop(id(future), None)
             if nested is not None:
                 self.track_aborted_future(nested, callback_targets, cancel_first=False)
             else:
@@ -4470,24 +4471,21 @@ class OmniScheduler(Generic[RequestDataT]):
     def has_pending_cache_writes(self) -> bool:
         """Report in-flight request builds and deferred admissions that can still write a cache."""
         with self.request_admission_lock:
-            done_non_futures = [
+            done_completions = [
                 fut_id
-                for fut_id, fut in self.aborted_request_build_futures.items()
-                if not isinstance(fut, Future) and fut.done()
+                for fut_id, fut in self.aborted_completion_futures.items()
+                if fut.done()
             ]
-            for fut_id in done_non_futures:
-                self.aborted_request_build_futures.pop(fut_id, None)
+            for fut_id in done_completions:
+                self.aborted_completion_futures.pop(fut_id, None)
             return bool(
                 self.pending_request_builds
                 or self.pending_request_admissions
                 or (self.early_request_builds and self.early_request_build_futures)
+                or self.aborted_completion_futures
                 or any(
-                    (not fut.done())
-                    or (
-                        isinstance(fut, Future)
-                        and self.extract_deferred_ready(fut) is not None
-                    )
-                    for fut in self.aborted_request_build_futures.values()
+                    (not fut.done()) or self.extract_deferred_ready(fut) is not None
+                    for fut in self.aborted_build_futures.values()
                 )
             )
 
@@ -4810,6 +4808,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 reset_errors = [
                     str(err) for _, err in gathered_resets if err is not None
                 ]
+                reset_error_types = [err.partition(":")[0] for err in reset_errors]
                 if all(reset_flags) and not reset_errors:
                     return {
                         "success": True,
@@ -4829,7 +4828,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 elif (
                     not any(reset_flags)
                     and len(reset_errors) == len(gathered_resets)
-                    and len(set(reset_errors)) == 1
+                    and len(set(reset_error_types)) == 1
                 ):
                     message = reset_errors[0]
                     return {
