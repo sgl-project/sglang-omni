@@ -79,6 +79,19 @@ def test_pipeline_coalesces_prefills_only_behind_pending_builds() -> None:
     assert typed_kwargs["prefill_coalesce_after_builds_during_decode"] is False
 
 
+def test_pipeline_prefills_through_breakable_cuda_graphs() -> None:
+    """The pipeline turns on breakable prefill graphs; the stage factory keeps them off."""
+    config = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    )
+    typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
+    assert typed_kwargs["enable_prefill_cuda_graph"] is True
+    factory_parameters = inspect.signature(
+        create_sglang_cohere_asr_v2_executor
+    ).parameters
+    assert factory_parameters["enable_prefill_cuda_graph"].default is False
+
+
 def test_native_clip_limit_matches_the_feature_extractor() -> None:
     """Chunks the route cuts must stay whole in the feature extractor (processor_config.json: 35 s, 5 s)."""
     feature_extractor = CohereAsrFeatureExtractor(
