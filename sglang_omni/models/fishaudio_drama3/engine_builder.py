@@ -365,6 +365,9 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
                 f"Drama 3 fused codebook head sampling: on for passes up to "
                 f"{MAX_FUSED_ROWS} rows"
             )
+        # SGLang checks attention coverage for the full local layer range before
+        # enabling breakable prefill graphs. Keep the final tower layer registered
+        # even if prefill only writes its KV cache for later decode steps.
         sglang_runner.extra_prefill_graph_attention_layers = list(model.tower_attention)
         sglang_runner.prefill_graph_runner_class = RequestIdPrefillCudaGraphRunner
         self.sglang_runner = sglang_runner
