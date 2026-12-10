@@ -126,40 +126,25 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
     --output-dir results/qwen3_omni_en --model qwen3-omni --port 8000
 
 # 4. Qwen3-Omni — MMSU (audio comprehension)
-python -m benchmarks.eval.benchmark_omni_mmsu \
-    --model qwen3-omni --port 8000 \
-    --modalities text+audio --max-samples 50
+python -m benchmarks run omni/mmsu --model qwen3-omni --max-samples 50
 
-# 5a. Qwen3-Omni — MMAU (audio comprehension)
-python -m benchmarks.eval.benchmark_omni_mmau \
-    --model qwen3-omni --port 8000 --max-samples 50
+# 5a. Qwen3-Omni — MMAU (audio comprehension, test_mini split)
+python -m benchmarks run omni/mmau --model qwen3-omni --max-samples 50
 
-# 5b. Qwen3-Omni — MMAR (audio reasoning)
-python -m benchmarks.eval.benchmark_omni_mmar \
-    --model qwen3-omni --port 8000 --max-samples 50
+# 5b. Qwen3-Omni — MMAR (audio reasoning), one category
+python -m benchmarks run omni/mmar --model qwen3-omni --max-samples 50 \
+    --subset "category=Signal Layer"
 
 # 6. Qwen3-Omni — MMMU (VLM accuracy, image input)
-python -m benchmarks.eval.benchmark_omni_mmmu \
-    --model qwen3-omni --port 8000 --max-samples 50 --max-concurrency 16
+python -m benchmarks run omni/mmmu --model qwen3-omni --max-samples 50 --concurrency 16
 
 # 7. Qwen3-Omni — Video-MME (video understanding)
-python -m benchmarks.eval.benchmark_omni_videomme \
-    --model qwen3-omni --port 8000 --max-samples 50
+python -m benchmarks run omni/videomme --model qwen3-omni --max-samples 50
 
-# 8a. Qwen3-Omni — Video-AMME (video + audio question understanding)
-python -m benchmarks.eval.benchmark_omni_videoamme \
-    --model qwen3-omni --port 8000 \
-    --repo-id zhaochenyang20/Video_AMME_ci \
-    --max-samples 50 --max-concurrency 16 \
+# 8. Qwen3-Omni — Video-AMME (video + audio question understanding)
+python -m benchmarks run omni/videoamme-ci-50 --model qwen3-omni \
+    --max-samples 50 --concurrency 16 \
     --video-fps 2 --video-max-frames 128 --video-max-pixels 401408
-
-# 8b. Qwen3-Omni — Video-AMME Talker (text + audio output)
-python -m benchmarks.eval.benchmark_omni_videoamme \
-    --model qwen3-omni --port 8000 \
-    --repo-id zhaochenyang20/Video_AMME_ci \
-    --max-samples 50 --max-concurrency 16 \
-    --video-fps 2 --video-max-frames 128 --video-max-pixels 401408 \
-    --enable-audio --asr-device cuda:0 --asr-concurrency 32
 
 # 9. SocialOmni — fixed-prefix speaker, turn-entry, and response evaluation
 python -m benchmarks.eval.benchmark_omni_socialomni \
@@ -194,18 +179,17 @@ python -m benchmarks.eval.benchmark_omni_seedtts \
 | `eval/benchmark_tts_seedtts.py` | TTS speed + WER (unified) | e.g. S2-Pro, Voxtral, Higgs TTS | `/v1/audio/speech` |
 | `eval/benchmark_tts_serving.py` | TTS serving contract | OpenAI-compatible TTS models | `/v1/audio/speech`, raw PCM streaming, WebSocket, voice and batch contracts |
 | `eval/benchmark_omni_seedtts.py` | TTS speed + WER (unified) | Qwen3-Omni, MiniCPM-o | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmsu.py` | MMSU (audio comprehension) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmau.py` | MMAU (audio comprehension) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmar.py` | MMAR (audio reasoning) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmmu.py` | MMMU (VLM accuracy + speed) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_videomme.py` | Video-MME (video understanding) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_videoamme.py` | Video-AMME (video + audio question understanding) | Qwen3-Omni | `/v1/chat/completions` |
+| `python -m benchmarks run omni/mmsu`, `omni/mmsu-ci-2000`, `omni/mmau`, `omni/mmar` | Audio comprehension and reasoning, multiple choice | Qwen3-Omni | `/v1/chat/completions` |
+| `python -m benchmarks run omni/mmmu`, `omni/mmmu-ci-50` | MMMU (VLM accuracy + speed) | Qwen3-Omni | `/v1/chat/completions` |
+| `python -m benchmarks run omni/videomme`, `omni/videomme-ci-50`, `omni/videoamme-ci-50` | Video-MME and Video-AMME (video, and video + audio question) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_socialomni.py` | SocialOmni fixed-prefix speaker, turn-entry, and response evaluation | Qwen3-Omni | `/v1/chat/completions` |
+| `eval/benchmark_omni_c3.py` | C3 bilingual spoken ambiguity, omission, coreference, and multi-turn evaluation | Qwen3-Omni, MiniCPM-o | `/v1/chat/completions` |
 | `python -m benchmarks run asr/seedtts-en`, `asr/seedtts-zh` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
 | `python -m benchmarks run asr/pipecat-stt` (also `asr/librispeech-clean`, `asr/librispeech-other`, `asr/fleurs`) | ASR concurrency scaling on the Pipecat STT benchmark set (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
 | `python -m benchmarks run asr/longlibriheavy-30`, `asr/longlibriheavy-60`, `asr/meanwhile` | ASR concurrency scaling on LongLibriHeavy 30/60 s and Meanwhile (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
 | `python -m benchmarks run asr/movies800times`, `asr/aishell4-long`, `asr/googletime` | Multi-speaker transcription and diarization: CER, cpCER and speaker-timestamp DER | MOSS-Transcribe-Diarize | `/v1/audio/transcriptions` |
 | `eval/benchmark_asr_realtime.py` | Realtime ASR streaming latency, protocol invariants, and WER on SeedTTS EN | Qwen3-ASR | `/v1/realtime?intent=transcription` |
+| `eval/benchmark_cascade_speaker_transcription.py` | Streaming cascade speaker-attributed transcripts (cpCER, CER, timestamp DER) on multi-party Movies800Time clips, through the VAD and `speaker_transcription` nodes | MOSS-Transcribe-Diarize | `/v1/audio/transcriptions` |
 | `eval/benchmark_duplex.py` | Native full-duplex VoiceChat continuous protocol case | Nemotron VoiceChat | `/v1/realtime` (native) |
 | `eval/benchmark_duplex_v15.py` | Full-Duplex-Bench v1.5 paired overlap sessions, event timing and judged behavior | Nemotron VoiceChat | `/v1/realtime` (native) |
 | `eval/benchmark_duplex_v10.py` | Full-Duplex-Bench v1.0 pause, turn-taking, interruption and backchannel takeover/latency | Nemotron VoiceChat | `/v1/realtime` (native) |
@@ -722,6 +706,88 @@ Phases can also run independently via `--phase {generate,asr,judge,score}` again
 }
 ```
 
+## C3 (Bilingual Complex Spoken Dialogue Benchmark)
+
+[C3](https://arxiv.org/abs/2507.22968) ([Project Page](https://step-out.github.io/C3-web/) | [GitHub](https://github.com/step-out/C3) | [Hugging Face](https://huggingface.co/datasets/ChengqianMa/C3)) evaluates English and Chinese Spoken Dialogue Models on `/v1/chat/completions` across five linguistic and paralinguistic dimensions: **phonological ambiguity** (pauses, homophones/heterographs, heteronyms, lexical tones, stress, intonation), **semantic ambiguity** (lexical polysemy and syntactic attachment), **omission** (detection and completion), **coreference** (detection and resolution), and **multi-turn context maintenance** (sequential multi-round audio turns with generated assistant history). Every spoken `.mp3` prompt embeds the complete spoken instruction and dialogue audio (`24 kHz` mono), so the benchmark sends pure `input_audio` turns without supplying text transcripts or reference annotations to the evaluated model.
+
+The dataset downloader pins Hugging Face revision `451b53144ab4276a6a020609c16e324bf91e8410` (`1,079` total instances across `1,586` `.mp3` recordings) and verifies both `SHA256SUMS` and every selected audio clip's SHA-256 digest. Official `auto` and `full` evaluations reject local datasets whose digests do not match the pinned revision unless `--allow-unverified-dataset` is explicitly passed (which relabels the metric to `c3_unverified_dataset_macro_accuracy` and disables `paper_metric_scope_complete`; `--mini`, `--subtasks`, and `single_turn` subset runs similarly record `dataset_matches_expected_revision` and report `c3_unverified_dataset_macro_accuracy` whenever `SHA256SUMS` is unverified).
+
+By default (`--scope auto`), `benchmark_omni_c3.py` evaluates all `1,045` automated understanding and multi-turn instances (`744` English across `11` subtasks + `301` Chinese across `10` subtasks) and excludes the `34` speech-production phonological generation items (`12` English + `22` Chinese) that require human expert listening annotation (`c3_auto_macro_accuracy` reports `phonological` as `understanding_only` and is not conflated with the full `1,079`-item paper overall). A deterministic `2`-per-subtask smoke subset (`42` automated instances under `--scope auto --mini`) is materialized separately via `c3-mini`:
+
+```bash
+# 1a. Deterministic smoke subset (2 instances per subtask -> benchmarks/cache/c3_mini)
+python -m benchmarks.dataset.prepare --dataset c3-mini --local-dir benchmarks/cache/c3_mini
+
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3_mini \
+    --output-dir benchmarks/results/c3_mini_qwen3_omni \
+    --mini \
+    --model Qwen/Qwen3-Omni-30B-A3B-Instruct \
+    --base-url http://127.0.0.1:8000 \
+    --judge-config benchmarks/configs/c3_judges.example.json
+
+# 1b. Full automated C3-Auto evaluation (1,045 instances -> materialize benchmarks/cache/c3 first)
+python -m benchmarks.dataset.prepare --dataset c3 --local-dir benchmarks/cache/c3
+
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_auto_qwen3_omni \
+    --scope auto \
+    --model Qwen/Qwen3-Omni-30B-A3B-Instruct \
+    --base-url http://127.0.0.1:8000 \
+    --judge-config benchmarks/configs/c3_judges.example.json
+```
+
+Phases can execute independently via `--phase {generate,judge,score}` against the same `--output-dir` and the same selection flags (`--scope`, `--language`, `--subtasks`, `--mini`, `--max-samples-per-subtask`). `generate` writes `run.json` and `predictions.json` (plus `inference_failures.json` on failures), `judge` writes `judge_manifest.json` and `judgments.json` (plus structured `judge_failures.json`, preserving all previously required judges unless a new `--output-dir` is chosen), and `score` validates those authoritative manifests and emits `c3_results.json` and `RESULTS.md` with a shared `scoring_attempt_id`, exiting non-zero whenever any selected instance, LLM judgment, or required human annotation is missing or failed.
+
+To run the full `1,079`-instance paper scope (`c3_paper_full_macro_accuracy`, including the `34` human-scored phonological generation items), generate with `--scope full --modalities text,audio` (or add `--export-generation-audio` to upgrade `auto` to `full`), judge the `1,045` automated items, have human annotators listen to `<output-dir>/generation_audio/<lang>/<subtask>/<index>.wav`, and pass `--manual-generation-annotations annotations.json` during `--phase score` (where `annotations.json` maps each selected human-generation `instance_id`, such as `"en/phonological_generation/0"`, to `true`/`false`, `"The answer is: yes."`/`"最终答案为：是。"`, or `{"correct": true, "annotator_id": "optional_name"}`):
+
+```bash
+# 2a. Generate all 1,079 instances and export WAVs for the 34 generation items
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_full_qwen3_omni \
+    --phase generate --scope full --modalities text,audio \
+    --model Qwen/Qwen3-Omni-30B-A3B-Instruct \
+    --base-url http://127.0.0.1:8000
+
+# 2b. Judge the 1,045 automated items, then score offline once human generation labels are ready
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_full_qwen3_omni \
+    --phase judge --scope full \
+    --judge-config benchmarks/configs/c3_judges.example.json
+
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_full_qwen3_omni \
+    --phase score --scope full \
+    --manual-generation-annotations /path/to/manual_generation_annotations.json
+```
+
+Following the official C3 aggregation rules, `omission` and `coreference` average their two branches (`detection` and `completion`/`resolution`), each language's overall macro score averages its five phenomena equally, and multi-judge configurations average across judges. Reference `C3-Auto` (`1,045` automated instances: `744` English + `301` Chinese, `temperature=0.0`, `seed=1`, `--text-only` on NVIDIA H20, dual-judged by open-weight `Qwen/Qwen3.8-27B` at `dbdc473dea0d6a9763042881cc33d6058d1742d2` with `enable_thinking=false` and `zai-org/GLM-4-32B-0414` at `077b5c2f5c43bd3239fd605a0600229e8facbd4a`; note that the paper's public leaderboard reports `1,079`-instance `scope=full` including the `34` human-listened speech-generation items and pairs `gpt-4o` + `deepseek-r1` as judges, so open-weight `C3-Auto` numbers are self-hosted SGLang-Omni baselines rather than 1:1 comparable to the paper's `scope=full` table):
+
+| Model (Revision) | Language | Phonological | Semantic | Omission | Coreference | Multi-turn | `c3_auto_macro_accuracy` |
+|---|---|---|---|---|---|---|---|
+| `Qwen/Qwen3-Omni-30B-A3B-Instruct` (`26291f79`) | `en` (`744`) | 52.94% | 61.76% | 13.24% | 90.83% | 75.00% | **58.75%** |
+| `Qwen/Qwen3-Omni-30B-A3B-Instruct` (`26291f79`) | `zh` (`301`) | 23.33% | 10.59% | 60.00% | 65.83% | 90.79% | **50.11%** |
+| `openbmb/MiniCPM-o-4_5` (`1f761131`) | `en` (`744`) | 26.47% | 48.04% | 19.61% | 85.19% | 64.71% | **48.80%** |
+| `openbmb/MiniCPM-o-4_5` (`1f761131`) | `zh` (`301`) | 6.67% | 2.97% | 41.43% | 65.00% | 86.84% | **40.58%** |
+
+The C3 dataset is released under CC BY 4.0 and upstream C3 evaluation templates/code under MIT (`benchmarks/licenses/LICENSE.c3`); cite:
+
+```bibtex
+@inproceedings{ma2025c3,
+  title     = {C3: A Bilingual Benchmark for Spoken Dialogue Models Exploring Challenges in Complex Conversations},
+  author    = {Ma, Chengqian and Tao, Wei and Guo, Yiwen},
+  booktitle = {Proceedings of the 2025 Conference on Empirical Methods in Natural Language Processing},
+  year      = {2025},
+  publisher = {Association for Computational Linguistics},
+  doi       = {10.18653/v1/2025.emnlp-main.1160},
+  pages     = {22789--22807}
+}
+```
+
 ## MiniCPM-o interaction baselines
 
 `benchmark_minicpmo_baselines.py` records the spoken stop and greeting trials behind #2895 and #2896 against a native MiniCPM-o session. `benchmark_minicpmo_official_loop.py` feeds the same inputs to the checkpoint's own MiniCPMODuplex loop, so a gap can be placed on serving or on the model.
@@ -994,6 +1060,8 @@ python -m benchmarks.dataset.prepare --dataset videoamme-ci-50  # Video-AMME CI 
 python -m benchmarks.dataset.prepare --dataset socialomni --local-dir /path/to/socialomni
 python -m benchmarks.dataset.prepare --dataset duplex-mpe       # full Duplex-MPE (2,000 pairs / 4,000 streams)
 python -m benchmarks.dataset.prepare --dataset duplex-mpe-mini  # 20-pair (40-stream) Duplex-MPE smoke subset
+python -m benchmarks.dataset.prepare --dataset c3               # full C3 (1,079 instances / 1,586 clips)
+python -m benchmarks.dataset.prepare --dataset c3-mini          # 2-per-subtask C3 smoke subset
 ```
 
 Most datasets are pre-warmed into the default Hugging Face cache via

@@ -37,7 +37,7 @@ func TestMacCIVendorsMyGoOnMacOS(t *testing.T) {
 	job := workflow[start:]
 	for _, want := range []string{
 		"needs: [preflight]",
-		"if: needs.preflight.outputs.run_mac == 'true' && needs.preflight.outputs.run_voxt_helper == 'true'",
+		"if: needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_mac == 'true' && needs.preflight.outputs.run_voxt_helper == 'true'",
 		"runs-on: macos-26",
 		"working-directory: Voxt",
 		"go-version-file: Voxt/go.mod",

@@ -26,12 +26,7 @@ const (
 	meetingAskClose    = 22
 )
 
-var (
-	meetingAskLive       = ui.RGB(48, 209, 88)
-	meetingAskButton     = ui.RGB(245, 245, 247)
-	meetingAskButtonOver = ui.RGB(255, 255, 255)
-	meetingAskButtonInk  = ui.RGB(22, 22, 26)
-)
+var meetingAskLive = ui.RGB(48, 209, 88)
 
 type meetingAskActions interface {
 	startDetectedMeeting()
@@ -86,7 +81,7 @@ func meetingAskContent(state func() meetingAskViewState, actions meetingAskActio
 }
 
 func meetingAskView(c *ui.Context, state meetingAskViewState, actions meetingAskActions, style meetingOverlayFaceStyle) {
-	c.SetTheme(overlayTheme(style.palette))
+	c.SetTheme(overlayTheme(style.palette, style.dark))
 	defer c.Root().Background(ui.Transparent)
 	if !state.Visible {
 		return
@@ -122,14 +117,14 @@ func meetingAskBadgeIcon(c *ui.Context, size float32) {
 
 // meetingAskLiveLine is the card's second line behind a dot: green for
 // the app that records, grey when the card asks whether the meeting ended.
-func meetingAskLiveLine(c *ui.Context, app string, size float32, ended bool) {
+func meetingAskLiveLine(c *ui.Context, app string, ended bool) {
 	dot := meetingAskLive
 	if ended {
-		dot = ovText2
+		dot = ovText2(c)
 	}
 	ui.Row(c).Gap(5).AlignItems(ui.Center).MinWidth(0).Shrink(1).Children(func() {
 		ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0)
-		ui.Text(c, app).FontSize(size).TextColor(ovText2).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+		cardHint(c, app).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
 	})
 }
 
@@ -137,20 +132,20 @@ func meetingAskRow(c *ui.Context, state meetingAskViewState, actions meetingAskA
 	ui.Row(c).Height(meetingAskFaceH-2*layout.Border).Shrink(0).Padding(0, meetingAskPadX-layout.Border).Gap(10).AlignItems(ui.Center).Children(func() {
 		meetingAskBadgeIcon(c, meetingAskBadge)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, state.Title).FontSize(13).FontWeight(600).TextColor(ovText).SingleLine().Ellipsis("…")
-			meetingAskLiveLine(c, state.App, 11, state.End)
+			cardHead(c, state.Title).SingleLine().Ellipsis("…")
+			meetingAskLiveLine(c, state.App, state.End)
 		})
 		ui.Row(c).Gap(1).AlignItems(ui.Center).Shrink(0).Children(func() {
 			start := ui.ButtonBase(c.Key("ask-start")).Height(meetingAskButtonH).Padding(0, 12).Radius(9).Center().Shrink(0).Label(state.StartLabel)
-			start.Background(meetingAskButtonFill(start.Hovered()))
+			start.Background(meetingAskButtonFill(c, start.Hovered()))
 			if start.Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					icon := icons.VoxtMicrophone
 					if state.End {
 						icon = icons.Stop
 					}
-					ui.Icon(c, icon.Bold).Size(14, 14).TextColor(meetingAskButtonInk).Shrink(0)
-					ui.Text(c, state.StartLabel).FontSize(12.5).FontWeight(600).TextColor(meetingAskButtonInk).SingleLine()
+					ui.Icon(c, icon.Bold).Size(14, 14).TextColor(meetingAskButtonInk(c)).Shrink(0)
+					cardLabel(c, state.StartLabel, meetingAskButtonInk(c)).SingleLine()
 				})
 			}).Clicked() {
 				actions.startDetectedMeeting()
@@ -163,9 +158,9 @@ func meetingAskRow(c *ui.Context, state meetingAskViewState, actions meetingAskA
 				chevron = icons.AltArrowDown
 			}
 			menu := ui.ButtonBase(c.Key("ask-menu")).Size(26, meetingAskButtonH).Radius(9).Center().Shrink(0).Label(state.MenuLabel).Tooltip(state.MenuLabel).Checked(state.MenuOpen)
-			menu.Background(meetingAskButtonFill(menu.Hovered() || state.MenuOpen))
+			menu.Background(meetingAskButtonFill(c, menu.Hovered() || state.MenuOpen))
 			if menu.Children(func() {
-				ui.Icon(c, chevron.Linear).Size(12, 12).TextColor(meetingAskButtonInk).Shrink(0)
+				ui.Icon(c, chevron.Linear).Size(12, 12).TextColor(meetingAskButtonInk(c)).Shrink(0)
 			}).Clicked() {
 				actions.toggleMeetingAskMenu()
 			}
@@ -173,18 +168,33 @@ func meetingAskRow(c *ui.Context, state meetingAskViewState, actions meetingAskA
 	})
 }
 
-func meetingAskButtonFill(over bool) ui.Color {
-	if over {
-		return meetingAskButtonOver
+// note (luojiaxuan): meetingAskButtonFill is the start button's: a light chip on the dark
+// face, the accent on the light one.
+func meetingAskButtonFill(c *ui.Context, over bool) ui.Color {
+	if !c.Theme().Dark {
+		if over {
+			return c.Theme().AccentHover
+		}
+		return c.Theme().Accent
 	}
-	return meetingAskButton
+	if over {
+		return ui.RGB(255, 255, 255)
+	}
+	return ui.RGB(245, 245, 247)
+}
+
+func meetingAskButtonInk(c *ui.Context) ui.Color {
+	if !c.Theme().Dark {
+		return c.Theme().AccentText
+	}
+	return ui.RGB(22, 22, 26)
 }
 
 func meetingAskCompactRow(c *ui.Context, state meetingAskViewState) {
 	ui.Row(c).Height(meetingAskCompactH-2*layout.Border).Shrink(0).Padding(0, meetingAskPadX-layout.Border).Gap(10).AlignItems(ui.Center).Children(func() {
 		meetingAskBadgeIcon(c, 20)
-		ui.Text(c, state.Title).FontSize(12.5).FontWeight(600).TextColor(ovText).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-		meetingAskLiveLine(c, state.App, 11, state.End)
+		cardHead(c, state.Title).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+		meetingAskLiveLine(c, state.App, state.End)
 	})
 }
 
@@ -192,7 +202,7 @@ func meetingAskMenu(c *ui.Context, state meetingAskViewState, actions meetingAsk
 	line := tok(c.Theme()).OverlayLine
 	ui.Column(c.Key("ask-menu-rows")).Shrink(0).Padding(meetingAskMenuPad, meetingAskMenuPad, 0).Gap(meetingAskMenuGap).Children(func() {
 		for _, item := range state.Menu {
-			if meetingMenuRow(c.Key("ask-item-"+item.ID), item.Label, "", false, false) {
+			if menuRow(c.Key("ask-item-"+item.ID), item.Label, "", false, false) {
 				actions.chooseMeetingAskMenu(item.ID)
 			}
 			if item.Rule {
@@ -212,10 +222,10 @@ func meetingAskCloseButton(c *ui.Context, state meetingAskViewState, actions mee
 		Radius(meetingAskClose/2).Center().Label(state.CloseLabel).Tooltip(state.CloseLabel).Border(1, k.OverlayLine)
 	fill := k.OverlayFace
 	if button.Hovered() {
-		fill = k.OverlayFace.Mix(ui.RGB(255, 255, 255), 0.16)
+		fill = k.OverlayFace.Mix(ovInk(c, 1), 0.16)
 	}
 	if button.Background(fill).Children(func() {
-		ui.Icon(c, icons.Close.Linear).Size(11, 11).TextColor(ovText).Shrink(0)
+		ui.Icon(c, icons.Close.Linear).Size(11, 11).TextColor(ovText(c)).Shrink(0)
 	}).Clicked() {
 		actions.dismissMeetingAsk()
 	}

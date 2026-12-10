@@ -43,6 +43,21 @@ The first startup will take several minutes for compilation and warmup. Then, in
 curl -i http://localhost:8000/health
 ```
 
+<span id="ascend-npu-baseline"></span>
+
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). From the repository root, start the 0.6B Base model on one NPU for [voice cloning](#voice-cloning).
+
+```bash
+sgl-omni serve \
+  --model-path Qwen/Qwen3-TTS-12Hz-0.6B-Base \
+  --config examples/configs/qwen3_tts_0_6b_npu.yaml \
+  --port 8000
+```
+
+For the 1.7B Base model, use `examples/configs/qwen3_tts_1_7b_npu.yaml`. See [NPU configurations and graph settings](qwen3_tts/platforms.md#ascend-npu-baseline) for the other checkpoints.
+
 <span id="generate-speech"></span>
 
 ## Synthesizing Speech
@@ -57,7 +72,7 @@ With the 1.7B CustomVoice server running, use the [cURL example](../basic_usage/
 | Clone a voice | [Base](#voice-cloning) | Text and reference audio; include its transcript for better cloning |
 | Describe a new voice | [VoiceDesign](#voicedesign) | Text and a voice description |
 
-Use CustomVoice if you do not have a reference clip. For other hardware, such as Ascend NPU or Intel XPU, or for the native Apple Silicon runtime, see [platform deployment](qwen3_tts/platforms.md).
+Use CustomVoice if you do not have a reference clip. See [Ascend NPU](#ascend-npu) for the NPU launch command and [platform deployment](qwen3_tts/platforms.md) for Intel XPU and native Apple Silicon.
 
 <span id="text-only-requests"></span>
 
@@ -135,7 +150,6 @@ See [Qwen3-TTS parameters](qwen3_tts/reference.md#generation-parameters) for def
 <span id="codec-decoding-defaults"></span>
 <span id="first-audio-chunk-ramp"></span>
 <span id="precomputed-speaker-embedding"></span>
-<span id="ascend-npu-baseline"></span>
 <span id="apple-silicon-native-mlx"></span>
 <span id="benchmarking"></span>
 <span id="benchmark-results"></span>

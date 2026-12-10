@@ -1,0 +1,152 @@
+{
+  "name": "settings-appearance-overlay-top-live-lines",
+  "kind": "settings",
+  "settings": {
+    "open": true,
+    "path": "/appearance",
+    "shown_path": "/settings/appearance",
+    "sections": [
+      {
+        "id": "general",
+        "title": "General",
+        "english": "General language menu bar login"
+      },
+      {
+        "id": "models",
+        "title": "Speech models",
+        "english": "Speech models download delete install recognition"
+      },
+      {
+        "id": "language-models",
+        "title": "Language models",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
+      },
+      {
+        "id": "audio",
+        "title": "Audio",
+        "english": "Audio microphone input device sounds silence"
+      },
+      {
+        "id": "shortcuts",
+        "title": "Shortcuts",
+        "english": "Shortcuts hotkeys keys fn"
+      },
+      {
+        "id": "appearance",
+        "title": "Appearance",
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "privacy",
+        "title": "Privacy",
+        "english": "Privacy history audio logs"
+      },
+      {
+        "id": "storage",
+        "title": "Storage",
+        "english": "Storage disk data folder reset"
+      },
+      {
+        "id": "experimental",
+        "title": "Experimental",
+        "english": "Experimental sessions session shortcuts history"
+      },
+      {
+        "id": "about",
+        "title": "About",
+        "english": "Diagnostics about version bug report"
+      }
+    ],
+    "overlay": {
+      "position": 1,
+      "position_options": [
+        "Bottom centre",
+        "Top centre"
+      ],
+      "opacity": 0.8,
+      "radius": 24,
+      "margin": 96,
+      "show_time": false,
+      "live_text": true,
+      "live_layout": 1,
+      "live_layout_options": [
+        "One line",
+        "Lines"
+      ],
+      "colors": 0,
+      "colors_options": [
+        "As Appearance",
+        "Light",
+        "Dark"
+      ],
+      "align": 0,
+      "align_options": [
+        "Centred",
+        "Left"
+      ],
+      "palette": "#0d9384"
+    },
+    "appearance": {
+      "theme": 0,
+      "theme_options": [
+        "System",
+        "Dark",
+        "Light",
+        "Transparent"
+      ],
+      "theme_values": [
+        "system",
+        "dark",
+        "light",
+        "transparent"
+      ],
+      "scale": 1,
+      "scale_options": [
+        "90%",
+        "100%",
+        "110%",
+        "125%"
+      ],
+      "scale_values": [
+        0.9,
+        1,
+        1.1,
+        1.25
+      ],
+      "sidebar": 0,
+      "sidebar_options": [
+        "Automatic",
+        "Names and icons",
+        "Icons only"
+      ],
+      "sidebar_values": [
+        "automatic",
+        "names",
+        "icons"
+      ],
+      "reduce_motion": false,
+      "opening": true,
+      "opening_length": 1,
+      "opening_length_options": [
+        "3 seconds",
+        "2 seconds",
+        "1 second"
+      ],
+      "opening_length_values": [
+        3000,
+        2000,
+        1000
+      ],
+      "palette": "#0d9384",
+      "default_palette": "#0d9384",
+      "transparent": false,
+      "min_transparency": 5,
+      "max_transparency": 15
+    }
+  }
+}

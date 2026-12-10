@@ -52,7 +52,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		if overlay := state.Overlay; overlay != nil {
 			host.settingsForm.ovStyle = overlayForm{
 				position: overlay.Position, opacity: overlay.Opacity, radius: overlay.Radius, margin: overlay.Margin,
-				showTime: overlay.ShowTime, liveText: overlay.LiveText, liveLayout: overlay.LiveLayout,
+				showTime: overlay.ShowTime, liveText: overlay.LiveText, liveLayout: overlay.LiveLayout, colors: overlay.Colors,
 			}
 		}
 		if storage := state.Storage; storage != nil {
@@ -169,6 +169,10 @@ func (host *meetingDemoHost) setSessionKeys(slot int, keys string) {
 }
 
 func (host *meetingDemoHost) setSessionsOn(on bool) { host.record("setSessionsOn %t", on) }
+func (host *meetingDemoHost) setTuning(key string, value float64, on bool, choice string) {
+	host.record("setTuning %s %v %t %q", key, value, on, choice)
+}
+func (host *meetingDemoHost) resetTuning() { host.record("resetTuning") }
 
 func (host *meetingDemoHost) setSendWindow(on bool) { host.record("setSendWindow %t", on) }
 func (host *meetingDemoHost) setSendClipboardImage(on bool) {
@@ -238,6 +242,9 @@ func (host *meetingDemoHost) setMeetingASR(speechModelID string) {
 }
 func (host *meetingDemoHost) setMeetingLanguage(languageCode string) {
 	host.record("setMeetingLanguage %s", languageCode)
+}
+func (host *meetingDemoHost) setMeetingSpeakers(on bool) {
+	host.record("setMeetingSpeakers %t", on)
 }
 func (host *meetingDemoHost) setMeetingLLM(languageModelID string) {
 	host.record("setMeetingLLM %s", languageModelID)

@@ -12,7 +12,8 @@ import (
 
 func sanitizeSegmentText(text string, req asr.FileRequest, suppressPromptEcho bool) string {
 	text = strings.TrimSpace(lang.RenderChineseScript(text, req.Lang))
-	if text == "" {
+	// A model may answer silence with only punctuation ("。"): no words.
+	if !hasWords(text) {
 		return ""
 	}
 	if suppressPromptEcho && isPromptEcho(text, req.Prompt) {
@@ -22,6 +23,11 @@ func sanitizeSegmentText(text string, req asr.FileRequest, suppressPromptEcho bo
 		return ""
 	}
 	return text
+}
+
+// hasWords says whether text has a letter or a number, not only punctuation.
+func hasWords(text string) bool {
+	return strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) })
 }
 
 func isPromptEcho(text, prompt string) bool {

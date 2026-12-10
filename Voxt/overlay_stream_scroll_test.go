@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/reveal"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -53,7 +54,7 @@ func streamUnderPointer(t *testing.T, answer string) {
 	tt.Move(float32(layout.Pad+layout.AnswerW/2), float32(layout.Pad+layout.CardChrome)) // the pointer rests on the card
 	scrolled, past, grew := 0, 0, 0
 	for i := 0; i < 2000 && len(cardTextForTest(a.cachedCard())) < len(strings.TrimSpace(answer)); i++ {
-		clock.advance(revealFrame)
+		clock.advance(reveal.Frame)
 		frame() // the new text, in the card as high as it was
 		card := a.cachedCard()
 		body := a.currentSessionOverlayLayout().Height - layout.CardChrome
@@ -94,6 +95,6 @@ func cardTextHeight(a *app, card *sessionCardViewState) (int, bool) {
 	}
 	view := &a.ov.projection.view
 	width := max(layout.CardSizes[whole.SizeStep].W, layout.AnswerW) // the test's fixed sizes
-	height, _, exact := sessionOverlayCardBodyHeight(view.SessionID, &whole, measure, a.sessionOverlayPreviewHeights(view), 1<<20, 0, width)
+	height, _, exact := sessionOverlayCardBodyHeight(view.SessionID, &whole, measure, a.sessionOverlayPreviewHeights(view), 1<<20, 0, width, a.prefs.Overlay.Dark)
 	return height, exact
 }

@@ -371,7 +371,10 @@ func (a *app) copyOnboardingResult(text string) {
 	a.toast(i18n.T("Copied"))
 }
 
-func (a *app) onboardingOpenPrivacy(url string) { openExternal(url) }
+func (a *app) onboardingOpenPrivacy(url string) {
+	a.perms.systemAudioOpened = url == privacyAudioCapture
+	openExternal(url)
+}
 
 func (a *app) completeOnboardingLegacyTodo(kind, id string) {
 	a.completeLegacyTodo(legacyTodo{kind: local.Kind(kind), id: id})
