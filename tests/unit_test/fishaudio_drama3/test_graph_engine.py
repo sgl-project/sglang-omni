@@ -518,7 +518,7 @@ def test_each_prefill_replays_its_bucket_or_runs_eager(
 ) -> None:
     for name, pair in all_pairs(engine_runs).items():
         for run in (pair.eager, pair.graph):
-            problems = prefill_path_problems(run)
+            problems = prefill_path_problems(run, PREFILL_CUDA_GRAPH_TOKEN_COUNTS)
             assert not problems, f"{name}:\n{first_problems(problems)}"
 
 
