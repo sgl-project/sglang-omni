@@ -96,17 +96,13 @@ class CohereAsrV2Subsampling(nn.Module):
 
 
 class CohereAsrV2FeedForward(nn.Module):
-    def __init__(self, config: CohereAsrV2EncoderConfig) -> None:
+    """SwiGLU feed-forward shared by the encoder and the decoder."""
+
+    def __init__(self, hidden_size: int, intermediate_size: int, bias: bool) -> None:
         super().__init__()
-        self.gate_proj = nn.Linear(
-            config.hidden_size, config.intermediate_size, bias=config.mlp_bias
-        )
-        self.up_proj = nn.Linear(
-            config.hidden_size, config.intermediate_size, bias=config.mlp_bias
-        )
-        self.down_proj = nn.Linear(
-            config.intermediate_size, config.hidden_size, bias=config.mlp_bias
-        )
+        self.gate_proj = nn.Linear(hidden_size, intermediate_size, bias=bias)
+        self.up_proj = nn.Linear(hidden_size, intermediate_size, bias=bias)
+        self.down_proj = nn.Linear(intermediate_size, hidden_size, bias=bias)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         return self.down_proj(
@@ -212,7 +208,9 @@ class CohereAsrV2ConformerLayer(nn.Module):
         self.norm_feed_forward1 = nn.RMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
-        self.feed_forward1 = CohereAsrV2FeedForward(config)
+        self.feed_forward1 = CohereAsrV2FeedForward(
+            config.hidden_size, config.intermediate_size, config.mlp_bias
+        )
         self.norm_self_att = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.self_attn = CohereAsrV2SelfAttention(config)
         self.norm_conv = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -220,7 +218,9 @@ class CohereAsrV2ConformerLayer(nn.Module):
         self.norm_feed_forward2 = nn.RMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
-        self.feed_forward2 = CohereAsrV2FeedForward(config)
+        self.feed_forward2 = CohereAsrV2FeedForward(
+            config.hidden_size, config.intermediate_size, config.mlp_bias
+        )
 
     def forward(
         self,

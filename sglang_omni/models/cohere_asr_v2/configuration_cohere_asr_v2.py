@@ -161,7 +161,9 @@ class CohereAsrV2Config(PretrainedConfig):
             **kwargs,
         )
 
-    def get_text_config(self, decoder: bool = False) -> CohereAsrV2DecoderConfig:
+    @property
+    def text_config(self) -> CohereAsrV2DecoderConfig:
+        """The decoder settings, under the name SGLang reads a language model's from."""
         return self.decoder_config
 
 

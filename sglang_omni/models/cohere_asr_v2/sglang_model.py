@@ -1,0 +1,329 @@
+# SPDX-License-Identifier: Apache-2.0
+"""SGLang model for Cohere ASR v2: audio encoder plus a decoder with cached cross-attention."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+import torch
+from sglang.srt.layers.layernorm import RMSNorm
+from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
+from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.radix_attention import RadixAttention
+from sglang.srt.layers.rotary_embedding import get_rope
+from sglang.srt.mem_cache.memory_pool import KVWriteLoc
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_context import get_attn_backend
+from sglang.srt.model_loader.weight_utils import default_weight_loader
+from torch import nn
+from torch.nn.utils.rnn import pad_sequence
+
+from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
+    CohereAsrV2Config,
+    CohereAsrV2DecoderConfig,
+)
+from sglang_omni.models.cohere_asr_v2.encoder import (
+    CohereAsrV2Encoder,
+    CohereAsrV2FeedForward,
+    encoder_output_lengths,
+)
+
+# Checkpoint key prefixes mapped onto this module tree, first match wins.
+CHECKPOINT_PREFIX_RENAMES = (
+    ("transf_decoder._decoder.embedding.token_embedding.", "decoder.embed_tokens."),
+    ("transf_decoder._decoder.encoder_bridge.", "encoder_bridge."),
+    ("transf_decoder._decoder.", "decoder."),
+)
+# Word timestamp heads are not served; mel features come from the feature extractor.
+CHECKPOINT_SKIPPED_PREFIXES = ("aux_ctc.", "preprocessor.")
+
+
+def expand_key_value_heads(
+    weight: torch.Tensor, num_key_value_heads: int, num_heads: int
+) -> torch.Tensor:
+    """Repeat each key/value head's projection rows for the query heads that share it."""
+    head_rows = weight.view(num_key_value_heads, -1, weight.shape[-1])
+    return head_rows.repeat_interleave(num_heads // num_key_value_heads, dim=0).reshape(
+        -1, weight.shape[-1]
+    )
+
+
+class CohereAsrV2SelfAttention(nn.Module):
+    """Causal self-attention; key/value heads are expanded to one per query head at load."""
+
+    def __init__(self, config: CohereAsrV2DecoderConfig, layer_id: int) -> None:
+        super().__init__()
+        self.head_dim = config.head_dim
+        width = config.num_attention_heads * config.head_dim
+        self.q_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.k_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.v_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.o_proj = nn.Linear(width, config.hidden_size, bias=config.attention_bias)
+        self.q_norm = RMSNorm(config.head_dim, eps=config.rms_norm_eps)
+        self.k_norm = RMSNorm(config.head_dim, eps=config.rms_norm_eps)
+        self.rotary_emb = get_rope(
+            config.head_dim,
+            rotary_dim=config.head_dim,
+            max_position=config.max_position_embeddings,
+            base=config.rope_parameters["rope_theta"],
+            is_neox_style=True,
+        )
+        self.attn = RadixAttention(
+            config.num_attention_heads,
+            config.head_dim,
+            scaling=config.head_dim**-0.5,
+            num_kv_heads=config.num_attention_heads,
+            layer_id=layer_id,
+        )
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: ForwardBatch,
+    ) -> torch.Tensor:
+        num_tokens = hidden_states.shape[0]
+        query = self.q_norm(self.q_proj(hidden_states).view(-1, self.head_dim))
+        key = self.k_norm(self.k_proj(hidden_states).view(-1, self.head_dim))
+        query, key = self.rotary_emb(
+            positions, query.view(num_tokens, -1), key.view(num_tokens, -1)
+        )
+        value = self.v_proj(hidden_states)
+        return self.o_proj(self.attn(query, key, value, forward_batch))
+
+
+class CohereAsrV2CrossAttention(nn.Module):
+    """Attention over the request's encoder states, whose keys and values sit in the KV pool."""
+
+    def __init__(self, config: CohereAsrV2DecoderConfig, layer_id: int) -> None:
+        super().__init__()
+        self.num_heads = config.num_attention_heads
+        self.head_dim = config.head_dim
+        width = config.num_attention_heads * config.head_dim
+        self.q_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.k_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.v_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.o_proj = nn.Linear(width, config.hidden_size, bias=config.attention_bias)
+        self.q_norm = RMSNorm(config.head_dim, eps=config.rms_norm_eps)
+        self.k_norm = RMSNorm(config.head_dim, eps=config.rms_norm_eps)
+        self.attn = RadixAttention(
+            config.num_attention_heads,
+            config.head_dim,
+            scaling=config.head_dim**-0.5,
+            num_kv_heads=config.num_attention_heads,
+            layer_id=layer_id,
+            is_cross_attention=True,
+        )
+
+    def cache_encoder_states(
+        self, encoder_states: torch.Tensor, cache_locations: torch.Tensor
+    ) -> None:
+        key = self.k_norm(self.k_proj(encoder_states).view(-1, self.head_dim))
+        value = self.v_proj(encoder_states)
+        get_attn_backend().token_to_kv_pool.set_kv_buffer(
+            self.attn,
+            KVWriteLoc(cache_locations),
+            key.view(-1, self.num_heads, self.head_dim),
+            value.view(-1, self.num_heads, self.head_dim),
+        )
+
+    def forward(
+        self, hidden_states: torch.Tensor, forward_batch: ForwardBatch
+    ) -> torch.Tensor:
+        query = self.q_norm(self.q_proj(hidden_states).view(-1, self.head_dim))
+        attention_output = self.attn(
+            query.view(hidden_states.shape[0], -1), None, None, forward_batch
+        )
+        return self.o_proj(attention_output)
+
+
+class CohereAsrV2DecoderLayer(nn.Module):
+    def __init__(self, config: CohereAsrV2DecoderConfig, layer_index: int) -> None:
+        super().__init__()
+        self.self_norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.self_attention = CohereAsrV2SelfAttention(config, layer_id=layer_index)
+        self.cross_norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        # note (0xjeffro): cross-attention layer ids follow every self-attention
+        # layer, which is how the KV pool is sized for encoder-decoder models.
+        self.cross_attention = CohereAsrV2CrossAttention(
+            config, layer_id=config.num_hidden_layers + layer_index
+        )
+        self.ffn_norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.ffn = CohereAsrV2FeedForward(
+            config.hidden_size, config.intermediate_size, config.mlp_bias
+        )
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: ForwardBatch,
+    ) -> torch.Tensor:
+        hidden_states = hidden_states + self.self_attention(
+            self.self_norm(hidden_states), positions, forward_batch
+        )
+        hidden_states = hidden_states + self.cross_attention(
+            self.cross_norm(hidden_states), forward_batch
+        )
+        return hidden_states + self.ffn(self.ffn_norm(hidden_states))
+
+
+class CohereAsrV2Decoder(nn.Module):
+    def __init__(self, config: CohereAsrV2DecoderConfig) -> None:
+        super().__init__()
+        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.layers = nn.ModuleList(
+            [
+                CohereAsrV2DecoderLayer(config, layer_index)
+                for layer_index in range(config.num_hidden_layers)
+            ]
+        )
+        self.final_norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+
+    def cache_encoder_states(
+        self, encoder_states: torch.Tensor, cache_locations: torch.Tensor
+    ) -> None:
+        for layer in self.layers:
+            layer.cross_attention.cache_encoder_states(encoder_states, cache_locations)
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: ForwardBatch,
+    ) -> torch.Tensor:
+        hidden_states = self.embed_tokens(input_ids)
+        for layer in self.layers:
+            hidden_states = layer(hidden_states, positions, forward_batch)
+        return self.final_norm(hidden_states)
+
+
+class CohereAsrV2ForConditionalGeneration(nn.Module):
+    def __init__(
+        self,
+        config: CohereAsrV2Config,
+        quant_config: QuantizationConfig | None = None,
+    ) -> None:
+        # note (0xjeffro): the SGLang model loader always passes quant_config;
+        # no layer here is quantized.
+        super().__init__()
+        self.config = config
+        self.encoder = CohereAsrV2Encoder(config.encoder_config)
+        self.encoder_bridge = nn.Linear(
+            config.encoder_config.hidden_size,
+            config.decoder_config.hidden_size,
+            bias=False,
+        )
+        self.decoder = CohereAsrV2Decoder(config.decoder_config)
+        self.lm_head = self.decoder.embed_tokens
+        self.logits_processor = LogitsProcessor(config)
+        self.start_layer = 0
+        self.end_layer = 2 * config.decoder_config.num_hidden_layers
+
+    def encode_audio(self, mel_features: list[torch.Tensor]) -> torch.Tensor:
+        """Encode [mel_frames, mel_bins] clips into concatenated [frames, decoder_hidden] states."""
+        reference = self.encoder_bridge.weight
+        mel_lengths = torch.tensor(
+            [features.shape[0] for features in mel_features], device=reference.device
+        )
+        padded = pad_sequence(
+            [
+                features.to(reference.device, reference.dtype)
+                for features in mel_features
+            ],
+            batch_first=True,
+        )
+        encoder_states = self.encoder_bridge(self.encoder(padded, mel_lengths))
+        frame_counts = encoder_output_lengths(self.config.encoder_config, mel_lengths)
+        return torch.cat(
+            [
+                encoder_states[row, :frame_count]
+                for row, frame_count in enumerate(frame_counts.tolist())
+            ]
+        )
+
+    def pending_encoder_states(
+        self, forward_batch: ForwardBatch
+    ) -> torch.Tensor | None:
+        """Encoder states of the requests whose cross-attention keys are not cached yet."""
+        if (
+            forward_batch.forward_mode.is_decode()
+            or forward_batch.forward_mode.is_target_verify()
+            or all(forward_batch.encoder_cached)
+        ):
+            return None
+        else:
+            pass
+        mel_features: list[torch.Tensor] = []
+        expected_frames = 0
+        for index, multimodal_inputs in enumerate(forward_batch.mm_inputs):
+            if forward_batch.encoder_cached[index] or multimodal_inputs is None:
+                continue
+            else:
+                pass
+            for item in multimodal_inputs.mm_items:
+                mel_features.append(torch.as_tensor(item.feature).squeeze(0))
+            expected_frames += int(forward_batch.encoder_lens_cpu[index])
+        if not mel_features:
+            return None
+        else:
+            pass
+        encoder_states = self.encode_audio(mel_features)
+        assert encoder_states.shape[0] == expected_frames, (
+            encoder_states.shape,
+            expected_frames,
+        )
+        return encoder_states
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: ForwardBatch,
+    ) -> LogitsProcessorOutput:
+        encoder_states = self.pending_encoder_states(forward_batch)
+        if encoder_states is not None:
+            self.decoder.cache_encoder_states(
+                encoder_states, forward_batch.encoder_out_cache_loc
+            )
+        else:
+            pass
+        hidden_states = self.decoder(input_ids, positions, forward_batch)
+        return self.logits_processor(
+            input_ids, hidden_states, self.lm_head, forward_batch
+        )
+
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
+        targets = {**dict(self.named_parameters()), **dict(self.named_buffers())}
+        decoder_config = self.config.decoder_config
+        loaded: set[str] = set()
+        for checkpoint_name, weight in weights:
+            if checkpoint_name.startswith(CHECKPOINT_SKIPPED_PREFIXES):
+                continue
+            else:
+                pass
+            name = checkpoint_name
+            for checkpoint_prefix, module_prefix in CHECKPOINT_PREFIX_RENAMES:
+                if name.startswith(checkpoint_prefix):
+                    name = module_prefix + name.removeprefix(checkpoint_prefix)
+                    break
+                else:
+                    pass
+            if ".self_attention.k_proj." in name or ".self_attention.v_proj." in name:
+                weight = expand_key_value_heads(
+                    weight,
+                    decoder_config.num_key_value_heads,
+                    decoder_config.num_attention_heads,
+                )
+            else:
+                pass
+            default_weight_loader(targets[name], weight)
+            loaded.add(name)
+        missing = set(dict(self.named_parameters())) - loaded
+        if missing:
+            raise RuntimeError(f"Cohere ASR v2 checkpoint is missing {sorted(missing)}")
+        else:
+            pass
+
+
+EntryClass = CohereAsrV2ForConditionalGeneration

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from bisect import bisect_left
@@ -208,6 +209,20 @@ class ModelWorker:
             model_config.vocab_size = int(cfg.vocab_size)
             model_config.head_dim = int(cfg.d_model) // int(cfg.decoder_attention_heads)
             model_config.v_head_dim = model_config.head_dim
+            return
+        else:
+            pass
+        if arch == "CohereAsrV2ForConditionalGeneration":
+            # note (0xjeffro): the model expands self-attention key/value heads
+            # to one per query head at load, so every pool layer holds the
+            # cross-attention head count; the model's own config keeps the
+            # checkpoint's grouped count for that expansion.
+            text_config = copy.copy(model_config.hf_config.decoder_config)
+            text_config.num_key_value_heads = text_config.num_attention_heads
+            model_config.hf_text_config = text_config
+            model_config.is_encoder_decoder = True
+            model_config.num_key_value_heads = int(text_config.num_attention_heads)
+            model_config.num_attention_layers = 2 * int(text_config.num_hidden_layers)
             return
         else:
             pass
