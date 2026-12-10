@@ -66,12 +66,14 @@ class SpecTokensDetails(BaseModel):
 
 
 class TranscriptionHypothesis(BaseModel):
-    """One beam search hypothesis; cum_logprob is raw and score is length-normalized."""
+    """One beam search hypothesis, with its token IDs, per-token and cumulative log-probs, and length-normalized score."""
 
     text: str
     cum_logprob: float
     score: float
     finish_reason: str
+    token_ids: list[int] = Field(default_factory=list)
+    token_logprobs: list[float] = Field(default_factory=list)
 
 
 class SglExt(BaseModel):

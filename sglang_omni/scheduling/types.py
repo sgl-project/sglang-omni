@@ -150,6 +150,7 @@ class BeamSearchSettings:
 @dataclass(frozen=True, kw_only=True)
 class BeamHypothesis:
     token_ids: list[int]
+    token_logprobs: list[float]
     cumulative_logprob: float
     score: float
     finish_reason: Literal["stop", "length"]
