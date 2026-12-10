@@ -242,6 +242,24 @@ See the [Ming-3.0-ASR cookbook](../cookbook/ming3_asr.md) for request parameters
 
 **Expected result:** The JSON response contains `how many cars are there in the picture` under `text`.
 
+**DSpark draft (opt-in)**
+
+The DSpark draft that CUDA serves by default is opt-in on XPU, because it is faster than plain decoding only at low concurrency; see [speculative decoding on XPU](#speculative-decoding-dflash-and-dspark-drafts). At the stage's stock settings it stops the server at startup with no memory left for the KV cache, so serve it through the B60 config:
+
+```bash
+sgl-omni serve \
+  --config examples/configs/ming3_asr_dspark_xpu_b60.yaml \
+  --host 0.0.0.0 --port 8000
+```
+
+Each of the config's three engine settings is what a 24 GB card needs beside the model:
+
+- `enable_linear_replayssm_spec: true` replaces the recurrent verify's per-draft Kimi delta attention state snapshots with a per-slot ring of the draft tokens' raw inputs. The ring's default length of 16 already holds DSpark's 9-token verify window, so `linear_replayssm_cache_len` stays untouched.
+- `max_running_requests: 32` halves the request slots the verify reserves that recurrent state for. At 32 slots the KV pool is 24,357 tokens, against 170,496 for plain decoding; at the stock 64 slots even ReplaySSM starts with only the 1,708-token floor. The decode graph buckets follow this cap on their own, so `cuda_graph_max_bs` stays untouched too.
+- `max_prefill_tokens: 4096` keeps a burst of 64 concurrent 30-second clips, the longest this stage receives, inside the card: three such rounds each completed 64 of 64 and peaked at 22.76 GiB of the card's 23.91 GiB, and the highest peak measured on the card was 23.10 GiB, on a server that was also paying the first-time Triton tuning above. The stock 16,384 is reported to fill the card under that burst at these 32 slots; this change did not re-run it.
+
+First start takes about 3.5 minutes on B60, most of it the target and draft verify graph captures, and the first request of each new audio length still pays the Triton tuning cost above; both caches are on disk, so a restart captures in seconds. Sampling and `repetition_penalty` are served under this draft, as on CUDA.
+
 ### ARK-ASR-3B (speech-to-text, single XPU)
 
 Serves on the stock defaults. The audio encoder captures its graphs at startup on XPU as on CUDA; pass `--asr.factory.enable_encoder_cuda_graph false` to run it eager.
@@ -1275,6 +1293,7 @@ On Intel XPU, `sgl-omni serve` adds a model's published draft by default only wh
 | MOSS-Transcribe-Diarize | DFlash | opt-in | 1.49-1.51x requests/s at 1 concurrent, 0.74-0.75x at 8, 0.43-0.51x at 32 and 64 |
 | MOSS-Transcribe-Diarize, `-dflash2` draft | DFlash | opt-in | 1.39-1.50x requests/s at 1 concurrent, 0.76-0.77x at 8, 0.53-0.55x at 32; WER unchanged |
 | ARK-ASR-3B | DFlash | opt-in | 1.96-1.99x requests/s at 1 concurrent, 1.23-1.26x at 8, 0.92-0.94x at 32, 0.84-0.89x at 64; WER unchanged |
+| Ming-3.0-ASR-Tiny | DSpark | opt-in, [B60 config](#ming-30-asr-tiny-speech-to-text-single-xpu) | 1.30-1.32x requests/s at 1 concurrent, 1.13-1.16x at 8, 0.91-0.95x at 32, 0.93x at 64; WER unchanged |
 | MiniCPM-o 4.5 thinker | DSpark | opt-in | 1.60-1.67x tokens/s at 1 concurrent, 1.08x at 4, 0.45-0.47x at 16 |
 
 The opt-in drafts lose under load because the B60 becomes compute-bound: every request verifies a whole block, and the rejected tokens cost more than plain decoding's one token. Opt in when a stage serves few concurrent requests, for example:
@@ -1292,4 +1311,4 @@ Under a draft on XPU:
 - DFlash drafts without a candidate selector, and EAGLE-family, STANDALONE and NGRAM drafts, verify greedily on XPU. A request that samples (`temperature` above 0 with `top_k` other than 1) and asks for more than one token, so its tokens go through a draft verify, returns HTTP 400 naming `temperature` and Intel XPU rather than decoding greedily. A one-token request samples its token in the target prefill and is served. Serve without the draft to sample longer outputs. DSpark drafts, and DFlash drafts with a candidate selector such as MOSS-Transcribe-Diarize's `-dflash2`, sample as on CUDA.
 - For Qwen3-ASR, Fun-ASR-Nano and MOSS-Transcribe-Diarize, `repetition_penalty` is applied in the DFlash verify, as on CUDA. The MiniCPM-o thinker's DSpark draft refuses it on XPU with HTTP 400.
 
-The table lists every draft run on XPU. One draft is refused there: Whisper's STANDALONE draft. Ming-3.0-ASR-Tiny's DSpark draft does not fit a 24 GB card beside the model. The other registered drafts have not been run on XPU: the Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft, Ming-3.0-audio-flash's DFlash draft, the older `yuekai/cosyvoice3_llm_dspark` Fun-CosyVoice3 draft and the NEXTN drafts.
+The table lists every draft run on XPU. One draft is refused there: Whisper's STANDALONE draft. The other registered drafts have not been run on XPU: the Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft, Ming-3.0-audio-flash's DFlash draft, the older `yuekai/cosyvoice3_llm_dspark` Fun-CosyVoice3 draft and the NEXTN drafts.
