@@ -56,9 +56,8 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
                 wake_on_admission_ready=True,
                 # Decode graph replays reuse the cross-attention plan of an unchanged batch.
                 reuse_decode_cross_attention_plan=True,
-                # Fill decode graph inputs without re-copying unchanged batch
-                # tensors or re-resetting padding that already holds its pad value.
-                fast_decode_replay_fill=False,
+                # Decode graph replays skip input writes whose bytes are already in place.
+                fast_decode_replay_fill=True,
                 # Request builds (audio decode, resample, CPU log-mel) run on
                 # worker threads so the scheduler thread keeps decoding, and the
                 # async decode lookahead overlaps the next step's host work.
