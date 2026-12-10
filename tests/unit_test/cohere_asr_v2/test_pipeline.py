@@ -66,6 +66,19 @@ def test_pipeline_builds_requests_off_the_scheduler_thread() -> None:
     assert typed_kwargs["enable_async_decode"] is True
 
 
+def test_pipeline_coalesces_prefills_only_behind_pending_builds() -> None:
+    """Prefills pair up by default, and only wait while another request's build runs."""
+    config = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    )
+    typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
+    assert typed_kwargs["prefill_coalesce_requests"] == 2
+    assert typed_kwargs["prefill_coalesce_wait_ms"] == 6.0
+    assert typed_kwargs["prefill_coalesce_when_idle"] is True
+    assert typed_kwargs["prefill_coalesce_requires_pending_builds"] is True
+    assert typed_kwargs["prefill_coalesce_after_builds_during_decode"] is False
+
+
 def test_native_clip_limit_matches_the_feature_extractor() -> None:
     """Chunks the route cuts must stay whole in the feature extractor (processor_config.json: 35 s, 5 s)."""
     feature_extractor = CohereAsrFeatureExtractor(

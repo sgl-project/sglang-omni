@@ -62,7 +62,14 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
                 early_request_builds=True,
                 enable_async_decode=True,
                 async_decode_min_batch_size=1,
-                prefill_coalesce_requests=0,
+                # A prefill waits up to 6 ms for a second request whose build is
+                # already running, so two clips share one prefill step instead of
+                # two; it never waits when no build is pending.
+                prefill_coalesce_requests=2,
+                prefill_coalesce_wait_ms=6.0,
+                prefill_coalesce_when_idle=True,
+                prefill_coalesce_requires_pending_builds=True,
+                prefill_coalesce_after_builds_during_decode=False,
             ),
             gpu=0,
             terminal=True,
