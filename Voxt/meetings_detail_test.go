@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -60,6 +61,79 @@ func TestMeetingDetailExportsFiles(t *testing.T) {
 	}
 	if md, _ := os.ReadFile(filepath.Join(dir, "Budget-Q3.md")); !strings.Contains(string(md), "Budget/Q3") {
 		t.Errorf("markdown lacks the title: %q", md)
+	}
+}
+
+// TestMeetingDetailCopiesAndExportsTheSummary: the summary's buttons copy
+// it and save it as Markdown, its to-dos listed with their count; a meeting
+// without a summary has neither button.
+func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	repo := a.lib.store.Meetings()
+	ctx := context.Background()
+	blob, err := meeting.Summary{Title: "Release plan", Body: "We ship on Friday.", Todos: []string{"Send the notes", "Book the room"}}.EncodeJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []store.Meeting{
+		{ID: "m-sum", Title: "Weekly sync", Summary: blob},
+		{ID: "m-none", Title: "No summary"},
+	} {
+		m.CreatedAt, m.Status, m.Mode = time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC), store.MeetingDone, store.MeetingModeMeeting
+		rec, err := repo.CreateMeeting(ctx, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.AppendSegments(ctx, rec.Seq, []store.MeetingSegment{{Source: store.SegmentMic, Text: "budget review", StartMS: 0, EndMS: 1000}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := chooseExportFile
+	t.Cleanup(func() { chooseExportFile = saved })
+	dir := t.TempDir()
+	var name string
+	chooseExportFile = func(a *app, _, n string, then func(string)) {
+		name = n
+		then(filepath.Join(dir, n))
+	}
+	var copied string
+	a.copyText = func(s string) error { copied = s; return nil }
+	tt.SetSize(windowWidth, 1400)
+	a.navigate("/meetings")
+	a.openMeetingDetail("m-sum")
+	frames(tt)
+	want := "# Release plan\n\nWe ship on Friday.\n\n## To-dos\n\n- [ ] Send the notes\n- [ ] Book the room"
+	if err := tt.ClickControl("Copy summary"); err != nil {
+		t.Fatalf("%v (%q)", err, firstTexts(tt))
+	}
+	frames(tt)
+	if copied != want {
+		t.Errorf("copied %q", copied)
+	}
+	if !has(tt, "To-dos") || !hasExact(tt, "2") {
+		t.Errorf("the to-dos show no heading and count: %q", tt.Texts())
+	}
+	if err := tt.ClickControl("Export summary"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if data, err := os.ReadFile(filepath.Join(dir, "Weekly sync.md")); name != "Weekly sync.md" || err != nil || string(data) != want {
+		t.Errorf("exported %q: %q %v", name, data, err)
+	}
+	// The transcript's Markdown starts with the summary.
+	if err := tt.ClickControl("Export transcript"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	choose(t, tt, "Export Markdown…")
+	if data, _ := os.ReadFile(filepath.Join(dir, name)); !strings.HasPrefix(string(data), want+"\n\n## Transcript\n\n") || !strings.Contains(string(data), "budget review") {
+		t.Errorf("the transcript's Markdown: %q", data)
+	}
+
+	a.openMeetingDetail("m-none")
+	frames(tt)
+	if err := tt.ClickControl("Copy summary"); err == nil {
+		t.Error("a meeting without a summary offers to copy it")
 	}
 }
 
@@ -157,7 +231,7 @@ func TestMeetingGroupAndDuration(t *testing.T) {
 			t.Errorf("meetingDuration(%d) = %q, want %q", ms, got, want)
 		}
 	}
-	// An untitled meeting's header says "Untitled meeting", so the line under it keeps the date.
+	// A meeting without a title is named by its start time, so the line under it keeps the date.
 	if got, want := meetingMeta(translator, store.Meeting{CreatedAt: now, DurationMS: 6 * 60_000}), "2026-11-08 23:00 · 6 min · Microphone and system audio"; got != want {
 		t.Errorf("meetingMeta = %q, want %q", got, want)
 	}
@@ -176,7 +250,7 @@ func TestMeetingDetailOpensLanguageModels(t *testing.T) {
 	a.navigate("/meetings")
 	a.openMeetingDetail("m-llm")
 	frames(tt)
-	if _, ok := tt.Find("Untitled meeting"); !ok {
+	if _, ok := tt.Find("Meeting at " + time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC).Local().Format("15:04")); !ok {
 		t.Fatalf("no title (%q)", firstTexts(tt))
 	}
 	if _, ok := tt.Find("Ask about this meeting"); ok {
@@ -369,5 +443,23 @@ func TestMeetingDetailClosesWithAskShown(t *testing.T) {
 	frames(tt)
 	if a.mv.detail != nil {
 		t.Fatal("the detail is still open")
+	}
+}
+
+// TestMeetingFinishingTimerStart: the finishing timer counts from when this
+// meeting began finishing, never from an older meeting's end.
+func TestMeetingFinishingTimerStart(t *testing.T) {
+	a := &app{}
+	began := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	a.meetSnap = meeting.Snapshot{ID: "m1", State: meeting.StateFinishing, Since: began}
+	if got := a.meetingFinishingSince("m1"); !got.Equal(began) {
+		t.Fatalf("finishing meeting: %v, want %v", got, began)
+	}
+	if got := a.meetingFinishingSince("old"); !got.IsZero() {
+		t.Fatalf("another meeting left finishing by a crash shows a timer from %v", got)
+	}
+	a.meetSnap.State = meeting.StateRecording
+	if got := a.meetingFinishingSince("m1"); !got.IsZero() {
+		t.Fatalf("a recording meeting shows a finishing timer from %v", got)
 	}
 }

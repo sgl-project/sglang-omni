@@ -77,6 +77,9 @@ public struct PermissionsResult: Codable, Sendable {
     public var speechRecognition: String?
     /// Screen Recording (screen.window); nil while not allowed (Go's omitempty).
     public var screenRecording: Bool?
+    /// System Audio Recording as its self-test found it, granted or denied:
+    /// in permissions.request {systemAudio}'s answer only, as no call reads it.
+    public var systemAudio: String?
 
     public init(microphone: String, accessibility: Bool, speechRecognition: String, screenRecording: Bool = false) {
         self.microphone = microphone
@@ -121,13 +124,20 @@ public struct CaptureParams: Codable, Sendable {
     public var frameMs: Int?
     public var levelHz: Int?
     public var maxSeconds: Double?
+    /// How long a Bluetooth input that runs at 44.1 kHz or more stays
+    /// running after a stop. With nil or 0, leave no hold on stop. Either
+    /// way, a recording on a held input claims the hold and reads that input
+    /// directly; one on any other input lets the hold go.
+    public var holdSeconds: Double?
 
-    public init(devices: [String]? = nil, sampleRate: Int? = nil, frameMs: Int? = nil, levelHz: Int? = nil, maxSeconds: Double? = nil) {
+    public init(devices: [String]? = nil, sampleRate: Int? = nil, frameMs: Int? = nil, levelHz: Int? = nil, maxSeconds: Double? = nil,
+                holdSeconds: Double? = nil) {
         self.devices = devices
         self.sampleRate = sampleRate
         self.frameMs = frameMs
         self.levelHz = levelHz
         self.maxSeconds = maxSeconds
+        self.holdSeconds = holdSeconds
     }
 }
 
@@ -585,7 +595,7 @@ public struct BrowserURLResult: Codable, Sendable {
 // MARK: app.configure
 
 public struct AppConfigureParams: Codable, Sendable {
-    /// Bundle ids that get AXManualAccessibility as they come to the front
+    /// Bundle ids that get accessibility activation as they come to the front
     /// (the app's Chromium browsers), besides Electron apps; replaces the
     /// last list.
     public var manualAccessibility: [String]?
@@ -840,6 +850,8 @@ public enum WireTypes {
         case Method.speechPartial: SpeechPartialParams.self
         case Method.outputChanged: OutputState.self
         case Method.outputReleased: OutputReleasedParams.self
+        case Method.micWatch: MicWatchParams.self
+        case Method.micChanged: MicUsers.self
         case Method.captureStarted: CaptureStartedParams.self
         case Method.captureLevel: LevelParams.self
         case Method.capturePCM: PCMParams.self
@@ -879,6 +891,7 @@ public enum WireTypes {
         case Method.outputMute: OutputMuteResult.self
         case Method.outputRelease: OutputReleaseResult.self
         case Method.outputRecover: OutputRecoverResult.self
+        case Method.micWatch: MicUsers.self
         case Method.outputPlaying: OutputPlayingResult.self
         case Method.speechRecognize: SpeechResult.self
         default: nil

@@ -8,6 +8,14 @@ import "strings"
 // (Input.Before), so that the model reads what it refers to and the lists
 // it continues, and answers with the block's text only.
 
+// TurnsNote closes the system prompt of a Transcribe request that is one
+// message of a dictation sent as several, in one conversation (the
+// session's clean-up of the stretches finalised while the recording goes
+// on): only the newest message is cleaned, those before it are context.
+func TurnsNote(set string) string {
+	return template(set, "turns")
+}
+
 // note (luojiaxuan): userMessage is in's user message for Transcribe and Translate: its
 // input, after the cleaned text before it when there is one.
 func userMessage(in Input) string {

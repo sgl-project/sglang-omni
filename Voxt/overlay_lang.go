@@ -54,18 +54,18 @@ func pillMenuFrame(pill mygo.Rectangle, top bool, rows int) mygo.Rectangle {
 	return mygo.Rectangle{X: x - layout.Pad, Y: y - layout.Pad, Width: ovLangW + 2*layout.Pad, Height: height + 2*layout.Pad}
 }
 
-func sessionLanguageMenuContent(state func() sessionMenuViewState, palette func() string, actions sessionOverlayActions, local *sessionOverlayLocalUI) func(*ui.Context) {
+func sessionLanguageMenuContent(state func() sessionMenuViewState, palette func() string, dark func() bool, actions sessionOverlayActions, local *sessionOverlayLocalUI) func(*ui.Context) {
 	return func(context *ui.Context) {
-		sessionLanguageMenuView(context, state(), palette(), actions, local)
+		sessionLanguageMenuView(context, state(), palette(), dark(), actions, local)
 	}
 }
 
-func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, palette string, actions sessionOverlayActions, local *sessionOverlayLocalUI) {
-	context.SetTheme(overlayTheme(palette))
+func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, palette string, dark bool, actions sessionOverlayActions, local *sessionOverlayLocalUI) {
+	context.SetTheme(overlayTheme(palette, dark))
 	defer context.Root().Background(ui.Transparent)
 	k := tok(context.Theme())
 	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {
-		ui.Column(context.Key("ov-lang-face")).Fill().Radius(ovLangRadius).Background(k.OverlayFace.Mix(ui.RGB(255, 255, 255), 0.035).Alpha(0.98)).
+		ui.Column(context.Key("ov-lang-face")).Fill().Radius(ovLangRadius).Background(k.OverlayFace.Mix(ovInk(context, 1), 0.035).Alpha(0.98)).
 			Border(1, k.OverlayLine).Shadow(0, layout.ShadowY, layout.ShadowBlur, 0, ui.RGBA(0, 0, 0, layout.ShadowA)).
 			Label(state.Label).Children(func() {
 			ui.Scroll(context.Key("ov-lang-scroll")).Fill().TrackScroll(&local.langScroll).Children(func() {
@@ -75,7 +75,7 @@ func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, pa
 						return
 					}
 					for _, option := range state.Options {
-						if menuRow(context.Key("ov-lang-"+option.Language), option.Label, option.Selected) {
+						if menuRow(context.Key("ov-lang-"+option.Language), option.Label, "", option.Selected, false) {
 							actions.chooseLanguage(option.Language)
 						}
 					}
@@ -85,14 +85,29 @@ func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, pa
 	})
 }
 
-func menuRow(context *ui.Context, name string, chosen bool) bool {
-	button := ui.ButtonBase(context).Height(ovLangRowH).Padding(0, 10).Radius(8).Label(name).Checked(chosen)
+// menuRow is a row of a card's menu (the language, the thinking, the
+// meeting card's modes and More, the Rewrite card's Add), with the line
+// under it that hint is, if any; danger: it discards something.
+func menuRow(context *ui.Context, name, hint string, chosen, danger bool) bool {
+	height := float32(ovLangRowH)
+	if hint != "" {
+		height = meetingOvMenuRowH
+	}
+	button := ui.ButtonBase(context).Height(height).Padding(0, 10).Radius(8).Shrink(0).Label(name).Checked(chosen)
 	if button.Hovered() {
-		button.Background(ui.RGBA(255, 255, 255, 0.08))
+		button.Background(ovInk(context, 0.08))
 	}
 	return button.Children(func() {
 		ui.Row(context).Fill().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(context, name).FontSize(13).TextColor(ui.RGBA(255, 255, 255, 0.92)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			ui.Column(context).Grow(1).MinWidth(0).Gap(1).Children(func() {
+				row := cardRow(context, name).SingleLine().Ellipsis("…")
+				if danger {
+					row.TextColor(mtRecDot)
+				}
+				if hint != "" {
+					cardHint(context, hint).SingleLine().Ellipsis("…")
+				}
+			})
 			if chosen {
 				ui.Icon(context, icons.Check.Linear).Size(14, 14).TextColor(tok(context.Theme()).Accent).Shrink(0)
 			}

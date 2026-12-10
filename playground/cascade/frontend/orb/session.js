@@ -23,12 +23,19 @@ export function registerPluginRenderer(format, render) {
   pluginRenderers.set(format, render);
 }
 
+export function drawsPluginFormat(format) {
+  return pluginRenderers.has(format);
+}
+
 export function base64ToBytes(encoded) {
   const binary = atob(encoded);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
   return bytes;
 }
+
+// note (Haoling Pu): the server sums audio_ms chunk by chunk and the player divides its sample count once, so a reply's last point can sit a rounding error, about 1e-11 ms, past the played ms; 0.01 ms is under one 24 kHz sample.
+const PLAYED_ROUNDING_MS = 0.01;
 
 // How much of a reply's text the listener has heard: the largest text_end whose audio ends by playedMs.
 export function heardTextEnd(progress, playedMs) {
@@ -126,7 +133,7 @@ export class DuplexSession {
   // Characters of a reply's text the listener has heard; fixed once the reply stops playing.
   heardEnd(responseId) {
     const reply = this.reply(responseId);
-    return reply ? Math.min(heardTextEnd(reply.progress, reply.playedMs), reply.text.length) : 0;
+    return reply ? Math.min(heardTextEnd(reply.progress, reply.playedMs + PLAYED_ROUNDING_MS), reply.text.length) : 0;
   }
 
   // What the caption shows of a reply: the heard part and the part still to play, without its screen
@@ -144,7 +151,7 @@ export class DuplexSession {
       end = codeUnitOffset(reply.text, reply.keptEnd);
     } else if (reply.progress.length) {
       // note (luojiaxuan): A playing reply's heard part moves word by word through the stretch being played; playedMs stops with a stopped reply, so its caption stays put until the kept prefix arrives.
-      end = playingTextEnd(reply.text, reply.progress, reply.playedMs);
+      end = playingTextEnd(reply.text, reply.progress, reply.playedMs + PLAYED_ROUNDING_MS);
     } else if (cut) {
       end = 0;
     } else {
@@ -156,21 +163,20 @@ export class DuplexSession {
   }
 
   // What the screen shows when the reply audio skips screen blocks: the played screen blocks of the latest reply
-  // that has any. A block has played once a progress point past its closing tag has played, or, after a cut, once
-  // its closing tag lies in the prefix the server's history kept, which is when that history keeps it whole, so a
-  // reply cut before or inside its block never shows it. A block the reply left open ends with the reply once it
-  // has completed.
+  // that has any, and whether a newer reply has started since. A block has played once a progress point past its
+  // closing tag has played, or, after a cut, once its closing tag lies in the prefix the server's history kept, which
+  // is when that history keeps it whole, so a reply cut before or inside its block never shows it. A block the reply
+  // left open ends with the reply once it has completed.
   get screen() {
-    if (!this.skipsScreenBlocks) return "";
-    for (const reply of [...this.replies.values()].reverse()) {
+    if (!this.skipsScreenBlocks) return { text: "", earlier: false };
+    for (const [responseId, reply] of [...this.replies.entries()].reverse()) {
       const cut = (reply.status !== null && reply.status !== "completed") || reply.stopped;
       let reachedEnd;
       if (cut && reply.keptEnd !== null) {
         reachedEnd = reply.keptEnd;
       } else {
         // note (Haoling Pu): the caption runs ahead of the audio, over the whole reply before the first progress event and word by word between two points, so the card waits for a point that has played.
-        // note (Haoling Pu): the server sums audio_ms chunk by chunk and the player divides its sample count once, so a reply's last point can sit a rounding error, about 1e-11 ms, past the played ms; 0.01 ms is under one 24 kHz sample.
-        reachedEnd = heardTextEnd(reply.progress, reply.playedMs + 0.01);
+        reachedEnd = heardTextEnd(reply.progress, reply.playedMs + PLAYED_ROUNDING_MS);
       }
       const reached = codeUnitOffset(reply.text, reachedEnd);
       // note (Haoling Pu): the server reports a progress point at each line of a block, so a block is matched in the whole text, not in the played prefix, where a block cut short would match as one ending there.
@@ -178,9 +184,9 @@ export class DuplexSession {
         .filter((match) => (match[2] !== undefined || reply.status === "completed") && match.index + match[0].length <= reached)
         .map((match) => match[1].trim())
         .filter(Boolean);
-      if (blocks.length) return blocks.join("\n\n");
+      if (blocks.length) return { text: blocks.join("\n\n"), earlier: responseId !== this.lastReplyId };
     }
-    return "";
+    return { text: "", earlier: false };
   }
 
   // The player's count of a reply's audio; a cut reply tells the server how much was heard.
@@ -209,6 +215,11 @@ export class DuplexSession {
   // note (Haoling Pu): only a profile whose reply audio skips screen blocks has a screen; in any other a screen tag is spoken, so the caption keeps it.
   get skipsScreenBlocks() {
     return Boolean(this.granted) && this.granted.skips_screen_blocks === true;
+  }
+
+  // The plugin output ports the server granted; a Session without any sends no such key.
+  get pluginOutputPorts() {
+    return this.granted.plugin_output_ports || [];
   }
 
   // Input PCM rate the server granted; the microphone is resampled to it.
@@ -300,7 +311,7 @@ export class DuplexSession {
     this.emit("state", this.state);
   }
 
-  // Everything this session sent and received, audio included, for replaying a report offline.
+  // Everything this session sent and received, audio included and plugin payloads by their size, for replaying a report offline.
   exportTrace() {
     return JSON.stringify({ session_id: this.sessionId, granted: this.granted, close_reason: this.closeReason, trace: this.trace });
   }
@@ -320,7 +331,11 @@ export class DuplexSession {
   }
 
   handle(event) {
-    this.record("receive", event);
+    // note (ratish): A plugin chunk is traced with the size of its payload, as the pictures of a call would otherwise stay in memory until it ends.
+    if (event.type === "sglang.output_chunk" && event.payload_b64) {
+      const { payload_b64: payload, ...traced } = event;
+      this.record("receive", { ...traced, payload_b64_length: payload.length });
+    } else this.record("receive", event);
     const extension = event.sglang || {};
     switch (event.type) {
       case "session.created": {
