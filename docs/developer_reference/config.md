@@ -227,7 +227,7 @@ proposed draft tokens accepted. SGLang updates these gauges each time it logs
 decode stats (every 40 decode steps by default), so a falling acceptance
 length shows a draft that has stopped paying off on the traffic it serves.
 
-To enable SGLang Diffusion metrics for a native generation stage, add the switch to its factory settings. For SenseNova, the stage is named `generation`.
+To enable SGLang Diffusion metrics for a native generation stage, add the switch to its factory settings. Replace `generation` with the name of the stage in your pipeline.
 
 ```yaml
 stages:
@@ -237,11 +237,7 @@ stages:
         enable_metrics: true
 ```
 
-Scrape the same `/metrics` endpoint for the worker's `sglang:diffusion_*` series. For example, `sglang:diffusion_requests_total{status="success",is_warmup="false"}` counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The `sglang:diffusion_stage_host_latency_seconds` histogram measures elapsed wall time on the host around each Diffusion pipeline stage. Filter by `stage="SenseNovaU1GenerationStage"` to select the SenseNova generation stage.
-
-By default, each metrics-enabled launch stores its workers' samples in a temporary directory and removes it on shutdown. To manage the directory yourself, set `PROMETHEUS_MULTIPROC_DIR` to an existing directory that the server can list and write to. The legacy lowercase spelling `prometheus_multiproc_dir` is also supported. The uppercase setting takes precedence when both are set. Start each deployment with an empty directory so its scrape excludes samples from previous runs.
-
-With metrics enabled, startup fails before workers start if the metrics directory path contains `*`, `?`, or `[`. This also applies to temporary directories created under `TMPDIR`. The Prometheus Python client uses glob matching to find sample files, so a path such as `/srv/metrics/model[1]` could read samples from `/srv/metrics/model1`. Use a name such as `/srv/metrics/model-1`.
+Scrape the same `/metrics` endpoint for the worker's `sglang:diffusion_*` series. For example, `sglang:diffusion_requests_total{status="success",is_warmup="false"}` counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The `sglang:diffusion_stage_host_latency_seconds` histogram measures elapsed wall time on the host around each Diffusion pipeline stage, with the Diffusion stage name in its `stage` label.
 
 Without `enable_metrics` on any stage, `/metrics` is not served.
 

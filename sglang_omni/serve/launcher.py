@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import asyncio
 import gc
-import glob
 import json
 import logging
 import os
@@ -35,10 +34,8 @@ import socket
 import threading
 import time
 from collections.abc import Awaitable, Callable, Generator
-from contextlib import AsyncExitStack, contextmanager, suppress
+from contextlib import contextmanager, suppress
 from dataclasses import replace
-from importlib import import_module
-from tempfile import NamedTemporaryFile, TemporaryDirectory
 from types import FrameType
 from typing import TypedDict
 
@@ -46,8 +43,10 @@ import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from sglang.srt.entrypoints.server_utils import add_prometheus_middleware
-from sglang.srt.utils.common import temp_set_env
+from sglang.srt.entrypoints.server_utils import (
+    add_prometheus_middleware,
+    set_prometheus_multiproc_dir,
+)
 from sglang.srt.utils.network import NetworkAddress
 
 from sglang_omni.client import Client
@@ -738,41 +737,15 @@ async def run_server(
     serves_metrics = bool(metrics_label_writes) or native_generation_metrics_enabled(
         pipeline_config
     )
-    pipeline_config = apply_engine_writes(pipeline_config, metrics_label_writes)
+    if serves_metrics:
+        pipeline_config = apply_engine_writes(pipeline_config, metrics_label_writes)
+        # note (wilsonzheng0327): each stage's scheduler writes its series to this directory,
+        # so it must exist before the stage processes start and import prometheus_client.
+        set_prometheus_multiproc_dir()
+    else:
+        pass
 
-    async with AsyncExitStack() as resources:
-        if serves_metrics:
-            configured_directory = os.environ.get(
-                "PROMETHEUS_MULTIPROC_DIR", os.environ.get("prometheus_multiproc_dir")
-            )
-            if configured_directory is None:
-                # note (wes-lyu): Prometheus chooses its storage backend on first import, and the host outlives the workers' directory.
-                import_module("prometheus_client")
-                metrics_directory = resources.enter_context(TemporaryDirectory())
-            else:
-                metrics_directory = configured_directory
-            if glob.escape(metrics_directory) != metrics_directory:
-                raise ValueError(
-                    f"Prometheus multiprocess directory {metrics_directory!r} contains "
-                    "a glob character. Choose a path without '*', '?' or '['."
-                )
-            elif configured_directory is not None:
-                # note (wes-lyu): Workers create sample files, and the scraper silently omits them if it cannot list the directory.
-                with (
-                    os.scandir(metrics_directory),
-                    NamedTemporaryFile(dir=metrics_directory),
-                ):
-                    pass
-            else:
-                pass
-            resources.enter_context(
-                temp_set_env(PROMETHEUS_MULTIPROC_DIR=metrics_directory)
-            )
-        else:
-            pass
-        services = await resources.enter_async_context(
-            ServiceProcesses(pipeline_config.services)
-        )
+    async with ServiceProcesses(pipeline_config.services) as services:
         mp_runner = MultiProcessPipelineRunner(pipeline_config)
         startup_timeout = float(os.environ.get("SGLANG_OMNI_STARTUP_TIMEOUT", "600"))
         await mp_runner.start(timeout=startup_timeout)

@@ -37,7 +37,6 @@ class RunnerStarted(Exception):
 def isolate_server_environment() -> Iterator[None]:
     with patch.dict(os.environ):
         os.environ.pop("PROMETHEUS_MULTIPROC_DIR", None)
-        os.environ.pop("prometheus_multiproc_dir", None)
         yield
 
 
@@ -87,6 +86,8 @@ async def test_run_server_labels_each_metrics_stage_with_its_name(
         raise RunnerStarted
 
     monkeypatch.setattr(launcher, "find_available_port", lambda host, port: port)
+    monkeypatch.setattr(launcher, "export_server_port", lambda port: None)
+    monkeypatch.setattr(launcher, "set_prometheus_multiproc_dir", lambda: None)
     monkeypatch.setattr(launcher, "MultiProcessPipelineRunner", start_runner)
     config = apply_engine_writes(
         MiniCPMOSpeechPipelineConfig(model_path="openbmb/MiniCPM-o-4_5"), writes
@@ -155,22 +156,10 @@ def metrics_server() -> Iterator[tuple[MagicMock, list[Response]]]:
         (False, False, {}),
         (True, False, {}),
         (False, True, {"PROMETHEUS_MULTIPROC_DIR": "."}),
-        (
-            True,
-            True,
-            {"PROMETHEUS_MULTIPROC_DIR": ".", "prometheus_multiproc_dir": "legacy"},
-        ),
-        (False, True, {"prometheus_multiproc_dir": "."}),
+        (True, True, {"PROMETHEUS_MULTIPROC_DIR": "."}),
         (False, True, {}),
     ],
-    ids=[
-        "off",
-        "engine",
-        "diffusion",
-        "both",
-        "diffusion-lowercase",
-        "diffusion-default-directory",
-    ],
+    ids=["off", "engine", "diffusion", "both", "diffusion-default-directory"],
 )
 def test_scrape_configured_worker_metrics(
     tmp_path: Path,
@@ -248,8 +237,6 @@ stages:
             ],
             standalone_mode=False,
         )
-    for key in ("PROMETHEUS_MULTIPROC_DIR", "prometheus_multiproc_dir"):
-        assert os.environ.get(key) == directory_environment.get(key)
     (response,) = responses
     if not (engine_metrics or diffusion_metrics):
         assert response.status_code == 404
@@ -284,145 +271,6 @@ stages:
         assert registry.get_sample_value(diffusion_counter, diffusion_labels) == 1
     else:
         pass
-
-
-@pytest.fixture
-def native_metrics_config() -> SenseNovaU1PipelineConfig:
-    config = SenseNovaU1PipelineConfig(model_path="test")
-    config.stage_named("generation").factory = FactoryArgs(
-        server_args_overrides={"enable_metrics": True}
-    )
-    return config
-
-
-@pytest.mark.parametrize(
-    "fail_first", [False, True], ids=["restart", "retry-after-failure"]
-)
-def test_native_metrics_directory_across_launches(
-    metrics_server: tuple[MagicMock, list[Response]],
-    native_metrics_config: SenseNovaU1PipelineConfig,
-    fail_first: bool,
-) -> None:
-    runner, responses = metrics_server
-    directories: list[Path] = []
-
-    def start_workers(*, timeout: float) -> None:
-        directory = Path(os.environ["PROMETHEUS_MULTIPROC_DIR"])
-        assert directory.is_dir()
-        directories.append(directory)
-        if fail_first and len(directories) == 1:
-            raise RunnerStarted
-
-    runner.return_value.start.side_effect = start_workers
-    for attempt in range(2):
-        if fail_first and attempt == 0:
-            with pytest.raises(RunnerStarted):
-                launcher.launch_server(native_metrics_config, port=0)
-        else:
-            launcher.launch_server(native_metrics_config, port=0)
-        assert "PROMETHEUS_MULTIPROC_DIR" not in os.environ
-        assert not directories[-1].exists()
-    assert [response.status_code for response in responses] == (
-        [200] if fail_first else [200, 200]
-    )
-
-
-def test_host_counter_after_metrics_server_shutdown() -> None:
-    """A metrics-enabled launch must leave the embedding process able to create counters."""
-    script = """
-import asyncio
-from unittest.mock import patch
-
-from sglang_omni.config.schema import FactoryArgs
-from sglang_omni.models.sensenova_u1.config import SenseNovaU1PipelineConfig
-from sglang_omni.serve import launcher
-
-config = SenseNovaU1PipelineConfig(model_path="test")
-config.stage_named("generation").factory = FactoryArgs(server_args_overrides={"enable_metrics": True})
-with (
-    patch.object(launcher, "MultiProcessPipelineRunner", autospec=True) as runner,
-    patch.object(launcher.PipelineUvicornServer, "serve"),
-):
-    runner.return_value.wait_failed.side_effect = asyncio.Event().wait
-    launcher.launch_server(config, port=0, skip_server_warmup=True)
-
-from prometheus_client import CollectorRegistry, Counter
-
-registry = CollectorRegistry()
-Counter("host_requests_total", "Requests", registry=registry).inc()
-assert registry.get_sample_value("host_requests_total") == 1
-"""
-    subprocess.run([sys.executable, "-c", script], check=True, timeout=120)
-
-
-@pytest.mark.parametrize("directory_name", ["", "missing"], ids=["empty", "missing"])
-def test_invalid_metrics_directory_fails_before_workers_start(
-    tmp_path: Path,
-    metrics_server: tuple[MagicMock, list[Response]],
-    native_metrics_config: SenseNovaU1PipelineConfig,
-    directory_name: str,
-) -> None:
-    runner, _ = metrics_server
-    directory = str(tmp_path / directory_name) if directory_name else ""
-    os.environ["PROMETHEUS_MULTIPROC_DIR"] = directory
-    os.environ["prometheus_multiproc_dir"] = str(tmp_path)
-    with pytest.raises(FileNotFoundError) as error:
-        launcher.launch_server(native_metrics_config, port=0)
-    assert error.value.filename == directory
-    runner.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("directory_variable", "directory_name"),
-    [
-        ("PROMETHEUS_MULTIPROC_DIR", "model[1]"),
-        ("prometheus_multiproc_dir", "model?"),
-        ("TMPDIR", "model*"),
-    ],
-    ids=["caller-directory", "legacy-directory", "temporary-directory"],
-)
-def test_glob_in_metrics_directory_fails_before_workers_start(
-    tmp_path: Path,
-    metrics_server: tuple[MagicMock, list[Response]],
-    native_metrics_config: SenseNovaU1PipelineConfig,
-    directory_variable: str,
-    directory_name: str,
-) -> None:
-    """A glob in the directory can make a scrape return another server's samples."""
-    runner, _ = metrics_server
-    directory = tmp_path / directory_name
-    directory.mkdir()
-    os.environ[directory_variable] = str(directory)
-    original_directory = os.environ.get("PROMETHEUS_MULTIPROC_DIR")
-    with patch("tempfile.tempdir", None), pytest.raises(ValueError) as error:
-        launcher.launch_server(native_metrics_config, port=0)
-    assert str(directory) in str(error.value)
-    runner.assert_not_called()
-    assert os.environ.get("PROMETHEUS_MULTIPROC_DIR") == original_directory
-    assert not any(directory.iterdir())
-
-
-@pytest.mark.parametrize("mode", [0o300, 0o500], ids=["unreadable", "unwritable"])
-def test_inaccessible_metrics_directory_fails_before_workers_start(
-    tmp_path: Path,
-    metrics_server: tuple[MagicMock, list[Response]],
-    native_metrics_config: SenseNovaU1PipelineConfig,
-    mode: int,
-) -> None:
-    """Workers must be able to create samples and the scraper must be able to find them."""
-    runner, _ = metrics_server
-    directory = tmp_path / "metrics"
-    directory.mkdir(mode=mode)
-    os.environ["PROMETHEUS_MULTIPROC_DIR"] = str(directory)
-    try:
-        if os.access(directory, os.R_OK | os.W_OK):
-            pytest.skip("This process can bypass directory permissions")
-        else:
-            with pytest.raises(PermissionError):
-                launcher.launch_server(native_metrics_config, port=0)
-            runner.assert_not_called()
-    finally:
-        directory.chmod(0o700)
 
 
 @pytest.mark.asyncio
