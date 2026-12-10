@@ -683,6 +683,7 @@ class Stage:
                 return
             else:
                 pass
+            self.completed_requests.pop(msg.request_id, None)
             self.record_request_generation(msg.request_id, msg.generation)
             handler = self.on_data_ready
             label = f"data {msg.request_id}:{msg.from_stage}"
@@ -718,12 +719,38 @@ class Stage:
             logger.error(
                 f"Stage {self.name}: stream chunk batch from {msg.from_stage} failed to unpack: {exc}"
             )
-            for request_id in dict.fromkeys(msg.request_ids):
+            generations = (
+                msg.generations
+                if msg.generations is not None
+                and len(msg.generations) == len(msg.request_ids)
+                else None
+            )
+            failed_requests: dict[str, int] = {}
+            for index, request_id in enumerate(msg.request_ids):
+                raw_chunk_gen = generations[index] if generations is not None else None
+                if (
+                    isinstance(raw_chunk_gen, int)
+                    and not isinstance(raw_chunk_gen, bool)
+                    and raw_chunk_gen >= 0
+                ):
+                    chunk_gen = raw_chunk_gen
+                else:
+                    chunk_gen = self.request_generation(request_id)
+                previous_gen = failed_requests.get(request_id)
+                if previous_gen is None or chunk_gen > previous_gen:
+                    failed_requests[request_id] = chunk_gen
+                else:
+                    pass
+            for request_id, generation in failed_requests.items():
                 self.schedule_lane_task(
                     (request_id, msg.from_stage),
                     f"stream chunk batch {request_id}:{msg.from_stage}",
                     partial(
-                        self.fail_stream_chunk_batch, request_id, msg.from_stage, exc
+                        self.fail_stream_chunk_batch,
+                        request_id,
+                        msg.from_stage,
+                        exc,
+                        generation=generation,
                     ),
                 )
             return
@@ -766,11 +793,13 @@ class Stage:
             return
         else:
             pass
-        await self.route_stream_item_or_fail(
-            chunk.request_id,
-            self.received_stream_item(from_stage, chunk),
-            generation=chunk.generation,
-        )
+        item = self.received_stream_item(from_stage, chunk)
+        if chunk.generation:
+            await self.route_stream_item_or_fail(
+                chunk.request_id, item, generation=chunk.generation
+            )
+        else:
+            await self.route_stream_item_or_fail(chunk.request_id, item)
 
     def received_stream_item(
         self, from_stage: str, chunk: stage_io.BatchedStreamChunk
@@ -803,9 +832,13 @@ class Stage:
         from_stage: str,
         error: Exception,
         predecessor: asyncio.Future[None] | None,
+        *,
+        generation: int = 0,
     ) -> None:
         await self.wait_for_receive_predecessor(predecessor)
-        await self.queue_stream_error(request_id, from_stage, error)
+        await self.queue_stream_error(
+            request_id, from_stage, error, generation=generation
+        )
 
     async def run_receive_task(
         self,
@@ -1006,9 +1039,12 @@ class Stage:
                 from_stage=from_stage,
                 chunk_id=chunk.chunk_id,
             )
-            await self.route_stream_item_or_fail(
-                request_id, item, generation=chunk.generation
-            )
+            if chunk.generation:
+                await self.route_stream_item_or_fail(
+                    request_id, item, generation=chunk.generation
+                )
+            else:
+                await self.route_stream_item_or_fail(request_id, item)
 
     async def receive_local_stream_signal(
         self,
@@ -1048,11 +1084,8 @@ class Stage:
             return
         else:
             pass
+        self.completed_requests.pop(request_id, None)
         self.record_request_generation(request_id, generation)
-        if generation == 0:
-            self.completed_requests.pop(request_id, None)
-        else:
-            pass
         self.active_requests.add(request_id)
         if self.stream_queue is not None and not self.stream_queue.has(request_id):
             self.stream_queue.open(request_id)
@@ -1138,9 +1171,12 @@ class Stage:
                 transport="torch_cuda_ipc",
                 bytes=data.nbytes,
             )
-            await self.route_stream_item_or_fail(
-                request_id, item, generation=msg.generation
-            )
+            if msg.generation:
+                await self.route_stream_item_or_fail(
+                    request_id, item, generation=msg.generation
+                )
+            else:
+                await self.route_stream_item_or_fail(request_id, item)
             return
         else:
             pass
@@ -1186,9 +1222,12 @@ class Stage:
             from_stage=msg.from_stage,
             chunk_id=msg.chunk_id,
         )
-        await self.route_stream_item_or_fail(
-            request_id, item, generation=msg.generation
-        )
+        if msg.generation:
+            await self.route_stream_item_or_fail(
+                request_id, item, generation=msg.generation
+            )
+        else:
+            await self.route_stream_item_or_fail(request_id, item)
 
     def emit_stream_chunk_received(
         self,
@@ -2096,12 +2135,30 @@ class Stage:
                         pass
                     if out.type == "admitted":
                         if out.request_id not in self.aborted:
-                            self.completed_requests.pop(out.request_id, None)
-                            self.record_replica_bindings(
-                                out.request_id,
-                                (out.metadata or {}).get("replica_bindings"),
-                            )
-                            self.active_requests.add(out.request_id)
+                            admitted_metadata = out.metadata or {}
+                            raw_gen = admitted_metadata.get("generation", 0)
+                            if (
+                                isinstance(raw_gen, int)
+                                and not isinstance(raw_gen, bool)
+                                and raw_gen >= 0
+                            ):
+                                admitted_gen = raw_gen
+                            else:
+                                admitted_gen = 0
+                            if self.is_stale_request_generation(
+                                out.request_id, admitted_gen
+                            ):
+                                pass
+                            else:
+                                self.completed_requests.pop(out.request_id, None)
+                                self.record_request_generation(
+                                    out.request_id, admitted_gen
+                                )
+                                self.record_replica_bindings(
+                                    out.request_id,
+                                    admitted_metadata.get("replica_bindings"),
+                                )
+                                self.active_requests.add(out.request_id)
                         else:
                             pass
                     elif out.type == "kv_transfer":
@@ -2289,6 +2346,7 @@ class Stage:
             metadata = {
                 **transfer.metadata,
                 "replica_bindings": self.replica_bindings.get(transfer.request_id),
+                "generation": generation,
             }
             # From here CommEngine owns the lease, including cancellation and
             # copies retained while their remote completion is uncertain.
@@ -3235,9 +3293,9 @@ class Stage:
         *,
         expected_generation: int | None = None,
     ) -> None:
-        if (
-            expected_generation is not None
-            and self.request_generations.get(request_id, 0) > expected_generation
+        if expected_generation is not None and (
+            self.request_generations.get(request_id, 0) > expected_generation
+            or self.completed_requests.get(request_id, -1) > expected_generation
         ):
             return
         else:
@@ -3370,7 +3428,7 @@ class Stage:
         else:
             pass
         completed_gen = self.completed_requests.get(request_id)
-        if completed_gen is not None and generation > 0 and generation <= completed_gen:
+        if completed_gen is not None and generation > 0 and generation < completed_gen:
             return True
         else:
             pass

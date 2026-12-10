@@ -154,6 +154,7 @@ class Qwen3ASRPreLMEncoderService(
             cache_device="cpu",
             name="pre_lm_audio_embeddings",
             counter_source=self.stats,
+            can_clear=self.can_clear_cache,
         )
         self.namespace = cache_namespace
         self.max_batch_size = max(int(max_batch_size), 1)

@@ -3092,4 +3092,187 @@ def test_late_old_generation_traffic_does_not_corrupt_reused_decode_or_flush() -
         assert flush_res.success is True
         assert decode_cache.get("warm") is None
 
+        # A stale send_failure for gen=1 after gen=2 completed must not abort req-1.
+        decode_control.completions.clear()
+        await decode_stage.send_failure(
+            "req-1", "late gen-1 failure", expected_generation=1
+        )
+        assert "req-1" not in decode_stage.aborted
+        assert decode_control.completions == []
+
     asyncio.run(run())
+
+
+def test_positive_generation_feedback_hop_and_corrupted_batch_error() -> None:
+    async def run() -> None:
+        control = RecordingStageControlPlane()
+        scheduler = FakeScheduler()
+        stage = Stage(
+            name="stage_a",
+            role="single",
+            get_next=lambda _rid, _out: "stage_b",
+            gpu_id=None,
+            endpoints={"stage_b": "inproc://stage_b"},
+            control_plane=control,
+            relay=FakeRelay(),
+            scheduler=scheduler,
+            can_accept_stream_before_payload=True,
+        )
+        stage.stream_queue = StreamQueue()
+        stage.record_request_generation("req-loop", 42)
+        stage.active_requests.add("req-loop")
+        # Simulate stage_a completing pass 1 -> stage_b at generation 42.
+        stage.record_completed_request_id("req-loop", 42)
+        stage.clear_request_state("req-loop", expected_generation=42)
+        assert stage.completed_requests["req-loop"] == 42
+
+        # Pass 2 returns from stage_b to stage_a with the SAME generation 42.
+        return_payload = StagePayload(
+            request_id="req-loop",
+            request=OmniRequest(inputs="pass2"),
+            data={"hop": 2},
+        )
+        await stage.receive_local_payload(
+            "req-loop", "stage_b", return_payload, generation=42
+        )
+        assert "req-loop" in stage.active_requests
+        assert "req-loop" not in stage.completed_requests
+        assert stage.request_generations["req-loop"] == 42
+        enqueued = scheduler.inbox.get_nowait()
+        assert enqueued.type == "new_request"
+        assert enqueued.data.data == {"hop": 2}
+
+        # A strictly older gen=41 payload must still be dropped while gen=42 is active.
+        await stage.receive_local_payload(
+            "req-loop",
+            "stage_b",
+            StagePayload(
+                request_id="req-loop",
+                request=OmniRequest(inputs="stale"),
+                data={"hop": 0},
+            ),
+            generation=41,
+        )
+        assert scheduler.inbox.empty()
+
+        # Corrupted batched stream chunk for active gen=42 must abort and report failure.
+        bad_batch = stage_io.pack_stream_chunk_batch(
+            from_stage="stage_b",
+            to_stage="stage_a",
+            chunks=[
+                stage_io.BatchedStreamChunk(
+                    request_id="req-loop",
+                    chunk_id=0,
+                    data=torch.tensor([1.0], dtype=torch.float32),
+                    metadata=None,
+                    generation=42,
+                )
+            ],
+            replica_bindings={},
+        )
+        bad_batch.tensor_bytes[0] = 64
+        stage.schedule_stream_chunk_batch(bad_batch)
+        await asyncio.gather(*stage.receive_tasks)
+        assert "req-loop" in stage.aborted
+        assert any(
+            c.request_id == "req-loop" and c.success is False
+            for c in control.completions
+        )
+
+    asyncio.run(run())
+
+
+def test_pd_decode_admission_preserves_request_generation() -> None:
+    from sglang_omni.proto import KVBufferSpec, KVPoolLayout, KVTransferPrepareMessage
+    from sglang_omni.scheduling.pd_utils import (
+        DecodeContinuation,
+        DecodeKVReceiver,
+        ReservedKV,
+    )
+
+    class StubAllocator:
+        def available_size(self) -> int:
+            return 8
+
+        def alloc(self, count: int) -> torch.Tensor:
+            return torch.arange(count, dtype=torch.int64)
+
+        def free(self, _slots: torch.Tensor) -> None:
+            pass
+
+    admissions: queue.SimpleQueue = queue.SimpleQueue()
+    receiver = DecodeKVReceiver(
+        pool_id="decode:kv",
+        allocator=StubAllocator(),
+        admissions=admissions,
+        resume_schema="test",
+        lifecycle_lock=threading.RLock(),
+    )
+    payload = StagePayload(
+        request_id="req-pd",
+        request=OmniRequest(inputs="hi", params={"stream": True}),
+        data={"prompt": [1, 2]},
+    )
+    continuation = DecodeContinuation(
+        request_id="req-pd",
+        transfer_id="tx-1",
+        origin_input_ids=[1, 2],
+        output_ids=[3],
+        vocab_size=32,
+        sampling_params={},
+        stage_payload=payload.to_dict(),
+    )
+    prepare = KVTransferPrepareMessage(
+        request_id="req-pd",
+        from_stage="prefill",
+        to_stage="decode",
+        transfer_id="tx-1",
+        source_pool_id="prefill:kv",
+        target_pool_id="decode:kv",
+        source_page_indices=(0, 1),
+        source_layout=KVPoolLayout("test", 1, (KVBufferSpec("kv", 4),)),
+        metadata={
+            "decode_continuation": continuation.encode(),
+            "replica_bindings": {"detokenize": 0},
+            "generation": 7,
+        },
+    )
+    dest = receiver.reserve(prepare)
+    receiver.commit(prepare, dest)
+    admission = admissions.get_nowait()
+    assert isinstance(admission.allocation, ReservedKV)
+    assert admission.generation == 7
+    assert admission.replica_bindings == {"detokenize": 0}
+
+    # Verify Stage.outbox admitted path records the transferred generation.
+    async def run_stage_admitted() -> None:
+        scheduler = FakeScheduler()
+        stage = Stage(
+            name="decode",
+            role="single",
+            get_next=lambda _rid, _out: None,
+            gpu_id=None,
+            endpoints={},
+            control_plane=RecordingStageControlPlane(),
+            relay=FakeRelay(),
+            scheduler=scheduler,
+        )
+        stage.record_completed_request_id("req-pd", 6)
+        scheduler.outbox.put(
+            OutgoingMessage(
+                request_id="req-pd",
+                type="admitted",
+                metadata={
+                    "replica_bindings": admission.replica_bindings,
+                    "generation": admission.generation,
+                },
+            )
+        )
+        scheduler.outbox.put(OutgoingMessage(request_id="", type="wakeup"))
+        await stage.drain_outbox_external()
+        assert stage.request_generations["req-pd"] == 7
+        assert "req-pd" not in stage.completed_requests
+        assert "req-pd" in stage.active_requests
+        assert stage.replica_bindings["req-pd"] == {"detokenize": 0}
+
+    asyncio.run(run_stage_admitted())

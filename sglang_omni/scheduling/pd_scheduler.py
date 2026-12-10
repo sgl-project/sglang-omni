@@ -436,7 +436,10 @@ class OmniDecodeScheduler(PDKVLifecycle):
                 admitted = OutgoingMessage(
                     request_id=request_id,
                     type="admitted",
-                    metadata={"replica_bindings": admission.replica_bindings},
+                    metadata={
+                        "replica_bindings": admission.replica_bindings,
+                        "generation": admission.generation,
+                    },
                 )
                 if request_id in self.aborted_request_ids:
                     self.pd_deferred_admission = None

@@ -68,6 +68,7 @@ class BatchedAudioEncoderService(
             max_bytes=_CACHE_MAX_BYTES,
             cache_device="cpu",
             name="pre_lm_audio_embeddings",
+            can_clear=self.can_clear_cache,
         )
         self.batch_count = 0
         self.item_count = 0

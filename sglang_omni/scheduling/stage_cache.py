@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
 from collections import OrderedDict
@@ -209,6 +210,7 @@ class StageOutputCache(Generic[CacheInput]):
         *,
         name: str | None = None,
         counter_source: CacheCounterSource | None = None,
+        can_clear: Callable[[], bool] | None = None,
     ) -> None:
         if max_size is not None and max_size < 0:
             raise ValueError("max_size must be non-negative")
@@ -238,7 +240,12 @@ class StageOutputCache(Generic[CacheInput]):
         self.size_fn = size_fn or value_size_bytes
         self.lock = threading.RLock()
         self.counter_source = (
-            WeakMethod(counter_source) if counter_source is not None else None
+            WeakMethod(counter_source)
+            if inspect.ismethod(counter_source)
+            else counter_source
+        )
+        self.can_clear_callback = (
+            WeakMethod(can_clear) if inspect.ismethod(can_clear) else can_clear
         )
         register_stage_cache(self, name)
 
@@ -284,14 +291,35 @@ class StageOutputCache(Generic[CacheInput]):
             self.cache.move_to_end(key)
             self.evict_over_budget()
 
-    def clear(self) -> None:
+    def can_clear(self) -> bool:
+        """Report whether cached values can be dropped without racing active work."""
+        callback = (
+            self.can_clear_callback()
+            if isinstance(self.can_clear_callback, WeakMethod)
+            else self.can_clear_callback
+        )
+        if callback is None:
+            return True
+        else:
+            return bool(callback())
+
+    def clear(self) -> bool:
+        if not self.can_clear():
+            return False
+        else:
+            pass
         with self.lock:
             self.cache.clear()
             self.current_bytes = 0
+        return True
 
     def cache_stats(self) -> StageCacheStats:
         """Read occupancy and eviction totals with optional wrapper counters."""
-        counter_source = self.counter_source() if self.counter_source else None
+        counter_source = (
+            self.counter_source()
+            if isinstance(self.counter_source, WeakMethod)
+            else self.counter_source
+        )
         # The wrapper acquires its own lock and may read this cache under it.
         counters = counter_source() if counter_source is not None else {}
         hits = counters.get("hits")

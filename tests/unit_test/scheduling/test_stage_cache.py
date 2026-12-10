@@ -383,3 +383,26 @@ def test_registry_clear_and_busy_ids_match_cache_stats_keys() -> None:
     assert busy_ids == ["RefusingCache:1", "RefusingCache:2"]
     assert set(busy_ids) <= set(stats)
     assert (first.clear_calls, second.clear_calls, idle.clear_calls) == (1, 1, 1)
+
+
+def test_stage_output_cache_can_clear_and_plain_callable_sources() -> None:
+    busy = True
+    counters = {"hits": 2, "misses": 3, "merged": 1}
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        cache = StageOutputCache(
+            name="audio_embed",
+            counter_source=lambda: counters,
+            can_clear=lambda: not busy,
+        )
+
+    cache.put("k", b"payload")
+    assert registry.busy_cache_ids() == ["audio_embed:1"]
+    assert registry.clear() == ([], ["audio_embed:1"])
+    assert cache.get("k") == b"payload"
+    assert registry.cache_stats()["audio_embed:1"]["hits"] == 2
+
+    busy = False
+    assert registry.busy_cache_ids() == []
+    assert registry.clear() == (["audio_embed:1"], [])
+    assert cache.get("k") is None

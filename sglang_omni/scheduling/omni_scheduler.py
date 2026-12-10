@@ -2152,7 +2152,10 @@ class OmniScheduler(Generic[RequestDataT]):
                         req_data,
                         request_admission_lock_held=True,
                     )
-            self.attach_aborted_future_callbacks(aborted_callbacks)
+            if aborted_callbacks:
+                self.attach_aborted_future_callbacks(aborted_callbacks)
+            else:
+                pass
 
     def admit_or_defer_built_request(
         self,
@@ -2216,7 +2219,10 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             with self.request_admission_lock:
                 admit_or_hold()
-            self.attach_aborted_future_callbacks(aborted_callbacks)
+            if aborted_callbacks:
+                self.attach_aborted_future_callbacks(aborted_callbacks)
+            else:
+                pass
 
     def drain_request_admission_results(self) -> None:
         with self.request_admission_lock:

@@ -165,16 +165,17 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         else:
             pass
         self._hook = hook  # noqa: leading-underscore
+        self.timeout_s = float(timeout_s)
+        self.log_prefix = log_prefix
+        self.lock = threading.Lock()
+        self.inflight: dict[str, concurrent.futures.Future[StoredT]] = {}
         self.cache = StageOutputCache(
             max_size=max_items,
             max_bytes=max_bytes,
             name="reference_encodings",
             counter_source=self.stats,
+            can_clear=self.can_clear_cache,
         )
-        self.timeout_s = float(timeout_s)
-        self.log_prefix = log_prefix
-        self.lock = threading.Lock()
-        self.inflight: dict[str, concurrent.futures.Future[StoredT]] = {}
         self.hits = 0
         self.misses = 0
         self.merged = 0
@@ -207,6 +208,11 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
     @property
     def batching_enabled(self) -> bool:
         return self.batching
+
+    def can_clear_cache(self) -> bool:
+        """Report whether any reference encoding work is currently in flight."""
+        with self.lock:
+            return not self.inflight
 
     def close(self) -> None:
         if self.batch_queue is not None:
