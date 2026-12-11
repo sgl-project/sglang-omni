@@ -2,12 +2,13 @@ package datadir
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
@@ -48,7 +49,11 @@ func TestLibraryExportImport(t *testing.T) {
 	}
 	defer st.Close()
 	putDoc(t, st, "settings:app", `{"from":"A"}`)
-	putDoc(t, st, "test:path", `{"audio":"`+macA+`/audio/a.wav"}`)
+	pathDoc, err := json.Marshal(map[string]string{"audio": macA + "/audio/a.wav"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putDoc(t, st, "test:path", string(pathDoc))
 	file := filepath.Join(t.TempDir(), "voxt.voxtlibrary")
 	if err := ExportLibrary(ctx, macA, file); err != nil {
 		t.Fatal(err)
@@ -115,9 +120,18 @@ func TestStageImportRefusesForeignSQLite(t *testing.T) {
 	putDoc(t, st, "settings:app", `{"from":"mine"}`)
 	st.Close()
 	foreign := filepath.Join(t.TempDir(), "other.voxtlibrary")
-	out, err := exec.Command(sqlite3, foreign, fmt.Sprintf("CREATE TABLE notes (x); PRAGMA user_version = %d;", sqlitestore.Version())).CombinedOutput()
+	db, err := sqlite.Open(ctx, foreign, sqlite.OpenOptions{})
 	if err != nil {
-		t.Fatalf("%v: %s", err, out)
+		t.Fatal(err)
+	}
+	if _, err := db.Execute(ctx, "CREATE TABLE notes (x)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Execute(ctx, fmt.Sprintf("PRAGMA user_version = %d", sqlitestore.Version())); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
 	if err := StageImport(ctx, dir, foreign); err == nil {
 		t.Fatal("StageImport accepted another app's SQLite file")

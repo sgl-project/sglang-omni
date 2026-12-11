@@ -38,6 +38,7 @@ func TestHomeDemoActionControls(t *testing.T) {
 			selectMeetingDemoFixture(t, host, test.fixture)
 			tester := newMeetingDemoTester(t, host)
 			for _, step := range test.steps {
+				step.label = platformText(step.label)
 				var err error
 				switch {
 				case step.context:
@@ -148,16 +149,32 @@ func TestLookingBackNumbersWhole(t *testing.T) {
 		}
 		return len(tops)
 	}
-	for _, test := range []struct{ width, rows int }{{400, 2}, {480, 2}, {560, 2}, {627, 2}, {700, 1}, {735, 1}} {
-		tester.SetSize(test.width, 700)
+	// The widths of the 2→1 flip are the font's: the checks are the
+	// invariant (tight: two by two, wide: four in a row, one flip
+	// between, no truncation at any width).
+	tester.SetSize(400, 700)
+	if got := rows(); got != 2 {
+		t.Errorf("400 wide: the cards take %d rows, want 2", got)
+	}
+	flip := 0
+	for width := 400; width <= 740; width += 20 {
+		tester.SetSize(width, 700)
 		if n, u := widths(); n < number-1 || u < unit-1 { // a pixel of rounding
-			t.Errorf("%d wide: the speed is %.0f and its unit %.0f wide, want %.0f and %.0f", test.width, n, u, number, unit)
+			t.Errorf("%d wide: the speed is %.0f and its unit %.0f wide, want %.0f and %.0f", width, n, u, number, unit)
 		}
 		if l := label(); l < whole-1 {
-			t.Errorf("%d wide: Time spoken is %.0f wide, want %.0f", test.width, l, whole)
+			t.Errorf("%d wide: Time spoken is %.0f wide, want %.0f", width, l, whole)
 		}
-		if got := rows(); got != test.rows {
-			t.Errorf("%d wide: the cards take %d rows, want %d", test.width, got, test.rows)
+		switch got := rows(); {
+		case got != 2 && got != 1:
+			t.Errorf("%d wide: the cards take %d rows", width, got)
+		case got == 1 && flip == 0:
+			flip = width
+		case got == 2 && flip != 0:
+			t.Errorf("%d wide: back to two rows after the flip at %d", width, flip)
 		}
+	}
+	if flip == 0 {
+		t.Error("the cards never go four in a row by 740 wide")
 	}
 }

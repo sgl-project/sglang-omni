@@ -16,6 +16,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
@@ -128,7 +129,7 @@ func main() {
 	// (updates_github.go); a development build has no updater: no Check
 	// for Updates…, and About says so.
 	v := mygo.App.Version()
-	switch updates.BuildBackend(mygo.Updater.HasFeed(), checksReleases(mygo.IsDev(), v)) {
+	switch updates.BuildBackend(mygo.Updater.HasFeed(), checksReleases(runtime.GOOS, mygo.IsDev(), v)) {
 	case updates.FeedUpdates:
 		a.upd = pluginUpdates{}
 	case updates.GitHubUpdates:
@@ -146,6 +147,7 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		a.openWindow()           // shell.go
+		a.probeOmniRuntime()     // models_omni.go: the models page warns without one
 		a.systemThemeChanged()   // settings_overlay_controller.go: overlays that follow the system
 		a.applyBeta()            // updates.go: betas or not, before the first check
 		a.loadUpdates()          // updates.go: restore persisted update state for sidebar and tray

@@ -41,6 +41,13 @@ func newCaptureRig(t *testing.T) captureRig {
 		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
 		FreeSpace: func(string) (int64, error) { return meeting.DiskMinStartBytes() + 1, nil },
 	})
+	t.Cleanup(func() {
+		// An unfinished meeting holds its WAVs open; Windows cannot
+		// remove the temporary folder with them open.
+		if cur := r.m.Current(); cur.ID != "" && (cur.State == meeting.StateRecording || cur.State == meeting.StatePaused || cur.State == meeting.StateStarting) {
+			_ = r.m.Finish(context.Background(), cur.ID)
+		}
+	})
 	return r
 }
 

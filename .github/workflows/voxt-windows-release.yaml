@@ -1,0 +1,287 @@
+name: Voxt Windows Release
+
+# Builds the unsigned Windows x64 NSIS installer (Voxt-<version>-windows-amd64-setup.exe
+# and its SHA-256) with Voxt/scripts/build-windows.sh and verifies silent install/uninstall
+# on windows-latest. Intentionally decoupled from macOS releases and main-branch pushes:
+#
+# - Push a voxt-win-vX.Y.Z tag: checks that X.Y.Z is newer than every existing
+#   voxt-win-vX.Y.Z tag, builds the installer, and creates a draft release on
+#   sgl-project/sglang-omni (--draft --verify-tag --latest=false).
+# - Run manually (workflow_dispatch): builds a beta installer (X.Y.(Z+1)-beta.YYYYMMDD.N)
+#   and keeps it as a workflow artifact for 7 days. Setting publish=true on main in
+#   sgl-project/sglang-omni also publishes a prerelease voxt-win-v<version> (keeping the
+#   newest 5 Windows beta prereleases) without touching macOS voxt-v* releases or Latest.
+#
+# Security boundaries:
+# - No pull_request, pull_request_target, or main-branch push trigger.
+# - Does not join the voxt-release environment (no access to macOS signing, notarization,
+#   or updater secrets).
+# - package runs with contents: read, persist-credentials: false, and Go cache disabled;
+#   publish runs on ubuntu-latest with contents: write and no repository checkout, checking
+#   version format and SHA-256 before calling gh release.
+
+on:
+  push:
+    tags: ["voxt-win-v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a Windows beta prerelease on sgl-project/sglang-omni (main branch only; builds artifact only when false)
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  package:
+    name: Build Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read # checkout repository sources to build the Windows installer
+    concurrency:
+      group: voxt-windows-release-package-${{ github.ref }}
+      cancel-in-progress: false
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      IS_TAG_RELEASE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/voxt-win-v') }}
+      GIT_TERMINAL_PROMPT: "0"
+    defaults:
+      run:
+        working-directory: Voxt
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/voxt-win-v') && '0' || '1' }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: Voxt/go.mod
+          cache: false
+
+      - name: Resolve installer version
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $config = Get-Content mygo.json -Raw | ConvertFrom-Json
+          if ($env:IS_TAG_RELEASE -eq 'true') {
+            if ($env:GITHUB_REF_NAME -notmatch '^voxt-win-v(\d+\.\d+\.\d+)$') {
+              throw "Tag must be voxt-win-vX.Y.Z, got $($env:GITHUB_REF_NAME)."
+            }
+            $version = $Matches[1]
+            $targetVersion = [version]$version
+            $existingTags = @(git tag --list 'voxt-win-v*')
+            foreach ($tag in $existingTags) {
+              if ($tag -eq $env:GITHUB_REF_NAME) {
+                continue
+              }
+              if ($tag -match '^voxt-win-v(\d+\.\d+\.\d+)$') {
+                $existingVersion = [version]$Matches[1]
+                if ($targetVersion -le $existingVersion) {
+                  throw "$($env:GITHUB_REF_NAME) must be newer than $tag."
+                }
+              }
+            }
+          } else {
+            if ($config.version -notmatch '^\d+\.\d+\.\d+$') {
+              throw "Expected X.Y.Z version in mygo.json, got $($config.version)."
+            }
+            if ($env:GITHUB_RUN_NUMBER -notmatch '^\d+$') {
+              throw "Unexpected GITHUB_RUN_NUMBER: $($env:GITHUB_RUN_NUMBER)."
+            }
+            $baseVersion = [version]$config.version
+            $commitTime = [DateTimeOffset]::Parse((git show -s --format=%cI HEAD))
+            $date = $commitTime.UtcDateTime.ToString('yyyyMMdd')
+            $version = "$($baseVersion.Major).$($baseVersion.Minor).$($baseVersion.Build + 1)-beta.$date.$($env:GITHUB_RUN_NUMBER)"
+          }
+
+          $config.version = $version
+          $config | ConvertTo-Json -Depth 20 | Set-Content mygo.json -Encoding utf8NoBOM
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8NoBOM -Append
+          Write-Host "Resolved Windows installer version: $version (tag release: $($env:IS_TAG_RELEASE))"
+
+      - name: Build NSIS installer
+        shell: bash
+        run: bash scripts/build-windows.sh
+
+      - name: Verify silent install/uninstall and write SHA-256
+        shell: pwsh
+        env:
+          VOXT_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          if ($env:VOXT_VERSION -notmatch '^\d+\.\d+\.\d+(-beta\.\d{8}\.\d+)?$') {
+            throw "Unexpected VOXT_VERSION: $($env:VOXT_VERSION)."
+          }
+
+          $source = Resolve-Path "build/windows-amd64/Voxt Setup $($env:VOXT_VERSION) amd64.exe"
+          $installDirectory = Join-Path $env:RUNNER_TEMP 'voxt-install-smoke'
+          $install = Start-Process -FilePath $source.Path -ArgumentList "/S /D=$installDirectory" -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            throw "NSIS install failed with exit code $($install.ExitCode)."
+          }
+          foreach ($file in 'Voxt.exe', 'voxtnew-helper.exe', 'Uninstall.exe') {
+            Get-Item -LiteralPath (Join-Path $installDirectory $file) -ErrorAction Stop | Out-Null
+          }
+
+          $uninstallerPath = Join-Path $installDirectory 'Uninstall.exe'
+          $uninstall = Start-Process -FilePath $uninstallerPath -ArgumentList '/S' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $installDirectory 'Voxt.exe'))) {
+            throw "NSIS uninstall failed with exit code $($uninstall.ExitCode)."
+          }
+
+          New-Item -ItemType Directory -Path 'build/artifact' -Force | Out-Null
+          $installerName = "Voxt-$($env:VOXT_VERSION)-windows-amd64-setup.exe"
+          $installerPath = Join-Path 'build/artifact' $installerName
+          Copy-Item -LiteralPath $source.Path -Destination $installerPath -Force
+          $sha256 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha256  $installerName`n" | Set-Content "$installerPath.sha256" -Encoding ascii -NoNewline
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Voxt-${{ steps.version.outputs.version }}-windows-amd64-unsigned
+          path: |
+            Voxt/build/artifact/Voxt-${{ steps.version.outputs.version }}-windows-amd64-setup.exe
+            Voxt/build/artifact/Voxt-${{ steps.version.outputs.version }}-windows-amd64-setup.exe.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    name: Publish Windows release
+    if: >-
+      github.repository == 'sgl-project/sglang-omni' &&
+      (
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/voxt-win-v')) ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish == true && github.ref == 'refs/heads/main')
+      )
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create draft releases or prereleases and prune old Windows beta tags
+    concurrency:
+      group: voxt-windows-release-publish
+      cancel-in-progress: false
+    steps:
+      - name: Download installer artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Voxt-${{ needs.package.outputs.version }}-windows-amd64-unsigned
+          path: installer
+
+      - name: Verify checksum and publish GitHub release
+        shell: bash
+        working-directory: installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOXT_VERSION: ${{ needs.package.outputs.version }}
+          IS_TAG_RELEASE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/voxt-win-v') }}
+          KEEP_BETAS: "5"
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Unexpected GITHUB_SHA: $GITHUB_SHA"
+            exit 1
+          fi
+
+          if [[ "$IS_TAG_RELEASE" == "true" ]]; then
+            if [[ ! "$VOXT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Invalid release version: $VOXT_VERSION"
+              exit 1
+            fi
+            if [[ "$GITHUB_REF_NAME" != "voxt-win-v$VOXT_VERSION" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match version $VOXT_VERSION"
+              exit 1
+            fi
+          else
+            if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+              echo "::error::Manual beta publishing is allowed only from main, got $GITHUB_REF"
+              exit 1
+            fi
+            if [[ ! "$VOXT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]{8}\.[0-9]+$ ]]; then
+              echo "::error::Invalid beta version: $VOXT_VERSION"
+              exit 1
+            fi
+          fi
+
+          installer="Voxt-$VOXT_VERSION-windows-amd64-setup.exe"
+          checksum="$installer.sha256"
+          if [[ ! -f "$installer" || -L "$installer" || ! -f "$checksum" || -L "$checksum" ]]; then
+            echo "::error::Expected regular installer and checksum files."
+            exit 1
+          fi
+          if [[ "$(wc -l < "$checksum")" -ne 1 ]]; then
+            echo "::error::Checksum file must contain a single line."
+            exit 1
+          fi
+          checksum_line="$(<"$checksum")"
+          got_sha="${checksum_line%%  *}"
+          if [[ ! "$got_sha" =~ ^[0-9a-f]{64}$ || "$checksum_line" != "$got_sha  $installer" ]]; then
+            echo "::error::Checksum file format mismatch."
+            exit 1
+          fi
+          sha256sum --check -- "$checksum"
+
+          tag="voxt-win-v$VOXT_VERSION"
+          notes="$RUNNER_TEMP/windows-release-notes.md"
+
+          if [[ "$IS_TAG_RELEASE" == "true" ]]; then
+            printf '%s\n' \
+              '### Requirements' \
+              '' \
+              '- Windows 10 or Windows 11 (x64).' \
+              '' \
+              '### Install' \
+              '' \
+              "- Run \`$installer\` to install Voxt for the current user." \
+              '- This installer is unsigned; Windows SmartScreen may warn until Authenticode signing is configured.' \
+              "- Verify integrity with \`$checksum\`." \
+              '' \
+              '### Build' \
+              '' \
+              "- Built from \`$GITHUB_SHA\` by the Voxt Windows Release workflow." \
+              > "$notes"
+            gh release create --repo "$GITHUB_REPOSITORY" --draft --verify-tag --latest=false \
+              --title "Voxt v$VOXT_VERSION for Windows" --notes-file "$notes" -- \
+              "$tag" "$installer" "$checksum"
+          else
+            printf '%s\n' \
+              "Unsigned Windows x64 beta built from \`$GITHUB_SHA\`." \
+              '' \
+              "- Install with \`$installer\` (Windows SmartScreen may warn until Authenticode signing is configured)." \
+              "- Verify integrity with \`$checksum\`." \
+              > "$notes"
+            if release="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish 2>/dev/null)"; then
+              if [[ "$(jq -r .targetCommitish <<< "$release")" != "$GITHUB_SHA" ]]; then
+                echo "::error::Release $tag targets a different commit."
+                exit 1
+              fi
+              draft="$(jq -r .isDraft <<< "$release")"
+            else
+              gh release create --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+                --draft --prerelease --latest=false \
+                --title "Voxt v$VOXT_VERSION for Windows" --notes-file "$notes" -- \
+                "$tag"
+              draft=true
+            fi
+            if [[ "$draft" == "true" ]]; then
+              gh release upload --repo "$GITHUB_REPOSITORY" --clobber -- "$tag" "$installer" "$checksum"
+              gh release edit --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false -- "$tag"
+            fi
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              | jq -r --argjson keep "$KEEP_BETAS" \
+                '[.[][] | select(.prerelease and (.draft | not) and (.tag_name | test("^voxt-win-v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[0-9]{8}\\.[0-9]+$")))] | sort_by(.created_at, .id) | reverse | .[$keep:][] | .tag_name' \
+              | while IFS= read -r old_tag; do
+                  gh release delete --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes -- "$old_tag"
+                done
+          fi
