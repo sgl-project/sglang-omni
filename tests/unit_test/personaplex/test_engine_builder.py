@@ -230,7 +230,7 @@ def test_realtime_engine_serves_calls_through_streaming_sessions():
     )
     defaults = builder.generation_defaults(dtype="bfloat16")
     assert defaults["enable_streaming_session"] is True
-    assert defaults["disable_radix_cache"] is True
+    assert defaults["disable_radix_cache"] is False
     adapter = builder.extra_scheduler_kwargs()["session_adapter"]
     assert isinstance(adapter, PersonaPlexSessionAdapter)
     assert (adapter.vocab_size, adapter.context_length) == (TEXT_CARD, 4096)
@@ -264,3 +264,14 @@ def test_radix_caching_is_refused_at_startup() -> None:
             SimpleNamespace(disable_radix_cache=False)
         )
     builder.validate_before_infrastructure(SimpleNamespace(disable_radix_cache=True))
+
+
+def test_sessions_accept_the_radix_tree_at_startup() -> None:
+    """Session requests key the radix tree by their prompt, so it may share KV."""
+    builder = PersonaPlexSessionEngineBuilder(
+        tokenizer=object(),
+        enable_async_decode=False,
+        depformer_cuda_graph_batch_sizes=[],
+        depformer_cuda_graph_sampling=DEFAULT_DEPFORMER_SAMPLING,
+    )
+    builder.validate_before_infrastructure(SimpleNamespace(disable_radix_cache=False))
