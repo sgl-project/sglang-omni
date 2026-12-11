@@ -8,6 +8,7 @@ import logging
 import math
 import time
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator
 from contextvars import ContextVar
 from dataclasses import replace
@@ -85,6 +86,7 @@ class SessionRuntime:
         adapter_factory: AdapterFactory,
         limits: RuntimeLimits,
         tick_clock: TickClock | None = None,
+        max_units_in_flight: int = 1,
     ) -> None:
         self.session_id = "sess_" + uuid.uuid4().hex
         self.model = model
@@ -92,6 +94,7 @@ class SessionRuntime:
         self.adapter_factory = adapter_factory
         self.limits = limits
         self.tick_clock = tick_clock
+        self.max_units_in_flight = max_units_in_flight
         self.negotiation = SessionNegotiation(
             model=model, capabilities=capabilities, limits=limits
         )
@@ -124,6 +127,7 @@ class SessionRuntime:
         self.admission_deadline_seconds: float | None = None
         self.is_admitting: bool = False
         self.is_unit_in_flight: bool = False
+        self.unit_tasks: deque[asyncio.Task[None]] = deque()
         self.output_buffer = OutputBuffer(limits)
         self.pump_task: asyncio.Task[None] | None = None
         self.watchdog_task: asyncio.Task[None] | None = None
@@ -708,6 +712,10 @@ class SessionRuntime:
         )
         try:
             while self.state == "OPEN":
+                if self.tick_clock is not None:
+                    await self.settle_unit_tasks(self.max_units_in_flight - 1)
+                else:
+                    pass
                 await self.input_ready.wait()
                 async with self.command_lock:
                     self.input_ready.clear()
@@ -739,7 +747,9 @@ class SessionRuntime:
                         unit, receipt = self.cut_native_input_frame(frame_samples)
                     else:
                         unit, receipt = self.cut_next_unit()
-                    self.is_unit_in_flight = self.tick_clock is None
+                    self.is_unit_in_flight = self.tick_clock is None or bool(
+                        self.unit_tasks
+                    )
                 if self.tick_clock is not None:
                     slot = await self.tick_clock.wait(
                         self, is_opening=self.next_unit_index == 0
@@ -773,6 +783,7 @@ class SessionRuntime:
                 else:
                     pass
                 if unit is None:
+                    await self.settle_unit_tasks(0)
                     try:
                         await self.adapter.commit()
                     finally:
@@ -792,6 +803,27 @@ class SessionRuntime:
                 else:
                     pass
                 self.processing_unit.set(unit)
+                if (
+                    unit.tick is not None
+                    and not is_input_terminal
+                    and self.max_units_in_flight > 1
+                ):
+                    # Note (Junnan Li): The unit runs while the pump waits for the next
+                    # boundary; the session's units still finish in input order.
+                    self.unit_tasks.append(
+                        asyncio.create_task(
+                            self.finish_unit_in_flight(
+                                unit,
+                                receipt,
+                                self.unit_tasks[-1] if self.unit_tasks else None,
+                            )
+                        )
+                    )
+                    continue
+                elif self.unit_tasks:
+                    await self.settle_unit_tasks(0)
+                else:
+                    pass
                 try:
                     consumption = (
                         0
@@ -800,53 +832,7 @@ class SessionRuntime:
                     )
                 finally:
                     self.is_unit_in_flight = False
-                self.mark_activity()
-                if (
-                    self.tick_clock is not None
-                    and self.adapter.model_step_ms is not None
-                ):
-                    self.tick_clock.observe_step_ms(self.adapter.model_step_ms)
-                else:
-                    pass
-                if isinstance(consumption, tuple):
-                    consumed_samples, discarded_samples = consumption
-                else:
-                    consumed_samples = consumption
-                    discarded_samples = unit.real_samples - consumption
-                if (
-                    any(
-                        type(sample_count) is not int or sample_count < 0
-                        for sample_count in (consumed_samples, discarded_samples)
-                    )
-                    or self.consumed_samples
-                    + self.discarded_samples
-                    + consumed_samples
-                    + discarded_samples
-                    > self.accepted_samples
-                ):
-                    raise RuntimeError(
-                        "adapter did not provide valid media consumption"
-                    )
-                else:
-                    pass
-                self.consumed_samples += consumed_samples
-                self.discarded_samples += discarded_samples
-                if self.close_task is not None:
-                    pass
-                elif receipt is not None:
-                    self.output_buffer.enqueue(
-                        Envelope(event=UnitCompleted(receipt.unit_id), unit=receipt)
-                    )
-                elif self.cleared_unit_receipt is not None:
-                    self.output_buffer.enqueue(
-                        Envelope(
-                            event=UnitCompleted(self.cleared_unit_receipt.unit_id),
-                            unit=self.cleared_unit_receipt,
-                        )
-                    )
-                else:
-                    pass
-                self.cleared_unit_receipt = None
+                self.complete_unit(unit, receipt, consumption)
                 if not is_input_terminal:
                     self.input_ready.set()
                 elif self.close_task is not None:
@@ -898,6 +884,86 @@ class SessionRuntime:
                 exc_info=code == CLOSE_REASON_INTERNAL,
             )
             self.fail(str(exc), code)
+        finally:
+            # Note (Junnan Li): The pump owns its units in flight; none outlives it,
+            # and each one's failure is retrieved here.
+            for task in self.unit_tasks:
+                task.cancel()
+            await asyncio.gather(*self.unit_tasks, return_exceptions=True)
+
+    def complete_unit(
+        self, unit: Unit, receipt: Unit | None, consumption: int | tuple[int, int]
+    ) -> None:
+        self.mark_activity()
+        if self.tick_clock is not None and self.adapter.model_step_ms is not None:
+            self.tick_clock.observe_step_ms(self.adapter.model_step_ms)
+        else:
+            pass
+        if isinstance(consumption, tuple):
+            consumed_samples, discarded_samples = consumption
+        else:
+            consumed_samples = consumption
+            discarded_samples = unit.real_samples - consumption
+        if (
+            any(
+                type(sample_count) is not int or sample_count < 0
+                for sample_count in (consumed_samples, discarded_samples)
+            )
+            or self.consumed_samples
+            + self.discarded_samples
+            + consumed_samples
+            + discarded_samples
+            > self.accepted_samples
+        ):
+            raise RuntimeError("adapter did not provide valid media consumption")
+        else:
+            pass
+        self.consumed_samples += consumed_samples
+        self.discarded_samples += discarded_samples
+        if self.close_task is not None:
+            pass
+        elif receipt is not None:
+            self.output_buffer.enqueue(
+                Envelope(event=UnitCompleted(receipt.unit_id), unit=receipt)
+            )
+        elif self.cleared_unit_receipt is not None:
+            self.output_buffer.enqueue(
+                Envelope(
+                    event=UnitCompleted(self.cleared_unit_receipt.unit_id),
+                    unit=self.cleared_unit_receipt,
+                )
+            )
+        else:
+            pass
+        self.cleared_unit_receipt = None
+
+    async def finish_unit_in_flight(
+        self, unit: Unit, receipt: Unit | None, previous: asyncio.Task[None] | None
+    ) -> None:
+        try:
+            consumption = await self.adapter.process(unit)
+            if previous is not None:
+                await previous
+            else:
+                pass
+            self.complete_unit(unit, receipt, consumption)
+        finally:
+            self.is_unit_in_flight = any(
+                not task.done()
+                for task in self.unit_tasks
+                if task is not asyncio.current_task()
+            )
+            # Note (Junnan Li): Wake the pump for the next unit, or for this one's
+            # failure.
+            self.input_ready.set()
+
+    async def settle_unit_tasks(self, limit: int) -> None:
+        """Wait until at most limit units are in flight; a failed unit raises here."""
+        while self.unit_tasks and (
+            len(self.unit_tasks) > limit or self.unit_tasks[0].done()
+        ):
+            await self.unit_tasks[0]
+            self.unit_tasks.popleft()
 
     async def watch_activity(self) -> None:
         # note (Haiyang Luo): OPEN has no wake-up event; cap waits at the idle timeout.

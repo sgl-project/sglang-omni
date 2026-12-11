@@ -145,6 +145,9 @@ def create_realtime_deployment(
         # Note (Junnan Li): Sessions step in shared batches; a unit waits at most a
         # quarter unit for its boundary.
         tick_groups=4,
+        # Note (Junnan Li): A late unit finishes within a unit of its boundary, so one
+        # more in flight keeps the next unit on its own boundary.
+        max_units_in_flight=2,
     )
 
 

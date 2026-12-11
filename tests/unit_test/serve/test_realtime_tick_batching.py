@@ -12,6 +12,7 @@ import pytest
 import sglang_omni.serve.realtime.runtime as runtime_module
 import sglang_omni.serve.realtime.tick_clock as tick_clock_module
 from sglang_omni.proto.session import Cohort
+from sglang_omni.serve.realtime.constants import CLOSE_REASON_INTERNAL
 from sglang_omni.serve.realtime.manager import RealtimeDeployment
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import SessionConfiguration
@@ -79,14 +80,42 @@ class HoldingAdapter(RecordingAdapter):
         return unit.real_samples
 
 
+class FailingAdapter(HoldingAdapter):
+    """The held unit fails once released; every later unit stays in flight."""
+
+    def __init__(self, held_index: int) -> None:
+        super().__init__(held_index)
+        self.cancelled: list[int] = []
+
+    async def process(self, unit: Unit) -> int:
+        if unit.index < self.held_index:
+            return await super().process(unit)
+        elif unit.index == self.held_index:
+            await super().process(unit)
+            raise RuntimeError("unit failed")
+        else:
+            self.units.append(unit)
+            try:
+                return await asyncio.Future()
+            except asyncio.CancelledError:
+                self.cancelled.append(unit.index)
+                raise
+
+
 @asynccontextmanager
 async def open_runtime(
     adapter: RecordingAdapter,
     tick_clock: TickClock | None,
     capabilities: Capabilities = PADDED_CAPABILITIES,
+    max_units_in_flight: int = 1,
 ) -> AsyncIterator[SessionRuntime]:
     runtime = SessionRuntime(
-        MODEL_NAME, capabilities, lambda: adapter, RuntimeLimits(), tick_clock
+        MODEL_NAME,
+        capabilities,
+        lambda: adapter,
+        RuntimeLimits(),
+        tick_clock,
+        max_units_in_flight=max_units_in_flight,
     )
     runtime.start()
     try:
@@ -491,3 +520,47 @@ async def test_following_arrivals_a_release_waits_a_period_after_the_previous(
         assert len(second_adapter.units) == 1
         await fake_clock.advance(0.5 * MS)
         assert len(second_adapter.units) == 2
+
+
+@pytest.mark.asyncio
+async def test_with_two_units_in_flight_a_held_unit_does_not_hold_the_next(
+    fake_clock: FakeClock,
+) -> None:
+    adapter = HoldingAdapter(held_index=1)
+    async with open_runtime(
+        adapter, TickClock(NATIVE_UNIT_MS), max_units_in_flight=2
+    ) as runtime:
+        for sequence in range(4):
+            await append(fake_clock, runtime, 1, sequence)
+            await fake_clock.advance(PERIOD_S)
+        # Unit 2 left on its own boundary while unit 1 was held; unit 3 waits, as two
+        # units are in flight, and unit 2 is not done before unit 1.
+        assert [unit.index for unit in adapter.units] == [0, 1, 2]
+        assert adapter.units[2].real_samples == UNIT_BYTES // 2
+        assert runtime.consumed_samples == UNIT_BYTES // 2
+        adapter.release.set()
+        await fake_clock.advance(0)
+        assert runtime.consumed_samples == 3 * UNIT_BYTES // 2
+        await fake_clock.advance(PERIOD_S)
+        assert [unit.index for unit in adapter.units] == [0, 1, 2, 3]
+        assert runtime.consumed_samples == 4 * UNIT_BYTES // 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_unit_in_flight_fails_the_session_and_cancels_the_other(
+    fake_clock: FakeClock,
+) -> None:
+    adapter = FailingAdapter(held_index=1)
+    async with open_runtime(
+        adapter, TickClock(NATIVE_UNIT_MS), max_units_in_flight=2
+    ) as runtime:
+        for sequence in range(3):
+            await append(fake_clock, runtime, 1, sequence)
+            await fake_clock.advance(PERIOD_S)
+        assert [unit.index for unit in adapter.units] == [0, 1, 2]
+        adapter.release.set()
+        await fake_clock.advance(0)
+        await asyncio.wait_for(runtime.closed_event.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        assert runtime.close_reason == CLOSE_REASON_INTERNAL
+        assert adapter.cancelled == [2]
+        assert runtime.consumed_samples == UNIT_BYTES // 2
