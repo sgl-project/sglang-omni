@@ -170,8 +170,13 @@ class IngestHooks(SessionHooks):
             samples.view(-1, SAMPLES_PER_FRAME, input_channels).expand_as(waveform)
         )
         state = self.states[context.session_identity]
-        start_sample = round(chunk.t_start_ms * SAMPLE_RATE_HZ / MS_PER_SECOND)
-        while state.pending_controls and state.pending_controls[0][0] <= start_sample:
+        # Note (Junnan Li): A unit's model step answers the frame before it, whose codes the encoder emits one frame late, so an update applies from the unit after its position.
+        answered_sample = (
+            round(chunk.t_start_ms * SAMPLE_RATE_HZ / MS_PER_SECOND) - SAMPLES_PER_FRAME
+        )
+        while (
+            state.pending_controls and state.pending_controls[0][0] <= answered_sample
+        ):
             controls = state.pending_controls.pop(0)[1]
             if controls != state.controls:
                 state.controls = controls
@@ -194,6 +199,7 @@ class GenerationState:
     row: int
     output_channels: int
     emitted_samples: int = 0
+    frames_stepped: int = 0
 
 
 class MagentaRT3Hooks(BatchedSessionHooks):
@@ -232,8 +238,19 @@ class MagentaRT3Hooks(BatchedSessionHooks):
     @torch.inference_mode()
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
         rows = [self.states[append.context.session_identity].row for append in appends]
+        # Note (Junnan Li): The end of input steps one frame of silence, so the encoder's one-frame delay is flushed and every input frame gets its answer.
         waveforms: list[torch.Tensor] = [
-            append.payload.data["waveform"] for append in appends
+            (
+                torch.cat(
+                    (
+                        append.payload.data["waveform"],
+                        torch.zeros((1, SAMPLES_PER_FRAME, AUDIO_CHANNELS)),
+                    )
+                )
+                if append.chunk.eos
+                else append.payload.data["waveform"]
+            )
+            for append in appends
         ]
         new_controls = {
             row: MagentaRT3Controls.from_dict(append.payload.data["controls"])
@@ -263,7 +280,13 @@ class MagentaRT3Hooks(BatchedSessionHooks):
                 [rows[position] for position in positions], frame_input
             )
             for index, position in enumerate(positions):
-                frame_outputs[position].append(output[index])
+                state = self.states[appends[position].context.session_identity]
+                # Note (Junnan Li): A stream's first step only primes the encoder; its silent frame is no answer to any input frame.
+                if state.frames_stepped > 0:
+                    frame_outputs[position].append(output[index])
+                else:
+                    pass
+                state.frames_stepped += 1
         session_outputs = [torch.cat(outputs) for outputs in frame_outputs if outputs]
         stereo = (
             waveform_to_int16(torch.cat(session_outputs))
@@ -278,9 +301,9 @@ class MagentaRT3Hooks(BatchedSessionHooks):
         stereo_samples = host_samples[: total_samples * AUDIO_CHANNELS]
         mono_samples = host_samples[total_samples * AUDIO_CHANNELS :]
         sample_offset = 0
-        for append, frame_count in zip(appends, frame_counts, strict=True):
+        for append, outputs in zip(appends, frame_outputs, strict=True):
             state = self.states[append.context.session_identity]
-            sample_count = frame_count * SAMPLES_PER_FRAME
+            sample_count = len(outputs) * SAMPLES_PER_FRAME
             start_ms = samples_to_ms(state.emitted_samples, SAMPLE_RATE_HZ)
             duration_ms = samples_to_ms(sample_count, SAMPLE_RATE_HZ)
             if state.output_channels == AUDIO_CHANNELS:

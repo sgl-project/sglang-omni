@@ -131,7 +131,7 @@ def hooks():
     )
 
 
-def test_the_first_unit_is_silent_and_output_matches_input_length(hooks):
+def test_output_answers_every_input_frame_once_the_end_flushes_the_encoder(hooks):
     ingest, generate = hooks
     mono_session = Session(ingest, generate, "mono", {})
     stereo_session = Session(ingest, generate, "stereo", {}, output_channels=2)
@@ -141,19 +141,25 @@ def test_the_first_unit_is_silent_and_output_matches_input_length(hooks):
         generate.append_batch(
             [mono_session.ingest_unit(unit), stereo_session.ingest_unit(unit)]
         )
+    generate.append_batch(
+        [
+            mono_session.ingest_unit(b"", eos=True),
+            stereo_session.ingest_unit(b"", eos=True),
+        ]
+    )
     stereo = stereo_session.output(PCM16_STEREO)
     mono = mono_session.output(PCM16)
     assert mono_session.output(PCM16_STEREO) == stereo_session.output(PCM16) == []
-    assert [len(unit) for unit in stereo] == [2 * FRAME_SAMPLES] * 4
-    assert [len(unit) for unit in mono] == [FRAME_SAMPLES] * 4
-    assert not stereo[0].any()
-    assert np.concatenate(stereo[1:]).any()
+    assert [len(unit) for unit in stereo] == [0] + [2 * FRAME_SAMPLES] * 4
+    assert [len(unit) for unit in mono] == [0] + [FRAME_SAMPLES] * 4
+    assert not stereo[1].any()
+    assert np.concatenate(stereo[2:]).any()
     for stereo_unit, mono_unit in zip(stereo, mono):
         pairs = stereo_unit.reshape(-1, 2).astype(np.int32)
         assert np.array_equal(mono_unit, np.floor_divide(pairs.sum(axis=1), 2))
     for session in (mono_session, stereo_session):
         starts = [chunk.t_start_ms for chunk in session.emitted]
-        assert starts == [0.0, 40.0, 80.0, 120.0]
+        assert starts == [0.0, 0.0, 40.0, 80.0, 120.0]
 
 
 def test_stereo_input_reaches_the_encoder_per_channel(hooks, monkeypatch):
@@ -230,9 +236,10 @@ def test_a_control_change_takes_effect_on_the_next_unit(hooks):
                 for session in (steady, changed)
             ]
         )
-    for frame in range(1, 4):
+    # Note (Junnan Li): Unit 4 answers frame 3, so an update made before frame 4 first shows in unit 5's step.
+    for frame in range(1, 5):
         assert torch.equal(*codes[frame])
-    assert not torch.equal(*codes[4])
+    assert not torch.equal(*codes[5])
 
 
 def test_controls_ride_only_on_the_unit_after_a_change(hooks):
@@ -243,7 +250,9 @@ def test_controls_ride_only_on_the_unit_after_a_change(hooks):
     assert session.ingest_unit(silence).payload.data["controls"] is None
     session.configure({"seed": 3})
     assert session.ingest_unit(silence).payload.data["controls"] is None
+    assert session.ingest_unit(silence).payload.data["controls"] is None
     session.configure({"seed": 4})
+    assert session.ingest_unit(silence).payload.data["controls"] is None
     assert session.ingest_unit(silence).payload.data["controls"]["seed"] == 4
 
 
@@ -256,16 +265,17 @@ def test_bad_audio_or_controls_fail_only_their_session(hooks):
     with pytest.raises(ValueError):
         broken.configure({"top_k": 0})
     generate.append_batch([healthy.ingest_unit(bytes(FRAME_SAMPLES * 2))])
-    assert len(healthy.output(PCM16)) == 1
+    generate.append_batch([healthy.ingest_unit(bytes(FRAME_SAMPLES * 2))])
+    assert [len(unit) for unit in healthy.output(PCM16)] == [0, FRAME_SAMPLES]
 
 
-def test_an_empty_end_of_input_emits_an_empty_final_chunk(hooks):
+def test_an_empty_end_of_input_emits_the_flushed_last_answer(hooks):
     ingest, generate = hooks
     session = Session(ingest, generate, "a", {})
     generate.append_batch([session.ingest_unit(bytes(FRAME_SAMPLES * 2))])
     generate.append_batch([session.ingest_unit(b"", eos=True)])
     final = [chunk for chunk in session.emitted if chunk.format == PCM16][-1]
-    assert final.eos and final.payload == b""
+    assert final.eos and len(final.payload) == FRAME_SAMPLES * 2
 
 
 def test_a_text_style_update_rides_on_the_next_unit(hooks):
@@ -274,6 +284,7 @@ def test_a_text_style_update_rides_on_the_next_unit(hooks):
     silence = bytes(FRAME_SAMPLES * 2)
     session.ingest_unit(silence)
     session.configure({}, instructions="warm jazz")
+    session.ingest_unit(silence)
     controls = session.ingest_unit(silence).payload.data["controls"]
     assert controls["style_tokens"][6:] == [-1] * 6
     assert controls["style_tokens"][:6] != [-1] * 6
@@ -284,9 +295,9 @@ def test_an_update_applies_from_its_input_position_not_on_arrival(hooks):
     session = Session(ingest, generate, "a", {"seed": 1})
     silence = bytes(FRAME_SAMPLES * 2)
     session.ingest_unit(silence)
-    # Units 1 and 2 were accepted before the update and still wait in the runtime's buffer.
+    # Units 1 and 2 were accepted before the update and still wait in the runtime's buffer; unit 4 answers frame 3.
     session.configure({"seed": 2}, apply_from_unit=3)
     session.configure({"seed": 3}, apply_from_unit=3)
-    assert session.ingest_unit(silence).payload.data["controls"] is None
-    assert session.ingest_unit(silence).payload.data["controls"] is None
+    for _ in range(3):
+        assert session.ingest_unit(silence).payload.data["controls"] is None
     assert session.ingest_unit(silence).payload.data["controls"]["seed"] == 3

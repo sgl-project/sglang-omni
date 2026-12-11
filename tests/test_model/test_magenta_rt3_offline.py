@@ -124,8 +124,8 @@ def test_offline_output_is_the_live_stream_aligned(
         == live.shape
         == (INPUT_FRAMES, FRAME_SAMPLES, STEREO)
     )
-    np.testing.assert_array_equal(stream[:-1], live[1:])
-    np.testing.assert_array_equal(stereo_stream[:-1], stereo_live[1:])
+    np.testing.assert_array_equal(stream, live)
+    np.testing.assert_array_equal(stereo_stream, stereo_live)
     assert not np.array_equal(stereo_stream, stream)
     assert not content[:CONTENT_LEAD_FRAMES].any()
     np.testing.assert_array_equal(

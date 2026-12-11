@@ -145,8 +145,10 @@ async def stream_session(
                 events.append(event)
                 kind = event["type"]
                 if kind == "response.output_audio.delta":
-                    received_at.append(time.perf_counter())
                     audio.append(base64.b64decode(event["delta"]))
+                elif kind == "sglang.unit.done":
+                    # Note (Junnan Li): The first unit only primes the encoder and carries no audio, so a unit's completion, not its audio, times its round trip.
+                    received_at.append(time.perf_counter())
                 elif kind == "session.updated":
                     updated.set()
                 elif kind == "sglang.input_audio.drained":

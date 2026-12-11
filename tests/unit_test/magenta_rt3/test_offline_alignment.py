@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import base64
 import io
+import threading
 import wave
 
 import numpy as np
@@ -15,7 +16,11 @@ from sglang_omni.models.magenta_rt3.offline import (
     generate_batch,
     prepare_request,
 )
+from sglang_omni.models.magenta_rt3.session_hooks import IngestHooks, MagentaRT3Hooks
 from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.streams import PCM16_STEREO
+from sglang_omni.scheduling.session import SessionAppend, SessionContext
 from tests.unit_test.magenta_rt3.conftest import (
     FakeMusicCoCa,
     create_engine,
@@ -140,3 +145,44 @@ def test_the_message_text_is_the_style_prompt_and_unknown_alignment_is_refused()
     assert musiccoca.embedded_texts == ["warm jazz"]
     with pytest.raises(ValueError, match="output_alignment"):
         prepare_request(request("", "late"), StyleResolver(musiccoca))
+
+
+def test_a_live_session_returns_exactly_the_offline_stream_output():
+    pcm16_samples = (music_like_input(FRAMES, seed=0) * 32767).round().to(torch.int16)
+    waveform = pcm16_samples.float() / 32768
+    (stream,) = generate_batch(
+        create_engine(max_rows=2), [offline_payload(waveform, "stream")]
+    )
+    ingest = IngestHooks(StyleResolver(FakeMusicCoCa()))
+    generate = MagentaRT3Hooks(create_engine(max_rows=2))
+    identity = SessionIdentity("live")
+    request = OmniRequest(
+        inputs=None,
+        params={"sampling": {}, "instructions": None, "output_channels": 2},
+    )
+    ingest.open(identity, request)
+    generate.open(identity, request)
+    emitted: list[TimedChunk] = []
+    units = [
+        pcm16_samples[frame].numpy().astype("<i2").tobytes() for frame in range(FRAMES)
+    ] + [b""]
+    for seq, pcm in enumerate(units):
+        chunk = TimedChunk(
+            "audio", seq * 40.0, 40.0, seq, pcm, format=PCM16_STEREO, eos=seq == FRAMES
+        )
+        context = SessionContext(
+            session_identity=identity, cancelled=threading.Event(), emit=emitted.append
+        )
+        payload = ingest.append(
+            chunk,
+            StagePayload(
+                request_id=str(seq), request=OmniRequest(inputs=None), data={}
+            ),
+            context,
+        )
+        generate.append_batch(
+            [SessionAppend(chunk=chunk, payload=payload, context=context)]
+        )
+    live = np.frombuffer(b"".join(chunk.payload for chunk in emitted), "<i2")
+    offline = (offline_frames(stream).reshape(-1) * 32768).astype(np.int16)
+    np.testing.assert_array_equal(live, offline)
