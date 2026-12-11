@@ -449,7 +449,8 @@ class SessionOperation:
     one of the leading fragments of a chunk over max_chunk_bytes to the
     route's first owner, which holds it; the append of the last fragment
     restores the chunk there and carries it on along the route. An append
-    released on the server's unit grid carries its tick.
+    released on the server's unit grid carries its tick; a stage that steps
+    the tick's units replaces it with the cohort of each step's results.
     """
 
     operation: SessionOperationKind
