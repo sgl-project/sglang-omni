@@ -37,7 +37,16 @@ public final class DictationHost: ObservableObject {
     private var observation: DarwinObservation?
     private var heartbeat: Task<Void, Never>?
     private var turningOn: Task<Void, Never>?
+    private var activationGeneration: UInt = 0
+    private var pendingStart: Task<Void, Never>?
+    private var pendingStopAfterStart = false
     private var watching: Set<AnyCancellable> = []
+
+    deinit {
+        heartbeat?.cancel()
+        turningOn?.cancel()
+        pendingStart?.cancel()
+    }
 
     public init(channel: DictationChannel, session: VoiceSession, microphone: MicrophoneHolder,
                 microphoneAllowed: @escaping @Sendable () async -> Bool, describe: @escaping (SessionProblem) -> String) {
@@ -68,23 +77,38 @@ public final class DictationHost: ObservableObject {
     /// together: they share one turning on.
     public func activate() async {
         guard !active else { return }
-        let turning = turningOn ?? Task { await self.turnOn() }
+        if let existing = turningOn {
+            await existing.value
+            return
+        }
+        let gen = activationGeneration
+        let turning = Task { [weak self] in
+            guard let self else { return }
+            defer { self.turningOn = nil }
+            await self.turnOn(generation: gen)
+        }
         turningOn = turning
         await turning.value
-        turningOn = nil
     }
 
-    private func turnOn() async {
+    private func turnOn(generation: UInt) async {
         guard await microphoneAllowed() else {
+            guard generation == activationGeneration else { return }
             fail(.microphoneDenied)
             return
         }
+        guard generation == activationGeneration else { return }
         do {
             try await microphone.hold(onLost: { [weak self] in
                 Task { @MainActor in self?.end() }
             })
         } catch {
+            guard generation == activationGeneration else { return }
             fail(error as? RecorderError == .microphoneDenied ? .microphoneDenied : .other(error.localizedDescription))
+            return
+        }
+        guard generation == activationGeneration else {
+            microphone.release()
             return
         }
         active = true
@@ -95,10 +119,17 @@ public final class DictationHost: ObservableObject {
         state.phase = .ready
         state.message = ""
         publish()
+        handleCommand()
     }
 
     /// Turns the keyboard's session off and lets the microphone go.
     public func end() {
+        activationGeneration &+= 1
+        turningOn?.cancel()
+        turningOn = nil
+        pendingStart?.cancel()
+        pendingStart = nil
+        pendingStopAfterStart = false
         guard active else { return }
         active = false
         if session.isBusy {
@@ -155,7 +186,7 @@ public final class DictationHost: ObservableObject {
         }
         switch command.action {
         case .start:
-            if !session.isBusy {
+            if !session.isBusy && pendingStart == nil {
                 session.feature = .transcribe // until the stop names it
                 // Recording from now on: the keyboard must not read this
                 // command's id beside the last answer's phase.
@@ -164,7 +195,17 @@ public final class DictationHost: ObservableObject {
                 state.result = ""
                 resultPublishedAt = nil
                 state.message = ""
-                Task { await session.start() }
+                pendingStopAfterStart = false
+                pendingStart = Task { [weak self] in
+                    guard let self else { return }
+                    defer { self.pendingStart = nil }
+                    guard !Task.isCancelled else { return }
+                    await self.session.start()
+                    if self.pendingStopAfterStart {
+                        self.pendingStopAfterStart = false
+                        self.session.stop()
+                    }
+                }
             }
         case .stop:
             // The session reads the feature once the recording is recognised;
@@ -172,17 +213,29 @@ public final class DictationHost: ObservableObject {
             let feature = command.feature ?? .transcribe
             session.feature = feature == .translate ? .translate : .transcribe
             state.feature = feature
-            session.stop()
+            if pendingStart != nil && !session.isBusy {
+                pendingStopAfterStart = true
+            } else {
+                session.stop()
+            }
         case .cancel:
             if let feature = command.feature {
                 session.feature = feature == .translate ? .translate : .transcribe
                 state.feature = feature
             }
+            pendingStart?.cancel()
+            pendingStart = nil
+            pendingStopAfterStart = false
             state.result = ""
             resultPublishedAt = nil
             session.cancel() // back to ready, through sessionChanged
         case .retry:
             if !session.isBusy, let id = command.take {
+                state.phase = .processing
+                state.take = nil
+                state.result = ""
+                resultPublishedAt = nil
+                state.message = ""
                 Task { await session.retry(id) }
             }
         case .discard:
@@ -260,6 +313,10 @@ public final class DictationHost: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: beat)
                 guard let self, !Task.isCancelled else { return }
+                // Poll command.json on each heartbeat so a coalesced/dropped Darwin
+                // notification can never leave the keyboard stuck in Transcribing.
+                self.handleCommand()
+                guard self.active else { return }
                 if self.session.isBusy || self.lastCommand != seenCommand {
                     idleSince = clock.now
                     seenCommand = self.lastCommand

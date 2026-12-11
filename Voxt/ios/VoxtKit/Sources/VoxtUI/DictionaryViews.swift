@@ -43,7 +43,10 @@ struct DictionarySettings: View {
                         }
                     }
                 }
-                .onDelete { model.settings.dictionary.terms.remove(atOffsets: $0) }
+                .onDelete { offsets in
+                    let valid = IndexSet(offsets.filter { model.settings.dictionary.terms.indices.contains($0) })
+                    model.settings.dictionary.terms.remove(atOffsets: valid)
+                }
             }
         }
         .navigationTitle(L("Dictionary"))
@@ -78,7 +81,10 @@ struct SnippetSettings: View {
                         Text(s.text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
-                .onDelete { model.settings.snippets.remove(atOffsets: $0) }
+                .onDelete { offsets in
+                    let valid = IndexSet(offsets.filter { model.settings.snippets.indices.contains($0) })
+                    model.settings.snippets.remove(atOffsets: valid)
+                }
             }
         }
         .navigationTitle(L("Snippets"))
