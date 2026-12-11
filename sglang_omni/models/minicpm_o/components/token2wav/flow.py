@@ -462,14 +462,10 @@ class CausalConditionalCFM(torch.nn.Module):
         self.chunk_graphs.sort(
             key=lambda graph: (graph.stream_count, graph.frame_count)
         )
-        if device.type == "npu":
-            logger.info(
-                "Speech Flow captured %d chunk graphs with shared attention storage of %d bytes",
-                len(self.chunk_graphs),
-                window_storage.nbytes,
-            )
-        else:
-            pass
+        logger.info(
+            f"Speech Flow captured {len(self.chunk_graphs)} chunk graphs "
+            f"with shared attention storage of {window_storage.nbytes} bytes"
+        )
 
     def chunk_graph(
         self, stream_count: int, frame_count: int, history_count: int

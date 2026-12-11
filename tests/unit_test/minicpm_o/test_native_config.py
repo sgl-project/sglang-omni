@@ -28,6 +28,7 @@ from sglang_omni.config.runtime import (
 )
 from sglang_omni.models.minicpm_o import native_stages, stages
 from sglang_omni.models.minicpm_o.components import audio_encoder, image_encoder
+from sglang_omni.models.minicpm_o.components.tts_runtime import CHUNK_GRAPH_MAX_STREAMS
 from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
 from sglang_omni.models.minicpm_o.engine_builder import MiniCPMOThinkerEngineBuilder
 from sglang_omni.models.minicpm_o.hf_config import (
@@ -608,7 +609,7 @@ def test_duplex_speech_settings_reach_the_vocoder(
     assert codec_kwargs["enable_hift_torch_compile"] is True
     assert codec_kwargs["n_timesteps"] == 6
     native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
-        b"reference", capture_chunk_graphs=True
+        b"reference", chunk_graph_max_streams=CHUNK_GRAPH_MAX_STREAMS
     )
     runtime_kwargs = native_stages.MiniCPMOVocoderRuntime.call_args.kwargs
     assert runtime_kwargs["max_open_sessions"] == config.max_sessions
@@ -675,7 +676,8 @@ def test_each_duplex_session_optimization_turns_off_alone(
     assert perception.gather_window_seconds == 0
     assert speech.gather_window_seconds == pytest.approx(gather_window_seconds)
     native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
-        b"reference", capture_chunk_graphs=captures_chunk_graphs
+        b"reference",
+        chunk_graph_max_streams=CHUNK_GRAPH_MAX_STREAMS if captures_chunk_graphs else 0,
     )
 
 
@@ -731,7 +733,8 @@ def test_speech_talker_graph_fill_fast_path_default_is_cuda_only(
         (True, "npu", "float32", 5, "1", None, "0", True),
         (True, "npu", "float32", 5, "1", "1", "1", True),
         (True, "npu", "float16", 5, "1", "1", "0", True),
-        (True, "npu", "float32", 6, "1", "1", "0", True),
+        (True, "npu", "float32", 3, "1", "1", "0", False),
+        (True, "npu", "float32", 6, "1", "1", "0", False),
         (True, "cpu", "float32", 5, "1", "1", "0", True),
     ],
 )
@@ -793,7 +796,8 @@ def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
             config.model_path, **config.stage_factory_kwargs("speech")
         )
         native_stages.MiniCPMOCode2Wav.assert_called_once()
+        assert native_stages.MiniCPMOCode2Wav.call_args.kwargs["n_timesteps"] == steps
         native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
-            b"reference", capture_chunk_graphs=enabled
+            b"reference", chunk_graph_max_streams=1 if enabled else 0
         )
         assert npu_config.allow_internal_format is not enabled

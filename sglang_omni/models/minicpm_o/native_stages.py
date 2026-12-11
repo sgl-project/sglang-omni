@@ -35,6 +35,7 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
     audio_feature_batch,
 )
 from sglang_omni.models.minicpm_o.components.tts_runtime import (
+    CHUNK_GRAPH_MAX_STREAMS,
     MiniCPMOVocoderRuntime,
     SynthesisRequest,
 )
@@ -590,10 +591,8 @@ def create_speech_scheduler(
     resolved_device = resolve_concrete_device(device, gpu_id)
     device = str(resolved_device)
     if enable_chunk_npu_graph:
-        if resolved_device.type != "npu" or dtype != "float32" or n_timesteps != 5:
-            raise ValueError(
-                "Speech Flow NPU graphs require an NPU, float32 and five Flow steps"
-            )
+        if resolved_device.type != "npu" or dtype != "float32":
+            raise ValueError("Speech Flow NPU graphs require an NPU and float32")
         else:
             pass
         validate_npu_graph_environment("MiniCPM-o Speech Flow")
@@ -626,13 +625,15 @@ def create_speech_scheduler(
     )
     reference_audio_bytes = Path(codec.default_prompt_wav).read_bytes()
     # note (Junnan Li): Code2Wav warms only the offline flow, so the streaming chunk graphs and compiled forms are built here.
+    if resolved_device.type == "npu":
+        # note (GitWJW): Bound NPU graph storage to one stream; wider batches remain eager.
+        chunk_graph_max_streams = 1 if enable_chunk_npu_graph else 0
+    else:
+        chunk_graph_max_streams = (
+            CHUNK_GRAPH_MAX_STREAMS if enable_chunk_cuda_graph else 0
+        )
     runtime.warm_up(
-        reference_audio_bytes,
-        capture_chunk_graphs=(
-            enable_chunk_npu_graph
-            if resolved_device.type == "npu"
-            else enable_chunk_cuda_graph
-        ),
+        reference_audio_bytes, chunk_graph_max_streams=chunk_graph_max_streams
     )
     return SessionScheduler(
         SpeechHooks(runtime, reference_audio_bytes, gather_window_ms=gather_window_ms),

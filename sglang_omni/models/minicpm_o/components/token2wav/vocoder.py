@@ -411,8 +411,7 @@ class Token2Wav(torch.nn.Module):
                 self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
             ):
                 self.flow.decoder.capture_chunk_graphs(
-                    # note (GitWJW): Bound NPU graph storage to one stream; wider batches remain eager.
-                    stream_counts=(1,) if self.device.type == "npu" else stream_counts,
+                    stream_counts=stream_counts,
                     frame_counts=frame_counts,
                     history_capacity=prompt.prompt_mel.shape[1]
                     + FLOW_CACHE_TAIL_FRAMES,
