@@ -137,9 +137,7 @@ def test_tail_rotary_preserves_float32_without_changing_other_instances(
 
 
 class TailModel(torch.nn.Module):
-    def __init__(
-        self, mode: Literal["meanflow", "flow_matching"] = "meanflow"
-    ) -> None:
+    def __init__(self, mode: Literal["meanflow", "flow_matching"] = "meanflow") -> None:
         super().__init__()
         self.velocity_field_predictor = DiT(
             in_dim=FM_HIDDEN,
@@ -764,8 +762,14 @@ def test_capture_cuda_graphs_uses_flow_matching_and_low_concurrency_buckets(
     fm_tail.capture_cuda_graphs()
     unit = fm_tail.spec.unit_len
     block = fm_tail.encoder_block
-    dit_entries = [(b, c // unit) for m, b, c, k in recorded if m == "flow_matching" and k == "dit"]
-    enc_entries = [(b, c // block) for m, b, c, k in recorded if m == "flow_matching" and k == "semantic_encoder"]
+    dit_entries = [
+        (b, c // unit) for m, b, c, k in recorded if m == "flow_matching" and k == "dit"
+    ]
+    enc_entries = [
+        (b, c // block)
+        for m, b, c, k in recorded
+        if m == "flow_matching" and k == "semantic_encoder"
+    ]
     assert sorted(set(b for b, _ in dit_entries)) == [1, 2, 4, 8]
     assert sorted(set(c for _, c in dit_entries)) == [16, 32, 64, 127]
     assert sorted(set(c for _, c in enc_entries)) == [16, 32, 64, 128]
@@ -856,9 +860,7 @@ def test_flow_matching_tail_cuda_graph_matches_eager_and_varies_guidance() -> No
     )
     unit = graph.spec.unit_len
     assert sorted(graph.dit_graphs) == [
-        (batch, cap * unit)
-        for batch in (1, 2, 4)
-        for cap in (16, 19)
+        (batch, cap * unit) for batch in (1, 2, 4) for cap in (16, 19)
     ]
 
     for name in (
@@ -893,7 +895,9 @@ def test_flow_matching_tail_cuda_graph_matches_eager_and_varies_guidance() -> No
         )
         torch.testing.assert_close(graph_latent, eager_latent, rtol=2e-2, atol=2e-2)
 
-        latent = torch.randn(len(slots), PATCH_SIZE, LATENT_DIM, device=device, dtype=dtype)
+        latent = torch.randn(
+            len(slots), PATCH_SIZE, LATENT_DIM, device=device, dtype=dtype
+        )
         eager_feedback = eager.encode_feedback(slots, latent)
         graph_feedback = graph.encode_feedback(slots, latent)
         torch.testing.assert_close(graph_feedback, eager_feedback, rtol=2e-2, atol=2e-2)

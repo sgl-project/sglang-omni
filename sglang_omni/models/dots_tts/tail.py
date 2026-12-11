@@ -333,13 +333,7 @@ def estimate_acoustic_pool_bytes(
         * elem
     )
     dit_mask = dit_rows * 1 * dit_query * dit_tokens * bool_elem
-    encoder_mask = (
-        slots
-        * 1
-        * int(encoder_block)
-        * encoder_tokens
-        * bool_elem
-    )
+    encoder_mask = slots * 1 * int(encoder_block) * encoder_tokens * bool_elem
     window = (
         dit_rows
         * (spec.window_len + spec.history_tokens)
@@ -1455,7 +1449,10 @@ class DotsTtsAcousticTail:
             inputs["noise"] = latent
             if self.spec.mode == "flow_matching":
                 inputs["guidance_scales"] = torch.full(
-                    (batch_size,), self.spec.guidance_scale, device=self.device, dtype=self.dtype
+                    (batch_size,),
+                    self.spec.guidance_scale,
+                    device=self.device,
+                    dtype=self.dtype,
                 )
             else:
                 pass
@@ -1466,7 +1463,8 @@ class DotsTtsAcousticTail:
                 capacity,
                 inputs["noise"],
                 guidance_scales=inputs.get("guidance_scales"),
-                direct_kv=self.spec.mode == "meanflow" and batch_size == self.spec.num_slots,
+                direct_kv=self.spec.mode == "meanflow"
+                and batch_size == self.spec.num_slots,
             )
         else:
             inputs["latent"] = latent

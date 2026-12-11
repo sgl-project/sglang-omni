@@ -198,9 +198,7 @@ def test_weight_loader_pads_base_embeddings_and_skips_tied_lm_head() -> None:
         def __init__(self) -> None:
             super().__init__()
             self.model = SimpleNamespace(
-                embed_tokens=SimpleNamespace(
-                    org_vocab_size=3, weight=torch.zeros(8, 2)
-                )
+                embed_tokens=SimpleNamespace(org_vocab_size=3, weight=torch.zeros(8, 2))
             )
             self.received: list[tuple[str, torch.Tensor]] = []
 
