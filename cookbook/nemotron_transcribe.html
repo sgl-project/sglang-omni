@@ -790,6 +790,7 @@
 </div>
 <p>Each verify step accepts 3.82 tokens on average, out of a possible 4, and 95.4% of drafts are accepted. Averaged over the three concurrencies, corpus WER is 0.977% without the draft and 0.952% with it. Verify and plain decode run different kernels, so a near-tie token can flip and a few transcripts differ. The mean absolute WER change between the two modes is at most 0.043 percentage points, close to the 0.023 to 0.030 points between two runs without the draft.</p>
 <p>On one H100 80 GB with 8 slots, on the first 50 SeedTTS English clips, MTP raised RTFx at concurrency 1 from 39.4 to 55.5 (1.41x). At 8 concurrent requests it reached 141.7 RTFx, while the server without a draft reached 247.1 at 64. On an H100, use the draft for latency at low load and leave it off for peak throughput.</p>
+<p>On Intel XPU the draft is opt-in and needs tensor parallelism: four Arc Pro B60 cards serve it at 16 slots, 1.29-1.40x the requests per second of the 64-slot server without a draft at 1 concurrent request and 1.16-1.20x at 64. The <a class="reference internal" href="../other_platforms/installation_xpu.html#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel"><span class="std std-ref">XPU guide</span></a> has the launch and the oneCCL version it needs. The draft verifies greedily there, so a request that samples more than one token returns HTTP 400.</p>
 </section>
 <section id="compile-the-encoder">
 <h2>Compile the encoder<a class="headerlink" href="#compile-the-encoder" title="Link to this heading">#</a></h2>
