@@ -831,6 +831,8 @@ class PipelineConfig(BaseModel):
         default=DEFAULT_IDLE_TIMEOUT_S, gt=0, allow_inf_nan=False
     )
     "Seconds without input or output before a shared realtime session closes."
+    realtime_max_history_chars: int | None = Field(default=None, gt=0)
+    "Maximum characters in a realtime response transcript or session.update instructions; None keeps the deployment limit."
     services: list[ServiceConfig] = Field(default_factory=list)
     "The services started before the pipeline, with readiness dependencies from the startup policy."
     service_startup_policy: Literal["sequential", "gpu_aware"] = "sequential"
