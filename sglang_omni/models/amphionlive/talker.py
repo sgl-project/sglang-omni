@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Stage 2 streaming Talker with native batched dots TTS and pluggable Flash TTS."""
+"""Stage 2 streaming Talker on the shared dots.tts engine, with a pluggable Flash TTS backend."""
 
 from __future__ import annotations
 
+import base64
 import logging
 import re
 import threading
@@ -17,63 +18,69 @@ import numpy as np
 import torch
 from transformers import AddedToken, AutoTokenizer, PreTrainedTokenizerBase
 
-from sglang_omni.models.amphionlive.dots_native.config import (
-    DEFAULT_EOS_THRESHOLD,
-    DEFAULT_GUIDANCE_SCALE,
-    DEFAULT_INITIAL_SILENCE_PATCHES,
-    DEFAULT_ODE_STEPS,
-    DEFAULT_SPEECH_DELAY_FRAMES,
-    DOTS_SAMPLE_RATE_HZ,
-    FRAMES_PER_PATCH,
-    TEXT_COND_END_TOKEN,
-    TTS_INTERLEAVE_PREFIX,
-    load_dots_model_config,
-    load_latent_stats,
-    load_talker_manifest_flags,
-    resolve_dots_bundle_paths,
-)
-from sglang_omni.models.amphionlive.dots_native.dit import (
-    BatchedDiT,
-    BatchedPatchEncoder,
-    DiTDecodeRequest,
-    DiTModel,
-    PatchEncodeRequest,
-    PatchEncoderModel,
-    load_dots_core_weights,
-)
-from sglang_omni.models.amphionlive.dots_native.llm import (
-    BatchedDotsLlm,
-    DotsCoreProjections,
-    DotsQwen2Model,
-)
-from sglang_omni.models.amphionlive.dots_native.speaker import (
-    LeadSilenceTrimmer,
-    VoiceConditioningCache,
-    high_quality_resample,
-    load_speaker_encoder,
-    spoken_number_words,
-    stable_text_length,
-)
-from sglang_omni.models.amphionlive.dots_native.vocoder import (
-    BatchVocoder,
-    StreamingVocoder,
-    compute_initial_silence_patches,
-    load_audio_vae,
-)
+from sglang_omni.admission import REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
+from sglang_omni.models.amphionlive.config import TALKER_STAGE
 from sglang_omni.models.amphionlive.spec import (
     AMPHIONLIVE_OUTPUT_FORMAT,
     FRAME_DURATION_MS,
 )
+from sglang_omni.models.amphionlive.talker_utils import (
+    AUDIO_GEN_START_TOKEN,
+    DEFAULT_EOS_THRESHOLD,
+    DEFAULT_GUIDANCE_SCALE,
+    DEFAULT_INITIAL_SILENCE_PATCHES,
+    DEFAULT_ODE_STEPS,
+    DEFAULT_SPEAKER_SCALE,
+    DEFAULT_SPEECH_DELAY_FRAMES,
+    DOTS_SAMPLE_RATE_HZ,
+    FRAMES_PER_PATCH,
+    SPEAKER_SAMPLE_RATE_HZ,
+    TEXT_COND_END_TOKEN,
+    TTS_INTERLEAVE_PREFIX,
+    LeadSilenceTrimmer,
+    decode_voice_clone_pcm16,
+    high_quality_resample,
+    load_reference_waveform_16k,
+    load_talker_manifest_flags,
+    resolve_amphionlive_talker_dir,
+    resolve_voice_path,
+    spoken_number_words,
+    stable_text_length,
+)
+from sglang_omni.models.dots_tts.codec import (
+    DotsReferenceEncoder,
+    load_dots_audio_codec,
+)
+from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
+from sglang_omni.models.dots_tts.hf_config import resolve_dots_tts_checkpoint_paths
+from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
+from sglang_omni.models.dots_tts.payload_types import DotsTTSState
+from sglang_omni.models.dots_tts.request_builders import (
+    DotsTTSSGLangRequestData,
+    build_incremental_dots_tts_request,
+)
+from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
+from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
+from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 from sglang_omni.models.weight_loader import resolve_dtype
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    SESSION_METADATA_KEY,
+    ResourceUsage,
+    SessionIdentity,
+    SessionOperation,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import INTERRUPT, control_type
 from sglang_omni.scheduling.session import (
     BatchedSessionHooks,
     SessionAppend,
     SessionContext,
+    SessionHooks,
     SessionScheduler,
 )
+from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
+from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.utils.device import resolve_concrete_device
 
 logger = logging.getLogger(__name__)
@@ -87,6 +94,15 @@ DEFAULT_REPLY_GAP_MS = 200
 DEFAULT_RUN_AHEAD_MS = 1000
 DEFAULT_EOS_DRAIN_TIMEOUT_SECONDS = 15.0
 DEFAULT_MAX_STATE_BYTES_PER_SESSION = 4 << 30
+EOS_DRAIN_CANCEL_POLL_SECONDS = 0.05
+MIN_ASYNC_TALKER_CONCURRENCY = 4
+MIN_ENGINE_TOTAL_TOKENS = 4096
+STANDALONE_ENGINE_MEM_FRACTION = 0.30
+ENGINE_TOKENS_PER_PATCH = 2
+ENGINE_TOKEN_HEADROOM = 128
+VOCODER_CUDA_GRAPH_BATCH_SIZES = (1, 2, 4, 8)
+ENGINE_UNIT_TIMEOUT_SECONDS = 120.0
+ENGINE_IDLE_SLEEP_SECONDS = 0.001
 FLASH_CLAUSE_BOUNDARY = re.compile(r"[.!?,;:\u3002\uff01\uff1f\uff0c\uff1b\uff1a\n]")
 
 
@@ -204,6 +220,8 @@ class AsyncSteppableTalkerBackend(Protocol):
 
     def warmup(self) -> None: ...
 
+    def shutdown(self) -> None: ...
+
 
 class TalkerBackend(Protocol):
     """Backend contract for Stage 2 text-driven streaming TTS engines."""
@@ -269,7 +287,11 @@ class HttpFlashTtsSynthesizer:
             "voice": voice,
             "response_format": "pcm",
         }
-        if voice_sample_pcm16 is not None and isinstance(voice_sample_pcm16, str):
+        if isinstance(voice_sample_pcm16, bytes):
+            body["reference_audio_base64"] = base64.b64encode(
+                voice_sample_pcm16
+            ).decode("ascii")
+        elif isinstance(voice_sample_pcm16, str):
             body["reference_audio_base64"] = voice_sample_pcm16
         else:
             pass
@@ -288,22 +310,128 @@ class HttpFlashTtsSynthesizer:
 
 
 @dataclass(kw_only=True)
+class DotsUnitRequest:
+    """One Talker patch step that the shared dots.tts engine runs as a session append."""
+
+    input_ids: list[int]
+    speaker_embedding: torch.Tensor
+    speaker_scale: float
+    num_steps: int
+    guidance_scale: float
+    eos_threshold: float
+    control_token_id: int
+    vocab_size: int
+    max_audio_patches: int
+    check_eos: bool
+    preroll_patches: tuple[torch.Tensor, ...]
+
+
+@dataclass(kw_only=True)
+class DotsUnitResult:
+    """Denormalized latent patches and EOS status of one finished session append."""
+
+    latent_patches: list[torch.Tensor]
+    emitted_preroll_flags: list[bool]
+    eos_reached: bool
+    eos_probs: list[float]
+
+
+class AmphionLiveDotsSessionAdapter(ARSessionAdapter):
+    """Maps Talker patch steps onto incremental dots.tts session units and keeps their results."""
+
+    def __init__(
+        self, model: DotsTTSSGLangModel, model_runner: DotsTTSModelRunner
+    ) -> None:
+        self.model = model
+        self.model_runner = model_runner
+        self.completed_results: dict[str, DotsUnitResult] = {}
+
+    def build(
+        self,
+        session_identity: SessionIdentity,
+        chunk: TimedChunk,
+        payload: StagePayload,
+    ) -> DotsTTSSGLangRequestData:
+        unit_request = payload.data
+        assert isinstance(
+            unit_request, DotsUnitRequest
+        ), f"Talker unit {payload.request_id} carries no DotsUnitRequest"
+        return build_incremental_dots_tts_request(
+            payload,
+            session_id=session_identity.id,
+            input_ids=unit_request.input_ids,
+            vocab_size=unit_request.vocab_size,
+            control_token_id=unit_request.control_token_id,
+            max_new_tokens=1,
+            state=DotsTTSState(
+                speaker_embedding=unit_request.speaker_embedding,
+                speaker_scale=unit_request.speaker_scale,
+                num_steps=unit_request.num_steps,
+                guidance_scale=unit_request.guidance_scale,
+                eos_threshold=unit_request.eos_threshold,
+                seed=None,
+            ),
+            max_audio_patches=unit_request.max_audio_patches,
+            check_eos=unit_request.check_eos,
+            preroll_patches=unit_request.preroll_patches,
+        )
+
+    def result(
+        self, session_identity: SessionIdentity, request_data: SGLangARRequestData
+    ) -> StagePayload:
+        assert isinstance(request_data, DotsTTSSGLangRequestData)
+        self.completed_results[request_data.stage_payload.request_id] = DotsUnitResult(
+            latent_patches=[patch.detach() for patch in request_data.latent_patches],
+            emitted_preroll_flags=list(request_data.emitted_preroll_flags),
+            eos_reached=bool(request_data.eos_reached),
+            eos_probs=list(request_data.eos_probs),
+        )
+        return request_data.stage_payload
+
+    def close(self, session_identity: SessionIdentity) -> None:
+        self.model_runner.release_session(session_identity.id)
+
+
+class AmphionLiveVoiceCache:
+    """Speaker embeddings of named voices, WAV paths, and PCM16 clones through the bounded shared reference cache."""
+
+    def __init__(
+        self, reference_encoder: DotsReferenceEncoder, *, voices_dir: Path | None
+    ) -> None:
+        self.reference_encoder = reference_encoder
+        self.voices_dir = voices_dir
+
+    def get_speaker_embedding(
+        self, voice: str, voice_sample_pcm16: bytes | str | None = None
+    ) -> torch.Tensor:
+        if voice_sample_pcm16 is not None:
+            waveform_16k, digest = decode_voice_clone_pcm16(voice_sample_pcm16)
+            reference_key = f"clone:{digest}"
+        else:
+            resolved_path = resolve_voice_path(voice, self.voices_dir)
+            reference_key = f"file:{resolved_path.resolve()}"
+            waveform_16k = load_reference_waveform_16k(resolved_path)
+        # note (yutong): the flow head scales the embedding by speaker_scale when a session opens.
+        return self.reference_encoder.encode_speaker(
+            reference_key, waveform_16k, SPEAKER_SAMPLE_RATE_HZ, speaker_scale=1.0
+        )
+
+
+@dataclass(kw_only=True)
 class DotsReplyTurn:
     """Per-reply state owned by NativeDotsTalkerBackend across 80 ms frames."""
 
     reply_id: int
-    llm_row: int
-    dit_row: int | None
-    encoder_row: int | None
-    fm_sequence: torch.Tensor
-    fm_cfg_sequence: torch.Tensor
-    speaker_conditioning: torch.Tensor
-    vocoder_stream: StreamingVocoder
+    reply_session_id: str
+    session_identity: SessionIdentity
+    speaker_embedding: torch.Tensor
     lead_trimmer: LeadSilenceTrimmer
     next_patch_frame: int
     max_patches: int
-    fm_sequence_length: int = 0
-    llm_hidden: torch.Tensor | None = None
+    engine_session_open: bool = False
+    vocoder_slot: int | None = None
+    engine_token_count: int = 0
+    unit_sequence: int = 0
     is_started: bool = False
     tce_pushed: bool = False
     is_done: bool = False
@@ -317,7 +445,6 @@ class DotsReplyTurn:
     cached_is_whole: bool = True
     is_token_cache_dirty: bool = True
     needs_reply_gap: bool = False
-    used_eager_dit: bool = False
 
 
 @dataclass(kw_only=True)
@@ -331,7 +458,7 @@ class QueuedReplyText:
 @dataclass(kw_only=True)
 class DotsSessionState:
     session_key: str
-    speaker_conditioning: torch.Tensor
+    speaker_embedding: torch.Tensor
     active_turn: DotsReplyTurn | None = None
     waiting_replies: list[QueuedReplyText] = field(default_factory=list)
 
@@ -349,7 +476,7 @@ class PlannedDotsStep:
 
 
 class NativeDotsTalkerBackend:
-    """Self-contained batched native dots TTS talker backend with zero external repo dependency."""
+    """Batched dots TTS talker backend that runs every reply as a streaming session of the shared dots.tts engine."""
 
     def __init__(
         self,
@@ -370,6 +497,8 @@ class NativeDotsTalkerBackend:
         reply_gap_ms: int = DEFAULT_REPLY_GAP_MS,
         max_patches: int = DEFAULT_MAX_PATCHES,
         max_dit_patches: int = DEFAULT_MAX_DIT_PATCHES,
+        speaker_scale: float = DEFAULT_SPEAKER_SCALE,
+        total_gpu_memory_fraction: float | None = None,
     ) -> None:
         self.device = torch.device(device)
         self.dtype = dtype if self.device.type == "cuda" else torch.float32
@@ -382,6 +511,7 @@ class NativeDotsTalkerBackend:
         )
         self.eos_threshold = float(eos_threshold)
         self.guidance_scale = float(guidance_scale)
+        self.speaker_scale = float(speaker_scale)
         self.reply_overlap = reply_overlap
         self.reply_gap_samples = max(
             0, int(DOTS_SAMPLE_RATE_HZ * int(reply_gap_ms) / 1000)
@@ -389,17 +519,29 @@ class NativeDotsTalkerBackend:
         self.max_patches = int(max_patches)
         self.max_dit_patches = int(max_dit_patches)
 
-        bundle = resolve_dots_bundle_paths(model_path)
-        self.bundle = bundle
-        self.config = load_dots_model_config(bundle.dots_base_dir)
+        talker_dir, voices_dir, manifest_path = resolve_amphionlive_talker_dir(
+            model_path
+        )
+        paths = resolve_dots_tts_checkpoint_paths(talker_dir)
         (
             self.use_number_words,
             self.default_speech_delay_frames,
             self.yield_token_text,
-        ) = load_talker_manifest_flags(bundle.amphionlive_manifest_path)
+        ) = load_talker_manifest_flags(manifest_path)
+
+        self.codec = load_dots_audio_codec(str(paths.base_dir), device=str(self.device))
+        self.reference_encoder = DotsReferenceEncoder(
+            self.codec, model_id=str(paths.base_dir)
+        )
+        self.voice_cache = AmphionLiveVoiceCache(
+            self.reference_encoder, voices_dir=voices_dir
+        )
+        self.initial_silence_patches = self.codec.compute_initial_silence_patches(
+            initial_silence_patches
+        )
 
         self.tokenizer: PreTrainedTokenizerBase = AutoTokenizer.from_pretrained(
-            str(bundle.dots_base_dir), local_files_only=True
+            str(paths.base_dir), local_files_only=True
         )
         if self.yield_token_text not in self.tokenizer.get_vocab():
             self.tokenizer.add_tokens(
@@ -422,95 +564,94 @@ class NativeDotsTalkerBackend:
         else:
             self.yield_token_id = yield_token_id
 
-        vocab_size = max(len(self.tokenizer), self.config.llm.vocab_size)
-        with torch.device("meta"):
-            self.llm_model = DotsQwen2Model(self.config.llm, vocab_size=vocab_size)
-            self.projections = DotsCoreProjections(self.config)
-            self.patch_encoder_model = PatchEncoderModel(self.config)
-            self.dit_model = DiTModel(self.config)
-        load_dots_core_weights(
-            bundle.core_weights_path,
-            llm_model=self.llm_model,
-            projections=self.projections,
-            patch_encoder=self.patch_encoder_model,
-            dit_model=self.dit_model,
-            device=self.device,
-            dtype=self.dtype,
+        # note (yutong): ARSessionBridge keeps request slots free for sessions that already hold KV.
+        self.max_running_requests = (
+            max(1, int(max_open_sessions))
+            + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
+        )
+        max_total_tokens = max(
+            MIN_ENGINE_TOTAL_TOKENS,
+            self.max_running_requests
+            * (self.max_patches * ENGINE_TOKENS_PER_PATCH + ENGINE_TOKEN_HEADROOM),
+        )
+        self.vocoder_pool = DotsVocoderSlotPool(
+            self.codec.inference,
+            num_slots=self.max_running_requests,
+            chunk_size=self.codec.patch_size,
+            latent_dim=self.codec.latent_dim,
         )
 
-        self.global_mean, self.global_std = load_latent_stats(
-            bundle.latent_stats_path, device=self.device
-        )
-        self.vocoder_model = load_audio_vae(
-            self.config.vocoder, bundle.vocoder_weights_path, device=self.device
-        )
-        self.speaker_encoder = load_speaker_encoder(
-            bundle.speaker_weights_path,
-            sample_rate=self.config.vocoder.sample_rate,
-            embedding_size=self.config.campplus_embedding_size,
-            max_audio_seconds=self.config.xvec_max_audio_seconds,
-            device=self.device,
-        )
-
-        max_rows = max(1, int(max_open_sessions))
-        self.batched_llm = BatchedDotsLlm(
-            self.llm_model,
-            max_rows=max_rows,
-            enable_cuda_graph=enable_cuda_graph,
-        )
-        self.batched_dit = BatchedDiT(
-            self.dit_model,
-            self.projections.coordinate_proj,
-            latent_patch_size=self.config.patch_size,
-            max_rows=max_rows,
-            max_patches=self.max_dit_patches,
-            ode_steps=self.ode_steps,
-            guidance_scale=self.guidance_scale,
-            enable_cuda_graph=enable_cuda_graph,
-        )
-        self.batched_patch_encoder = BatchedPatchEncoder(
-            self.patch_encoder_model,
-            max_rows=max_rows,
-            max_patches=self.max_patches,
-            enable_cuda_graph=enable_cuda_graph,
-        )
-        self.batch_vocoder = BatchVocoder(
-            self.vocoder_model, enable_cuda_graph=enable_cuda_graph
-        )
-        self.voice_cache = VoiceConditioningCache(
-            self.speaker_encoder,
-            self.projections.xvec_proj,
-            voices_dir=bundle.voices_dir,
-            device=self.device,
-            dtype=self.dtype,
-        )
-        self.initial_silence_patches = compute_initial_silence_patches(
-            self.vocoder_model,
-            self.global_mean,
-            self.global_std,
-            self.config.patch_size,
-            initial_silence_patches,
-        )
-        self.sessions: dict[str, DotsSessionState] = {}
-        self.noise_generator: torch.Generator | None = None
-        if self.device.type == "cuda":
-            torch.cuda.synchronize(self.device)
+        use_engine_cuda_graph = self.enable_cuda_graph and self.device.type == "cuda"
+        server_args_overrides: dict[str, object] = {
+            "disable_cuda_graph": not use_engine_cuda_graph,
+            "page_size": 1,
+            "sampling_backend": "pytorch",
+        }
+        if total_gpu_memory_fraction is None:
+            server_args_overrides["mem_fraction_static"] = (
+                STANDALONE_ENGINE_MEM_FRACTION
+            )
         else:
             pass
-        logger.info(
-            f"Loaded NativeDotsTalkerBackend weights={bundle.core_weights_path.name} "
-            f"ode_steps={self.ode_steps} max_rows={max_rows} device={self.device}"
+        if self.device.type == "cuda":
+            server_args_overrides["attention_backend"] = "triton"
+        else:
+            pass
+        self.session_adapter: AmphionLiveDotsSessionAdapter | None = None
+        builder = DotsTTSEngineBuilder(
+            optimize=use_engine_cuda_graph,
+            num_steps=self.ode_steps,
+            max_audio_patches=self.max_patches,
+            max_running_requests=self.max_running_requests,
+            guidance_scale=self.guidance_scale,
+            dit_patch_capacity=self.max_dit_patches,
+            max_total_tokens=max_total_tokens,
+            enable_streaming_session=True,
+            session_adapter_factory=self.create_session_adapter,
+        )
+        self.scheduler = builder.build(
+            str(talker_dir),
+            device=self.device.type,
+            dtype=str(self.dtype).removeprefix("torch."),
+            gpu_id=self.device.index,
+            server_args_overrides=server_args_overrides,
+            total_gpu_memory_fraction=total_gpu_memory_fraction,
+        )
+        assert builder.model is not None and self.session_adapter is not None
+        assert self.scheduler.session_bridge is not None
+        self.engine_model = builder.model
+        self.session_bridge = self.scheduler.session_bridge
+        self.model_vocab_size = int(self.scheduler.model_config.vocab_size)
+        audio_gen_start_id = self.tokenizer.convert_tokens_to_ids(AUDIO_GEN_START_TOKEN)
+        if (
+            isinstance(audio_gen_start_id, int)
+            and 0 <= audio_gen_start_id < self.model_vocab_size
+        ):
+            self.control_token_id = audio_gen_start_id
+        else:
+            self.control_token_id = self.text_cond_end_id
+        key_bytes, value_bytes = (
+            self.scheduler.tp_worker.model_runner.token_to_kv_pool.get_kv_size_bytes()
+        )
+        self.kv_bytes_per_token = (int(key_bytes) + int(value_bytes)) // max(
+            1, int(self.scheduler.max_total_num_tokens)
         )
 
-    def normalize_latents(self, latents: torch.Tensor) -> torch.Tensor:
-        return (
-            latents.float() - self.global_mean.to(latents.device)
-        ) / self.global_std.to(latents.device)
+        self.sessions: dict[str, DotsSessionState] = {}
+        self.next_turn_index = 0
+        self.is_shut_down = False
+        logger.info(
+            f"Loaded NativeDotsTalkerBackend on the shared dots.tts engine "
+            f"checkpoint={talker_dir} ode_steps={self.ode_steps} "
+            f"max_running_requests={self.max_running_requests} "
+            f"control_token_id={self.control_token_id} device={self.device}"
+        )
 
-    def denormalize_latents(self, latents: torch.Tensor) -> torch.Tensor:
-        return latents.float() * self.global_std.to(
-            latents.device
-        ) + self.global_mean.to(latents.device)
+    def create_session_adapter(
+        self, model: DotsTTSSGLangModel, model_runner: DotsTTSModelRunner
+    ) -> AmphionLiveDotsSessionAdapter:
+        self.session_adapter = AmphionLiveDotsSessionAdapter(model, model_runner)
+        return self.session_adapter
 
     def open_session(
         self,
@@ -519,42 +660,29 @@ class NativeDotsTalkerBackend:
         voice_sample_pcm16: bytes | str | None,
     ) -> None:
         resolved_voice = voice if voice else self.default_voice
-        speaker_conditioning = self.voice_cache.get_voice_conditioning(
+        speaker_embedding = self.voice_cache.get_speaker_embedding(
             resolved_voice, voice_sample_pcm16=voice_sample_pcm16
         )
         self.sessions[session_key] = DotsSessionState(
             session_key=session_key,
-            speaker_conditioning=speaker_conditioning,
+            speaker_embedding=speaker_embedding,
         )
 
     def allocate_turn(
         self,
         reply_id: int,
         next_patch_frame: int,
-        speaker_conditioning: torch.Tensor,
+        speaker_embedding: torch.Tensor,
         *,
         needs_reply_gap: bool = False,
     ) -> DotsReplyTurn:
-        llm_row = self.batched_llm.alloc_row()
-        unit_length = 1 + self.config.patch_size
-        fm_capacity = (self.max_patches + 4) * unit_length
-        fm_sequence = torch.zeros(
-            1,
-            fm_capacity,
-            self.config.dit.hidden_size,
-            dtype=self.dtype,
-            device=self.device,
-        )
-        fm_cfg_sequence = torch.zeros_like(fm_sequence)
+        reply_session_id = f"amphionlive-talker-turn-{self.next_turn_index}"
+        self.next_turn_index += 1
         return DotsReplyTurn(
             reply_id=reply_id,
-            llm_row=llm_row,
-            dit_row=None,
-            encoder_row=None,
-            fm_sequence=fm_sequence,
-            fm_cfg_sequence=fm_cfg_sequence,
-            speaker_conditioning=speaker_conditioning,
-            vocoder_stream=self.batch_vocoder.create_stream(),
+            reply_session_id=reply_session_id,
+            session_identity=SessionIdentity(id=reply_session_id),
+            speaker_embedding=speaker_embedding,
             lead_trimmer=LeadSilenceTrimmer(
                 budget_samples=self.lead_trim_samples,
                 sample_rate_hz=DOTS_SAMPLE_RATE_HZ,
@@ -570,16 +698,17 @@ class NativeDotsTalkerBackend:
         else:
             pass
         turn.is_done = True
-        self.batched_llm.release_row(turn.llm_row)
-        turn.llm_row = -1
-        if turn.dit_row is not None:
-            self.batched_dit.release_row(turn.dit_row)
-            turn.dit_row = None
+        # note (yutong): the vocoder tail is not flushed so emitted audio stays frame-aligned with the reference decoder.
+        if turn.vocoder_slot is not None:
+            self.vocoder_pool.release(turn.vocoder_slot)
+            turn.vocoder_slot = None
         else:
             pass
-        if turn.encoder_row is not None:
-            self.batched_patch_encoder.release_row(turn.encoder_row)
-            turn.encoder_row = None
+        if turn.engine_session_open:
+            self.session_bridge.close_session(
+                self.session_bridge.sessions[turn.reply_session_id]
+            )
+            turn.engine_session_open = False
         else:
             pass
 
@@ -605,18 +734,22 @@ class NativeDotsTalkerBackend:
         if session is None or session.active_turn is None:
             return 0
         else:
-            turn = session.active_turn
-            fm_bytes = (
-                turn.fm_sequence.numel() * turn.fm_sequence.element_size()
-                + turn.fm_cfg_sequence.numel() * turn.fm_cfg_sequence.element_size()
-            )
             return (
-                fm_bytes
-                + self.batched_llm.row_cache_bytes()
-                + self.batched_dit.row_cache_bytes()
-                + self.batched_patch_encoder.row_cache_bytes()
-                + turn.vocoder_stream.state_bytes()
+                self.vocoder_pool.slot_bytes()
+                + session.active_turn.engine_token_count * self.kv_bytes_per_token
             )
+
+    def shutdown(self) -> None:
+        if self.is_shut_down:
+            return
+        else:
+            pass
+        self.is_shut_down = True
+        for session_key in list(self.sessions):
+            self.close_session(session_key)
+        self.session_bridge.close_open_sessions()
+        self.scheduler.stop()
+        self.reference_encoder.close()
 
     def refresh_turn_tokens(self, turn: DotsReplyTurn) -> None:
         if not turn.is_token_cache_dirty:
@@ -640,39 +773,6 @@ class NativeDotsTalkerBackend:
         turn.cached_is_whole = is_whole
         turn.is_token_cache_dirty = False
 
-    def build_token_embedding(self, turn: DotsReplyTurn, token_id: int) -> torch.Tensor:
-        if not turn.is_started:
-            token_ids = self.prefix_token_ids + [token_id]
-            turn.is_started = True
-        else:
-            token_ids = [token_id]
-        id_tensor = torch.tensor([token_ids], dtype=torch.long, device=self.device)
-        return self.batched_llm.embed_tokens(id_tensor)
-
-    @torch.inference_mode()
-    def append_hidden_to_fm(
-        self, turn: DotsReplyTurn, hidden_states: torch.Tensor
-    ) -> None:
-        last_hidden = hidden_states[:, -1:, :].to(self.dtype)
-        projected = self.projections.hidden_proj(last_hidden)
-        null_projected = self.projections.hidden_proj(torch.zeros_like(last_hidden))
-        start = turn.fm_sequence_length
-        end = start + 1
-        turn.fm_sequence[:, start:end].copy_(projected)
-        turn.fm_cfg_sequence[:, start:end].copy_(null_projected)
-        turn.fm_sequence_length = end
-
-    @torch.inference_mode()
-    def append_latent_to_fm(
-        self, turn: DotsReplyTurn, normalized_patch: torch.Tensor
-    ) -> None:
-        projected = self.projections.latent_proj(normalized_patch.to(self.dtype))
-        start = turn.fm_sequence_length
-        end = start + int(projected.shape[1])
-        turn.fm_sequence[:, start:end].copy_(projected)
-        turn.fm_cfg_sequence[:, start:end].copy_(projected)
-        turn.fm_sequence_length = end
-
     def promote_waiting_reply(
         self, session: DotsSessionState, frame_index: int
     ) -> None:
@@ -685,7 +785,7 @@ class NativeDotsTalkerBackend:
         turn = self.allocate_turn(
             reply_id=queued.reply_id,
             next_patch_frame=next_frame,
-            speaker_conditioning=session.speaker_conditioning,
+            speaker_embedding=session.speaker_embedding,
             needs_reply_gap=self.reply_gap_samples > 0,
         )
         turn.text = queued.text
@@ -752,7 +852,7 @@ class NativeDotsTalkerBackend:
                 session.active_turn = self.allocate_turn(
                     reply_id=frame_input.reply_id,
                     next_patch_frame=first_patch_frame,
-                    speaker_conditioning=session.speaker_conditioning,
+                    speaker_embedding=session.speaker_embedding,
                 )
         else:
             pass
@@ -896,38 +996,103 @@ class NativeDotsTalkerBackend:
                 pass
             return None
 
-    def run_llm_batch(
-        self, turns: list[DotsReplyTurn], embeddings: list[torch.Tensor]
-    ) -> list[torch.Tensor]:
-        outputs: list[torch.Tensor | None] = [None] * len(turns)
-        single_token_indices: list[int] = []
-        for index, (turn, embedding) in enumerate(zip(turns, embeddings, strict=True)):
-            if embedding.shape[1] > 1:
-                outputs[index] = self.batched_llm.prefill(turn.llm_row, embedding)
-            else:
-                single_token_indices.append(index)
-        if single_token_indices:
-            rows = [turns[index].llm_row for index in single_token_indices]
-            stacked = torch.cat(
-                [embeddings[index] for index in single_token_indices], dim=0
-            )
-            batched_hidden = self.batched_llm.step(rows, stacked)
-            for position, index in enumerate(single_token_indices):
-                outputs[index] = batched_hidden[position : position + 1]
+    def tick_engine(self) -> bool:
+        """Run one engine batch if one is ready; returns whether a batch ran."""
+        scheduler = self.scheduler
+        scheduler.process_input_requests([])
+        batch = scheduler.get_next_batch_to_run()
+        scheduler.cur_batch = batch
+        if batch is not None:
+            batch_result = scheduler.run_batch(batch)
+            scheduler.process_batch_result(batch, batch_result)
         else:
             pass
-        resolved: list[torch.Tensor] = []
-        for hidden in outputs:
-            assert hidden is not None
-            resolved.append(hidden)
-        return resolved
+        scheduler.last_batch = batch
+        while not scheduler.outbox.empty():
+            message = scheduler.outbox.get_nowait()
+            if message.type == "error":
+                raise RuntimeError(
+                    f"Talker engine unit {message.request_id} failed: {message.data}"
+                )
+            else:
+                pass
+        return batch is not None
 
-    def sample_noise_patch(self) -> torch.Tensor:
-        return torch.randn(
-            (1, self.config.patch_size, self.config.latent_dim),
-            generator=self.noise_generator,
-            dtype=self.dtype,
-            device=self.device,
+    def run_engine_units(
+        self, payloads: list[StagePayload]
+    ) -> dict[str, DotsUnitResult]:
+        """Submit session appends together and tick the engine until each one finished."""
+        assert self.session_adapter is not None
+        completed_results = self.session_adapter.completed_results
+        self.scheduler.process_input_requests(payloads)
+        deadline = time.monotonic() + ENGINE_UNIT_TIMEOUT_SECONDS
+        while any(payload.request_id not in completed_results for payload in payloads):
+            if time.monotonic() > deadline:
+                raise RuntimeError(
+                    f"Talker engine units did not finish within "
+                    f"{ENGINE_UNIT_TIMEOUT_SECONDS}s"
+                )
+            elif not self.tick_engine():
+                time.sleep(ENGINE_IDLE_SLEEP_SECONDS)
+            else:
+                pass
+        assert not self.tick_engine(), "Talker engine is not idle after its units"
+        return {
+            payload.request_id: completed_results.pop(payload.request_id)
+            for payload in payloads
+        }
+
+    def build_unit_payload(self, plan: PlannedDotsStep) -> StagePayload:
+        turn = plan.turn
+        if not turn.engine_session_open:
+            self.session_bridge.apply_operation(
+                StagePayload(
+                    request_id=f"{turn.reply_session_id}:open",
+                    request=OmniRequest(inputs=None),
+                    data={},
+                ),
+                SessionOperation("open", turn.session_identity, (TALKER_STAGE,)),
+            )
+            turn.engine_session_open = True
+        else:
+            pass
+        if plan.action == "push" and turn.is_started:
+            assert plan.token_id is not None
+            input_ids = [plan.token_id]
+        elif plan.action == "push":
+            assert plan.token_id is not None
+            input_ids = self.prefix_token_ids + [plan.token_id]
+            turn.is_started = True
+        else:
+            assert turn.is_started, "a repeat step follows the reply's first push"
+            input_ids = []
+        turn.engine_token_count += len(input_ids) + 1
+        operation = SessionOperation(
+            "append",
+            turn.session_identity,
+            (TALKER_STAGE,),
+            TimedChunk("text", 0.0, 0.0, turn.unit_sequence, {}, format="text_delta"),
+        )
+        request_id = f"{turn.reply_session_id}:{turn.unit_sequence}"
+        turn.unit_sequence += 1
+        return StagePayload(
+            request_id=request_id,
+            request=OmniRequest(
+                inputs=None, metadata={SESSION_METADATA_KEY: operation.to_dict()}
+            ),
+            data=DotsUnitRequest(
+                input_ids=input_ids,
+                speaker_embedding=turn.speaker_embedding,
+                speaker_scale=self.speaker_scale,
+                num_steps=self.ode_steps,
+                guidance_scale=self.guidance_scale,
+                eos_threshold=self.eos_threshold,
+                control_token_id=self.control_token_id,
+                vocab_size=self.model_vocab_size,
+                max_audio_patches=self.max_patches,
+                check_eos=turn.tce_pushed,
+                preroll_patches=self.initial_silence_patches,
+            ),
         )
 
     def execute_planned_batch(
@@ -941,149 +1106,40 @@ class NativeDotsTalkerBackend:
         else:
             pass
 
-        llm_start = time.perf_counter()
-        push_plans = [plan for plan in plans if plan.action == "push"]
-        if push_plans:
-            push_turns = [plan.turn for plan in push_plans]
-            push_embeddings: list[torch.Tensor] = []
-            for plan in push_plans:
-                assert plan.token_id is not None
-                push_embeddings.append(
-                    self.build_token_embedding(plan.turn, plan.token_id)
-                )
-            push_hiddens = self.run_llm_batch(push_turns, push_embeddings)
-            for plan, hidden in zip(push_plans, push_hiddens, strict=True):
-                plan.turn.llm_hidden = hidden
-        else:
-            pass
+        engine_start = time.perf_counter()
+        payloads = [self.build_unit_payload(plan) for plan in plans]
+        unit_results = self.run_engine_units(payloads)
+        dots_engine_ms = (time.perf_counter() - engine_start) * 1000.0
+
+        vocoder_start = time.perf_counter()
+        slot_latents: dict[int, torch.Tensor] = {}
         stop_flags: list[bool] = []
-        for plan in plans:
-            assert plan.turn.llm_hidden is not None
-            self.append_hidden_to_fm(plan.turn, plan.turn.llm_hidden)
-            if plan.turn.tce_pushed:
-                eos_prob = float(
-                    self.projections.eos_probability(plan.turn.llm_hidden)[0].item()
-                )
-                stop_flags.append(eos_prob > self.eos_threshold)
-            else:
-                stop_flags.append(False)
-        dots_llm_ms = (time.perf_counter() - llm_start) * 1000.0
-
-        dit_start = time.perf_counter()
-        patches: list[torch.Tensor | None] = [None] * len(plans)
-        batched_dit_requests: list[DiTDecodeRequest] = []
-        batched_dit_positions: list[int] = []
-        for position, plan in enumerate(plans):
+        for plan, payload in zip(plans, payloads, strict=True):
             turn = plan.turn
-            noise_patch = self.sample_noise_patch()
-            if (
-                not turn.used_eager_dit
-                and turn.dit_row is None
-                and turn.patch_count == 0
-            ):
-                turn.dit_row = self.batched_dit.alloc_row(turn.speaker_conditioning)
+            unit_result = unit_results[payload.request_id]
+            assert len(unit_result.latent_patches) == 1
+            if turn.vocoder_slot is None:
+                turn.vocoder_slot = self.vocoder_pool.acquire()
             else:
                 pass
-            if (
-                turn.dit_row is not None
-                and not turn.used_eager_dit
-                and turn.patch_count <= self.batched_dit.max_patches
-            ):
-                batched_dit_requests.append(
-                    DiTDecodeRequest(
-                        row_index=turn.dit_row,
-                        fm_sequence=turn.fm_sequence,
-                        fm_cfg_sequence=turn.fm_cfg_sequence,
-                        fm_sequence_length=turn.fm_sequence_length,
-                        noise_patch=noise_patch,
-                    )
-                )
-                batched_dit_positions.append(position)
-            else:
-                if turn.dit_row is not None:
-                    self.batched_dit.release_row(turn.dit_row)
-                    turn.dit_row = None
-                else:
-                    pass
-                turn.used_eager_dit = True
-                patches[position] = self.batched_dit.decode_eager_single(
-                    turn.fm_sequence,
-                    turn.fm_cfg_sequence,
-                    turn.fm_sequence_length,
-                    noise_patch,
-                    turn.speaker_conditioning,
-                )
-        if batched_dit_requests:
-            batched_patches = self.batched_dit.decode(batched_dit_requests)
-            for idx, position in enumerate(batched_dit_positions):
-                patches[position] = batched_patches[idx : idx + 1]
-        else:
-            pass
-        dit_ode_ms = (time.perf_counter() - dit_start) * 1000.0
-
-        enc_start = time.perf_counter()
-        encoder_requests: list[PatchEncodeRequest] = []
-        vocoder_items: list[tuple[StreamingVocoder, torch.Tensor]] = []
-        for position, plan in enumerate(plans):
-            turn = plan.turn
-            patch = patches[position]
-            assert patch is not None
-            if (
-                turn.patch_count < len(self.initial_silence_patches)
-                and not turn.tce_pushed
-            ):
-                patch = self.initial_silence_patches[turn.patch_count].to(patch)
-            else:
-                pass
-            self.append_latent_to_fm(turn, patch)
-            denormalized = self.denormalize_latents(patch)
-            decoder_frames = turn.vocoder_stream.front(denormalized)
-            vocoder_items.append((turn.vocoder_stream, decoder_frames))
-            if turn.encoder_row is None:
-                turn.encoder_row = self.batched_patch_encoder.alloc_row()
-                if turn.encoder_row is None:
-                    raise RuntimeError("BatchedPatchEncoder rows exhausted")
-                else:
-                    pass
-            else:
-                pass
-            encoder_requests.append(
-                PatchEncodeRequest(
-                    row_index=turn.encoder_row, latent_patch=denormalized
-                )
+            # note (yutong): preroll patches also enter the vocoder so its causal state stays aligned.
+            slot_latents[turn.vocoder_slot] = unit_result.latent_patches[0].to(
+                device=self.vocoder_pool.device, dtype=torch.float32
             )
-        patch_embeddings = self.batched_patch_encoder.decode(encoder_requests)
-        patch_encoder_ms = (time.perf_counter() - enc_start) * 1000.0
-
-        llm_consume_start = time.perf_counter()
-        consume_hiddens = self.run_llm_batch(
-            [plan.turn for plan in plans],
-            [patch_embeddings[index : index + 1] for index in range(len(plans))],
-        )
-        for plan, hidden in zip(plans, consume_hiddens, strict=True):
-            plan.turn.llm_hidden = hidden
-            plan.turn.patch_count += 1
-        dots_llm_ms += (time.perf_counter() - llm_consume_start) * 1000.0
-
-        voc_start = time.perf_counter()
-        waveforms = self.batch_vocoder.run(vocoder_items)
-        vocoder_ms = (time.perf_counter() - voc_start) * 1000.0
+            turn.patch_count += 1
+            stop_flags.append(unit_result.eos_reached)
+        assert len(slot_latents) == len(plans), "one Talker step per reply per cycle"
+        waveforms = self.vocoder_pool.step(slot_latents)
+        vocoder_ms = (time.perf_counter() - vocoder_start) * 1000.0
 
         preroll_followups: list[PlannedDotsStep] = []
-        for position, (plan, waveform, should_stop) in enumerate(
-            zip(plans, waveforms, stop_flags, strict=True)
-        ):
+        for plan, should_stop in zip(plans, stop_flags, strict=True):
             turn = plan.turn
+            assert turn.vocoder_slot is not None
+            waveform = waveforms[turn.vocoder_slot]
             step_output = outputs[plan.session_index]
-            step_output.micro_timings["dots_llm_ms"] = (
-                step_output.micro_timings.get("dots_llm_ms", 0.0) + dots_llm_ms
-            )
-            step_output.micro_timings["dit_ode_ms"] = (
-                step_output.micro_timings.get("dit_ode_ms", 0.0) + dit_ode_ms
-            )
-            step_output.micro_timings["patch_encoder_ms"] = (
-                step_output.micro_timings.get("patch_encoder_ms", 0.0)
-                + patch_encoder_ms
+            step_output.micro_timings["dots_engine_ms"] = (
+                step_output.micro_timings.get("dots_engine_ms", 0.0) + dots_engine_ms
             )
             step_output.micro_timings["vocoder_ms"] = (
                 step_output.micro_timings.get("vocoder_ms", 0.0) + vocoder_ms
@@ -1128,10 +1184,6 @@ class NativeDotsTalkerBackend:
             else:
                 pass
             if should_stop or turn.patch_count >= turn.max_patches:
-                # Matches the AmphionLive reference StreamingDecoder (stream_vocoder.py)
-                # and original windowed dots stream_step: intentionally release without
-                # flushing the trailing 2 * num_decoder_lookahead (~80 ms) frames so
-                # emitted audio stays frame-aligned with the reference implementation.
                 self.release_turn(turn)
                 if plan.session_state.active_turn is turn:
                     plan.session_state.active_turn = None
@@ -1186,9 +1238,7 @@ class NativeDotsTalkerBackend:
         total_ms = (time.perf_counter() - step_start) * 1000.0
         for (session_key, _), output in zip(batch, outputs, strict=True):
             output.talker_speaking = self.has_active_turn(session_key)
-            output.micro_timings.setdefault("dots_llm_ms", 0.0)
-            output.micro_timings.setdefault("dit_ode_ms", 0.0)
-            output.micro_timings.setdefault("patch_encoder_ms", 0.0)
+            output.micro_timings.setdefault("dots_engine_ms", 0.0)
             output.micro_timings.setdefault("vocoder_ms", 0.0)
             output.micro_timings["talker_step_ms"] = total_ms
         return outputs
@@ -1211,44 +1261,42 @@ class NativeDotsTalkerBackend:
 
     @torch.no_grad()
     def warmup(self) -> None:
-        """Pre-warm default speaker conditioning and all CUDA graphs before serving."""
+        """Pre-warm default speaker embedding and the vocoder CUDA graphs before serving."""
         warmup_start = time.perf_counter()
-        self.voice_cache.get_voice_conditioning(self.default_voice)
-        if not self.enable_cuda_graph or self.device.type != "cuda":
-            return
-        else:
-            pass
-        llm_graphs = self.batched_llm.capture_all()
-        dit_graphs = self.batched_dit.capture_all()
-        enc_graphs = self.batched_patch_encoder.capture_all()
-        if self.initial_silence_patches:
-            sample_latent = self.denormalize_latents(self.initial_silence_patches[0])
-        else:
-            sample_latent = torch.zeros(
-                (1, self.config.patch_size, self.config.latent_dim),
-                dtype=torch.float32,
-                device=self.device,
+        self.voice_cache.get_speaker_embedding(self.default_voice)
+        if (
+            self.enable_cuda_graph
+            and self.device.type == "cuda"
+            and self.vocoder_pool.graph_runner is None
+        ):
+            vocoder_batch_sizes = [
+                batch_size
+                for batch_size in VOCODER_CUDA_GRAPH_BATCH_SIZES
+                if batch_size <= self.max_running_requests
+            ] or [1]
+            graph_runner = DotsVocoderGraphRunner(
+                forward=self.vocoder_pool.forward,
+                new_inputs=self.vocoder_pool.new_step_inputs,
+                device=self.vocoder_pool.device,
             )
-        vocoder_batch_sizes = [
-            size for size in (1, 2, 4, 8) if size <= self.batched_llm.max_rows
-        ]
-        if not vocoder_batch_sizes:
-            vocoder_batch_sizes = [1]
+            graph_runner.capture(
+                [
+                    (batch_size, self.codec.patch_size)
+                    for batch_size in vocoder_batch_sizes
+                ]
+            )
+            self.vocoder_pool.graph_runner = graph_runner
         else:
             pass
-        for batch_size in vocoder_batch_sizes:
-            streams = [self.batch_vocoder.create_stream() for _ in range(batch_size)]
-            for _ in range(3):
-                vocoder_items = [
-                    (stream, stream.front(sample_latent)) for stream in streams
-                ]
-                self.batch_vocoder.run(vocoder_items)
-        elapsed_s = time.perf_counter() - warmup_start
+        elapsed_seconds = time.perf_counter() - warmup_start
+        captured_keys = (
+            []
+            if self.vocoder_pool.graph_runner is None
+            else self.vocoder_pool.graph_runner.captured_keys
+        )
         logger.info(
-            f"Warmed NativeDotsTalkerBackend in {elapsed_s:.2f}s "
-            f"(voice={self.default_voice}, llm_graphs={llm_graphs}, "
-            f"dit_graphs={dit_graphs}, enc_graphs={enc_graphs}, "
-            f"vocoder_batches={vocoder_batch_sizes})"
+            f"Warmed NativeDotsTalkerBackend in {elapsed_seconds:.2f}s "
+            f"(voice={self.default_voice}, vocoder_graphs={captured_keys})"
         )
 
     @torch.no_grad()
@@ -1318,9 +1366,7 @@ class NativeDotsTalkerBackend:
             session_key = session_horizons[session_index][0]
             output = outputs[session_index]
             output.talker_speaking = self.has_active_turn(session_key)
-            output.micro_timings.setdefault("dots_llm_ms", 0.0)
-            output.micro_timings.setdefault("dit_ode_ms", 0.0)
-            output.micro_timings.setdefault("patch_encoder_ms", 0.0)
+            output.micro_timings.setdefault("dots_engine_ms", 0.0)
             output.micro_timings.setdefault("vocoder_ms", 0.0)
             output.micro_timings["talker_step_ms"] = total_ms
             results[session_key] = output
@@ -1369,8 +1415,10 @@ class AsyncTalkerBackend:
         run_ahead_ms: int = DEFAULT_RUN_AHEAD_MS,
         eos_drain_timeout_seconds: float = DEFAULT_EOS_DRAIN_TIMEOUT_SECONDS,
         cuda_device: torch.device | None = None,
+        use_side_stream: bool = False,
     ) -> None:
         self.inner = inner
+        self.use_side_stream = bool(use_side_stream)
         self.output_sample_rate_hz = int(inner.output_sample_rate_hz)
         self.run_ahead_ms = max(0, int(run_ahead_ms))
         self.run_ahead_frames = max(0, round(self.run_ahead_ms / FRAME_DURATION_MS))
@@ -1544,9 +1592,29 @@ class AsyncTalkerBackend:
         else:
             pass
 
+    def step_session(
+        self,
+        session_key: str,
+        frame_input: TalkerFrameInput,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> TalkerStepOutput:
+        return self.enqueue_frames(
+            [(session_key, frame_input)], cancel_event=cancel_event
+        )[0]
+
     def step_sessions(
         self, batch: list[tuple[str, TalkerFrameInput]]
     ) -> list[TalkerStepOutput]:
+        return self.enqueue_frames(batch, cancel_event=None)
+
+    def enqueue_frames(
+        self,
+        batch: list[tuple[str, TalkerFrameInput]],
+        *,
+        cancel_event: threading.Event | None,
+    ) -> list[TalkerStepOutput]:
+        """Queue frames for the worker; an EOS frame waits for its tail drain unless cancel_event fires."""
         step_start = time.perf_counter()
         outputs = [TalkerStepOutput() for _ in batch]
         eos_wait_mailboxes: list[tuple[int, AsyncSessionMailbox]] = []
@@ -1653,11 +1721,30 @@ class AsyncTalkerBackend:
                     )
             self.wakeup.notify_all()
 
+        is_cancelled = False
         if eos_wait_mailboxes:
             deadline = time.perf_counter() + self.eos_drain_timeout_seconds
             for _, mailbox in eos_wait_mailboxes:
-                remaining = max(0.0, deadline - time.perf_counter())
-                mailbox.eos_drain_done.wait(timeout=remaining)
+                while not is_cancelled and not mailbox.eos_drain_done.is_set():
+                    remaining = deadline - time.perf_counter()
+                    if remaining <= 0.0:
+                        break
+                    elif cancel_event is None:
+                        mailbox.eos_drain_done.wait(timeout=remaining)
+                    elif cancel_event.is_set():
+                        is_cancelled = True
+                    else:
+                        mailbox.eos_drain_done.wait(
+                            timeout=min(EOS_DRAIN_CANCEL_POLL_SECONDS, remaining)
+                        )
+        else:
+            pass
+
+        if is_cancelled:
+            for session_index, mailbox in eos_wait_mailboxes:
+                self.abort_session(mailbox.session_key)
+                outputs[session_index].talker_speaking = False
+        elif eos_wait_mailboxes:
             with self.lock:
                 self.raise_if_worker_failed_locked()
                 for session_index, mailbox in eos_wait_mailboxes:
@@ -1680,9 +1767,7 @@ class AsyncTalkerBackend:
 
         enqueue_ms = (time.perf_counter() - step_start) * 1000.0
         for output in outputs:
-            output.micro_timings.setdefault("dots_llm_ms", 0.0)
-            output.micro_timings.setdefault("dit_ode_ms", 0.0)
-            output.micro_timings.setdefault("patch_encoder_ms", 0.0)
+            output.micro_timings.setdefault("dots_engine_ms", 0.0)
             output.micro_timings.setdefault("vocoder_ms", 0.0)
             output.micro_timings.setdefault("talker_step_ms", enqueue_ms)
             output.micro_timings["talker_enqueue_ms"] = enqueue_ms
@@ -1708,6 +1793,14 @@ class AsyncTalkerBackend:
         try:
             if self.cuda_device is not None and self.cuda_device.type == "cuda":
                 torch.cuda.set_device(self.cuda_device)
+            else:
+                pass
+            # note (yutong): the engine replays CUDA graphs captured on the default stream.
+            if (
+                self.use_side_stream
+                and self.cuda_device is not None
+                and self.cuda_device.type == "cuda"
+            ):
                 self.worker_stream = torch.cuda.Stream(
                     device=self.cuda_device, priority=0
                 )
@@ -1735,9 +1828,14 @@ class AsyncTalkerBackend:
     def process_control_commands(self, commands: list[AsyncControlCommand]) -> bool:
         for command in commands:
             if command.kind == "shutdown":
-                with self.lock:
-                    self.is_stopped = True
-                command.done_event.set()
+                try:
+                    self.inner.shutdown()
+                except BaseException as exc:
+                    command.error = exc
+                finally:
+                    with self.lock:
+                        self.is_stopped = True
+                    command.done_event.set()
                 return True
             elif command.kind == "open":
                 try:
@@ -2052,9 +2150,7 @@ class PluggableFlashTalkerBackend:
                         reply_done_reason="yield",
                         reply_done_reply_id=done_reply_id,
                         micro_timings={
-                            "dots_llm_ms": 0.0,
-                            "dit_ode_ms": 0.0,
-                            "patch_encoder_ms": 0.0,
+                            "dots_engine_ms": 0.0,
                             "vocoder_ms": 0.0,
                             "talker_step_ms": elapsed_ms,
                         },
@@ -2124,9 +2220,7 @@ class PluggableFlashTalkerBackend:
                         or bool(session.pending_pcm_bytes)
                     ),
                     micro_timings={
-                        "dots_llm_ms": 0.0,
-                        "dit_ode_ms": 0.0,
-                        "patch_encoder_ms": 0.0,
+                        "dots_engine_ms": 0.0,
                         "vocoder_ms": vocoder_ms,
                         "talker_step_ms": elapsed_ms,
                     },
@@ -2284,10 +2378,8 @@ class TalkerReplyLifecycle:
         self.pending_finish_reason = None
 
 
-class TalkerHooks(BatchedSessionHooks):
-    """Batched SGLang-Omni SessionHooks driving Stage 2 Talker across active sessions."""
-
-    gather_window_ms: float = 0.0
+class TalkerHooks(SessionHooks):
+    """SGLang-Omni SessionHooks driving Stage 2 Talker; appends of different sessions may run concurrently."""
 
     def __init__(
         self, backend: TalkerBackend, *, default_voice: str = "serena"
@@ -2295,6 +2387,7 @@ class TalkerHooks(BatchedSessionHooks):
         self.backend = backend
         self.default_voice = default_voice
         self.lifecycles: dict[str, TalkerReplyLifecycle] = {}
+        self.lifecycles_lock = threading.Lock()
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         params = request.params
@@ -2310,7 +2403,8 @@ class TalkerHooks(BatchedSessionHooks):
         else:
             voice_sample = None
         session_key = session_key_for(session_identity)
-        self.lifecycles[session_key] = TalkerReplyLifecycle()
+        with self.lifecycles_lock:
+            self.lifecycles[session_key] = TalkerReplyLifecycle()
         self.backend.open_session(session_key, voice, voice_sample)
 
     def append(
@@ -2319,9 +2413,18 @@ class TalkerHooks(BatchedSessionHooks):
         payload: StagePayload,
         context: SessionContext,
     ) -> StagePayload:
-        return self.append_batch(
-            [SessionAppend(chunk=chunk, payload=payload, context=context)]
-        )[0]
+        session_append = SessionAppend(chunk=chunk, payload=payload, context=context)
+        if isinstance(self.backend, AsyncTalkerBackend):
+            session_key = session_key_for(context.session_identity)
+            frame_input = parse_talker_frame_input(payload.data, chunk.eos)
+            step_output = self.backend.step_session(
+                session_key, frame_input, cancel_event=context.cancelled
+            )
+            return self.emit_step_output(
+                session_append, session_key, frame_input, step_output
+            )
+        else:
+            return self.append_batch([session_append])[0]
 
     def build_output_dict(
         self,
@@ -2329,7 +2432,8 @@ class TalkerHooks(BatchedSessionHooks):
         frame_input: TalkerFrameInput,
         step_output: TalkerStepOutput,
     ) -> dict[str, object]:
-        lifecycle = self.lifecycles.setdefault(session_key, TalkerReplyLifecycle())
+        with self.lifecycles_lock:
+            lifecycle = self.lifecycles.setdefault(session_key, TalkerReplyLifecycle())
         merged_timings = dict(frame_input.upstream_micro_timings)
         merged_timings.update(step_output.micro_timings)
 
@@ -2505,6 +2609,43 @@ class TalkerHooks(BatchedSessionHooks):
             "micro_timings": merged_timings,
         }
 
+    def emit_step_output(
+        self,
+        session_append: SessionAppend,
+        session_key: str,
+        frame_input: TalkerFrameInput,
+        step_output: TalkerStepOutput,
+    ) -> StagePayload:
+        output_dict = self.build_output_dict(session_key, frame_input, step_output)
+        session_append.payload.data = output_dict
+        out_patches = output_dict["pcm_patches"]
+        total_pcm_bytes = (
+            sum(len(patch) for patch in out_patches)
+            if isinstance(out_patches, list)
+            else 0
+        )
+        if total_pcm_bytes > 0:
+            duration_ms = (
+                total_pcm_bytes
+                * 1000.0
+                / (PCM16_SAMPLE_BYTES * self.backend.output_sample_rate_hz)
+            )
+        else:
+            duration_ms = float(FRAME_DURATION_MS)
+        session_append.context.emit(
+            TimedChunk(
+                "audio",
+                session_append.chunk.t_start_ms,
+                duration_ms,
+                session_append.chunk.seq,
+                output_dict,
+                format=AMPHIONLIVE_OUTPUT_FORMAT,
+                eos=frame_input.eos,
+                turn=session_append.chunk.turn,
+            )
+        )
+        return session_append.payload
+
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
         parsed_inputs: list[tuple[str, TalkerFrameInput]] = []
         for session_append in appends:
@@ -2515,58 +2656,38 @@ class TalkerHooks(BatchedSessionHooks):
             parsed_inputs.append((session_key, frame_input))
 
         step_outputs = self.backend.step_sessions(parsed_inputs)
-        updated_payloads: list[StagePayload] = []
-        for session_append, (session_key, frame_input), step_output in zip(
-            appends, parsed_inputs, step_outputs, strict=True
-        ):
-            output_dict = self.build_output_dict(session_key, frame_input, step_output)
-            session_append.payload.data = output_dict
-            out_patches = output_dict["pcm_patches"]
-            total_pcm_bytes = (
-                sum(len(patch) for patch in out_patches)
-                if isinstance(out_patches, list)
-                else 0
+        return [
+            self.emit_step_output(session_append, session_key, frame_input, step_output)
+            for session_append, (session_key, frame_input), step_output in zip(
+                appends, parsed_inputs, step_outputs, strict=True
             )
-            if total_pcm_bytes > 0:
-                duration_ms = (
-                    total_pcm_bytes
-                    * 1000.0
-                    / (PCM16_SAMPLE_BYTES * self.backend.output_sample_rate_hz)
-                )
-            else:
-                duration_ms = float(FRAME_DURATION_MS)
-            session_append.context.emit(
-                TimedChunk(
-                    "audio",
-                    session_append.chunk.t_start_ms,
-                    duration_ms,
-                    session_append.chunk.seq,
-                    output_dict,
-                    format=AMPHIONLIVE_OUTPUT_FORMAT,
-                    eos=frame_input.eos,
-                    turn=session_append.chunk.turn,
-                )
-            )
-            updated_payloads.append(session_append.payload)
-        return updated_payloads
+        ]
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         if control_type(event) == INTERRUPT:
             session_key = session_key_for(session_identity)
             self.backend.abort_session(session_key)
-            self.lifecycles.pop(session_key, None)
+            with self.lifecycles_lock:
+                self.lifecycles.pop(session_key, None)
         else:
             pass
 
     def close(self, session_identity: SessionIdentity) -> None:
         session_key = session_key_for(session_identity)
-        self.lifecycles.pop(session_key, None)
+        with self.lifecycles_lock:
+            self.lifecycles.pop(session_key, None)
         self.backend.close_session(session_key)
 
     def usage(self, session_identity: SessionIdentity) -> ResourceUsage:
         return ResourceUsage(
             bytes=self.backend.usage_bytes(session_key_for(session_identity))
         )
+
+
+class BatchedTalkerHooks(TalkerHooks, BatchedSessionHooks):
+    """TalkerHooks that step every ready session in one backend call."""
+
+    gather_window_ms: float = 0.0
 
 
 def create_talker_scheduler(
@@ -2588,6 +2709,7 @@ def create_talker_scheduler(
     run_ahead_ms: int = DEFAULT_RUN_AHEAD_MS,
     reply_overlap: Literal["queue", "cut"] = "cut",
     warmup_on_start: bool = True,
+    total_gpu_memory_fraction: float | None = None,
 ) -> SessionScheduler:
     """Create the Stage 2 SessionScheduler for AmphionLive Talker."""
     concrete_device = resolve_concrete_device(device, gpu_id)
@@ -2608,6 +2730,7 @@ def create_talker_scheduler(
             enable_cuda_graph=enable_cuda_graph,
             lead_trim_ms=lead_trim_ms,
             reply_overlap=reply_overlap,
+            total_gpu_memory_fraction=total_gpu_memory_fraction,
         )
         if async_synthesis:
             async_backend = AsyncTalkerBackend(
@@ -2619,13 +2742,19 @@ def create_talker_scheduler(
                 async_backend.warmup()
             else:
                 pass
-            backend: TalkerBackend = async_backend
+            # note (yutong): an EOS append waits for its tail drain, so sessions append concurrently.
+            return SessionScheduler(
+                TalkerHooks(async_backend, default_voice=default_voice),
+                max_open_sessions=max_open_sessions,
+                max_concurrency=max(MIN_ASYNC_TALKER_CONCURRENCY, max_open_sessions),
+                max_state_bytes_per_session=max_state_bytes_per_session,
+            )
         else:
             if warmup_on_start:
                 native_backend.warmup()
             else:
                 pass
-            backend = native_backend
+            backend: TalkerBackend = native_backend
     elif talker_backend == "flash_tts":
         backend = PluggableFlashTalkerBackend(
             flash_tts_model_path=flash_tts_model_path,
@@ -2634,9 +2763,8 @@ def create_talker_scheduler(
         )
     else:
         raise ValueError(f"Unsupported talker_backend: {talker_backend!r}")
-    hooks = TalkerHooks(backend, default_voice=default_voice)
     return SessionScheduler(
-        hooks,
+        BatchedTalkerHooks(backend, default_voice=default_voice),
         max_open_sessions=max_open_sessions,
         max_concurrency=1,
         max_state_bytes_per_session=max_state_bytes_per_session,

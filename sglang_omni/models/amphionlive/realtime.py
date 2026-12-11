@@ -20,13 +20,13 @@ from sglang_omni.models.amphionlive.config import (
     THINKER_STAGE,
     AmphionLivePipelineConfig,
 )
-from sglang_omni.models.amphionlive.dots_native.speaker import high_quality_resample
 from sglang_omni.models.amphionlive.spec import (
     FRAME_DURATION_MS,
     INPUT_SAMPLE_RATE_HZ,
     OUTPUT_SAMPLE_RATE_HZ,
     PCM16_BYTES_PER_SAMPLE,
 )
+from sglang_omni.models.amphionlive.talker_utils import high_quality_resample
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
     OutputChunk,

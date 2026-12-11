@@ -18,9 +18,10 @@ from scripts.export_amphionlive import (
     export_hf_bundle,
     verify_export_directory,
 )
-from sglang_omni.models.amphionlive.dots_native.config import resolve_dots_bundle_paths
 from sglang_omni.models.amphionlive.fusion import DuplexHeads
 from sglang_omni.models.amphionlive.spec import AmphionLiveSpec, YieldAudioSpec
+from sglang_omni.models.amphionlive.talker_utils import resolve_amphionlive_talker_dir
+from sglang_omni.models.dots_tts.hf_config import resolve_dots_tts_checkpoint_paths
 
 
 def write_synthetic_tokenizer(target_dir: Path) -> None:
@@ -182,8 +183,13 @@ def test_export_hf_bundle_assembles_verifies_and_loads_manifest(
     loaded_heads = DuplexHeads.from_spec(spec, device=torch.device("cpu"))
     assert loaded_heads.audio_proj.fc2.out_features == 32
 
-    bundle_paths = resolve_dots_bundle_paths(output_dir)
-    assert bundle_paths.core_weights_path.name == "model.safetensors"
-    assert bundle_paths.vocoder_weights_path.is_file()
-    assert bundle_paths.speaker_weights_path.is_file()
-    assert bundle_paths.latent_stats_path.is_file()
+    talker_dir, voices_dir, manifest_path = resolve_amphionlive_talker_dir(output_dir)
+    assert talker_dir == output_dir / "talker"
+    assert voices_dir == output_dir / "voices"
+    assert manifest_path == output_dir / "amphionlive.json"
+    checkpoint_paths = resolve_dots_tts_checkpoint_paths(talker_dir)
+    assert checkpoint_paths.core_weights_path is None
+    assert (checkpoint_paths.base_dir / "model.safetensors").is_file()
+    assert checkpoint_paths.vocoder_weights_path.is_file()
+    assert checkpoint_paths.speaker_weights_path.is_file()
+    assert checkpoint_paths.latent_stats_path.is_file()

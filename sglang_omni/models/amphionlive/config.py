@@ -246,6 +246,7 @@ class AmphionLivePipelineConfig(PipelineConfig):
                 "idle_pause": self.idle_pause,
                 "quantization": self.quantization,
                 "enable_prefill_cuda_graph": self.enable_cuda_graph,
+                "prefill_coalesce_wait_ms": self.coalesce_ms,
                 "server_args_overrides": server_args_overrides,
             }
         elif stage_name == TALKER_STAGE:

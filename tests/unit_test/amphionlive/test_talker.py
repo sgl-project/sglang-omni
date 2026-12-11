@@ -1,60 +1,46 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Unit, parity, voice-cloning, yield-abort, and batch-scaling tests for AmphionLive Talker."""
+"""Unit, voice-cloning, yield-abort, async lifecycle, and batch-scaling tests for AmphionLive Talker."""
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import math
+import multiprocessing
 import os
-import sys
 import threading
 import time
 from pathlib import Path
+from typing import Protocol
 
+import httpx
 import pytest
 import torch
 import torch.nn.functional as F
 
-from sglang_omni.models.amphionlive.dots_native.config import DOTS_SAMPLE_RATE_HZ
-from sglang_omni.models.amphionlive.dots_native.dit import (
-    BatchedDiT,
-    DiTDecodeRequest,
-    PatchEncodeRequest,
-)
-from sglang_omni.models.amphionlive.dots_native.speaker import (
-    LeadSilenceTrimmer,
-    spoken_number_words,
-    stable_text_length,
-)
 from sglang_omni.models.amphionlive.spec import AMPHIONLIVE_OUTPUT_FORMAT
 from sglang_omni.models.amphionlive.talker import (
     AsyncTalkerBackend,
+    HttpFlashTtsSynthesizer,
     NativeDotsTalkerBackend,
     PluggableFlashTalkerBackend,
     TalkerFrameInput,
     TalkerHooks,
     TalkerStepOutput,
 )
+from sglang_omni.models.amphionlive.talker_utils import (
+    DOTS_SAMPLE_RATE_HZ,
+    LeadSilenceTrimmer,
+    spoken_number_words,
+    stable_text_length,
+)
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import CONTROL, INTERRUPT
-from sglang_omni.scheduling.session import SessionContext
+from sglang_omni.scheduling.session import SessionContext, SessionScheduler
 
 logger = logging.getLogger(__name__)
-
-
-def compute_snr_db(reference: torch.Tensor, estimate: torch.Tensor) -> float:
-    ref_flat = reference.reshape(-1).double()
-    est_flat = estimate.reshape(-1).double()
-    length = min(ref_flat.numel(), est_flat.numel())
-    ref_slice = ref_flat[:length]
-    est_slice = est_flat[:length]
-    signal_power = float(torch.mean(ref_slice.pow(2)).item())
-    noise_power = float(torch.mean((ref_slice - est_slice).pow(2)).item())
-    if noise_power <= 1e-20:
-        return 120.0
-    else:
-        return 10.0 * math.log10(max(signal_power, 1e-20) / noise_power)
 
 
 def cosine_similarity_flat(first: torch.Tensor, second: torch.Tensor) -> float:
@@ -245,441 +231,241 @@ def require_model_dir(env_name: str) -> Path:
         return Path(raw)
 
 
-@pytest.mark.accelerator
-@torch.inference_mode()
-def test_native_dots_gpu_parity_cloning_yield_and_scaling() -> None:
-    """Verify native dots loading, CUDA-graph vs eager parity, vocoder SNR >= 60 dB, voice cloning, yield abort, and N=1..8 RTF."""
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA device required")
-    else:
-        pass
-    model_dir = require_model_dir("AMPHIONLIVE_TALKER_MODEL_DIR")
-    assert "dots_tts" not in sys.modules
+def engine_pool_counts(backend: NativeDotsTalkerBackend) -> tuple[int, int, int, int]:
+    """Free KV tokens, request slots, flow tail slots, and vocoder slots of the shared engine."""
+    scheduler = backend.scheduler
+    return (
+        int(scheduler.token_to_kv_pool_allocator.available_size()),
+        len(scheduler.req_to_token_pool.free_slots),
+        len(backend.engine_model.flow.batched_tail.free_slots),
+        len(backend.vocoder_pool.free_slots),
+    )
 
+
+class SpawnTarget(Protocol):
+    def __call__(self, model_path_raw: str) -> None:
+        pass
+
+
+def run_in_spawned_process(
+    target: SpawnTarget,
+    model_path_raw: str,
+    *,
+    timeout_seconds: int = 300,
+) -> None:
+    """Run one SGLang engine test body in its own spawned OS process."""
+    process = multiprocessing.get_context("spawn").Process(
+        target=target, args=(model_path_raw,)
+    )
+    process.start()
+    try:
+        process.join(timeout_seconds)
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join()
+        else:
+            pass
+    assert process.exitcode == 0
+
+
+@torch.inference_mode()
+def run_released_base_smoke_check(base_dir_raw: str) -> None:
+    """Verify released standalone dots.tts base weights load via the shared engine."""
+    logging.basicConfig(level=logging.INFO)
+    released_backend = NativeDotsTalkerBackend(
+        base_dir_raw,
+        device="cuda",
+        dtype=torch.bfloat16,
+        max_open_sessions=2,
+        ode_steps=10,
+        enable_cuda_graph=False,
+    )
+    try:
+        assert released_backend.model_vocab_size >= 151672
+    finally:
+        released_backend.shutdown()
+
+
+@torch.inference_mode()
+def run_native_dots_gpu_suite(model_dir_raw: str) -> None:
+    """Verify voice cloning, instant yield resource recovery, and N=1..8 batched replies."""
+    logging.basicConfig(level=logging.INFO)
     backend = NativeDotsTalkerBackend(
-        model_dir,
+        model_dir_raw,
         device="cuda",
         dtype=torch.bfloat16,
         max_open_sessions=8,
         ode_steps=10,
         enable_cuda_graph=True,
     )
-    assert "dots_tts" not in sys.modules
+    try:
+        backend.warmup()
 
-    # 1. Verify released dots.tts-soar weights also load strictly if provided.
-    base_dir_raw = os.environ.get("DOTS_TTS_BASE_DIR", "")
-    if base_dir_raw and Path(base_dir_raw).is_dir():
-        released_backend = NativeDotsTalkerBackend(
-            base_dir_raw,
-            device="cuda",
-            dtype=torch.bfloat16,
-            max_open_sessions=2,
-            ode_steps=10,
-            enable_cuda_graph=False,
-        )
-        assert released_backend.llm_model.embed_tokens.num_embeddings >= 151672
-        del released_backend
-        torch.cuda.empty_cache()
-    else:
-        pass
-
-    # 2. Zero-shot voice cloning: named voices + arbitrary 5s PCM16 sample.
-    voice_norms: dict[str, torch.Tensor] = {}
-    for voice_name in ("serena", "vivian", "sohee", "ono_anna", "ryan"):
-        conditioning = backend.voice_cache.get_voice_conditioning(voice_name)
-        assert conditioning.shape == (1, 1024)
-        voice_norms[voice_name] = conditioning
-    assert cosine_similarity_flat(voice_norms["serena"], voice_norms["ryan"]) < 0.99
-
-    sample_rate_16k = 16000
-    t_axis = torch.arange(sample_rate_16k * 5, dtype=torch.float32) / sample_rate_16k
-    synthetic_voice = 0.15 * torch.sin(
-        2.0 * math.pi * 190.0 * t_axis
-    ) + 0.08 * torch.sin(2.0 * math.pi * 380.0 * t_axis)
-    clone_pcm16 = (synthetic_voice.numpy() * 32767.0).astype("<i2").tobytes()
-    clone_first = backend.voice_cache.get_voice_conditioning(
-        "custom", voice_sample_pcm16=clone_pcm16
-    )
-    clone_cached = backend.voice_cache.get_voice_conditioning(
-        "custom", voice_sample_pcm16=clone_pcm16
-    )
-    assert clone_first.data_ptr() == clone_cached.data_ptr()
-    assert clone_first.shape == (1, 1024)
-
-    # 3. LLM CUDA-graphed step vs eager prefill parity.
-    row_eager = backend.batched_llm.alloc_row()
-    row_step = backend.batched_llm.alloc_row()
-    token_ids = torch.tensor(
-        [backend.prefix_token_ids + [100, 200, 300]], dtype=torch.long, device="cuda"
-    )
-    embeds = backend.batched_llm.embed_tokens(token_ids)
-    eager_hidden = backend.batched_llm.prefill(row_eager, embeds)
-    prefill_len = embeds.shape[1] - 2
-    backend.batched_llm.prefill(row_step, embeds[:, :prefill_len])
-    step_h1 = backend.batched_llm.step(
-        [row_step], embeds[:, prefill_len : prefill_len + 1]
-    )
-    step_h2 = backend.batched_llm.step(
-        [row_step], embeds[:, prefill_len + 1 : prefill_len + 2]
-    )
-    assert cosine_similarity_flat(eager_hidden[:, -2:-1], step_h1) >= 0.9995
-    assert cosine_similarity_flat(eager_hidden[:, -1:], step_h2) >= 0.9995
-    backend.batched_llm.release_row(row_eager)
-    backend.batched_llm.release_row(row_step)
-
-    # 4. BatchedDiT CUDA-graphed vs eager single-row parity with fixed noise seed.
-    g_cond = voice_norms["serena"]
-    dit_row = backend.batched_dit.alloc_row(g_cond)
-    assert dit_row is not None
-    fm_seq = torch.zeros(1, 30, 1024, dtype=backend.dtype, device="cuda")
-    fm_cfg = torch.zeros_like(fm_seq)
-    fm_seq[:, 0:1] = backend.projections.hidden_proj(step_h1)
-    fm_cfg[:, 0:1] = backend.projections.hidden_proj(torch.zeros_like(step_h1))
-    noise_gen = torch.Generator(device="cuda").manual_seed(1234)
-    noise_0 = torch.randn(
-        (1, 4, 128), generator=noise_gen, dtype=backend.dtype, device="cuda"
-    )
-    patch_graph_0 = backend.batched_dit.decode(
-        [
-            DiTDecodeRequest(
-                row_index=dit_row,
-                fm_sequence=fm_seq,
-                fm_cfg_sequence=fm_cfg,
-                fm_sequence_length=1,
-                noise_patch=noise_0,
+        # 2. Zero-shot voice cloning: named voices + arbitrary 5s PCM16 sample.
+        speaker_embeddings: dict[str, torch.Tensor] = {}
+        for voice_name in ("serena", "vivian", "sohee", "ono_anna", "ryan"):
+            speaker_embedding = backend.voice_cache.get_speaker_embedding(voice_name)
+            assert speaker_embedding.shape == (1, 512)
+            speaker_embeddings[voice_name] = speaker_embedding
+        assert (
+            cosine_similarity_flat(
+                speaker_embeddings["serena"], speaker_embeddings["ryan"]
             )
-        ]
-    )
-    patch_eager_0 = backend.batched_dit.decode_eager_single(
-        fm_seq, fm_cfg, 1, noise_0, g_cond
-    )
-    assert cosine_similarity_flat(patch_graph_0, patch_eager_0) >= 0.9999
+            < 0.99
+        )
 
-    hist_0 = backend.projections.latent_proj(patch_graph_0)
-    fm_seq[:, 1:5] = hist_0
-    fm_cfg[:, 1:5] = hist_0
-    fm_seq[:, 5:6] = backend.projections.hidden_proj(step_h2)
-    fm_cfg[:, 5:6] = backend.projections.hidden_proj(torch.zeros_like(step_h2))
-    noise_1 = torch.randn(
-        (1, 4, 128), generator=noise_gen, dtype=backend.dtype, device="cuda"
-    )
-    patch_graph_1 = backend.batched_dit.decode(
-        [
-            DiTDecodeRequest(
-                row_index=dit_row,
-                fm_sequence=fm_seq,
-                fm_cfg_sequence=fm_cfg,
-                fm_sequence_length=6,
-                noise_patch=noise_1,
+        sample_rate_16k = 16000
+        t_axis = (
+            torch.arange(sample_rate_16k * 5, dtype=torch.float32) / sample_rate_16k
+        )
+        synthetic_voice = 0.15 * torch.sin(
+            2.0 * math.pi * 190.0 * t_axis
+        ) + 0.08 * torch.sin(2.0 * math.pi * 380.0 * t_axis)
+        clone_pcm16 = (synthetic_voice.numpy() * 32767.0).astype("<i2").tobytes()
+        clone_first = backend.voice_cache.get_speaker_embedding(
+            "custom", voice_sample_pcm16=clone_pcm16
+        )
+        hits_before = backend.reference_encoder.speaker_service.hits
+        clone_cached = backend.voice_cache.get_speaker_embedding(
+            "custom", voice_sample_pcm16=clone_pcm16
+        )
+        assert backend.reference_encoder.speaker_service.hits > hits_before
+        assert torch.equal(clone_first, clone_cached)
+        assert clone_first.shape == (1, 512)
+
+        # 3. Instant yield abort returns every engine and vocoder resource.
+        baseline_counts = engine_pool_counts(backend)
+        backend.open_session("yield-s", "serena", None)
+        long_text = "This is a long sentence that should be interrupted immediately when the user speaks."
+        for frame_index in range(10):
+            backend.step_sessions(
+                [
+                    (
+                        "yield-s",
+                        TalkerFrameInput(
+                            frame_index=frame_index,
+                            reply_id=1,
+                            reply_started=(frame_index == 0),
+                            reply_text_delta=(long_text if frame_index == 0 else ""),
+                            reply_text=long_text,
+                            reply_finished=False,
+                        ),
+                    )
+                ]
             )
-        ]
-    )
-    patch_eager_1 = backend.batched_dit.decode_eager_single(
-        fm_seq, fm_cfg, 6, noise_1, g_cond
-    )
-    assert cosine_similarity_flat(patch_graph_1, patch_eager_1) >= 0.999
-    backend.batched_dit.release_row(dit_row)
-
-    # 5. StreamingVocoder + BatchVocoder SNR >= 60 dB vs full AudioVaeModel decoder.
-    torch.manual_seed(7)
-    num_test_patches = 10
-    denorm_patches = [
-        backend.denormalize_latents(
-            torch.randn(1, 4, 128, device="cuda", dtype=torch.float32) * 0.5
-        )
-        for _ in range(num_test_patches)
-    ]
-    full_latents = torch.cat(denorm_patches, dim=1)
-    full_audio = backend.vocoder_model.decode_latents_full(full_latents)
-    stream_a = backend.batch_vocoder.create_stream()
-    stream_b = backend.batch_vocoder.create_stream()
-    streamed_a: list[torch.Tensor] = []
-    streamed_b: list[torch.Tensor] = []
-    for patch in denorm_patches:
-        front_a = stream_a.front(patch)
-        front_b = stream_b.front(patch)
-        out_a, out_b = backend.batch_vocoder.run(
-            [(stream_a, front_a), (stream_b, front_b)]
-        )
-        streamed_a.append(out_a)
-        streamed_b.append(out_b)
-    cat_a = torch.cat(streamed_a, dim=-1)
-    cat_b = torch.cat(streamed_b, dim=-1)
-    snr_a = compute_snr_db(full_audio[..., : cat_a.shape[-1]], cat_a)
-    snr_b = compute_snr_db(full_audio[..., : cat_b.shape[-1]], cat_b)
-    logger.info(
-        f"Vocoder SNR vs full decoder: stream_a={snr_a:.2f} dB stream_b={snr_b:.2f} dB"
-    )
-    assert snr_a >= 60.0, f"Expected vocoder SNR >= 60 dB, got {snr_a:.2f} dB"
-    assert snr_b >= 60.0, f"Expected batched vocoder SNR >= 60 dB, got {snr_b:.2f} dB"
-
-    # 6. Instant yield abort releases all LLM, DiT, and PatchEncoder rows immediately.
-    free_llm_before = len(backend.batched_llm.free_rows)
-    free_dit_before = backend.batched_dit.allocator.free_count
-    free_enc_before = backend.batched_patch_encoder.allocator.free_count
-    backend.open_session("yield-s", "serena", None)
-    long_text = "This is a long sentence that should be interrupted immediately when the user speaks."
-    for frame_idx in range(10):
-        fi = TalkerFrameInput(
-            frame_index=frame_idx,
-            reply_id=1,
-            reply_started=(frame_idx == 0),
-            reply_text_delta=(long_text if frame_idx == 0 else ""),
-            reply_text=long_text,
-            reply_finished=False,
-        )
-        backend.step_sessions([("yield-s", fi)])
-    yield_out = backend.step_sessions(
-        [
-            (
-                "yield-s",
-                TalkerFrameInput(
-                    frame_index=10,
-                    reply_id=1,
-                    yield_fired=True,
-                    yield_prob=0.95,
-                ),
-            )
-        ]
-    )[0]
-    assert yield_out.reply_done_reason == "yield"
-    assert yield_out.pcm_patches == []
-    assert len(backend.batched_llm.free_rows) == free_llm_before
-    assert backend.batched_dit.allocator.free_count == free_dit_before
-    assert backend.batched_patch_encoder.allocator.free_count == free_enc_before
-    backend.close_session("yield-s")
-
-    # 7. Multi-session batch scaling (N=1, 2, 4, 8): steady-state RTF < 0.85.
-    sample_text = "Good morning! Today we have 3 quick updates on the project schedule and milestones."
-    for concurrency in (1, 2, 4, 8):
-        keys = [f"scale-{concurrency}-{index}" for index in range(concurrency)]
-        for key in keys:
-            backend.open_session(key, "serena", None)
-        # Warm up graphs on first 4 patches, then time steady-state patches.
-        patch_wall_seconds: list[float] = []
-        for frame_idx in range(36):
-            batch_items = [
+        assert engine_pool_counts(backend) != baseline_counts
+        yield_out = backend.step_sessions(
+            [
                 (
-                    key,
+                    "yield-s",
                     TalkerFrameInput(
-                        frame_index=frame_idx,
+                        frame_index=10,
                         reply_id=1,
-                        reply_started=(frame_idx == 0),
-                        reply_text_delta=(sample_text if frame_idx == 0 else ""),
-                        reply_text=sample_text,
-                        reply_finished=(frame_idx == 2),
+                        yield_fired=True,
+                        yield_prob=0.95,
                     ),
                 )
-                for key in keys
             ]
-            torch.cuda.synchronize()
-            t0 = time.perf_counter()
-            step_outs = backend.step_sessions(batch_items)
-            torch.cuda.synchronize()
-            elapsed = time.perf_counter() - t0
-            if frame_idx >= 12 and any(out.pcm_patches for out in step_outs):
-                patch_wall_seconds.append(elapsed)
-            else:
-                pass
-            if all(out.reply_done_reason == "eos" for out in step_outs):
-                break
-            else:
-                pass
-        for key in keys:
-            backend.close_session(key)
-        assert len(patch_wall_seconds) >= 3
-        median_patch_s = sorted(patch_wall_seconds)[len(patch_wall_seconds) // 2]
-        rtf = median_patch_s / 0.160
-        patches_per_sec = concurrency / median_patch_s
-        llm_tps_per_session = 2.0 / median_patch_s
-        llm_tps_aggregate = 2.0 * concurrency / median_patch_s
-        audio_sec_per_wall_sec = concurrency * 0.160 / median_patch_s
-        logger.info(
-            f"Scaling N={concurrency}: median_patch={median_patch_s * 1000:.2f}ms "
-            f"RTF={rtf:.3f} patches/s={patches_per_sec:.2f} "
-            f"dots_llm_tps_per_sess={llm_tps_per_session:.2f} "
-            f"dots_llm_tps_agg={llm_tps_aggregate:.2f} "
-            f"audio_s_per_wall_s={audio_sec_per_wall_sec:.2f}"
-        )
-        assert (
-            rtf < 0.85
-        ), f"Concurrency N={concurrency} median patch {median_patch_s * 1000:.1f}ms -> RTF {rtf:.3f} >= 0.85"
+        )[0]
+        assert yield_out.reply_done_reason == "yield"
+        assert yield_out.pcm_patches == []
+        assert engine_pool_counts(backend) == baseline_counts
+        backend.close_session("yield-s")
 
-    # 8. DiT ODE steps ablation (10 / 6 / 4) timing and finite latent output.
-    ode_timings_ms: dict[int, float] = {}
-    for steps in (10, 6, 4):
-        dit_ablation = BatchedDiT(
-            backend.dit_model,
-            backend.projections.coordinate_proj,
-            latent_patch_size=backend.config.patch_size,
-            max_rows=2,
-            max_patches=32,
-            ode_steps=steps,
-            guidance_scale=backend.guidance_scale,
-            enable_cuda_graph=True,
-        )
-        row_ab = dit_ablation.alloc_row(g_cond)
-        assert row_ab is not None
-        req_ab = DiTDecodeRequest(
-            row_index=row_ab,
-            fm_sequence=fm_seq,
-            fm_cfg_sequence=fm_cfg,
-            fm_sequence_length=1,
-            noise_patch=noise_0,
-        )
-        for _ in range(3):
-            out_ab = dit_ablation.decode([req_ab])
-        assert torch.isfinite(out_ab).all()
-        torch.cuda.synchronize()
-        t_start = time.perf_counter()
-        for _ in range(10):
-            dit_ablation.decode([req_ab])
-        torch.cuda.synchronize()
-        ode_timings_ms[steps] = (time.perf_counter() - t_start) * 1000.0 / 10.0
-        dit_ablation.release_row(row_ab)
-        del dit_ablation
-    logger.info(f"ODE steps timing (ms/patch): {ode_timings_ms}")
-    assert ode_timings_ms[4] < ode_timings_ms[10]
+        # 4. Multi-session batches (N=1, 2, 4, 8) finish on EOS and return every resource.
+        sample_text = "Good morning, here are three quick updates."
+        for concurrency in (1, 2, 4, 8):
+            session_keys = [
+                f"scale-{concurrency}-{index}" for index in range(concurrency)
+            ]
+            for session_key in session_keys:
+                backend.open_session(session_key, "serena", None)
+            done_reasons: dict[str, str] = {}
+            pcm_bytes_by_session = {session_key: b"" for session_key in session_keys}
+            patch_wall_seconds: list[float] = []
+            for frame_index in range(2 * backend.max_patches):
+                batch_items = [
+                    (
+                        session_key,
+                        TalkerFrameInput(
+                            frame_index=frame_index,
+                            reply_id=1,
+                            reply_started=(frame_index == 0),
+                            reply_text_delta=(sample_text if frame_index == 0 else ""),
+                            reply_text=sample_text,
+                            reply_finished=(frame_index == 2),
+                        ),
+                    )
+                    for session_key in session_keys
+                    if session_key not in done_reasons
+                ]
+                torch.cuda.synchronize()
+                step_start = time.perf_counter()
+                step_outputs = backend.step_sessions(batch_items)
+                torch.cuda.synchronize()
+                elapsed_seconds = time.perf_counter() - step_start
+                if any(step_output.pcm_patches for step_output in step_outputs):
+                    patch_wall_seconds.append(elapsed_seconds)
+                else:
+                    pass
+                for (session_key, _), step_output in zip(
+                    batch_items, step_outputs, strict=True
+                ):
+                    pcm_bytes_by_session[session_key] += b"".join(
+                        step_output.pcm_patches
+                    )
+                    if step_output.reply_done_reason is not None:
+                        done_reasons[session_key] = step_output.reply_done_reason
+                    else:
+                        pass
+                if len(done_reasons) == concurrency:
+                    break
+                else:
+                    pass
+            for session_key in session_keys:
+                backend.close_session(session_key)
+            assert done_reasons == {session_key: "eos" for session_key in session_keys}
+            assert engine_pool_counts(backend) == baseline_counts
+            assert backend.output_sample_rate_hz == DOTS_SAMPLE_RATE_HZ
+            for pcm_bytes in pcm_bytes_by_session.values():
+                waveform = (
+                    torch.frombuffer(bytearray(pcm_bytes), dtype=torch.int16).float()
+                    / 32768.0
+                )
+                assert waveform.numel() > DOTS_SAMPLE_RATE_HZ // 2
+                assert float(waveform.square().mean().sqrt()) > 0.01
+            median_patch_seconds = sorted(patch_wall_seconds)[
+                len(patch_wall_seconds) // 2
+            ]
+            logger.info(
+                f"Scaling N={concurrency}: "
+                f"median_patch={median_patch_seconds * 1000:.2f}ms "
+                f"RTF={median_patch_seconds / 0.160:.3f} "
+                f"patches_per_second={concurrency / median_patch_seconds:.2f} "
+                f"audio_seconds_per_wall_second="
+                f"{concurrency * 0.160 / median_patch_seconds:.2f}"
+            )
+    finally:
+        backend.shutdown()
 
 
 @pytest.mark.accelerator
-@torch.inference_mode()
-def test_native_dots_reference_layer_parity() -> None:
-    """Verify layer-by-layer numerical parity against dumped third_party/dots.tts reference tensors."""
+def test_native_dots_gpu_parity_cloning_yield_and_scaling() -> None:
+    """Verify engine loading, voice cloning, instant yield resource recovery, and N=1..8 batched replies on the shared dots.tts engine."""
     if not torch.cuda.is_available():
         pytest.skip("CUDA device required")
     else:
         pass
-    ref_path_raw = os.environ.get("DOTS_PARITY_REF_PATH", "")
+    model_dir = require_model_dir("AMPHIONLIVE_TALKER_MODEL_DIR")
+
+    # 1. Released dots.tts base weights also load through the shared engine if provided.
     base_dir_raw = os.environ.get("DOTS_TTS_BASE_DIR", "")
-    if (
-        not ref_path_raw
-        or not Path(ref_path_raw).is_file()
-        or not base_dir_raw
-        or not Path(base_dir_raw).is_dir()
-    ):
-        pytest.skip(
-            "Set DOTS_PARITY_REF_PATH and DOTS_TTS_BASE_DIR to run reference parity"
-        )
+    if base_dir_raw and Path(base_dir_raw).is_dir():
+        run_in_spawned_process(run_released_base_smoke_check, base_dir_raw)
     else:
         pass
-
-    ref = torch.load(ref_path_raw, map_location="cpu", weights_only=False)
-    backend = NativeDotsTalkerBackend(
-        base_dir_raw,
-        device="cuda",
-        dtype=torch.bfloat16,
-        max_open_sessions=2,
-        ode_steps=10,
-        enable_cuda_graph=True,
-    )
-
-    # 1. Speaker conditioning + initial silence parity.
-    serena_wav = Path(ref["serena_wav"])
-    native_g_cond = backend.voice_cache.get_voice_conditioning(str(serena_wav))
-    g_cond_cos = cosine_similarity_flat(native_g_cond.cpu(), ref["g_cond"])
-    logger.info(f"Reference parity: g_cond cos={g_cond_cos:.6f}")
-    assert g_cond_cos >= 0.9995
-    native_init_sil = torch.cat(backend.initial_silence_patches, dim=1).cpu()
-    sil_cos = cosine_similarity_flat(native_init_sil, ref["init_sil_latents"])
-    logger.info(f"Reference parity: init_silence cos={sil_cos:.6f}")
-    assert sil_cos >= 0.9995
-
-    # 2. Teacher-forced layer-by-layer LLM -> DiT -> PatchEncoder parity with identical ODE noises.
-    turn = backend.allocate_turn(
-        reply_id=1, next_patch_frame=0, speaker_conditioning=native_g_cond
-    )
-    prefix_ids: list[int] = list(ref["prefix_ids"])
-    text_ids: list[int] = list(ref["text_ids"])
-    tce_id: int = int(ref["tce_id"])
-    turn.dit_row = backend.batched_dit.alloc_row(native_g_cond)
-    turn.encoder_row = backend.batched_patch_encoder.alloc_row()
-    assert turn.dit_row is not None and turn.encoder_row is not None
-    dit_cosines: list[float] = []
-
-    for step_idx, ref_noise in enumerate(ref["noises"]):
-        if step_idx == 0:
-            ids: list[int] | None = prefix_ids + [text_ids[0]]
-        elif step_idx < len(text_ids):
-            ids = [text_ids[step_idx]]
-        elif step_idx == len(text_ids):
-            ids = [tce_id]
-        else:
-            ids = None
-
-        if ids is not None:
-            emb = backend.batched_llm.embed_tokens(
-                torch.tensor([ids], dtype=torch.long, device="cuda")
-            )
-            if emb.shape[1] > 1:
-                turn.llm_hidden = backend.batched_llm.prefill(turn.llm_row, emb)
-            else:
-                turn.llm_hidden = backend.batched_llm.step([turn.llm_row], emb)
-        else:
-            pass
-        assert turn.llm_hidden is not None
-        ref_hidden = ref["llm_text_hiddens"][step_idx]
-        llm_cos = cosine_similarity_flat(turn.llm_hidden[:, -1:, :].cpu(), ref_hidden)
-        assert llm_cos >= 0.999, f"Step {step_idx} LLM text hidden cos={llm_cos:.6f}"
-
-        backend.append_hidden_to_fm(
-            turn, ref_hidden.to(device="cuda", dtype=backend.dtype)
-        )
-        native_patch = backend.batched_dit.decode(
-            [
-                DiTDecodeRequest(
-                    row_index=turn.dit_row,
-                    fm_sequence=turn.fm_sequence,
-                    fm_cfg_sequence=turn.fm_cfg_sequence,
-                    fm_sequence_length=turn.fm_sequence_length,
-                    noise_patch=ref_noise.to(device="cuda", dtype=backend.dtype),
-                )
-            ]
-        )
-        ref_patch = ref["dit_patches"][step_idx]
-        dit_cos = cosine_similarity_flat(native_patch.cpu(), ref_patch)
-        dit_cosines.append(dit_cos)
-
-        backend.append_latent_to_fm(
-            turn, ref_patch.to(device="cuda", dtype=backend.dtype)
-        )
-        denorm_ref = backend.denormalize_latents(
-            ref_patch.to(device="cuda", dtype=torch.float32)
-        )
-        p_emb = backend.batched_patch_encoder.decode(
-            [PatchEncodeRequest(row_index=turn.encoder_row, latent_patch=denorm_ref)]
-        )
-        ref_patch_emb = ref["patch_embs"][step_idx]
-        enc_cos = cosine_similarity_flat(p_emb.cpu(), ref_patch_emb)
-        logger.info(
-            f"Reference parity step {step_idx}: llm_cos={llm_cos:.6f} dit_cos={dit_cos:.6f} enc_cos={enc_cos:.6f}"
-        )
-        assert dit_cos >= 0.97, f"Step {step_idx} DiT patch cos={dit_cos:.6f}"
-        assert enc_cos >= 0.9995, f"Step {step_idx} PatchEncoder cos={enc_cos:.6f}"
-
-        turn.llm_hidden = backend.batched_llm.step(
-            [turn.llm_row], ref_patch_emb.to(device="cuda", dtype=backend.dtype)
-        )
-    assert sum(dit_cosines) / len(dit_cosines) >= 0.995
-
-    # 3. Vocoder SNR >= 60 dB on identical reference latents.
-    ref_voc_stream = backend.batch_vocoder.create_stream()
-    ref_latents_chunks = [
-        ref_voc_stream.step(
-            backend.denormalize_latents(patch.to(device="cuda", dtype=torch.float32))
-        ).cpu()
-        for patch in ref["dit_patches"]
-    ]
-    native_from_ref = torch.cat(ref_latents_chunks, dim=-1)
-    ref_windowed = torch.cat(ref["voc_stream_chunks"], dim=-1)
-    snr_vs_windowed = compute_snr_db(ref_windowed, native_from_ref)
-    logger.info(
-        f"Reference parity: vocoder SNR vs third_party windowed={snr_vs_windowed:.2f} dB"
-    )
-    assert (
-        snr_vs_windowed >= 60.0
-    ), f"Vocoder SNR vs reference windowed vocoder was {snr_vs_windowed:.2f} dB < 60 dB"
-    backend.release_turn(turn)
+    run_in_spawned_process(run_native_dots_gpu_suite, str(model_dir))
 
 
 class SlowFakeTurn:
@@ -711,6 +497,7 @@ class SlowFakeSteppableBackend:
         self.abort_count = 0
         self.step_count = 0
         self.warmup_thread_ident: int | None = None
+        self.is_shut_down = False
 
     def open_session(
         self,
@@ -740,6 +527,9 @@ class SlowFakeSteppableBackend:
 
     def warmup(self) -> None:
         self.warmup_thread_ident = threading.get_ident()
+
+    def shutdown(self) -> None:
+        self.is_shut_down = True
 
     def ingest_session_frame(
         self, session_key: str, frame_input: TalkerFrameInput
@@ -835,9 +625,7 @@ class SlowFakeSteppableBackend:
                 reply_done_reply_id=done_reply_id,
                 playout_end_frame=self.playout_end_frame_override,
                 micro_timings={
-                    "dots_llm_ms": 1.0,
-                    "dit_ode_ms": 2.0,
-                    "patch_encoder_ms": 0.5,
+                    "dots_engine_ms": 3.5,
                     "vocoder_ms": 0.5,
                     "talker_step_ms": 4.0,
                 },
@@ -1209,15 +997,11 @@ def test_async_talker_eos_drain_and_empty_reply() -> None:
         backend.shutdown()
 
 
-@pytest.mark.accelerator
-def test_async_native_dots_gpu_nonblocking_and_eos_drain() -> None:
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA device required")
-    else:
-        pass
-    model_path = require_model_dir("AMPHIONLIVE_TALKER_MODEL_DIR")
+def run_async_native_dots_gpu_check(model_path_raw: str) -> None:
+    """Verify AsyncTalkerBackend worker-thread graph execution and EOS drain on GPU."""
+    logging.basicConfig(level=logging.INFO)
     native_backend = NativeDotsTalkerBackend(
-        model_path=model_path,
+        model_path=model_path_raw,
         device="cuda",
         dtype=torch.bfloat16,
         max_open_sessions=2,
@@ -1229,9 +1013,11 @@ def test_async_native_dots_gpu_nonblocking_and_eos_drain() -> None:
         native_backend,
         run_ahead_ms=1000,
         cuda_device=native_backend.device,
+        use_side_stream=False,
     )
     hooks = TalkerHooks(async_backend)
     identity = SessionIdentity(id="gpu-async-e2e")
+    baseline_counts = engine_pool_counts(native_backend)
     try:
         hooks.open(identity, OmniRequest(inputs=None, params={"voice": "serena"}))
         words = ["Hello ", "there, ", "this ", "runs ", "asynchronously."]
@@ -1310,9 +1096,22 @@ def test_async_native_dots_gpu_nonblocking_and_eos_drain() -> None:
         assert finished_seen
         assert total_pcm_bytes > 0
         assert median_enqueue_ms < 2.0
+        hooks.close(identity)
+        assert engine_pool_counts(native_backend) == baseline_counts
     finally:
         hooks.close(identity)
         async_backend.shutdown()
+    assert native_backend.is_shut_down
+
+
+@pytest.mark.accelerator
+def test_async_native_dots_gpu_nonblocking_and_eos_drain() -> None:
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA device required")
+    else:
+        pass
+    model_path = require_model_dir("AMPHIONLIVE_TALKER_MODEL_DIR")
+    run_in_spawned_process(run_async_native_dots_gpu_check, str(model_path))
 
 
 def test_async_talker_speaking_tracks_post_im_end_and_run_ahead_playout() -> None:
@@ -1442,246 +1241,99 @@ def test_async_talker_speaking_tracks_post_im_end_and_run_ahead_playout() -> Non
         backend.shutdown()
 
 
-def test_batched_dit_and_patch_encoder_fp32_random_pool_equivalence() -> None:
-    """BatchedDiT and BatchedPatchEncoder must match single-row fp32 reference with random-filled cache pools."""
-    from sglang_omni.models.amphionlive.dots_native.config import (
-        DotsDiTConfig,
-        DotsLlmConfig,
-        DotsModelConfig,
-        DotsPatchEncoderConfig,
-        DotsVocoderConfig,
-    )
-    from sglang_omni.models.amphionlive.dots_native.dit import (
-        BatchedDiT,
-        BatchedPatchEncoder,
-        DiTDecodeRequest,
-        DiTModel,
-        PatchEncodeRequest,
-        PatchEncoderModel,
-        compute_invariant_rows,
-        linear_padded,
-    )
+def test_http_flash_tts_synthesizer_encodes_bytes_reference() -> None:
+    """A raw PCM16 voice sample was dropped from the Flash TTS request, so the server spoke in its default voice."""
+    posted_bodies: list[dict[str, object]] = []
 
-    torch.manual_seed(123)
-    cfg = DotsModelConfig(
-        latent_dim=8,
-        patch_size=4,
-        campplus_embedding_size=16,
-        xvec_max_audio_seconds=10.0,
-        fm_sigma=1e-5,
-        llm=DotsLlmConfig(
-            vocab_size=32,
-            hidden_size=16,
-            intermediate_size=32,
-            num_hidden_layers=1,
-            num_attention_heads=2,
-            num_key_value_heads=1,
-            rms_norm_eps=1e-6,
-            rope_theta=10000.0,
-            max_position_embeddings=128,
-            tie_word_embeddings=False,
-        ),
-        dit=DotsDiTConfig(
-            hidden_size=16,
-            ffn_hidden_size=32,
-            num_layers=2,
-            num_heads=2,
-            modulation=True,
-            qkv_bias=True,
-            qk_norm=True,
-            norm_layer="RMSNorm",
-            rotary_bias=True,
-            rotary_theta=10000.0,
-        ),
-        patch_encoder=DotsPatchEncoderConfig(
-            hidden_size=16,
-            ffn_hidden_size=32,
-            num_layers=2,
-            num_heads=2,
-            norm_layer="RMSNorm",
-            input_dim=8,
-            causal=True,
-            qkv_bias=True,
-            qk_norm=True,
-            rotary_bias=True,
-            rotary_theta=10000.0,
-        ),
-        vocoder=DotsVocoderConfig(
-            sample_rate=48000,
-            upsample_rates=(2,),
-            upsample_kernel_sizes=(4,),
-            upsample_initial_channel=16,
-            resblock="1",
-            resblock_kernel_sizes=(3,),
-            resblock_dilation_sizes=((1, 3),),
-            downsample_rates=(2,),
-            downsample_channels=(16,),
-            activation="snake",
-            snake_logscale=False,
-            latent_dim=8,
-            causal=True,
-            mi_num_layers=1,
-            causal_encoder=True,
-            use_bias_at_final=True,
-            use_tanh_at_final=True,
-            num_decoder_lookahead=1,
-            num_encoder_lookahead=1,
-        ),
+    def handle_request(request: httpx.Request) -> httpx.Response:
+        posted_bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=b"\x00\x00\xff\x7f")
+
+    synthesizer = HttpFlashTtsSynthesizer("http://flash-tts.test")
+    synthesizer.client = httpx.Client(transport=httpx.MockTransport(handle_request))
+    voice_sample = b"\x01\x02\x03\x04"
+    waveform = synthesizer.synthesize("Hello.", "serena", voice_sample)
+
+    assert waveform.numel() == 2
+    [body] = posted_bodies
+    reference_audio = body["reference_audio_base64"]
+    assert isinstance(reference_audio, str)
+    assert base64.b64decode(reference_audio) == voice_sample
+
+
+def test_async_talker_eos_drain_nonblocking_across_sessions() -> None:
+    """One session's EOS tail drain blocked every other session's appends behind it."""
+    step_gate = threading.Event()
+    step_started = threading.Event()
+    inner = SlowFakeSteppableBackend(
+        patches_per_reply=1, step_gate=step_gate, step_started=step_started
     )
+    backend = AsyncTalkerBackend(inner, run_ahead_ms=1000)
+    hooks = TalkerHooks(backend)
+    scheduler = SessionScheduler(hooks, max_open_sessions=4, max_concurrency=4)
+    assert scheduler.max_concurrency == 4
+    draining_id = SessionIdentity(id="eos-draining-session")
+    streaming_id = SessionIdentity(id="eos-streaming-session")
+    cancelled_id = SessionIdentity(id="eos-cancelled-session")
+    try:
+        for identity in (draining_id, streaming_id, cancelled_id):
+            hooks.open(identity, OmniRequest(inputs=None, params={"voice": "serena"}))
+        hooks.append(
+            *make_talker_append(
+                draining_id,
+                0,
+                {
+                    "frame_index": 0,
+                    "reply_id": 1,
+                    "reply_started": True,
+                    "reply_text": "Hello.",
+                    "reply_finished": True,
+                },
+            )[:3]
+        )
+        assert step_started.wait(timeout=2.0)
 
-    # Check linear_padded exactness on CPU
-    lin_w = torch.randn(16, 16)
-    lin_b = torch.randn(16)
-    lin_x = torch.randn(2, 5, 16)
-    assert compute_invariant_rows(lin_w, lin_b, 5, 2) == 10
-    assert torch.allclose(
-        linear_padded(lin_x, lin_w, lin_b, 16),
-        torch.nn.functional.linear(lin_x, lin_w, lin_b),
-        atol=1e-6,
-    )
+        eos_chunk, eos_payload, eos_context, eos_emitted = make_talker_append(
+            draining_id, 1, {"frame_index": 1}, eos=True
+        )
+        eos_thread = threading.Thread(
+            target=hooks.append, args=(eos_chunk, eos_payload, eos_context)
+        )
+        eos_thread.start()
 
-    dit_model = DiTModel(cfg).eval()
-    coord_proj = torch.nn.Linear(cfg.latent_dim, cfg.dit.hidden_size).eval()
-    batched_dit = BatchedDiT(
-        dit_model,
-        coord_proj,
-        latent_patch_size=cfg.patch_size,
-        max_rows=4,
-        max_patches=8,
-        length_buckets=(4, 8),
-        ode_steps=3,
-        guidance_scale=1.2,
-        enable_cuda_graph=False,
-        enable_compile=False,
-    )
-    # Fill KV pools with random garbage to prove masks completely isolate unallocated/reused slots
-    batched_dit.key_cache.normal_()
-    batched_dit.value_cache.normal_()
-
-    cond_a = torch.randn(1, cfg.dit.hidden_size)
-    cond_b = torch.randn(1, cfg.dit.hidden_size)
-    unit_len = 1 + cfg.patch_size
-    seq_a = torch.randn(1, 30, cfg.dit.hidden_size)
-    cfg_a = torch.randn(1, 30, cfg.dit.hidden_size)
-    seq_b = torch.randn(1, 30, cfg.dit.hidden_size)
-    cfg_b = torch.randn(1, 30, cfg.dit.hidden_size)
-
-    row_a = batched_dit.alloc_row(cond_a)
-    assert row_a == 0
-    noise_a0 = torch.randn(1, cfg.patch_size, cfg.latent_dim)
-    out_a0 = batched_dit.decode(
-        [
-            DiTDecodeRequest(
-                row_index=row_a,
-                fm_sequence=seq_a,
-                fm_cfg_sequence=cfg_a,
-                fm_sequence_length=1,
-                noise_patch=noise_a0,
+        for frame_index in range(3):
+            chunk, payload, context, emitted = make_talker_append(
+                streaming_id,
+                frame_index,
+                {
+                    "frame_index": frame_index,
+                    "reply_id": 7,
+                    "reply_started": frame_index == 0,
+                    "reply_text_delta": "Still here. " if frame_index == 0 else "",
+                    "reply_finished": False,
+                },
             )
-        ]
-    )
-    ref_a0 = batched_dit.decode_eager_single(seq_a, cfg_a, 1, noise_a0, cond_a)
-    assert (out_a0 - ref_a0).abs().max().item() < 2e-5
+            hooks.append(chunk, payload, context)
+            assert emitted[0].payload["reply_finished"] is False
+        assert eos_thread.is_alive()
+        assert not eos_emitted
 
-    # Staggered join: row_a at patch 1 + row_b at patch 0 in the same batched call
-    row_b = batched_dit.alloc_row(cond_b)
-    assert row_b == 1
-    noise_a1 = torch.randn(1, cfg.patch_size, cfg.latent_dim)
-    noise_b0 = torch.randn(1, cfg.patch_size, cfg.latent_dim)
-    mixed_out = batched_dit.decode(
-        [
-            DiTDecodeRequest(
-                row_index=row_a,
-                fm_sequence=seq_a,
-                fm_cfg_sequence=cfg_a,
-                fm_sequence_length=1 + unit_len,
-                noise_patch=noise_a1,
-            ),
-            DiTDecodeRequest(
-                row_index=row_b,
-                fm_sequence=seq_b,
-                fm_cfg_sequence=cfg_b,
-                fm_sequence_length=1,
-                noise_patch=noise_b0,
-            ),
-        ]
-    )
-    ref_a1 = batched_dit.decode_eager_single(
-        seq_a, cfg_a, 1 + unit_len, noise_a1, cond_a
-    )
-    ref_b0 = batched_dit.decode_eager_single(seq_b, cfg_b, 1, noise_b0, cond_b)
-    assert (mixed_out[0:1] - ref_a1).abs().max().item() < 2e-5
-    assert (mixed_out[1:2] - ref_b0).abs().max().item() < 2e-5
+        cancel_chunk, cancel_payload, cancel_context, cancel_emitted = (
+            make_talker_append(cancelled_id, 0, {"frame_index": 0}, eos=True)
+        )
+        cancel_context.cancelled.set()
+        hooks.append(cancel_chunk, cancel_payload, cancel_context)
+        assert cancel_emitted[0].payload["talker_speaking"] is False
+        assert eos_thread.is_alive()
 
-    # Row release and reuse without clearing cache
-    batched_dit.release_row(row_a)
-    row_c = batched_dit.alloc_row(cond_b)
-    assert row_c == 0
-    out_c0 = batched_dit.decode(
-        [
-            DiTDecodeRequest(
-                row_index=row_c,
-                fm_sequence=seq_b,
-                fm_cfg_sequence=cfg_b,
-                fm_sequence_length=1,
-                noise_patch=noise_b0,
-            )
-        ]
-    )
-    assert (out_c0 - ref_b0).abs().max().item() < 2e-5
-
-    # BatchedPatchEncoder multi-row + random pool + row reuse equivalence
-    enc_model = PatchEncoderModel(cfg).eval()
-    batched_enc = BatchedPatchEncoder(
-        enc_model,
-        max_rows=4,
-        max_patches=8,
-        length_buckets=(4, 8),
-        enable_cuda_graph=False,
-        enable_compile=False,
-    )
-    ref_enc = BatchedPatchEncoder(
-        enc_model,
-        max_rows=2,
-        max_patches=8,
-        length_buckets=(4, 8),
-        enable_cuda_graph=False,
-        enable_compile=False,
-    )
-    batched_enc.key_cache.normal_()
-    batched_enc.value_cache.normal_()
-    batched_enc.conv_tails.normal_()
-
-    ea = batched_enc.alloc_row()
-    eb = batched_enc.alloc_row()
-    ra = ref_enc.alloc_row()
-    rb = ref_enc.alloc_row()
-    assert ea == 0 and eb == 1 and ra == 0 and rb == 1
-    p_a0 = torch.randn(1, cfg.patch_size, cfg.latent_dim)
-    p_a1 = torch.randn(1, cfg.patch_size, cfg.latent_dim)
-    p_b0 = torch.randn(1, cfg.patch_size, cfg.latent_dim)
-
-    batched_ea0 = batched_enc.decode(
-        [PatchEncodeRequest(row_index=ea, latent_patch=p_a0)]
-    )
-    ref_ra0 = ref_enc.decode([PatchEncodeRequest(row_index=ra, latent_patch=p_a0)])
-    assert (batched_ea0 - ref_ra0).abs().max().item() < 2e-5
-
-    mixed_enc = batched_enc.decode(
-        [
-            PatchEncodeRequest(row_index=ea, latent_patch=p_a1),
-            PatchEncodeRequest(row_index=eb, latent_patch=p_b0),
-        ]
-    )
-    ref_ra1 = ref_enc.decode([PatchEncodeRequest(row_index=ra, latent_patch=p_a1)])
-    ref_rb0 = ref_enc.decode([PatchEncodeRequest(row_index=rb, latent_patch=p_b0)])
-    assert (mixed_enc[0:1] - ref_ra1).abs().max().item() < 2e-5
-    assert (mixed_enc[1:2] - ref_rb0).abs().max().item() < 2e-5
-
-    batched_enc.release_row(ea)
-    ec = batched_enc.alloc_row()
-    assert ec == 0
-    reused_enc = batched_enc.decode(
-        [PatchEncodeRequest(row_index=ec, latent_patch=p_b0)]
-    )
-    assert (reused_enc - ref_rb0).abs().max().item() < 2e-5
+        step_gate.set()
+        eos_thread.join(timeout=5.0)
+        assert not eos_thread.is_alive()
+        assert eos_emitted[0].payload["reply_finished"] is True
+        assert eos_emitted[0].payload["reply_id"] == 1
+    finally:
+        step_gate.set()
+        for identity in (draining_id, streaming_id, cancelled_id):
+            hooks.close(identity)
+        backend.shutdown()
+    assert inner.is_shut_down

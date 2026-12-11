@@ -438,6 +438,16 @@ def test_pipeline_config_registry_and_variants() -> None:
     assert talker_kwargs["output_sample_rate_hz"] == 24000
 
 
+@pytest.mark.parametrize("coalesce_ms", [25.0, 0.0])
+def test_thinker_receives_configured_prefill_coalesce_wait(coalesce_ms: float) -> None:
+    """The configured coalesce_ms never reached the Thinker scheduler, which kept its own default wait."""
+    pipeline_config = AmphionLivePipelineConfig(
+        model_path="AmphionLive/AmphionLive-1.0-9B", coalesce_ms=coalesce_ms
+    )
+    thinker_kwargs = pipeline_config.stage_factory_kwargs(THINKER_STAGE)
+    assert thinker_kwargs["prefill_coalesce_wait_ms"] == coalesce_ms
+
+
 def test_realtime_reference_audio_decodes_wav_to_16k_pcm16() -> None:
     wav_buffer = io.BytesIO()
     with wave.open(wav_buffer, "wb") as writer:
