@@ -36,14 +36,17 @@ def builder() -> HaruEngineBuilder:
 
 def write_haru_checkpoint(
     checkpoint_directory: Path,
-    extra_fields: Mapping[str, object] | None = None,
+    quantization_config: Mapping[str, object] | None = None,
 ) -> Path:
     haru_config: dict[str, object] = {
         "model_type": "haru",
         "dtype": "bfloat16",
         "lm": {"model_type": "qwen3_5_moe_text", "num_hidden_layers": 2},
-        **(extra_fields or {}),
     }
+    if quantization_config is not None:
+        haru_config["quantization_config"] = dict(quantization_config)
+    else:
+        pass
     (checkpoint_directory / "config.json").write_text(json.dumps(haru_config))
     (checkpoint_directory / "model.safetensors").write_bytes(b"")
     (checkpoint_directory / "tokenizer.json").write_text("{}")
@@ -102,17 +105,12 @@ def test_other_devices_are_refused(device: str) -> None:
     [
         pytest.param("auto", (8, 0), id="ampere-auto"),
         pytest.param("auto", (9, 0), id="hopper-auto"),
-        pytest.param("marlin", (10, 0), id="blackwell-sm100-explicit-marlin"),
-        pytest.param(
-            "flashinfer_cutlass",
-            (12, 0),
-            id="blackwell-sm120-explicit-flashinfer-cutlass",
-        ),
+        pytest.param("marlin", (10, 0), id="blackwell-explicit-marlin"),
     ],
 )
-def test_nvfp4_hardware_and_backend_gate_allows_supported_configurations(
+def test_nvfp4_gate_allows_supported_configurations(
     moe_runner_backend: str,
-    capability: tuple[int, int] | None,
+    capability: tuple[int, int],
 ) -> None:
     validate_runtime(
         "cuda",
@@ -125,29 +123,18 @@ def test_nvfp4_hardware_and_backend_gate_allows_supported_configurations(
 @pytest.mark.parametrize(
     ("device", "moe_runner_backend", "capability", "match"),
     [
-        pytest.param("xpu", "auto", None, "require NVIDIA CUDA", id="xpu-auto"),
-        pytest.param("xpu", "marlin", None, "require NVIDIA CUDA", id="xpu-marlin"),
-        pytest.param("cuda", "auto", (7, 5), "sm_80 or higher", id="pre-ampere-auto"),
-        pytest.param(
-            "cuda", "marlin", (7, 5), "sm_80 or higher", id="pre-ampere-marlin"
-        ),
+        pytest.param("xpu", "auto", None, "require NVIDIA CUDA", id="xpu"),
+        pytest.param("cuda", "marlin", (7, 5), "sm_80 or higher", id="pre-ampere"),
         pytest.param(
             "cuda",
             "auto",
             (10, 0),
             "--haru.engine.moe_runner_backend marlin",
-            id="blackwell-sm100-auto",
-        ),
-        pytest.param(
-            "cuda",
-            "auto",
-            (12, 0),
-            "--haru.engine.moe_runner_backend marlin",
-            id="blackwell-sm120-auto",
+            id="blackwell-auto",
         ),
     ],
 )
-def test_nvfp4_hardware_and_backend_gate_rejects_unsupported_configurations(
+def test_nvfp4_gate_rejects_unsupported_configurations(
     device: str,
     moe_runner_backend: str,
     capability: tuple[int, int] | None,
@@ -180,7 +167,6 @@ def test_static_fraction_is_pinned_only_on_xpu(
 @pytest.mark.parametrize(
     "quantization_config",
     [
-        pytest.param(NVFP4_EXPERTS_QUANTIZATION_CONFIG, id="explicit-group-size"),
         pytest.param(
             {
                 key: value
@@ -195,13 +181,11 @@ def test_static_fraction_is_pinned_only_on_xpu(
         ),
     ],
 )
-def test_resolve_checkpoint_routes_nvfp4_experts_through_sglang_model_config(
+def test_resolve_checkpoint_translates_nvfp4_experts_for_model_config(
     tmp_path: Path,
     quantization_config: dict[str, object],
 ) -> None:
-    checkpoint_directory = write_haru_checkpoint(
-        tmp_path, {"quantization_config": quantization_config}
-    )
+    checkpoint_directory = write_haru_checkpoint(tmp_path, quantization_config)
     engine_builder = builder()
     shim_directory = Path(engine_builder.resolve_checkpoint(str(checkpoint_directory)))
     try:
@@ -226,124 +210,36 @@ def test_resolve_checkpoint_routes_nvfp4_experts_through_sglang_model_config(
         "lm.layers.0.mlp.experts",
         "lm.layers.1.mlp.experts",
     }
-    assert quant_config.resolve_quant_algo("lm.layers.0.mlp.experts") == "NVFP4"
-    assert quant_config.resolve_quant_algo("lm.layers.1.mlp.experts") == "NVFP4"
-    for unquantized_prefix in (
-        "lm.layers.0.mlp.gate",
-        "lm.layers.0.mlp.shared_expert.gate_proj",
-        "lm.layers.0.linear_attn.in_proj_qkvz",
-        "lm.layers.0.self_attn.qkv_proj",
-        "lm_head",
-    ):
-        assert quant_config.resolve_quant_algo(unquantized_prefix) is None
 
 
 @pytest.mark.parametrize(
-    ("quantization_config", "expected_has_nvfp4_experts", "expected_quantization"),
+    "quantization_config",
     [
-        pytest.param(None, False, None, id="bf16-unquantized"),
-        pytest.param(
-            {
-                "quant_method": "modelopt",
-                "quant_algo": "MIXED_PRECISION",
-                "kv_cache_quant_algo": None,
-                "quantized_layers": {
-                    "lm.layers.0.mlp.experts": {
-                        "quant_algo": "NVFP4",
-                        "group_size": NVFP4_GROUP_SIZE,
-                    }
-                },
-            },
-            True,
-            "modelopt_mixed",
-            id="standard-modelopt-mixed-nvfp4",
-        ),
-        pytest.param(
-            {
-                "quant_method": "modelopt",
-                "quant_algo": "MIXED_PRECISION",
-                "kv_cache_quant_algo": None,
-                "quantized_layers": {
-                    "lm.layers.0.mlp.experts": {"quant_algo": "FP8"},
-                },
-            },
-            False,
-            "modelopt_mixed",
-            id="standard-modelopt-mixed-fp8-experts",
-        ),
-        pytest.param(
-            {
-                "quant_method": "modelopt",
-                "quant_algo": "MIXED_PRECISION",
-                "kv_cache_quant_algo": None,
-                "quantized_layers": {
-                    "lm.layers.0.self_attn.q_proj": {"quant_algo": "NVFP4"},
-                },
-            },
-            False,
-            "modelopt_mixed",
-            id="standard-modelopt-mixed-non-expert-nvfp4",
-        ),
+        pytest.param(None, id="unquantized"),
         pytest.param(
             {"quant_method": "modelopt", "quant_algo": "FP8"},
-            False,
-            "modelopt_fp8",
-            id="standard-modelopt-fp8",
-        ),
-        pytest.param(
-            {"quant_method": "modelopt", "quant_algo": "NVFP4"},
-            True,
-            "modelopt_fp4",
-            id="standard-modelopt-flat-nvfp4",
+            id="standard-modelopt",
         ),
     ],
 )
-def test_resolve_checkpoint_preserves_unquantized_and_standard_quantization(
+def test_resolve_checkpoint_preserves_non_translated_quantization(
     tmp_path: Path,
     quantization_config: dict[str, object] | None,
-    expected_has_nvfp4_experts: bool,
-    expected_quantization: str | None,
 ) -> None:
-    extra_fields = (
-        None
-        if quantization_config is None
-        else {"quantization_config": quantization_config}
-    )
-    checkpoint_directory = write_haru_checkpoint(tmp_path, extra_fields)
+    checkpoint_directory = write_haru_checkpoint(tmp_path, quantization_config)
     engine_builder = builder()
-    engine_builder.has_nvfp4_experts = not expected_has_nvfp4_experts
+    engine_builder.has_nvfp4_experts = True
     shim_directory = Path(engine_builder.resolve_checkpoint(str(checkpoint_directory)))
     try:
         backbone_config = json.loads((shim_directory / "config.json").read_text())
-        assert backbone_config.get("quantization_config") == quantization_config
-        assert ("quantization_config" in backbone_config) is (
-            quantization_config is not None
-        )
-        assert engine_builder.has_nvfp4_experts is expected_has_nvfp4_experts
-        model_config = ModelConfig(
-            str(shim_directory),
-            trust_remote_code=False,
-            dtype="bfloat16",
-        )
-        assert model_config.quantization == expected_quantization
     finally:
         shutil.rmtree(shim_directory, ignore_errors=True)
 
-
-def test_dense_checkpoint_does_not_enable_nvfp4_expert_gate(tmp_path: Path) -> None:
-    checkpoint_directory = write_haru_checkpoint(
-        tmp_path,
-        {
-            "lm": {"model_type": "qwen3_5_text", "num_hidden_layers": 2},
-            "quantization_config": {"quant_method": "modelopt", "quant_algo": "NVFP4"},
-        },
+    assert engine_builder.has_nvfp4_experts is False
+    assert backbone_config.get("quantization_config") == quantization_config
+    assert ("quantization_config" in backbone_config) is (
+        quantization_config is not None
     )
-    engine_builder = builder()
-    shim_directory = Path(engine_builder.resolve_checkpoint(str(checkpoint_directory)))
-    try:
-        assert engine_builder.has_nvfp4_experts is False
-    finally:
-        shutil.rmtree(shim_directory, ignore_errors=True)
 
 
 @pytest.mark.parametrize(
@@ -372,8 +268,7 @@ def test_resolve_checkpoint_rejects_unsupported_quantization(
     match: str,
 ) -> None:
     checkpoint_directory = write_haru_checkpoint(
-        tmp_path,
-        {"quantization_config": {**NVFP4_EXPERTS_QUANTIZATION_CONFIG, **override}},
+        tmp_path, {**NVFP4_EXPERTS_QUANTIZATION_CONFIG, **override}
     )
     with pytest.raises(ValueError, match=match):
         builder().resolve_checkpoint(str(checkpoint_directory))

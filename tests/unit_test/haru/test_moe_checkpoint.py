@@ -279,70 +279,41 @@ def nvfp4_checkpoint() -> dict[str, torch.Tensor]:
     """Build unfused per-expert NVFP4 tensors matching the published Haru layout."""
     weights = checkpoint()
     generator = torch.Generator().manual_seed(1)
+
+    def packed(*shape: int) -> torch.Tensor:
+        return torch.randint(0, 256, shape, generator=generator, dtype=torch.uint8)
+
+    def block_scale(*shape: int) -> torch.Tensor:
+        return torch.rand(shape, generator=generator).to(torch.float8_e4m3fn)
+
+    def scalar(value: float) -> torch.Tensor:
+        return torch.tensor(value, dtype=torch.float32)
+
     for layer_index in range(len(LAYER_TYPES)):
         prefix = f"lm.layers.{layer_index}.mlp.experts"
         weights.pop(f"{prefix}.gate_up_proj")
         weights.pop(f"{prefix}.down_proj")
         for expert_id in range(EXPERTS):
             expert = f"{prefix}.{expert_id}"
-            gate_scale_2 = 0.25 + 0.01 * expert_id
-            up_scale_2 = 0.35 + 0.01 * expert_id
-            down_scale_2 = 0.5 + 0.01 * expert_id
-            gate_input_scale = 0.1 + 0.005 * expert_id
-            up_input_scale = 0.15 + 0.005 * expert_id
-            down_input_scale = 0.2 + 0.005 * expert_id
             weights |= {
-                f"{expert}.gate_proj.weight": torch.randint(
-                    0,
-                    256,
-                    (EXPERT_WIDTH, HIDDEN // 2),
-                    generator=generator,
-                    dtype=torch.uint8,
+                f"{expert}.gate_proj.weight": packed(EXPERT_WIDTH, HIDDEN // 2),
+                f"{expert}.up_proj.weight": packed(EXPERT_WIDTH, HIDDEN // 2),
+                f"{expert}.down_proj.weight": packed(HIDDEN, EXPERT_WIDTH // 2),
+                f"{expert}.gate_proj.weight_scale": block_scale(
+                    EXPERT_WIDTH, HIDDEN // NVFP4_GROUP_SIZE
                 ),
-                f"{expert}.up_proj.weight": torch.randint(
-                    0,
-                    256,
-                    (EXPERT_WIDTH, HIDDEN // 2),
-                    generator=generator,
-                    dtype=torch.uint8,
+                f"{expert}.up_proj.weight_scale": block_scale(
+                    EXPERT_WIDTH, HIDDEN // NVFP4_GROUP_SIZE
                 ),
-                f"{expert}.down_proj.weight": torch.randint(
-                    0,
-                    256,
-                    (HIDDEN, EXPERT_WIDTH // 2),
-                    generator=generator,
-                    dtype=torch.uint8,
+                f"{expert}.down_proj.weight_scale": block_scale(
+                    HIDDEN, EXPERT_WIDTH // NVFP4_GROUP_SIZE
                 ),
-                f"{expert}.gate_proj.weight_scale": torch.rand(
-                    (EXPERT_WIDTH, HIDDEN // NVFP4_GROUP_SIZE),
-                    generator=generator,
-                ).to(torch.float8_e4m3fn),
-                f"{expert}.up_proj.weight_scale": torch.rand(
-                    (EXPERT_WIDTH, HIDDEN // NVFP4_GROUP_SIZE),
-                    generator=generator,
-                ).to(torch.float8_e4m3fn),
-                f"{expert}.down_proj.weight_scale": torch.rand(
-                    (HIDDEN, EXPERT_WIDTH // NVFP4_GROUP_SIZE),
-                    generator=generator,
-                ).to(torch.float8_e4m3fn),
-                f"{expert}.gate_proj.weight_scale_2": torch.tensor(
-                    gate_scale_2, dtype=torch.float32
-                ),
-                f"{expert}.up_proj.weight_scale_2": torch.tensor(
-                    up_scale_2, dtype=torch.float32
-                ),
-                f"{expert}.down_proj.weight_scale_2": torch.tensor(
-                    down_scale_2, dtype=torch.float32
-                ),
-                f"{expert}.gate_proj.input_scale": torch.tensor(
-                    gate_input_scale, dtype=torch.float32
-                ),
-                f"{expert}.up_proj.input_scale": torch.tensor(
-                    up_input_scale, dtype=torch.float32
-                ),
-                f"{expert}.down_proj.input_scale": torch.tensor(
-                    down_input_scale, dtype=torch.float32
-                ),
+                f"{expert}.gate_proj.weight_scale_2": scalar(0.25 + 0.01 * expert_id),
+                f"{expert}.up_proj.weight_scale_2": scalar(0.35 + 0.01 * expert_id),
+                f"{expert}.down_proj.weight_scale_2": scalar(0.5 + 0.01 * expert_id),
+                f"{expert}.gate_proj.input_scale": scalar(0.1 + 0.005 * expert_id),
+                f"{expert}.up_proj.input_scale": scalar(0.15 + 0.005 * expert_id),
+                f"{expert}.down_proj.input_scale": scalar(0.2 + 0.005 * expert_id),
             }
     return weights
 
@@ -427,49 +398,36 @@ def test_nvfp4_experts_dispatch_and_unfused_weights_load_whole(tmp_path: Path) -
         assert experts.w2_weight_scale.dtype == torch.float8_e4m3fn
         for expert_id in range(EXPERTS):
             expert = f"{prefix}.{expert_id}"
+            for slot, rows, projection in (
+                (0, slice(None, EXPERT_WIDTH), "gate_proj"),
+                (1, slice(EXPERT_WIDTH, None), "up_proj"),
+            ):
+                assert torch.equal(
+                    experts.w13_weight[expert_id, rows],
+                    weights[f"{expert}.{projection}.weight"],
+                )
+                assert torch.equal(
+                    experts.w13_weight_scale[expert_id, rows].view(torch.uint8),
+                    weights[f"{expert}.{projection}.weight_scale"].view(torch.uint8),
+                )
+                torch.testing.assert_close(
+                    experts.w13_weight_scale_2[expert_id, slot],
+                    weights[f"{expert}.{projection}.weight_scale_2"],
+                )
+                torch.testing.assert_close(
+                    experts.w13_input_scale[expert_id, slot],
+                    weights[f"{expert}.{projection}.input_scale"],
+                )
             assert torch.equal(
-                experts.w13_weight[expert_id, :EXPERT_WIDTH],
-                weights[f"{expert}.gate_proj.weight"],
-            )
-            assert torch.equal(
-                experts.w13_weight[expert_id, EXPERT_WIDTH:],
-                weights[f"{expert}.up_proj.weight"],
-            )
-            assert torch.equal(
-                experts.w2_weight[expert_id],
-                weights[f"{expert}.down_proj.weight"],
-            )
-            assert torch.equal(
-                experts.w13_weight_scale[expert_id, :EXPERT_WIDTH].view(torch.uint8),
-                weights[f"{expert}.gate_proj.weight_scale"].view(torch.uint8),
-            )
-            assert torch.equal(
-                experts.w13_weight_scale[expert_id, EXPERT_WIDTH:].view(torch.uint8),
-                weights[f"{expert}.up_proj.weight_scale"].view(torch.uint8),
+                experts.w2_weight[expert_id], weights[f"{expert}.down_proj.weight"]
             )
             assert torch.equal(
                 experts.w2_weight_scale[expert_id].view(torch.uint8),
                 weights[f"{expert}.down_proj.weight_scale"].view(torch.uint8),
             )
             torch.testing.assert_close(
-                experts.w13_weight_scale_2[expert_id, 0],
-                weights[f"{expert}.gate_proj.weight_scale_2"],
-            )
-            torch.testing.assert_close(
-                experts.w13_weight_scale_2[expert_id, 1],
-                weights[f"{expert}.up_proj.weight_scale_2"],
-            )
-            torch.testing.assert_close(
                 experts.w2_weight_scale_2[expert_id],
                 weights[f"{expert}.down_proj.weight_scale_2"],
-            )
-            torch.testing.assert_close(
-                experts.w13_input_scale[expert_id, 0],
-                weights[f"{expert}.gate_proj.input_scale"],
-            )
-            torch.testing.assert_close(
-                experts.w13_input_scale[expert_id, 1],
-                weights[f"{expert}.up_proj.input_scale"],
             )
             torch.testing.assert_close(
                 experts.w2_input_scale[expert_id],

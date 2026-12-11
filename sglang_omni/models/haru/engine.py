@@ -46,38 +46,6 @@ NVFP4_MIN_CUDA_MAJOR = 8
 BLACKWELL_CUDA_MAJOR = 10
 
 
-def has_nvfp4_expert_quantization(quantization_config: object) -> bool:
-    """Return whether a backbone quantization config enables NVFP4 MoE experts."""
-    if not isinstance(quantization_config, Mapping):
-        return False
-    else:
-        pass
-    quant_algorithm = str(quantization_config.get("quant_algo") or "").upper()
-    if quant_algorithm == "NVFP4":
-        return True
-    elif quant_algorithm != "MIXED_PRECISION":
-        return False
-    else:
-        pass
-    quantized_layers = quantization_config.get("quantized_layers")
-    if not isinstance(quantized_layers, Mapping):
-        return False
-    else:
-        pass
-    for layer_name, layer_config in quantized_layers.items():
-        if not isinstance(layer_config, Mapping):
-            continue
-        else:
-            pass
-        is_expert_layer = layer_name.endswith(".experts") or ".experts." in layer_name
-        layer_algorithm = str(layer_config.get("quant_algo") or "").upper()
-        if is_expert_layer and layer_algorithm == "NVFP4":
-            return True
-        else:
-            pass
-    return False
-
-
 class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
     model_name = "Haru"
     model_arch_override = ARCHITECTURE
@@ -126,6 +94,7 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             "dtype": haru_config["dtype"],
             "haru_config": haru_config,
         }
+        self.has_nvfp4_experts = False
         quantization_config = haru_config.get("quantization_config")
         if quantization_config is None:
             pass
@@ -174,11 +143,7 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
                         for layer_index in range(haru_config["lm"]["num_hidden_layers"])
                     },
                 }
-        self.has_nvfp4_experts = haru_config["lm"].get(
-            "model_type"
-        ) == "qwen3_5_moe_text" and has_nvfp4_expert_quantization(
-            backbone_config.get("quantization_config")
-        )
+                self.has_nvfp4_experts = True
         shim = Path(tempfile.mkdtemp(prefix="sglang-omni-haru-"))
         atexit.register(shutil.rmtree, shim, ignore_errors=True)
         index_file = self.source_directory / "model.safetensors.index.json"
