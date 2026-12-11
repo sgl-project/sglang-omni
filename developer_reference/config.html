@@ -867,8 +867,17 @@ With a speculative draft, <code class="docutils literal notranslate"><span class
 tokens each verify step keeps and <code class="docutils literal notranslate"><span class="pre">sglang:spec_accept_rate</span></code> the share of
 proposed draft tokens accepted. SGLang updates these gauges each time it logs
 decode stats (every 40 decode steps by default), so a falling acceptance
-length shows a draft that has stopped paying off on the traffic it serves.
-Without <code class="docutils literal notranslate"><span class="pre">enable_metrics</span></code> on any stage, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> is not served.</p>
+length shows a draft that has stopped paying off on the traffic it serves.</p>
+<p>To enable SGLang Diffusion metrics for a native generation stage, add the switch to its factory settings. Replace <code class="docutils literal notranslate"><span class="pre">generation</span></code> with the name of the stage in your pipeline.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">generation</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">server_args_overrides</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">enable_metrics</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</pre></div>
+</div>
+<p>Scrape the same <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> endpoint for the worker’s <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_*</span></code> series. For example, <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_requests_total{status=&quot;success&quot;,is_warmup=&quot;false&quot;}</span></code> counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_stage_host_latency_seconds</span></code> histogram measures elapsed wall time on the host around each Diffusion pipeline stage, with the Diffusion stage name in its <code class="docutils literal notranslate"><span class="pre">stage</span></code> label.</p>
+<p>Without <code class="docutils literal notranslate"><span class="pre">enable_metrics</span></code> on any stage, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> is not served.</p>
 </section>
 <section id="stageconfig-reference">
 <h2><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference<a class="headerlink" href="#stageconfig-reference" title="Link to this heading">#</a></h2>
