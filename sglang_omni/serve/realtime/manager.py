@@ -46,7 +46,7 @@ def runtime_limits_for_pipeline(
     pipeline_config: PipelineConfig | None,
     runtime_limits: RuntimeLimits | None = None,
 ) -> RuntimeLimits:
-    """Apply pipeline timeouts without changing other runtime limits."""
+    """Apply the pipeline's timeouts and listening settings to a deployment."""
     resolved_limits = RuntimeLimits() if runtime_limits is None else runtime_limits
     if pipeline_config is None:
         return resolved_limits

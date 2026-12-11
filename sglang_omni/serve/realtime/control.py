@@ -62,7 +62,7 @@ class Drained:
     client_event_id: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Listening:
     accepted_end_ms: float
     consumed_ms: float

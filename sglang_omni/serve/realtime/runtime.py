@@ -121,10 +121,8 @@ class SessionRuntime:
         self.cleared_unit_receipt: Unit | None = None
         self.is_input_ended = False
         self.end_event_id: str | None = None
-        self.end_at_seconds: float | None = None
-        self.drained_at_seconds: float | None = None
-        self.is_response_started = False
-        self.is_listening_notified = False
+        self.input_ended_at_seconds: float | None = None
+        self.has_started_response: bool = False
         self.command_lock = asyncio.Lock()
         self.input_ready = asyncio.Event()
         self.last_activity_seconds: float = time.monotonic()
@@ -219,7 +217,7 @@ class SessionRuntime:
             self.fail(event.message, event.code)
         else:
             if isinstance(event, ResponseStarted):
-                self.is_response_started = True
+                self.has_started_response = True
             else:
                 pass
             producing_unit = unit or self.processing_unit.get()
@@ -578,7 +576,7 @@ class SessionRuntime:
             else:
                 pass
             self.end_event_id = event_id
-            self.end_at_seconds = time.monotonic()
+            self.input_ended_at_seconds = time.monotonic()
             self.notify(
                 Ended(
                     self.capabilities.input_duration_ms(self.accepted_samples),
@@ -828,13 +826,6 @@ class SessionRuntime:
                     return
                 else:
                     assert self.end_event_id is not None
-                    self.drained_at_seconds = time.monotonic()
-                    if self.limits.is_listening_event_enabled:
-                        self.listening_task = asyncio.create_task(
-                            self.notify_listening_after_grace()
-                        )
-                    else:
-                        pass
                     self.notify(
                         Drained(
                             self.capabilities.input_duration_ms(self.accepted_samples),
@@ -844,6 +835,17 @@ class SessionRuntime:
                             self.end_event_id,
                         )
                     )
+                    if (
+                        self.limits.is_listening_event_enabled
+                        and not self.has_started_response
+                    ):
+                        self.listening_task = asyncio.create_task(
+                            self.notify_listening_after_grace(
+                                time.monotonic() + self.limits.listening_event_grace_s
+                            )
+                        )
+                    else:
+                        pass
                     if is_natural_finish:
                         self.is_unit_in_flight = True
                         try:
@@ -881,38 +883,36 @@ class SessionRuntime:
             )
             self.fail(str(exc), code)
 
-    def notify_listening_if_due(self, now_seconds: float) -> None:
-        """Emit the one-shot listening signal once drain has gone unanswered."""
+    async def notify_listening_after_grace(self, deadline_seconds: float) -> None:
+        """Report unanswered input once the drain grace period expires."""
+        while (remaining_seconds := deadline_seconds - time.monotonic()) > 0:
+            await asyncio.sleep(remaining_seconds)
         if (
-            self.limits.is_listening_event_enabled
-            and self.drained_at_seconds is not None
-            and not self.is_response_started
-            and not self.is_listening_notified
-            and now_seconds
-            >= self.drained_at_seconds + self.limits.listening_event_grace_s
+            self.state != "OPEN"
+            or self.close_task is not None
+            or self.has_started_response
         ):
-            self.is_listening_notified = True
-            assert self.end_event_id is not None
-            assert self.end_at_seconds is not None
+            return
+        else:
+            pass
+        assert self.end_event_id is not None
+        assert self.input_ended_at_seconds is not None
+        try:
             self.notify(
                 Listening(
-                    self.capabilities.input_duration_ms(self.accepted_samples),
-                    self.capabilities.input_duration_ms(self.consumed_samples),
-                    (now_seconds - self.end_at_seconds) * MS_PER_SECOND,
-                    self.end_event_id,
+                    accepted_end_ms=self.capabilities.input_duration_ms(
+                        self.accepted_samples
+                    ),
+                    consumed_ms=self.capabilities.input_duration_ms(
+                        self.consumed_samples
+                    ),
+                    since_end_ms=(time.monotonic() - self.input_ended_at_seconds)
+                    * MS_PER_SECOND,
+                    client_event_id=self.end_event_id,
                 )
             )
-        else:
-            pass
-
-    async def notify_listening_after_grace(self) -> None:
-        # note (izhl): The watchdog wakes once per idle window, so the grace deadline
-        # needs its own timer; the sleeping task is cancelled at close.
-        await asyncio.sleep(self.limits.listening_event_grace_s)
-        if self.state == "OPEN":
-            self.notify_listening_if_due(time.monotonic())
-        else:
-            pass
+        except OutputBudgetError as exc:
+            self.fail(str(exc), CLOSE_REASON_OUTPUT_BUDGET_EXHAUSTED)
 
     async def watch_activity(self) -> None:
         # note (Haiyang Luo): OPEN has no wake-up event; cap waits at the idle timeout.

@@ -137,6 +137,7 @@ class ServerEvent(TypedDict, total=False):
     accepted_end_ms: float
     discarded_ms: float
     consumed_ms: float
+    since_end_ms: float
     padding_ms: float
     tail_policy: TailPolicy
     text_end: int
