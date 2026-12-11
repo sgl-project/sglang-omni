@@ -6,15 +6,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import statistics
 import threading
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 import torch
 from torch.nn import functional as F
 
+import sglang_omni.models.amphionlive.perception as perception_module
 from sglang_omni.models.amphionlive.perception import (
     ACOUSTIC_CACHE_RESET_CONTROL,
     LISTENING_RMS_THRESHOLD,
@@ -36,59 +37,17 @@ from sglang_omni.models.amphionlive.spec import (
     AmphionLiveSpec,
     DecodePresetSpec,
     FrontendContract,
-    JsonObject,
+    ModelArchitectureType,
     SessionPromptLayout,
-    TokenEncoding,
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.session import SessionAppend, SessionContext
-
-
-class FakeTokenEncoding:
-    def __init__(self, input_ids: list[int]) -> None:
-        self.input_ids: list[int] = input_ids
-
-
-class FakeChatTokenizer:
-    """Minimal deterministic tokenizer satisfying ChatTemplateTokenizer for CPU tests."""
-
-    def __init__(self) -> None:
-        self.token_to_id: dict[str, int] = {"<|im_end|>": 999}
-
-    def apply_chat_template(
-        self,
-        conversation: list[dict[str, str]],
-        *,
-        tools: list[JsonObject] | None = None,
-        tokenize: bool = False,
-        enable_thinking: bool = False,
-    ) -> str:
-        assert not tokenize
-        assert not enable_thinking
-        parts: list[str] = []
-        for turn in conversation:
-            role = turn["role"]
-            content = turn["content"]
-            if role == "assistant":
-                parts.append(
-                    f"<|im_start|>assistant\n<think></think>{content}<|im_end|>"
-                )
-            else:
-                parts.append(f"<|im_start|>{role}\n{content}<|im_end|>")
-        if tools is not None:
-            serialized = json.dumps(tools, separators=(",", ":"), ensure_ascii=False)
-            parts.append(f"<tools>{serialized}</tools>")
-        else:
-            pass
-        return "".join(parts)
-
-    def __call__(self, text: str, *, add_special_tokens: bool = False) -> TokenEncoding:
-        assert not add_special_tokens
-        return FakeTokenEncoding([ord(character) for character in text])
-
-    def convert_tokens_to_ids(self, token: str) -> int:
-        return self.token_to_id[token]
+from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron_asr_streaming import (
+    NemotronAsrStreamingEncoder,
+)
+from tests.unit_test.fixtures.accelerator import require_cuda
+from tests.unit_test.fixtures.amphionlive_tokenizer import MinimalChatTokenizer
 
 
 def write_synthetic_contract(contract_path: Path) -> str:
@@ -149,7 +108,7 @@ def write_synthetic_contract(contract_path: Path) -> str:
 def write_synthetic_manifest(
     model_dir: Path,
     *,
-    model_type: str,
+    model_type: ModelArchitectureType,
     hidden_size: int,
     vocab_size: int,
     contract_sha: str,
@@ -250,7 +209,7 @@ def make_speech_like_pcm16(num_frames: int, seed: int) -> torch.Tensor:
 )
 def test_spec_loads_hybrid_and_full_attention_manifests(
     tmp_path: Path,
-    model_type: str,
+    model_type: ModelArchitectureType,
     hidden_size: int,
     vocab_size: int,
     expected_hybrid: bool,
@@ -297,12 +256,12 @@ def test_session_prompt_layout_modes_languages_and_tools(tmp_path: Path) -> None
         contract_sha=contract_sha,
     )
     spec = AmphionLiveSpec.from_model_dir(tmp_path)
-    tokenizer = FakeChatTokenizer()
+    tokenizer = MinimalChatTokenizer()
     layout = SessionPromptLayout.from_spec(
         tokenizer, spec, assistant_instructions="Keep answers concise."
     )
     assert layout.delegate_mode == "steer"
-    assert layout.im_end_token_id == 999
+    assert layout.im_end_token_id == tokenizer.convert_tokens_to_ids("<|im_end|>")
     assert len(layout.header_ids) > 0
 
     context = layout.build_session_context(
@@ -420,11 +379,12 @@ def resolve_test_model_dir() -> Path:
 
 
 @pytest.fixture(scope="module")
-def gpu_encoder_bundle() -> (
-    tuple[AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor]
-):
-    from tests.unit_test.fixtures.accelerator import require_cuda
-
+def gpu_encoder_bundle() -> tuple[
+    AmphionLiveSpec,
+    torch.device,
+    NemotronAsrStreamingEncoder,
+    StreamingMelExtractor,
+]:
     require_cuda()
     model_dir = resolve_test_model_dir()
     spec = AmphionLiveSpec.from_model_dir(model_dir)
@@ -441,7 +401,10 @@ def gpu_encoder_bundle() -> (
 @pytest.mark.serial
 def test_streaming_matches_offline_encoder_with_silence_prime(
     gpu_encoder_bundle: tuple[
-        AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor
+        AmphionLiveSpec,
+        torch.device,
+        NemotronAsrStreamingEncoder,
+        StreamingMelExtractor,
     ],
 ) -> None:
     spec, device, encoder, mel_extractor = gpu_encoder_bundle
@@ -543,7 +506,10 @@ def test_streaming_matches_offline_encoder_with_silence_prime(
 @pytest.mark.serial
 def test_silence_prime_matches_explicit_silence_prefix_and_differs_from_unprimed(
     gpu_encoder_bundle: tuple[
-        AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor
+        AmphionLiveSpec,
+        torch.device,
+        NemotronAsrStreamingEncoder,
+        StreamingMelExtractor,
     ],
 ) -> None:
     spec, device, encoder, mel_extractor = gpu_encoder_bundle
@@ -659,7 +625,10 @@ def test_silence_prime_matches_explicit_silence_prefix_and_differs_from_unprimed
 @pytest.mark.serial
 def test_multi_session_isolation_interleaved_batched_and_reset(
     gpu_encoder_bundle: tuple[
-        AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor
+        AmphionLiveSpec,
+        torch.device,
+        NemotronAsrStreamingEncoder,
+        StreamingMelExtractor,
     ],
 ) -> None:
     spec, device, encoder, mel_extractor = gpu_encoder_bundle
@@ -841,9 +810,9 @@ def test_multi_session_isolation_interleaved_batched_and_reset(
 @pytest.mark.accelerator
 @pytest.mark.benchmark
 @pytest.mark.serial
-def test_scheduler_factory_and_chunk_step_latency() -> None:
-    from tests.unit_test.fixtures.accelerator import require_cuda
-
+def test_scheduler_factory_streams_encoder_frames_and_releases_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     require_cuda()
     model_dir = resolve_test_model_dir()
     scheduler = create_perception_scheduler(
@@ -859,12 +828,15 @@ def test_scheduler_factory_and_chunk_step_latency() -> None:
     hooks = scheduler.session_hooks
     assert isinstance(hooks, PerceptionHooks)
     try:
-        ctx = make_session_context("latency-session")
+        ctx = make_session_context("factory-session")
         hooks.open(ctx.session_identity, OmniRequest(inputs=None, params={}))
         assert hooks.usage(ctx.session_identity).bytes > 0
-        pcm16 = make_speech_like_pcm16(40, seed=55)
-        chunk_step_ms: list[float] = []
-        for idx in range(40):
+        assert hooks.graph_runner is not None
+        replay = Mock(wraps=hooks.graph_runner.replay)
+        monkeypatch.setattr(hooks.graph_runner, "replay", replay)
+        frame_count = 40
+        pcm16 = make_speech_like_pcm16(frame_count, seed=55)
+        for idx in range(frame_count):
             block_bytes = (
                 pcm16[idx * FRAME_SAMPLES : (idx + 1) * FRAME_SAMPLES]
                 .numpy()
@@ -877,15 +849,15 @@ def test_scheduler_factory_and_chunk_step_latency() -> None:
                 ctx,
             )
             assert isinstance(res.data, dict)
-            conformer_ms = res.data["micro_timings"]["conformer_graph_ms"]
-            if conformer_ms > 0.0 and idx >= 4:
-                chunk_step_ms.append(res.data["micro_timings"]["mel_ms"] + conformer_ms)
-            else:
-                pass
-        assert hooks.graph_runner is not None
-        assert len(chunk_step_ms) == 18
-        p50_ms = statistics.median(chunk_step_ms)
-        assert p50_ms > 0.0
+            assert res.data["frame_index"] == idx
+            assert isinstance(res.data["encoder_frame"], torch.Tensor)
+            assert res.data["encoder_frame"].shape == (
+                hooks.encoder.config.hidden_size,
+            )
+            assert {"mel_ms", "conformer_graph_ms", "vad_ms", "perception_step_ms"} <= (
+                res.data["micro_timings"].keys()
+            )
+        assert replay.call_count == frame_count // hooks.chunk_encoder_frames
         hooks.close(ctx.session_identity)
         assert hooks.usage(ctx.session_identity).bytes == 0
     finally:
@@ -895,14 +867,12 @@ def test_scheduler_factory_and_chunk_step_latency() -> None:
 def test_create_perception_scheduler_resolves_device_before_loading_manifest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from sglang_omni.models.amphionlive import perception as perception_module
-
     calls: list[tuple[str | None, int | None]] = []
 
     class DeviceProbeError(RuntimeError):
         pass
 
-    def fake_resolve(device: str | None, gpu_id: int | None) -> str:
+    def fake_resolve(device: str | None, gpu_id: int | None) -> torch.device:
         calls.append((device, gpu_id))
         raise DeviceProbeError("device resolved first")
 

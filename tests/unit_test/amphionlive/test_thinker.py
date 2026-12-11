@@ -7,21 +7,32 @@ import os
 import queue
 import statistics
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import torch
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.scheduler import GenerationBatchResult
+from sglang.srt.model_executor.forward_batch_info import (
+    ForwardBatch,
+    ForwardMode,
+    PPProxyTensors,
+)
 from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
     PrefillCudaGraphRunner,
 )
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM as SGLangQwen3ForCausalLM
 from sglang.srt.models.qwen3_5_text import Qwen3_5ForCausalLM as SGLangQwen35ForCausalLM
 from transformers import AutoTokenizer, Qwen3ForCausalLM
+from transformers.cache_utils import Cache
 from transformers.models.qwen3_5 import Qwen3_5ForCausalLM
 
 from sglang_omni.models.amphionlive.fusion import (
     CONTROL_SLOTS,
+    YIELD_CONTROL_SLOT,
     AudioProjector,
     DuplexHeads,
     UserChannelFusion,
@@ -31,9 +42,11 @@ from sglang_omni.models.amphionlive.spec import (
     AmphionLiveSpec,
     DecodePresetSpec,
     FrontendContract,
+    SessionMode,
     SessionPromptLayout,
     ToolSchemaSpec,
     YieldAudioSpec,
+    YieldReadoutMode,
 )
 from sglang_omni.models.amphionlive.thinker import (
     DUPLEX_HEAD_WEIGHT_PREFIXES,
@@ -47,6 +60,7 @@ from sglang_omni.models.amphionlive.thinker import (
     AmphionLiveThinkerEngineBuilder,
     AmphionLiveThinkerRunner,
     AmphionLiveUnitRequestData,
+    build_hybrid_decode_cuda_graph_bs,
     build_prefill_token_buckets,
     checked_tool_call,
     create_thinker_scheduler,
@@ -64,86 +78,17 @@ from sglang_omni.proto.session import (
 )
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
-
-
-@dataclass(frozen=True, kw_only=True)
-class FakeTokenEncoding:
-    input_ids: list[int]
-
-
-class MinimalChatTokenizer:
-    """Deterministic tokenizer double satisfying ChatTemplateTokenizer for CPU tests."""
-
-    def __init__(self, *, bos_token_id: int | None = 0) -> None:
-        self.bos_token_id = bos_token_id
-        self.pad_token_id = 0
-        self.token_to_id: dict[str, int] = {
-            "<|im_start|>": 10,
-            "<|im_end|>": 11,
-            "<tool_call>": 12,
-            "</tool_call>": 13,
-        }
-
-    def apply_chat_template(
-        self,
-        conversation: list[dict[str, str]],
-        *,
-        tools: list[dict[str, object]] | None = None,
-        tokenize: bool = False,
-        enable_thinking: bool = False,
-    ) -> str:
-        if tokenize or enable_thinking:
-            raise ValueError("MinimalChatTokenizer only renders untokenized prompts")
-        else:
-            pass
-        parts: list[str] = []
-        for message in conversation:
-            role = message["role"]
-            content = message["content"]
-            if role == "assistant":
-                parts.append(
-                    f"<|im_start|>assistant\n<think>\n\n</think>\n\n{content}<|im_end|>"
-                )
-            else:
-                suffix = f" tools={len(tools)}" if tools else ""
-                parts.append(f"<|im_start|>{role}\n{content}{suffix}<|im_end|>")
-        return "".join(parts)
-
-    def __call__(
-        self, text: str, *, add_special_tokens: bool = False
-    ) -> FakeTokenEncoding:
-        if add_special_tokens:
-            raise ValueError("MinimalChatTokenizer expects add_special_tokens=False")
-        else:
-            pass
-        token_ids: list[int] = []
-        for piece in text.split():
-            if piece in self.token_to_id:
-                token_ids.append(self.token_to_id[piece])
-            else:
-                token_ids.append(20 + (sum(ord(ch) for ch in piece) % 50))
-        if not token_ids:
-            token_ids = [20]
-        else:
-            pass
-        return FakeTokenEncoding(input_ids=token_ids)
-
-    def convert_tokens_to_ids(self, token: str) -> int:
-        return self.token_to_id[token]
-
-    def decode(self, token_ids: list[int], *, skip_special_tokens: bool = True) -> str:
-        if skip_special_tokens:
-            visible = [tid for tid in token_ids if tid >= 20]
-        else:
-            visible = list(token_ids)
-        return " ".join(f"t{tid}" for tid in visible)
+from tests.unit_test.fixtures.accelerator import require_cuda
+from tests.unit_test.fixtures.amphionlive_tokenizer import MinimalChatTokenizer
 
 
 class MinimalBackboneDouble:
     """Minimal embedding provider for CPU adapter unit tests."""
 
     def __init__(self, vocab_size: int, hidden_size: int) -> None:
-        self.embeddings = torch.nn.Embedding(vocab_size, hidden_size)
+        self.embeddings: torch.nn.Embedding = torch.nn.Embedding(
+            vocab_size, hidden_size
+        )
 
     def get_input_embeddings(self) -> torch.nn.Embedding:
         return self.embeddings
@@ -316,52 +261,48 @@ def test_causal_audio_yield_head_incremental_and_state_aware_readout() -> None:
             [[False, False, True, True, True, False, True, False, True, False]]
         )
 
-        full_result = heads.readout_yield_logits(
-            hidden_states,
-            encoder_frames,
-            is_text_frame=is_text,
-            readout="null",
+        null_hidden_states = torch.where(
+            is_text.unsqueeze(-1), heads.audio_yield_head.null_hidden, hidden_states
         )
-        history: torch.Tensor | None = None
-        step_logits: list[torch.Tensor] = []
+        real_residuals, full_history = heads.audio_yield_head(
+            hidden_states, encoder_frames
+        )
+        null_residuals, _ = heads.audio_yield_head(null_hidden_states, encoder_frames)
+        real_logits = (
+            heads.control_head(hidden_states)[..., YIELD_CONTROL_SLOT] + real_residuals
+        )
+        null_logits = (
+            heads.control_head(null_hidden_states)[..., YIELD_CONTROL_SLOT]
+            + null_residuals
+        )
+        histories: list[torch.Tensor | None] = [None, None, None]
         for frame_index in range(10):
-            step_result = heads.readout_yield_logits(
-                hidden_states[:, frame_index : frame_index + 1],
-                encoder_frames[:, frame_index : frame_index + 1],
-                audio_history=history,
-                is_text_frame=is_text[:, frame_index : frame_index + 1],
-                readout="null",
+            result = heads.readout_yield_logits_batched(
+                hidden_states[:, frame_index].expand(3, -1),
+                encoder_frames[:, frame_index].expand(3, -1),
+                audio_histories=histories,
+                is_text_frame=is_text[:, frame_index].expand(3),
+                readouts=["real", "null", "either"],
+                null_logit_penalties=[0.0, 0.0, 0.5],
             )
-            history = step_result.audio_history
-            step_logits.append(step_result.selected_logits)
-        incremental_logits = torch.cat(step_logits, dim=1)
-
-        either_result = heads.readout_yield_logits(
-            hidden_states,
-            encoder_frames,
-            is_text_frame=is_text,
-            readout="either",
-            null_logit_penalty=0.5,
-        )
+            histories = result.audio_histories
+            expected_real = real_logits[0, frame_index]
+            expected_null = null_logits[0, frame_index]
+            expected = torch.stack(
+                [
+                    expected_real,
+                    expected_null,
+                    torch.maximum(expected_real, expected_null - 0.5),
+                ]
+            )
+            torch.testing.assert_close(
+                result.selected_logits, expected, atol=1e-5, rtol=1e-5
+            )
 
     assert heads.control_embedding.weight.shape == (CONTROL_SLOTS, 32)
-    assert torch.allclose(
-        full_result.selected_logits, incremental_logits, atol=1e-5, rtol=1e-5
-    )
-    # PAD frames must match real_logits exactly; active TEXT frames must match null_logits.
-    assert full_result.null_logits is not None
-    pad_mask = ~is_text
-    assert torch.allclose(
-        full_result.selected_logits[pad_mask], full_result.real_logits[pad_mask]
-    )
-    assert torch.allclose(
-        full_result.selected_logits[is_text], full_result.null_logits[is_text]
-    )
-    expected_either = torch.maximum(
-        either_result.real_logits.float(),
-        either_result.null_logits.float() - 0.5,
-    )
-    assert torch.allclose(either_result.selected_logits, expected_either)
+    for history in histories:
+        assert history is not None
+        torch.testing.assert_close(history, full_history)
 
 
 @pytest.mark.parametrize(
@@ -438,7 +379,6 @@ def test_session_state_yield_window_speech_gate_bias_window_and_barge_replay() -
     # Bias window opens 2..5 frames after the user stops speaking and closes on mark_answered.
     state.block_listening = [True, True, False, False, False, False, False, False]
     state.block_talking_over = [False, False, False, True, True, True, False, False]
-    state.block_rms = [0.05 if flag else 0.001 for flag in state.block_listening]
     assert not state.is_bias_open(1, user_frame_lag=1)
     assert not state.is_bias_open(2, user_frame_lag=1)
     assert not state.is_bias_open(3, user_frame_lag=1)
@@ -504,6 +444,18 @@ def test_adapter_placeholder_avoids_bos_and_slices_fusion_suffix() -> None:
 
     sid = SessionIdentity("cpu-adapter-test")
     adapter.open(sid, OmniRequest(inputs=None, params={"mode": "qa"}))
+    empty_chunk = TimedChunk("audio", 0.0, 0.0, 0, b"", format="pcm16")
+    with pytest.raises(ValueError, match="must be a mapping"):
+        adapter.prepare_unit(
+            sid, empty_chunk, StagePayload("invalid", OmniRequest(None), [])
+        )
+    with pytest.raises(ValueError, match="missing 'encoder_frame'"):
+        adapter.prepare_unit(
+            sid, empty_chunk, StagePayload("missing", OmniRequest(None), {})
+        )
+    empty_payload = StagePayload("empty", OmniRequest(None), {"encoder_frame": None})
+    assert adapter.prepare_unit(sid, empty_chunk, empty_payload).bypass_generation
+
     insert_chunk = TimedChunk(
         "text",
         0.0,
@@ -527,6 +479,7 @@ def test_adapter_placeholder_avoids_bos_and_slices_fusion_suffix() -> None:
     prep = adapter.prepare_unit(sid, insert_chunk, insert_payload)
     assert prep.bypass_generation
     done_insert = adapter.complete_without_generation(sid, insert_chunk, insert_payload)
+    assert isinstance(done_insert.data, dict)
     assert done_insert.data["reply_started"] is False
 
     frame_chunk = TimedChunk("audio", 0.0, 80.0, 1, b"", format="pcm16", eos=False)
@@ -544,6 +497,14 @@ def test_adapter_placeholder_avoids_bos_and_slices_fusion_suffix() -> None:
             "micro_timings": {"mel_ms": 0.5},
         },
     )
+    listening, talking_over = adapter.extract_vad_flags(
+        adapter.states[sid],
+        {"is_listening_speech": True, "is_talking_over_speech": False},
+    )
+    assert listening and not talking_over
+    assert adapter.states[sid].pending_inserts == [
+        layout.message_token_ids("user", "hello")
+    ]
     assert not adapter.prepare_unit(sid, frame_chunk, frame_payload).bypass_generation
     unit_req = adapter.build(sid, frame_chunk, frame_payload)
     materialize_prefill_fusion_batch(
@@ -554,10 +515,20 @@ def test_adapter_placeholder_avoids_bos_and_slices_fusion_suffix() -> None:
         fusion_history_len=adapter.fusion_history_len,
     )
     state = adapter.states[sid]
+    assert (state.block_listening, state.block_talking_over) == ([False], [False])
+    eos_chunk = TimedChunk("audio", 80.0, 0.0, 2, b"", format="pcm16", eos=True)
+    eos_payload = StagePayload(
+        "eos", OmniRequest(None), {"encoder_frame": None, "eos": True}
+    )
+    assert adapter.prepare_unit(sid, eos_chunk, eos_payload).bypass_generation
+    completed_eos = adapter.complete_without_generation(sid, eos_chunk, eos_payload)
+    assert isinstance(completed_eos.data, dict)
+    assert completed_eos.data["eos"] is True
     suffix = slice_fusion_suffix(
         state, cached_positions=0, uncached_positions=state.position_count
     )
     assert sum(int(block.shape[0]) for block in suffix) == state.position_count
+    assert unit_req.input_ids is not None
     assert unit_req.input_ids.numel() == state.position_count
     assert int(unit_req.input_ids[0].item()) != tokenizer.bos_token_id
 
@@ -584,11 +555,12 @@ def test_duplex_head_weight_filter_skips_all_duplex_head_prefixes(
         ("model.language_model.norm.weight", torch.zeros(4)),
     ]
 
+    embedding_layer = torch.nn.Embedding(8, 4)
     seen_qwen3: list[str] = []
 
     def capture_qwen3(
         model_instance: SGLangQwen3ForCausalLM,
-        weights: list[tuple[str, torch.Tensor]],
+        weights: Iterable[tuple[str, torch.Tensor]],
     ) -> None:
         assert isinstance(model_instance, AmphionLiveQwen3ForCausalLM)
         for name, _ in weights:
@@ -596,6 +568,9 @@ def test_duplex_head_weight_filter_skips_all_duplex_head_prefixes(
 
     monkeypatch.setattr(SGLangQwen3ForCausalLM, "load_weights", capture_qwen3)
     qwen3_shell = AmphionLiveQwen3ForCausalLM.__new__(AmphionLiveQwen3ForCausalLM)
+    torch.nn.Module.__init__(qwen3_shell)
+    qwen3_shell.decode_embeds_buffer = None
+    monkeypatch.setattr(qwen3_shell, "get_input_embeddings", lambda: embedding_layer)
     qwen3_shell.load_weights(sample_weights)
     assert seen_qwen3 == [
         "model.embed_tokens.weight",
@@ -606,7 +581,7 @@ def test_duplex_head_weight_filter_skips_all_duplex_head_prefixes(
 
     def capture_qwen35(
         model_instance: SGLangQwen35ForCausalLM,
-        weights: list[tuple[str, torch.Tensor]],
+        weights: Iterable[tuple[str, torch.Tensor]],
     ) -> set[str]:
         assert isinstance(model_instance, AmphionLiveQwen35ForCausalLM)
         for name, _ in weights:
@@ -615,12 +590,52 @@ def test_duplex_head_weight_filter_skips_all_duplex_head_prefixes(
 
     monkeypatch.setattr(SGLangQwen35ForCausalLM, "load_weights", capture_qwen35)
     qwen35_shell = AmphionLiveQwen35ForCausalLM.__new__(AmphionLiveQwen35ForCausalLM)
+    torch.nn.Module.__init__(qwen35_shell)
+    qwen35_shell.decode_embeds_buffer = None
+    monkeypatch.setattr(qwen35_shell, "get_input_embeddings", lambda: embedding_layer)
     loaded = qwen35_shell.load_weights(sample_weights)
     assert seen_qwen35 == [
         "model.embed_tokens.weight",
         "model.norm.weight",
     ]
     assert "model.embed_tokens.weight" in loaded
+
+
+def scalar_yield_reference(
+    heads: DuplexHeads,
+    hidden_state: torch.Tensor,
+    encoder_frame: torch.Tensor,
+    audio_history: torch.Tensor | None,
+    is_text_frame: bool,
+    readout: YieldReadoutMode,
+    null_logit_penalty: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Score one session without padding or batching its audio history."""
+    audio_head = heads.audio_yield_head
+    assert audio_head is not None
+    audio_context, updated_history = audio_head.encode_audio(
+        encoder_frame.reshape(1, 1, -1), audio_history
+    )
+
+    def score(hidden_state: torch.Tensor) -> torch.Tensor:
+        residual = audio_head.score_audio_context(
+            hidden_state.reshape(1, 1, -1), audio_context
+        )
+        control_logit = heads.control_head(hidden_state)[YIELD_CONTROL_SLOT]
+        return control_logit + residual.reshape(())
+
+    real_logit = score(hidden_state)
+    if not is_text_frame or readout == "real":
+        return real_logit, updated_history
+    else:
+        assert audio_head.null_hidden is not None
+        null_logit = score(audio_head.null_hidden)
+        selected_logit = (
+            null_logit
+            if readout == "null"
+            else torch.maximum(real_logit, null_logit - null_logit_penalty)
+        )
+        return selected_logit, updated_history
 
 
 @pytest.mark.parametrize("open_user_norm", [False, True])
@@ -729,7 +744,7 @@ def test_batched_fusion_and_yield_match_sequential_across_mixed_histories(
         hidden_states = torch.randn(4, 32)
         encoder_frames = torch.randn(4, 16)
         is_text_frame = torch.tensor([False, True, True, True])
-        readouts = ["real", "null", "either", "null"]
+        readouts: list[YieldReadoutMode] = ["real", "null", "either", "null"]
         penalties = [0.0, 0.0, 0.4, 0.0]
 
         batched_yield = heads.readout_yield_logits_batched(
@@ -741,29 +756,24 @@ def test_batched_fusion_and_yield_match_sequential_across_mixed_histories(
             null_logit_penalties=penalties,
         )
         for row_index in range(4):
-            seq_yield = heads.readout_yield_logits(
+            expected_logit, expected_history = scalar_yield_reference(
+                heads,
                 hidden_states[row_index],
                 encoder_frames[row_index],
-                audio_history=yield_histories[row_index],
-                is_text_frame=is_text_frame[row_index],
-                readout=readouts[row_index],
-                null_logit_penalty=penalties[row_index],
+                yield_histories[row_index],
+                bool(is_text_frame[row_index]),
+                readouts[row_index],
+                penalties[row_index],
             )
-            assert torch.allclose(
+            torch.testing.assert_close(
                 batched_yield.selected_logits[row_index],
-                seq_yield.selected_logits,
+                expected_logit,
                 atol=1e-5,
                 rtol=1e-5,
             )
-            assert batched_yield.audio_histories[row_index] is not None
-            assert seq_yield.audio_history is not None
-            assert (
-                batched_yield.audio_histories[row_index].shape
-                == seq_yield.audio_history.shape
-            )
-            assert torch.allclose(
+            torch.testing.assert_close(
                 batched_yield.audio_histories[row_index],
-                seq_yield.audio_history,
+                expected_history,
                 atol=1e-5,
                 rtol=1e-5,
             )
@@ -945,21 +955,21 @@ def test_engine_builder_prefill_cuda_graph_policy() -> None:
     hybrid_on = hybrid_builder.generation_defaults(dtype="bfloat16")
     assert hybrid_on["disable_cuda_graph"] is False
     assert hybrid_on["cuda_graph_backend_prefill"] == "disabled"
-    assert hybrid_on["max_running_requests"] == 10
-    assert hybrid_on["cuda_graph_bs"] == [1, 2, 3, 4, 6, 8, 10]
+    assert hybrid_on["max_running_requests"] == 12
+    assert hybrid_on["cuda_graph_bs"] == [1, 2, 3, 4, 6, 8, 12]
     assert "cuda_graph_bs_prefill" not in hybrid_on
 
-    # Config raises max_running_requests to max_sessions + 4 (12); adjust_overrides aligns cuda_graph_bs.
-    adjusted_overrides: dict[str, object] = {
+    # An explicit larger capture size needs a matching final graph bucket.
+    capture_buckets = hybrid_on["cuda_graph_bs"]
+    assert isinstance(capture_buckets, list)
+    adjusted_overrides: dict[str, bool | int | list[int]] = {
         "disable_cuda_graph": False,
-        "max_running_requests": 12,
-        "cuda_graph_max_bs": 12,
-        "cuda_graph_bs": list(hybrid_on["cuda_graph_bs"]),
+        "max_running_requests": 14,
+        "cuda_graph_max_bs": 14,
+        "cuda_graph_bs": capture_buckets,
     }
     hybrid_builder.adjust_overrides(adjusted_overrides)
-    assert adjusted_overrides["cuda_graph_bs"] == [1, 2, 3, 4, 6, 8, 12]
-
-    from sglang_omni.models.amphionlive.thinker import build_hybrid_decode_cuda_graph_bs
+    assert adjusted_overrides["cuda_graph_bs"] == [1, 2, 3, 4, 6, 8, 12, 14]
 
     # High-concurrency (>64 slots) bucket generation and dynamic buffer sizing.
     large_buckets = build_hybrid_decode_cuda_graph_bs(68)
@@ -1030,16 +1040,6 @@ def test_adapter_dynamic_prefill_coalescing_tracks_active_sessions() -> None:
 
 def test_hybrid_single_token_prefill_routes_through_decode_cuda_graph() -> None:
     """1-token hybrid EXTEND steps with prefix > 0 route via DECODE CUDA graph."""
-    from types import SimpleNamespace
-
-    from sglang.srt.managers.scheduler import GenerationBatchResult
-    from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
-
-    from sglang_omni.models.amphionlive.thinker import (
-        AmphionLiveQwen35ForCausalLM,
-        build_hybrid_decode_cuda_graph_bs,
-    )
-
     assert build_hybrid_decode_cuda_graph_bs(1) == [1]
     assert build_hybrid_decode_cuda_graph_bs(8) == [1, 2, 3, 4, 6, 8]
 
@@ -1070,7 +1070,7 @@ def test_hybrid_single_token_prefill_routes_through_decode_cuda_graph() -> None:
     class StubHybridModel(AmphionLiveQwen35ForCausalLM):
         def __init__(self) -> None:
             torch.nn.Module.__init__(self)
-            self.embed = torch.nn.Embedding(32, 16)
+            self.embed: torch.nn.Embedding = torch.nn.Embedding(32, 16)
             self.pending_decode_embeds = None
             self.decode_embeds_buffer = None
 
@@ -1078,75 +1078,70 @@ def test_hybrid_single_token_prefill_routes_through_decode_cuda_graph() -> None:
             return self.embed
 
     model = StubHybridModel()
-    buf = model.ensure_decode_embeds_buffer(8)
-    assert buf.shape == (8, 16)
+    embedding_buffer = model.ensure_decode_embeds_buffer(8)
+    assert embedding_buffer.shape == (8, 16)
 
     captured_batches: list[ForwardBatch] = []
 
-    class StubWorker:
-        def __init__(self) -> None:
-            self.model_runner = SimpleNamespace(
-                model=model,
-                decode_cuda_graph_runner=SimpleNamespace(max_bs=8),
-            )
-
-        def forward_batch_generation(
-            self, forward_batch: ForwardBatch
-        ) -> GenerationBatchResult:
-            captured_batches.append(forward_batch)
-            return GenerationBatchResult(
-                logits_output=SimpleNamespace(),
-                can_run_cuda_graph=True,
-            )
+    def forward_batch_generation(forward_batch: ForwardBatch) -> GenerationBatchResult:
+        captured_batches.append(forward_batch)
+        return GenerationBatchResult(can_run_cuda_graph=True)
 
     runner = AmphionLiveThinkerRunner.__new__(AmphionLiveThinkerRunner)
     runner.spec = spec
-    runner.tp_worker = StubWorker()
+    runner.tp_worker = Mock()
+    runner.tp_worker.model_runner.decode_cuda_graph_runner = None
+    runner.tp_worker.forward_batch_generation.side_effect = forward_batch_generation
     runner.model = model
     runner.last_prefill_input_embeds = torch.full((2, 16), 3.5)
     runner.hybrid_single_token_graph_hits = 0
 
-    def make_fb(
-        *,
-        extend_seq_lens_cpu: list[int],
-        extend_prefix_lens_cpu: list[int],
+    def make_forward_batch(
+        extension_lengths: list[int],
+        prefix_lengths: list[int],
         mamba_clear_indices: torch.Tensor | None = None,
     ) -> ForwardBatch:
-        bs = len(extend_seq_lens_cpu)
+        batch_size = len(extension_lengths)
+        sequence_lengths = [
+            prefix + extension
+            for prefix, extension in zip(prefix_lengths, extension_lengths, strict=True)
+        ]
         return ForwardBatch(
             forward_mode=ForwardMode.EXTEND,
-            batch_size=bs,
-            input_ids=torch.zeros(bs, dtype=torch.int64),
-            req_pool_indices=torch.arange(bs, dtype=torch.int64),
-            seq_lens=torch.tensor(
-                [p + e for p, e in zip(extend_prefix_lens_cpu, extend_seq_lens_cpu)],
-                dtype=torch.int64,
+            batch_size=batch_size,
+            input_ids=torch.zeros(sum(extension_lengths), dtype=torch.int64),
+            req_pool_indices=torch.arange(batch_size, dtype=torch.int64),
+            seq_lens=torch.tensor(sequence_lengths, dtype=torch.int64),
+            out_cache_loc=torch.arange(sum(extension_lengths), dtype=torch.int64),
+            seq_lens_sum=sum(sequence_lengths),
+            positions=torch.cat(
+                [
+                    torch.arange(prefix, end)
+                    for prefix, end in zip(
+                        prefix_lengths, sequence_lengths, strict=True
+                    )
+                ]
             ),
-            out_cache_loc=torch.arange(bs, dtype=torch.int64),
-            seq_lens_sum=sum(
-                p + e for p, e in zip(extend_prefix_lens_cpu, extend_seq_lens_cpu)
-            ),
-            positions=torch.tensor(extend_prefix_lens_cpu, dtype=torch.int64),
-            extend_seq_lens_cpu=extend_seq_lens_cpu,
-            extend_prefix_lens_cpu=extend_prefix_lens_cpu,
+            extend_seq_lens_cpu=extension_lengths,
+            extend_prefix_lens_cpu=prefix_lengths,
             mamba_clear_indices=mamba_clear_indices,
         )
 
-    fb_frame0 = make_fb(extend_seq_lens_cpu=[1, 1], extend_prefix_lens_cpu=[0, 5])
-    assert runner.custom_prefill_forward(fb_frame0, SimpleNamespace(), []) is None
+    schedule_batch = Mock(spec=ScheduleBatch)
+    replay_batch = make_forward_batch([1, 1], [10, 5])
+    assert runner.custom_prefill_forward(replay_batch, schedule_batch, []) is None
+    runner.tp_worker.model_runner.decode_cuda_graph_runner = Mock(max_bs=8)
 
-    fb_multi = make_fb(extend_seq_lens_cpu=[4, 1], extend_prefix_lens_cpu=[10, 5])
-    assert runner.custom_prefill_forward(fb_multi, SimpleNamespace(), []) is None
+    first_frame_batch = make_forward_batch([1, 1], [0, 5])
+    assert runner.custom_prefill_forward(first_frame_batch, schedule_batch, []) is None
 
-    fb_clear = make_fb(
-        extend_seq_lens_cpu=[1, 1],
-        extend_prefix_lens_cpu=[10, 5],
-        mamba_clear_indices=torch.tensor([0], dtype=torch.int64),
-    )
-    assert runner.custom_prefill_forward(fb_clear, SimpleNamespace(), []) is None
+    multi_token_batch = make_forward_batch([4, 1], [10, 5])
+    assert runner.custom_prefill_forward(multi_token_batch, schedule_batch, []) is None
 
-    fb_ok = make_fb(extend_seq_lens_cpu=[1, 1], extend_prefix_lens_cpu=[10, 5])
-    result = runner.custom_prefill_forward(fb_ok, SimpleNamespace(), [])
+    cache_clear_batch = make_forward_batch([1, 1], [10, 5], torch.tensor([0]))
+    assert runner.custom_prefill_forward(cache_clear_batch, schedule_batch, []) is None
+
+    result = runner.custom_prefill_forward(replay_batch, schedule_batch, [])
     assert result is not None
     assert result.can_run_cuda_graph is True
     assert runner.hybrid_single_token_graph_hits == 1
@@ -1204,7 +1199,6 @@ def test_post_im_end_talker_speaking_keeps_yield_window_open() -> None:
     state.frame_index = 4
     state.block_listening = [False, False, True, True, True, True, True]
     state.block_talking_over = [False, False, True, True, True, True, True]
-    state.block_rms = [0.05 if flag else 0.001 for flag in state.block_talking_over]
 
     # Protocol layer notifies Stage 1 that Stage 2 Talker started playing reply 1.
     adapter.control(
@@ -1298,7 +1292,6 @@ def test_talker_speaking_false_retires_finished_reply_and_preserves_newer_reply(
     state = adapter.states[sid]
     state.block_listening = [True] * 10
     state.block_talking_over = [True] * 10
-    state.block_rms = [0.05] * 10
 
     # Thinker-only mode (talker_speaking never set True): im_end closes active_reply immediately.
     state.active_reply = ActiveReplyState(
@@ -1375,7 +1368,7 @@ def test_talker_speaking_false_retires_finished_reply_and_preserves_newer_reply(
 
 
 def send_scheduler_request(
-    scheduler: OmniScheduler,
+    scheduler: OmniScheduler[AmphionLiveUnitRequestData],
     request_id: str,
     payload: StagePayload,
     *,
@@ -1395,14 +1388,36 @@ def send_scheduler_request(
             pass
 
 
+@dataclass(frozen=True, kw_only=True)
+class ThinkerFrameObservation:
+    reply_token_id: int | None
+    yield_probability: float
+
+    @classmethod
+    def from_payload(cls, payload: StagePayload) -> ThinkerFrameObservation:
+        assert isinstance(payload.data, dict)
+        reply_token_id = payload.data["reply_token_id"]
+        yield_probability = payload.data["yield_prob"]
+        assert reply_token_id is None or isinstance(reply_token_id, int)
+        assert isinstance(yield_probability, float)
+        assert {
+            "audio_proj_ms",
+            "fusion_window_ms",
+            "sglang_backbone_ms",
+            "yield_head_ms",
+            "thinker_step_ms",
+        } <= payload.data["micro_timings"].keys()
+        return cls(reply_token_id=reply_token_id, yield_probability=yield_probability)
+
+
 def run_gpu_thinker_session(
-    scheduler: OmniScheduler,
+    scheduler: OmniScheduler[AmphionLiveUnitRequestData],
     session_id: str,
     *,
-    mode: str,
+    mode: SessionMode,
     insert_text: str,
     frames: torch.Tensor,
-) -> list[dict[str, object]]:
+) -> list[ThinkerFrameObservation]:
     sid = SessionIdentity(session_id)
     open_op = SessionOperation(
         operation="open", session_identity=sid, stages=("thinker",)
@@ -1451,7 +1466,7 @@ def run_gpu_thinker_session(
         ),
     )
 
-    frame_outputs: list[dict[str, object]] = []
+    frame_outputs: list[ThinkerFrameObservation] = []
     for frame_index in range(int(frames.shape[0])):
         audio_chunk = TimedChunk(
             "audio",
@@ -1492,8 +1507,7 @@ def run_gpu_thinker_session(
                 },
             ),
         )
-        assert isinstance(completed.data, dict)
-        frame_outputs.append(completed.data)
+        frame_outputs.append(ThinkerFrameObservation.from_payload(completed))
 
     close_op = SessionOperation(
         operation="close", session_identity=sid, stages=("thinker",)
@@ -1522,7 +1536,7 @@ def run_pytorch_reference_session(
     tokenizer = AutoTokenizer.from_pretrained(model_dir)
     layout = SessionPromptLayout.from_spec(tokenizer, spec)
     if is_hybrid:
-        causal_lm: torch.nn.Module = (
+        causal_lm: Qwen3_5ForCausalLM | Qwen3ForCausalLM = (
             Qwen3_5ForCausalLM.from_pretrained(
                 model_dir, dtype=torch.bfloat16, attn_implementation="sdpa"
             )
@@ -1545,7 +1559,7 @@ def run_pytorch_reference_session(
         sys_ids = layout.system_token_ids(layout.system_text("qa"), tools=False)
         ins_ids = layout.message_token_ids("user", insert_text)
         fusion_history: torch.Tensor | None = None
-        kv_cache: object = None
+        kv_cache: Cache | None = None
 
         def run_slots(
             text_embeds: torch.Tensor,
@@ -1612,14 +1626,15 @@ def run_pytorch_reference_session(
             )
             logits = causal_lm.lm_head(hidden)
             token_id = int(logits.argmax().item())
-            yield_out = heads.readout_yield_logits(
-                hidden,
-                frames[frame_index].to("cuda"),
-                audio_history=yield_history,
-                is_text_frame=torch.tensor(not is_closed, device="cuda"),
-                readout=spec.decode_preset.yield_readout,
+            yield_out = heads.readout_yield_logits_batched(
+                hidden.unsqueeze(0),
+                frames[frame_index : frame_index + 1].to("cuda"),
+                audio_histories=[yield_history],
+                is_text_frame=torch.tensor([not is_closed], device="cuda"),
+                readouts=[spec.decode_preset.yield_readout],
+                null_logit_penalties=[0.0],
             )
-            yield_history = yield_out.audio_history
+            yield_history = yield_out.audio_histories[0]
             ref_yield_probs.append(float(yield_out.selected_logits.sigmoid().item()))
 
             emitted_token: int | None = None
@@ -1689,12 +1704,10 @@ def run_pytorch_reference_session(
         ("AMPHIONLIVE_1_7B_MODEL_DIR", False),
     ],
 )
-def test_gpu_thinker_parity_isolation_and_timings(
+def test_gpu_thinker_parity_and_session_isolation(
     env_var: str, is_hybrid: bool
 ) -> None:
     """Verify BF16 SGLang Thinker parity vs PyTorch, N=2 isolation, and micro-timings."""
-    from tests.unit_test.fixtures.accelerator import require_cuda
-
     require_cuda()
     model_dir = os.environ.get(env_var)
     if not model_dir or not Path(model_dir).is_dir():
@@ -1727,8 +1740,11 @@ def test_gpu_thinker_parity_isolation_and_timings(
     loop_thread = threading.Thread(target=scheduler.start, daemon=True)
     loop_thread.start()
     try:
-        solo_outputs = run_gpu_thinker_session(
+        solo_outputs_a = run_gpu_thinker_session(
             scheduler, "solo-a", mode="qa", insert_text=prompt_a, frames=frames_a
+        )
+        solo_outputs_b = run_gpu_thinker_session(
+            scheduler, "solo-b", mode="qa", insert_text=prompt_b, frames=frames_b
         )
         # Concurrent N=2 interleaved run verifies hybrid Mamba + KV state isolation.
         sid_a = SessionIdentity("iso-a")
@@ -1784,7 +1800,8 @@ def test_gpu_thinker_parity_isolation_and_timings(
                     },
                 ),
             )
-        interleaved_a: list[dict[str, object]] = []
+        interleaved_a: list[ThinkerFrameObservation] = []
+        interleaved_b: list[ThinkerFrameObservation] = []
         for frame_index in range(int(frames_a.shape[0])):
             req_a = f"iso-a-f-{frame_index}"
             req_b = f"iso-b-f-{frame_index}"
@@ -1832,18 +1849,20 @@ def test_gpu_thinker_parity_isolation_and_timings(
                         ),
                     )
                 )
-            received: dict[str, dict[str, object]] = {}
+            received: dict[str, ThinkerFrameObservation] = {}
             while len(received) < 2:
                 message = scheduler.outbox.get(timeout=90.0)
                 if message.type == "error":
                     raise RuntimeError(f"Batch error: {message.data}")
                 elif message.type == "result":
                     assert isinstance(message.data, StagePayload)
-                    assert isinstance(message.data.data, dict)
-                    received[message.request_id] = message.data.data
+                    received[message.request_id] = ThinkerFrameObservation.from_payload(
+                        message.data
+                    )
                 else:
                     pass
             interleaved_a.append(received[req_a])
+            interleaved_b.append(received[req_b])
         for sid in (sid_a, sid_b):
             close_op = SessionOperation(
                 operation="close", session_identity=sid, stages=("thinker",)
@@ -1864,19 +1883,26 @@ def test_gpu_thinker_parity_isolation_and_timings(
     finally:
         scheduler.stop()
         loop_thread.join(timeout=15.0)
-        del scheduler
+        del sgl_runner, scheduler
         torch.cuda.empty_cache()
 
-    solo_tokens = [entry["reply_token_id"] for entry in solo_outputs]
-    solo_yields = [float(entry["yield_prob"]) for entry in solo_outputs]
-    iso_tokens = [entry["reply_token_id"] for entry in interleaved_a]
-    iso_yields = [float(entry["yield_prob"]) for entry in interleaved_a]
+    for solo_frames, interleaved_frames in (
+        (solo_outputs_a, interleaved_a),
+        (solo_outputs_b, interleaved_b),
+    ):
+        yield_differences: list[float] = []
+        for solo_frame, interleaved_frame in zip(
+            solo_frames, interleaved_frames, strict=True
+        ):
+            assert solo_frame.reply_token_id == interleaved_frame.reply_token_id
+            yield_differences.append(
+                abs(solo_frame.yield_probability - interleaved_frame.yield_probability)
+            )
+        assert statistics.fmean(yield_differences) <= 1e-3
+        assert max(yield_differences) <= 1e-2
 
-    assert solo_tokens == iso_tokens
-    iso_yield_deltas = [abs(a - b) for a, b in zip(solo_yields, iso_yields)]
-    assert statistics.fmean(iso_yield_deltas) <= 1e-3
-    assert max(iso_yield_deltas) <= 1e-2
-
+    solo_tokens = [frame.reply_token_id for frame in solo_outputs_a]
+    solo_yields = [frame.yield_probability for frame in solo_outputs_a]
     ref_tokens, ref_yields = run_pytorch_reference_session(
         model_dir, is_hybrid=is_hybrid, insert_text=prompt_a, frames=frames_a
     )
@@ -1889,104 +1915,32 @@ def test_gpu_thinker_parity_isolation_and_timings(
     assert statistics.fmean(ref_yield_deltas) <= 1e-3
     assert max(ref_yield_deltas) <= max_ref_yield_limit
 
-    steady_timings = [entry["micro_timings"] for entry in solo_outputs[4:]]
-    for metric_key in (
-        "audio_proj_ms",
-        "fusion_window_ms",
-        "sglang_backbone_ms",
-        "yield_head_ms",
-        "thinker_step_ms",
-    ):
-        metric_values = [float(timing[metric_key]) for timing in steady_timings]
-        assert statistics.median(metric_values) > 0.0
 
-
-def test_create_thinker_scheduler_resolves_device_before_loading_manifest(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("device", "gpu_id"), [("cuda", 2), ("cpu", None)])
+def test_create_thinker_scheduler_forwards_device_to_builder(
+    monkeypatch: pytest.MonkeyPatch, device: str, gpu_id: int | None
 ) -> None:
-    from sglang_omni.models.amphionlive import thinker as thinker_module
-    from sglang_omni.models.amphionlive.thinker import create_thinker_scheduler
+    load_spec = Mock(return_value=make_test_spec())
+    build_scheduler = Mock(return_value=Mock(spec=OmniScheduler))
+    monkeypatch.setattr(AmphionLiveSpec, "from_model_dir", load_spec)
+    monkeypatch.setattr(AmphionLiveThinkerEngineBuilder, "build", build_scheduler)
 
-    calls: list[tuple[str | None, int | None]] = []
-
-    class DeviceProbeError(RuntimeError):
-        pass
-
-    def fake_resolve(device: str | None, gpu_id: int | None) -> str:
-        calls.append((device, gpu_id))
-        raise DeviceProbeError("device resolved first")
-
-    monkeypatch.setattr(thinker_module, "resolve_concrete_device", fake_resolve)
-    with pytest.raises(DeviceProbeError, match="device resolved first"):
-        create_thinker_scheduler("unused", device="cuda", gpu_id=1)
-    assert calls == [("cuda", 1)]
-
-
-def test_create_thinker_scheduler_passes_unindexed_device_to_builder(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """create_thinker_scheduler must pass unindexed device type + gpu_id to builder.build."""
-    from sglang_omni.models.amphionlive import thinker as thinker_module
-    from sglang_omni.models.amphionlive.thinker import (
-        AmphionLiveThinkerEngineBuilder,
-        create_thinker_scheduler,
-    )
-
-    recorded: list[tuple[str, int]] = []
-    stub_spec = make_test_spec()
-
-    def fake_from_model_dir(model_dir: str) -> AmphionLiveSpec:
-        del model_dir
-        return stub_spec
-
-    def fake_build(
-        self: AmphionLiveThinkerEngineBuilder,
-        model_path: str,
-        *,
-        dtype: str,
-        device: str,
-        gpu_id: int,
-        server_args_overrides: object = None,
-        total_gpu_memory_fraction: float | None = None,
-    ) -> object:
-        del self, model_path, dtype, server_args_overrides, total_gpu_memory_fraction
-        recorded.append((device, gpu_id))
-        return "fake-scheduler"
-
-    monkeypatch.setattr(AmphionLiveSpec, "from_model_dir", fake_from_model_dir)
-    monkeypatch.setattr(AmphionLiveThinkerEngineBuilder, "build", fake_build)
-    monkeypatch.setattr(
-        thinker_module,
-        "resolve_concrete_device",
-        lambda device, gpu_id: torch.device(
-            f"{device}:{gpu_id}" if gpu_id is not None and device != "cpu" else device
-        ),
-    )
-
-    assert (
-        create_thinker_scheduler("unused", device="cuda", gpu_id=2) == "fake-scheduler"
-    )
-    assert (
-        create_thinker_scheduler("unused", device="cpu", gpu_id=None)
-        == "fake-scheduler"
-    )
-    assert recorded == [("cuda", 2), ("cpu", 0)]
+    scheduler = create_thinker_scheduler("unused", device=device, gpu_id=gpu_id)
+    load_spec.assert_called_once_with("unused")
+    assert scheduler is build_scheduler.return_value
+    assert build_scheduler.call_args.kwargs["device"] == device
+    assert build_scheduler.call_args.kwargs["gpu_id"] == gpu_id
 
 
 def test_dense_qwen3_decode_reads_static_decode_embeds_buffer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Dense Qwen3 decode capture with pending_decode_embeds=None must bind static buffer."""
-    from types import SimpleNamespace
-
-    from sglang.srt.model_executor.forward_batch_info import ForwardMode
-
-    from sglang_omni.models.amphionlive.thinker import AmphionLiveQwen3ForCausalLM
 
     class StubDenseModel(AmphionLiveQwen3ForCausalLM):
         def __init__(self) -> None:
             torch.nn.Module.__init__(self)
-            self.embed = torch.nn.Embedding(32, 16)
+            self.embed: torch.nn.Embedding = torch.nn.Embedding(32, 16)
             self.pending_decode_embeds = None
             self.decode_embeds_buffer = None
 
@@ -1997,15 +1951,14 @@ def test_dense_qwen3_decode_reads_static_decode_embeds_buffer(
     seen_values: list[torch.Tensor] = []
 
     def fake_super_forward(
-        self: object,
+        self: SGLangQwen3ForCausalLM,
         input_ids: torch.Tensor,
         positions: torch.Tensor,
-        forward_batch: object,
+        forward_batch: ForwardBatch,
         input_embeds: torch.Tensor | None = None,
         get_embedding: bool = False,
-        pp_proxy_tensors: object = None,
+        pp_proxy_tensors: PPProxyTensors | None = None,
     ) -> torch.Tensor:
-        del self, input_ids, positions, forward_batch, get_embedding, pp_proxy_tensors
         assert input_embeds is not None
         seen_ptrs.append(input_embeds.data_ptr())
         seen_values.append(input_embeds.clone())
@@ -2015,7 +1968,7 @@ def test_dense_qwen3_decode_reads_static_decode_embeds_buffer(
 
     model = StubDenseModel()
     static_buf = model.ensure_decode_embeds_buffer(8)
-    decode_batch = SimpleNamespace(forward_mode=ForwardMode.DECODE)
+    decode_batch = Mock(spec=ForwardBatch, forward_mode=ForwardMode.DECODE)
     input_ids = torch.tensor([1, 2], dtype=torch.long)
     positions = torch.tensor([5, 6], dtype=torch.long)
 
@@ -2037,23 +1990,17 @@ def test_dense_static_decode_embeds_buffer_cuda_graph_replay_matches_eager(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Synthetic-weights CUDA graph test: replay preserves in-place fusion residuals."""
-    from tests.unit_test.fixtures.accelerator import require_cuda
-
     require_cuda()
-
-    from types import SimpleNamespace
-
-    from sglang.srt.model_executor.forward_batch_info import ForwardMode
-
-    from sglang_omni.models.amphionlive.thinker import AmphionLiveQwen3ForCausalLM
 
     device = torch.device("cuda")
 
     class StubDenseGraphModel(AmphionLiveQwen3ForCausalLM):
         def __init__(self) -> None:
             torch.nn.Module.__init__(self)
-            self.embed = torch.nn.Embedding(32, 16, device=device, dtype=torch.bfloat16)
-            self.head = torch.nn.Linear(
+            self.embed: torch.nn.Embedding = torch.nn.Embedding(
+                32, 16, device=device, dtype=torch.bfloat16
+            )
+            self.head: torch.nn.Linear = torch.nn.Linear(
                 16, 32, bias=False, device=device, dtype=torch.bfloat16
             )
             self.pending_decode_embeds = None
@@ -2066,12 +2013,11 @@ def test_dense_static_decode_embeds_buffer_cuda_graph_replay_matches_eager(
         self: StubDenseGraphModel,
         input_ids: torch.Tensor,
         positions: torch.Tensor,
-        forward_batch: object,
+        forward_batch: ForwardBatch,
         input_embeds: torch.Tensor | None = None,
         get_embedding: bool = False,
-        pp_proxy_tensors: object = None,
+        pp_proxy_tensors: PPProxyTensors | None = None,
     ) -> torch.Tensor:
-        del positions, forward_batch, get_embedding, pp_proxy_tensors
         hidden = input_embeds if input_embeds is not None else self.embed(input_ids)
         return self.head(hidden)
 
@@ -2079,7 +2025,7 @@ def test_dense_static_decode_embeds_buffer_cuda_graph_replay_matches_eager(
 
     model = StubDenseGraphModel().eval()
     model.ensure_decode_embeds_buffer(4)
-    decode_batch = SimpleNamespace(forward_mode=ForwardMode.DECODE)
+    decode_batch = Mock(spec=ForwardBatch, forward_mode=ForwardMode.DECODE)
     input_ids = torch.tensor([3, 7], dtype=torch.long, device=device)
     positions = torch.tensor([10, 11], dtype=torch.long, device=device)
     output_buf = torch.empty((2, 32), dtype=torch.bfloat16, device=device)

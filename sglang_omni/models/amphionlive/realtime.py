@@ -26,7 +26,10 @@ from sglang_omni.models.amphionlive.spec import (
     OUTPUT_SAMPLE_RATE_HZ,
     PCM16_BYTES_PER_SAMPLE,
 )
-from sglang_omni.models.amphionlive.talker_utils import high_quality_resample
+from sglang_omni.models.amphionlive.talker_utils import (
+    VOICE_FILENAME_SUFFIXES,
+    high_quality_resample,
+)
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
     OutputChunk,
@@ -60,12 +63,6 @@ DEFAULT_PACKAGED_VOICES: tuple[str, ...] = (
     "sohee",
     "vivian",
 )
-VOICE_FILENAME_SUFFIXES: tuple[str, ...] = (
-    "_en_ref_16k",
-    "_zh_ref_16k",
-    "_ref_16k",
-    "_ref",
-)
 TALKER_SPEAKING_CONTROL_TYPE = "amphionlive.talker_speaking"
 AMPHIONLIVE_MAX_OUTPUT_CHUNKS = 1024
 AMPHIONLIVE_MAX_OUTPUT_BYTES = 32 * 1024 * 1024
@@ -75,7 +72,7 @@ NATIVE_TERMINAL_CUT: tuple[ResponseStatus, str] = ("incomplete", "max_output_tok
 
 def native_terminal_for_reason(raw_reason: str | None) -> tuple[ResponseStatus, str]:
     """Map an AmphionLive internal reply done reason to a native realtime terminal."""
-    if raw_reason == "yield":
+    if raw_reason in ("yield", "max_patches", "eos_drain_timeout"):
         return NATIVE_TERMINAL_CUT
     else:
         return NATIVE_TERMINAL_COMPLETED
@@ -340,7 +337,7 @@ def parse_amphionlive_output_chunk(
 def strip_voice_suffix(stem: str) -> str:
     for suffix in VOICE_FILENAME_SUFFIXES:
         if stem.endswith(suffix):
-            return stem[: -len(suffix)]
+            return stem.removesuffix(suffix)
         else:
             pass
     return stem
@@ -650,7 +647,7 @@ class TalkerSpeakingFeedbackState:
         self.observed_reply_id = frame_output.reply_id
         self.observed_frame_index = frame_output.frame_index
 
-    def build_pending_control_chunk(self) -> TimedChunk | None:
+    def build_pending_control_chunk(self) -> tuple[TimedChunk, bool, int | None] | None:
         speaking_changed = self.observed_speaking != self.synced_speaking
         reply_changed = (
             self.observed_speaking and self.observed_reply_id != self.synced_reply_id
@@ -673,11 +670,11 @@ class TalkerSpeakingFeedbackState:
             eos=False,
         )
         self.control_seq += 1
-        return chunk
+        return chunk, self.observed_speaking, self.observed_reply_id
 
-    def mark_synced(self) -> None:
-        self.synced_speaking = self.observed_speaking
-        self.synced_reply_id = self.observed_reply_id
+    def mark_synced(self, speaking: bool, reply_id: int | None) -> None:
+        self.synced_speaking = speaking
+        self.synced_reply_id = reply_id
 
 
 async def sync_talker_speaking_to_thinker(
@@ -686,18 +683,19 @@ async def sync_talker_speaking_to_thinker(
     feedback_state: TalkerSpeakingFeedbackState,
 ) -> None:
     """Forward Stage 2 talker speaking transitions to Stage 1 Thinker before the next frame."""
-    control_chunk = feedback_state.build_pending_control_chunk()
-    if control_chunk is None:
+    pending_control = feedback_state.build_pending_control_chunk()
+    if pending_control is None:
         return
     else:
         pass
+    control_chunk, speaking, reply_id = pending_control
     await client.control_session(
         session_identity,
         control_chunk,
         stages=[THINKER_STAGE],
         should_preempt=False,
     )
-    feedback_state.mark_synced()
+    feedback_state.mark_synced(speaking, reply_id)
 
 
 class AmphionLiveControlProxyClient:
@@ -713,18 +711,12 @@ class AmphionLiveControlProxyClient:
         self,
         request: OmniRequest,
         *,
-        stages: list[str] | None = None,
         limits: SessionLimits | None = None,
         session_id: str | None = None,
     ) -> SessionIdentity:
-        if stages is not None:
-            session_identity = await self.client.open_session(
-                request, stages=stages, limits=limits, session_id=session_id
-            )
-        else:
-            session_identity = await self.client.open_session(
-                request, limits=limits, session_id=session_id
-            )
+        session_identity = await self.client.open_session(
+            request, limits=limits, session_id=session_id
+        )
         self.feedback_by_session[session_identity] = TalkerSpeakingFeedbackState()
         return session_identity
 
@@ -743,15 +735,12 @@ class AmphionLiveControlProxyClient:
             )
         else:
             pass
-        if ready_timestamp_ns is not None or ready_run_id is not None:
-            return await self.client.append_session(
-                session_identity,
-                chunk,
-                ready_timestamp_ns=ready_timestamp_ns,
-                ready_run_id=ready_run_id,
-            )
-        else:
-            return await self.client.append_session(session_identity, chunk)
+        return await self.client.append_session(
+            session_identity,
+            chunk,
+            ready_timestamp_ns=ready_timestamp_ns,
+            ready_run_id=ready_run_id,
+        )
 
     async def session_outputs(
         self, session_identity: SessionIdentity

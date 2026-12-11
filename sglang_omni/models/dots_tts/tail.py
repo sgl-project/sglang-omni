@@ -27,10 +27,11 @@ from dots_tts.modules.backbone.layers import RotaryEmbedding, rotate_half
 
 logger = logging.getLogger(__name__)
 
-_TAIL_SDPA_BACKENDS = [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
-_GRAPH_BATCH_BUCKETS = (1, 2, 4, 8, 16)
-_GRAPH_CONTEXT_PATCH_BUCKETS = (16, 32, 64, 128)
-_TAIL_STEP_LOG_INTERVAL = 50
+TAIL_SDPA_BACKENDS = [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
+GRAPH_BATCH_BUCKETS = (1, 2, 4, 8, 16)
+GRAPH_CONTEXT_PATCH_BUCKETS = (16, 32, 64, 128)
+TAIL_STEP_LOG_INTERVAL = 50
+DEFAULT_GUIDANCE_SCALE = 1.0
 
 
 def attention_context(device: torch.device) -> AbstractContextManager[None]:
@@ -38,7 +39,7 @@ def attention_context(device: torch.device) -> AbstractContextManager[None]:
     if current_platform.is_npu() and device.type == current_platform.device_type:
         return nullcontext()
     else:
-        return sdpa_kernel(_TAIL_SDPA_BACKENDS)
+        return sdpa_kernel(TAIL_SDPA_BACKENDS)
 
 
 def rotary_forward(module: RotaryEmbedding, positions: torch.Tensor) -> torch.Tensor:
@@ -60,9 +61,7 @@ def project_attention(
     attn_mask: torch.Tensor | None = None,
     is_causal: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """``dots_tts.modules.backbone.inference_utils.project_attention`` variant
-    that writes K/V into a preallocated scratch buffer and attends over the
-    truncated view instead of the full-width cache."""
+    """Attend over the active prefix of a preallocated key/value buffer."""
     batch, seq_len, _ = value.shape
     qkv = attn.qkv_proj(value).view(batch, seq_len, 3, num_heads, head_dim)
     query, key, item = qkv.permute(2, 0, 3, 1, 4)
@@ -103,11 +102,7 @@ def project_attention(
 
 
 class AutocastFusedDiT(FusedAdaLNDiT):
-    """Upstream fused DiT plus an autocast-safe fused-modulation entry point.
-
-    ``build_mods`` runs the fp32 timestep embedding under autocast so bf16
-    weights accept it outside the solver's own autocast scope.
-    """
+    """Compute timestep embeddings under autocast for bfloat16 weights."""
 
     def build_mods(
         self,
@@ -200,7 +195,7 @@ class DotsTtsTailSpec:
     latent_dim: int
     fm_hidden_size: int
     mode: Literal["meanflow", "flow_matching"] = "meanflow"
-    guidance_scale: float = 1.0
+    guidance_scale: float = DEFAULT_GUIDANCE_SCALE
     dit_patch_capacity: int | None = None
 
     def __post_init__(self) -> None:
@@ -418,11 +413,7 @@ def batched_causal_update_mask(
     prev_len: int,
     current_len: int,
 ) -> torch.Tensor:
-    """Mask a fresh query block appended after variable-length cached rows.
-
-    Per-row (``valid_persistent`` tensor) form of
-    ``dots_tts.modules.backbone.inference_utils.build_causal_update_mask``.
-    """
+    """Mask a fresh query block appended after variable-length cached rows."""
     q_len = int(prev_len) + int(current_len)
     device = valid_persistent.device
     total_kv = int(capacity_tokens) + q_len
@@ -438,8 +429,7 @@ def batched_causal_update_mask(
 def rotary_cos_sin(
     rotary: RotaryEmbedding, starts: torch.Tensor, length: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per-slot-start form of
-    ``dots_tts.modules.backbone.inference_utils.build_rotary_cos_sin``."""
+    """Build rotary angles from per-slot start positions."""
     offsets = torch.arange(length, device=starts.device, dtype=torch.float32)
     embedding = rotary(starts.reshape(-1, 1).float() + offsets)
     return embedding.cos(), embedding.sin()
@@ -567,27 +557,16 @@ class DotsTtsAcousticTail:
             free_bytes, total_bytes = device_module.mem_get_info(self.device)
         else:
             pass
+        device_memory = (
+            f" device_free={gib(free_bytes):.2f} GiB device_total={gib(total_bytes):.2f} GiB"
+            if free_bytes is not None and total_bytes is not None
+            else ""
+        )
         logger.info(
-            "dots.tts acoustic pools (estimate): slots=%d nfe=%d patch_capacity=%d "
-            "dtype=%s total=%.2f GiB "
-            "(dit_kv=%.2f encoder_kv=%.2f scratch=%.2f aux=%.2f)%s",
-            estimate.num_slots,
-            estimate.nfe,
-            estimate.patch_capacity,
-            estimate.dtype,
-            gib(estimate.total_bytes),
-            gib(estimate.dit_kv_bytes),
-            gib(estimate.encoder_kv_bytes),
-            gib(estimate.scratch_bytes),
-            gib(estimate.aux_bytes),
-            (
-                ""
-                if free_bytes is None or total_bytes is None
-                else (
-                    f" device_free={gib(free_bytes):.2f} GiB "
-                    f"device_total={gib(total_bytes):.2f} GiB"
-                )
-            ),
+            f"dots.tts acoustic pools (estimate): slots={estimate.num_slots} nfe={estimate.nfe} "
+            f"patch_capacity={estimate.patch_capacity} dtype={estimate.dtype} total={gib(estimate.total_bytes):.2f} GiB "
+            f"(dit_kv={gib(estimate.dit_kv_bytes):.2f} encoder_kv={gib(estimate.encoder_kv_bytes):.2f} "
+            f"scratch={gib(estimate.scratch_bytes):.2f} aux={gib(estimate.aux_bytes):.2f}){device_memory}"
         )
         validate_acoustic_pool_memory(estimate, device=self.device)
 
@@ -656,19 +635,13 @@ class DotsTtsAcousticTail:
         allocated = sum(int(tensor.nbytes) for tensor in pool_tensors)
         if allocated != estimate.total_bytes:
             logger.warning(
-                "dots.tts acoustic pool nbytes mismatch: estimated=%d allocated=%d",
-                estimate.total_bytes,
-                allocated,
+                f"dots.tts acoustic pool nbytes mismatch: estimated={estimate.total_bytes} allocated={allocated}"
             )
         else:
             pass
         logger.info(
-            "dots.tts acoustic pools allocated: %.2f GiB across %d tensors "
-            "(slots=%d patch_capacity=%d)",
-            gib(allocated),
-            len(pool_tensors),
-            spec.num_slots,
-            spec.patch_capacity,
+            f"dots.tts acoustic pools allocated: {gib(allocated):.2f} GiB across {len(pool_tensors)} tensors "
+            f"(slots={spec.num_slots} patch_capacity={spec.patch_capacity})"
         )
 
     def acquire_slot(self) -> int:
@@ -695,10 +668,7 @@ class DotsTtsAcousticTail:
     def has_captured_graphs(self) -> bool:
         return bool(self.dit_graphs or self.encoder_graphs)
 
-    def log_graph_counters(self) -> None:
-        self._log_graph_counters(logging.INFO)
-
-    def _log_graph_counters(self, level: int) -> None:
+    def log_graph_counters(self, level: int = logging.INFO) -> None:
         # note (Dayuxiaoshui): the counters answer whether serving shapes hit
         # the captured buckets. Without captured graphs every step is a miss
         # by construction, so the line would only restate the eager backend.
@@ -708,30 +678,21 @@ class DotsTtsAcousticTail:
             pass
         logger.log(
             level,
-            "dots.tts tail graph counters: steps=%d %s_replays=%d "
-            "%s_misses=%d semantic_encoder_replays=%d "
-            "semantic_encoder_misses=%d",
-            self.tail_steps,
-            self.spec.mode,
-            self.graph_replays[self.spec.mode],
-            self.spec.mode,
-            self.graph_misses[self.spec.mode],
-            self.graph_replays["semantic_encoder"],
-            self.graph_misses["semantic_encoder"],
+            f"dots.tts tail graph counters: steps={self.tail_steps} "
+            f"{self.spec.mode}_replays={self.graph_replays[self.spec.mode]} "
+            f"{self.spec.mode}_misses={self.graph_misses[self.spec.mode]} "
+            f"semantic_encoder_replays={self.graph_replays['semantic_encoder']} "
+            f"semantic_encoder_misses={self.graph_misses['semantic_encoder']}",
         )
-
-    @property
-    def meanflow_graphs(self) -> dict[tuple[int, int], CapturedTailGraph]:
-        return self.dit_graphs
 
     def note_decode_cycle(self) -> None:
         # note (db-ol): one cycle is one batched sample and encode round, so
         # both graph counters are current when the periodic line fires.
         self.tail_steps += 1
-        if self.tail_steps % _TAIL_STEP_LOG_INTERVAL == 0:
+        if self.tail_steps % TAIL_STEP_LOG_INTERVAL == 0:
             # note (Dayuxiaoshui): at concurrency 16 this fires every ~5 s;
             # the shutdown line carries the totals at INFO.
-            self._log_graph_counters(logging.DEBUG)
+            self.log_graph_counters(logging.DEBUG)
         else:
             pass
 
@@ -1053,10 +1014,7 @@ class DotsTtsAcousticTail:
             latent = graph.output.clone()
             self.graph_replays[spec.mode] += 1
             if self.graph_replays[spec.mode] == 1:
-                logger.info(
-                    "dots.tts batched %s CUDA graph replay is active",
-                    spec.mode,
-                )
+                logger.info(f"dots.tts batched {spec.mode} CUDA graph replay is active")
             else:
                 pass
         if direct_kv:
@@ -1360,11 +1318,11 @@ class DotsTtsAcousticTail:
     @torch.no_grad()
     def capture_cuda_graphs(self) -> None:
         batch_buckets = tuple(
-            batch for batch in _GRAPH_BATCH_BUCKETS if batch <= self.spec.num_slots
+            batch for batch in GRAPH_BATCH_BUCKETS if batch <= self.spec.num_slots
         )
         encoder_context_buckets = tuple(
             patches
-            for patches in _GRAPH_CONTEXT_PATCH_BUCKETS
+            for patches in GRAPH_CONTEXT_PATCH_BUCKETS
             if patches < self.spec.patch_capacity
         )
         max_cached_patches = self.spec.dit_cache_tokens // self.spec.unit_len - 1
@@ -1375,7 +1333,7 @@ class DotsTtsAcousticTail:
         }
         if (
             self.spec.dit_patch_capacity is not None
-            and 0 < max_cached_patches < max(_GRAPH_CONTEXT_PATCH_BUCKETS)
+            and 0 < max_cached_patches < max(GRAPH_CONTEXT_PATCH_BUCKETS)
             and max_cached_patches < self.spec.patch_capacity
         ):
             dit_context_buckets.add(max_cached_patches)
@@ -1409,15 +1367,9 @@ class DotsTtsAcousticTail:
         current_stream.wait_stream(self.capture_stream)
         torch.cuda.synchronize(self.device)
         logger.info(
-            "dots.tts acoustic-tail CUDA graphs: %s=%d semantic_encoder=%d "
-            "batch_buckets=%s dit_context_patch_buckets=%s "
-            "encoder_context_patch_buckets=%s",
-            self.spec.mode,
-            len(self.dit_graphs),
-            len(self.encoder_graphs),
-            batch_buckets,
-            sorted(dit_context_buckets),
-            encoder_context_buckets,
+            f"dots.tts acoustic-tail CUDA graphs: {self.spec.mode}={len(self.dit_graphs)} "
+            f"semantic_encoder={len(self.encoder_graphs)} batch_buckets={batch_buckets} "
+            f"dit_context_patch_buckets={sorted(dit_context_buckets)} encoder_context_patch_buckets={encoder_context_buckets}"
         )
 
     def capture_graph(
@@ -1492,12 +1444,8 @@ class DotsTtsAcousticTail:
         except Exception as exc:
             graph.reset()
             logger.warning(
-                "dots.tts %s CUDA graph capture failed for batch=%d capacity=%d: "
-                "%s; using eager fallback",
-                kind,
-                batch_size,
-                capacity,
-                exc,
+                f"dots.tts {kind} CUDA graph capture failed for batch={batch_size} "
+                f"capacity={capacity}: {exc}; using eager fallback"
             )
 
     @property

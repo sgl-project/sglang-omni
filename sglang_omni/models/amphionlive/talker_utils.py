@@ -9,14 +9,22 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 import torch
 
-from sglang_omni.models.dots_tts.hf_config import resolve_dots_tts_checkpoint_paths
+from sglang_omni.models.amphionlive.spec import (
+    PCM16_BYTES_PER_SAMPLE,
+    DecodePresetSpec,
+    JsonObject,
+)
+from sglang_omni.models.dots_tts.hf_config import (
+    DotsTTSCheckpointPaths,
+    resolve_dots_tts_checkpoint_paths,
+)
 from sglang_omni.utils.audio import ResampleOptions, cached_resample
 
 TTS_INTERLEAVE_PREFIX = "[\u6d41\u5f0f\u8bed\u97f3\u5408\u6210]"
@@ -30,8 +38,18 @@ DEFAULT_SPEECH_DELAY_FRAMES = 2
 DEFAULT_SPEAKER_SCALE = 1.5
 DEFAULT_GUIDANCE_SCALE = 1.2
 DEFAULT_ODE_STEPS = 10
-DEFAULT_EOS_THRESHOLD = 0.8
+DEFAULT_EOS_THRESHOLD = DecodePresetSpec.eos_threshold
+PCM16_OUTPUT_SCALE = 32767.0
+PCM16_SAMPLE_BYTES = PCM16_BYTES_PER_SAMPLE
+PATCH_DURATION_MS = 160
 DEFAULT_INITIAL_SILENCE_PATCHES = 2
+VOICE_FILENAME_SUFFIXES: tuple[str, ...] = (
+    "_en_ref_16k",
+    "_zh_ref_16k",
+    "_ref_16k",
+    "_ref",
+    "",
+)
 VOICE_CLONE_MIN_SECONDS = 1.5
 VOICE_CLONE_MAX_SECONDS = 12.0
 VOICE_CLONE_MIN_RMS = 0.005
@@ -136,6 +154,63 @@ def high_quality_resample(
         )
 
 
+def waveform_to_pcm16_bytes(
+    waveform: torch.Tensor,
+    *,
+    source_sample_rate_hz: int,
+    target_sample_rate_hz: int,
+) -> bytes:
+    mono = waveform.reshape(-1).detach().float().cpu()
+    if mono.numel() == 0:
+        return b""
+    else:
+        pass
+    if source_sample_rate_hz != target_sample_rate_hz:
+        mono = high_quality_resample(
+            mono.unsqueeze(0), source_sample_rate_hz, target_sample_rate_hz
+        )[0]
+    else:
+        pass
+    clipped = mono.clamp(-1.0, 1.0).numpy()
+    return (clipped * PCM16_OUTPUT_SCALE).astype("<i2").tobytes()
+
+
+@dataclass(kw_only=True)
+class TalkerFrameInput:
+    """Per-frame payload arriving from Stage 1 Thinker."""
+
+    frame_index: int
+    eos: bool = False
+    reply_id: int | None = None
+    reply_started: bool = False
+    reply_forced: bool = False
+    speech_delay_frames: int = DEFAULT_SPEECH_DELAY_FRAMES
+    reply_text_delta: str = ""
+    reply_text: str = ""
+    reply_finished: bool = False
+    reply_done_reason: str | None = None
+    previous_reply_finished: bool = False
+    previous_reply_id: int | None = None
+    previous_reply_text: str = ""
+    previous_reply_done_reason: str | None = None
+    yield_fired: bool = False
+    yield_prob: float = 0.0
+    tool_calls: list[JsonObject] = field(default_factory=list)
+    upstream_micro_timings: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass(kw_only=True)
+class TalkerStepOutput:
+    """Audio patches, reply lifecycle status, and micro timings emitted by TalkerBackend."""
+
+    pcm_patches: list[bytes] = field(default_factory=list)
+    reply_done_reason: str | None = None
+    reply_done_reply_id: int | None = None
+    talker_speaking: bool = False
+    playout_end_frame: int | None = None
+    micro_timings: dict[str, float] = field(default_factory=dict)
+
+
 def load_talker_manifest_flags(
     manifest_path: Path | None,
 ) -> tuple[bool, int, str]:
@@ -170,10 +245,10 @@ def load_talker_manifest_flags(
         return use_number_words, speech_delay_frames, yield_token_text
 
 
-def resolve_amphionlive_talker_dir(
+def resolve_amphionlive_talker_assets(
     model_path: str | Path,
-) -> tuple[Path, Path | None, Path | None]:
-    """Return (talker_dir, voices_dir, manifest_path) of an exported AmphionLive bundle or a standalone dots.tts directory."""
+) -> tuple[Path, Path | None, Path | None, DotsTTSCheckpointPaths]:
+    """Locate the bundle and validate its checkpoint files."""
     root_dir = Path(model_path)
     if (root_dir / "talker" / "dots_base").is_dir():
         talker_dir = root_dir / "talker"
@@ -197,6 +272,15 @@ def resolve_amphionlive_talker_dir(
             raise FileNotFoundError(f"Missing required talker asset: {required_path}")
         else:
             pass
+    return talker_dir, voices_dir, manifest_path, paths
+
+
+def resolve_amphionlive_talker_dir(
+    model_path: str | Path,
+) -> tuple[Path, Path | None, Path | None]:
+    talker_dir, voices_dir, manifest_path, _ = resolve_amphionlive_talker_assets(
+        model_path
+    )
     return talker_dir, voices_dir, manifest_path
 
 
@@ -213,17 +297,19 @@ def resolve_voice_path(voice_name_or_path: str, voices_dir: Path | None) -> Path
     else:
         pass
     normalized = voice_name_or_path.strip().lower()
-    candidates = (
-        voices_dir / f"{normalized}_en_ref_16k.wav",
-        voices_dir / f"{normalized}_ref_16k.wav",
-        voices_dir / f"{normalized}.wav",
-        voices_dir / voice_name_or_path,
-    )
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-        else:
-            pass
+    for voice_stem in dict.fromkeys((normalized, voice_name_or_path.strip())):
+        for suffix in VOICE_FILENAME_SUFFIXES:
+            filename = f"{voice_stem}{suffix}.wav" if suffix else f"{voice_stem}.wav"
+            candidate = voices_dir / filename
+            if candidate.is_file():
+                return candidate
+            else:
+                pass
+    exact_path = voices_dir / voice_name_or_path
+    if exact_path.is_file():
+        return exact_path
+    else:
+        pass
     raise FileNotFoundError(f"Unknown voice {voice_name_or_path!r} in {voices_dir}")
 
 
@@ -418,21 +504,21 @@ def chinese_int_to_words(number: int) -> str:
     big_units = ("", "\u4e07", "\u4ebf", "\u4e07\u4ebf")
     unit_index = 0
     remaining = number
+    lower_chunk_needs_zero = False
     while remaining > 0:
         remaining, chunk = divmod(remaining, 10000)
         if chunk != 0:
             chunk_text = chinese_chunk_below_10k(chunk)
-            if parts and chunk < 1000:
-                chunk_text = "\u96f6" + chunk_text
+            if parts and lower_chunk_needs_zero:
+                parts.append("\u96f6")
             else:
                 pass
             parts.append(chunk_text + big_units[unit_index])
-        elif parts and not parts[-1].startswith("\u96f6"):
-            parts.append("\u96f6")
         else:
             pass
+        lower_chunk_needs_zero = chunk < 1000
         unit_index += 1
-    text = "".join(reversed(parts)).rstrip("\u96f6")
+    text = "".join(reversed(parts))
     if text.startswith("\u4e00\u5341"):
         return text[1:]
     else:
@@ -446,19 +532,22 @@ def chinese_number_to_words(raw_number: str, following_text: str) -> str:
     else:
         pass
     if len(whole) > 12 or (
-        len(whole) >= 7
+        len(whole) == 11
         and whole.startswith("1")
+        and whole[1] in "3456789"
         and not fraction
         and "," not in raw_number
     ):
         return "".join(ZH_DIGITS[int(char)] for char in whole)
     else:
         pass
-    if len(whole) < 16:
-        words = chinese_int_to_words(int(whole))
-    else:
-        words = "".join(ZH_DIGITS[int(char)] for char in whole)
-    if whole == "2" and not fraction and following_text[:1] in ZH_TWO_CLASSIFIERS:
+    words = chinese_int_to_words(int(whole))
+    if (
+        whole == "2"
+        and not fraction
+        and bool(following_text[:1])
+        and following_text[:1] in ZH_TWO_CLASSIFIERS
+    ):
         words = "\u4e24"
     else:
         pass

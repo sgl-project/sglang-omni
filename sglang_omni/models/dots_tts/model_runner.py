@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import torch
 from sglang.srt.managers.schedule_batch import FINISH_MATCHED_TOKEN, ScheduleBatch
+from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardBatch
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -17,33 +17,22 @@ from sglang_omni.models.dots_tts.request_builders import (
     DotsFlowResume,
     DotsTTSSGLangRequestData,
 )
+from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import (
     session_projected_prefill_rows,
 )
 from sglang_omni.scheduling.types import SchedulerRequest
 
-if TYPE_CHECKING:
-    from sglang.srt.managers.scheduler import GenerationBatchResult
-
-    from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
-else:
-    pass
-
 
 @dataclass
 class DotsFlowLaunchBuf:
-    """Acoustic-tail launch payload; finish is applied in _resolve_flow_finish."""
+    """Acoustic-tail launch payload; finish is applied in resolve_flow_finish."""
 
     data_rows: list[DotsTTSSGLangRequestData]
     steps: list[DotsFlowStep]
     batched: bool
     finished_flags: list[bool] | None = None
-
-
-def is_incremental_request(data: DotsTTSSGLangRequestData) -> bool:
-    """Whether the request is one continuation unit of a streaming session."""
-    return bool(getattr(data, "is_incremental_session", False))
 
 
 class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
@@ -59,25 +48,10 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         self.session_flow_states: dict[str, DotsFlowState] = {}
         self.session_patch_counts: dict[str, int] = {}
 
-    def session_flow_store(self) -> dict[str, DotsFlowState]:
-        # note (yutong): runners built through object.__new__ skip __init__.
-        if not hasattr(self, "session_flow_states"):
-            self.session_flow_states = {}
-        else:
-            pass
-        return self.session_flow_states
-
-    def session_patch_count_store(self) -> dict[str, int]:
-        if not hasattr(self, "session_patch_counts"):
-            self.session_patch_counts = {}
-        else:
-            pass
-        return self.session_patch_counts
-
     def release_session(self, session_id: str) -> None:
         """Release the flow slot a streaming session keeps across its units."""
-        flow_state = self.session_flow_store().pop(session_id, None)
-        self.session_patch_count_store().pop(session_id, None)
+        flow_state = self.session_flow_states.pop(session_id, None)
+        self.session_patch_counts.pop(session_id, None)
         if flow_state is not None:
             self.model.flow.release_request(flow_state)
         else:
@@ -89,7 +63,6 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        del schedule_batch
         if not requests:
             return
         else:
@@ -101,10 +74,8 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         try:
             for row_index, request in enumerate(requests):
                 data: DotsTTSSGLangRequestData = request.data
-                if is_incremental_request(data):
-                    flow_store = self.session_flow_store()
-                    patch_counts = self.session_patch_count_store()
-                    flow_state = flow_store.get(data.session_id)
+                if data.is_incremental_session:
+                    flow_state = self.session_flow_states.get(data.session_id)
                     if flow_state is None:
                         flow_state, _ = self.model.flow.new_request(
                             max_audio_patch_count=int(data.max_audio_patches),
@@ -113,24 +84,19 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                             speaker_scale=data.state.speaker_scale,
                             rng=data.state.seed,
                         )
-                        flow_store[data.session_id] = flow_state
+                        self.session_flow_states[data.session_id] = flow_state
                         created_sessions.add(data.session_id)
                     else:
                         pass
-                    patch_counts.setdefault(data.session_id, 0)
                     data.flow_state = flow_state
-                    data.session_patch_index = patch_counts[data.session_id]
+                    data.session_patch_index = self.session_patch_counts.setdefault(
+                        data.session_id, 0
+                    )
                     self.request_data[request.request_id] = data
                     materialized.append((request.request_id, data))
                     device = forward_batch.input_ids.device
-                    prefix_lens = getattr(forward_batch, "extend_prefix_lens_cpu", None)
-                    extend_lens = getattr(forward_batch, "extend_seq_lens_cpu", None)
-                    if prefix_lens is not None and extend_lens is not None:
-                        prefix_len = int(prefix_lens[row_index])
-                        extend_len = int(extend_lens[row_index])
-                    else:
-                        prefix_len = int(data.req.prefix_len)
-                        extend_len = int(data.req.extend_len)
+                    prefix_len = forward_batch.extend_prefix_lens_cpu[row_index]
+                    extend_len = forward_batch.extend_seq_lens_cpu[row_index]
                     embed_tokens = self.model.get_input_embeddings()
                     embed_dtype = next(self.model.parameters()).dtype
                     if data.session_embedding_spans:
@@ -226,7 +192,7 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         except BaseException:
             for request_id, data in materialized:
                 self.request_data.pop(request_id, None)
-                if not is_incremental_request(data):
+                if not data.is_incremental_session:
                     self.clear_request_data(data)
                 elif data.session_id in created_sessions:
                     self.release_session(data.session_id)
@@ -276,17 +242,11 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
     def requested_capture_hidden_mode_prefill(
         self, schedule_batch: ScheduleBatch | None, requests: list[SchedulerRequest]
     ) -> CaptureHiddenMode:
-        del schedule_batch, requests
-        from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode
-
         return CaptureHiddenMode.FULL
 
     def requested_capture_hidden_mode_decode(
         self, schedule_batch: ScheduleBatch | None, requests: list[SchedulerRequest]
     ) -> CaptureHiddenMode:
-        del schedule_batch, requests
-        from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode
-
         # note (luojiaxuan): decode runs one token per request, so FULL and LAST return the same
         # rows. The decode CUDA graph is captured with FULL (via
         # enable_return_hidden_states) and load_batch raises when a batch requests
@@ -304,7 +264,7 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        if bool(getattr(schedule_batch, "is_prefill_only", False)):
+        if schedule_batch is not None and schedule_batch.is_prefill_only:
             return
         else:
             pass
@@ -321,20 +281,19 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             )
         else:
             pass
-        incremental = [is_incremental_request(request.data) for request in requests]
+        incremental = [request.data.is_incremental_session for request in requests]
         if any(incremental) and not all(incremental):
-            raise RuntimeError(
+            raise ValueError(
                 "dots.tts cannot batch session units with standalone requests"
             )
         else:
             pass
-        extend_lens = getattr(forward_batch, "extend_seq_lens_cpu", None)
         offset = 0
         last_hidden: list[torch.Tensor] = []
         for row_index, request in enumerate(requests):
             data: DotsTTSSGLangRequestData = request.data
-            if incremental[row_index] and extend_lens is not None:
-                length = int(extend_lens[row_index])
+            if incremental[row_index]:
+                length = forward_batch.extend_seq_lens_cpu[row_index]
             else:
                 length = data.req.extend_len
             request_hidden = hidden[offset : offset + length].unsqueeze(0)
@@ -394,7 +353,6 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         forward_batch: ForwardBatch | None,
         requests: list[SchedulerRequest],
     ) -> DotsFlowLaunchBuf | None:
-        del forward_batch
         if not requests:
             return None
         else:
@@ -408,17 +366,15 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             )
         else:
             pass
-        if is_incremental_request(requests[0].data):
-            if not all(is_incremental_request(request.data) for request in requests):
-                raise RuntimeError(
-                    "dots.tts cannot batch session units with standalone requests"
-                )
-            else:
-                pass
+        is_session_flags = [request.data.is_incremental_session for request in requests]
+        if any(is_session_flags) and not all(is_session_flags):
+            raise ValueError(
+                "dots.tts cannot batch session units with standalone requests"
+            )
+        elif all(is_session_flags):
             return self.launch_incremental_flow_batch(result, requests, hidden)
         else:
-            pass
-        return self.launch_flow_batch(result, requests, hidden, append_hidden=True)
+            return self.launch_flow_batch(result, requests, hidden, append_hidden=True)
 
     def post_decode_resolve(
         self,
@@ -484,34 +440,36 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             request.data for request in requests
         ]
         flow = self.model.flow
-        eos_weight_dtype = next(flow.eos_proj.parameters()).dtype
-        probabilities = (
-            flow.eos_proj(hidden.to(dtype=eos_weight_dtype))
-            .float()
-            .softmax(dim=-1)[:, 1]
-        )
-        eos_prob_values = [
-            float(value) for value in probabilities.detach().cpu().tolist()
-        ]
-        slots = [data.flow_state.slot for data in data_rows]
-        if any(slot is None for slot in slots):
-            raise RuntimeError("dots.tts session unit is missing its tail slot")
+        if any(data.check_eos for data in data_rows):
+            eos_weight_dtype = next(flow.eos_proj.parameters()).dtype
+            probabilities = (
+                flow.eos_proj(hidden.to(dtype=eos_weight_dtype))
+                .float()
+                .softmax(dim=-1)[:, 1]
+            )
+            eos_probabilities = probabilities.detach().cpu().tolist()
+            finished_flags = [
+                data.check_eos and probability > data.state.eos_threshold
+                for data, probability in zip(data_rows, eos_probabilities, strict=True)
+            ]
         else:
-            pass
-        if all(bool(data.pending_noise_patches) for data in data_rows):
-            noise_patches = torch.stack(
-                [data.pending_noise_patches.popleft() for data in data_rows]
-            ).to(device=hidden.device)
-        else:
-            noise_patches = None
+            finished_flags = [False] * len(data_rows)
+        slots: list[int] = []
+        for data in data_rows:
+            if (
+                data.flow_state is None
+                or isinstance(data.flow_state, DotsFlowResume)
+                or data.flow_state.slot is None
+            ):
+                raise RuntimeError("dots.tts session unit is missing its tail slot")
+            else:
+                slots.append(data.flow_state.slot)
         raw_patches = flow.sample_patches(
             slots,
             hidden_states=hidden,
-            noise_patches=noise_patches,
             guidance_scales=[data.state.guidance_scale for data in data_rows],
         )
         accepted_rows: list[torch.Tensor] = []
-        preroll_flags: list[bool] = []
         for i, data in enumerate(data_rows):
             if not data.check_eos and data.session_patch_index < len(
                 data.preroll_patches
@@ -521,10 +479,8 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                     .to(raw_patches[i])
                     .reshape_as(raw_patches[i])
                 )
-                preroll_flags.append(True)
             else:
                 accepted_rows.append(raw_patches[i])
-                preroll_flags.append(False)
         accepted_patches = torch.stack(accepted_rows)
         denorm_patches, feedback_embeddings = flow.commit_patches(
             slots, accepted_patches
@@ -533,9 +489,7 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             flow.tail.note_decode_cycle()
         else:
             pass
-        patch_counts = self.session_patch_count_store()
         next_token_ids: list[int] = []
-        finished_flags: list[bool] = []
         for i, data in enumerate(data_rows):
             feedback_row = (
                 feedback_embeddings[i]
@@ -553,21 +507,9 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             data.decoded_latent_patches.append(denorm_patch)
             data.latent_patches.append(denorm_patch)
             data.latest_latent_patch = denorm_patch
-            data.latest_patch_is_preroll = preroll_flags[i]
-            data.emitted_preroll_flags.append(preroll_flags[i])
-            if data.record_raw_latents:
-                data.raw_latent_patches.append(raw_patches[i : i + 1].detach())
-            else:
-                pass
             data.session_patch_index += 1
-            patch_counts[data.session_id] = data.session_patch_index
-            eos_probability = eos_prob_values[i]
-            data.eos_probs.append(eos_probability)
+            self.session_patch_counts[data.session_id] = data.session_patch_index
             next_token_ids.append(data.control_token_id)
-            finished_flags.append(
-                bool(data.check_eos)
-                and eos_probability > float(data.state.eos_threshold)
-            )
         result.next_token_ids = torch.tensor(
             next_token_ids,
             dtype=torch.long,
@@ -613,12 +555,11 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
 
     @staticmethod
     def hidden_states(result: GenerationBatchResult | None) -> torch.Tensor:
-        logits_output = getattr(result, "logits_output", None)
-        hidden = getattr(logits_output, "hidden_states", None)
-        if hidden is None:
-            hidden = getattr(result, "hidden_states", None)
-        else:
-            pass
+        hidden = (
+            result.logits_output.hidden_states
+            if result is not None and result.logits_output is not None
+            else None
+        )
         if not isinstance(hidden, torch.Tensor):
             raise RuntimeError("dots.tts SGLang forward did not return hidden states")
         else:
@@ -629,10 +570,10 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         self, request_id: str, req_data: DotsTTSSGLangRequestData
     ) -> None:
         self.request_data.pop(request_id, None)
-        if is_incremental_request(req_data):
+        if req_data.is_incremental_session:
             req_data.pending_feedback_queue.clear()
             # note (yutong): a non-final unit keeps the session slot for the next unit.
-            if req_data.eos_reached or req_data.release_flow_on_finish:
+            if req_data.eos_reached:
                 self.release_session(req_data.session_id)
                 req_data.flow_state = None
             else:
@@ -642,7 +583,7 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
 
     def reset_request(self, request_id: str) -> None:
         req_data = self.request_data.pop(request_id, None)
-        if req_data is not None and is_incremental_request(req_data):
+        if req_data is not None and req_data.is_incremental_session:
             req_data.pending_feedback_queue.clear()
             self.release_session(req_data.session_id)
             req_data.flow_state = None
@@ -654,7 +595,7 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
     def release_retracted_flow_states(self) -> None:
         for req_data in self.request_data.values():
             if (
-                not is_incremental_request(req_data)
+                not req_data.is_incremental_session
                 and req_data.flow_state is not None
                 and not isinstance(req_data.flow_state, DotsFlowResume)
                 and req_data.req.is_retracted

@@ -303,13 +303,12 @@ def percentile_ms(samples: deque[float], quantile: float) -> float:
 def build_wire_messages_for_frame(
     frame_output: AmphionLiveFrameOutput,
     session_state: AmphionLiveSessionState,
-) -> tuple[list[dict[str, JsonValue]], list[bytes]]:
-    """Translate one AmphionLiveFrameOutput into AmphionLive WS JSON events and PCM16 patches."""
-    json_events: list[dict[str, JsonValue]] = []
-    binary_patches: list[bytes] = []
+) -> list[dict[str, JsonValue] | bytes]:
+    """Return JSON events and PCM16 patches in wire order for one frame."""
+    wire_messages: list[dict[str, JsonValue] | bytes] = []
 
     if frame_output.previous_reply_finished:
-        json_events.append(
+        wire_messages.append(
             {
                 "type": "reply.done",
                 "frame": frame_output.frame_index,
@@ -332,7 +331,7 @@ def build_wire_messages_for_frame(
             started_event["forced"] = True
         else:
             pass
-        json_events.append(started_event)
+        wire_messages.append(started_event)
         session_state.is_speaking = True
         session_state.active_reply_text = ""
     else:
@@ -340,7 +339,7 @@ def build_wire_messages_for_frame(
 
     if frame_output.text_delta:
         session_state.active_reply_text += frame_output.text_delta
-        json_events.append(
+        wire_messages.append(
             {
                 "type": "reply.text",
                 "frame": frame_output.frame_index,
@@ -350,15 +349,14 @@ def build_wire_messages_for_frame(
     else:
         pass
 
-    for patch_bytes in frame_output.pcm_patches:
-        binary_patches.append(patch_bytes)
+    wire_messages.extend(frame_output.pcm_patches)
 
     for tool_call in frame_output.tool_calls:
         tool_arguments: dict[str, JsonValue] = {
             argument_name: argument_value
             for argument_name, argument_value in tool_call.arguments.items()
         }
-        json_events.append(
+        wire_messages.append(
             {
                 "type": "tool_call",
                 "frame": frame_output.frame_index,
@@ -369,7 +367,7 @@ def build_wire_messages_for_frame(
         )
 
     if frame_output.yield_fired:
-        json_events.append(
+        wire_messages.append(
             {
                 "type": "yield",
                 "frame": frame_output.frame_index,
@@ -377,7 +375,7 @@ def build_wire_messages_for_frame(
             }
         )
         if frame_output.reply_finished or session_state.is_speaking:
-            json_events.append(
+            wire_messages.append(
                 {
                     "type": "reply.done",
                     "frame": frame_output.frame_index,
@@ -390,7 +388,7 @@ def build_wire_messages_for_frame(
         else:
             pass
     elif frame_output.reply_finished:
-        json_events.append(
+        wire_messages.append(
             {
                 "type": "reply.done",
                 "frame": frame_output.frame_index,
@@ -403,7 +401,7 @@ def build_wire_messages_for_frame(
     else:
         pass
 
-    return json_events, binary_patches
+    return wire_messages
 
 
 def is_websocket_connected(websocket: WebSocket) -> bool:
@@ -622,7 +620,13 @@ class AmphionLiveWebSocketAdapter:
         session_identity: SessionIdentity | None = None
 
         try:
-            opening_frame = await websocket.receive()
+            try:
+                opening_frame = await asyncio.wait_for(
+                    websocket.receive(), timeout=self.session_limits.operation_timeout_s
+                )
+            except asyncio.TimeoutError:
+                await self.send_error(websocket, "Timed out waiting for session.start")
+                return
             if opening_frame["type"] == "websocket.disconnect":
                 return
             elif opening_frame.get("text") is None:
@@ -742,15 +746,7 @@ class AmphionLiveWebSocketAdapter:
 
                     raw_bytes = incoming.get("bytes")
                     if raw_bytes is not None:
-                        even_length = (
-                            len(raw_bytes)
-                            // PCM16_BYTES_PER_SAMPLE
-                            * PCM16_BYTES_PER_SAMPLE
-                        )
-                        if even_length > 0:
-                            pcm_buffer.extend(raw_bytes[:even_length])
-                        else:
-                            pass
+                        pcm_buffer.extend(raw_bytes)
                         now_s = time.monotonic()
                         while len(pcm_buffer) >= FRAME_BYTES:
                             frame_bytes = bytes(pcm_buffer[:FRAME_BYTES])
@@ -805,7 +801,11 @@ class AmphionLiveWebSocketAdapter:
                             )
                         elif message_type == "session.end":
                             now_s = time.monotonic()
-                            if pcm_buffer:
+                            if len(pcm_buffer) % PCM16_BYTES_PER_SAMPLE != 0:
+                                raise ValueError(
+                                    "Trailing incomplete PCM16 sample at session.end"
+                                )
+                            elif pcm_buffer:
                                 padded_bytes = bytes(pcm_buffer) + bytes(
                                     FRAME_BYTES - len(pcm_buffer)
                                 )
@@ -848,16 +848,16 @@ class AmphionLiveWebSocketAdapter:
                     else:
                         frame_output = parse_amphionlive_output_chunk(output_chunk)
                         session_state.talker_feedback.observe(frame_output)
-                        json_events, binary_patches = build_wire_messages_for_frame(
+                        for wire_message in build_wire_messages_for_frame(
                             frame_output, session_state
-                        )
-                        for event in json_events:
-                            await self.send_json(websocket, event)
-                        for patch_bytes in binary_patches:
-                            if is_websocket_connected(websocket):
-                                await websocket.send_bytes(patch_bytes)
+                        ):
+                            if isinstance(wire_message, bytes):
+                                if is_websocket_connected(websocket):
+                                    await websocket.send_bytes(wire_message)
+                                else:
+                                    pass
                             else:
-                                pass
+                                await self.send_json(websocket, wire_message)
                 if not is_closing:
                     raise RuntimeError("session output stream closed unexpectedly")
                 else:

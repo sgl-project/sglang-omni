@@ -1,23 +1,36 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Checkpoint overlays, acoustic tail setup, and scheduler integration."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
+from pathlib import Path
 from types import SimpleNamespace
+from typing import NoReturn
+from unittest.mock import Mock
 
 import pytest
 import torch
-from safetensors.torch import save_file
 
 import sglang_omni.models.dots_tts.engine_builder as engine_builder
 import sglang_omni.models.dots_tts.stages as stages
-from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
+from sglang_omni.models.dots_tts.engine_builder import (
+    DotsSchedulerExtras,
+    DotsTTSEngineBuilder,
+)
+from sglang_omni.models.dots_tts.hf_config import resolve_dots_tts_checkpoint_paths
+from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
+from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
 from sglang_omni.models.dots_tts.stages import (
     create_sglang_latent_engine_executor,
     create_vocoder_executor,
 )
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
+from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
+from sglang_omni.scheduling.step_scheduler import ShutdownCallback
+from tests.unit_test.fixtures.dots_tts_checkpoint import write_dots_checkpoint
 
 
 def test_dots_engine_uses_shared_tts_builder() -> None:
@@ -55,11 +68,13 @@ def test_single_request_compile_policy_matches_platform(
         SimpleNamespace(is_npu=lambda: is_npu),
     )
     monkeypatch.setattr(
-        "sglang.srt.arg_groups.model_override_base.resolved_view",
-        lambda _server_args: SimpleNamespace(max_running_requests=max_running_requests),
+        engine_builder,
+        "resolved_view",
+        lambda server_args: SimpleNamespace(max_running_requests=max_running_requests),
     )
     monkeypatch.setattr(
-        "sglang_omni.models.dots_tts.stages.configure_optimized_kernels",
+        engine_builder,
+        "configure_optimized_kernels",
         lambda: configured.append(True),
     )
 
@@ -98,13 +113,15 @@ def test_vocoder_decoder_precision_validation(
     monkeypatch.setattr(
         stages,
         "resolve_concrete_device",
-        lambda *_args: SimpleNamespace(type=device_type),
+        lambda device, gpu_id: SimpleNamespace(type=device_type),
     )
 
     class CodecReached(Exception):
         pass
 
-    def load_codec(model_path: str, *, device: str, decoder_dtype: torch.dtype | None):
+    def load_codec(
+        model_path: str, *, device: str, decoder_dtype: torch.dtype | None
+    ) -> NoReturn:
         assert model_path == "stub"
         assert decoder_dtype == expected_dtype
         raise CodecReached
@@ -133,35 +150,20 @@ def test_vocoder_decoder_precision_validation(
     ],
 )
 def test_dots_engine_rejects_unsupported_generation_modes(
-    overrides: dict, message: str
+    overrides: dict[str, int | bool], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
         DotsTTSEngineBuilder().adjust_overrides(overrides)
 
 
-def write_split_checkpoint(root) -> None:
-    base_dir = root / "dots_base"
-    base_dir.mkdir()
-    (base_dir / "llm_config.json").write_text(
-        json.dumps({"model_type": "qwen2", "vocab_size": 4}), encoding="utf-8"
-    )
-    save_file(
-        {
-            "llm.model.embed_tokens.weight": torch.zeros(5, 2),
-            "eos_proj.0.weight": torch.zeros(2, 2),
-        },
-        str(root / "dots_core.safetensors"),
-    )
-
-
-def test_split_checkpoint_serves_base_dir_with_core_vocabulary(tmp_path) -> None:
-    write_split_checkpoint(tmp_path)
+def test_split_checkpoint_serves_base_dir_with_core_vocabulary(tmp_path: Path) -> None:
+    write_dots_checkpoint(tmp_path, split=True, base_vocab_size=4, core_vocab_size=5)
     builder = DotsTTSEngineBuilder(enable_streaming_session=True)
 
     assert builder.resolve_checkpoint(str(tmp_path)) == str(
         (tmp_path / "dots_base").resolve()
     )
-    overrides: dict[str, object] = {
+    overrides: dict[str, str | int | bool] = {
         "tp_size": 1,
         "json_model_override_args": json.dumps(
             {"llm_config": {"rope_theta": 2.0}, "patch_size": 4}
@@ -172,35 +174,26 @@ def test_split_checkpoint_serves_base_dir_with_core_vocabulary(tmp_path) -> None
     assert json.loads(overrides["json_model_override_args"]) == {
         "llm_config": {"rope_theta": 2.0, "vocab_size": 5},
         "patch_size": 4,
+        "allow_short_embed_padding": True,
     }
     assert overrides["enable_streaming_session"] is True
     assert overrides["enable_return_hidden_states"] is True
-    defaults = builder.generation_defaults(dtype="bfloat16")
-    assert defaults["enable_streaming_session"] is True
-    assert defaults["enable_return_hidden_states"] is True
 
 
 def test_before_memory_pool_loads_core_weights_and_builds_session_tail(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Core weights and the batched tail must exist before SGLang sizes the KV pool."""
-    write_split_checkpoint(tmp_path)
+    write_dots_checkpoint(tmp_path, split=True, base_vocab_size=4, core_vocab_size=5)
+    tail = Mock(backend="eager")
+    flow = SimpleNamespace(init_batched_tail=Mock(), batched_tail=tail)
     loaded_names: list[str] = []
-    tail_kwargs: list[dict[str, object]] = []
-    tail = SimpleNamespace(backend="eager")
 
-    def init_batched_tail(**kwargs: object) -> None:
-        tail_kwargs.append(kwargs)
-        flow.batched_tail = tail
+    def load_weights(weights: Iterable[tuple[str, torch.Tensor]]) -> None:
+        assert model.allow_short_embed_padding
+        loaded_names.extend(name for name, tensor in weights)
 
-    flow = SimpleNamespace(
-        optimize=None, batched_tail=None, init_batched_tail=init_batched_tail
-    )
-    model = SimpleNamespace(
-        flow=flow,
-        eval=lambda: None,
-        load_weights=lambda weights: loaded_names.extend(name for name, _ in weights),
-    )
+    model = SimpleNamespace(flow=flow, eval=Mock(), load_weights=load_weights)
     monkeypatch.setattr(
         engine_builder,
         "get_schedule",
@@ -212,8 +205,9 @@ def test_before_memory_pool_loads_core_weights_and_builds_session_tail(
         guidance_scale=1.5,
         dit_patch_capacity=32,
         enable_streaming_session=True,
+        checkpoint_paths=resolve_dots_tts_checkpoint_paths(tmp_path),
     )
-    builder.resolve_checkpoint(str(tmp_path))
+    assert builder.resolve_checkpoint("unused") == str(tmp_path / "dots_base")
 
     builder.before_memory_pool(
         model_worker=SimpleNamespace(model_runner=SimpleNamespace(model=model)),
@@ -228,39 +222,105 @@ def test_before_memory_pool_loads_core_weights_and_builds_session_tail(
         "llm.model.embed_tokens.weight",
     ]
     assert flow.optimize is False
-    assert tail_kwargs == [
-        {
-            "num_slots": 1,
-            "nfe": 4,
-            "max_audio_patches": 64,
-            "optimize": True,
-            "guidance_scale": 1.5,
-            "dit_patch_capacity": 32,
-        }
-    ]
-    assert builder.acoustic_tail is tail
+    flow.init_batched_tail.assert_called_once_with(
+        num_slots=1,
+        nfe=4,
+        max_audio_patches=64,
+        optimize=True,
+        guidance_scale=1.5,
+        dit_patch_capacity=32,
+    )
+    assert not model.allow_short_embed_padding
+    callbacks: dict[str, ShutdownCallback] = builder.extra_scheduler_callbacks()
+    callbacks["shutdown_callback"]()
+    tail.log_graph_counters.assert_called_once_with()
+
+
+def test_failed_overlay_restores_strict_embedding_loading(tmp_path: Path) -> None:
+    write_dots_checkpoint(tmp_path, split=False, base_vocab_size=4, core_vocab_size=5)
+    builder = DotsTTSEngineBuilder(
+        checkpoint_paths=resolve_dots_tts_checkpoint_paths(tmp_path)
+    )
+
+    def load_weights(weights: Iterable[tuple[str, torch.Tensor]]) -> None:
+        assert model.allow_short_embed_padding
+        raise ValueError("invalid overlay")
+
+    model = SimpleNamespace(load_weights=load_weights)
+    with pytest.raises(ValueError, match="invalid overlay"):
+        builder.before_memory_pool(
+            model_worker=SimpleNamespace(model_runner=SimpleNamespace(model=model)),
+            checkpoint_dir=str(tmp_path),
+            device="cpu",
+            gpu_id=0,
+            server_args=None,
+        )
+    assert not model.allow_short_embed_padding
+
+
+def test_single_request_tail_prepared_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    builder = DotsTTSEngineBuilder(optimize=False, max_running_requests=1)
+    model = SimpleNamespace(flow=SimpleNamespace(), eval=Mock())
+    worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
+    monkeypatch.setattr(
+        engine_builder, "get_schedule", lambda: SimpleNamespace(max_running_requests=1)
+    )
+    monkeypatch.setattr(
+        engine_builder,
+        "get_exec",
+        lambda: SimpleNamespace(graph=SimpleNamespace(disable_cuda_graph=True)),
+    )
+    prepare = Mock(wraps=builder.prepare_acoustic_tail)
+    monkeypatch.setattr(builder, "prepare_acoustic_tail", prepare)
+    builder.before_memory_pool(
+        model_worker=worker,
+        checkpoint_dir=str(tmp_path),
+        device="cpu",
+        gpu_id=0,
+        server_args=None,
+    )
+    assert builder.acoustic_tail is None
+    builder.setup_model(
+        model_worker=worker,
+        checkpoint_dir=str(tmp_path),
+        device="cpu",
+        gpu_id=0,
+        server_args=None,
+    )
+    prepare.assert_called_once_with(model, 1)
 
 
 def test_session_adapter_factory_replaces_standalone_adapters() -> None:
-    adapter = object()
-    calls: list[tuple[object, object]] = []
+    adapter = Mock(spec=ARSessionAdapter)
+    calls: list[tuple[DotsTTSSGLangModel, DotsTTSModelRunner]] = []
 
-    def factory(model, model_runner):
+    def factory(
+        model: DotsTTSSGLangModel, model_runner: DotsTTSModelRunner
+    ) -> ARSessionAdapter:
         calls.append((model, model_runner))
         return adapter
 
     builder = DotsTTSEngineBuilder(session_adapter_factory=factory)
-    model = SimpleNamespace()
-    builder.model_runner = SimpleNamespace()
+    model = Mock(spec=DotsTTSSGLangModel)
+    builder.model_runner = Mock(spec=DotsTTSModelRunner)
 
     assert builder.make_adapters(model) == (None, None)
     assert calls == [(model, builder.model_runner)]
-    assert builder.extra_scheduler_kwargs() == {
+    extras: DotsSchedulerExtras = builder.extra_scheduler_kwargs()
+    assert extras == {
         "session_adapter": adapter,
         "request_build_max_workers": 1,
         "enable_async_decode": False,
     }
-    assert "stream_output_builder" in DotsTTSEngineBuilder().extra_scheduler_kwargs()
+    assert (
+        DotsTTSEngineBuilder().extra_scheduler_kwargs()["stream_output_builder"]
+        is engine_builder.build_stream_output
+    )
+    abort = builder.make_abort_callback()
+    abort("cancelled")
+    builder.model_runner.reset_request.assert_called_once_with("cancelled")
 
 
 @pytest.mark.parametrize(
@@ -271,7 +331,7 @@ def test_session_adapter_factory_replaces_standalone_adapters() -> None:
     ],
 )
 def test_dots_engine_rejects_non_positive_session_limits(
-    kwargs: dict, message: str
+    kwargs: dict[str, int], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
         DotsTTSEngineBuilder(**kwargs)

@@ -11,37 +11,66 @@ import multiprocessing
 import os
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
+from unittest.mock import MagicMock, Mock, patch
 
 import httpx
 import pytest
 import torch
 import torch.nn.functional as F
 
-from sglang_omni.models.amphionlive.spec import AMPHIONLIVE_OUTPUT_FORMAT
-from sglang_omni.models.amphionlive.talker import (
-    AmphionLiveVoiceCache,
-    AsyncTalkerBackend,
-    HttpFlashTtsSynthesizer,
-    NativeDotsTalkerBackend,
-    PluggableFlashTalkerBackend,
-    TalkerFrameInput,
-    TalkerHooks,
-    TalkerStepOutput,
+from sglang_omni.models.amphionlive import talker
+from sglang_omni.models.amphionlive.config import (
+    TALKER_STAGE,
+    AmphionLiveDecodeConfig,
+    AmphionLivePipelineConfig,
 )
+from sglang_omni.models.amphionlive.flash_talker import (
+    HttpFlashTtsSynthesizer,
+    PluggableFlashTalkerBackend,
+)
+from sglang_omni.models.amphionlive.spec import AMPHIONLIVE_OUTPUT_FORMAT, JsonObject
+from sglang_omni.models.amphionlive.talker import (
+    AmphionLiveDotsSessionAdapter,
+    AmphionLiveVoiceCache,
+    DotsUnitResult,
+    NativeDotsTalkerBackend,
+    TalkerHooks,
+    TalkerSessionScheduler,
+    create_talker_scheduler,
+    session_key_for,
+)
+from sglang_omni.models.amphionlive.talker_async import AsyncTalkerBackend
 from sglang_omni.models.amphionlive.talker_utils import (
     DOTS_SAMPLE_RATE_HZ,
+    PCM16_OUTPUT_SCALE,
     LeadSilenceTrimmer,
+    TalkerFrameInput,
+    TalkerStepOutput,
     spoken_number_words,
     stable_text_length,
 )
-from sglang_omni.models.dots_tts.codec import DotsReferenceEncoder
+from sglang_omni.models.dots_tts.codec import DotsAudioCodec, DotsReferenceEncoder
+from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
+from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
+from sglang_omni.models.dots_tts.request_builders import DotsTTSSGLangRequestData
 from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    SESSION_METADATA_KEY,
+    SessionIdentity,
+    SessionOperation,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import CONTROL, INTERRUPT
-from sglang_omni.scheduling.session import SessionContext, SessionScheduler
+from sglang_omni.scheduling.message import IncomingMessage
+from sglang_omni.scheduling.omni_scheduler import (
+    _FAILED_BATCH_RESULT as FAILED_BATCH_RESULT,
+)
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.session import SessionContext
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 logger = logging.getLogger(__name__)
@@ -291,9 +320,109 @@ def run_released_base_smoke_check(base_dir_raw: str) -> None:
         released_backend.shutdown()
 
 
+def check_seeded_acoustic_parity(backend: NativeDotsTalkerBackend) -> None:
+    """Replay the native reply's hidden rows on an independently seeded flow slot."""
+    seed = 1234
+    flow: DotsTTSFlowHead = backend.engine_model.flow
+    codec: DotsAudioCodec = backend.codec
+    hidden_rows: list[torch.Tensor] = []
+    sample_patches = flow.sample_patches
+
+    def record_hidden_rows(
+        slots: list[int],
+        *,
+        hidden_states: torch.Tensor,
+        noise_patches: torch.Tensor | None = None,
+        guidance_scales: list[float] | None = None,
+    ) -> torch.Tensor:
+        hidden_rows.append(hidden_states.detach().clone())
+        return sample_patches(
+            slots,
+            hidden_states=hidden_states,
+            noise_patches=noise_patches,
+            guidance_scales=guidance_scales,
+        )
+
+    backend.open_session("parity", "serena", None, seed=seed)
+    pcm_patches: list[bytes] = []
+    native_latents: list[torch.Tensor] = []
+    vocoder_step = backend.vocoder_pool.step
+
+    def record_vocoder_inputs(
+        slot_latents: dict[int, torch.Tensor],
+    ) -> dict[int, torch.Tensor]:
+        [latent_patch] = slot_latents.values()
+        native_latents.append(latent_patch.detach().clone())
+        return vocoder_step(slot_latents)
+
+    try:
+        with (
+            patch.object(backend, "initial_silence_patches", ()),
+            patch.object(backend, "lead_trim_samples", 0),
+            patch.object(flow, "sample_patches", record_hidden_rows),
+            patch.object(backend.vocoder_pool, "step", record_vocoder_inputs),
+        ):
+            for frame_index in range(12):
+                frame_input = TalkerFrameInput(
+                    frame_index=frame_index,
+                    reply_id=1,
+                    reply_started=frame_index == 0,
+                    reply_text="Good morning, here are three quick updates.",
+                    speech_delay_frames=0,
+                )
+                [step_output] = backend.step_sessions([("parity", frame_input)])
+                pcm_patches.extend(step_output.pcm_patches)
+    finally:
+        backend.close_session("parity")
+
+    assert len(native_latents) == len(hidden_rows) > 1
+    reference_state, prompt_embeddings = flow.new_request(
+        max_audio_patch_count=backend.max_patches,
+        prompt_latents=None,
+        speaker_embedding=backend.voice_cache.get_speaker_embedding("serena"),
+        speaker_scale=backend.speaker_scale,
+        rng=seed,
+    )
+    assert prompt_embeddings is None
+    reference_latents: list[torch.Tensor] = []
+    try:
+        for hidden_states, native_latent in zip(
+            hidden_rows, native_latents, strict=True
+        ):
+            [reference_step] = flow.decode_batch(
+                [reference_state],
+                hidden_states=hidden_states,
+                num_steps=[backend.ode_steps],
+                ode_methods=["euler"],
+                guidance_scales=[backend.guidance_scale],
+                eos_thresholds=[backend.eos_threshold],
+                append_hidden=True,
+            )
+            flow.resolve_batched_eos()
+            reference_latent = reference_step.latent_patch.float().clone()
+            torch.testing.assert_close(native_latent, reference_latent)
+            reference_latents.append(reference_latent)
+    finally:
+        flow.release_request(reference_state)
+
+    latents = torch.cat(reference_latents, dim=1)
+    reference_waveform = codec.inference.decode_latents(latents).reshape(-1).cpu()
+    stable_frames = latents.shape[1] - backend.vocoder_pool.lookahead
+    stable_samples = stable_frames * codec.hop_size
+    assert stable_samples > 0
+    reference_pcm = (
+        reference_waveform[:stable_samples].clamp(-1, 1) * PCM16_OUTPUT_SCALE
+    ).to(torch.int16)
+    native_pcm = torch.frombuffer(bytearray(b"".join(pcm_patches)), dtype=torch.int16)
+    assert native_pcm.shape == reference_pcm.shape
+    reference_power = reference_pcm.float().square().mean()
+    error_power = (native_pcm.float() - reference_pcm.float()).square().mean()
+    assert reference_power > 0 and error_power <= reference_power * 1e-6
+
+
 @torch.inference_mode()
 def run_native_dots_gpu_suite(model_dir_raw: str) -> None:
-    """Verify voice cloning, instant yield resource recovery, and N=1..8 batched replies."""
+    """Verify seeded acoustic parity, cloning, yield recovery, and N=1..8 batched replies."""
     logging.basicConfig(level=logging.INFO)
     backend = NativeDotsTalkerBackend(
         model_dir_raw,
@@ -305,6 +434,7 @@ def run_native_dots_gpu_suite(model_dir_raw: str) -> None:
     )
     try:
         backend.warmup()
+        check_seeded_acoustic_parity(backend)
 
         # 2. Zero-shot voice cloning: named voices + arbitrary 5s PCM16 sample.
         speaker_embeddings: dict[str, torch.Tensor] = {}
@@ -327,14 +457,18 @@ def run_native_dots_gpu_suite(model_dir_raw: str) -> None:
             2.0 * math.pi * 190.0 * t_axis
         ) + 0.08 * torch.sin(2.0 * math.pi * 380.0 * t_axis)
         clone_pcm16 = (synthetic_voice.numpy() * 32767.0).astype("<i2").tobytes()
-        clone_first = backend.voice_cache.get_speaker_embedding(
-            "custom", voice_sample_pcm16=clone_pcm16
-        )
-        hits_before = backend.reference_encoder.speaker_service.hits
-        clone_cached = backend.voice_cache.get_speaker_embedding(
-            "custom", voice_sample_pcm16=clone_pcm16
-        )
-        assert backend.reference_encoder.speaker_service.hits > hits_before
+        with patch.object(
+            backend.codec,
+            "encode_speaker_waveform",
+            wraps=backend.codec.encode_speaker_waveform,
+        ) as encode_speaker:
+            clone_first = backend.voice_cache.get_speaker_embedding(
+                "custom", voice_sample_pcm16=clone_pcm16
+            )
+            clone_cached = backend.voice_cache.get_speaker_embedding(
+                "custom", voice_sample_pcm16=clone_pcm16
+            )
+            encode_speaker.assert_called_once()
         assert torch.equal(clone_first, clone_cached)
         assert clone_first.shape == (1, 512)
 
@@ -473,11 +607,11 @@ def test_native_dots_gpu_parity_cloning_yield_and_scaling() -> None:
 
 class SlowFakeTurn:
     def __init__(self, reply_id: int, total_patches: int) -> None:
-        self.reply_id = reply_id
-        self.total_patches = total_patches
-        self.emitted_patches = 0
-        self.text = ""
-        self.text_finished = False
+        self.reply_id: int = reply_id
+        self.total_patches: int = total_patches
+        self.emitted_patches: int = 0
+        self.text: str = ""
+        self.text_finished: bool = False
 
 
 class SlowFakeSteppableBackend:
@@ -491,28 +625,36 @@ class SlowFakeSteppableBackend:
         step_started: threading.Event | None = None,
         playout_end_frame_override: int | None = None,
     ) -> None:
-        self.output_sample_rate_hz = DOTS_SAMPLE_RATE_HZ
-        self.patches_per_reply = patches_per_reply
-        self.step_gate = step_gate
-        self.step_started = step_started
-        self.playout_end_frame_override = playout_end_frame_override
+        self.reply_overlap: Literal["cut", "queue"] = "cut"
+        self.device: torch.device = torch.device("cpu")
+        self.reply_synthesized: threading.Event = threading.Event()
+        self.turn_aborted: threading.Event = threading.Event()
+        self.empty_reply_ingested: threading.Event = threading.Event()
+        self.output_sample_rate_hz: int = DOTS_SAMPLE_RATE_HZ
+        self.patches_per_reply: int = patches_per_reply
+        self.step_gate: threading.Event | None = step_gate
+        self.step_started: threading.Event | None = step_started
+        self.playout_end_frame_override: int | None = playout_end_frame_override
         self.sessions: dict[str, SlowFakeTurn | None] = {}
-        self.abort_count = 0
-        self.step_count = 0
+        self.abort_count: int = 0
+        self.step_count: int = 0
         self.warmup_thread_ident: int | None = None
-        self.is_shut_down = False
+        self.is_shut_down: bool = False
 
     def open_session(
         self,
         session_key: str,
         voice: str,
         voice_sample_pcm16: bytes | str | None,
+        *,
+        eos_threshold: float | None = None,
+        seed: int | None = None,
     ) -> None:
-        del voice, voice_sample_pcm16
         self.sessions[session_key] = None
 
     def abort_session(self, session_key: str) -> None:
         self.abort_count += 1
+        self.turn_aborted.set()
         if session_key in self.sessions:
             self.sessions[session_key] = None
         else:
@@ -567,6 +709,7 @@ class SlowFakeSteppableBackend:
                 turn.text_finished = True
                 if turn.emitted_patches == 0 and not turn.text.strip():
                     self.sessions[session_key] = None
+                    self.empty_reply_ingested.set()
                 else:
                     pass
             else:
@@ -606,7 +749,7 @@ class SlowFakeSteppableBackend:
             else:
                 pass
             if self.step_gate is not None:
-                self.step_gate.wait(timeout=5.0)
+                assert self.step_gate.wait(timeout=10)
             else:
                 pass
             self.step_count += 1
@@ -620,6 +763,7 @@ class SlowFakeSteppableBackend:
                 done_reason = "eos"
                 done_reply_id = turn.reply_id
                 self.sessions[session_key] = None
+                self.reply_synthesized.set()
             else:
                 pass
             results[session_key] = TalkerStepOutput(
@@ -636,10 +780,19 @@ class SlowFakeSteppableBackend:
         return results
 
 
+def wait_for_synthesized_reply(
+    inner: SlowFakeSteppableBackend, backend: AsyncTalkerBackend
+) -> None:
+    assert inner.reply_synthesized.wait(timeout=5)
+    # note (yutong): the synchronous warmup runs after the worker publishes the patch.
+    backend.warmup()
+    inner.reply_synthesized.clear()
+
+
 def make_talker_append(
     identity: SessionIdentity,
     frame_index: int,
-    data: dict[str, object],
+    data: JsonObject,
     *,
     eos: bool = False,
 ) -> tuple[TimedChunk, StagePayload, SessionContext, list[TimedChunk]]:
@@ -649,7 +802,7 @@ def make_talker_append(
         float(frame_index * 80),
         80.0,
         frame_index,
-        data,
+        dict(data),
         format=AMPHIONLIVE_OUTPUT_FORMAT,
         eos=eos,
         turn=0,
@@ -682,7 +835,6 @@ def test_async_talker_nonblocking_and_tail_drain_lifecycle() -> None:
         assert inner.warmup_thread_ident != threading.get_ident()
         hooks.open(identity, OmniRequest(inputs=None, params={"voice": "serena"}))
 
-        start_time = time.perf_counter()
         c0, p0, ctx0, e0 = make_talker_append(
             identity,
             0,
@@ -696,8 +848,6 @@ def test_async_talker_nonblocking_and_tail_drain_lifecycle() -> None:
             },
         )
         hooks.append(c0, p0, ctx0)
-        elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-        assert elapsed_ms < 250.0
         assert step_started.wait(timeout=2.0)
         assert e0[0].payload["reply_finished"] is False
 
@@ -719,32 +869,15 @@ def test_async_talker_nonblocking_and_tail_drain_lifecycle() -> None:
         assert e1[0].payload["reply_done_reason"] is None
 
         step_gate.set()
-        collected_patches: list[bytes] = []
-        finish_payload: dict[str, object] | None = None
-        for frame_idx in range(2, 40):
-            time.sleep(0.01)
-            cf, pf, ctxf, ef = make_talker_append(
-                identity,
-                frame_idx,
-                {
-                    "frame_index": frame_idx,
-                    "reply_id": None,
-                    "reply_started": False,
-                    "reply_text_delta": "",
-                    "reply_text": "",
-                    "reply_finished": False,
-                },
-            )
-            hooks.append(cf, pf, ctxf)
-            out_data = ef[0].payload
-            collected_patches.extend(out_data["pcm_patches"])
-            if out_data["reply_finished"]:
-                finish_payload = out_data
-                break
-            else:
-                pass
-        assert finish_payload is not None
-        assert len(collected_patches) == 3
+        wait_for_synthesized_reply(inner, backend)
+        chunk, payload, context, emitted = make_talker_append(
+            identity, 2, {"frame_index": 2}
+        )
+        hooks.append(chunk, payload, context)
+        finish_payload = emitted[0].payload
+        assert isinstance(finish_payload, dict)
+        assert finish_payload["reply_finished"] is True
+        assert len(finish_payload["pcm_patches"]) == 3
         assert finish_payload["reply_id"] == 1
         assert finish_payload["reply_text"] == "Hello world."
         assert finish_payload["reply_done_reason"] == "eos"
@@ -780,7 +913,6 @@ def test_async_talker_yield_drops_inflight_patches() -> None:
         hooks.append(c0, p0, ctx0)
         assert step_started.wait(timeout=2.0)
 
-        yield_start = time.perf_counter()
         c1, p1, ctx1, e1 = make_talker_append(
             identity,
             1,
@@ -796,14 +928,13 @@ def test_async_talker_yield_drops_inflight_patches() -> None:
             },
         )
         hooks.append(c1, p1, ctx1)
-        assert (time.perf_counter() - yield_start) * 1000.0 < 250.0
         assert e1[0].payload["yield_fired"] is True
         assert e1[0].payload["reply_finished"] is True
         assert e1[0].payload["reply_done_reason"] == "yield"
         assert e1[0].payload["pcm_patches"] == []
 
         step_gate.set()
-        time.sleep(0.05)
+        assert inner.turn_aborted.wait(timeout=5)
         c2, p2, ctx2, e2 = make_talker_append(
             identity,
             2,
@@ -873,30 +1004,15 @@ def test_async_talker_new_reply_preempts_previous_tail() -> None:
         assert e1[0].payload["pcm_patches"] == []
 
         step_gate.set()
-        reply2_patches: list[bytes] = []
-        reply2_done: dict[str, object] | None = None
-        for frame_idx in range(2, 40):
-            time.sleep(0.01)
-            cf, pf, ctxf, ef = make_talker_append(
-                identity,
-                frame_idx,
-                {
-                    "frame_index": frame_idx,
-                    "reply_id": None,
-                    "reply_started": False,
-                    "reply_text_delta": "",
-                    "reply_text": "",
-                    "reply_finished": False,
-                },
-            )
-            hooks.append(cf, pf, ctxf)
-            reply2_patches.extend(ef[0].payload["pcm_patches"])
-            if ef[0].payload["reply_finished"]:
-                reply2_done = ef[0].payload
-                break
-            else:
-                pass
-        assert reply2_done is not None
+        wait_for_synthesized_reply(inner, backend)
+        chunk, payload, context, emitted = make_talker_append(
+            identity, 2, {"frame_index": 2}
+        )
+        hooks.append(chunk, payload, context)
+        reply2_done = emitted[0].payload
+        assert isinstance(reply2_done, dict)
+        assert reply2_done["reply_finished"] is True
+        reply2_patches = reply2_done["pcm_patches"]
         assert reply2_done["reply_id"] == 2
         assert reply2_done["reply_text"] == "Second reply."
         assert len(reply2_patches) == 2
@@ -934,7 +1050,7 @@ def test_async_talker_eos_drain_and_empty_reply() -> None:
         assert e0[0].payload["reply_done_reason"] == "tool_call"
         assert e0[0].payload["pcm_patches"] == []
 
-        time.sleep(0.03)
+        assert inner.empty_reply_ingested.wait(timeout=5)
         c1, p1, ctx1, e1 = make_talker_append(
             identity,
             1,
@@ -1016,7 +1132,6 @@ def run_async_native_dots_gpu_check(model_path_raw: str) -> None:
         native_backend,
         run_ahead_ms=1000,
         cuda_device=native_backend.device,
-        use_side_stream=False,
     )
     hooks = TalkerHooks(async_backend)
     identity = SessionIdentity(id="gpu-async-e2e")
@@ -1024,81 +1139,56 @@ def run_async_native_dots_gpu_check(model_path_raw: str) -> None:
     try:
         hooks.open(identity, OmniRequest(inputs=None, params={"voice": "serena"}))
         words = ["Hello ", "there, ", "this ", "runs ", "asynchronously."]
-        enqueue_times_ms: list[float] = []
-        total_pcm_bytes = 0
-        finished_seen = False
+        step_started = threading.Event()
+        step_gate = threading.Event()
+        native_step = native_backend.step_ready_sessions
 
-        for frame_idx in range(30):
-            if frame_idx < len(words):
-                delta = words[frame_idx]
-                reply_text = "".join(words[: frame_idx + 1])
-                reply_finished = frame_idx == len(words) - 1
-                reply_id: int | None = 1
-            else:
-                delta = ""
-                reply_text = ""
-                reply_finished = False
-                reply_id = None
-            is_eos = frame_idx == 29
-            chunk, payload, ctx, emitted = make_talker_append(
-                identity,
-                frame_idx,
-                {
-                    "frame_index": frame_idx,
-                    "reply_id": reply_id,
-                    "reply_started": frame_idx == 0,
-                    "reply_text_delta": delta,
-                    "reply_text": reply_text,
-                    "reply_finished": reply_finished,
-                    "reply_done_reason": "eos" if reply_finished else None,
-                },
-                eos=is_eos,
-            )
-            t0 = time.perf_counter()
-            hooks.append(chunk, payload, ctx)
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            if not is_eos:
-                enqueue_times_ms.append(elapsed_ms)
+        def gated_step(
+            session_horizons: list[tuple[str, int, int]],
+            *,
+            force_drain_sessions: set[str] | None = None,
+        ) -> dict[str, TalkerStepOutput]:
+            if session_horizons:
+                step_started.set()
+                assert step_gate.wait(timeout=10)
             else:
                 pass
-            out_data = emitted[0].payload
-            total_pcm_bytes += sum(len(patch) for patch in out_data["pcm_patches"])
-            if out_data["reply_finished"]:
-                finished_seen = True
-                assert out_data["reply_text"] == "".join(words)
-                break
-            else:
-                pass
-            time.sleep(0.05)
-
-        if not finished_seen:
-            chunk, payload, ctx, emitted = make_talker_append(
-                identity,
-                30,
-                {
-                    "frame_index": 30,
-                    "reply_id": None,
-                    "reply_started": False,
-                    "reply_finished": False,
-                },
-                eos=True,
+            return native_step(
+                session_horizons, force_drain_sessions=force_drain_sessions
             )
-            hooks.append(chunk, payload, ctx)
-            total_pcm_bytes += sum(
-                len(patch) for patch in emitted[0].payload["pcm_patches"]
-            )
-            finished_seen = bool(emitted[0].payload["reply_finished"])
-        else:
-            pass
 
-        median_enqueue_ms = sorted(enqueue_times_ms)[len(enqueue_times_ms) // 2]
-        logger.info(
-            f"GPU async Talker: median_enqueue_ms={median_enqueue_ms:.3f} "
-            f"max_enqueue_ms={max(enqueue_times_ms):.3f} total_pcm_bytes={total_pcm_bytes}"
-        )
-        assert finished_seen
-        assert total_pcm_bytes > 0
-        assert median_enqueue_ms < 2.0
+        with patch.object(native_backend, "step_ready_sessions", gated_step):
+            try:
+                for frame_index, word in enumerate(words):
+                    text_finished = frame_index == len(words) - 1
+                    chunk, payload, context, emitted = make_talker_append(
+                        identity,
+                        frame_index,
+                        {
+                            "frame_index": frame_index,
+                            "reply_id": 1,
+                            "reply_started": frame_index == 0,
+                            "reply_text_delta": word,
+                            "reply_text": "".join(words[: frame_index + 1]),
+                            "reply_finished": text_finished,
+                            "reply_done_reason": "eos" if text_finished else None,
+                        },
+                    )
+                    hooks.append(chunk, payload, context)
+                    assert emitted[0].payload["reply_finished"] is False
+                    assert emitted[0].payload["pcm_patches"] == []
+                    assert step_started.wait(timeout=5)
+            finally:
+                step_gate.set()
+            chunk, payload, context, emitted = make_talker_append(
+                identity, len(words), {"frame_index": len(words)}, eos=True
+            )
+            hooks.append(chunk, payload, context)
+            output = emitted[0].payload
+            assert isinstance(output, dict) and output["reply_finished"] is True
+            assert output["reply_text"] == "".join(words)
+            assert output["reply_done_reason"] == "eos"
+            assert sum(map(len, output["pcm_patches"])) > 0
         hooks.close(identity)
         assert engine_pool_counts(native_backend) == baseline_counts
     finally:
@@ -1141,8 +1231,7 @@ def test_async_talker_speaking_tracks_post_im_end_and_run_ahead_playout() -> Non
         hooks.append(c0, p0, ctx0)
         assert e0[0].payload["talker_speaking"] is True
 
-        # Wait briefly so background synthesis finishes all 2 patches ahead of frame 8.
-        time.sleep(0.05)
+        wait_for_synthesized_reply(inner, backend)
 
         # Frames 1..7: synthesis finished early (reply_finished=True drains), yet playout runs until frame 8.
         saw_reply_finished = False
@@ -1195,7 +1284,7 @@ def test_async_talker_speaking_tracks_post_im_end_and_run_ahead_playout() -> Non
         )
         hooks.append(c10, p10, ctx10)
         assert e10[0].payload["talker_speaking"] is True
-        time.sleep(0.05)
+        wait_for_synthesized_reply(inner, backend)
 
         c11, p11, ctx11, e11 = make_talker_append(
             identity,
@@ -1245,7 +1334,7 @@ def test_async_talker_speaking_tracks_post_im_end_and_run_ahead_playout() -> Non
 
 def test_http_flash_tts_synthesizer_encodes_bytes_reference() -> None:
     """A raw PCM16 voice sample was dropped from the Flash TTS request, so the server spoke in its default voice."""
-    posted_bodies: list[dict[str, object]] = []
+    posted_bodies: list[dict[str, str]] = []
 
     def handle_request(request: httpx.Request) -> httpx.Response:
         posted_bodies.append(json.loads(request.content))
@@ -1270,75 +1359,106 @@ def test_async_talker_eos_drain_nonblocking_across_sessions() -> None:
     inner = SlowFakeSteppableBackend(
         patches_per_reply=1, step_gate=step_gate, step_started=step_started
     )
-    backend = AsyncTalkerBackend(inner, run_ahead_ms=1000)
-    hooks = TalkerHooks(backend)
-    scheduler = SessionScheduler(hooks, max_open_sessions=4, max_concurrency=4)
-    assert scheduler.max_concurrency == 4
+    with patch.object(talker, "NativeDotsTalkerBackend", return_value=inner):
+        scheduler = create_talker_scheduler("unused", device="cpu", max_open_sessions=4)
+    backend = scheduler.talker_backend
+    assert isinstance(backend, AsyncTalkerBackend)
+    worker = threading.Thread(target=scheduler.start)
+    worker.start()
     draining_id = SessionIdentity(id="eos-draining-session")
     streaming_id = SessionIdentity(id="eos-streaming-session")
     cancelled_id = SessionIdentity(id="eos-cancelled-session")
+
+    def submit_operation(
+        identity: SessionIdentity,
+        request_id: str,
+        frame_index: int,
+        frame: JsonObject | None = None,
+        *,
+        eos: bool = False,
+    ) -> None:
+        if frame is None:
+            operation = SessionOperation("open", identity, (TALKER_STAGE,))
+        else:
+            chunk = TimedChunk(
+                "text", frame_index * 80.0, 80.0, frame_index, dict(frame), eos=eos
+            )
+            operation = SessionOperation("append", identity, (TALKER_STAGE,), chunk)
+        request = OmniRequest(
+            None, metadata={SESSION_METADATA_KEY: operation.to_dict()}
+        )
+        payload = StagePayload(request_id, request, frame)
+        scheduler.inbox.put(IncomingMessage(request_id, "new_request", payload))
+
+    def receive_result(request_id: str) -> StagePayload:
+        while True:
+            message = scheduler.outbox.get(timeout=5)
+            assert message.request_id == request_id
+            if message.type == "stream":
+                continue
+            else:
+                assert message.type == "result", message.data
+                assert isinstance(message.data, StagePayload)
+                return message.data
+
+    def wait_for_drain(identity: SessionIdentity) -> None:
+        with backend.wakeup:
+            mailbox = backend.mailboxes[session_key_for(identity)]
+            assert backend.wakeup.wait_for(
+                lambda: mailbox.eos_drain_requested, timeout=5
+            )
+
     try:
+        assert scheduler.max_concurrency > 1
         for identity in (draining_id, streaming_id, cancelled_id):
-            hooks.open(identity, OmniRequest(inputs=None, params={"voice": "serena"}))
-        hooks.append(
-            *make_talker_append(
-                draining_id,
-                0,
-                {
-                    "frame_index": 0,
-                    "reply_id": 1,
-                    "reply_started": True,
-                    "reply_text": "Hello.",
-                    "reply_finished": True,
-                },
-            )[:3]
+            submit_operation(identity, identity.id, 0)
+            assert receive_result(identity.id).data == {"opened": True}
+        submit_operation(
+            draining_id,
+            "start",
+            0,
+            {
+                "frame_index": 0,
+                "reply_id": 1,
+                "reply_started": True,
+                "reply_text": "Hello.",
+                "reply_finished": True,
+            },
         )
-        assert step_started.wait(timeout=2.0)
-
-        eos_chunk, eos_payload, eos_context, eos_emitted = make_talker_append(
-            draining_id, 1, {"frame_index": 1}, eos=True
-        )
-        eos_thread = threading.Thread(
-            target=hooks.append, args=(eos_chunk, eos_payload, eos_context)
-        )
-        eos_thread.start()
-
+        receive_result("start")
+        assert step_started.wait(timeout=5)
+        submit_operation(draining_id, "drain", 1, {"frame_index": 1}, eos=True)
+        wait_for_drain(draining_id)
         for frame_index in range(3):
-            chunk, payload, context, emitted = make_talker_append(
+            request_id = f"stream-{frame_index}"
+            submit_operation(
                 streaming_id,
+                request_id,
                 frame_index,
                 {
                     "frame_index": frame_index,
                     "reply_id": 7,
                     "reply_started": frame_index == 0,
                     "reply_text_delta": "Still here. " if frame_index == 0 else "",
-                    "reply_finished": False,
                 },
             )
-            hooks.append(chunk, payload, context)
-            assert emitted[0].payload["reply_finished"] is False
-        assert eos_thread.is_alive()
-        assert not eos_emitted
-
-        cancel_chunk, cancel_payload, cancel_context, cancel_emitted = (
-            make_talker_append(cancelled_id, 0, {"frame_index": 0}, eos=True)
-        )
-        cancel_context.cancelled.set()
-        hooks.append(cancel_chunk, cancel_payload, cancel_context)
-        assert cancel_emitted[0].payload["talker_speaking"] is False
-        assert eos_thread.is_alive()
-
+            result = receive_result(request_id).data
+            assert isinstance(result, dict) and result["reply_finished"] is False
+        submit_operation(cancelled_id, "cancel", 0, {"frame_index": 0}, eos=True)
+        wait_for_drain(cancelled_id)
+        scheduler.cancel_operation("cancel")
+        cancelled = receive_result("cancel").data
+        assert isinstance(cancelled, dict) and cancelled["talker_speaking"] is False
         step_gate.set()
-        eos_thread.join(timeout=5.0)
-        assert not eos_thread.is_alive()
-        assert eos_emitted[0].payload["reply_finished"] is True
-        assert eos_emitted[0].payload["reply_id"] == 1
+        drained = receive_result("drain").data
+        assert isinstance(drained, dict) and drained["reply_finished"] is True
+        assert drained["reply_id"] == 1 and drained["reply_done_reason"] == "eos"
+        assert drained["pcm_patches"]
     finally:
         step_gate.set()
-        for identity in (draining_id, streaming_id, cancelled_id):
-            hooks.close(identity)
-        backend.shutdown()
-    assert inner.is_shut_down
+        scheduler.stop()
+        worker.join(timeout=5)
+    assert not worker.is_alive() and inner.is_shut_down
 
 
 class MissingVoicesReferenceEncoder(DotsReferenceEncoder):
@@ -1373,3 +1493,303 @@ def test_native_dots_warmup_skips_missing_default_voice(
     with caplog.at_level(logging.WARNING):
         backend.warmup()
     assert "skipping default speaker warmup" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("共10001", "共一万零一"),
+        ("共10010", "共一万零一十"),
+        ("共10100", "共一万零一百"),
+        ("共100000001", "共一亿零一"),
+        ("共2", "共二"),
+        ("共2个", "共两个"),
+    ],
+)
+def test_chinese_spoken_numbers(text: str, expected: str) -> None:
+    spoken_text, source_offsets = spoken_number_words(text)
+    assert spoken_text == expected
+    assert source_offsets[-1] == len(text)
+
+
+def test_failed_engine_batch_skips_result_processing() -> None:
+    backend = NativeDotsTalkerBackend.__new__(NativeDotsTalkerBackend)
+    scheduler = Mock()
+    backend.scheduler = scheduler
+    scheduler.run_batch.return_value = FAILED_BATCH_RESULT
+    scheduler.outbox.empty.return_value = True
+    assert backend.tick_engine()
+    scheduler.run_batch.assert_called_once_with(
+        scheduler.get_next_batch_to_run.return_value
+    )
+    scheduler.process_batch_result.assert_not_called()
+
+
+def test_engine_must_be_idle_after_unit_completion() -> None:
+    backend = NativeDotsTalkerBackend.__new__(NativeDotsTalkerBackend)
+    backend.session_adapter = AmphionLiveDotsSessionAdapter(Mock())
+    backend.scheduler = Mock()
+    payload = StagePayload("completed", OmniRequest(None), {})
+    backend.session_adapter.completed_results[payload.request_id] = DotsUnitResult(
+        latent_patches=[], is_preroll=False, eos_reached=True
+    )
+    with patch.object(backend, "tick_engine", return_value=True):
+        with pytest.raises(RuntimeError, match="not idle"):
+            backend.run_engine_units([payload])
+
+
+def test_scheduler_stop_closes_open_sessions_and_shuts_down_worker() -> None:
+    inner = SlowFakeSteppableBackend()
+    backend = AsyncTalkerBackend(inner)
+    scheduler = TalkerSessionScheduler(
+        TalkerHooks(backend),
+        max_open_sessions=1,
+        max_concurrency=2,
+        max_state_bytes_per_session=4096,
+    )
+    try:
+        scheduler.open_session(SessionIdentity("live"), OmniRequest(None))
+        assert inner.sessions
+    finally:
+        scheduler.stop()
+    assert not inner.sessions
+    assert inner.is_shut_down
+    assert not backend.worker_thread.is_alive()
+
+
+def test_worker_shutdown_propagates_inner_error() -> None:
+    inner = SlowFakeSteppableBackend()
+    backend = AsyncTalkerBackend(inner)
+    failure = RuntimeError("failed to release synthesis resources")
+    with patch.object(inner, "shutdown", side_effect=failure):
+        with pytest.raises(RuntimeError) as raised:
+            backend.shutdown()
+    assert raised.value is failure
+    assert not backend.worker_thread.is_alive()
+
+
+def test_warmup_failure_shuts_down_backend() -> None:
+    inner = SlowFakeSteppableBackend()
+    with (
+        patch.object(talker, "NativeDotsTalkerBackend", return_value=inner),
+        patch.object(
+            inner, "warmup", side_effect=RuntimeError("speaker warmup failed")
+        ),
+        pytest.raises(RuntimeError, match="speaker warmup failed"),
+    ):
+        create_talker_scheduler("unused", device="cpu", async_synthesis=True)
+    assert inner.is_shut_down
+
+
+def test_async_synthesis_rejects_queued_replies() -> None:
+    with pytest.raises(ValueError, match="reply_overlap='queue'"):
+        create_talker_scheduler(
+            "unused", device="cpu", async_synthesis=True, reply_overlap="queue"
+        )
+
+
+def test_failed_open_leaves_no_reply_lifecycle() -> None:
+    inner = SlowFakeSteppableBackend()
+    backend = AsyncTalkerBackend(inner)
+    hooks = TalkerHooks(backend)
+    identity = SessionIdentity("unavailable-voice")
+    try:
+        with patch.object(
+            inner, "open_session", side_effect=FileNotFoundError("voice not found")
+        ):
+            with pytest.raises(FileNotFoundError, match="voice not found"):
+                hooks.open(identity, OmniRequest(None))
+        assert not hooks.lifecycles
+        assert not backend.mailboxes
+    finally:
+        backend.shutdown()
+
+
+def test_eos_drain_timeout_aborts_inflight_turn() -> None:
+    step_started = threading.Event()
+    release_step = threading.Event()
+    inner = SlowFakeSteppableBackend(step_gate=release_step, step_started=step_started)
+    backend = AsyncTalkerBackend(inner, eos_drain_timeout_seconds=0.1)
+    hooks = TalkerHooks(backend)
+    identity = SessionIdentity("blocked-synthesis")
+    try:
+        hooks.open(identity, OmniRequest(None))
+        hooks.append(
+            *make_talker_append(
+                identity,
+                0,
+                {"reply_id": 7, "reply_started": True, "reply_text": "Hello."},
+            )[:3]
+        )
+        assert step_started.wait(timeout=5)
+        result = hooks.append(
+            *make_talker_append(identity, 1, {"frame_index": 1}, eos=True)[:3]
+        )
+        assert isinstance(result.data, dict)
+        assert result.data["reply_finished"] and result.data["reply_id"] == 7
+        assert result.data["reply_done_reason"] == "eos_drain_timeout"
+        assert not result.data["pcm_patches"]
+        release_step.set()
+        assert inner.turn_aborted.wait(timeout=5)
+        output = hooks.append(*make_talker_append(identity, 2, {"frame_index": 2})[:3])
+        assert isinstance(output.data, dict)
+        assert not output.data["pcm_patches"] and not output.data["talker_speaking"]
+    finally:
+        release_step.set()
+        backend.shutdown()
+
+
+def test_named_voice_cache_hit_skips_waveform_loading(tmp_path: Path) -> None:
+    reference_path = tmp_path / "speaker_ref.wav"
+    reference_path.touch()
+    codec = Mock(spec=DotsAudioCodec, sample_rate=48000, latent_dim=4, patch_size=4)
+    embedding = torch.arange(8, dtype=torch.float32).reshape(1, -1)
+    codec.encode_speaker_waveform.return_value = embedding
+    encoder = DotsReferenceEncoder(codec, model_id="speaker-cache")
+    cache = AmphionLiveVoiceCache(encoder, voices_dir=tmp_path)
+    try:
+        with patch.object(
+            talker, "load_reference_waveform_16k", return_value=torch.zeros(16)
+        ) as load_waveform:
+            torch.testing.assert_close(
+                cache.get_speaker_embedding("speaker"), embedding
+            )
+            torch.testing.assert_close(
+                cache.get_speaker_embedding("speaker"), embedding
+            )
+            load_waveform.assert_called_once_with(reference_path)
+        codec.encode_speaker_waveform.assert_called_once()
+    finally:
+        encoder.close()
+
+
+@pytest.mark.parametrize(
+    ("threshold", "eos_reached", "expected_reason"),
+    [(0.0, True, "eos"), (0.42, False, "max_patches")],
+)
+def test_native_talker_request_threshold_and_patch_limit(
+    tmp_path: Path, threshold: float, eos_reached: bool, expected_reason: str
+) -> None:
+    """Deployment thresholds reach the flow request; exhausting the patch budget is not EOS."""
+    config = AmphionLivePipelineConfig(
+        model_path=str(tmp_path),
+        decode=AmphionLiveDecodeConfig(eos_threshold=threshold),
+    )
+    for filename in (
+        "model.safetensors",
+        "vocoder.safetensors",
+        "speaker_encoder.safetensors",
+        "latent_stats.pt",
+    ):
+        (tmp_path / filename).touch()
+    tokenizer = Mock(return_value={"input_ids": [5], "offset_mapping": [(0, 5)]})
+    tokenizer.get_vocab.return_value = {}
+    tokenizer.encode.return_value = [1]
+    tokenizer.convert_tokens_to_ids.return_value = 2
+    codec = Mock(sample_rate=48000, latent_dim=4, patch_size=4)
+    codec.compute_initial_silence_patches.return_value = ()
+    vocoder_pool = Mock(device=torch.device("cpu"))
+    vocoder_pool.acquire.return_value = 0
+    vocoder_pool.step.return_value = {0: torch.ones(8)}
+    engine = MagicMock()
+    engine.max_total_num_tokens = 128
+    engine.model_config.vocab_size = 128
+    engine.tp_worker.model_runner.token_to_kv_pool.get_kv_size_bytes.return_value = (
+        512,
+        512,
+    )
+
+    def build_cpu_engine(
+        builder: DotsTTSEngineBuilder,
+        model_path: str,
+        *,
+        device: str,
+        dtype: str,
+        gpu_id: int | None,
+        server_args_overrides: Mapping[str, str | int | float | bool],
+        total_gpu_memory_fraction: float | None,
+    ) -> OmniScheduler[DotsTTSSGLangRequestData]:
+        assert builder.session_adapter_factory is not None
+        builder.session_adapter_factory(Mock(), Mock())
+        return engine
+
+    with (
+        patch.object(talker, "load_dots_audio_codec", return_value=codec),
+        patch.object(talker.AutoTokenizer, "from_pretrained", return_value=tokenizer),
+        patch.object(talker, "DotsVocoderSlotPool", return_value=vocoder_pool),
+        patch.object(DotsTTSEngineBuilder, "build", build_cpu_engine),
+    ):
+        scheduler = create_talker_scheduler(
+            config.model_path,
+            device="cpu",
+            warmup_on_start=False,
+            async_synthesis=False,
+            **config.stage_factory_kwargs("talker"),
+        )
+    backend = scheduler.talker_backend
+    assert isinstance(backend, NativeDotsTalkerBackend)
+    backend.max_patches = 2
+    identity = SessionIdentity("limited-reply")
+    requests: list[DotsTTSSGLangRequestData] = []
+
+    def synthesize_units(payloads: list[StagePayload]) -> dict[str, DotsUnitResult]:
+        [payload] = payloads
+        operation = SessionOperation.from_dict(
+            payload.request.metadata[SESSION_METADATA_KEY]
+        )
+        assert operation.chunk is not None and backend.session_adapter is not None
+        requests.append(
+            backend.session_adapter.build(
+                operation.session_identity, operation.chunk, payload
+            )
+        )
+        return {
+            payload.request_id: DotsUnitResult(
+                latent_patches=[torch.ones(1, 4, 4)],
+                is_preroll=False,
+                eos_reached=requests[-1].check_eos and eos_reached,
+            )
+        }
+
+    try:
+        with patch.object(
+            backend.voice_cache, "get_speaker_embedding", return_value=torch.ones(1, 8)
+        ):
+            scheduler.open_session(identity, OmniRequest(None))
+        with patch.object(backend, "run_engine_units", synthesize_units):
+            start_chunk, start_payload, start_context, start_emissions = (
+                make_talker_append(
+                    identity,
+                    0,
+                    {
+                        "frame_index": 0,
+                        "reply_started": True,
+                        "reply_id": 9,
+                        "speech_delay_frames": 0,
+                        "reply_text": "Hello!",
+                        "reply_finished": True,
+                    },
+                )
+            )
+            scheduler.session_hooks.append(start_chunk, start_payload, start_context)
+            [started] = start_emissions
+            assert (
+                isinstance(started.payload, dict)
+                and not started.payload["reply_finished"]
+            )
+            chunk, payload, context, emitted = make_talker_append(
+                identity, 2, {"frame_index": 2}
+            )
+            scheduler.session_hooks.append(chunk, payload, context)
+        assert [request.state.eos_threshold for request in requests] == [
+            threshold,
+            threshold,
+        ]
+        assert [request.check_eos for request in requests] == [False, True]
+        [terminal] = emitted
+        assert isinstance(terminal.payload, dict)
+        assert terminal.payload["reply_finished"] and terminal.payload["reply_id"] == 9
+        assert terminal.payload["reply_done_reason"] == expected_reason
+        assert not backend.has_active_turn(session_key_for(identity))
+    finally:
+        scheduler.stop()

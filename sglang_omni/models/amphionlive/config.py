@@ -48,7 +48,6 @@ THINKER_GPU_MEMORY_FRACTION_1_7B = 0.25
 TALKER_GPU_MEMORY_FRACTION_9B = 0.25
 TALKER_GPU_MEMORY_FRACTION_4B = 0.38
 TALKER_GPU_MEMORY_FRACTION_1_7B = 0.50
-TALKER_GPU_MEMORY_FRACTION = TALKER_GPU_MEMORY_FRACTION_9B
 FLASH_TTS_OUTPUT_SAMPLE_RATE_HZ = 24000
 
 TalkerBackendKind = Literal["native_dots", "flash_tts"]
@@ -87,40 +86,7 @@ class AmphionLiveDecodeConfig(BaseModel):
 
     def to_override_dict(self) -> dict[str, JsonValue]:
         """Return non-None decode fields formatted for session request params."""
-        overrides: dict[str, JsonValue] = {"replay_barge_in": self.replay_barge_in}
-        if self.yield_readout is not None:
-            overrides["yield_readout"] = self.yield_readout
-        else:
-            pass
-        if self.yield_threshold is not None:
-            overrides["yield_threshold"] = self.yield_threshold
-        else:
-            pass
-        if self.yield_window is not None:
-            overrides["yield_window"] = self.yield_window
-        else:
-            pass
-        if self.min_user_speech_frames is not None:
-            overrides["min_user_speech_frames"] = self.min_user_speech_frames
-        else:
-            pass
-        if self.yield_speech_grace_frames is not None:
-            overrides["yield_speech_grace_frames"] = self.yield_speech_grace_frames
-        else:
-            pass
-        if self.start_pad_bias is not None:
-            overrides["start_pad_bias"] = self.start_pad_bias
-        else:
-            pass
-        if self.bias_window is not None:
-            overrides["bias_window"] = [self.bias_window[0], self.bias_window[1]]
-        else:
-            pass
-        if self.eos_threshold is not None:
-            overrides["eos_threshold"] = self.eos_threshold
-        else:
-            pass
-        return overrides
+        return self.model_dump(mode="json", exclude_none=True)
 
 
 def build_amphionlive_stages(
@@ -257,7 +223,7 @@ class AmphionLivePipelineConfig(PipelineConfig):
                 "server_args_overrides": server_args_overrides,
             }
         elif stage_name == TALKER_STAGE:
-            return {
+            talker_kwargs: dict[str, JsonValue] = {
                 "max_open_sessions": self.max_sessions,
                 "talker_backend": self.talker_backend,
                 "flash_tts_model_path": self.flash_tts_model_path,
@@ -267,6 +233,11 @@ class AmphionLivePipelineConfig(PipelineConfig):
                 "enable_cuda_graph": self.enable_cuda_graph,
                 "lead_trim_ms": self.lead_trim_ms,
             }
+            if self.decode.eos_threshold is not None:
+                talker_kwargs["eos_threshold"] = self.decode.eos_threshold
+            else:
+                pass
+            return talker_kwargs
         else:
             return dict(super().stage_factory_kwargs(stage_name))
 

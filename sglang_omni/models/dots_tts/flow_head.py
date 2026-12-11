@@ -6,24 +6,32 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 import torch
 from einops import rearrange
 from torch import nn
 
 from sglang_omni.models.dots_tts.compat import import_dots_tts
+from sglang_omni.models.dots_tts.tail import (
+    DEFAULT_GUIDANCE_SCALE,
+    DotsTtsAcousticTail,
+    DotsTtsTailSpec,
+    fuse_dit_for_inference,
+)
 
-if TYPE_CHECKING:
-    from dots_tts.modules.backbone.dit_inference import DiTSolver, DiTSolverState
-    from dots_tts.modules.backbone.encoder_inference import (
-        SemanticEncoderDecodeState,
-        SemanticEncoderInference,
-    )
+import_dots_tts()
 
-    from sglang_omni.models.dots_tts.tail import DotsTtsAcousticTail
-else:
-    pass
+from dots_tts.modules.backbone.dit_inference import (
+    DiTInferenceContext,
+    DiTSolver,
+    DiTSolverState,
+)
+from dots_tts.modules.backbone.encoder_inference import (
+    SemanticEncoderDecodeState,
+    SemanticEncoderInference,
+)
+from dots_tts.modules.backbone.layers import RotaryEmbedding
 
 
 @dataclass
@@ -139,11 +147,6 @@ class DotsTTSFlowHead(nn.Module):
 
     def patch_encoder_inference(self) -> SemanticEncoderInference:
         if self.patch_inference is None:
-            import_dots_tts()
-            from dots_tts.modules.backbone.encoder_inference import (
-                SemanticEncoderInference,
-            )
-
             self.patch_inference = SemanticEncoderInference(self.patch_encoder)
         else:
             pass
@@ -151,13 +154,6 @@ class DotsTTSFlowHead(nn.Module):
 
     def solver(self) -> DiTSolver:
         if self.dit_solver is None:
-            import_dots_tts()
-            from dots_tts.modules.backbone.dit_inference import (
-                DiTInferenceContext,
-                DiTSolver,
-            )
-            from dots_tts.modules.backbone.layers import RotaryEmbedding
-
             device_type = next(self.parameters()).device.type
             # note (yao-matrix): CUDA already disables rotary autocast in dots.tts.
             if device_type not in ("cpu", "cuda"):
@@ -195,15 +191,9 @@ class DotsTTSFlowHead(nn.Module):
         nfe: int,
         max_audio_patches: int,
         optimize: bool = False,
-        guidance_scale: float = 1.2,
+        guidance_scale: float = DEFAULT_GUIDANCE_SCALE,
         dit_patch_capacity: int | None = None,
     ) -> None:
-        from sglang_omni.models.dots_tts.tail import (
-            DotsTtsAcousticTail,
-            DotsTtsTailSpec,
-            fuse_dit_for_inference,
-        )
-
         parameter = next(self.parameters())
         self.tail = DotsTtsAcousticTail(
             dit=fuse_dit_for_inference(self),
@@ -585,8 +575,6 @@ class DotsTTSFlowHead(nn.Module):
                 pass
         else:
             pass
-        import_dots_tts()
-        from dots_tts.modules.backbone.dit_inference import DiTSolverState
 
         if state.dit_state is None:
             state.dit_state = DiTSolverState()

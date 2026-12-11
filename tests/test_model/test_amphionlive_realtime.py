@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import importlib
 import json
 import os
 import socket
@@ -79,15 +78,6 @@ def allocate_loopback_port() -> int:
         return int(bound_socket.getsockname()[1])
 
 
-def all_amphionlive_stages_available() -> bool:
-    for submodule_name in ("perception", "thinker", "talker"):
-        try:
-            importlib.import_module(f"sglang_omni.models.amphionlive.{submodule_name}")
-        except ModuleNotFoundError:
-            return False
-    return True
-
-
 @pytest.mark.accelerator
 @pytest.mark.benchmark
 @pytest.mark.serial
@@ -100,13 +90,6 @@ def test_live_pipeline_dual_protocol_equivalence() -> None:
         )
     else:
         pass
-    if not all_amphionlive_stages_available():
-        pytest.skip(
-            "AmphionLive perception, thinker, and talker stages are not all present yet"
-        )
-    else:
-        pass
-
     wav_env = os.environ.get("AMPHIONLIVE_E2E_WAV_PATH")
     wav_path = Path(wav_env) if wav_env else None
     input_pcm = load_pcm16_16khz_input(wav_path)
@@ -185,16 +168,10 @@ def test_live_pipeline_dual_protocol_equivalence() -> None:
             realtime_text_parts: list[str] = []
             realtime_audio = bytearray()
             realtime_yield_count = 0
-            realtime_units_done = 0
+            completed_unit_ids: list[str] = []
 
-            def collect_realtime_event(
-                event: dict[str, JsonValue],
-                *,
-                count_unit_done: bool = True,
-            ) -> bool:
-                """Accumulate realtime audio/text/yield events; return whether a unit completed."""
+            def collect_realtime_event(event: dict[str, JsonValue]) -> None:
                 nonlocal realtime_yield_count
-                nonlocal realtime_units_done
                 assert event["type"] != "error", event
                 event_type = event["type"]
                 if event_type == "response.output_audio.delta":
@@ -203,30 +180,24 @@ def test_live_pipeline_dual_protocol_equivalence() -> None:
                     realtime_text_parts.append(str(event["delta"]))
                 elif event_type == "response.done":
                     response_body = event["response"]
-                    if isinstance(response_body, dict):
-                        status = response_body.get("status")
-                        details = response_body.get("status_details")
-                        reason = (
-                            details.get("reason") if isinstance(details, dict) else None
-                        )
-                        if status == "incomplete" and reason == "max_output_tokens":
-                            realtime_yield_count += 1
-                        else:
-                            assert status == "completed" and reason in (
-                                "stop",
-                                "tool_call",
-                            ), response_body
+                    assert isinstance(response_body, dict), event
+                    status = response_body["status"]
+                    details = response_body["status_details"]
+                    assert isinstance(details, dict), response_body
+                    reason = details["reason"]
+                    if status == "incomplete" and reason == "max_output_tokens":
+                        realtime_yield_count += 1
                     else:
-                        pass
+                        assert status == "completed" and reason in (
+                            "stop",
+                            "tool_call",
+                        ), response_body
                 elif event_type == "sglang.unit.done":
-                    if count_unit_done:
-                        realtime_units_done += 1
-                    else:
-                        pass
-                    return True
+                    unit_id = event["unit_id"]
+                    assert isinstance(unit_id, str), event
+                    completed_unit_ids.append(unit_id)
                 else:
                     pass
-                return False
 
             async with websockets.connect(
                 f"ws://127.0.0.1:{port}/v1/realtime",
@@ -272,7 +243,9 @@ def test_live_pipeline_dual_protocol_equivalence() -> None:
                     )
                     while True:
                         event = json.loads(await websocket.recv())
-                        if collect_realtime_event(event):
+                        collect_realtime_event(event)
+                        if event["type"] == "sglang.unit.done":
+                            assert completed_unit_ids[-1] == f"unit_{frame_index}"
                             break
                         else:
                             pass
@@ -282,23 +255,24 @@ def test_live_pipeline_dual_protocol_equivalence() -> None:
                 )
                 while True:
                     event = json.loads(await websocket.recv())
-                    collect_realtime_event(event, count_unit_done=False)
+                    collect_realtime_event(event)
                     if event["type"] == "sglang.input_audio.drained":
                         break
                     else:
                         pass
+                assert completed_unit_ids[total_frames:] == [f"unit_{total_frames}"]
                 await websocket.send(
                     json.dumps({"type": "session.close", "event_id": "cls-1"})
                 )
                 while True:
                     event = json.loads(await websocket.recv())
-                    collect_realtime_event(event, count_unit_done=False)
+                    collect_realtime_event(event)
                     if event["type"] == "session.closed":
                         break
                     else:
                         pass
 
-            assert realtime_units_done == total_frames
+            assert len(completed_unit_ids) == total_frames + 1
 
             amphion_text_parts: list[str] = []
             amphion_audio = bytearray()

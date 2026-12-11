@@ -36,14 +36,6 @@ DEFAULT_CONTRACT_PATH = (
 DEFAULT_ATT_CONTEXT_SIZE: list[int] = [56, 1]
 DEFAULT_ENCODER_PRIME_FRAMES = 76
 DEFAULT_USER_FRAME_LAG = 1
-DEFAULT_YIELD_READOUT = "real"
-DEFAULT_YIELD_THRESHOLD = 0.03
-DEFAULT_YIELD_WINDOW_FRAMES = 3
-DEFAULT_MIN_USER_SPEECH_FRAMES = 3
-DEFAULT_YIELD_SPEECH_GRACE_FRAMES = 3
-DEFAULT_START_PAD_BIAS = -1.5
-DEFAULT_BIAS_WINDOW_FRAMES: list[int] = [10, 38]
-DEFAULT_EOS_THRESHOLD = 0.8
 DEFAULT_DOTS_YIELD_TOKEN = "<|audio_gen_yield|>"
 
 THINKER_METADATA_FILES: tuple[str, ...] = (
@@ -92,7 +84,7 @@ def resolve_source_dir(
     if candidate.is_dir():
         return candidate.resolve()
     else:
-        logger.info("Downloading Hugging Face snapshot for %s", source)
+        logger.info(f"Downloading Hugging Face snapshot for {source}")
         downloaded = snapshot_download(
             repo_id=source,
             ignore_patterns=ignore_patterns,
@@ -467,18 +459,13 @@ def export_hf_bundle(
         "talker_has_trained_weights": True,
         "talker_bridge_enabled": False,
         "talker_bridge_text_scale": 0.0,
-        "decode_preset": {
-            "yield_readout": DEFAULT_YIELD_READOUT,
-            "yield_threshold": DEFAULT_YIELD_THRESHOLD,
-            "yield_window": DEFAULT_YIELD_WINDOW_FRAMES,
-            "min_user_speech_frames": DEFAULT_MIN_USER_SPEECH_FRAMES,
-            "yield_speech_grace_frames": DEFAULT_YIELD_SPEECH_GRACE_FRAMES,
-            "start_pad_bias": DEFAULT_START_PAD_BIAS,
-            "bias_window": list(DEFAULT_BIAS_WINDOW_FRAMES),
-            "eos_threshold": DEFAULT_EOS_THRESHOLD,
-        },
         "frontend_contract_sha256": contract_sha,
     }
+    raw_preset = duplex_config.get("decode_preset")
+    if isinstance(raw_preset, Mapping):
+        manifest["decode_preset"] = dict(raw_preset)
+    else:
+        pass
     (output_dir / "amphionlive.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",

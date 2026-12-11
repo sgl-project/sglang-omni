@@ -7,30 +7,32 @@ import asyncio
 import base64
 import io
 import json
+import threading
 import wave
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 from starlette.testclient import WebSocketTestSession
+from starlette.types import Message
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.amphionlive import amphion_ws as amphion_ws_module
 from sglang_omni.models.amphionlive.amphion_ws import (
     FRAME_BYTES,
+    AmphionLiveSessionState,
     AmphionLiveWebSocketAdapter,
     FrameWaveCoalescer,
+    build_wire_messages_for_frame,
     create_amphion_ws_app,
 )
 from sglang_omni.models.amphionlive.config import (
-    AMPHIONLIVE_ARCHITECTURE,
-    TALKER_STAGE,
-    THINKER_STAGE,
     AmphionLive4BPipelineConfig,
     AmphionLive9BPipelineConfig,
     AmphionLive17BPipelineConfig,
@@ -38,18 +40,19 @@ from sglang_omni.models.amphionlive.config import (
     AmphionLivePipelineConfig,
 )
 from sglang_omni.models.amphionlive.realtime import (
-    AMPHIONLIVE_MAX_OUTPUT_BYTES,
-    AMPHIONLIVE_MAX_OUTPUT_CHUNKS,
-    TALKER_SPEAKING_CONTROL_TYPE,
+    AmphionLiveControlProxyClient,
+    AmphionLiveFrameOutput,
     AmphionLiveOutputConverter,
+    TalkerSpeakingFeedbackState,
     build_session_request,
     create_realtime_deployment,
     decode_reference_wav_to_pcm16,
     discover_packaged_voices,
     native_terminal_for_reason,
+    parse_amphionlive_output_chunk,
+    sync_talker_speaking_to_thinker,
 )
 from sglang_omni.models.amphionlive.spec import (
-    AMPHIONLIVE_INSERT_FORMAT,
     AMPHIONLIVE_OUTPUT_FORMAT,
     FRAME_DURATION_MS,
     FRAME_SAMPLES,
@@ -57,6 +60,7 @@ from sglang_omni.models.amphionlive.spec import (
     OUTPUT_SAMPLE_RATE_HZ,
     PCM16_BYTES_PER_SAMPLE,
 )
+from sglang_omni.models.amphionlive.talker_utils import resolve_voice_path
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
@@ -82,7 +86,7 @@ def make_pcm_patch(fill_byte: int) -> bytes:
     return bytes([fill_byte]) * PATCH_BYTES_48K
 
 
-def scripted_frame_payload(frame_index: int) -> dict[str, object]:
+def scripted_frame_payload(frame_index: int) -> dict[str, JsonValue | list[bytes]]:
     if frame_index == 2:
         return {
             "frame_index": frame_index,
@@ -234,12 +238,29 @@ def scripted_frame_payload(frame_index: int) -> dict[str, object]:
         }
 
 
+def scripted_frame_output(frame_index: int) -> AmphionLiveFrameOutput:
+    return parse_amphionlive_output_chunk(
+        OutputChunk(
+            session_identity=SessionIdentity("scripted-session"),
+            seq=frame_index,
+            input_seq=frame_index,
+            modality="audio",
+            t_start_ms=frame_index * 80.0,
+            duration_ms=80.0,
+            payload=scripted_frame_payload(frame_index),
+            format="amphionlive",
+        )
+    )
+
+
 class ScriptedAmphionLiveClient:
     """In-process deterministic session client backing both realtime and Amphion WS."""
 
     def __init__(self) -> None:
         self.opened_requests: list[OmniRequest] = []
+        self.opened_limits: list[SessionLimits | None] = []
         self.appended_chunks: list[TimedChunk] = []
+        self.ready_observations: list[tuple[int | None, str | None]] = []
         self.control_events: list[tuple[TimedChunk, list[str] | None, bool]] = []
         self.closed_sessions: int = 0
         self.queues: dict[SessionIdentity, asyncio.Queue[OutputChunk | None]] = {}
@@ -257,6 +278,7 @@ class ScriptedAmphionLiveClient:
         session_id: str | None = None,
     ) -> SessionIdentity:
         assert limits is None or isinstance(limits, SessionLimits)
+        self.opened_limits.append(limits)
         self.open_counter += 1
         resolved_id = session_id if session_id is not None else f"s-{self.open_counter}"
         identity = SessionIdentity(resolved_id, open_index=self.open_counter)
@@ -275,6 +297,7 @@ class ScriptedAmphionLiveClient:
     ) -> int:
         assert ready_timestamp_ns is None or isinstance(ready_timestamp_ns, int)
         assert ready_run_id is None or isinstance(ready_run_id, str)
+        self.ready_observations.append((ready_timestamp_ns, ready_run_id))
         self.appended_chunks.append(chunk)
         output_queue = self.queues[session_identity]
         if chunk.modality == "audio" and chunk.payload:
@@ -364,7 +387,7 @@ def receive_realtime_until(
 
 def test_pipeline_config_registry_and_variants() -> None:
     assert (
-        PIPELINE_CONFIG_REGISTRY.get_config(AMPHIONLIVE_ARCHITECTURE)
+        PIPELINE_CONFIG_REGISTRY.get_config("AmphionLiveForConditionalGeneration")
         is AmphionLivePipelineConfig
     )
     assert (
@@ -438,7 +461,7 @@ def test_thinker_receives_configured_prefill_coalesce_wait(coalesce_ms: float) -
     pipeline_config = AmphionLivePipelineConfig(
         model_path="AmphionLive/AmphionLive-1.0-9B", coalesce_ms=coalesce_ms
     )
-    thinker_kwargs = pipeline_config.stage_factory_kwargs(THINKER_STAGE)
+    thinker_kwargs = pipeline_config.stage_factory_kwargs("thinker")
     assert thinker_kwargs["prefill_coalesce_wait_ms"] == coalesce_ms
 
 
@@ -487,7 +510,7 @@ def test_launch_yamls_load_via_config_manager(
     config = manager.config
     assert isinstance(config, expected_cls)
     assert config.max_sessions == expected_max_sessions
-    assert config.output_sample_rate_hz == OUTPUT_SAMPLE_RATE_HZ
+    assert config.output_sample_rate_hz == 48000
     assert config.idle_pause is False
     assert config.talker_backend == "native_dots"
 
@@ -508,7 +531,7 @@ def test_tiered_colocated_gpu_memory_fractions(
     fractions_by_stage = {
         stage.name: float(stage.gpu_memory_fraction) for stage in config.stages
     }
-    assert fractions_by_stage[TALKER_STAGE] == pytest.approx(expected_talker_fraction)
+    assert fractions_by_stage["talker"] == pytest.approx(expected_talker_fraction)
     assert round(sum(fractions_by_stage.values()), 6) <= 0.90
 
 
@@ -527,7 +550,10 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
         max_sessions=4,
     )
     frame_count = 26
-    input_pcm = b"\x01\x00" * (FRAME_SAMPLES * frame_count)
+    input_frames = [
+        bytes([frame_index + 1, 0]) * 1280 for frame_index in range(frame_count)
+    ]
+    input_pcm = b"".join(input_frames)
 
     realtime_client = ScriptedAmphionLiveClient()
     realtime_app = create_app(
@@ -551,8 +577,8 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
         assert capabilities_response.status_code == 200
         capabilities = capabilities_response.json()
         assert capabilities["interaction"] == "native"
-        assert capabilities["native_unit_ms"] == FRAME_DURATION_MS
-        assert capabilities["output_audio_format"]["rate"] == OUTPUT_SAMPLE_RATE_HZ
+        assert capabilities["native_unit_ms"] == 80
+        assert capabilities["output_audio_format"]["rate"] == 48000
 
         with http_client.websocket_connect("/v1/realtime") as websocket:
             receive_realtime_until(websocket, "session.created")
@@ -648,14 +674,13 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
             )
             ready = websocket.receive_json()
             assert ready["type"] == "session.ready"
-            assert ready["input_sample_rate"] == INPUT_SAMPLE_RATE_HZ
-            assert ready["output_sample_rate"] == OUTPUT_SAMPLE_RATE_HZ
-            assert ready["frame_ms"] == FRAME_DURATION_MS
+            assert ready["input_sample_rate"] == 16000
+            assert ready["output_sample_rate"] == 48000
+            assert ready["frame_ms"] == 80
 
-            # Send arbitrary 1280-byte half-frame packets to verify internal 80 ms re-framing.
-            packet_size = FRAME_BYTES // 2
-            for offset in range(0, len(input_pcm), packet_size):
-                websocket.send_bytes(input_pcm[offset : offset + packet_size])
+            packet_bytes = 1279
+            for offset in range(0, len(input_pcm), packet_bytes):
+                websocket.send_bytes(input_pcm[offset : offset + packet_bytes])
             websocket.send_json({"type": "session.end"})
 
             while True:
@@ -688,6 +713,9 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
                     pass
 
     assert amphion_client.closed_sessions == 1
+    appended_payloads = [chunk.payload for chunk in amphion_client.appended_chunks]
+    assert appended_payloads == [*input_frames, b""]
+    assert amphion_client.appended_chunks[-1].eos
     assert (
         amphion_spoken_replies
         == realtime_spoken_replies
@@ -697,7 +725,7 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
         ]
     )
     assert bytes(amphion_audio_bytes) == bytes(realtime_audio_bytes)
-    assert len(amphion_audio_bytes) == 3 * PATCH_BYTES_48K
+    assert len(amphion_audio_bytes) == 3 * 15360
     assert len(amphion_yield_frames) == len(realtime_yield_reasons) == 1
     assert amphion_yield_frames == [5]
     assert amphion_tool_calls == realtime_tool_calls
@@ -705,22 +733,22 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
     assert amphion_stats_events[0]["frame"] == 25
     expected_control_payloads = [
         {
-            "type": TALKER_SPEAKING_CONTROL_TYPE,
+            "type": "amphionlive.talker_speaking",
             "talker_speaking": True,
             "reply_id": 1,
         },
         {
-            "type": TALKER_SPEAKING_CONTROL_TYPE,
+            "type": "amphionlive.talker_speaking",
             "talker_speaking": False,
             "reply_id": 1,
         },
         {
-            "type": TALKER_SPEAKING_CONTROL_TYPE,
+            "type": "amphionlive.talker_speaking",
             "talker_speaking": True,
             "reply_id": 2,
         },
         {
-            "type": TALKER_SPEAKING_CONTROL_TYPE,
+            "type": "amphionlive.talker_speaking",
             "talker_speaking": False,
             "reply_id": 2,
         },
@@ -732,13 +760,170 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
         event.payload for event, _, _ in amphion_client.control_events
     ] == expected_control_payloads
     assert all(
-        stages == [THINKER_STAGE] and not preempt
+        stages == ["thinker"] and not preempt
         for _, stages, preempt in realtime_client.control_events
     )
     assert all(
-        stages == [THINKER_STAGE] and not preempt
+        stages == ["thinker"] and not preempt
         for _, stages, preempt in amphion_client.control_events
     )
+
+
+@pytest.mark.asyncio
+async def test_control_proxy_forwards_session_limits_and_append_readiness() -> None:
+    client = ScriptedAmphionLiveClient()
+    proxy = AmphionLiveControlProxyClient(client)
+    limits = SessionLimits(max_pending_chunks=3)
+    request = OmniRequest(inputs=None)
+    identity = await proxy.open_session(request, limits=limits, session_id="voice-chat")
+    assert identity.id == "voice-chat"
+    assert client.opened_requests == [request]
+    assert client.opened_limits == [limits]
+
+    chunk = TimedChunk(
+        seq=7,
+        modality="audio",
+        t_start_ms=560.0,
+        duration_ms=80.0,
+        format="pcm16",
+        payload=bytes(2560),
+    )
+    sequence = await proxy.append_session(
+        identity, chunk, ready_timestamp_ns=123456, ready_run_id="voice-run"
+    )
+    assert sequence == 7
+    assert client.appended_chunks == [chunk]
+    assert client.ready_observations == [(123456, "voice-run")]
+    await proxy.close_session(identity)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("next_frame_index", "expected_speaking", "expected_reply_id"),
+    [(5, False, 1), (7, True, 2)],
+)
+async def test_speaking_transition_during_control_send_is_not_lost(
+    next_frame_index: int, expected_speaking: bool, expected_reply_id: int
+) -> None:
+    """A second speaking transition could disappear while the first control was in flight."""
+    control_started = asyncio.Event()
+    release_control = asyncio.Event()
+
+    class PausedControlClient(ScriptedAmphionLiveClient):
+        async def control_session(
+            self,
+            session_identity: SessionIdentity,
+            event: TimedChunk,
+            *,
+            stages: list[str] | None = None,
+            should_preempt: bool = False,
+        ) -> None:
+            control_started.set()
+            await release_control.wait()
+            await super().control_session(
+                session_identity, event, stages=stages, should_preempt=should_preempt
+            )
+
+    client = PausedControlClient()
+    identity = await client.open_session(OmniRequest(inputs=None))
+    feedback = TalkerSpeakingFeedbackState()
+    feedback.observe(scripted_frame_output(2))
+    async with asyncio.timeout(2.0), asyncio.TaskGroup() as control_tasks:
+        control_tasks.create_task(
+            sync_talker_speaking_to_thinker(client, identity, feedback)
+        )
+        await control_started.wait()
+        feedback.observe(scripted_frame_output(next_frame_index))
+        release_control.set()
+
+    await sync_talker_speaking_to_thinker(client, identity, feedback)
+    await sync_talker_speaking_to_thinker(client, identity, feedback)
+    assert [event.payload for event, stages, preempt in client.control_events] == [
+        {"type": "amphionlive.talker_speaking", "talker_speaking": True, "reply_id": 1},
+        {
+            "type": "amphionlive.talker_speaking",
+            "talker_speaking": expected_speaking,
+            "reply_id": expected_reply_id,
+        },
+    ]
+    await client.close_session(identity)
+
+
+def test_amphion_ws_wire_order_at_reply_boundaries() -> None:
+    frame = replace(
+        scripted_frame_output(7),
+        previous_reply_finished=True,
+        previous_reply_id=1,
+        previous_reply_done_reason="next_reply",
+        reply_finished=True,
+        reply_done_reason="eos",
+        pcm_patches=(b"\x01\x00", b"\x02\x00"),
+    )
+    session = AmphionLiveSessionState(
+        session_id="voice-chat", is_speaking=True, active_reply_text="Hello world"
+    )
+    assert build_wire_messages_for_frame(frame, session) == [
+        {
+            "type": "reply.done",
+            "frame": 7,
+            "reason": "next_reply",
+            "text": "Hello world",
+        },
+        {"type": "reply.started", "frame": 7},
+        {"type": "reply.text", "frame": 7, "delta": "Sure thing!"},
+        b"\x01\x00",
+        b"\x02\x00",
+        {"type": "reply.done", "frame": 7, "reason": "eos", "text": "Sure thing!"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_amphion_ws_idle_opening_expires_and_releases_session_slot() -> None:
+    client = ScriptedAmphionLiveClient()
+    adapter = AmphionLiveWebSocketAdapter(
+        client,
+        AmphionLive9BPipelineConfig(model_path="voice-bundle", max_sessions=1),
+        session_limits=SessionLimits(operation_timeout_s=0.01),
+    )
+    incoming: asyncio.Queue[Message] = asyncio.Queue()
+    outgoing: asyncio.Queue[Message] = asyncio.Queue()
+    incoming.put_nowait({"type": "websocket.connect"})
+    websocket = WebSocket({"type": "websocket"}, incoming.get, outgoing.put)
+
+    await asyncio.wait_for(adapter.handle_websocket(websocket), timeout=2.0)
+    assert outgoing.get_nowait()["type"] == "websocket.accept"
+    error_message = outgoing.get_nowait()
+    assert error_message["type"] == "websocket.send"
+    assert json.loads(error_message["text"]) == {
+        "type": "error",
+        "message": "Timed out waiting for session.start",
+    }
+    assert outgoing.get_nowait()["type"] == "websocket.close"
+    assert not adapter.active_sessions
+    assert not client.opened_requests
+
+
+def test_amphion_ws_rejects_dangling_pcm_byte_at_session_end() -> None:
+    client = ScriptedAmphionLiveClient()
+    app = create_amphion_ws_app(
+        client=client,
+        pipeline_config=AmphionLive9BPipelineConfig(model_path="voice-bundle"),
+    )
+    with (
+        TestClient(app) as http_client,
+        http_client.websocket_connect("/") as websocket,
+    ):
+        websocket.send_json({"type": "session.start"})
+        assert websocket.receive_json()["type"] == "session.ready"
+        websocket.send_bytes(b"\x01\x00\x02")
+        websocket.send_json({"type": "session.end"})
+        assert websocket.receive_json() == {
+            "type": "error",
+            "message": "Trailing incomplete PCM16 sample at session.end",
+        }
+        assert websocket.receive()["type"] == "websocket.close"
+    assert not client.appended_chunks
+    assert client.closed_sessions == 1
 
 
 def test_amphion_ws_input_text_voice_clone_and_capacity_limit() -> None:
@@ -787,7 +972,7 @@ def test_amphion_ws_input_text_voice_clone_and_capacity_limit() -> None:
     insert_chunks = [
         chunk
         for chunk in client.appended_chunks
-        if chunk.format == AMPHIONLIVE_INSERT_FORMAT
+        if chunk.format == "amphionlive_insert"
     ]
     assert len(insert_chunks) == 2
     assert insert_chunks[0].payload == {
@@ -829,7 +1014,9 @@ def test_amphion_ws_slot_cleanup_on_queue_full_timeout_and_disconnect(
             super().__init__()
             self.fail_open_queue_full = False
             self.stall_append = False
-            self.append_delay_s = 0.0
+            self.block_dispatch: bool = False
+            self.dispatch_started: threading.Event = threading.Event()
+            self.dispatch_cancelled: threading.Event = threading.Event()
 
         async def open_session(
             self,
@@ -846,17 +1033,32 @@ def test_amphion_ws_slot_cleanup_on_queue_full_timeout_and_disconnect(
                 )
 
         async def append_session(
-            self, session_identity: SessionIdentity, chunk: TimedChunk
+            self,
+            session_identity: SessionIdentity,
+            chunk: TimedChunk,
+            *,
+            ready_timestamp_ns: int | None = None,
+            ready_run_id: str | None = None,
         ) -> int:
             if self.stall_append:
                 self.appended_chunks.append(chunk)
                 return chunk.seq
             else:
-                if self.append_delay_s > 0.0:
-                    await asyncio.sleep(self.append_delay_s)
+                if self.block_dispatch:
+                    self.dispatch_started.set()
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        self.dispatch_cancelled.set()
+                        raise
                 else:
                     pass
-                return await super().append_session(session_identity, chunk)
+                return await super().append_session(
+                    session_identity,
+                    chunk,
+                    ready_timestamp_ns=ready_timestamp_ns,
+                    ready_run_id=ready_run_id,
+                )
 
     fault_client = FaultInjectingAmphionClient()
     adapter = AmphionLiveWebSocketAdapter(fault_client, pipeline_config)
@@ -895,19 +1097,22 @@ def test_amphion_ws_slot_cleanup_on_queue_full_timeout_and_disconnect(
         fault_client.stall_append = False
 
         # 3. Abrupt disconnect cancels queued frames immediately instead of draining dead backlog.
-        fault_client.append_delay_s = 0.05
+        fault_client.block_dispatch = True
         before_chunks = len(fault_client.appended_chunks)
         with http_client.websocket_connect("/ws/amphionlive") as ws_drop:
             ws_drop.send_json({"type": "session.start", "mode": "qa"})
             ready_drop = ws_drop.receive_json()
             assert ready_drop["type"] == "session.ready"
-            for _ in range(20):
+            ws_drop.send_bytes(frame_bytes)
+            assert fault_client.dispatch_started.wait(timeout=5)
+            for _ in range(19):
                 ws_drop.send_bytes(frame_bytes)
         assert len(adapter.active_sessions) == 0
         assert len(adapter.wave_coalescer.streaming_sessions) == 0
-        assert len(fault_client.appended_chunks) - before_chunks < 20
+        assert fault_client.dispatch_cancelled.is_set()
+        assert len(fault_client.appended_chunks) == before_chunks
         assert fault_client.closed_sessions == 2
-        fault_client.append_delay_s = 0.0
+        fault_client.block_dispatch = False
 
         # 4. Subsequent healthy session succeeds with zero residual wedging.
         with http_client.websocket_connect("/ws/amphionlive") as ws_ok:
@@ -922,50 +1127,39 @@ def test_amphion_ws_slot_cleanup_on_queue_full_timeout_and_disconnect(
         assert fault_client.closed_sessions == 3
 
 
-def test_frame_wave_coalescer_batches_concurrent_sessions_without_leaks() -> None:
-    """Verify FrameWaveCoalescer bypasses N=1 and synchronizes N=4 concurrent waves cleanly."""
+@pytest.mark.asyncio
+async def test_frame_wave_coalescer_batches_concurrent_sessions_without_leaks() -> None:
+    coalescer = FrameWaveCoalescer(coalesce_ms=60_000.0)
+    session_ids = ("s0", "s1", "s2", "s3")
+    coalescer.register_session("s0")
+    assert not await coalescer.enter_wave("s0")
+    for session_id in session_ids[1:]:
+        coalescer.register_session(session_id)
 
-    async def exercise_coalescer() -> tuple[bool, list[int]]:
-        coalescer = FrameWaveCoalescer(coalesce_ms=25.0)
-        coalescer.register_session("s0")
-        bypassed_single = not await coalescer.enter_wave("s0")
-        coalescer.unregister_session("s0")
-
-        session_ids = ["s0", "s1", "s2", "s3"]
-        for sid in session_ids:
-            coalescer.register_session(sid)
-
-        wave_sizes: list[int] = []
-        active_in_step = 0
-
-        async def run_worker(worker_index: int, sid: str) -> None:
-            nonlocal active_in_step
-            await asyncio.sleep(worker_index * 0.002)
-            for _ in range(3):
-                joined = await coalescer.enter_wave(sid)
-                assert joined is True
-                try:
-                    active_in_step += 1
-                    await asyncio.sleep(0.01)
-                    wave_sizes.append(active_in_step)
-                finally:
-                    active_in_step -= 1
-                    coalescer.leave_wave()
-
-        await asyncio.gather(
-            *(run_worker(idx, sid) for idx, sid in enumerate(session_ids))
+    for wave_index in range(3):
+        pending_entries = [
+            asyncio.create_task(coalescer.enter_wave(session_id))
+            for session_id in session_ids[:-1]
+        ]
+        entries_scheduled = asyncio.Event()
+        asyncio.get_running_loop().call_soon(entries_scheduled.set)
+        await entries_scheduled.wait()
+        assert not any(entry.done() for entry in pending_entries), wave_index
+        joined = await asyncio.wait_for(
+            asyncio.gather(*pending_entries, coalescer.enter_wave(session_ids[-1])),
+            timeout=2.0,
         )
-        for sid in session_ids:
-            coalescer.unregister_session(sid)
-        assert len(coalescer.streaming_sessions) == 0
-        assert len(coalescer.waiting_futures) == 0
-        assert coalescer.in_flight_count == 0
+        assert joined == [True, True, True, True]
+        assert coalescer.in_flight_count == 4
+        for session_id in session_ids:
+            coalescer.leave_wave()
         assert coalescer.wave_idle.is_set()
-        return bypassed_single, wave_sizes
 
-    bypassed_single, wave_sizes = asyncio.run(exercise_coalescer())
-    assert bypassed_single is True
-    assert max(wave_sizes) == 4
+    for session_id in session_ids:
+        coalescer.unregister_session(session_id)
+    assert not coalescer.streaming_sessions
+    assert not coalescer.waiting_futures
+    assert coalescer.in_flight_count == 0
 
 
 @pytest.mark.parametrize(
@@ -978,7 +1172,7 @@ def test_frame_wave_coalescer_batches_concurrent_sessions_without_leaks() -> Non
     ],
 )
 def test_output_converter_rejects_invalid_payload(
-    invalid_payload: bytes | dict[str, object],
+    invalid_payload: bytes | dict[str, str | list[bytes]],
 ) -> None:
     converter = AmphionLiveOutputConverter()
     bad_chunk = OutputChunk(
@@ -1002,21 +1196,26 @@ def test_output_converter_rejects_invalid_payload(
     assert isinstance(events[0], ResponseStarted)
 
 
+@pytest.mark.parametrize("yield_fired", [False, True])
 @pytest.mark.parametrize(
     ("raw_reason", "expected_status", "expected_reason"),
     [
         ("eos", "completed", "stop"),
+        ("session_end", "completed", "stop"),
         ("next_reply", "completed", "stop"),
         ("input_audio_ended", "completed", "stop"),
         ("stop", "completed", "stop"),
         (None, "completed", "stop"),
         ("yield", "incomplete", "max_output_tokens"),
+        ("max_patches", "incomplete", "max_output_tokens"),
+        ("eos_drain_timeout", "incomplete", "max_output_tokens"),
     ],
 )
 def test_output_converter_maps_terminal_reasons_for_native_oracle(
+    yield_fired: bool,
     raw_reason: str | None,
-    expected_status: str,
-    expected_reason: str,
+    expected_status: Literal["completed", "incomplete"],
+    expected_reason: Literal["stop", "max_output_tokens"],
 ) -> None:
     assert native_terminal_for_reason(raw_reason) == (expected_status, expected_reason)
     converter = AmphionLiveOutputConverter()
@@ -1039,7 +1238,7 @@ def test_output_converter_maps_terminal_reasons_for_native_oracle(
     terminal_payload["reply_finished"] = True
     terminal_payload["reply_done_reason"] = raw_reason
     terminal_payload["reply_text"] = "Hello world"
-    terminal_payload["yield_fired"] = raw_reason == "yield"
+    terminal_payload["yield_fired"] = yield_fired
     terminal_chunk = replace(start_chunk, seq=1, input_seq=1, payload=terminal_payload)
     terminal_events = [
         event
@@ -1047,8 +1246,16 @@ def test_output_converter_maps_terminal_reasons_for_native_oracle(
         if isinstance(event, ResponseFinished)
     ]
     assert len(terminal_events) == 1
-    assert terminal_events[0].status == expected_status
-    assert terminal_events[0].reason == expected_reason
+    if yield_fired:
+        assert (terminal_events[0].status, terminal_events[0].reason) == (
+            "incomplete",
+            "max_output_tokens",
+        )
+    else:
+        assert (terminal_events[0].status, terminal_events[0].reason) == (
+            expected_status,
+            expected_reason,
+        )
 
 
 def test_output_converter_maps_open_response_on_eos_chunk() -> None:
@@ -1085,14 +1292,8 @@ def test_create_realtime_deployment_sets_amphionlive_output_budget() -> None:
     )
     client = ScriptedAmphionLiveClient()
     default_deployment = create_realtime_deployment(client, pipeline_config)
-    assert (
-        default_deployment.session_limits.max_output_chunks
-        == AMPHIONLIVE_MAX_OUTPUT_CHUNKS
-    )
-    assert (
-        default_deployment.session_limits.max_output_bytes
-        == AMPHIONLIVE_MAX_OUTPUT_BYTES
-    )
+    assert default_deployment.session_limits.max_output_chunks == 1024
+    assert default_deployment.session_limits.max_output_bytes == 32 * 1024 * 1024
     custom_limits = SessionLimits(
         max_output_chunks=256, max_output_bytes=8 * 1024 * 1024
     )
@@ -1112,7 +1313,17 @@ def test_discover_packaged_voices_handles_missing_empty_and_populated_dirs(
     voices_dir.mkdir(parents=True)
     assert discover_packaged_voices(str(model_dir)) == ()
 
-    (voices_dir / "serena_en_ref_16k.wav").write_bytes(b"RIFF")
-    (voices_dir / "vivian_ref_16k.wav").write_bytes(b"RIFF")
-    (voices_dir / "ryan.wav").write_bytes(b"RIFF")
-    assert discover_packaged_voices(str(model_dir)) == ("ryan", "serena", "vivian")
+    files_by_voice = {
+        "ono_anna": "ono_anna_zh_ref_16k.wav",
+        "ryan": "ryan.wav",
+        "serena": "serena_en_ref_16k.wav",
+        "sohee": "sohee_ref.wav",
+        "vivian": "vivian_ref_16k.wav",
+    }
+    for filename in files_by_voice.values():
+        (voices_dir / filename).touch()
+    voices = discover_packaged_voices(str(model_dir))
+    assert voices == tuple(sorted(files_by_voice))
+    for voice in voices:
+        expected_path = voices_dir / files_by_voice[voice]
+        assert resolve_voice_path(voice, voices_dir) == expected_path

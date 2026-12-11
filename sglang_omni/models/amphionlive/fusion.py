@@ -663,16 +663,6 @@ class CausalAudioYieldHead(nn.Module):
 
 
 @dataclass(frozen=True, kw_only=True)
-class YieldReadoutResult:
-    """Outputs from one state-aware yield-head evaluation."""
-
-    selected_logits: torch.Tensor
-    audio_history: torch.Tensor | None
-    real_logits: torch.Tensor
-    null_logits: torch.Tensor | None
-
-
-@dataclass(frozen=True, kw_only=True)
 class BatchedYieldReadoutResult:
     """Outputs from one batched multi-session state-aware yield-head evaluation."""
 
@@ -813,137 +803,6 @@ class DuplexHeads(nn.Module):
                 residual_logits = residual_logits.squeeze(0)
             return legacy_logits.float() + residual_logits.float()
 
-    def compute_yield_logits(
-        self,
-        hidden_states: torch.Tensor,
-        encoder_frames: torch.Tensor | None = None,
-        *,
-        audio_history: torch.Tensor | None = None,
-        drop_hidden_mask: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Compute legacy control-head logit plus optional causal direct-audio residual."""
-        effective_hidden = (
-            self.apply_null_hidden(hidden_states, drop_hidden_mask)
-            if drop_hidden_mask is not None
-            else hidden_states
-        )
-        if self.audio_yield_head is None:
-            legacy_logits = self.control_head(
-                effective_hidden.to(self.control_head.weight.dtype)
-            )[..., YIELD_CONTROL_SLOT]
-            return legacy_logits, None
-        else:
-            if encoder_frames is None:
-                raise ValueError(
-                    "direct-audio yield head requires current encoder frames"
-                )
-            else:
-                pass
-            if (
-                effective_hidden.ndim not in (1, 2, 3)
-                or encoder_frames.ndim != effective_hidden.ndim
-            ):
-                raise ValueError(
-                    "yield hidden and audio tensors must have matching ranks 1, 2, or 3"
-                )
-            else:
-                pass
-            squeeze_dims = 3 - effective_hidden.ndim
-            expanded_audio = encoder_frames
-            for _ in range(squeeze_dims):
-                expanded_audio = expanded_audio.unsqueeze(0)
-            audio_context, updated_history = self.audio_yield_head.encode_audio(
-                expanded_audio, audio_history
-            )
-            combined_logits = self.score_legacy_and_residual(
-                effective_hidden, audio_context, squeeze_dims
-            )
-            return combined_logits, updated_history
-
-    def readout_yield_logits(
-        self,
-        hidden_states: torch.Tensor,
-        encoder_frames: torch.Tensor | None = None,
-        *,
-        audio_history: torch.Tensor | None = None,
-        is_text_frame: torch.Tensor,
-        readout: YieldReadoutMode = "real",
-        null_logit_penalty: float = 0.0,
-    ) -> YieldReadoutResult:
-        """Evaluate state-aware yield logits using h_t on PAD frames and h_null on active TEXT frames."""
-        if readout not in SUPPORTED_YIELD_READOUT_MODES:
-            raise ValueError(
-                f"yield readout must be one of {SUPPORTED_YIELD_READOUT_MODES}, got {readout!r}"
-            )
-        else:
-            pass
-        validated_penalty = validate_null_logit_penalty(null_logit_penalty)
-
-        if self.audio_yield_head is None:
-            real_logits, updated_history = self.compute_yield_logits(
-                hidden_states, encoder_frames, audio_history=audio_history
-            )
-            return YieldReadoutResult(
-                selected_logits=real_logits,
-                audio_history=updated_history,
-                real_logits=real_logits,
-                null_logits=None,
-            )
-        else:
-            if encoder_frames is None:
-                raise ValueError(
-                    "direct-audio yield head requires current encoder frames"
-                )
-            else:
-                pass
-            if (
-                hidden_states.ndim not in (1, 2, 3)
-                or encoder_frames.ndim != hidden_states.ndim
-            ):
-                raise ValueError(
-                    "yield hidden and audio tensors must have matching ranks 1, 2, or 3"
-                )
-            else:
-                pass
-            squeeze_dims = 3 - hidden_states.ndim
-            expanded_audio = encoder_frames
-            for _ in range(squeeze_dims):
-                expanded_audio = expanded_audio.unsqueeze(0)
-            # Encode the causal audio window once and reuse it across real and null hidden readouts.
-            audio_context, updated_history = self.audio_yield_head.encode_audio(
-                expanded_audio, audio_history
-            )
-            real_logits = self.score_legacy_and_residual(
-                hidden_states, audio_context, squeeze_dims
-            )
-            if readout == "real" or not bool(is_text_frame.any()):
-                return YieldReadoutResult(
-                    selected_logits=real_logits,
-                    audio_history=updated_history,
-                    real_logits=real_logits,
-                    null_logits=None,
-                )
-            else:
-                null_hidden_states = self.apply_null_hidden(
-                    hidden_states, is_text_frame.reshape(real_logits.shape)
-                )
-                null_logits = self.score_legacy_and_residual(
-                    null_hidden_states, audio_context, squeeze_dims
-                )
-                if readout == "null":
-                    selected_logits = null_logits
-                else:
-                    selected_logits = torch.maximum(
-                        real_logits.float(),
-                        null_logits.float() - validated_penalty,
-                    )
-                return YieldReadoutResult(
-                    selected_logits=selected_logits,
-                    audio_history=updated_history,
-                    real_logits=real_logits,
-                    null_logits=null_logits,
-                )
-
     def readout_yield_logits_batched(
         self,
         hidden_states: torch.Tensor,
@@ -1061,6 +920,5 @@ __all__ = [
     "CausalAudioYieldHead",
     "DuplexHeads",
     "UserChannelFusion",
-    "YieldReadoutResult",
     "validate_null_logit_penalty",
 ]

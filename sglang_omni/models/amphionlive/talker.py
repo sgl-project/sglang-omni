@@ -3,26 +3,41 @@
 
 from __future__ import annotations
 
-import base64
 import logging
-import re
 import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict
 
-import httpx
-import numpy as np
 import torch
 from transformers import AddedToken, AutoTokenizer, PreTrainedTokenizerBase
 
 from sglang_omni.admission import REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
 from sglang_omni.models.amphionlive.config import TALKER_STAGE
+from sglang_omni.models.amphionlive.flash_talker import (
+    FLASH_CLAUSE_BOUNDARY,
+    FlashSessionState,
+    FlashTtsSynthesizer,
+    HttpFlashTtsSynthesizer,
+    PluggableFlashTalkerBackend,
+)
 from sglang_omni.models.amphionlive.spec import (
     AMPHIONLIVE_OUTPUT_FORMAT,
     FRAME_DURATION_MS,
+    JsonObject,
+    require_float,
+    require_int,
+)
+from sglang_omni.models.amphionlive.talker_async import (
+    DEFAULT_EOS_DRAIN_TIMEOUT_SECONDS,
+    DEFAULT_RUN_AHEAD_MS,
+    EOS_DRAIN_CANCEL_POLL_SECONDS,
+    AsyncControlCommand,
+    AsyncSessionMailbox,
+    AsyncSteppableTalkerBackend,
+    AsyncTalkerBackend,
 )
 from sglang_omni.models.amphionlive.talker_utils import (
     AUDIO_GEN_START_TOKEN,
@@ -34,25 +49,29 @@ from sglang_omni.models.amphionlive.talker_utils import (
     DEFAULT_SPEECH_DELAY_FRAMES,
     DOTS_SAMPLE_RATE_HZ,
     FRAMES_PER_PATCH,
+    PATCH_DURATION_MS,
+    PCM16_OUTPUT_SCALE,
+    PCM16_SAMPLE_BYTES,
     SPEAKER_SAMPLE_RATE_HZ,
     TEXT_COND_END_TOKEN,
     TTS_INTERLEAVE_PREFIX,
     LeadSilenceTrimmer,
+    TalkerFrameInput,
+    TalkerStepOutput,
     decode_voice_clone_pcm16,
-    high_quality_resample,
     load_reference_waveform_16k,
     load_talker_manifest_flags,
-    resolve_amphionlive_talker_dir,
+    resolve_amphionlive_talker_assets,
     resolve_voice_path,
     spoken_number_words,
     stable_text_length,
+    waveform_to_pcm16_bytes,
 )
 from sglang_omni.models.dots_tts.codec import (
     DotsReferenceEncoder,
     load_dots_audio_codec,
 )
 from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
-from sglang_omni.models.dots_tts.hf_config import resolve_dots_tts_checkpoint_paths
 from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
 from sglang_omni.models.dots_tts.payload_types import DotsTTSState
 from sglang_omni.models.dots_tts.request_builders import (
@@ -72,6 +91,9 @@ from sglang_omni.proto.session import (
     TimedChunk,
 )
 from sglang_omni.proto.streams import INTERRUPT, control_type
+from sglang_omni.scheduling.omni_scheduler import (  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    _FAILED_BATCH_RESULT,
+)
 from sglang_omni.scheduling.session import (
     BatchedSessionHooks,
     SessionAppend,
@@ -83,18 +105,53 @@ from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.utils.device import resolve_concrete_device
 
+__all__ = [
+    "AmphionLiveDotsSessionAdapter",
+    "AmphionLiveVoiceCache",
+    "AsyncControlCommand",
+    "AsyncSessionMailbox",
+    "AsyncSteppableTalkerBackend",
+    "AsyncTalkerBackend",
+    "BatchedTalkerHooks",
+    "DotsReplyTurn",
+    "DotsSessionState",
+    "DotsUnitRequest",
+    "DotsUnitResult",
+    "FlashSessionState",
+    "FlashTtsSynthesizer",
+    "HttpFlashTtsSynthesizer",
+    "NativeDotsTalkerBackend",
+    "PlannedDotsStep",
+    "PluggableFlashTalkerBackend",
+    "QueuedReplyText",
+    "TalkerBackend",
+    "TalkerFrameInput",
+    "TalkerHooks",
+    "TalkerReplyLifecycle",
+    "TalkerSessionScheduler",
+    "TalkerStepOutput",
+    "TalkerStepPayload",
+    "create_talker_scheduler",
+    "is_cjk_char",
+    "is_word_boundary_after",
+    "parse_talker_frame_input",
+    "session_key_for",
+    "waveform_to_pcm16_bytes",
+    "DEFAULT_RUN_AHEAD_MS",
+    "DEFAULT_EOS_DRAIN_TIMEOUT_SECONDS",
+    "EOS_DRAIN_CANCEL_POLL_SECONDS",
+    "FLASH_CLAUSE_BOUNDARY",
+    "PCM16_OUTPUT_SCALE",
+    "PCM16_SAMPLE_BYTES",
+    "PATCH_DURATION_MS",
+]
+
 logger = logging.getLogger(__name__)
 
-PCM16_OUTPUT_SCALE = 32767.0
-PCM16_SAMPLE_BYTES = 2
-PATCH_DURATION_MS = 160
 DEFAULT_MAX_PATCHES = 500
 DEFAULT_MAX_DIT_PATCHES = 128
 DEFAULT_REPLY_GAP_MS = 200
-DEFAULT_RUN_AHEAD_MS = 1000
-DEFAULT_EOS_DRAIN_TIMEOUT_SECONDS = 15.0
 DEFAULT_MAX_STATE_BYTES_PER_SESSION = 4 << 30
-EOS_DRAIN_CANCEL_POLL_SECONDS = 0.05
 MIN_ASYNC_TALKER_CONCURRENCY = 4
 MIN_ENGINE_TOTAL_TOKENS = 4096
 STANDALONE_ENGINE_MEM_FRACTION = 0.30
@@ -103,7 +160,6 @@ ENGINE_TOKEN_HEADROOM = 128
 VOCODER_CUDA_GRAPH_BATCH_SIZES = (1, 2, 3, 4, 8)
 ENGINE_UNIT_TIMEOUT_SECONDS = 120.0
 ENGINE_IDLE_SLEEP_SECONDS = 0.001
-FLASH_CLAUSE_BOUNDARY = re.compile(r"[.!?,;:\u3002\uff01\uff1f\uff0c\uff1b\uff1a\n]")
 
 
 def is_cjk_char(char: str) -> bool:
@@ -129,100 +185,6 @@ def is_word_boundary_after(text: str, end_offset: int) -> bool:
         return False
 
 
-def waveform_to_pcm16_bytes(
-    waveform: torch.Tensor,
-    *,
-    source_sample_rate_hz: int,
-    target_sample_rate_hz: int,
-) -> bytes:
-    mono = waveform.reshape(-1).detach().float().cpu()
-    if mono.numel() == 0:
-        return b""
-    else:
-        pass
-    if source_sample_rate_hz != target_sample_rate_hz:
-        mono = high_quality_resample(
-            mono.unsqueeze(0), source_sample_rate_hz, target_sample_rate_hz
-        )[0]
-    else:
-        pass
-    clipped = mono.clamp(-1.0, 1.0).numpy()
-    return (clipped * PCM16_OUTPUT_SCALE).astype("<i2").tobytes()
-
-
-@dataclass(kw_only=True)
-class TalkerFrameInput:
-    """Per-frame payload arriving from Stage 1 Thinker."""
-
-    frame_index: int
-    eos: bool = False
-    reply_id: int | None = None
-    reply_started: bool = False
-    reply_forced: bool = False
-    speech_delay_frames: int = DEFAULT_SPEECH_DELAY_FRAMES
-    reply_token_id: int | None = None
-    reply_text_delta: str = ""
-    reply_text: str = ""
-    reply_finished: bool = False
-    reply_done_reason: str | None = None
-    previous_reply_finished: bool = False
-    previous_reply_id: int | None = None
-    previous_reply_text: str = ""
-    previous_reply_done_reason: str | None = None
-    yield_fired: bool = False
-    yield_prob: float = 0.0
-    tool_calls: list[dict[str, object]] = field(default_factory=list)
-    upstream_micro_timings: dict[str, float] = field(default_factory=dict)
-
-
-@dataclass(kw_only=True)
-class TalkerStepOutput:
-    """Audio patches, reply lifecycle status, and micro timings emitted by TalkerBackend."""
-
-    pcm_patches: list[bytes] = field(default_factory=list)
-    reply_done_reason: str | None = None
-    reply_done_reply_id: int | None = None
-    talker_speaking: bool = False
-    playout_end_frame: int | None = None
-    micro_timings: dict[str, float] = field(default_factory=dict)
-
-
-class AsyncSteppableTalkerBackend(Protocol):
-    """Inner backend contract driven by AsyncTalkerBackend on its dedicated worker thread."""
-
-    output_sample_rate_hz: int
-
-    def open_session(
-        self,
-        session_key: str,
-        voice: str,
-        voice_sample_pcm16: bytes | str | None,
-    ) -> None: ...
-
-    def abort_session(self, session_key: str) -> None: ...
-
-    def close_session(self, session_key: str) -> None: ...
-
-    def usage_bytes(self, session_key: str) -> int: ...
-
-    def ingest_session_frame(
-        self, session_key: str, frame_input: TalkerFrameInput
-    ) -> str | None: ...
-
-    def step_ready_sessions(
-        self,
-        session_horizons: list[tuple[str, int, int]],
-        *,
-        force_drain_sessions: set[str] | None = None,
-    ) -> dict[str, TalkerStepOutput]: ...
-
-    def has_active_turn(self, session_key: str) -> bool: ...
-
-    def warmup(self) -> None: ...
-
-    def shutdown(self) -> None: ...
-
-
 class TalkerBackend(Protocol):
     """Backend contract for Stage 2 text-driven streaming TTS engines."""
 
@@ -233,6 +195,9 @@ class TalkerBackend(Protocol):
         session_key: str,
         voice: str,
         voice_sample_pcm16: bytes | str | None,
+        *,
+        eos_threshold: float | None = None,
+        seed: int | None = None,
     ) -> None: ...
 
     def step_sessions(
@@ -245,68 +210,7 @@ class TalkerBackend(Protocol):
 
     def usage_bytes(self, session_key: str) -> int: ...
 
-
-class FlashTtsSynthesizer(Protocol):
-    """Pluggable synthesizer hook for fast TTS backends such as Qwen3-TTS or CosyVoice3."""
-
-    sample_rate_hz: int
-
-    def synthesize(
-        self,
-        text: str,
-        voice: str,
-        voice_sample_pcm16: bytes | str | None,
-    ) -> torch.Tensor: ...
-
-
-class HttpFlashTtsSynthesizer:
-    """OpenAI-compatible /v1/audio/speech adapter for colocated Flash TTS servers."""
-
-    def __init__(
-        self,
-        base_url: str,
-        *,
-        model_name: str = "flash-tts",
-        sample_rate_hz: int = 24000,
-        timeout_seconds: float = 15.0,
-    ) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.model_name = model_name
-        self.sample_rate_hz = int(sample_rate_hz)
-        self.client = httpx.Client(timeout=timeout_seconds)
-
-    def synthesize(
-        self,
-        text: str,
-        voice: str,
-        voice_sample_pcm16: bytes | str | None,
-    ) -> torch.Tensor:
-        body: dict[str, object] = {
-            "model": self.model_name,
-            "input": text,
-            "voice": voice,
-            "response_format": "pcm",
-        }
-        if isinstance(voice_sample_pcm16, bytes):
-            body["reference_audio_base64"] = base64.b64encode(
-                voice_sample_pcm16
-            ).decode("ascii")
-        elif isinstance(voice_sample_pcm16, str):
-            body["reference_audio_base64"] = voice_sample_pcm16
-        else:
-            pass
-        response = self.client.post(f"{self.base_url}/v1/audio/speech", json=body)
-        response.raise_for_status()
-        pcm_bytes = response.content
-        if len(pcm_bytes) == 0:
-            return torch.zeros(0, dtype=torch.float32)
-        else:
-            usable_bytes = len(pcm_bytes) - (len(pcm_bytes) % PCM16_SAMPLE_BYTES)
-            samples = (
-                np.frombuffer(pcm_bytes[:usable_bytes], dtype="<i2").astype(np.float32)
-                / 32768.0
-            )
-            return torch.from_numpy(samples.copy())
+    def shutdown(self) -> None: ...
 
 
 @dataclass(kw_only=True)
@@ -319,6 +223,7 @@ class DotsUnitRequest:
     num_steps: int
     guidance_scale: float
     eos_threshold: float
+    seed: int | None
     control_token_id: int
     vocab_size: int
     max_audio_patches: int
@@ -331,18 +236,14 @@ class DotsUnitResult:
     """Denormalized latent patches and EOS status of one finished session append."""
 
     latent_patches: list[torch.Tensor]
-    emitted_preroll_flags: list[bool]
+    is_preroll: bool
     eos_reached: bool
-    eos_probs: list[float]
 
 
 class AmphionLiveDotsSessionAdapter(ARSessionAdapter):
     """Maps Talker patch steps onto incremental dots.tts session units and keeps their results."""
 
-    def __init__(
-        self, model: DotsTTSSGLangModel, model_runner: DotsTTSModelRunner
-    ) -> None:
-        self.model = model
+    def __init__(self, model_runner: DotsTTSModelRunner) -> None:
         self.model_runner = model_runner
         self.completed_results: dict[str, DotsUnitResult] = {}
 
@@ -369,7 +270,7 @@ class AmphionLiveDotsSessionAdapter(ARSessionAdapter):
                 num_steps=unit_request.num_steps,
                 guidance_scale=unit_request.guidance_scale,
                 eos_threshold=unit_request.eos_threshold,
-                seed=None,
+                seed=unit_request.seed,
             ),
             max_audio_patches=unit_request.max_audio_patches,
             check_eos=unit_request.check_eos,
@@ -382,9 +283,9 @@ class AmphionLiveDotsSessionAdapter(ARSessionAdapter):
         assert isinstance(request_data, DotsTTSSGLangRequestData)
         self.completed_results[request_data.stage_payload.request_id] = DotsUnitResult(
             latent_patches=[patch.detach() for patch in request_data.latent_patches],
-            emitted_preroll_flags=list(request_data.emitted_preroll_flags),
+            is_preroll=not request_data.check_eos
+            and request_data.session_patch_index <= len(request_data.preroll_patches),
             eos_reached=bool(request_data.eos_reached),
-            eos_probs=list(request_data.eos_probs),
         )
         return request_data.stage_payload
 
@@ -406,15 +307,22 @@ class AmphionLiveVoiceCache:
     ) -> torch.Tensor:
         if voice_sample_pcm16 is not None:
             waveform_16k, digest = decode_voice_clone_pcm16(voice_sample_pcm16)
-            reference_key = f"clone:{digest}"
+            return self.reference_encoder.encode_speaker(
+                waveform_16k, SPEAKER_SAMPLE_RATE_HZ, cache_key=f"clone:{digest}"
+            )
         else:
             resolved_path = resolve_voice_path(voice, self.voices_dir)
             reference_key = f"file:{resolved_path.resolve()}"
-            waveform_16k = load_reference_waveform_16k(resolved_path)
-        # note (yutong): the flow head scales the embedding by speaker_scale when a session opens.
-        return self.reference_encoder.encode_speaker(
-            reference_key, waveform_16k, SPEAKER_SAMPLE_RATE_HZ, speaker_scale=1.0
-        )
+
+            def load_waveform() -> tuple[torch.Tensor, int]:
+                return (
+                    load_reference_waveform_16k(resolved_path),
+                    SPEAKER_SAMPLE_RATE_HZ,
+                )
+
+            return self.reference_encoder.encode_speaker_from_loader(
+                reference_key, load_waveform
+            )
 
 
 @dataclass(kw_only=True)
@@ -433,7 +341,7 @@ class DotsReplyTurn:
     engine_token_count: int = 0
     unit_sequence: int = 0
     is_started: bool = False
-    tce_pushed: bool = False
+    text_condition_end_token_pushed: bool = False
     is_done: bool = False
     patch_count: int = 0
     text: str = ""
@@ -458,6 +366,8 @@ class QueuedReplyText:
 @dataclass(kw_only=True)
 class DotsSessionState:
     session_key: str
+    eos_threshold: float
+    seed: int | None
     speaker_embedding: torch.Tensor
     active_turn: DotsReplyTurn | None = None
     waiting_replies: list[QueuedReplyText] = field(default_factory=list)
@@ -472,7 +382,6 @@ class PlannedDotsStep:
     action: Literal["push", "repeat"]
     token_id: int | None
     is_final_token: bool
-    is_preroll: bool
 
 
 class NativeDotsTalkerBackend:
@@ -491,6 +400,7 @@ class NativeDotsTalkerBackend:
         enable_cuda_graph: bool = True,
         lead_trim_ms: int = PATCH_DURATION_MS,
         eos_threshold: float = DEFAULT_EOS_THRESHOLD,
+        seed: int | None = None,
         guidance_scale: float = DEFAULT_GUIDANCE_SCALE,
         initial_silence_patches: int = DEFAULT_INITIAL_SILENCE_PATCHES,
         reply_overlap: Literal["queue", "cut"] = "queue",
@@ -510,6 +420,7 @@ class NativeDotsTalkerBackend:
             0, int(DOTS_SAMPLE_RATE_HZ * int(lead_trim_ms) / 1000)
         )
         self.eos_threshold = float(eos_threshold)
+        self.seed = seed
         self.guidance_scale = float(guidance_scale)
         self.speaker_scale = float(speaker_scale)
         self.reply_overlap = reply_overlap
@@ -519,10 +430,9 @@ class NativeDotsTalkerBackend:
         self.max_patches = int(max_patches)
         self.max_dit_patches = int(max_dit_patches)
 
-        talker_dir, voices_dir, manifest_path = resolve_amphionlive_talker_dir(
-            model_path
+        talker_dir, voices_dir, manifest_path, paths = (
+            resolve_amphionlive_talker_assets(model_path)
         )
-        paths = resolve_dots_tts_checkpoint_paths(talker_dir)
         (
             self.use_number_words,
             self.default_speech_delay_frames,
@@ -582,7 +492,7 @@ class NativeDotsTalkerBackend:
         )
 
         use_engine_cuda_graph = self.enable_cuda_graph and self.device.type == "cuda"
-        server_args_overrides: dict[str, object] = {
+        server_args_overrides: dict[str, str | float | int | bool] = {
             "disable_cuda_graph": not use_engine_cuda_graph,
             "page_size": 1,
             "sampling_backend": "pytorch",
@@ -608,6 +518,7 @@ class NativeDotsTalkerBackend:
             max_total_tokens=max_total_tokens,
             enable_streaming_session=True,
             session_adapter_factory=self.create_session_adapter,
+            checkpoint_paths=paths,
         )
         self.scheduler = builder.build(
             str(talker_dir),
@@ -617,9 +528,8 @@ class NativeDotsTalkerBackend:
             server_args_overrides=server_args_overrides,
             total_gpu_memory_fraction=total_gpu_memory_fraction,
         )
-        assert builder.model is not None and self.session_adapter is not None
+        assert self.session_adapter is not None
         assert self.scheduler.session_bridge is not None
-        self.engine_model = builder.model
         self.session_bridge = self.scheduler.session_bridge
         self.model_vocab_size = int(self.scheduler.model_config.vocab_size)
         audio_gen_start_id = self.tokenizer.convert_tokens_to_ids(AUDIO_GEN_START_TOKEN)
@@ -650,7 +560,8 @@ class NativeDotsTalkerBackend:
     def create_session_adapter(
         self, model: DotsTTSSGLangModel, model_runner: DotsTTSModelRunner
     ) -> AmphionLiveDotsSessionAdapter:
-        self.session_adapter = AmphionLiveDotsSessionAdapter(model, model_runner)
+        self.engine_model = model
+        self.session_adapter = AmphionLiveDotsSessionAdapter(model_runner)
         return self.session_adapter
 
     def open_session(
@@ -658,12 +569,19 @@ class NativeDotsTalkerBackend:
         session_key: str,
         voice: str,
         voice_sample_pcm16: bytes | str | None,
+        *,
+        eos_threshold: float | None = None,
+        seed: int | None = None,
     ) -> None:
         resolved_voice = voice if voice else self.default_voice
         speaker_embedding = self.voice_cache.get_speaker_embedding(
             resolved_voice, voice_sample_pcm16=voice_sample_pcm16
         )
         self.sessions[session_key] = DotsSessionState(
+            eos_threshold=(
+                self.eos_threshold if eos_threshold is None else eos_threshold
+            ),
+            seed=self.seed if seed is None else seed,
             session_key=session_key,
             speaker_embedding=speaker_embedding,
         )
@@ -692,11 +610,7 @@ class NativeDotsTalkerBackend:
             needs_reply_gap=needs_reply_gap,
         )
 
-    def release_turn(self, turn: DotsReplyTurn | None) -> None:
-        if turn is None:
-            return
-        else:
-            pass
+    def release_turn(self, turn: DotsReplyTurn) -> None:
         turn.is_done = True
         # note (yutong): the vocoder tail is not flushed so emitted audio stays frame-aligned with the reference decoder.
         if turn.vocoder_slot is not None:
@@ -758,9 +672,11 @@ class NativeDotsTalkerBackend:
             pass
         raw_text = turn.text
         if self.use_number_words:
-            stable_len = stable_text_length(raw_text, finished=turn.text_finished)
-            spoken_text, _ = spoken_number_words(raw_text[:stable_len])
-            is_whole = stable_len == len(raw_text)
+            stable_char_count = stable_text_length(
+                raw_text, finished=turn.text_finished
+            )
+            spoken_text, _ = spoken_number_words(raw_text[:stable_char_count])
+            is_whole = stable_char_count == len(raw_text)
         else:
             spoken_text = raw_text
             is_whole = True
@@ -952,9 +868,6 @@ class NativeDotsTalkerBackend:
         )
         if has_final_token:
             token_id: int | None = turn.cached_token_ids[token_index]
-            is_preroll = not turn.tce_pushed and turn.patch_count < len(
-                self.initial_silence_patches
-            )
             return PlannedDotsStep(
                 session_index=session_index,
                 session_state=session,
@@ -963,11 +876,10 @@ class NativeDotsTalkerBackend:
                 action="push",
                 token_id=token_id,
                 is_final_token=True,
-                is_preroll=is_preroll,
             )
         elif turn.text_finished and token_index >= len(turn.cached_token_ends):
-            if not turn.tce_pushed:
-                turn.tce_pushed = True
+            if not turn.text_condition_end_token_pushed:
+                turn.text_condition_end_token_pushed = True
                 return PlannedDotsStep(
                     session_index=session_index,
                     session_state=session,
@@ -976,7 +888,6 @@ class NativeDotsTalkerBackend:
                     action="push",
                     token_id=self.text_cond_end_id,
                     is_final_token=False,
-                    is_preroll=False,
                 )
             else:
                 return PlannedDotsStep(
@@ -987,7 +898,6 @@ class NativeDotsTalkerBackend:
                     action="repeat",
                     token_id=None,
                     is_final_token=False,
-                    is_preroll=False,
                 )
         else:
             if not is_run_ahead:
@@ -1004,7 +914,10 @@ class NativeDotsTalkerBackend:
         scheduler.cur_batch = batch
         if batch is not None:
             batch_result = scheduler.run_batch(batch)
-            scheduler.process_batch_result(batch, batch_result)
+            if batch_result is not _FAILED_BATCH_RESULT:
+                scheduler.process_batch_result(batch, batch_result)
+            else:
+                pass
         else:
             pass
         scheduler.last_batch = batch
@@ -1036,7 +949,10 @@ class NativeDotsTalkerBackend:
                 time.sleep(ENGINE_IDLE_SLEEP_SECONDS)
             else:
                 pass
-        assert not self.tick_engine(), "Talker engine is not idle after its units"
+        if self.tick_engine():
+            raise RuntimeError("Talker engine is not idle after its units")
+        else:
+            pass
         return {
             payload.request_id: completed_results.pop(payload.request_id)
             for payload in payloads
@@ -1086,11 +1002,12 @@ class NativeDotsTalkerBackend:
                 speaker_scale=self.speaker_scale,
                 num_steps=self.ode_steps,
                 guidance_scale=self.guidance_scale,
-                eos_threshold=self.eos_threshold,
+                eos_threshold=plan.session_state.eos_threshold,
+                seed=plan.session_state.seed,
                 control_token_id=self.control_token_id,
                 vocab_size=self.model_vocab_size,
                 max_audio_patches=self.max_patches,
-                check_eos=turn.tce_pushed,
+                check_eos=turn.text_condition_end_token_pushed,
                 preroll_patches=self.initial_silence_patches,
             ),
         )
@@ -1113,7 +1030,6 @@ class NativeDotsTalkerBackend:
 
         vocoder_start = time.perf_counter()
         slot_latents: dict[int, torch.Tensor] = {}
-        stop_flags: list[bool] = []
         for plan, payload in zip(plans, payloads, strict=True):
             turn = plan.turn
             unit_result = unit_results[payload.request_id]
@@ -1127,13 +1043,14 @@ class NativeDotsTalkerBackend:
                 device=self.vocoder_pool.device, dtype=torch.float32
             )
             turn.patch_count += 1
-            stop_flags.append(unit_result.eos_reached)
         assert len(slot_latents) == len(plans), "one Talker step per reply per cycle"
         waveforms = self.vocoder_pool.step(slot_latents)
         vocoder_ms = (time.perf_counter() - vocoder_start) * 1000.0
 
         preroll_followups: list[PlannedDotsStep] = []
-        for plan, should_stop in zip(plans, stop_flags, strict=True):
+        for plan, payload in zip(plans, payloads, strict=True):
+            unit_result = unit_results[payload.request_id]
+            should_stop = unit_result.eos_reached
             turn = plan.turn
             assert turn.vocoder_slot is not None
             waveform = waveforms[turn.vocoder_slot]
@@ -1144,7 +1061,7 @@ class NativeDotsTalkerBackend:
             step_output.micro_timings["vocoder_ms"] = (
                 step_output.micro_timings.get("vocoder_ms", 0.0) + vocoder_ms
             )
-            if not plan.is_preroll and waveform.numel() > 0:
+            if not unit_result.is_preroll and waveform.numel() > 0:
                 trimmed = turn.lead_trimmer.trim(waveform.reshape(-1).cpu())
                 if trimmed is not None and trimmed.numel() > 0:
                     if turn.needs_reply_gap:
@@ -1193,13 +1110,13 @@ class NativeDotsTalkerBackend:
                         pass
                 else:
                     pass
-                step_output.reply_done_reason = "eos"
+                step_output.reply_done_reason = "eos" if should_stop else "max_patches"
                 step_output.reply_done_reply_id = turn.reply_id
                 if step_output.playout_end_frame is None:
                     step_output.playout_end_frame = plan.frame_index
                 else:
                     pass
-            elif plan.is_preroll:
+            elif unit_result.is_preroll:
                 turn.next_patch_frame = plan.frame_index
                 followup = self.plan_due_step(
                     plan.session_index, plan.session_state, plan.frame_index
@@ -1382,862 +1299,6 @@ class NativeDotsTalkerBackend:
         return results
 
 
-@dataclass(kw_only=True)
-class AsyncControlCommand:
-    """Synchronous lifecycle command dispatched to the AsyncTalkerBackend worker thread."""
-
-    kind: Literal["open", "close", "warmup", "shutdown"]
-    session_key: str = ""
-    voice: str = ""
-    voice_sample_pcm16: bytes | str | None = None
-    done_event: threading.Event = field(default_factory=threading.Event)
-    error: BaseException | None = None
-
-
-@dataclass(kw_only=True)
-class AsyncSessionMailbox:
-    """Thread-safe per-session event queue and synthesized audio buffer."""
-
-    session_key: str
-    latest_frame_index: int = -1
-    active_reply_id: int | None = None
-    playout_until_frame: int = -1
-    abort_generation: int = 0
-    needs_abort: bool = False
-    pending_events: list[TalkerFrameInput] = field(default_factory=list)
-    ready_patches: list[bytes] = field(default_factory=list)
-    ready_done_reason: str | None = None
-    ready_done_reply_id: int | None = None
-    ready_micro_timings: dict[str, float] = field(default_factory=dict)
-    eos_drain_requested: bool = False
-    eos_drain_done: threading.Event = field(default_factory=threading.Event)
-    cached_usage_bytes: int = 0
-
-
-class AsyncTalkerBackend:
-    """Decoupled background-thread TalkerBackend keeping Stage 2 append_batch non-blocking."""
-
-    def __init__(
-        self,
-        inner: AsyncSteppableTalkerBackend,
-        *,
-        run_ahead_ms: int = DEFAULT_RUN_AHEAD_MS,
-        eos_drain_timeout_seconds: float = DEFAULT_EOS_DRAIN_TIMEOUT_SECONDS,
-        cuda_device: torch.device | None = None,
-        use_side_stream: bool = False,
-    ) -> None:
-        self.inner = inner
-        self.use_side_stream = bool(use_side_stream)
-        self.output_sample_rate_hz = int(inner.output_sample_rate_hz)
-        self.run_ahead_ms = max(0, int(run_ahead_ms))
-        self.run_ahead_frames = max(0, round(self.run_ahead_ms / FRAME_DURATION_MS))
-        self.eos_drain_timeout_seconds = max(0.1, float(eos_drain_timeout_seconds))
-        if cuda_device is not None and cuda_device.type == "cuda":
-            device_index = (
-                cuda_device.index
-                if cuda_device.index is not None
-                else torch.cuda.current_device()
-            )
-            self.cuda_device: torch.device | None = torch.device("cuda", device_index)
-        else:
-            self.cuda_device = cuda_device
-        self.worker_stream: torch.cuda.Stream | None = None
-
-        self.lock = threading.Lock()
-        self.wakeup = threading.Condition(self.lock)
-        self.mailboxes: dict[str, AsyncSessionMailbox] = {}
-        self.control_commands: list[AsyncControlCommand] = []
-        self.worker_error: BaseException | None = None
-        self.is_stopped = False
-
-        self.worker_thread = threading.Thread(
-            target=self.worker_loop,
-            name="amphionlive-talker-worker",
-            daemon=True,
-        )
-        self.worker_thread.start()
-
-    def raise_if_worker_failed_locked(self) -> None:
-        if self.worker_error is not None:
-            raise RuntimeError(
-                "AsyncTalkerBackend worker thread failed"
-            ) from self.worker_error
-        else:
-            pass
-
-    def warmup(self) -> None:
-        """Run inner backend warmup on the dedicated worker thread and CUDA stream."""
-        command = AsyncControlCommand(kind="warmup")
-        with self.lock:
-            self.raise_if_worker_failed_locked()
-            self.control_commands.append(command)
-            self.wakeup.notify_all()
-        command.done_event.wait()
-        if command.error is not None:
-            raise command.error
-        else:
-            pass
-
-    def open_session(
-        self,
-        session_key: str,
-        voice: str,
-        voice_sample_pcm16: bytes | str | None,
-    ) -> None:
-        command = AsyncControlCommand(
-            kind="open",
-            session_key=session_key,
-            voice=voice,
-            voice_sample_pcm16=voice_sample_pcm16,
-        )
-        with self.lock:
-            self.raise_if_worker_failed_locked()
-            self.mailboxes[session_key] = AsyncSessionMailbox(session_key=session_key)
-            self.control_commands.append(command)
-            self.wakeup.notify_all()
-        command.done_event.wait()
-        if command.error is not None:
-            with self.lock:
-                self.mailboxes.pop(session_key, None)
-            raise command.error
-        else:
-            pass
-
-    def abort_session(self, session_key: str) -> None:
-        with self.lock:
-            mailbox = self.mailboxes.get(session_key)
-            if mailbox is None:
-                return
-            else:
-                pass
-            mailbox.abort_generation += 1
-            mailbox.pending_events.clear()
-            mailbox.ready_patches.clear()
-            mailbox.ready_done_reason = None
-            mailbox.ready_done_reply_id = None
-            mailbox.ready_micro_timings.clear()
-            mailbox.active_reply_id = None
-            mailbox.playout_until_frame = -1
-            mailbox.needs_abort = True
-            mailbox.eos_drain_requested = False
-            mailbox.eos_drain_done.set()
-            self.wakeup.notify_all()
-
-    def close_session(self, session_key: str) -> None:
-        command = AsyncControlCommand(kind="close", session_key=session_key)
-        with self.lock:
-            mailbox = self.mailboxes.get(session_key)
-            if mailbox is not None:
-                mailbox.abort_generation += 1
-                mailbox.pending_events.clear()
-                mailbox.ready_patches.clear()
-                mailbox.ready_done_reason = None
-                mailbox.ready_done_reply_id = None
-                mailbox.ready_micro_timings.clear()
-                mailbox.active_reply_id = None
-                mailbox.playout_until_frame = -1
-                mailbox.needs_abort = True
-                mailbox.eos_drain_requested = False
-                mailbox.eos_drain_done.set()
-            else:
-                pass
-            if self.is_stopped or self.worker_error is not None:
-                self.mailboxes.pop(session_key, None)
-                return
-            else:
-                pass
-            self.control_commands.append(command)
-            self.wakeup.notify_all()
-        command.done_event.wait(timeout=self.eos_drain_timeout_seconds)
-        with self.lock:
-            self.mailboxes.pop(session_key, None)
-
-    def usage_bytes(self, session_key: str) -> int:
-        with self.lock:
-            mailbox = self.mailboxes.get(session_key)
-            if mailbox is None:
-                return 0
-            else:
-                return mailbox.cached_usage_bytes
-
-    def shutdown(self, timeout_seconds: float = 5.0) -> None:
-        command = AsyncControlCommand(kind="shutdown")
-        with self.lock:
-            if self.is_stopped:
-                return
-            else:
-                pass
-            self.control_commands.append(command)
-            self.wakeup.notify_all()
-        command.done_event.wait(timeout=max(0.1, float(timeout_seconds)))
-        self.worker_thread.join(timeout=max(0.1, float(timeout_seconds)))
-
-    def drain_mailbox_locked(
-        self, mailbox: AsyncSessionMailbox, output: TalkerStepOutput
-    ) -> None:
-        if mailbox.ready_patches:
-            output.pcm_patches.extend(mailbox.ready_patches)
-            mailbox.ready_patches.clear()
-        else:
-            pass
-        if mailbox.ready_done_reason is not None:
-            output.reply_done_reason = mailbox.ready_done_reason
-            output.reply_done_reply_id = mailbox.ready_done_reply_id
-            if (
-                mailbox.ready_done_reply_id is None
-                or mailbox.active_reply_id == mailbox.ready_done_reply_id
-            ):
-                mailbox.active_reply_id = None
-            else:
-                pass
-            mailbox.ready_done_reason = None
-            mailbox.ready_done_reply_id = None
-        else:
-            pass
-        if mailbox.ready_micro_timings:
-            for key, value in mailbox.ready_micro_timings.items():
-                output.micro_timings[key] = output.micro_timings.get(key, 0.0) + value
-            mailbox.ready_micro_timings.clear()
-        else:
-            pass
-
-    def step_session(
-        self,
-        session_key: str,
-        frame_input: TalkerFrameInput,
-        *,
-        cancel_event: threading.Event | None = None,
-    ) -> TalkerStepOutput:
-        return self.enqueue_frames(
-            [(session_key, frame_input)], cancel_event=cancel_event
-        )[0]
-
-    def step_sessions(
-        self, batch: list[tuple[str, TalkerFrameInput]]
-    ) -> list[TalkerStepOutput]:
-        return self.enqueue_frames(batch, cancel_event=None)
-
-    def enqueue_frames(
-        self,
-        batch: list[tuple[str, TalkerFrameInput]],
-        *,
-        cancel_event: threading.Event | None,
-    ) -> list[TalkerStepOutput]:
-        """Queue frames for the worker; an EOS frame waits for its tail drain unless cancel_event fires."""
-        step_start = time.perf_counter()
-        outputs = [TalkerStepOutput() for _ in batch]
-        eos_wait_mailboxes: list[tuple[int, AsyncSessionMailbox]] = []
-
-        with self.lock:
-            self.raise_if_worker_failed_locked()
-            for session_index, (session_key, frame_input) in enumerate(batch):
-                mailbox = self.mailboxes[session_key]
-                mailbox.latest_frame_index = max(
-                    mailbox.latest_frame_index, frame_input.frame_index
-                )
-                if frame_input.yield_fired:
-                    mailbox.abort_generation += 1
-                    mailbox.pending_events.clear()
-                    mailbox.ready_patches.clear()
-                    mailbox.ready_done_reason = None
-                    mailbox.ready_done_reply_id = None
-                    mailbox.ready_micro_timings.clear()
-                    mailbox.active_reply_id = None
-                    mailbox.playout_until_frame = -1
-                    mailbox.needs_abort = True
-                    mailbox.eos_drain_requested = False
-                    mailbox.eos_drain_done.set()
-                    outputs[session_index].reply_done_reason = "yield"
-                    outputs[session_index].talker_speaking = False
-                    continue
-                else:
-                    pass
-
-                if (
-                    frame_input.reply_started
-                    and frame_input.reply_id is not None
-                    and mailbox.active_reply_id is not None
-                    and mailbox.active_reply_id != frame_input.reply_id
-                ):
-                    mailbox.abort_generation += 1
-                    mailbox.pending_events.clear()
-                    mailbox.ready_patches.clear()
-                    mailbox.ready_done_reason = None
-                    mailbox.ready_done_reply_id = None
-                    mailbox.ready_micro_timings.clear()
-                    mailbox.playout_until_frame = -1
-                    mailbox.needs_abort = True
-                else:
-                    pass
-
-                is_immediate_empty_reply = (
-                    frame_input.reply_started
-                    and frame_input.reply_finished
-                    and not frame_input.reply_text.strip()
-                    and not frame_input.reply_text_delta.strip()
-                )
-                if (
-                    frame_input.reply_started
-                    and frame_input.reply_id is not None
-                    and not is_immediate_empty_reply
-                ):
-                    mailbox.active_reply_id = frame_input.reply_id
-                    mailbox.playout_until_frame = -1
-                else:
-                    pass
-
-                if frame_input.eos:
-                    drain_frame = TalkerFrameInput(
-                        frame_index=frame_input.frame_index,
-                        eos=False,
-                        reply_id=frame_input.reply_id,
-                        reply_started=frame_input.reply_started,
-                        reply_forced=frame_input.reply_forced,
-                        speech_delay_frames=frame_input.speech_delay_frames,
-                        reply_token_id=frame_input.reply_token_id,
-                        reply_text_delta=frame_input.reply_text_delta,
-                        reply_text=frame_input.reply_text,
-                        reply_finished=frame_input.reply_finished,
-                        reply_done_reason=frame_input.reply_done_reason,
-                        previous_reply_finished=frame_input.previous_reply_finished,
-                        previous_reply_id=frame_input.previous_reply_id,
-                        previous_reply_text=frame_input.previous_reply_text,
-                        previous_reply_done_reason=frame_input.previous_reply_done_reason,
-                        yield_fired=False,
-                        yield_prob=frame_input.yield_prob,
-                        tool_calls=frame_input.tool_calls,
-                        upstream_micro_timings=frame_input.upstream_micro_timings,
-                    )
-                    mailbox.pending_events.append(drain_frame)
-                    mailbox.eos_drain_requested = True
-                    mailbox.eos_drain_done.clear()
-                    eos_wait_mailboxes.append((session_index, mailbox))
-                else:
-                    mailbox.pending_events.append(frame_input)
-                    self.drain_mailbox_locked(mailbox, outputs[session_index])
-                    is_in_playout = (
-                        mailbox.playout_until_frame >= 0
-                        and mailbox.latest_frame_index < mailbox.playout_until_frame
-                    )
-                    if not is_in_playout and mailbox.active_reply_id is None:
-                        mailbox.playout_until_frame = -1
-                    else:
-                        pass
-                    outputs[session_index].talker_speaking = (
-                        mailbox.active_reply_id is not None
-                        or bool(mailbox.ready_patches)
-                        or is_in_playout
-                    )
-            self.wakeup.notify_all()
-
-        is_cancelled = False
-        if eos_wait_mailboxes:
-            deadline = time.perf_counter() + self.eos_drain_timeout_seconds
-            for _, mailbox in eos_wait_mailboxes:
-                while not is_cancelled and not mailbox.eos_drain_done.is_set():
-                    remaining = deadline - time.perf_counter()
-                    if remaining <= 0.0:
-                        break
-                    elif cancel_event is None:
-                        mailbox.eos_drain_done.wait(timeout=remaining)
-                    elif cancel_event.is_set():
-                        is_cancelled = True
-                    else:
-                        mailbox.eos_drain_done.wait(
-                            timeout=min(EOS_DRAIN_CANCEL_POLL_SECONDS, remaining)
-                        )
-        else:
-            pass
-
-        if is_cancelled:
-            for session_index, mailbox in eos_wait_mailboxes:
-                self.abort_session(mailbox.session_key)
-                outputs[session_index].talker_speaking = False
-        elif eos_wait_mailboxes:
-            with self.lock:
-                self.raise_if_worker_failed_locked()
-                for session_index, mailbox in eos_wait_mailboxes:
-                    self.drain_mailbox_locked(mailbox, outputs[session_index])
-                    if (
-                        outputs[session_index].reply_done_reason is None
-                        and mailbox.active_reply_id is not None
-                    ):
-                        outputs[session_index].reply_done_reason = "session_end"
-                        outputs[session_index].reply_done_reply_id = (
-                            mailbox.active_reply_id
-                        )
-                    else:
-                        pass
-                    mailbox.active_reply_id = None
-                    mailbox.playout_until_frame = -1
-                    outputs[session_index].talker_speaking = False
-        else:
-            pass
-
-        enqueue_ms = (time.perf_counter() - step_start) * 1000.0
-        for output in outputs:
-            output.micro_timings.setdefault("dots_engine_ms", 0.0)
-            output.micro_timings.setdefault("vocoder_ms", 0.0)
-            output.micro_timings.setdefault("talker_step_ms", enqueue_ms)
-            output.micro_timings["talker_enqueue_ms"] = enqueue_ms
-        return outputs
-
-    def has_pending_work_locked(self) -> bool:
-        if self.control_commands:
-            return True
-        else:
-            pass
-        for mailbox in self.mailboxes.values():
-            if (
-                mailbox.needs_abort
-                or mailbox.pending_events
-                or mailbox.eos_drain_requested
-            ):
-                return True
-            else:
-                pass
-        return False
-
-    def worker_loop(self) -> None:
-        try:
-            if self.cuda_device is not None and self.cuda_device.type == "cuda":
-                torch.cuda.set_device(self.cuda_device)
-            else:
-                pass
-            # note (yutong): the engine replays CUDA graphs captured on the default stream.
-            if (
-                self.use_side_stream
-                and self.cuda_device is not None
-                and self.cuda_device.type == "cuda"
-            ):
-                self.worker_stream = torch.cuda.Stream(
-                    device=self.cuda_device, priority=0
-                )
-            else:
-                self.worker_stream = None
-            if self.worker_stream is not None:
-                with torch.cuda.stream(self.worker_stream):
-                    self.run_worker_iterations()
-            else:
-                self.run_worker_iterations()
-        except BaseException as exc:
-            logger.exception("AsyncTalkerBackend worker thread crashed")
-            with self.lock:
-                self.worker_error = exc
-                self.is_stopped = True
-                for command in self.control_commands:
-                    command.error = exc
-                    command.done_event.set()
-                self.control_commands.clear()
-                for mailbox in self.mailboxes.values():
-                    mailbox.eos_drain_requested = False
-                    mailbox.eos_drain_done.set()
-                self.wakeup.notify_all()
-
-    def process_control_commands(self, commands: list[AsyncControlCommand]) -> bool:
-        for command in commands:
-            if command.kind == "shutdown":
-                try:
-                    self.inner.shutdown()
-                except BaseException as exc:
-                    command.error = exc
-                finally:
-                    with self.lock:
-                        self.is_stopped = True
-                    command.done_event.set()
-                return True
-            elif command.kind == "open":
-                try:
-                    self.inner.open_session(
-                        command.session_key,
-                        command.voice,
-                        command.voice_sample_pcm16,
-                    )
-                    usage = self.inner.usage_bytes(command.session_key)
-                    with self.lock:
-                        mailbox = self.mailboxes.get(command.session_key)
-                        if mailbox is not None:
-                            mailbox.cached_usage_bytes = usage
-                        else:
-                            pass
-                except BaseException as exc:
-                    command.error = exc
-                finally:
-                    command.done_event.set()
-            elif command.kind == "close":
-                try:
-                    self.inner.close_session(command.session_key)
-                except BaseException as exc:
-                    command.error = exc
-                finally:
-                    command.done_event.set()
-            elif command.kind == "warmup":
-                try:
-                    self.inner.warmup()
-                except BaseException as exc:
-                    command.error = exc
-                finally:
-                    command.done_event.set()
-            else:
-                command.done_event.set()
-        return False
-
-    def run_worker_iterations(self) -> None:
-        while True:
-            with self.lock:
-                commands = list(self.control_commands)
-                self.control_commands.clear()
-                aborts: list[str] = []
-                ingests: list[tuple[str, list[TalkerFrameInput]]] = []
-                horizons: list[tuple[str, int, int]] = []
-                generation_snapshot: dict[str, int] = {}
-                force_drain_sessions: set[str] = set()
-
-                for session_key, mailbox in self.mailboxes.items():
-                    if mailbox.needs_abort:
-                        aborts.append(session_key)
-                        mailbox.needs_abort = False
-                    else:
-                        pass
-                    if mailbox.pending_events:
-                        ingests.append((session_key, list(mailbox.pending_events)))
-                        mailbox.pending_events.clear()
-                    else:
-                        pass
-                    if mailbox.latest_frame_index >= 0:
-                        horizon = mailbox.latest_frame_index + self.run_ahead_frames
-                        horizons.append(
-                            (session_key, mailbox.latest_frame_index, horizon)
-                        )
-                        generation_snapshot[session_key] = mailbox.abort_generation
-                    else:
-                        pass
-                    if mailbox.eos_drain_requested:
-                        force_drain_sessions.add(session_key)
-                        if session_key not in generation_snapshot:
-                            horizons.append((session_key, 0, 0))
-                            generation_snapshot[session_key] = mailbox.abort_generation
-                        else:
-                            pass
-                    else:
-                        pass
-
-            if commands:
-                should_stop = self.process_control_commands(commands)
-                if should_stop:
-                    return
-                else:
-                    pass
-            else:
-                pass
-
-            for session_key in aborts:
-                self.inner.abort_session(session_key)
-
-            for session_key, events in ingests:
-                for event in events:
-                    self.inner.ingest_session_frame(session_key, event)
-
-            active_horizons = [
-                entry
-                for entry in horizons
-                if self.inner.has_active_turn(entry[0])
-                or entry[0] in force_drain_sessions
-            ]
-            stepped_outputs = self.inner.step_ready_sessions(
-                active_horizons,
-                force_drain_sessions=(
-                    force_drain_sessions if force_drain_sessions else None
-                ),
-            )
-
-            usage_snapshot: dict[str, int] = {}
-            for session_key in generation_snapshot:
-                usage_snapshot[session_key] = self.inner.usage_bytes(session_key)
-
-            completed_drains: list[str] = []
-            for session_key in force_drain_sessions:
-                if (
-                    not self.inner.has_active_turn(session_key)
-                    or session_key not in stepped_outputs
-                ):
-                    self.inner.abort_session(session_key)
-                    usage_snapshot[session_key] = self.inner.usage_bytes(session_key)
-                    completed_drains.append(session_key)
-                else:
-                    pass
-
-            with self.lock:
-                for session_key, step_output in stepped_outputs.items():
-                    mailbox = self.mailboxes.get(session_key)
-                    if mailbox is None:
-                        continue
-                    else:
-                        pass
-                    if mailbox.abort_generation != generation_snapshot.get(session_key):
-                        continue
-                    else:
-                        pass
-                    if step_output.pcm_patches:
-                        mailbox.ready_patches.extend(step_output.pcm_patches)
-                    else:
-                        pass
-                    if step_output.playout_end_frame is not None:
-                        if step_output.playout_end_frame > mailbox.playout_until_frame:
-                            mailbox.playout_until_frame = step_output.playout_end_frame
-                        else:
-                            pass
-                    else:
-                        pass
-                    if step_output.reply_done_reason is not None:
-                        mailbox.ready_done_reason = step_output.reply_done_reason
-                        mailbox.ready_done_reply_id = step_output.reply_done_reply_id
-                    else:
-                        pass
-                    for timing_key, timing_value in step_output.micro_timings.items():
-                        mailbox.ready_micro_timings[timing_key] = (
-                            mailbox.ready_micro_timings.get(timing_key, 0.0)
-                            + timing_value
-                        )
-
-                for session_key, usage_value in usage_snapshot.items():
-                    mailbox = self.mailboxes.get(session_key)
-                    if mailbox is not None:
-                        mailbox.cached_usage_bytes = usage_value
-                    else:
-                        pass
-
-                for session_key in completed_drains:
-                    mailbox = self.mailboxes.get(session_key)
-                    if mailbox is not None and not mailbox.pending_events:
-                        mailbox.eos_drain_requested = False
-                        mailbox.eos_drain_done.set()
-                    else:
-                        pass
-
-                made_progress = bool(stepped_outputs) or bool(commands) or bool(aborts)
-                if not made_progress and not self.has_pending_work_locked():
-                    self.wakeup.wait()
-                else:
-                    pass
-
-
-@dataclass(kw_only=True)
-class FlashSessionState:
-    session_key: str
-    voice: str
-    voice_sample_pcm16: bytes | str | None
-    active_reply_id: int | None = None
-    buffered_text: str = ""
-    pending_pcm_bytes: bytearray = field(default_factory=bytearray)
-    text_finished: bool = False
-
-
-class PluggableFlashTalkerBackend:
-    """Text-driven Flash TTS adapter for plugging native Qwen3-TTS or CosyVoice3 synthesizers."""
-
-    def __init__(
-        self,
-        *,
-        synthesizer: FlashTtsSynthesizer | None = None,
-        flash_tts_model_path: str | None = None,
-        output_sample_rate_hz: int = DOTS_SAMPLE_RATE_HZ,
-        default_voice: str = "serena",
-        use_number_words: bool = True,
-    ) -> None:
-        if synthesizer is not None:
-            self.synthesizer: FlashTtsSynthesizer = synthesizer
-        elif flash_tts_model_path is not None and flash_tts_model_path.startswith(
-            ("http://", "https://")
-        ):
-            self.synthesizer = HttpFlashTtsSynthesizer(flash_tts_model_path)
-        else:
-            raise ValueError(
-                "PluggableFlashTalkerBackend requires a FlashTtsSynthesizer instance "
-                "or an HTTP flash_tts_model_path endpoint"
-            )
-        self.output_sample_rate_hz = int(output_sample_rate_hz)
-        self.default_voice = default_voice
-        self.use_number_words = use_number_words
-        self.patch_bytes = (
-            self.output_sample_rate_hz * PATCH_DURATION_MS // 1000 * PCM16_SAMPLE_BYTES
-        )
-        self.sessions: dict[str, FlashSessionState] = {}
-
-    def open_session(
-        self,
-        session_key: str,
-        voice: str,
-        voice_sample_pcm16: bytes | str | None,
-    ) -> None:
-        resolved_voice = voice if voice else self.default_voice
-        self.sessions[session_key] = FlashSessionState(
-            session_key=session_key,
-            voice=resolved_voice,
-            voice_sample_pcm16=voice_sample_pcm16,
-        )
-
-    def abort_session(self, session_key: str) -> None:
-        session = self.sessions.get(session_key)
-        if session is None:
-            return
-        else:
-            session.active_reply_id = None
-            session.buffered_text = ""
-            session.pending_pcm_bytes.clear()
-            session.text_finished = False
-
-    def close_session(self, session_key: str) -> None:
-        self.sessions.pop(session_key, None)
-
-    def usage_bytes(self, session_key: str) -> int:
-        session = self.sessions.get(session_key)
-        if session is None:
-            return 0
-        else:
-            return len(session.pending_pcm_bytes)
-
-    def synthesize_segment(
-        self, session: FlashSessionState, segment_text: str
-    ) -> bytes:
-        cleaned = segment_text.strip()
-        if not cleaned:
-            return b""
-        else:
-            pass
-        if self.use_number_words:
-            spoken_text, _ = spoken_number_words(cleaned)
-        else:
-            spoken_text = cleaned
-        waveform = self.synthesizer.synthesize(
-            spoken_text, session.voice, session.voice_sample_pcm16
-        )
-        return waveform_to_pcm16_bytes(
-            waveform,
-            source_sample_rate_hz=self.synthesizer.sample_rate_hz,
-            target_sample_rate_hz=self.output_sample_rate_hz,
-        )
-
-    def pop_due_patches(
-        self, session: FlashSessionState, *, flush_all: bool
-    ) -> list[bytes]:
-        patches: list[bytes] = []
-        if flush_all:
-            while len(session.pending_pcm_bytes) >= self.patch_bytes:
-                patches.append(bytes(session.pending_pcm_bytes[: self.patch_bytes]))
-                session.pending_pcm_bytes = session.pending_pcm_bytes[
-                    self.patch_bytes :
-                ]
-            if session.pending_pcm_bytes:
-                patches.append(bytes(session.pending_pcm_bytes))
-                session.pending_pcm_bytes.clear()
-            else:
-                pass
-        else:
-            if len(session.pending_pcm_bytes) >= self.patch_bytes:
-                patches.append(bytes(session.pending_pcm_bytes[: self.patch_bytes]))
-                session.pending_pcm_bytes = session.pending_pcm_bytes[
-                    self.patch_bytes :
-                ]
-            else:
-                pass
-        return patches
-
-    def step_sessions(
-        self, batch: list[tuple[str, TalkerFrameInput]]
-    ) -> list[TalkerStepOutput]:
-        outputs: list[TalkerStepOutput] = []
-        for session_key, frame_input in batch:
-            start_time = time.perf_counter()
-            session = self.sessions[session_key]
-            if frame_input.yield_fired:
-                done_reply_id = session.active_reply_id
-                self.abort_session(session_key)
-                elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-                outputs.append(
-                    TalkerStepOutput(
-                        reply_done_reason="yield",
-                        reply_done_reply_id=done_reply_id,
-                        micro_timings={
-                            "dots_engine_ms": 0.0,
-                            "vocoder_ms": 0.0,
-                            "talker_step_ms": elapsed_ms,
-                        },
-                    )
-                )
-                continue
-            else:
-                pass
-
-            if frame_input.reply_started and frame_input.reply_id is not None:
-                session.active_reply_id = frame_input.reply_id
-                session.buffered_text = ""
-                session.pending_pcm_bytes.clear()
-                session.text_finished = False
-            else:
-                pass
-            if frame_input.reply_text_delta:
-                session.buffered_text += frame_input.reply_text_delta
-            else:
-                pass
-            if frame_input.reply_finished:
-                session.text_finished = True
-            else:
-                pass
-
-            vocoder_ms = 0.0
-            synth_start = time.perf_counter()
-            boundary_match = FLASH_CLAUSE_BOUNDARY.search(session.buffered_text)
-            if session.text_finished and session.buffered_text:
-                pcm = self.synthesize_segment(session, session.buffered_text)
-                session.pending_pcm_bytes.extend(pcm)
-                session.buffered_text = ""
-                vocoder_ms = (time.perf_counter() - synth_start) * 1000.0
-            elif boundary_match is not None:
-                split_at = boundary_match.end()
-                segment = session.buffered_text[:split_at]
-                session.buffered_text = session.buffered_text[split_at:]
-                pcm = self.synthesize_segment(session, segment)
-                session.pending_pcm_bytes.extend(pcm)
-                vocoder_ms = (time.perf_counter() - synth_start) * 1000.0
-            else:
-                pass
-
-            done_reason: str | None = None
-            done_reply_id: int | None = None
-            if frame_input.eos:
-                done_reply_id = session.active_reply_id
-                patches = self.pop_due_patches(session, flush_all=True)
-                self.abort_session(session_key)
-                done_reason = "session_end"
-            elif session.text_finished and not session.buffered_text:
-                done_reply_id = session.active_reply_id
-                patches = self.pop_due_patches(session, flush_all=True)
-                session.active_reply_id = None
-                session.text_finished = False
-                done_reason = "eos"
-            else:
-                patches = self.pop_due_patches(session, flush_all=False)
-            elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-            outputs.append(
-                TalkerStepOutput(
-                    pcm_patches=patches,
-                    reply_done_reason=done_reason,
-                    reply_done_reply_id=done_reply_id,
-                    talker_speaking=(
-                        session.active_reply_id is not None
-                        or bool(session.pending_pcm_bytes)
-                    ),
-                    micro_timings={
-                        "dots_engine_ms": 0.0,
-                        "vocoder_ms": vocoder_ms,
-                        "talker_step_ms": elapsed_ms,
-                    },
-                )
-            )
-        return outputs
-
-
 def session_key_for(session_identity: SessionIdentity) -> str:
     return f"{session_identity.id}:{session_identity.open_index}"
 
@@ -2271,12 +1332,6 @@ def parse_talker_frame_input(raw_data: object, fallback_eos: bool) -> TalkerFram
         delay_val
         if isinstance(delay_val, int) and not isinstance(delay_val, bool)
         else DEFAULT_SPEECH_DELAY_FRAMES
-    )
-    token_id_val = raw_data.get("reply_token_id")
-    reply_token_id = (
-        token_id_val
-        if isinstance(token_id_val, int) and not isinstance(token_id_val, bool)
-        else None
     )
     delta_raw = raw_data.get("reply_text_delta")
     if not isinstance(delta_raw, str):
@@ -2319,7 +1374,7 @@ def parse_talker_frame_input(raw_data: object, fallback_eos: bool) -> TalkerFram
     )
 
     tool_calls_raw = raw_data.get("tool_calls")
-    tool_calls: list[dict[str, object]] = []
+    tool_calls: list[JsonObject] = []
     if isinstance(tool_calls_raw, list):
         for entry in tool_calls_raw:
             if isinstance(entry, Mapping):
@@ -2355,7 +1410,6 @@ def parse_talker_frame_input(raw_data: object, fallback_eos: bool) -> TalkerFram
         reply_started=reply_started,
         reply_forced=reply_forced,
         speech_delay_frames=speech_delay_frames,
-        reply_token_id=reply_token_id,
         reply_text_delta=reply_text_delta,
         reply_text=reply_text,
         reply_finished=reply_finished,
@@ -2387,6 +1441,28 @@ class TalkerReplyLifecycle:
         self.pending_finish_reason = None
 
 
+class TalkerStepPayload(TypedDict):
+    frame_index: int
+    reply_id: int | None
+    reply_started: bool
+    reply_forced: bool
+    text_delta: str
+    reply_text: str
+    reply_finished: bool
+    reply_done_reason: str | None
+    previous_reply_finished: bool
+    previous_reply_id: int | None
+    previous_reply_text: str
+    previous_reply_done_reason: str | None
+    yield_fired: bool
+    yield_prob: float
+    tool_calls: list[JsonObject]
+    talker_speaking: bool
+    pcm_patches: list[bytes]
+    output_sample_rate_hz: int
+    micro_timings: dict[str, float]
+
+
 class TalkerHooks(SessionHooks):
     """SGLang-Omni SessionHooks driving Stage 2 Talker; appends of different sessions may run concurrently."""
 
@@ -2412,9 +1488,21 @@ class TalkerHooks(SessionHooks):
         else:
             voice_sample = None
         session_key = session_key_for(session_identity)
+        self.backend.open_session(
+            session_key,
+            voice,
+            voice_sample,
+            eos_threshold=(
+                require_float(params, "eos_threshold")
+                if params.get("eos_threshold") is not None
+                else None
+            ),
+            seed=(
+                require_int(params, "seed") if params.get("seed") is not None else None
+            ),
+        )
         with self.lifecycles_lock:
             self.lifecycles[session_key] = TalkerReplyLifecycle()
-        self.backend.open_session(session_key, voice, voice_sample)
 
     def append(
         self,
@@ -2440,7 +1528,7 @@ class TalkerHooks(SessionHooks):
         session_key: str,
         frame_input: TalkerFrameInput,
         step_output: TalkerStepOutput,
-    ) -> dict[str, object]:
+    ) -> TalkerStepPayload:
         with self.lifecycles_lock:
             lifecycle = self.lifecycles.setdefault(session_key, TalkerReplyLifecycle())
         merged_timings = dict(frame_input.upstream_micro_timings)
@@ -2627,12 +1715,7 @@ class TalkerHooks(SessionHooks):
     ) -> StagePayload:
         output_dict = self.build_output_dict(session_key, frame_input, step_output)
         session_append.payload.data = output_dict
-        out_patches = output_dict["pcm_patches"]
-        total_pcm_bytes = (
-            sum(len(patch) for patch in out_patches)
-            if isinstance(out_patches, list)
-            else 0
-        )
+        total_pcm_bytes = sum(len(patch) for patch in output_dict["pcm_patches"])
         if total_pcm_bytes > 0:
             duration_ms = (
                 total_pcm_bytes
@@ -2699,6 +1782,42 @@ class BatchedTalkerHooks(TalkerHooks, BatchedSessionHooks):
     gather_window_ms: float = 0.0
 
 
+class TalkerSessionScheduler(SessionScheduler):
+    def __init__(
+        self,
+        session_hooks: TalkerHooks,
+        *,
+        max_open_sessions: int,
+        max_concurrency: int,
+        max_state_bytes_per_session: int,
+    ) -> None:
+        self.talker_backend: TalkerBackend = session_hooks.backend
+        super().__init__(
+            session_hooks,
+            max_open_sessions=max_open_sessions,
+            max_concurrency=max_concurrency,
+            max_state_bytes_per_session=max_state_bytes_per_session,
+        )
+
+    def release_sessions_on_scheduler_stop(self) -> None:
+        release_failed = False
+        try:
+            super().release_sessions_on_scheduler_stop()
+        except BaseException:
+            release_failed = True
+            raise
+        finally:
+            try:
+                self.talker_backend.shutdown()
+            except BaseException:
+                if release_failed:
+                    logger.exception(
+                        "Talker backend shutdown also failed after session cleanup"
+                    )
+                else:
+                    raise
+
+
 def create_talker_scheduler(
     model_path: str,
     *,
@@ -2714,19 +1833,23 @@ def create_talker_scheduler(
     enable_cuda_graph: bool = True,
     lead_trim_ms: int = PATCH_DURATION_MS,
     max_state_bytes_per_session: int = DEFAULT_MAX_STATE_BYTES_PER_SESSION,
+    eos_threshold: float = DEFAULT_EOS_THRESHOLD,
+    seed: int | None = None,
     async_synthesis: bool = True,
     run_ahead_ms: int = DEFAULT_RUN_AHEAD_MS,
     reply_overlap: Literal["queue", "cut"] = "cut",
     warmup_on_start: bool = True,
     total_gpu_memory_fraction: float | None = None,
-) -> SessionScheduler:
+) -> TalkerSessionScheduler:
     """Create the Stage 2 SessionScheduler for AmphionLive Talker."""
-    concrete_device = resolve_concrete_device(device, gpu_id)
-    resolved_dtype = resolve_dtype(dtype)
-    if resolved_dtype is None:
-        resolved_dtype = torch.bfloat16
+    if async_synthesis and reply_overlap == "queue":
+        raise ValueError(
+            "reply_overlap='queue' is not supported with async_synthesis=True"
+        )
     else:
         pass
+    concrete_device = resolve_concrete_device(device, gpu_id)
+    resolved_dtype = resolve_dtype(dtype)
     if talker_backend == "native_dots":
         native_backend = NativeDotsTalkerBackend(
             model_path=model_path,
@@ -2739,31 +1862,32 @@ def create_talker_scheduler(
             enable_cuda_graph=enable_cuda_graph,
             lead_trim_ms=lead_trim_ms,
             reply_overlap=reply_overlap,
+            seed=seed,
+            eos_threshold=eos_threshold,
             total_gpu_memory_fraction=total_gpu_memory_fraction,
         )
         if async_synthesis:
-            async_backend = AsyncTalkerBackend(
-                native_backend,
-                run_ahead_ms=run_ahead_ms,
-                cuda_device=native_backend.device,
-            )
-            if warmup_on_start:
-                async_backend.warmup()
-            else:
-                pass
-            # note (yutong): an EOS append waits for its tail drain, so sessions append concurrently.
-            return SessionScheduler(
-                TalkerHooks(async_backend, default_voice=default_voice),
-                max_open_sessions=max_open_sessions,
-                max_concurrency=max(MIN_ASYNC_TALKER_CONCURRENCY, max_open_sessions),
-                max_state_bytes_per_session=max_state_bytes_per_session,
+            native_synthesis: AsyncTalkerBackend | NativeDotsTalkerBackend = (
+                AsyncTalkerBackend(
+                    native_backend,
+                    run_ahead_ms=run_ahead_ms,
+                    cuda_device=native_backend.device,
+                )
             )
         else:
-            if warmup_on_start:
-                native_backend.warmup()
-            else:
-                pass
-            backend: TalkerBackend = native_backend
+            native_synthesis = native_backend
+        if warmup_on_start:
+            try:
+                native_synthesis.warmup()
+            except BaseException:
+                try:
+                    native_synthesis.shutdown()
+                except BaseException:
+                    logger.exception("Talker backend shutdown also failed after warmup")
+                raise
+        else:
+            pass
+        backend: TalkerBackend = native_synthesis
     elif talker_backend == "flash_tts":
         backend = PluggableFlashTalkerBackend(
             flash_tts_model_path=flash_tts_model_path,
@@ -2772,9 +1896,15 @@ def create_talker_scheduler(
         )
     else:
         raise ValueError(f"Unsupported talker_backend: {talker_backend!r}")
-    return SessionScheduler(
-        BatchedTalkerHooks(backend, default_voice=default_voice),
+    if isinstance(backend, AsyncTalkerBackend):
+        hooks = TalkerHooks(backend, default_voice=default_voice)
+        max_concurrency = max(MIN_ASYNC_TALKER_CONCURRENCY, max_open_sessions)
+    else:
+        hooks = BatchedTalkerHooks(backend, default_voice=default_voice)
+        max_concurrency = 1
+    return TalkerSessionScheduler(
+        hooks,
         max_open_sessions=max_open_sessions,
-        max_concurrency=1,
+        max_concurrency=max_concurrency,
         max_state_bytes_per_session=max_state_bytes_per_session,
     )

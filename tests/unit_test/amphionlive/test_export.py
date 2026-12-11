@@ -50,7 +50,9 @@ def write_synthetic_tokenizer(target_dir: Path) -> None:
     fast_tokenizer.save_pretrained(str(target_dir))
 
 
-def build_synthetic_hf_repos(tmp_path: Path) -> tuple[Path, Path, Path]:
+def build_synthetic_hf_repos(
+    tmp_path: Path, *, null_hidden: bool = True
+) -> tuple[Path, Path, Path]:
     thinker_dir = tmp_path / "hf_thinker"
     talker_dir = tmp_path / "hf_talker"
     encoder_dir = tmp_path / "hf_encoder"
@@ -105,7 +107,7 @@ def build_synthetic_hf_repos(tmp_path: Path) -> tuple[Path, Path, Path]:
             num_layers=2,
             num_heads=4,
             ffn_mult=2,
-            null_hidden=True,
+            null_hidden=null_hidden,
             banded=True,
         ),
     )
@@ -193,6 +195,43 @@ def test_export_hf_bundle_assembles_verifies_and_loads_manifest(
     assert checkpoint_paths.vocoder_weights_path.is_file()
     assert checkpoint_paths.speaker_weights_path.is_file()
     assert checkpoint_paths.latent_stats_path.is_file()
+
+
+@pytest.mark.parametrize(
+    ("null_hidden", "override_threshold", "expected_threshold"),
+    [(False, None, 0.25), (True, None, 0.03), (False, 0.12, 0.12)],
+    ids=["v3", "v4.1", "explicit-override"],
+)
+def test_export_decode_preset_uses_checkpoint_family(
+    tmp_path: Path,
+    null_hidden: bool,
+    override_threshold: float | None,
+    expected_threshold: float,
+) -> None:
+    thinker_dir, talker_dir, encoder_dir = build_synthetic_hf_repos(
+        tmp_path, null_hidden=null_hidden
+    )
+    if override_threshold is not None:
+        config_path = thinker_dir / "duplex_config.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["decode_preset"] = {"yield_threshold": override_threshold}
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+    else:
+        pass
+    output_dir = tmp_path / "exported"
+    export_hf_bundle(
+        str(thinker_dir),
+        output_dir,
+        talker_source=str(talker_dir),
+        encoder_source=str(encoder_dir),
+    )
+    manifest = json.loads((output_dir / "amphionlive.json").read_text(encoding="utf-8"))
+    if override_threshold is None:
+        assert "decode_preset" not in manifest
+    else:
+        assert manifest["decode_preset"] == {"yield_threshold": override_threshold}
+    spec = AmphionLiveSpec.from_model_dir(output_dir)
+    assert spec.decode_preset.yield_threshold == expected_threshold
 
 
 def test_export_hf_bundle_dense_sharded_with_voices_and_copy(tmp_path: Path) -> None:

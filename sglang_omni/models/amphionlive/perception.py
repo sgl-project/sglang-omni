@@ -660,7 +660,6 @@ class PerceptionSessionState:
     mel_used_frames: int
     ready_frames: deque[torch.Tensor] = field(default_factory=deque)
     emitted_frame_count: int = 0
-    idle_pause_enabled: bool = False
     is_ended: bool = False
 
     @property
@@ -813,6 +812,7 @@ class PerceptionHooks(BatchedSessionHooks):
         enable_cuda_graph: bool,
         use_silero_vad: bool,
     ) -> None:
+        """Accept the pipeline idle_pause setting; the Thinker owns pause decisions."""
         self.encoder: NemotronAsrStreamingEncoder = encoder.eval()
         self.mel_extractor: StreamingMelExtractor = mel_extractor
         self.device: torch.device = next(encoder.parameters()).device
@@ -827,7 +827,6 @@ class PerceptionHooks(BatchedSessionHooks):
             self.subsampling_factor * self.chunk_encoder_frames
         )
         self.user_frame_lag: int = int(user_frame_lag)
-        self.default_idle_pause: bool = bool(idle_pause)
         self.max_open_sessions: int = int(max_open_sessions)
 
         self.pool_layout: EncoderPoolLayout = EncoderPoolLayout.from_encoder(encoder)
@@ -866,13 +865,6 @@ class PerceptionHooks(BatchedSessionHooks):
             raise ValueError(f"Perception session already open: {session_identity}")
         else:
             pass
-        idle_pause_enabled = self.default_idle_pause
-        raw_idle_pause = request.params.get("idle_pause")
-        if isinstance(raw_idle_pause, bool):
-            idle_pause_enabled = raw_idle_pause
-        else:
-            pass
-
         lag_silence = torch.zeros(
             self.user_frame_lag * FRAME_SAMPLES, dtype=torch.float32
         )
@@ -894,7 +886,6 @@ class PerceptionHooks(BatchedSessionHooks):
             audio_buffer=audio_buffer,
             audio_base_samples=audio_base_samples,
             mel_used_frames=mel_used_frames,
-            idle_pause_enabled=idle_pause_enabled,
         )
 
     def reset_acoustic_cache(self, session_identity: SessionIdentity) -> None:

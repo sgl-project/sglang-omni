@@ -1,31 +1,41 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Standalone and session request lifecycles in the acoustic runner."""
 
 from __future__ import annotations
 
 from collections import deque
 from types import SimpleNamespace
+from typing import Literal
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
 from torch import nn
 
+from sglang_omni.models.dots_tts.flow_head import DotsFlowStep
 from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
 from sglang_omni.models.dots_tts.payload_types import DotsTTSState
 from sglang_omni.models.dots_tts.request_builders import (
     build_incremental_dots_tts_request,
 )
-from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
 
 
+def make_runner() -> DotsTTSModelRunner:
+    worker = SimpleNamespace(gpu_id=0, model_runner=SimpleNamespace(model=None))
+    return DotsTTSModelRunner(worker, Mock())
+
+
 def test_dots_abort_callback_clears_flow_state() -> None:
-    flow_state = object()
-    released = []
+    flow_state = SimpleNamespace(slot=0)
+    released: list[SimpleNamespace] = []
     request_data = SimpleNamespace(
         pending_feedback_queue=deque([object()]),
         flow_state=flow_state,
+        is_incremental_session=False,
     )
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(
         flow=SimpleNamespace(release_request=released.append)
     )
@@ -34,20 +44,20 @@ def test_dots_abort_callback_clears_flow_state() -> None:
     runner.reset_request("req-1")
     runner.reset_request("req-1")
 
-    assert runner.request_data == {}
     assert not request_data.pending_feedback_queue
     assert request_data.flow_state is None
     assert released == [flow_state]
 
 
 def test_dots_finish_callback_releases_flow_state_once() -> None:
-    flow_state = object()
-    released = []
+    flow_state = SimpleNamespace(slot=0)
+    released: list[SimpleNamespace] = []
     request_data = SimpleNamespace(
         pending_feedback_queue=deque([object()]),
         flow_state=flow_state,
+        is_incremental_session=False,
     )
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(
         flow=SimpleNamespace(release_request=released.append)
     )
@@ -61,7 +71,7 @@ def test_dots_finish_callback_releases_flow_state_once() -> None:
 
 
 def test_dots_post_prefill_skips_prefill_only_batch() -> None:
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
 
     runner.post_prefill(
         result=object(),
@@ -72,21 +82,31 @@ def test_dots_post_prefill_skips_prefill_only_batch() -> None:
 
 
 def test_dots_prefill_batches_request_embeddings_in_scheduler_order() -> None:
-    old_flow_state = object()
-    suspended = []
-    restored_rng = []
+    old_flow_state = SimpleNamespace(slot=0)
+    suspended: list[SimpleNamespace] = []
+    restored_rng: list[int | torch.Tensor | None] = []
 
     class Flow:
-        def suspend_request(self, state):
+        def suspend_request(self, state: SimpleNamespace) -> torch.Tensor:
             suspended.append(state)
             return torch.tensor([7], dtype=torch.uint8)
 
-        def new_request(self, *, speaker_scale: float, rng, **_kwargs):
+        def new_request(
+            self,
+            *,
+            max_audio_patch_count: int,
+            prompt_latents: torch.Tensor | None,
+            speaker_embedding: torch.Tensor | None,
+            speaker_scale: float,
+            rng: int | torch.Tensor | None,
+        ) -> tuple[SimpleNamespace, torch.Tensor | None]:
             restored_rng.append(rng)
             prompt = torch.full((1, 1, 4), speaker_scale)
-            return object(), prompt
+            return SimpleNamespace(slot=1), prompt
 
-        def replay_feedback(self, state, decoded_latent_patches):
+        def replay_feedback(
+            self, state: SimpleNamespace, decoded_latent_patches: list[torch.Tensor]
+        ) -> torch.Tensor:
             return torch.full((len(decoded_latent_patches), 4), 33.0)
 
     model = SimpleNamespace(
@@ -95,12 +115,13 @@ def test_dots_prefill_batches_request_embeddings_in_scheduler_order() -> None:
             torch.arange(40, dtype=torch.float32).reshape(10, 4)
         ),
     )
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = model
 
-    def request(request_id: str, speaker_scale: float):
+    def request(request_id: str, speaker_scale: float) -> SimpleNamespace:
         retracted = request_id == "a"
         data = SimpleNamespace(
+            is_incremental_session=False,
             flow_state=old_flow_state if retracted else None,
             generation_schedule=torch.tensor([[1, 2, 3]]),
             span_positions=torch.tensor([1, 2]),
@@ -141,30 +162,39 @@ def test_dots_prefill_batches_request_embeddings_in_scheduler_order() -> None:
 
 
 def test_dots_prefill_failure_releases_materialized_slots() -> None:
-    flow_state = object()
-    released = []
+    flow_state = SimpleNamespace(slot=0)
+    released: list[SimpleNamespace] = []
 
     class Flow:
         calls = 0
 
-        def new_request(self, **_kwargs):
+        def new_request(
+            self,
+            *,
+            max_audio_patch_count: int,
+            prompt_latents: torch.Tensor | None,
+            speaker_embedding: torch.Tensor | None,
+            speaker_scale: float,
+            rng: int | torch.Tensor | None,
+        ) -> tuple[SimpleNamespace, torch.Tensor | None]:
             self.calls += 1
             if self.calls == 2:
                 raise RuntimeError("materialize failed")
-            return flow_state, None
+            else:
+                return flow_state, None
 
         release_request = released.append
 
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(
         flow=Flow(),
         get_input_embeddings=lambda: nn.Embedding(10, 4),
     )
-    runner.request_data = {}
 
-    def request(request_id: str):
+    def request(request_id: str) -> SimpleNamespace:
         data = SimpleNamespace(
             flow_state=None,
+            is_incremental_session=False,
             generation_schedule=torch.tensor([[1, 2, 3]]),
             span_positions=torch.tensor([1]),
             prompt_span_positions=None,
@@ -195,11 +225,10 @@ def test_dots_prefill_failure_releases_materialized_slots() -> None:
         runner.before_prefill(forward_batch, object(), requests)
 
     assert released == [flow_state]
-    assert runner.request_data == {}
     assert requests[0].data.flow_state is None
 
 
-def decode_request(request_id: str, fill: float):
+def decode_request(request_id: str, fill: float) -> SimpleNamespace:
     feedback = torch.full((1, 4), fill)
     return SimpleNamespace(
         request_id=request_id,
@@ -208,18 +237,12 @@ def decode_request(request_id: str, fill: float):
 
 
 def test_dots_before_decode_writes_graph_feedback_buffer_in_batch_order(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     buffer = torch.zeros(4, 4)
-    stack_outputs = []
-    stack = torch.stack
-
-    def record_stack(values, *args, **kwargs):
-        stack_outputs.append(kwargs.get("out"))
-        return stack(values, *args, **kwargs)
-
-    monkeypatch.setattr(torch, "stack", record_stack)
-    runner = object.__new__(DotsTTSModelRunner)
+    stack = Mock(wraps=torch.stack)
+    monkeypatch.setattr(torch, "stack", stack)
+    runner = make_runner()
     runner.model = SimpleNamespace(
         graph_feedback_buffer=buffer,
         parameters=lambda: iter([torch.zeros(1, dtype=torch.float32)]),
@@ -233,13 +256,13 @@ def test_dots_before_decode_writes_graph_feedback_buffer_in_batch_order(
     torch.testing.assert_close(buffer[0], torch.full((4,), 5.0))
     torch.testing.assert_close(buffer[1], torch.full((4,), 6.0))
     torch.testing.assert_close(buffer[2], torch.zeros(4))
-    assert len(stack_outputs) == 1
-    assert stack_outputs[0].data_ptr() == buffer.data_ptr()
+    assert stack.call_count == 1
+    assert stack.call_args.kwargs["out"].data_ptr() == buffer.data_ptr()
     assert forward_batch.input_embeds is None
 
 
 def test_dots_before_decode_without_buffer_sets_forward_batch_embeds() -> None:
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(
         graph_feedback_buffer=None,
         parameters=lambda: iter([torch.zeros(1, dtype=torch.float32)]),
@@ -257,33 +280,35 @@ def test_dots_post_decode_resolve_applies_batched_eos_finish() -> None:
     class Flow:
         is_batched = True
 
-        def decode_batch(self, *args, **_kwargs):
-            return [
-                SimpleNamespace(
+        decode_batch = Mock(
+            return_value=[
+                DotsFlowStep(
                     feedback_embedding=torch.zeros(4),
                     latent_patch=torch.zeros(1, 2, 2),
                     finished=False,
                     emit=True,
                 ),
-                SimpleNamespace(
+                DotsFlowStep(
                     feedback_embedding=torch.ones(4),
                     latent_patch=torch.ones(1, 2, 2),
                     finished=False,
                     emit=True,
                 ),
             ]
+        )
 
-        def resolve_batched_eos(self):
+        def resolve_batched_eos(self) -> list[bool]:
             return [False, True]
 
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(flow=Flow())
 
-    def request(request_id: str, control_token_id: int):
+    def request(request_id: str, control_token_id: int) -> SimpleNamespace:
         return SimpleNamespace(
             request_id=request_id,
             data=SimpleNamespace(
-                flow_state=object(),
+                flow_state=SimpleNamespace(slot=0),
+                is_incremental_session=False,
                 pending_feedback_queue=deque(),
                 decoded_latent_patches=[],
                 latent_patches=[],
@@ -325,25 +350,27 @@ def test_dots_post_decode_resolve_uses_step_finished_for_single_request() -> Non
     class Flow:
         is_batched = False
 
-        def decode_batch(self, *args, **_kwargs):
-            return [
-                SimpleNamespace(
+        decode_batch = Mock(
+            return_value=[
+                DotsFlowStep(
                     feedback_embedding=torch.zeros(4),
                     latent_patch=torch.zeros(1, 2, 2),
                     finished=True,
                     emit=True,
                 )
             ]
+        )
 
-        def resolve_batched_eos(self):
+        def resolve_batched_eos(self) -> list[bool]:
             raise AssertionError("single-request path must not resolve batched EOS")
 
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(flow=Flow())
     request = SimpleNamespace(
         request_id="a",
         data=SimpleNamespace(
-            flow_state=object(),
+            flow_state=SimpleNamespace(slot=0),
+            is_incremental_session=False,
             pending_feedback_queue=deque(),
             decoded_latent_patches=[],
             latent_patches=[],
@@ -389,30 +416,42 @@ class SessionFlow(nn.Module):
         self.tail = SimpleNamespace(note_decode_cycle=lambda: None)
         self.slots_created = 0
         self.released: list[SimpleNamespace] = []
-        self.sampled_noise: list[torch.Tensor | None] = []
+        self.seeds: list[int | torch.Tensor | None] = []
 
-    def new_request(self, **_kwargs):
+    def new_request(
+        self,
+        *,
+        max_audio_patch_count: int,
+        prompt_latents: torch.Tensor | None,
+        speaker_embedding: torch.Tensor | None,
+        speaker_scale: float,
+        rng: int | torch.Tensor | None,
+    ) -> tuple[SimpleNamespace, torch.Tensor | None]:
+        self.seeds.append(rng)
         self.slots_created += 1
         return SimpleNamespace(slot=self.slots_created - 1), None
 
-    def sample_patches(self, slots, *, hidden_states, noise_patches, guidance_scales):
-        self.sampled_noise.append(noise_patches)
-        if noise_patches is not None:
-            return noise_patches.clone()
-        else:
-            pass
+    def sample_patches(
+        self,
+        slots: list[int],
+        *,
+        hidden_states: torch.Tensor,
+        guidance_scales: list[float],
+    ) -> torch.Tensor:
         return torch.full((len(slots), 2, 2), 1.0)
 
-    def commit_patches(self, slots, normalized_patches):
+    def commit_patches(
+        self, slots: list[int], normalized_patches: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         return normalized_patches * 10.0, normalized_patches.reshape(len(slots), -1)
 
-    def release_request(self, state) -> None:
+    def release_request(self, state: SimpleNamespace) -> None:
         self.released.append(state)
 
 
 def session_runner() -> tuple[DotsTTSModelRunner, SessionFlow]:
     flow = SessionFlow()
-    runner = object.__new__(DotsTTSModelRunner)
+    runner = make_runner()
     runner.model = SimpleNamespace(
         flow=flow,
         get_input_embeddings=lambda: nn.Embedding.from_pretrained(
@@ -420,7 +459,6 @@ def session_runner() -> tuple[DotsTTSModelRunner, SessionFlow]:
         ),
         parameters=lambda: iter([torch.zeros(1)]),
     )
-    runner.request_data = {}
     return runner, flow
 
 
@@ -431,17 +469,16 @@ def session_unit(
     *,
     check_eos: bool = False,
     preroll_patches: tuple[torch.Tensor, ...] = (),
-    release_flow_on_finish: bool = False,
-    noise_patches: tuple[torch.Tensor, ...] = (),
+    session_id: str = "session",
 ) -> SimpleNamespace:
-    state = DotsTTSState(vocab_size=16, eos_threshold=0.5, guidance_scale=1.0)
+    state = DotsTTSState(vocab_size=16, eos_threshold=0.5, guidance_scale=1.0, seed=37)
     data = build_incremental_dots_tts_request(
         StagePayload(
             request_id=request_id,
             request=OmniRequest(inputs={}, params={}),
             data={},
         ),
-        session_id="session",
+        session_id=session_id,
         input_ids=input_ids,
         vocab_size=16,
         control_token_id=9,
@@ -449,9 +486,7 @@ def session_unit(
         state=state,
         check_eos=check_eos,
         preroll_patches=preroll_patches,
-        release_flow_on_finish=release_flow_on_finish,
-        record_raw_latents=True,
-        noise_patches=noise_patches,
+        max_audio_patches=64,
     )
     # The scheduler owns the session history that precedes this unit's tokens.
     data.req = SimpleNamespace(
@@ -500,7 +535,6 @@ def test_session_units_share_one_flow_slot_until_eos() -> None:
     """push, push, push, repeat, EOS: preroll fills the first patches and only EOS frees the slot."""
     runner, flow = session_runner()
     preroll = (torch.full((2, 2), 3.0), torch.full((2, 2), 4.0))
-    noise = torch.full((2, 2), 6.0)
 
     first = session_unit("u1", [1], [1], preroll_patches=preroll)
     result = prefill_unit(runner, first, prefix_len=0, eos_logit=8.0)
@@ -508,9 +542,7 @@ def test_session_units_share_one_flow_slot_until_eos() -> None:
     assert first.data.req.finished_reason is None
     runner.on_request_finished("u1", first.data)
 
-    second = session_unit(
-        "u2", [2], [1, 9, 2], preroll_patches=preroll, noise_patches=(noise,)
-    )
+    second = session_unit("u2", [2], [1, 9, 2], preroll_patches=preroll)
     prefill_unit(runner, second, prefix_len=2, eos_logit=8.0)
     decode_unit(runner, second, eos_logit=8.0)
     runner.on_request_finished("u2", second.data)
@@ -528,18 +560,12 @@ def test_session_units_share_one_flow_slot_until_eos() -> None:
     decode_unit(runner, repeat, eos_logit=8.0)
 
     assert flow.slots_created == 1
-    assert first.data.emitted_preroll_flags == [True]
-    assert second.data.emitted_preroll_flags == [True, False]
+    assert flow.seeds == [37]
     torch.testing.assert_close(
         first.data.latent_patches[0], torch.full((1, 2, 2), 30.0)
     )
     torch.testing.assert_close(
         second.data.latent_patches[0], torch.full((1, 2, 2), 40.0)
-    )
-    # The queued noise drives the first sample even when a preroll patch replaces it.
-    torch.testing.assert_close(
-        torch.cat(second.data.raw_latent_patches),
-        torch.stack([torch.full((2, 2), 6.0), torch.ones(2, 2)]),
     )
     torch.testing.assert_close(
         second.data.latent_patches[1], torch.full((1, 2, 2), 10.0)
@@ -555,27 +581,22 @@ def test_session_units_share_one_flow_slot_until_eos() -> None:
     assert flow.released == []
     assert repeat.data.eos_reached is True
     assert repeat.data.req.finished_reason is not None
-    assert len(repeat.data.eos_probs) == 2
-    assert repeat.data.eos_probs[0] < 0.5 < repeat.data.eos_probs[1]
 
     runner.on_request_finished("u4", repeat.data)
 
     assert len(flow.released) == 1
     assert repeat.data.flow_state is None
-    assert runner.session_flow_store() == {}
-    assert runner.session_patch_count_store() == {}
-    assert runner.request_data == {}
 
 
-@pytest.mark.parametrize("release_path", ["finish_flag", "reset", "release_session"])
-def test_session_slot_release_paths(release_path: str) -> None:
+@pytest.mark.parametrize("release_path", ["eos", "reset", "release_session"])
+def test_session_slot_release_paths(
+    release_path: Literal["eos", "reset", "release_session"],
+) -> None:
     runner, flow = session_runner()
-    unit = session_unit(
-        "u1", [1], [1], release_flow_on_finish=release_path == "finish_flag"
-    )
-    prefill_unit(runner, unit, prefix_len=0, eos_logit=-8.0)
+    unit = session_unit("u1", [1], [1], check_eos=release_path == "eos")
+    prefill_unit(runner, unit, prefix_len=0, eos_logit=8.0)
 
-    if release_path == "finish_flag":
+    if release_path == "eos":
         runner.on_request_finished("u1", unit.data)
     elif release_path == "reset":
         runner.reset_request("u1")
@@ -583,7 +604,6 @@ def test_session_slot_release_paths(release_path: str) -> None:
         runner.release_session("session")
 
     assert len(flow.released) == 1
-    assert runner.session_flow_store() == {}
     next_unit = session_unit("u2", [2], [2])
     prefill_unit(runner, next_unit, prefix_len=0, eos_logit=-8.0)
     assert flow.slots_created == 2
@@ -619,3 +639,56 @@ def test_session_prefill_embeds_the_batch_extend_window(
     runner.before_prefill(forward_batch, None, [unit])
 
     torch.testing.assert_close(forward_batch.input_embeds, torch.tensor(expected_rows))
+
+
+@pytest.mark.parametrize("session_first", [False, True])
+def test_decode_rejects_mixed_request_modes(session_first: bool) -> None:
+    runner = make_runner()
+    requests = [
+        SimpleNamespace(data=SimpleNamespace(is_incremental_session=flag))
+        for flag in (session_first, not session_first)
+    ]
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(hidden_states=torch.zeros(2, HIDDEN_SIZE))
+    )
+    with pytest.raises(
+        ValueError, match="cannot batch session units with standalone requests"
+    ):
+        runner.post_decode_launch(result, None, requests)
+
+
+def test_incremental_batch_only_projects_and_reads_eos_when_requested() -> None:
+    runner, flow = session_runner()
+    units = [
+        session_unit(name, [1], [1], session_id=name) for name in ("first", "second")
+    ]
+    batch = SimpleNamespace(
+        input_ids=torch.tensor([1, 1]),
+        extend_prefix_lens_cpu=[0, 0],
+        extend_seq_lens_cpu=[1, 1],
+    )
+    runner.before_prefill(batch, None, units)
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(hidden_states=torch.ones(2, HIDDEN_SIZE))
+    )
+    with patch.object(flow.eos_proj, "forward", wraps=flow.eos_proj.forward) as project:
+        with (
+            patch.object(
+                torch.Tensor,
+                "cpu",
+                side_effect=AssertionError("unexpected host transfer"),
+            ),
+            patch.object(
+                torch.Tensor,
+                "tolist",
+                side_effect=AssertionError("unexpected host read"),
+            ),
+        ):
+            runner.post_decode(result, None, None, units)
+        project.assert_not_called()
+        assert [unit.data.eos_reached for unit in units] == [False, False]
+        units[1].data.check_eos = True
+        runner.post_decode(result, None, None, units)
+        project.assert_called_once()
+    assert [unit.data.eos_reached for unit in units] == [False, True]
+    assert result.next_token_ids.tolist() == [9, 9]

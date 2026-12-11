@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Acoustic slot capacity, sampling parity, and accelerator replay."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from dots_tts.modules.backbone.dit import DiT
 from dots_tts.modules.backbone.encoder import VAESemanticEncoder
 
 from sglang_omni.models.dots_tts import tail
+from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
 
 FM_HIDDEN = 32
 LATENT_DIM = 6
@@ -61,9 +63,7 @@ def test_attention_context_preserves_policy_outside_npu(
 
 
 def test_batched_tail_mask_hides_padding_and_preserves_causality() -> None:
-    from sglang_omni.models.dots_tts.tail import batched_causal_update_mask
-
-    mask = batched_causal_update_mask(
+    mask = tail.batched_causal_update_mask(
         capacity_tokens=4,
         valid_persistent=torch.tensor([1, 3]),
         prev_len=2,
@@ -188,7 +188,7 @@ def build_tail(
     guidance_scale: float = 1.0,
     dit_patch_capacity: int | None = None,
     null_hidden_row: torch.Tensor | None = None,
-):
+) -> tail.DotsTtsAcousticTail:
     encoder = patch_encoder().to(device=device, dtype=dtype)
     with torch.no_grad():
         for parameter in encoder.parameters():
@@ -462,8 +462,6 @@ def test_permuted_full_pool_matches_fragmented_gather_fallback() -> None:
 
 
 def test_request_release_forgets_slot_before_it_can_be_reused() -> None:
-    from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
-
     released = []
     flow = SimpleNamespace(tail=SimpleNamespace(release_slot=released.append))
     state = SimpleNamespace(slot=3)
@@ -720,105 +718,34 @@ def test_flow_matching_tail_batch_matches_single_slot_cfg() -> None:
     torch.testing.assert_close(actual[1:2], expected_b, rtol=2e-4, atol=2e-4)
 
 
-def test_capture_cuda_graphs_uses_flow_matching_and_low_concurrency_buckets(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def make_stream(device: object) -> SimpleNamespace:
-        return SimpleNamespace(device=device, wait_stream=lambda _stream: None)
-
-    monkeypatch.setattr(torch.cuda, "current_stream", make_stream)
-    monkeypatch.setattr(torch.cuda, "Stream", make_stream)
-    monkeypatch.setattr(torch.cuda, "stream", lambda _stream: nullcontext())
-    monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: (0, 0))
-    monkeypatch.setattr(torch.cuda, "synchronize", lambda _device: None)
-
-    recorded: list[tuple[str, int, int, str]] = []
-
-    def fake_capture(
-        self: tail.DotsTtsAcousticTail,
-        destination: dict[tuple[int, int], tail.CapturedTailGraph],
-        batch_size: int,
-        capacity: int,
-        *,
-        kind: Literal["dit", "semantic_encoder"],
-    ) -> None:
-        recorded.append((self.spec.mode, batch_size, capacity, kind))
-        destination[(batch_size, capacity)] = tail.CapturedTailGraph(
-            graph=SimpleNamespace(replay=lambda: None),
-            inputs={},
-            output=torch.empty(0),
-        )
-
-    monkeypatch.setattr(tail.DotsTtsAcousticTail, "capture_graph", fake_capture)
-
-    fm_tail = build_tail(
+@torch.inference_mode()
+def test_reused_flow_matching_slot_honors_guidance_and_patch_capacity() -> None:
+    torch.manual_seed(91)
+    acoustic_tail = build_tail(
         TailModel(mode="flow_matching").eval(),
-        slots=9,
-        patch_capacity=501,
-        dit_patch_capacity=128,
+        slots=1,
+        patch_capacity=2,
         mode="flow_matching",
-        guidance_scale=2.0,
+        guidance_scale=2.5,
     )
-    fm_tail.capture_cuda_graphs()
-    unit = fm_tail.spec.unit_len
-    block = fm_tail.encoder_block
-    dit_entries = [
-        (b, c // unit) for m, b, c, k in recorded if m == "flow_matching" and k == "dit"
-    ]
-    enc_entries = [
-        (b, c // block)
-        for m, b, c, k in recorded
-        if m == "flow_matching" and k == "semantic_encoder"
-    ]
-    assert sorted(set(b for b, _ in dit_entries)) == [1, 2, 4, 8]
-    assert sorted(set(c for _, c in dit_entries)) == [16, 32, 64, 127]
-    assert sorted(set(c for _, c in enc_entries)) == [16, 32, 64, 128]
-    assert fm_tail.meanflow_graphs is fm_tail.dit_graphs
-    assert "flow_matching=16" in fm_tail.backend
-
-    recorded.clear()
-    mf_tail = build_tail(
-        TailModel(mode="meanflow").eval(),
-        slots=16,
-        patch_capacity=501,
-        dit_patch_capacity=None,
-        mode="meanflow",
-    )
-    mf_tail.capture_cuda_graphs()
-    mf_dit_caps = sorted({c // unit for _, _, c, k in recorded if k == "dit"})
-    assert mf_dit_caps == [16, 32, 64, 128]
-
-    # Verify sample_cached_patches copies guidance_scales for flow_matching graph replay.
-    replayed_guidance: list[torch.Tensor] = []
-    stub_inputs = {
-        "slots": torch.zeros(4, dtype=torch.long),
-        "starts": torch.zeros(4, dtype=torch.long),
-        "noise": torch.zeros(2, PATCH_SIZE, LATENT_DIM),
-        "guidance_scales": torch.zeros(2),
-    }
-    stub_output = torch.ones(2, PATCH_SIZE, LATENT_DIM)
-
-    class StubGraph:
-        def replay(self) -> None:
-            replayed_guidance.append(stub_inputs["guidance_scales"].clone())
-
-    fm_tail.dit_graphs = {
-        (2, 16 * unit): tail.CapturedTailGraph(
-            graph=StubGraph(),
-            inputs=stub_inputs,
-            output=stub_output,
+    history = torch.randn(acoustic_tail.spec.unit_len, FM_HIDDEN)
+    hidden = torch.randn(1, FM_HIDDEN)
+    noise = torch.randn(1, PATCH_SIZE, LATENT_DIM)
+    modulations = acoustic_tail.build_slot_modulations(torch.randn(1, FM_HIDDEN))
+    samples: list[torch.Tensor] = []
+    for scales in (None, torch.tensor([1.0]), torch.tensor([2.5])):
+        slot = acoustic_tail.acquire_slot()
+        acoustic_tail.seed_fm_history(slot, fm_rows=history, all_mods=modulations)
+        sampled = acoustic_tail.sample_patches(
+            [slot], fm_hidden_rows=hidden, noise_patches=noise, guidance_scales=scales
         )
-    }
-    slots = [fm_tail.acquire_slot(), fm_tail.acquire_slot()]
-    for slot in slots:
-        fm_tail.fm_sequence_lengths[slot] = 4 * unit
-    fm_tail.sample_patches(
-        slots,
-        fm_hidden_rows=torch.randn(2, FM_HIDDEN),
-        guidance_scales=torch.tensor([1.25, 2.75]),
-    )
-    torch.testing.assert_close(replayed_guidance[0], torch.tensor([1.25, 2.75]))
-    assert fm_tail.graph_replays == {"flow_matching": 1}
+        samples.append(sampled)
+        acoustic_tail.commit_patches([slot], sampled)
+        with pytest.raises(RuntimeError, match="flow history exceeded patch capacity"):
+            acoustic_tail.sample_patches([slot], fm_hidden_rows=hidden)
+        acoustic_tail.release_slot(slot)
+    torch.testing.assert_close(samples[0], samples[2])
+    assert not torch.allclose(samples[0], samples[1])
 
 
 @pytest.mark.accelerator
@@ -858,48 +785,50 @@ def test_flow_matching_tail_cuda_graph_matches_eager_and_varies_guidance() -> No
         optimize=True,
         null_hidden_row=null_row,
     )
-    unit = graph.spec.unit_len
-    assert sorted(graph.dit_graphs) == [
-        (batch, cap * unit) for batch in (1, 2, 4) for cap in (16, 19)
-    ]
+    assert graph.has_captured_graphs
+    eager_slots: list[int] = []
+    graph_slots: list[int] = []
+    for slot_index in range(4):
+        history = torch.randn(
+            17 * graph.spec.unit_len, FM_HIDDEN, device=device, dtype=dtype
+        )
+        speaker = torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
+        for acoustic_tail, active_slots in ((eager, eager_slots), (graph, graph_slots)):
+            slot = acoustic_tail.acquire_slot()
+            active_slots.append(slot)
+            acoustic_tail.seed_fm_history(
+                slot,
+                fm_rows=history,
+                all_mods=acoustic_tail.build_slot_modulations(speaker),
+            )
+            acoustic_tail.initialize_slot_rng(slot, 200 + slot_index)
 
-    for name in (
-        "dit_k",
-        "dit_v",
-        "encoder_k",
-        "encoder_v",
-        "encoder_conv_tail",
-        "window",
-        "full_history",
-        "all_mods",
-    ):
-        eager_value = getattr(eager, name)
-        eager_value.normal_(0, 0.05)
-        getattr(graph, name).copy_(eager_value)
-    for slot in range(4):
-        eager.fm_sequence_lengths[slot] = graph.fm_sequence_lengths[slot] = 17 * unit
-        eager.encoder_seq_len[slot] = graph.encoder_seq_len[slot] = 16
-        eager.initialize_slot_rng(slot, 200 + slot)
-        graph.initialize_slot_rng(slot, 200 + slot)
-
-    for slots, scales in (
+    for indices, scales in (
         ([2], torch.tensor([2.5], device=device, dtype=dtype)),
         ([3, 1], torch.tensor([1.5, 3.0], device=device, dtype=dtype)),
     ):
-        hidden = torch.randn(len(slots), FM_HIDDEN, device=device, dtype=dtype)
+        hidden = torch.randn(len(indices), FM_HIDDEN, device=device, dtype=dtype)
         eager_latent = eager.sample_patches(
-            slots, fm_hidden_rows=hidden, guidance_scales=scales
+            [eager_slots[i] for i in indices],
+            fm_hidden_rows=hidden,
+            guidance_scales=scales,
         )
         graph_latent = graph.sample_patches(
-            slots, fm_hidden_rows=hidden, guidance_scales=scales
+            [graph_slots[i] for i in indices],
+            fm_hidden_rows=hidden,
+            guidance_scales=scales,
         )
         torch.testing.assert_close(graph_latent, eager_latent, rtol=2e-2, atol=2e-2)
 
         latent = torch.randn(
-            len(slots), PATCH_SIZE, LATENT_DIM, device=device, dtype=dtype
+            len(indices), PATCH_SIZE, LATENT_DIM, device=device, dtype=dtype
         )
-        eager_feedback = eager.encode_feedback(slots, latent)
-        graph_feedback = graph.encode_feedback(slots, latent)
+        eager_feedback = eager.encode_feedback(
+            [eager_slots[i] for i in indices], latent
+        )
+        graph_feedback = graph.encode_feedback(
+            [graph_slots[i] for i in indices], latent
+        )
         torch.testing.assert_close(graph_feedback, eager_feedback, rtol=2e-2, atol=2e-2)
 
     assert graph.graph_replays == {"flow_matching": 2, "semantic_encoder": 2}

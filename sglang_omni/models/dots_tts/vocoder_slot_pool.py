@@ -3,16 +3,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import torch
 
+from sglang_omni.models.dots_tts.compat import import_dots_tts
 from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
 
-if TYPE_CHECKING:
-    from dots_tts.modules.vocoder.vocoder_inference import VocoderInference
-else:
-    pass
+import_dots_tts()
+
+from dots_tts.modules.vocoder.vocoder_inference import VocoderInference
 
 
 def append_decoder_input_per_row(

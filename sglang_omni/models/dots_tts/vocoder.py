@@ -18,7 +18,7 @@ from sglang_omni.scheduling.streaming_vocoder import StreamingVocoderBase
 from sglang_omni.scheduling.vocoder_base import BatchVocoderBase
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
-_LENGTH_BUCKET_FRAMES = 32
+LENGTH_BUCKET_FRAMES = 32
 logger = logging.getLogger(__name__)
 
 
@@ -43,16 +43,13 @@ class DotsTTSBatchVocoder(BatchVocoderBase[DotsTTSState, torch.Tensor]):
         for index, (_state, latents) in enumerate(items):
             self.validate_latents(latents)
             frames = int(latents.shape[1])
-            bucket = (frames + _LENGTH_BUCKET_FRAMES - 1) // _LENGTH_BUCKET_FRAMES
+            bucket = (frames + LENGTH_BUCKET_FRAMES - 1) // LENGTH_BUCKET_FRAMES
             buckets.setdefault(bucket, []).append((index, latents))
 
         bucket_sizes = [len(bucket_items) for bucket_items in buckets.values()]
         if not self.logged_batch and max(bucket_sizes, default=0) > 1:
             logger.info(
-                "dots.tts AudioVAE batched decode is active: requests=%d "
-                "bucket_sizes=%s",
-                len(items),
-                bucket_sizes,
+                f"dots.tts AudioVAE batched decode is active: requests={len(items)} bucket_sizes={bucket_sizes}"
             )
             self.logged_batch = True
         else:
@@ -178,7 +175,6 @@ class DotsTTSStreamingVocoder(
         optimize: bool,
         enable_streaming_audio_vae_cuda_graph: bool = True,
         merge_steps: int = 4,
-        flush_on_final: bool = True,
         max_batch_size: int = 4,
         max_batch_wait_ms: int = 2,
         stream_slots: int = 16,
@@ -203,7 +199,6 @@ class DotsTTSStreamingVocoder(
         self.codec = codec
         self.optimize = bool(optimize)
         self.merge_steps = int(merge_steps) if optimize else 1
-        self.flush_on_final = flush_on_final
         self.stream_slots = int(stream_slots)
         self.enable_streaming_audio_vae_cuda_graph = bool(
             enable_streaming_audio_vae_cuda_graph
@@ -278,7 +273,7 @@ class DotsTTSStreamingVocoder(
     def decode_delta(
         self, request_id: str, state: DotsStreamState, *, is_final: bool
     ) -> torch.Tensor | None:
-        """Drain pending patches, optionally emit the decoder tail, and release the slot."""
+        """Drain pending patches, emit the decoder tail, and release the slot."""
         del request_id
         if not is_final:
             return None
@@ -305,10 +300,10 @@ class DotsTTSStreamingVocoder(
             else:
                 pass
             if state.slot is not None:
-                tail = pool.flush(state.slot) if self.flush_on_final else None
+                tail = pool.flush(state.slot)
                 pool.release(state.slot)
                 state.slot = None
-                if tail is not None and tail.numel():
+                if tail.numel():
                     chunks.append(tail)
                 else:
                     pass

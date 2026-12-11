@@ -3,16 +3,15 @@
 
 from __future__ import annotations
 
-import collections
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
 import torch
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
+from sglang_omni.models.dots_tts.flow_head import DotsFlowState
 from sglang_omni.models.dots_tts.payload_types import (
     DotsTTSState,
     load_dots_tts_state,
@@ -22,11 +21,6 @@ from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.types import RequestOutput
-
-if TYPE_CHECKING:
-    from sglang_omni.models.dots_tts.flow_head import DotsFlowState
-else:
-    pass
 
 
 @dataclass(frozen=True)
@@ -51,20 +45,35 @@ class DotsTTSSGLangRequestData(SGLangARRequestData):
     engine_start_s: float = 0.0
     is_incremental_session: bool = False
     session_id: str = ""
-    max_audio_patches: int = 500
+    max_audio_patches: int = 0
     check_eos: bool = False
     preroll_patches: tuple[torch.Tensor, ...] = ()
     session_patch_index: int = 0
-    release_flow_on_finish: bool = False
     eos_reached: bool = False
-    eos_probs: list[float] = field(default_factory=list)
-    latest_patch_is_preroll: bool = False
-    emitted_preroll_flags: list[bool] = field(default_factory=list)
-    record_raw_latents: bool = False
-    raw_latent_patches: list[torch.Tensor] = field(default_factory=list)
-    pending_noise_patches: collections.deque[torch.Tensor] = field(
-        default_factory=collections.deque
+
+
+def build_native_request(
+    request_id: str, input_ids: list[int], vocab_size: int, max_new_tokens: int
+) -> Req:
+    sampling_params = SamplingParams(
+        max_new_tokens=max_new_tokens,
+        temperature=0.0,
+        stop_token_ids=[],
     )
+    sampling_params.normalize(None)
+    sampling_params.verify(vocab_size)
+    request = Req(
+        rid=request_id,
+        origin_input_text="",
+        origin_input_ids=list(input_ids),
+        sampling_params=sampling_params,
+        eos_token_ids=set(),
+        vocab_size=vocab_size,
+    )
+    request.tokenizer = None
+    request._input_embeds_are_projected = True  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    request._codec_suppress_tokens = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    return request
 
 
 def build_sglang_dots_tts_request(
@@ -131,29 +140,14 @@ def build_sglang_dots_tts_request(
     input_ids = schedule[0, :prefill_end].to(dtype=torch.long).tolist()
     control_token_id = int(schedule[0, span_positions[prompt_patch_count]])
 
-    sampling_params = SamplingParams(
-        max_new_tokens=generation_budget,
-        temperature=0.0,
-        stop_token_ids=[],
+    request = build_native_request(
+        payload.request_id, input_ids, state.vocab_size, generation_budget
     )
-    sampling_params.normalize(None)
-    sampling_params.verify(int(state.vocab_size))
-    req = Req(
-        rid=payload.request_id,
-        origin_input_text="",
-        origin_input_ids=input_ids,
-        sampling_params=sampling_params,
-        eos_token_ids=set(),
-        vocab_size=int(state.vocab_size),
-    )
-    req.tokenizer = None
-    req._input_embeds_are_projected = True  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-    req._codec_suppress_tokens = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
     return DotsTTSSGLangRequestData(
         state=state,
         stage_payload=payload,
-        req=req,
-        output_ids=req.output_ids,
+        req=request,
+        output_ids=request.output_ids,
         input_ids=schedule[:, :prefill_end],
         generation_schedule=schedule,
         span_positions=span_positions,
@@ -179,32 +173,14 @@ def build_incremental_dots_tts_request(
     control_token_id: int,
     max_new_tokens: int,
     state: DotsTTSState,
-    max_audio_patches: int = 500,
+    max_audio_patches: int,
     check_eos: bool = False,
     preroll_patches: tuple[torch.Tensor, ...] = (),
-    release_flow_on_finish: bool = False,
-    record_raw_latents: bool = False,
-    noise_patches: tuple[torch.Tensor, ...] = (),
 ) -> DotsTTSSGLangRequestData:
     """Build one continuation unit of a streaming session that shares a flow slot."""
-    sampling_params = SamplingParams(
-        max_new_tokens=int(max_new_tokens),
-        temperature=0.0,
-        stop_token_ids=[],
+    request = build_native_request(
+        payload.request_id, input_ids, vocab_size, max_new_tokens
     )
-    sampling_params.normalize(None)
-    sampling_params.verify(int(vocab_size))
-    request = Req(
-        rid=payload.request_id,
-        origin_input_text="",
-        origin_input_ids=list(input_ids),
-        sampling_params=sampling_params,
-        eos_token_ids=set(),
-        vocab_size=int(vocab_size),
-    )
-    request.tokenizer = None
-    request._input_embeds_are_projected = True  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-    request._codec_suppress_tokens = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
     return DotsTTSSGLangRequestData(
         state=state,
         stage_payload=payload,
@@ -221,9 +197,6 @@ def build_incremental_dots_tts_request(
         max_audio_patches=int(max_audio_patches),
         check_eos=bool(check_eos),
         preroll_patches=tuple(preroll_patches),
-        release_flow_on_finish=bool(release_flow_on_finish),
-        record_raw_latents=bool(record_raw_latents),
-        pending_noise_patches=collections.deque(noise_patches),
     )
 
 

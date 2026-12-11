@@ -37,11 +37,16 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.server_args import ServerArgs
 from transformers import PretrainedConfig, PreTrainedTokenizerBase
 
+from sglang_omni.admission import REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
+)
+from sglang_omni.models.amphionlive.config import (
+    DEFAULT_COALESCE_MS,
+    EXTRA_THINKER_REQUEST_SLOTS,
 )
 from sglang_omni.models.amphionlive.fusion import (
     DuplexHeads,
@@ -78,7 +83,6 @@ from sglang_omni.scheduling.types import (
     SchedulerOutput,
     SchedulerRequest,
 )
-from sglang_omni.utils.device import resolve_concrete_device
 
 logger = logging.getLogger(__name__)
 
@@ -99,9 +103,10 @@ RECENT_USER_HISTORY_FRAMES = 64
 BARGE_IN_QUIET_TOLERANCE_FRAMES = 3
 USER_RUN_QUIET_TOLERANCE_FRAMES = 1
 IDLE_PAUSE_QUIET_FRAMES = 37
-EXTRA_REQUEST_SLOTS = 2
+EXTRA_REQUEST_SLOTS = max(
+    REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV, EXTRA_THINKER_REQUEST_SLOTS
+)
 HYBRID_DECODE_GRAPH_BUFFER_SLOTS = 64
-DEFAULT_PREFILL_COALESCE_WAIT_MS = 10.0
 MAX_SPEECH_GRACE_FRAMES = 20
 FRAME_DURATION_SECONDS = FRAME_DURATION_MS / 1000.0
 FRAME_ROUNDING_EPSILON = 1e-9
@@ -239,18 +244,11 @@ def is_duplex_head_weight_name(weight_name: str) -> bool:
     return weight_name.startswith(DUPLEX_HEAD_WEIGHT_PREFIXES)
 
 
-class AmphionLiveQwen35ForCausalLM(Qwen3_5ForCausalLM):
-    """SGLang Qwen3.5 hybrid backbone accepting projected prefill and decode embeddings."""
+class DecodeEmbeddingBufferMixin:
+    """Share the static decode embedding buffer used during CUDA graph capture and replay."""
 
-    def __init__(
-        self,
-        config: PretrainedConfig,
-        quant_config: QuantizationConfig | None = None,
-        prefix: str = "",
-    ) -> None:
-        super().__init__(config=config, quant_config=quant_config, prefix=prefix)
-        self.pending_decode_embeds: torch.Tensor | None = None
-        self.decode_embeds_buffer: torch.Tensor | None = None
+    pending_decode_embeds: torch.Tensor | None
+    decode_embeds_buffer: torch.Tensor | None
 
     def ensure_decode_embeds_buffer(self, max_batch_size: int) -> torch.Tensor:
         """Allocate or reuse the static GPU decode embedding buffer for CUDA graphs."""
@@ -286,6 +284,42 @@ class AmphionLiveQwen35ForCausalLM(Qwen3_5ForCausalLM):
         else:
             self.pending_decode_embeds = decode_embeds
 
+    def select_input_embeddings(
+        self,
+        input_ids: torch.Tensor,
+        forward_batch: ForwardBatch,
+        input_embeds: torch.Tensor | None,
+    ) -> torch.Tensor | None:
+        if not forward_batch.forward_mode.is_decode():
+            return input_embeds
+        elif (
+            self.decode_embeds_buffer is not None
+            and input_ids.shape[0] <= self.decode_embeds_buffer.shape[0]
+            and (
+                self.pending_decode_embeds is self.decode_embeds_buffer
+                or self.pending_decode_embeds is None
+            )
+        ):
+            return self.decode_embeds_buffer[: input_ids.shape[0]]
+        elif self.pending_decode_embeds is not None:
+            return self.pending_decode_embeds[: input_ids.shape[0]]
+        else:
+            return input_embeds
+
+
+class AmphionLiveQwen35ForCausalLM(DecodeEmbeddingBufferMixin, Qwen3_5ForCausalLM):
+    """SGLang Qwen3.5 hybrid backbone accepting projected prefill and decode embeddings."""
+
+    def __init__(
+        self,
+        config: PretrainedConfig,
+        quant_config: QuantizationConfig | None = None,
+        prefix: str = "",
+    ) -> None:
+        super().__init__(config=config, quant_config=quant_config, prefix=prefix)
+        self.pending_decode_embeds: torch.Tensor | None = None
+        self.decode_embeds_buffer: torch.Tensor | None = None
+
     @torch.no_grad()
     def forward(
         self,
@@ -304,24 +338,6 @@ class AmphionLiveQwen35ForCausalLM(Qwen3_5ForCausalLM):
             )
         else:
             pass
-        if forward_batch.forward_mode.is_decode():
-            if (
-                self.decode_embeds_buffer is not None
-                and input_ids.shape[0] <= self.decode_embeds_buffer.shape[0]
-                and (
-                    self.pending_decode_embeds is self.decode_embeds_buffer
-                    or self.pending_decode_embeds is None
-                )
-            ):
-                resolved_embeds: torch.Tensor | None = self.decode_embeds_buffer[
-                    : input_ids.shape[0]
-                ]
-            elif self.pending_decode_embeds is not None:
-                resolved_embeds = self.pending_decode_embeds[: input_ids.shape[0]]
-            else:
-                resolved_embeds = input_embeds
-        else:
-            resolved_embeds = input_embeds
         if omni_prefill_rids is not None and len(omni_prefill_rids) == 0:
             raise ValueError("omni_prefill_rids cannot be empty when provided")
         else:
@@ -330,7 +346,9 @@ class AmphionLiveQwen35ForCausalLM(Qwen3_5ForCausalLM):
             input_ids=input_ids,
             positions=positions,
             forward_batch=forward_batch,
-            input_embeds=resolved_embeds,
+            input_embeds=self.select_input_embeddings(
+                input_ids, forward_batch, input_embeds
+            ),
             pp_proxy_tensors=pp_proxy_tensors,
         )
 
@@ -353,14 +371,11 @@ class AmphionLiveQwen35ForCausalLM(Qwen3_5ForCausalLM):
                 "AmphionLiveQwen35ForCausalLM failed to load model.embed_tokens.weight"
             )
         else:
-            if hasattr(self, "model"):
-                self.ensure_decode_embeds_buffer(HYBRID_DECODE_GRAPH_BUFFER_SLOTS)
-            else:
-                pass
+            self.ensure_decode_embeds_buffer(HYBRID_DECODE_GRAPH_BUFFER_SLOTS)
             return loaded_params
 
 
-class AmphionLiveQwen3ForCausalLM(Qwen3ForCausalLM):
+class AmphionLiveQwen3ForCausalLM(DecodeEmbeddingBufferMixin, Qwen3ForCausalLM):
     """SGLang Qwen3 full-attention backbone accepting projected prefill and decode embeddings."""
 
     def __init__(
@@ -372,40 +387,6 @@ class AmphionLiveQwen3ForCausalLM(Qwen3ForCausalLM):
         super().__init__(config=config, quant_config=quant_config, prefix=prefix)
         self.pending_decode_embeds: torch.Tensor | None = None
         self.decode_embeds_buffer: torch.Tensor | None = None
-
-    def ensure_decode_embeds_buffer(self, max_batch_size: int) -> torch.Tensor:
-        """Allocate or reuse the static GPU decode embedding buffer for CUDA graphs."""
-        embed_weight = self.get_input_embeddings().weight
-        target_slots = max(1, int(max_batch_size))
-        if (
-            self.decode_embeds_buffer is None
-            or self.decode_embeds_buffer.shape[0] < target_slots
-            or self.decode_embeds_buffer.device != embed_weight.device
-            or self.decode_embeds_buffer.dtype != embed_weight.dtype
-        ):
-            self.decode_embeds_buffer = torch.zeros(
-                (target_slots, int(embed_weight.shape[1])),
-                dtype=embed_weight.dtype,
-                device=embed_weight.device,
-            )
-        else:
-            pass
-        return self.decode_embeds_buffer
-
-    def set_decode_input_embeds(self, decode_embeds: torch.Tensor | None) -> None:
-        if decode_embeds is None:
-            self.pending_decode_embeds = None
-        elif (
-            self.decode_embeds_buffer is not None
-            and decode_embeds.shape[0] <= self.decode_embeds_buffer.shape[0]
-            and decode_embeds.device == self.decode_embeds_buffer.device
-        ):
-            self.decode_embeds_buffer[: decode_embeds.shape[0]].copy_(
-                decode_embeds.to(dtype=self.decode_embeds_buffer.dtype)
-            )
-            self.pending_decode_embeds = self.decode_embeds_buffer
-        else:
-            self.pending_decode_embeds = decode_embeds
 
     @torch.no_grad()
     def forward(
@@ -426,24 +407,6 @@ class AmphionLiveQwen3ForCausalLM(Qwen3ForCausalLM):
             )
         else:
             pass
-        if forward_batch.forward_mode.is_decode():
-            if (
-                self.decode_embeds_buffer is not None
-                and input_ids.shape[0] <= self.decode_embeds_buffer.shape[0]
-                and (
-                    self.pending_decode_embeds is self.decode_embeds_buffer
-                    or self.pending_decode_embeds is None
-                )
-            ):
-                resolved_embeds: torch.Tensor | None = self.decode_embeds_buffer[
-                    : input_ids.shape[0]
-                ]
-            elif self.pending_decode_embeds is not None:
-                resolved_embeds = self.pending_decode_embeds[: input_ids.shape[0]]
-            else:
-                resolved_embeds = input_embeds
-        else:
-            resolved_embeds = input_embeds
         if omni_prefill_rids is not None and len(omni_prefill_rids) == 0:
             raise ValueError("omni_prefill_rids cannot be empty when provided")
         else:
@@ -452,7 +415,9 @@ class AmphionLiveQwen3ForCausalLM(Qwen3ForCausalLM):
             input_ids=input_ids,
             positions=positions,
             forward_batch=forward_batch,
-            input_embeds=resolved_embeds,
+            input_embeds=self.select_input_embeddings(
+                input_ids, forward_batch, input_embeds
+            ),
             get_embedding=get_embedding,
             pp_proxy_tensors=pp_proxy_tensors,
         )
@@ -468,10 +433,7 @@ class AmphionLiveQwen3ForCausalLM(Qwen3ForCausalLM):
                     yield name, loaded_weight
 
         super().load_weights(backbone_weights())
-        if hasattr(self, "model"):
-            self.ensure_decode_embeds_buffer(HYBRID_DECODE_GRAPH_BUFFER_SLOTS)
-        else:
-            pass
+        self.ensure_decode_embeds_buffer(HYBRID_DECODE_GRAPH_BUFFER_SLOTS)
 
 
 AmphionLiveBackboneModel = AmphionLiveQwen35ForCausalLM | AmphionLiveQwen3ForCausalLM
@@ -525,7 +487,6 @@ class AmphionLiveSessionState:
     reply_counter: int = 0
     active_reply: ActiveReplyState | None = None
     pending_inserts: list[list[int]] = field(default_factory=list)
-    block_rms: list[float] = field(default_factory=list)
     block_listening: list[bool] = field(default_factory=list)
     block_talking_over: list[bool] = field(default_factory=list)
     last_voice_frame: int | None = None
@@ -1333,8 +1294,7 @@ class AmphionLiveThinkerRunner(ModelRunner):
             ):
                 return False
             else:
-                model_runner = getattr(self.tp_worker, "model_runner", None)
-                decode_runner = getattr(model_runner, "decode_cuda_graph_runner", None)
+                decode_runner = self.tp_worker.model_runner.decode_cuda_graph_runner
                 if decode_runner is None:
                     return False
                 else:
@@ -2012,7 +1972,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         tokenizer: PreTrainedTokenizerBase,
         context_length: int,
         default_idle_pause: bool,
-        prefill_coalesce_wait_ms: float = DEFAULT_PREFILL_COALESCE_WAIT_MS,
+        prefill_coalesce_wait_ms: float = DEFAULT_COALESCE_MS,
     ) -> None:
         self.model = model
         self.heads = heads
@@ -2222,10 +2182,10 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
                 self.sync_coalesce_target()
 
     def extract_payload_mapping(self, payload: StagePayload) -> Mapping[str, object]:
-        if isinstance(payload.data, Mapping):
-            return payload.data
+        if not isinstance(payload.data, Mapping):
+            raise ValueError("Thinker stage payload.data must be a mapping")
         else:
-            return {}
+            return payload.data
 
     def extract_micro_timings(
         self, payload_mapping: Mapping[str, object]
@@ -2250,7 +2210,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         self,
         state: AmphionLiveSessionState,
         payload_mapping: Mapping[str, object],
-    ) -> tuple[float, bool, bool]:
+    ) -> tuple[bool, bool]:
         block_rms = parse_optional_float(payload_mapping, "block_rms", 0.0)
         energy_speech = block_rms >= state.voice_rms_threshold
         is_listening = parse_optional_bool(
@@ -2259,7 +2219,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         is_talking_over = parse_optional_bool(
             payload_mapping, "is_talking_over_speech", energy_speech
         )
-        return block_rms, is_listening, is_talking_over
+        return is_listening, is_talking_over
 
     def empty_frame_output(
         self,
@@ -2303,8 +2263,11 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
     ) -> ARSessionPreparation:
         state = self.states[session_identity]
         payload_mapping = self.extract_payload_mapping(payload)
+        if "encoder_frame" not in payload_mapping:
+            raise ValueError("Thinker stage payload missing 'encoder_frame'")
+        else:
+            encoder_frame = payload_mapping["encoder_frame"]
         self.queue_insert_if_present(state, payload_mapping)
-        encoder_frame = payload_mapping.get("encoder_frame")
         if encoder_frame is None:
             return ARSessionPreparation(bypass_generation=True)
         else:
@@ -2313,7 +2276,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             raise ValueError("encoder_frame must be a torch.Tensor or None")
         else:
             pass
-        _, is_listening, _ = self.extract_vad_flags(state, payload_mapping)
+        is_listening, _ = self.extract_vad_flags(state, payload_mapping)
         can_pause = (
             state.idle_pause
             and state.active_reply is None
@@ -2381,18 +2344,16 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
                 state.is_idle_paused
                 and payload_mapping.get("encoder_frame") is not None
             ):
-                block_rms, is_listening, is_talking_over = self.extract_vad_flags(
+                is_listening, is_talking_over = self.extract_vad_flags(
                     state, payload_mapping
                 )
-                state.block_rms.append(block_rms)
                 state.block_listening.append(is_listening)
                 state.block_talking_over.append(is_talking_over)
                 state.frame_index += 1
             elif has_audio_block and payload_mapping.get("encoder_frame") is None:
-                block_rms, is_listening, is_talking_over = self.extract_vad_flags(
+                is_listening, is_talking_over = self.extract_vad_flags(
                     state, payload_mapping
                 )
-                state.block_rms.append(block_rms)
                 state.block_listening.append(is_listening)
                 state.block_talking_over.append(is_talking_over)
             else:
@@ -2466,10 +2427,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             pass
         raw_frame = payload_mapping.get("encoder_frame")
         assert isinstance(raw_frame, torch.Tensor)
-        block_rms, is_listening, is_talking_over = self.extract_vad_flags(
-            state, payload_mapping
-        )
-        state.block_rms.append(block_rms)
+        is_listening, is_talking_over = self.extract_vad_flags(state, payload_mapping)
         state.block_listening.append(is_listening)
         state.block_talking_over.append(is_talking_over)
 
@@ -2678,7 +2636,7 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         idle_pause: bool = False,
         quantization: str | None = None,
         enable_prefill_cuda_graph: bool = True,
-        prefill_coalesce_wait_ms: float = DEFAULT_PREFILL_COALESCE_WAIT_MS,
+        prefill_coalesce_wait_ms: float = DEFAULT_COALESCE_MS,
     ) -> None:
         self.spec = spec
         self.max_open_sessions = max(1, int(max_open_sessions))
@@ -2911,12 +2869,11 @@ def create_thinker_scheduler(
     idle_pause: bool = False,
     quantization: str | None = None,
     enable_prefill_cuda_graph: bool = True,
-    prefill_coalesce_wait_ms: float = DEFAULT_PREFILL_COALESCE_WAIT_MS,
+    prefill_coalesce_wait_ms: float = DEFAULT_COALESCE_MS,
     server_args_overrides: dict[str, EngineOverrideValue] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler:
     """Create the SGLang-Omni Stage 1 Thinker scheduler for an exported AmphionLive model."""
-    concrete_device = resolve_concrete_device(device, gpu_id)
     spec = AmphionLiveSpec.from_model_dir(model_path)
     builder = AmphionLiveThinkerEngineBuilder(
         spec,
@@ -2929,8 +2886,8 @@ def create_thinker_scheduler(
     return builder.build(
         model_path,
         dtype=dtype,
-        device=concrete_device.type,
-        gpu_id=concrete_device.index or 0,
+        device=device,
+        gpu_id=gpu_id,
         server_args_overrides=server_args_overrides,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
     )
