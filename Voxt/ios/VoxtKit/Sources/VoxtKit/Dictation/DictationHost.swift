@@ -124,6 +124,15 @@ public final class DictationHost: ObservableObject {
         publish()
     }
 
+    /// Stops offering a take handled in History or discarded by the keyboard.
+    public func forget(_ id: UUID) {
+        session.forget(id)
+        if state.take == id {
+            state.take = nil
+            publish()
+        }
+    }
+
     /// Runs the keyboard's latest command, once, and drops acknowledged results from disk.
     func handleCommand() {
         var changed = false
@@ -151,6 +160,7 @@ public final class DictationHost: ObservableObject {
                 // Recording from now on: the keyboard must not read this
                 // command's id beside the last answer's phase.
                 state.phase = .recording
+                state.take = nil
                 state.result = ""
                 resultPublishedAt = nil
                 state.message = ""
@@ -164,9 +174,21 @@ public final class DictationHost: ObservableObject {
             state.feature = feature
             session.stop()
         case .cancel:
+            if let feature = command.feature {
+                session.feature = feature == .translate ? .translate : .transcribe
+                state.feature = feature
+            }
             state.result = ""
             resultPublishedAt = nil
             session.cancel() // back to ready, through sessionChanged
+        case .retry:
+            if !session.isBusy, let id = command.take {
+                Task { await session.retry(id) }
+            }
+        case .discard:
+            if let id = command.take, session.discard(id) {
+                forget(id)
+            }
         }
         publish()
     }
@@ -177,12 +199,19 @@ public final class DictationHost: ObservableObject {
         switch new {
         case .idle:
             state.phase = .ready
+            state.take = session.kept
         case .starting, .recording:
             state.phase = .recording
+            state.take = nil
         case .recognizing, .composing:
             state.phase = .processing
+            state.take = nil
+            state.result = ""
+            resultPublishedAt = nil
+            state.feature = session.feature == .translate ? .translate : .transcribe
             state.level = 0
         case .done:
+            state.take = nil
             // The session sets its result before its state.
             state.result = session.result
             state.resultID += 1
@@ -190,6 +219,7 @@ public final class DictationHost: ObservableObject {
             state.message = session.warningProblem.map(describe) ?? ""
             state.phase = .done
         case .failed(let problem):
+            state.take = session.kept
             state.message = describe(problem)
             state.phase = .failed
         }

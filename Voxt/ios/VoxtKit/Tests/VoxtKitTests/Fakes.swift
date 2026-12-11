@@ -4,6 +4,8 @@ import VoxtBridge
 
 final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
     var seconds: Double = 2
+    var recordedSoFar: [Float]?
+    var stopSamples: [Float]?
     var startError: Error?
     private(set) var started = 0
     private(set) var cancelled = 0
@@ -50,9 +52,17 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
         }
     }
 
+    private var samples: [Float] {
+        recordedSoFar ?? [Float](repeating: 0.1, count: Int(seconds * Double(Recording.sampleRate)))
+    }
+
+    func samples(from index: Int) -> [Float] {
+        lock.withLock { running ? Array(samples.dropFirst(index)) : [] }
+    }
+
     func stop() -> Recording {
         lock.withLock { running = false }
-        return Recording(samples: [Float](repeating: 0.1, count: Int(seconds * Double(Recording.sampleRate))))
+        return Recording(samples: stopSamples ?? samples)
     }
 
     func cancel() {
@@ -147,17 +157,28 @@ func scratchDirectory() -> URL {
     return url
 }
 
+/// Moves a take's metadata date back in time, as a launch weeks later would see it.
+func ageTake(_ id: UUID, in directory: URL, by seconds: TimeInterval) throws {
+    let url = directory.appendingPathComponent(id.uuidString).appendingPathExtension("json")
+    var take = try JSONDecoder().decode(Take.self, from: Data(contentsOf: url))
+    take.date -= seconds
+    try JSONEncoder().encode(take).write(to: url)
+}
+
 struct Harness {
     let recorder = FakeRecorder()
     let speech: FakeSpeech
     let core = FakeCore()
     let keys = MemoryKeyStore([KeyAccount.languageModel("openai"): "sk-test"])
-    let history = HistoryStore(directory: scratchDirectory())
+    let history: HistoryStore
+    let takes: TakeStore?
     var allowed = true
     var microphoneAllowed: (@Sendable () async -> Bool)?
 
-    init(speech: String = "hello there") {
+    init(speech: String = "hello there", takes: TakeStore? = nil, history: HistoryStore = HistoryStore(directory: scratchDirectory())) {
         self.speech = FakeSpeech(speech)
+        self.takes = takes
+        self.history = history
     }
 
     @MainActor
@@ -165,8 +186,10 @@ struct Harness {
         let speech = self.speech
         let allowed = self.allowed
         let micCheck = self.microphoneAllowed ?? { allowed }
-        let env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: history,
+        var env = SessionEnvironment(core: core, recorder: recorder, keys: keys, history: history,
                                      speech: { _, _ in speech }, microphoneAllowed: micCheck)
+        env.takes = takes
+        env.flushInterval = .milliseconds(20)
         return VoiceSession(environment: env, feature: feature, settings: { settings })
     }
 }

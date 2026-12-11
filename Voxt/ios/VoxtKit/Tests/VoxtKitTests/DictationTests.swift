@@ -5,6 +5,12 @@ import Testing
 @testable import VoxtKit
 
 @Suite struct DictationChannelTests {
+    @Test func anOlderStateHasNoSavedTake() throws {
+        let old = #"{"phase":"failed","feature":"translate","level":0,"result":"","resultID":2,"message":"offline","command":7,"aliveUntil":0}"#
+        let state = try JSONDecoder().decode(DictationState.self, from: Data(old.utf8))
+        #expect(state.take == nil && state.phase == .failed && state.message == "offline")
+    }
+
     @Test func theStartLink() throws {
         #expect(DictationChannel.startURL.absoluteString == "voxt://dictation")
         #expect(DictationChannel.isStart(DictationChannel.startURL))
@@ -73,8 +79,8 @@ import Testing
         let channel: DictationChannel
         let host: DictationHost
 
-        init(speech: String = "hello there", allowed: Bool = true, channel: DictationChannel = testChannel()) {
-            var harness = Harness(speech: speech)
+        init(speech: String = "hello there", allowed: Bool = true, channel: DictationChannel = testChannel(), takes: TakeStore? = nil) {
+            var harness = Harness(speech: speech, takes: takes)
             harness.allowed = allowed
             self.harness = harness
             session = harness.session(.transcribe)
@@ -97,6 +103,134 @@ import Testing
         }
 
         var state: DictationState { channel.state()! }
+    }
+
+    @Test func recoveryKeepsTheTranslationChosenAtStop() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let s = Setup(takes: TakeStore(directory: dir))
+        s.harness.core.hang = true
+        await s.host.activate()
+        defer { s.host.end() }
+        try s.command(1, .start)
+        await waitUntil { s.session.state == .recording }
+        try s.command(2, .stop, .translate)
+        await waitUntil { !s.harness.core.requests.isEmpty }
+        let reopened = TakeStore(directory: dir)
+        reopened.recover()
+        let take = try #require(reopened.takes().first)
+        #expect(take.status == .interrupted && take.feature == .translate)
+    }
+
+    @Test func discardingAnotherTakeLeavesThePublishedTakeAlone() async throws {
+        let store = TakeStore(directory: scratchDirectory())
+        let s = Setup(takes: store)
+        await s.host.activate()
+        defer { s.host.end() }
+        try s.command(1, .start)
+        await waitUntil { s.session.state == .recording }
+        try s.command(2, .cancel)
+        let kept = try #require(s.state.take)
+        let other = try store.begin(feature: .transcribe, source: "")
+        try s.channel.send(DictationCommand(id: 3, action: .discard, take: other.id))
+        s.host.handleCommand()
+        #expect(s.state.take == kept && s.session.kept == kept)
+    }
+
+    @Test func failedAudioDeletionKeepsThePublishedTake() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = TakeStore(directory: dir)
+        let s = Setup(takes: store)
+        await s.host.activate()
+        defer { s.host.end() }
+        try s.command(1, .start)
+        await waitUntil { s.session.state == .recording }
+        try s.command(2, .cancel)
+        let id = try #require(s.state.take)
+        store.removeItem = { file in
+            if file.pathExtension == "pcm" { throw CocoaError(.fileWriteNoPermission) }
+            try FileManager.default.removeItem(at: file)
+        }
+        #expect(!store.delete(id))
+        try s.channel.send(DictationCommand(id: 3, action: .discard, take: id))
+        s.host.handleCommand()
+        #expect(s.state.take == id && s.session.kept == id)
+        #expect(store.takes().map(\.id) == [id])
+    }
+
+    @Test func aRetryUsesTheTranslationChosenAtStopAndTypesItsAnswer() async throws {
+        let takes = TakeStore(directory: scratchDirectory())
+        let s = Setup(takes: takes)
+        await s.host.activate()
+        defer { s.host.end() }
+        let input = FakeInput()
+        let keyboard = KeyboardModel(channel: s.channel, input: input, openApp: { _ in })
+        s.harness.core.error = CoreError(code: CoreError.untranslated, message: "unchanged")
+        try await s.dictate(1, .translate)
+        let take = try #require(takes.takes().first)
+        #expect(take.feature == .translate && take.problem == .notTranslated && take.status == .failed)
+        #expect(s.state.phase == .failed && s.state.take == take.id)
+        keyboard.refresh()
+        #expect(keyboard.saved == take.id)
+        s.harness.core.error = nil
+        let previous = s.state.resultID
+        keyboard.retry()
+        #expect(s.channel.command() == DictationCommand(id: 3, action: .retry, take: take.id))
+        #expect(keyboard.saved == nil && keyboard.status == .processing(translating: false))
+        s.host.handleCommand()
+        await waitUntil { s.state.phase == .done }
+        #expect(s.harness.core.requests.map(\.task) == ["translate", "translate"] && s.harness.recorder.started == 1)
+        #expect(s.state.resultID == previous + 1 && s.state.result == "done" && s.state.take == nil)
+        keyboard.refresh()
+        #expect(input.typed == ["done"] && takes.takes().isEmpty)
+    }
+
+    @Test func cancelSendsItsCurrentChoiceAndTheKeptTranslationCanBeDiscarded() async throws {
+        let takes = TakeStore(directory: scratchDirectory())
+        let s = Setup(takes: takes)
+        await s.host.activate()
+        defer { s.host.end() }
+        let keyboard = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
+        keyboard.press()
+        s.host.handleCommand()
+        await waitUntil { s.session.state == .recording }
+        keyboard.choice = .translate
+        keyboard.release()
+        keyboard.cancel()
+        #expect(s.channel.command() == DictationCommand(id: 2, action: .cancel, feature: .translate))
+        s.host.handleCommand()
+        let take = try #require(takes.takes().first)
+        #expect(take.feature == .translate && take.status == .cancelled)
+        #expect(s.state.phase == .ready && s.state.take == take.id)
+        keyboard.refresh()
+        #expect(keyboard.saved == take.id)
+        let other = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
+        #expect(other.saved == nil, "only the keyboard that cancelled shows the notice")
+        keyboard.keptNotice = 0
+        keyboard.refresh()
+        #expect(keyboard.saved == nil)
+        keyboard.keptNotice = 4
+        keyboard.refresh()
+        keyboard.discardSaved()
+        #expect(s.channel.command() == DictationCommand(id: 3, action: .discard, take: take.id))
+        s.host.handleCommand()
+        #expect(takes.takes().isEmpty && s.state.take == nil && keyboard.saved == nil)
+    }
+
+    @Test func anUnwritableTakeShowsTheFailureWithoutOfferingRetry() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("file")
+        try Data().write(to: file)
+        let s = Setup(takes: TakeStore(directory: file.appendingPathComponent("Takes")))
+        s.harness.speech.error = SpeechError.noSpeech
+        await s.host.activate()
+        defer { s.host.end() }
+        try await s.dictate(1, .transcribe)
+        let keyboard = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
+        #expect(s.session.state == .failed(.noSpeech) && s.session.kept == nil && s.state.take == nil)
+        #expect(keyboard.status == .failed("problem: noSpeech") && keyboard.saved == nil)
     }
 
     @Test func eachDictationRunsTheFeatureItsStopNames() async throws {
@@ -461,6 +595,22 @@ final class FakeInput: TextInput {
                       message: String = "", level: Float = 0, command: Int = 0) -> DictationState {
         DictationState(phase: phase, feature: feature, level: level, result: result, resultID: resultID, message: message,
                        command: command, aliveUntil: Date().addingTimeInterval(3600))
+    }
+
+    @Test func aCancelNoticeWaitsForItsOwnCommand() throws {
+        var state = Self.alive(.ready)
+        state.take = UUID()
+        let s = Setup(state: state)
+        s.record()
+        s.model.cancel()
+        let command = try #require(s.channel?.command())
+        state.command = command.id - 1
+        s.publish(state)
+        #expect(s.model.saved == nil)
+        state.command = command.id
+        state.take = UUID()
+        s.publish(state)
+        #expect(s.model.saved == state.take)
     }
 
     @Test func withoutFullAccessItSaysSo() {

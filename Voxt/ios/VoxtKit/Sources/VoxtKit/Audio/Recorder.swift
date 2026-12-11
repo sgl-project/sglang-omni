@@ -8,6 +8,8 @@ public protocol AudioRecorder: AnyObject, Sendable {
     /// system interrupts audio or changes the route mid-recording.
     /// Opening the audio session can block for long (Bluetooth inputs), so it is async.
     func start(onLevel: @escaping @Sendable (Float) -> Void, onInterrupted: @escaping @Sendable () -> Void) async throws
+    /// The samples recorded so far from index on, for the take on disk.
+    func samples(from index: Int) -> [Float]
     /// Stops and returns what was recorded; the audio closes after.
     func stop() -> Recording
     /// Stops and drops what was recorded.
@@ -352,6 +354,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         observers = [interruption, configChange]
     }
     #endif
+
+    public func samples(from index: Int) -> [Float] {
+        lock.withLock { index < samples.count ? Array(samples[index...]) : [] }
+    }
 
     public func stop() -> Recording {
         let recording = lock.withLock {
