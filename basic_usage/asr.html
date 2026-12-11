@@ -342,6 +342,10 @@
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/flashhead.html">FlashHead</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/cohere.html">Cohere</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/cohere_asr_v2.html">Cohere Transcribe 2 Nano</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ellsa2.html">ELLSA 2</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/miburi.html">MIBURI</a></li>
@@ -660,8 +664,8 @@
 <p>This guide uses <a class="reference internal" href="../cookbook/qwen3_asr.html"><span class="std std-doc">Qwen3-ASR</span></a> as the example. The same
 <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> endpoint also serves Whisper ASR, Fun-ASR-Nano,
 ARK-ASR-3B, Nemotron 3.5 ASR, Nemotron Transcribe, MOSS-Transcribe-Diarize,
-and Ming-3.0-ASR. Every ASR pipeline accepts one uploaded audio file per
-request and returns text.</p>
+Ming-3.0-ASR, and Cohere Transcribe 2 Nano. Every ASR pipeline accepts one
+uploaded audio file per request and returns text.</p>
 <p>Speech translation is a separate route. <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code> is served only
 by pipelines that declare audio-translation capability: Whisper ASR translates
 source speech to English, and Hy-SimulMT translates Chinese to English. The
@@ -726,6 +730,10 @@ packages a pipeline imports beyond the base installation.</p>
 <tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/whisper_asr.html"><span class="std std-doc">Whisper ASR</span></a></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">--model-path</span></code> only</p></td>
 <td><p>Experimental transcription and speech-to-English translation; <code class="docutils literal notranslate"><span class="pre">srt</span></code> and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> subtitles with model-derived timestamps</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/cohere_asr_v2.html"><span class="std std-doc">Cohere Transcribe 2 Nano</span></a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--model-path</span></code> only</p></td>
+<td><p>Verbatim transcription in 14 languages with language detection; splits uploads longer than 30 s; <code class="docutils literal notranslate"><span class="pre">srt</span></code> and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> rejected</p></td>
 </tr>
 </tbody>
 </table>
@@ -940,6 +948,7 @@ spoken language before transcribing. Set an explicit value when the language is
 known, or when automatic detection is unreliable for short or ambiguous audio.
 The field is model-specific in both its values and its effect: Qwen3-ASR takes
 30 codes and their canonical names, Ming-3.0-ASR takes only <code class="docutils literal notranslate"><span class="pre">en</span></code> and <code class="docutils literal notranslate"><span class="pre">zh</span></code>,
+Cohere Transcribe 2 Nano takes its 14 checkpoint languages,
 Fun-ASR-Nano uses it to select the output language, ARK-ASR records it without
 changing its fixed prompt, Nemotron 3.5 ASR takes <code class="docutils literal notranslate"><span class="pre">auto</span></code> or a checkpoint locale,
 and Nemotron Transcribe exposes no language field at all. Unsupported values
