@@ -83,6 +83,11 @@ import VoxtBridge
         for value in zh.values {
             #expect(!value.contains("语音模型"), "speech models are 语音识别模型: \(value)")
         }
+        for (module, _) in Self.modules {
+            for (key, value) in try Self.table("zh-Hans", in: module) {
+                #expect(!value.contains("输"), "avoid '输' in Chinese copy (\(key)): \(value)")
+            }
+        }
     }
 
     @Test func appLocalizationMatchesAndResolvesLanguages() {
@@ -106,5 +111,56 @@ import VoxtBridge
         #expect(AppLocalization.displayName("xx") == "xx")
         #expect(KeyboardView.localized("Transcribe", language: "zh-Hans") == "转录")
         #expect(KeyboardView.localized("Transcribe", language: "en") == "Transcribe")
+    }
+
+    /// Statically scan
+    /// shipped SwiftUI views so no raw untranslated literal slips past `L(...)` / `K(...)`.
+    @Test func noUnlocalizedSwiftUILiteralsInShippedViews() throws {
+        let allowedLiterals: Set<String> = ["", "Voxt", " "]
+        let pattern = try NSRegularExpression(
+            pattern: #"\b(?:Text|Button|Label|Section|Toggle|Picker|navigationTitle)\(\s*"([^"\\]+)"\s*[,)]"#
+        )
+        var violations: [String] = []
+        for (module, _) in Self.modules {
+            let files = FileManager.default.enumerator(at: module, includingPropertiesForKeys: nil)
+            while let url = files?.nextObject() as? URL {
+                guard url.pathExtension == "swift" else { continue }
+                let source = try String(contentsOf: url, encoding: .utf8)
+                for (index, line) in source.components(separatedBy: .newlines).enumerated() {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("//") || trimmed.hasPrefix("///") { continue }
+                    let range = NSRange(line.startIndex..., in: line)
+                    for match in pattern.matches(in: line, range: range) {
+                        guard let r = Range(match.range(at: 1), in: line) else { continue }
+                        let literal = String(line[r])
+                        if allowedLiterals.contains(literal) { continue }
+                        violations.append("\(url.lastPathComponent):\(index + 1): \"\(literal)\"")
+                    }
+                }
+            }
+        }
+        #expect(violations.isEmpty, "Unlocalized SwiftUI literals: \(violations.joined(separator: ", "))")
+    }
+
+    /// Verify app-level
+    /// `InfoPlist.strings` permission prompts exist and are localized for both languages.
+    @Test func infoPlistPermissionPromptsAreLocalizedAndValid() throws {
+        let appResources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("../../../App/Resources")
+            .standardized
+        let requiredKeys = ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"]
+        for locale in ["en", "zh-Hans"] {
+            let url = appResources.appendingPathComponent("\(locale).lproj/InfoPlist.strings")
+            let data = try Data(contentsOf: url)
+            let table = try #require(
+                PropertyListSerialization.propertyList(from: data, format: nil) as? [String: String],
+                "Invalid InfoPlist.strings for \(locale)"
+            )
+            for key in requiredKeys {
+                let value = table[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                #expect(!value.isEmpty, "Missing \(key) in \(locale) InfoPlist.strings")
+            }
+        }
     }
 }

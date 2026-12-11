@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxtDesign
 import VoxtKit
 
 /// The dictionary: notes for the language model and the terms speech
@@ -7,6 +8,7 @@ struct DictionarySettings: View {
     @ObservedObject var model: AppModel
     @State private var term = ""
     @State private var aliases = ""
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         let dict = $model.settings.dictionary
@@ -15,11 +17,16 @@ struct DictionarySettings: View {
                 Toggle(L("Use the dictionary"), isOn: dict.enabled)
             }
             Section {
-                TextEditor(text: dict.notes).frame(minHeight: 100)
+                TextEditor(text: dict.notes)
+                    .voxtText(.body)
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .frame(minHeight: 100)
             } header: {
                 Text(L("Notes"))
             } footer: {
                 Text(L("Who you are, the names and words you use: the language model reads these with every request."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
             Section {
                 TextField(L("Term, as it must be written"), text: $term)
@@ -36,16 +43,24 @@ struct DictionarySettings: View {
             }
             Section {
                 ForEach(model.settings.dictionary.terms) { t in
-                    VStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: VoxtSpacing.sp1) {
                         Text(t.term)
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
                         if !t.aliases.isEmpty {
-                            Text(t.aliases.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                            Text(t.aliases.joined(separator: ", "))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
                         }
                     }
                 }
-                .onDelete { model.settings.dictionary.terms.remove(atOffsets: $0) }
+                .onDelete { offsets in
+                    let valid = IndexSet(offsets.filter { model.settings.dictionary.terms.indices.contains($0) })
+                    model.settings.dictionary.terms.remove(atOffsets: valid)
+                }
             }
         }
+        .voxtGroupedSurface()
         .navigationTitle(L("Dictionary"))
     }
 }
@@ -55,6 +70,7 @@ struct SnippetSettings: View {
     @ObservedObject var model: AppModel
     @State private var trigger = ""
     @State private var text = ""
+    @Environment(\.voxtTheme) private var theme
 
     var body: some View {
         Form {
@@ -70,17 +86,28 @@ struct SnippetSettings: View {
                 .disabled(trigger.trimmingCharacters(in: .whitespaces).isEmpty || text.isEmpty)
             } footer: {
                 Text(L("When you say a trigger in Transcribe, Voxt puts in its text as you saved it."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
             Section {
                 ForEach(model.settings.snippets) { s in
-                    VStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: VoxtSpacing.sp1) {
                         Text(s.trigger)
-                        Text(s.text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            .voxtText(.body)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        Text(s.text)
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                            .lineLimit(2)
                     }
                 }
-                .onDelete { model.settings.snippets.remove(atOffsets: $0) }
+                .onDelete { offsets in
+                    let valid = IndexSet(offsets.filter { model.settings.snippets.indices.contains($0) })
+                    model.settings.snippets.remove(atOffsets: valid)
+                }
             }
         }
+        .voxtGroupedSurface()
         .navigationTitle(L("Snippets"))
     }
 }

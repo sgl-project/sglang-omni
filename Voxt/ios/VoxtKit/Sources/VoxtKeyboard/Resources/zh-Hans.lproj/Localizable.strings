@@ -12,7 +12,6 @@
 "Transcribing…" = "正在转录…";
 "Translating…" = "正在翻译…";
 "Open Voxt" = "打开 Voxt";
-"Open Voxt once to keep voice input ready in any app." = "打开一次 Voxt，即可在任意 App 随时语音输入。";
 "Allow Full Access" = "请开启“完全访问”";
 "Settings → General → Keyboard → Keyboards → Voxt" = "设置 → 通用 → 键盘 → 键盘 → Voxt";
 "Next keyboard" = "下一个键盘";
@@ -24,3 +23,7 @@
 "Your recording is saved." = "录音已保存。";
 "Saved in History" = "已存入历史";
 "Undo" = "撤销";
+"Copy last result" = "复制上次结果";
+"Discard?" = "放弃？";
+"Wake Voxt" = "唤醒 Voxt";
+"Tap anywhere here to wake Voxt" = "点按此处唤醒 Voxt 说话";

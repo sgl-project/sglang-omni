@@ -3,7 +3,7 @@ import Foundation
 /// A recording whose text has not been delivered yet.
 public struct Take: Codable, Equatable, Identifiable, Sendable {
     public enum Status: String, Codable, Sendable {
-        case recording, failed, cancelled, interrupted
+        case recording, failed, cancelled, interrupted, archived
     }
 
     public var id: UUID
@@ -127,9 +127,26 @@ public final class TakeStore: @unchecked Sendable {
 
     func release(_ id: UUID) { _ = lock.withLock { inUse.remove(id) } }
 
-    /// Lists saved takes, newest first.
+    /// Returns true if raw PCM audio exists on disk for this take/history entry.
+    public func hasAudio(_ id: UUID) -> Bool {
+        lock.withLock {
+            guard let size = try? url(id, "pcm").resourceValues(forKeys: [.fileSizeKey]).fileSize else { return false }
+            return size > 0
+        }
+    }
+
+    /// Exports a saved take's raw 16 kHz mono PCM audio as a playable/shareable WAV file.
+    public func exportWAV(_ id: UUID, to directory: URL = FileManager.default.temporaryDirectory) throws -> URL {
+        let rec = try recording(id)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let target = directory.appendingPathComponent("voxt-\(id.uuidString).wav")
+        try WAV.encode(rec.samples, sampleRate: Recording.sampleRate).write(to: target, options: .atomic)
+        return target
+    }
+
+    /// Lists unsent saved takes (failed, cancelled, or interrupted), newest first.
     public func takes() -> [Take] {
-        lock.withLock { list().filter { $0.status != .recording }.sorted { $0.date > $1.date } }
+        lock.withLock { list().filter { $0.status != .recording && $0.status != .archived }.sorted { $0.date > $1.date } }
     }
 
     /// At launch nothing is recording. Only takes interrupted before Stop

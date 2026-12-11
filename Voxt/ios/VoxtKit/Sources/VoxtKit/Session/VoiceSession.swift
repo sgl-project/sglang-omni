@@ -88,6 +88,8 @@ public final class VoiceSession: ObservableObject {
     /// The take kept for the last failure or cancel, if it was written.
     @Published public private(set) var kept: UUID?
     @Published public private(set) var level: Float = 0
+    @Published public private(set) var levels: [Float] = []
+    @Published public private(set) var startedAt: Date?
     @Published public private(set) var speech = ""
     @Published public private(set) var result = ""
     @Published public private(set) var title = ""
@@ -458,7 +460,7 @@ public final class VoiceSession: ObservableObject {
     }
 
     /// The core's request for a feature's step.
-    nonisolated static func request(feature: Feature, speech: String, source: String, turns: [CoreTurn],
+    public nonisolated static func request(feature: Feature, speech: String, source: String, turns: [CoreTurn],
                                     settings: AppSettings, keys: KeyStore) -> ProcessRequest {
         let provider = settings.languageModel.provider(keys: keys)
         var request = ProcessRequest(task: feature.rawValue, text: speech, mainLanguage: settings.mainLanguage(),
