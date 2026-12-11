@@ -6,6 +6,7 @@ from __future__ import annotations
 import functools
 import math
 
+import numpy as np
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
@@ -51,10 +52,13 @@ def resampled_length(num_samples: int, orig_freq: int, new_freq: int) -> int:
     else:
         pass
     gcd = math.gcd(orig_freq, new_freq)
+    exact_resampled_samples = new_freq // gcd * num_samples / (orig_freq // gcd)
     # note (0xjeffro): torchaudio rounds the ratio to the default float dtype before the ceiling, which on long clips can land one sample below the exact ceiling.
-    return int(
-        torch.ceil(torch.as_tensor(new_freq // gcd * num_samples / (orig_freq // gcd)))
-    )
+    if torch.get_default_dtype() == torch.float32:
+        # note (zhaochenyang20): numpy rounds to float32 as torch does, and skips the torch calls that each release and retake the GIL on the build and encoder threads.
+        return math.ceil(float(np.float32(exact_resampled_samples)))
+    else:
+        return int(torch.ceil(torch.as_tensor(exact_resampled_samples)))
 
 
 @functools.lru_cache(maxsize=DEVICE_KERNEL_CACHE_SIZE)

@@ -53,6 +53,14 @@ from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
     VERIFIED_CROSS_PLAN_COUNT,
     CohereAsrV2DecodeAttentionMetadata,
     CohereAsrV2DecodeIndicesUpdater,
+    install_cohere_asr_v2_decode_cross_attention_plan_reuse,
+)
+from sglang_omni.models.cohere_asr_v2.decode_graph_indices import (
+    CohereAsrV2DecodeGraphIndices,
+    install_cohere_asr_v2_decode_graph_indices,
+)
+from sglang_omni.models.cohere_asr_v2.decode_greedy_graph import (
+    CohereAsrV2GreedyGraphIds,
 )
 from sglang_omni.models.cohere_asr_v2.decode_replay_fill import (
     CohereAsrV2DecodeReplayFill,
@@ -62,6 +70,7 @@ from sglang_omni.models.cohere_asr_v2.engine_builder import CohereAsrV2EngineBui
 from sglang_omni.models.cohere_asr_v2.prefill_cuda_graph import (
     CohereAsrV2PrefillCudaGraphRunner,
 )
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 
 class FutureMap:
@@ -305,6 +314,7 @@ def make_cohere_decode_updater() -> (
     )
     updater = object.__new__(CohereAsrV2DecodeIndicesUpdater)
     updater.metadata = CohereAsrV2DecodeAttentionMetadata(graph_runner)
+    updater.graph_indices = None
     updater.kv_indptr = [torch.zeros(9, dtype=torch.int32) for _ in range(2)]
     recorder = CrossAttentionPlanRecorder()
     updater.call_begin_forward = recorder
@@ -956,13 +966,15 @@ class ReferenceKvIndicesKernel:
 
 
 DECODE_GRAPH_CONTEXT = 640
+FAKE_CHUNK_SIZE_OFFSET = 20
 
 
 class GraphDecodeWrapper:
     """A CUDA-graph FlashInfer decode wrapper that plans like FlashInfer's CUDA-core decode.
 
     ``plan`` stands for the wrapper's device int workspace: the split-KV flag,
-    the KV chunk size and the work list (request, tile) of every CTA.
+    the KV chunk size and the work list (request, tile) of every CTA. The host
+    copy of the plan holds the chunk size where ``_plan_info`` points.
     """
 
     is_cuda_graph_enabled = True
@@ -973,6 +985,10 @@ class GraphDecodeWrapper:
             kv_indices
         )
         self._plan_info = None  # noqa: leading-underscore  # FlashInfer's attribute
+        # FlashInfer's host copy of the plan bytes.
+        self._pin_memory_int_workspace_buffer = torch.zeros(  # noqa: leading-underscore
+            64, dtype=torch.uint8
+        )
         self.plan: tuple | None = None
         self.calls: list[tuple] = []
         # The backend's indptr, indices and last-page buffers, which plans name.
@@ -1021,8 +1037,16 @@ def fake_fast_decode_plan(
             for tile in range(max(1, -(-n // chunk)))
         ),
     )
-    wrapper._plan_info = [0] * 9 + [  # noqa: leading-underscore  # FlashInfer's
-        int(split_kv)
+    # FlashInfer keeps the chunk size in its host copy of the plan.
+    plan_bytes = wrapper._pin_memory_int_workspace_buffer  # noqa: leading-underscore
+    plan_bytes[FAKE_CHUNK_SIZE_OFFSET : FAKE_CHUNK_SIZE_OFFSET + 4] = torch.tensor(
+        [chunk], dtype=torch.int32
+    ).view(torch.uint8)
+    # DecodePlanInfo::ToVector(): the chunk size offset, enable_cuda_graph, split_kv.
+    wrapper._plan_info = [0] * 7 + [  # noqa: leading-underscore  # FlashInfer's
+        FAKE_CHUNK_SIZE_OFFSET,
+        1,
+        int(split_kv),
     ]
 
 
@@ -1357,3 +1381,432 @@ def test_cohere_cross_attention_plan_reuse_reads_what_the_fast_replay_fill_write
     assert kept > 0
     assert verified_cross_plans_at[6] < VERIFIED_CROSS_PLAN_COUNT
     assert verified_cross_plans_at[55] == VERIFIED_CROSS_PLAN_COUNT
+
+
+def test_cohere_decode_graph_head_indices_and_kept_self_attention_plans_match_the_out_of_graph_prep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Decode graphs whose head builds the self-attention indices read the indices and plans the out-of-graph prep gives.
+
+    The host plans self-attention, with the prep's arguments, only where the held plan's one KV chunk per row stops covering the rows: rows growing past FlashInfer's 128-token chunk, the long request finishing, bucket changes, a replay without host lengths, a bucket too wide for split-KV and a recapture.
+    """
+    reference_kernel = ReferenceKvIndicesKernel()
+    monkeypatch.setattr(
+        runner_ids_module, "create_flashinfer_kv_indices_triton", reference_kernel
+    )
+    monkeypatch.setattr(
+        "sglang_omni.models.cohere_asr_v2.decode_graph_indices."
+        "create_flashinfer_kv_indices_triton",
+        reference_kernel,
+    )
+    monkeypatch.setattr(
+        flashinfer_backend, "fast_decode_plan", fake_fast_decode_plan, raising=False
+    )
+    generator = torch.Generator().manual_seed(0)
+    req_to_token = torch.randint(
+        0, 1 << 20, (64, DECODE_GRAPH_CONTEXT), generator=generator
+    ).to(torch.int32)
+    upstream = make_cohere_decode_attention(req_to_token, make_cohere_decode_registry())
+    graph = make_cohere_decode_attention(req_to_token, make_cohere_decode_registry())
+    attn_backend = graph.attn_backend
+    attn_backend.decode_backend = "fa2"
+    attn_backend.decode_use_tensor_cores = False
+    attn_backend.init_forward_metadata_out_graph = (
+        lambda forward_batch, in_capture=False: decode_replay_prep(
+            graph, forward_batch.batch_size, plan=object()
+        )
+    )
+    graph_runner = object.__new__(DecodeCudaGraphRunner)
+    graph_runner.attn_backend = attn_backend
+    graph_runner.is_encoder_decoder = True
+    graph_runner.captured_req_width = 1
+    graph_runner.buffers = graph.buffers
+    sglang_runner = SimpleNamespace(
+        **vars(graph.runner),
+        decode_cuda_graph_runner=graph_runner,
+        eager_runner=object.__new__(NativeEagerRunner),
+        capture_head_hooks=[],
+    )
+    graph_indices = install_cohere_asr_v2_decode_graph_indices(
+        sglang_runner, model_name="Cohere ASR v2"
+    )
+    with get_parallel().override(attn_tp_size=1, attn_dcp_size=1):
+        install_cohere_asr_v2_decode_cross_attention_plan_reuse(
+            sglang_runner, graph_indices
+        )
+    metadata = sglang_runner.model.decode_attention_metadata
+
+    def capture() -> None:
+        """A decode capture of every bucket, largest first; the graph stack's goes through the installed prep and graph head."""
+        decode_graph_capture(upstream)
+        graph.buffers.seq_lens.fill_(1)
+        graph.buffers.seq_lens_cpu.fill_(1)
+        graph.buffers.req_pool_indices.zero_()
+        for bs in reversed(DECODE_GRAPH_BATCH_SIZES):
+            forward_batch = SimpleNamespace(
+                forward_mode=ForwardMode.DECODE, batch_size=bs, spec_info=None
+            )
+            attn_backend.init_forward_metadata_out_graph(forward_batch, in_capture=True)
+            for hook in sglang_runner.capture_head_hooks:
+                hook(graph_runner, forward_batch)
+
+    capture()
+    rids = ["a", "b", "c"]
+    slots = torch.tensor([1, 3, 5])
+    encoder_lens = torch.tensor([120, 40, 375], dtype=torch.int32)
+    seq_lens = torch.tensor([124, 9, 10])
+    kept_at: list[int] = []
+    for step in range(30):
+        observed = True
+        if step == 8:
+            # The request past 128 tokens finishes; two short rows replay bucket two.
+            rids, slots, encoder_lens, seq_lens = (
+                rids[1:],
+                slots[1:],
+                encoder_lens[1:],
+                seq_lens[1:],
+            )
+        elif step == 11:
+            # Two requests join: bucket four again, whose last plan split a long row.
+            rids = [*rids, "d", "e"]
+            slots = torch.cat([slots, torch.tensor([7, 9])])
+            encoder_lens = torch.cat(
+                [encoder_lens, torch.tensor([200, 210], dtype=torch.int32)]
+            )
+            seq_lens = torch.cat([seq_lens, torch.tensor([9, 9])])
+        elif step == 14:
+            observed = False
+        elif step == 17:
+            # Eight requests join: bucket twelve, too wide for the split-KV branch.
+            new_slots = torch.arange(20, 28)
+            rids = [*rids, *(f"j{slot}" for slot in new_slots.tolist())]
+            slots = torch.cat([slots, new_slots])
+            encoder_lens = torch.cat(
+                [encoder_lens, (new_slots * 7 + 31).to(torch.int32)]
+            )
+            seq_lens = torch.cat([seq_lens, torch.full((8,), 9)])
+        elif step == 20:
+            capture()
+        elif step == 22:
+            # Eight requests finish; the rest replay bucket four.
+            rids, slots, encoder_lens, seq_lens = (
+                rids[:4],
+                slots[:4],
+                encoder_lens[:4],
+                seq_lens[:4],
+            )
+        else:
+            pass
+        count = slots.shape[0]
+        bs = min(size for size in DECODE_GRAPH_BATCH_SIZES if size >= count)
+        iteration_ids = object()
+        if observed:
+            metadata.observe_forward(
+                SimpleNamespace(
+                    forward_mode=ForwardMode.DECODE,
+                    spec_info=None,
+                    iteration_ids=iteration_ids,
+                    rids=list(rids),
+                    encoder_lens_cpu=encoder_lens.tolist(),
+                )
+            )
+        else:
+            pass
+        batch = DecodeInputs(
+            batch_size=count,
+            input_ids=torch.arange(count) + 100 * step,
+            positions=seq_lens - 1,
+            out_cache_loc=torch.arange(count) * 5 + step,
+            req_pool_indices=slots,
+            seq_lens=seq_lens,
+            seq_lens_cpu=seq_lens.clone(),
+            encoder_lens=encoder_lens,
+        )
+        upstream_self, graph_self = (
+            stack.attn_backend.decode_cuda_graph_metadata[bs][0]
+            for stack in (upstream, graph)
+        )
+        upstream_start, graph_start = len(upstream_self.calls), len(graph_self.calls)
+        for stack in (upstream, graph):
+            stack.registry.fill_from(
+                batch,
+                raw_bs=count,
+                padded_bs=bs,
+                raw_num_tokens=count,
+                padded_num_tokens=bs,
+            )
+            decode_replay_prep(stack, bs, plan=iteration_ids)
+        # The replay runs the graph head its capture recorded.
+        graph_indices.capture_head_hook(
+            graph_runner,
+            SimpleNamespace(
+                forward_mode=ForwardMode.DECODE, batch_size=bs, spec_info=None
+            ),
+        )
+        assert decode_attention_state(graph) == decode_attention_state(upstream), step
+        graph_plans = graph_self.calls[graph_start:]
+        assert graph_plans in ([], upstream_self.calls[upstream_start:]), step
+        if graph_plans:
+            pass
+        else:
+            kept_at.append(step)
+        seq_lens = seq_lens + 1
+    assert kept_at == [1, 2, 3, 4, 9, 10, 12, 13, 16, *range(23, 30)]
+
+
+@pytest.mark.accelerator
+def test_cohere_decode_kept_self_attention_plan_attends_like_a_fresh_plan() -> None:
+    """FlashInfer's graph-mode decode gives the same bits with a kept self-attention plan as with a fresh one, for rows up to its KV chunk, and a longer row is planned again."""
+    require_cuda()
+    device = torch.device("cuda")
+    generator = torch.Generator(device=device).manual_seed(0)
+    # The Cohere ASR v2 decoder's self-attention heads.
+    num_qo_heads, num_kv_heads, head_dim = 8, 4, 128
+    rows, row_slots = 4, 192
+    k_cache, v_cache = (
+        torch.randn(
+            rows * row_slots,
+            1,
+            num_kv_heads,
+            head_dim,
+            generator=generator,
+            device=device,
+        ).to(torch.bfloat16)
+        for _ in range(2)
+    )
+    query = torch.randn(
+        rows, num_qo_heads, head_dim, generator=generator, device=device
+    ).to(torch.bfloat16)
+    float_workspace = torch.zeros(128 * 1024 * 1024, dtype=torch.uint8, device=device)
+
+    def make_planner(reuse_self_attention_plans: bool) -> SimpleNamespace:
+        kv_indptr = torch.arange(rows + 1, dtype=torch.int32, device=device)
+        kv_indices = torch.zeros(rows * row_slots, dtype=torch.int32, device=device)
+        kv_last_page_len = torch.ones(rows, dtype=torch.int32, device=device)
+        wrapper = flashinfer_backend.BatchDecodeWithPagedKVCacheWrapper(
+            float_workspace,
+            "NHD",
+            backend="fa2",
+            use_cuda_graph=True,
+            use_tensor_cores=False,
+            paged_kv_indptr_buffer=kv_indptr,
+            paged_kv_indices_buffer=kv_indices,
+            paged_kv_last_page_len_buffer=kv_last_page_len,
+        )
+        # The capture's first plan, after which the backend plans through the graph-mode fast plan.
+        wrapper.plan(
+            kv_indptr,
+            kv_indices,
+            kv_last_page_len,
+            num_qo_heads,
+            num_kv_heads,
+            head_dim,
+            1,
+            data_type=torch.bfloat16,
+            q_data_type=torch.bfloat16,
+        )
+        planned_lengths: list[list[int]] = []
+
+        def fast_decode_plan(
+            *args: object, global_override_indptr_cpu: torch.Tensor, **kwargs: object
+        ) -> None:
+            planned_lengths.append(global_override_indptr_cpu.diff().tolist())
+            flashinfer_backend.fast_decode_plan(
+                wrapper,
+                *args,
+                global_override_indptr_cpu=global_override_indptr_cpu,
+                **kwargs,
+            )
+
+        wrapper.begin_forward = fast_decode_plan
+        return SimpleNamespace(
+            graph_indices=CohereAsrV2DecodeGraphIndices(
+                SimpleNamespace(
+                    runner_ids=SimpleNamespace(req_to_token=torch.zeros(1, 1))
+                ),
+                reuse_self_attention_plans=reuse_self_attention_plans,
+            ),
+            updater=SimpleNamespace(
+                kv_indptr=[kv_indptr],
+                kv_last_page_len=kv_last_page_len,
+                num_qo_heads=num_qo_heads,
+                num_kv_heads=num_kv_heads,
+                head_dim=head_dim,
+                data_type=torch.bfloat16,
+                q_data_type=torch.bfloat16,
+            ),
+            wrapper=wrapper,
+            kv_indptr=kv_indptr,
+            kv_indices=kv_indices,
+            planned_lengths=planned_lengths,
+        )
+
+    kept, fresh = make_planner(True), make_planner(False)
+    steps = [
+        [100, 20, 3, 1],
+        [127, 21, 4, 1],
+        [128, 22, 5, 1],
+        [129, 23, 6, 1],
+        [60, 24, 7, 1],
+        [61, 25, 8, 1],
+    ]
+    for lengths in steps:
+        seq_lens_cpu = torch.tensor(lengths)
+        row_indices = torch.cat(
+            [
+                torch.arange(length, dtype=torch.int32) + row * row_slots
+                for row, length in enumerate(lengths)
+            ]
+        ).to(device)
+        outputs = []
+        for planner in (kept, fresh):
+            planner.graph_indices.plan_self_attention(
+                planner.updater, planner.wrapper, seq_lens_cpu, None, False
+            )
+            # What the graph head writes before the attention reads it.
+            planner.kv_indptr[1:] = torch.cumsum(seq_lens_cpu, dim=0).to(device)
+            planner.kv_indices[: row_indices.shape[0]] = row_indices
+            outputs.append(planner.wrapper.run(query, (k_cache, v_cache)))
+        assert torch.equal(outputs[0], outputs[1]), lengths
+    assert kept.planned_lengths == [steps[0], steps[3], steps[4]]
+    assert fresh.planned_lengths == steps
+
+
+@pytest.mark.parametrize(
+    ("replay", "takes_graph_ids"),
+    [
+        pytest.param({}, True, id="greedy-replay"),
+        pytest.param({"can_run_cuda_graph": False}, False, id="eager-forward"),
+        pytest.param({"raw_bs": 2}, False, id="rows-differ-from-the-replay"),
+        pytest.param({"bs": 8}, False, id="unrecorded-bucket"),
+        pytest.param({"return_logprob": True}, False, id="logprobs"),
+        pytest.param({"suppress_tokens": [3]}, False, id="suppress-tokens"),
+        pytest.param({"is_all_greedy": False}, False, id="sampled"),
+        pytest.param({"sampling_seed": 7}, False, id="seeded"),
+        pytest.param({"has_custom_logit_processor": True}, False, id="processor"),
+    ],
+)
+def test_cohere_decode_takes_the_graph_argmax_only_where_the_sampler_returns_it(
+    replay: dict[str, bool | int | list[int]], takes_graph_ids: bool
+) -> None:
+    """A replay's recorded argmax becomes its rows' tokens only when this forward replayed the recorded bucket and the sampler would return the plain argmax."""
+    greedy_ids = CohereAsrV2GreedyGraphIds(
+        max_rows=8, device=torch.device("cpu"), graph_indices=None
+    )
+    graph_runner = object.__new__(DecodeCudaGraphRunner)
+    graph_runner.captured_req_width = 1
+    graph_runner.bs = replay.get("bs", 4)
+    graph_runner.raw_bs = replay.get("raw_bs", 3)
+    logits = torch.randn(4, 16, generator=torch.Generator().manual_seed(0))
+    # The graph tail, as the capture records it and the replay runs it.
+    greedy_ids.capture_tail_hook(
+        graph_runner,
+        LogitsProcessorOutput(next_token_logits=logits),
+        SimpleNamespace(forward_mode=ForwardMode.DECODE, spec_info=None, batch_size=4),
+        4,
+    )
+    sampling_info = SimpleNamespace(
+        is_all_greedy=replay.get("is_all_greedy", True),
+        logit_bias=None,
+        grammars=None,
+        grammar_mask=None,
+        has_custom_logit_processor=replay.get("has_custom_logit_processor", False),
+        penalizer_orchestrator=None,
+        acc_additive_penalties=None,
+        acc_scaling_penalties=None,
+        sampling_mask_batch_indices=None,
+        sampling_seed=replay.get("sampling_seed"),
+        rows_with_seed=None,
+        has_watermark_candidates=False,
+    )
+    requests = [
+        SimpleNamespace(
+            data=SimpleNamespace(
+                return_logprob=row == 0 and replay.get("return_logprob", False),
+                suppress_tokens=replay.get("suppress_tokens") if row == 0 else None,
+                req=SimpleNamespace(
+                    sampling_params=SimpleNamespace(sampling_seed=None)
+                ),
+            )
+        )
+        for row in range(3)
+    ]
+
+    ids = greedy_ids.recorded_ids(
+        SimpleNamespace(
+            logits_output=LogitsProcessorOutput(next_token_logits=logits[:3]),
+            can_run_cuda_graph=replay.get("can_run_cuda_graph", True),
+        ),
+        SimpleNamespace(
+            forward_mode=ForwardMode.DECODE,
+            sampling_info=sampling_info,
+            return_logprob=False,
+            spec_info=None,
+            ngram_embedding_info=None,
+        ),
+        requests,
+        sglang_runner=SimpleNamespace(
+            decode_cuda_graph_runner=graph_runner,
+            sampling_observer=None,
+            watermark_state=None,
+            canary_manager=None,
+            uocr_greedy_graph=None,
+        ),
+    )
+
+    if takes_graph_ids:
+        assert torch.equal(ids, logits[:3].argmax(dim=-1))
+    else:
+        assert ids is None
+
+
+def test_cohere_decode_graph_work_stays_off_without_cuda(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without CUDA the builder registers no decode graph work and keeps the shared model runner."""
+    monkeypatch.setattr(
+        "sglang_omni.models.cohere_asr_v2.engine_builder.get_prefill_cuda_graph_backend",
+        lambda server_args: None,
+    )
+    sglang_runner = SimpleNamespace(
+        req_to_token_pool=SimpleNamespace(
+            req_to_token=torch.zeros((2, 8), dtype=torch.int32), size=2
+        ),
+        capture_head_hooks=[],
+        capture_tail_hooks=[],
+    )
+    builder = CohereAsrV2EngineBuilder(
+        max_running_requests=8,
+        stream_emit_interval_s=0.05,
+        enable_pre_lm_encoder=False,
+        pre_lm_max_batch_size=1,
+        pre_lm_max_batch_wait_ms=0.0,
+        enable_encoder_cuda_graph=False,
+        reuse_decode_cross_attention_plan=True,
+        decode_in_graph_metadata=True,
+    )
+
+    builder.setup_model(
+        model_worker=SimpleNamespace(model_runner=sglang_runner),
+        checkpoint_dir="",
+        device="cpu",
+        gpu_id=0,
+        server_args=SimpleNamespace(),
+    )
+
+    assert sglang_runner.capture_head_hooks == []
+    assert sglang_runner.capture_tail_hooks == []
+    shared_runner = SimpleNamespace()
+    parent = next(
+        builder_class
+        for builder_class in CohereAsrV2EngineBuilder.__mro__[1:]
+        if "make_model_runner" in vars(builder_class)
+    )
+    monkeypatch.setattr(
+        parent,
+        "make_model_runner",
+        lambda self, model_worker, output_proc: shared_runner,
+    )
+    assert (
+        builder.make_model_runner(SimpleNamespace(), SimpleNamespace()) is shared_runner
+    )

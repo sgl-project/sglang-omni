@@ -21,6 +21,15 @@ from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
 from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
     install_cohere_asr_v2_decode_cross_attention_plan_reuse,
 )
+from sglang_omni.models.cohere_asr_v2.decode_graph_indices import (
+    CohereAsrV2DecodeGraphIndices,
+    install_cohere_asr_v2_decode_graph_indices,
+)
+from sglang_omni.models.cohere_asr_v2.decode_greedy_graph import (
+    CohereAsrV2GreedyGraphIds,
+    CohereAsrV2ModelRunner,
+    install_cohere_asr_v2_greedy_graph_ids,
+)
 from sglang_omni.models.cohere_asr_v2.decode_replay_fill import (
     install_cohere_asr_v2_decode_replay_fill,
 )
@@ -62,6 +71,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     get_prefill_cuda_graph_backend,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import DeferredAdmission
 
 logger = logging.getLogger(__name__)
@@ -106,6 +116,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         enable_prefill_cuda_graph: bool = False,
         reuse_decode_cross_attention_plan: bool = False,
         fast_decode_replay_fill: bool = False,
+        decode_in_graph_metadata: bool = False,
         request_build_max_workers: int = 1,
         request_build_max_pending: int | None = None,
         early_request_builds: bool = False,
@@ -122,6 +133,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         enable_device_resample: bool = False,
         encoder_graph_mel_frontend: bool = False,
         mixed_prefill_decode: bool = False,
+        skip_prefill_batch_log: bool = False,
     ) -> None:
         self.max_running_requests = max_running_requests
         self.stream_emit_interval_s = stream_emit_interval_s
@@ -134,6 +146,11 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         self.enable_prefill_cuda_graph = enable_prefill_cuda_graph
         self.reuse_decode_cross_attention_plan = reuse_decode_cross_attention_plan
         self.fast_decode_replay_fill = fast_decode_replay_fill
+        # Decode graphs build the self-attention indices (keeping plans that cover
+        # the rows) and record the greedy argmax the model runner then reads.
+        self.decode_in_graph_metadata = decode_in_graph_metadata
+        self.decode_graph_indices: CohereAsrV2DecodeGraphIndices | None = None
+        self.greedy_graph_ids: CohereAsrV2GreedyGraphIds | None = None
         # Request builds (audio decode, plus resampling and log-mel features where
         # the encoder does not compute them on its device) run on the scheduler
         # thread unless request_build_max_workers > 1 gives them a pool.
@@ -187,6 +204,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         else:
             self.encoder_graph_mel_frontend = encoder_graph_mel_frontend
         self.mixed_prefill_decode = mixed_prefill_decode
+        self.skip_prefill_batch_log = skip_prefill_batch_log
         self.audio_encoder_service: CohereAsrV2PreLMEncoderService | None = None
         self.context_length = 0
 
@@ -276,13 +294,41 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
-        """Register the decoder's attention layers and runner for breakable prefill graphs."""
+        """Register the decode graph work and the breakable prefill graphs' attention layers and runner, before any graph capture."""
         del checkpoint_dir, device, gpu_id
+        sglang_runner = model_worker.model_runner
+        if not self.decode_in_graph_metadata:
+            pass
+        elif (
+            sglang_runner.req_to_token_pool.req_to_token.device.type != "cuda"
+            or torch.version.hip is not None
+        ):
+            logger.info(f"{self.model_name} decode graph work needs CUDA; it stays off")
+        elif not sglang_runner.spec_algorithm.is_none():
+            logger.info(
+                f"{self.model_name} decode graph work does not cover speculative "
+                "decoding; it stays off"
+            )
+        else:
+            if self.reuse_decode_cross_attention_plan:
+                self.decode_graph_indices = install_cohere_asr_v2_decode_graph_indices(
+                    sglang_runner, model_name=self.model_name
+                )
+            else:
+                # Only the cross-attention plan updater skips the out-of-graph build the graph head replaces.
+                logger.info(
+                    f"{self.model_name} decode self-attention indices stay out of "
+                    "the graph: decode cross-attention plan reuse is off"
+                )
+            self.greedy_graph_ids = install_cohere_asr_v2_greedy_graph_ids(
+                sglang_runner,
+                model_name=self.model_name,
+                graph_indices=self.decode_graph_indices,
+            )
         if get_prefill_cuda_graph_backend(server_args) != CudaGraphBackend.BREAKABLE:
             return
         else:
             pass
-        sglang_runner = model_worker.model_runner
         sglang_runner.extra_prefill_graph_attention_layers = (
             prefill_graph_attention_layers(sglang_runner.model)
         )
@@ -408,6 +454,18 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             device_resample=self.enable_device_resample,
         )
 
+    def make_model_runner(
+        self,
+        model_worker: ModelWorker,
+        output_proc: SGLangOutputProcessor,
+    ) -> ModelRunner[CohereAsrV2RequestData]:
+        if self.greedy_graph_ids is None:
+            return super().make_model_runner(model_worker, output_proc)
+        else:
+            return CohereAsrV2ModelRunner(
+                model_worker, output_proc, self.greedy_graph_ids
+            )
+
     def post_scheduler_setup(
         self,
         scheduler: OmniScheduler[CohereAsrV2RequestData],
@@ -426,7 +484,9 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         else:
             pass
         if self.reuse_decode_cross_attention_plan:
-            install_cohere_asr_v2_decode_cross_attention_plan_reuse(sglang_runner)
+            install_cohere_asr_v2_decode_cross_attention_plan_reuse(
+                sglang_runner, self.decode_graph_indices
+            )
         else:
             pass
 
@@ -471,4 +531,5 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
                 self.prefill_coalesce_after_builds_during_decode
             ),
             "mixed_prefill_decode": self.mixed_prefill_decode,
+            "skip_prefill_batch_log": self.skip_prefill_batch_log,
         }

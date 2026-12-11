@@ -22,17 +22,15 @@ from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
 from sglang.srt.speculative.spec_info import SpecInput
 
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
+from sglang_omni.models.cohere_asr_v2.decode_graph_indices import (
+    CohereAsrV2DecodeGraphIndices,
+    DecodeAttentionWrapper,
+)
 
 logger = logging.getLogger(__name__)
 
 # Cross-attention plans whose host encoder lengths are checked against the replay buffer.
 VERIFIED_CROSS_PLAN_COUNT = 4
-
-
-class DecodeAttentionWrapper(Protocol):
-    """The FlashInfer decode wrapper state read here; the wrappers are otherwise passed through."""
-
-    is_cuda_graph_enabled: bool
 
 
 class GraphEligibilityCheck(Protocol):
@@ -126,9 +124,12 @@ class CohereAsrV2DecodeIndicesUpdater(FlashInferIndicesUpdaterDecode):
         model_runner: ModelRunner,
         attn_backend: FlashInferAttnBackend,
         metadata: CohereAsrV2DecodeAttentionMetadata,
+        graph_indices: CohereAsrV2DecodeGraphIndices | None,
     ) -> None:
         super().__init__(model_runner, attn_backend)
         self.metadata = metadata
+        # Decode graphs that build the self-attention indices themselves, if any.
+        self.graph_indices = graph_indices
 
     def update_cross_attention(
         self,
@@ -151,8 +152,13 @@ class CohereAsrV2DecodeIndicesUpdater(FlashInferIndicesUpdaterDecode):
             and encoder_lens.data_ptr() == metadata.graph_encoder_lengths.data_ptr()
             and decode_wrappers[1].is_cuda_graph_enabled
         )
+        graph_indices = self.graph_indices
         if host_lengths is None or not replays_graph:
             metadata.cross_plan_key = None
+            if graph_indices is not None:
+                graph_indices.forget_plan(decode_wrappers)
+            else:
+                pass
             super().update_cross_attention(
                 seq_lens,
                 seq_lens_cpu,
@@ -184,20 +190,41 @@ class CohereAsrV2DecodeIndicesUpdater(FlashInferIndicesUpdaterDecode):
                 pass
             lengths_host[:live_row_count] = host_lengths.encoder_lengths
             padded_encoder_lengths = tuple(lengths_host[:row_count])
-            # Self-attention reads the decoder tokens stored after each request's encoder slots.
-            self.call_begin_forward(
-                decode_wrappers[0],
+            if graph_indices is not None and graph_indices.covers(
+                decode_wrappers,
                 seq_lens,
-                seq_lens_sum,
-                self.kv_indptr[0],
+                seq_lens_cpu,
                 encoder_lens,
                 spec_info,
-                seq_lens_cpu=seq_lens_cpu,
-                fixed_split_size=fixed_split_size,
-                disable_split_kv=disable_split_kv,
-                plan=plan,
-                req_pool_indices=req_pool_indices,
-            )
+                req_pool_indices,
+            ):
+                # The graph head builds the self-attention indices before the replay reads them.
+                graph_indices.plan_self_attention(
+                    self,
+                    decode_wrappers[0],
+                    seq_lens_cpu,
+                    fixed_split_size,
+                    disable_split_kv,
+                )
+            else:
+                if graph_indices is not None:
+                    graph_indices.forget_plan(decode_wrappers)
+                else:
+                    pass
+                # Self-attention reads the decoder tokens stored after each request's encoder slots.
+                self.call_begin_forward(
+                    decode_wrappers[0],
+                    seq_lens,
+                    seq_lens_sum,
+                    self.kv_indptr[0],
+                    encoder_lens,
+                    spec_info,
+                    seq_lens_cpu=seq_lens_cpu,
+                    fixed_split_size=fixed_split_size,
+                    disable_split_kv=disable_split_kv,
+                    plan=plan,
+                    req_pool_indices=req_pool_indices,
+                )
             plan_key = CrossAttentionPlanKey(
                 request_ids=host_lengths.request_ids,
                 padded_encoder_lengths=padded_encoder_lengths,
@@ -240,8 +267,12 @@ class CohereAsrV2DecodeIndicesUpdater(FlashInferIndicesUpdaterDecode):
 
 def install_cohere_asr_v2_decode_cross_attention_plan_reuse(
     sglang_runner: SGLModelRunner,
+    graph_indices: CohereAsrV2DecodeGraphIndices | None = None,
 ) -> None:
-    """Plan decode cross-attention from host encoder lengths when decode replays FlashInfer cross-attention graphs."""
+    """Plan decode cross-attention from host encoder lengths when decode replays FlashInfer cross-attention graphs.
+
+    With graph_indices, a replay leaves the self-attention index build to the decode graph head.
+    """
     attn_backend = sglang_runner.attn_backend
     graph_runner = sglang_runner.decode_cuda_graph_runner
     if (
@@ -258,7 +289,7 @@ def install_cohere_asr_v2_decode_cross_attention_plan_reuse(
     else:
         metadata = CohereAsrV2DecodeAttentionMetadata(graph_runner)
         attn_backend.indices_updater_decode = CohereAsrV2DecodeIndicesUpdater(
-            sglang_runner, attn_backend, metadata
+            sglang_runner, attn_backend, metadata, graph_indices
         )
         graph_runner.can_run_graph = metadata.can_run_graph
         eager_runner = sglang_runner.eager_runner

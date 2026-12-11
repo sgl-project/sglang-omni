@@ -124,6 +124,20 @@ def test_pipeline_fills_decode_graph_inputs_with_the_fast_replay_fill() -> None:
         assert parameters["fast_decode_replay_fill"].default is False
 
 
+def test_pipeline_builds_decode_self_attention_indices_inside_the_decode_graphs() -> (
+    None
+):
+    """The pipeline turns on the decode graph's self-attention index build and greedy argmax; the stage factory and engine builder keep them off."""
+    config = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    )
+    typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
+    assert typed_kwargs["decode_in_graph_metadata"] is True
+    for factory in (create_sglang_cohere_asr_v2_executor, CohereAsrV2EngineBuilder):
+        parameters = inspect.signature(factory).parameters
+        assert parameters["decode_in_graph_metadata"].default is False
+
+
 @pytest.mark.parametrize(
     "flag",
     [
@@ -255,18 +269,23 @@ def test_pipeline_runs_exact_encoder_fusions_and_factories_keep_them_off() -> No
         assert parameters["encoder_exact_fusions"].default is False
 
 
-def test_pipeline_mixes_prefills_into_decode_steps_and_factories_keep_it_off(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("field", ["mixed_prefill_decode", "skip_prefill_batch_log"])
+def test_pipeline_turns_on_scheduler_fields_that_factories_keep_off(
+    field: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The pipeline mixes prefills into decode steps and the flag reaches the scheduler; the stage factory and engine builder keep it off."""
+    """The pipeline mixes prefills into decode steps and skips the per-batch prefill log, and each flag reaches the scheduler; the stage factory, engine builder and scheduler keep them off."""
     config = CohereAsrV2PipelineConfig(
         model_path="CohereLabs/cohere-transcribe-2.0-nano"
     )
     typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
-    assert typed_kwargs["mixed_prefill_decode"] is True
-    for factory in (create_sglang_cohere_asr_v2_executor, CohereAsrV2EngineBuilder):
+    assert typed_kwargs[field] is True
+    for factory in (
+        create_sglang_cohere_asr_v2_executor,
+        CohereAsrV2EngineBuilder,
+        OmniScheduler.__init__,
+    ):
         parameters = inspect.signature(factory).parameters
-        assert parameters["mixed_prefill_decode"].default is False
+        assert parameters[field].default is False
     builders: list[CohereAsrV2EngineBuilder] = []
     monkeypatch.setattr(
         CohereAsrV2EngineBuilder,
@@ -276,7 +295,7 @@ def test_pipeline_mixes_prefills_into_decode_steps_and_factories_keep_it_off(
     create_sglang_cohere_asr_v2_executor(config.model_path, **typed_kwargs)
     builders[0].tokenizer = SimpleNamespace(get_vocab=dict)
     scheduler_kwargs = builders[0].extra_scheduler_kwargs()
-    assert scheduler_kwargs["mixed_prefill_decode"] is True
+    assert scheduler_kwargs[field] is True
     assert set(scheduler_kwargs) <= set(
         inspect.signature(OmniScheduler.__init__).parameters
     )

@@ -7,7 +7,10 @@ import asyncio
 import base64
 import concurrent.futures
 import io
+import json
 import math
+import struct
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +24,7 @@ from transformers.models.cohere_asr.feature_extraction_cohere_asr import (
 )
 
 from sglang_omni.client.client import Client
+from sglang_omni.config.schema import PipelineConfig
 from sglang_omni.models.cohere_asr_v2 import resample
 from sglang_omni.models.cohere_asr_v2.config import CohereAsrV2PipelineConfig
 from sglang_omni.models.cohere_asr_v2.encoder import encoder_output_lengths
@@ -48,9 +52,11 @@ from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import CompleteMessage, OmniRequest, StagePayload, StreamMessage
 from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
+from sglang_omni.serve import speech_to_text
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.serve.openai_errors import is_bad_request_error
-from sglang_omni.utils.audio import load_audio, resample_kernel
+from sglang_omni.serve.transcriptions import probe_upload_duration_s
+from sglang_omni.utils.audio import cached_resample, load_audio, resample_kernel
 from tests.unit_test.fixtures.cohere_asr_v2 import tiny_audio_model, tiny_config
 from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
 
@@ -496,6 +502,281 @@ def test_transcription_route_answers_audio_without_a_log_mel_frame_with_400(
     assert one_frame.status_code == 200, one_frame.text
 
 
+def is_on_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    else:
+        return True
+
+
+@pytest.mark.parametrize(
+    (
+        "audio_format",
+        "subtype",
+        "overwritten_header",
+        "extra_header",
+        "is_opted_in",
+        "stream",
+        "expected_reads",
+    ),
+    [
+        ("WAV", "PCM_16", None, b"", True, "false", [("soundfile_duration", True)]),
+        ("WAV", "PCM_16", None, b"", True, "true", [("soundfile_duration", True)]),
+        # An XMP chunk after the data chunk, which libsndfile skips.
+        (
+            "WAV",
+            "PCM_16",
+            None,
+            struct.pack("<4sI", b"_PMX", 4096) + bytes(4096),
+            True,
+            "false",
+            [("soundfile_duration", True)],
+        ),
+        ("FLAC", "PCM_16", None, b"", True, "false", [("soundfile_duration", True)]),
+        # A STREAMINFO block without the total sample count, so PyAV measures it.
+        (
+            "FLAC",
+            "PCM_16",
+            (22, bytes(4)),
+            b"",
+            True,
+            "false",
+            [("soundfile_duration", True), ("av_duration", False)],
+        ),
+        # libsndfile decodes audio to open other codecs, which state no exact sample count.
+        (
+            "WAV",
+            "IMA_ADPCM",
+            None,
+            b"",
+            True,
+            "false",
+            [("soundfile_duration", False), ("av_duration", False)],
+        ),
+        # 24-bit samples in 4-byte containers, which libsndfile scans the audio to classify.
+        (
+            "WAV",
+            "PCM_32",
+            (34, (24).to_bytes(2, "little")),
+            b"",
+            True,
+            "false",
+            [("soundfile_duration", False)],
+        ),
+        # libsndfile reads every chunk header, so repeated chunks stay off the loop.
+        (
+            "WAV",
+            "PCM_16",
+            None,
+            struct.pack("<4sI", b"JUNK", 0) * 64,
+            True,
+            "false",
+            [("soundfile_duration", False)],
+        ),
+        # libsndfile parses every LIST entry.
+        (
+            "WAV",
+            "PCM_16",
+            None,
+            struct.pack("<4sI8sI4s", b"LIST", 16, b"INFOISFT", 4, b"Lavf"),
+            True,
+            "false",
+            [("soundfile_duration", False)],
+        ),
+        # libsndfile reads a 4-byte frame count past a shorter fact chunk.
+        (
+            "WAV",
+            "PCM_16",
+            None,
+            struct.pack("<4sI", b"fact", 0),
+            True,
+            "false",
+            [("soundfile_duration", False)],
+        ),
+        # libFLAC reads every metadata block before the first frame.
+        (
+            "FLAC",
+            "PCM_16",
+            None,
+            bytes([2]) + (65536).to_bytes(3, "big") + bytes(65536),
+            True,
+            "false",
+            [("soundfile_duration", False)],
+        ),
+        # A repeated metadata block type, which a crafted header could repeat many times.
+        (
+            "FLAC",
+            "PCM_16",
+            None,
+            (bytes([1]) + (16).to_bytes(3, "big") + bytes(16)) * 2,
+            True,
+            "false",
+            [("soundfile_duration", False)],
+        ),
+        # libFLAC parses every Vorbis comment; the writer's own comment block becomes padding.
+        (
+            "FLAC",
+            "PCM_16",
+            (42, bytes([0x81])),
+            bytes([4])
+            + (2048).to_bytes(3, "big")
+            + struct.pack("<I", 2040)
+            + bytes(2040)
+            + struct.pack("<I", 0),
+            True,
+            "false",
+            [("soundfile_duration", False)],
+        ),
+        (
+            "OGG",
+            "VORBIS",
+            None,
+            b"",
+            True,
+            "false",
+            [("soundfile_duration", False), ("av_duration", False)],
+        ),
+        # A pipeline that keeps the shared default probes every upload on a worker thread.
+        ("WAV", "PCM_16", None, b"", False, "false", [("soundfile_duration", False)]),
+    ],
+)
+def test_transcription_route_reads_bounded_wav_flac_duration_headers_on_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    audio_format: str,
+    subtype: str,
+    overwritten_header: tuple[int, bytes] | None,
+    extra_header: bytes,
+    is_opted_in: bool,
+    stream: str,
+    expected_reads: list[tuple[str, bool]],
+) -> None:
+    """Only WAV/FLAC headers of bounded cost are read on the event loop, PyAV never runs there, and every upload gets the worker-thread probe's duration."""
+    buffer = io.BytesIO()
+    soundfile.write(
+        buffer,
+        int16_noise(int(1.3 * SAMPLE_RATE)),
+        SAMPLE_RATE,
+        format=audio_format,
+        subtype=subtype,
+    )
+    encoded = buffer.getvalue()
+    if overwritten_header is not None:
+        header_offset, header_bytes = overwritten_header
+        encoded = (
+            encoded[:header_offset]
+            + header_bytes
+            + encoded[header_offset + len(header_bytes) :]
+        )
+    else:
+        pass
+    if audio_format == "FLAC":
+        # After the fLaC marker and the 34-byte STREAMINFO block, which libsndfile never writes as the last block.
+        upload = encoded[:42] + extra_header + encoded[42:]
+    else:
+        upload = encoded + extra_header
+    expected_duration_s = speech_to_text.probe_audio_duration(upload)
+    duration_reads: list[tuple[str, bool]] = []
+    soundfile_duration = speech_to_text.soundfile_duration
+    av_duration = speech_to_text.av_duration
+
+    def recording_soundfile_duration(audio_bytes: bytes) -> float:
+        duration_reads.append(("soundfile_duration", is_on_event_loop()))
+        return soundfile_duration(audio_bytes)
+
+    def recording_av_duration(audio_bytes: bytes) -> float:
+        duration_reads.append(("av_duration", is_on_event_loop()))
+        return av_duration(audio_bytes)
+
+    monkeypatch.setattr(
+        speech_to_text, "soundfile_duration", recording_soundfile_duration
+    )
+    monkeypatch.setattr(speech_to_text, "av_duration", recording_av_duration)
+    chunking = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    ).resolved_audio_chunking
+    if not is_opted_in:
+        chunking = replace(
+            chunking,
+            probe_wav_flac_duration_on_event_loop=(
+                PipelineConfig.probe_wav_flac_duration_on_event_loop
+            ),
+        )
+    else:
+        pass
+    client = TestClient(
+        create_app(
+            Client(RequestBuildingCoordinator()),
+            model_name="cohere-asr",
+            architectures=[CohereAsrV2PipelineConfig.architecture],
+            audio_chunking=chunking,
+        )
+    )
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "cohere-asr", "stream": stream},
+        files={
+            "file": (
+                f"clip.{audio_format.lower()}",
+                upload,
+                f"audio/{audio_format.lower()}",
+            )
+        },
+    )
+    assert response.status_code == 200, response.text
+    if stream == "true":
+        final_event = json.loads(response.text.split("data: ")[-2])
+    else:
+        final_event = response.json()
+    # A duration the probes cannot tell is reported without usage.
+    reported_usage = final_event.get("usage") or {}
+    assert reported_usage.get("seconds", 0) == math.ceil(expected_duration_s)
+    assert duration_reads == expected_reads
+    assert asyncio.run(probe_upload_duration_s(upload, chunking)) == expected_duration_s
+
+
+def test_wav_whose_fmt_chunk_outgrows_the_extensible_format_is_probed_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A PCM WAV whose fmt chunk is longer than the extensible format's 40 bytes, a size a crafted upload can stretch to the whole file, is probed on a worker thread with the same duration."""
+    buffer = io.BytesIO()
+    soundfile.write(
+        buffer,
+        int16_noise(int(1.3 * SAMPLE_RATE)),
+        SAMPLE_RATE,
+        format="WAV",
+        subtype="PCM_16",
+    )
+    encoded = buffer.getvalue()
+    fmt_bytes = int.from_bytes(encoded[16:20], "little")
+    # 2 bytes past the extensible format's 40, and even, so no pad byte follows.
+    extra_fmt_bytes = 42 - fmt_bytes
+    upload = (
+        struct.pack("<4sI4s", b"RIFF", len(encoded) - 8 + extra_fmt_bytes, b"WAVE")
+        + struct.pack("<4sI", b"fmt ", fmt_bytes + extra_fmt_bytes)
+        + encoded[20 : 20 + fmt_bytes]
+        + bytes(extra_fmt_bytes)
+        + encoded[20 + fmt_bytes :]
+    )
+    reads_on_event_loop: list[bool] = []
+    soundfile_duration = speech_to_text.soundfile_duration
+
+    def recording_soundfile_duration(audio_bytes: bytes) -> float:
+        reads_on_event_loop.append(is_on_event_loop())
+        return soundfile_duration(audio_bytes)
+
+    monkeypatch.setattr(
+        speech_to_text, "soundfile_duration", recording_soundfile_duration
+    )
+    chunking = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    ).resolved_audio_chunking
+    encoded_duration_s = asyncio.run(probe_upload_duration_s(encoded, chunking))
+    assert asyncio.run(probe_upload_duration_s(upload, chunking)) == encoded_duration_s
+    assert reads_on_event_loop == [True, False]
+
+
 def test_device_resampled_clips_get_the_extractor_features_with_its_dither(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -729,6 +1010,25 @@ def test_resample_kernel_elements_match_the_host_kernel(source_rate: int) -> Non
         kernel.numel() <= resample.MAX_DEVICE_KERNEL_ELEMENTS
         and source_rate <= resample.MAX_DEVICE_SOURCE_SAMPLE_RATE
     )
+
+
+@pytest.mark.parametrize("default_dtype", [torch.float32, torch.float64])
+def test_resampled_length_is_the_host_resampling_length_under_the_default_dtype(
+    default_dtype: torch.dtype,
+) -> None:
+    """torchaudio rounds the length ratio to the default dtype: 361,507 samples at 44.1 kHz are 131,159.002 at 16 kHz, which float32 rounds down to 131,159 and float64 keeps above it."""
+    num_samples = 361_507
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(default_dtype)
+    try:
+        resampled = cached_resample(
+            torch.zeros(num_samples, dtype=torch.float32), 44100, SAMPLE_RATE, None
+        )
+        length = resample.resampled_length(num_samples, 44100, SAMPLE_RATE)
+    finally:
+        torch.set_default_dtype(previous_dtype)
+    assert length == resampled.shape[-1]
+    assert length == (131_159 if default_dtype == torch.float32 else 131_160)
 
 
 def test_rates_whose_kernel_does_not_fit_the_device_are_resampled_by_the_builder(

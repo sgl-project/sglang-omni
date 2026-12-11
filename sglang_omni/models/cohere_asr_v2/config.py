@@ -26,6 +26,8 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
     # note (0xjeffro): the model card reports language detection degrading below
     # 4 s and advises merging shorter segments, so no final chunk is shorter.
     min_tail_s: ClassVar[float] = 4.0
+    # A bounded WAV/FLAC header read costs less than the worker-thread hop it saves before admission.
+    probe_wav_flac_duration_on_event_loop: ClassVar[bool] = True
 
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         "asr": EngineStageConfig,
@@ -58,6 +60,9 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
                 reuse_decode_cross_attention_plan=True,
                 # Decode graph replays skip input writes whose bytes are already in place.
                 fast_decode_replay_fill=True,
+                # Decode graphs build the self-attention indices and record the
+                # greedy argmax, so the host only plans changed self-attention.
+                decode_in_graph_metadata=True,
                 # Request builds (audio decode, plus resampling and log-mel
                 # features where the encoder does not compute them on its device)
                 # run on worker threads so the scheduler thread keeps decoding,
@@ -90,6 +95,8 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
                 # A whole-prompt prefill joins the running decode rows in one
                 # step instead of holding them back for a step.
                 mixed_prefill_decode=True,
+                # The scheduler thread does not log a line for every prefill batch; decode batch lines and metrics stay.
+                skip_prefill_batch_log=True,
             ),
             gpu=0,
             terminal=True,

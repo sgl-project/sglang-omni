@@ -63,6 +63,7 @@ from sglang.srt.managers.scheduler_components.gc_freezer import GCFreezer
 from sglang.srt.managers.scheduler_components.invariant_checker import (
     SchedulerInvariantChecker,
 )
+from sglang.srt.managers.scheduler_components.metrics_reporter import PrefillStats
 from sglang.srt.managers.scheduler_components.pause_state import PauseState
 from sglang.srt.managers.scheduler_components.profiler_manager import (
     SchedulerProfilerManager,
@@ -85,6 +86,7 @@ from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     ReqToTokenPool,
 )
+from sglang.srt.observability.metrics_collector import DPCooperationInfo
 from sglang.srt.runtime_context import (
     get_device,
     get_model,
@@ -413,6 +415,7 @@ class OmniSchedulerArguments(TypedDict, Generic[RequestDataT], total=False):
     continuation_aware_admission: bool
     wake_on_admission_ready: bool
     mixed_prefill_decode: bool
+    skip_prefill_batch_log: bool
 
 
 class AdmissionWakeQueue(_queue_mod.Queue):
@@ -517,6 +520,7 @@ class OmniScheduler(Generic[RequestDataT]):
         continuation_aware_admission: bool = True,
         wake_on_admission_ready: bool = False,
         mixed_prefill_decode: bool = False,
+        skip_prefill_batch_log: bool = False,
     ) -> None:
         # note (0xjeffro): while requests wait on pending builds or deferred admissions, the idle loop blocks on this event, set by an inbox put or a pending future's completion, instead of polling every 0.1 ms.
         self.admission_wake_event: threading.Event | None = (
@@ -1000,6 +1004,30 @@ class OmniScheduler(Generic[RequestDataT]):
         self.ipc_channels: OmniIpcChannels[RequestDataT] = OmniIpcChannels(self)
         self.init_metrics_collector()
         self.init_metrics_reporter()
+        if skip_prefill_batch_log:
+            metrics_reporter = self.metrics_reporter
+            report_prefill_stats = metrics_reporter.report_prefill_stats
+
+            def report_prefill_stats_without_log(
+                batch: ScheduleBatch | None,
+                prefill_stats: PrefillStats,
+                can_run_cuda_graph: bool,
+                dp_cooperation_info: DPCooperationInfo | None = None,
+            ) -> None:
+                # note (zhaochenyang20): SGLang formats and logs a line for every prefill batch on the scheduler thread; off the logging rank it still records the metrics.
+                is_stats_logging_rank = metrics_reporter.is_stats_logging_rank
+                metrics_reporter.is_stats_logging_rank = False
+                try:
+                    report_prefill_stats(
+                        batch, prefill_stats, can_run_cuda_graph, dp_cooperation_info
+                    )
+                finally:
+                    metrics_reporter.is_stats_logging_rank = is_stats_logging_rank
+
+            metrics_reporter.report_prefill_stats = report_prefill_stats_without_log
+            logger.info("OmniScheduler skips the per-batch prefill stats log")
+        else:
+            pass
         self.scheduler_stage_metrics = self.metrics_reporter.scheduler_stage_metrics
         self.init_upstream_scheduler_components()
 

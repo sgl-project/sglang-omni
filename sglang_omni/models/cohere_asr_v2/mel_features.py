@@ -55,7 +55,7 @@ def dither_noise(
         generator = torch.Generator()
         generator.manual_seed(num_samples)
         noise = torch.randn(num_samples, dtype=torch.float32, generator=generator)
-        return dither * noise
+        return noise.mul_(dither)
     else:
         return None
 
@@ -73,7 +73,7 @@ def dithered_waveform(
     if noise is None:
         return waveform
     else:
-        return waveform + noise
+        return noise.add_(waveform)
 
 
 class CohereAsrV2MelFrontend:
