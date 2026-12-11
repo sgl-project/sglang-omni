@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import nullcontext
 from pathlib import Path
 
 import torch
@@ -124,7 +125,6 @@ class DotsTTSSGLangModel(nn.Module):
         self.qwen2.load_weights(qwen_weights)
         return loaded
 
-    @torch.no_grad()
     def forward(
         self,
         input_ids: torch.Tensor,
@@ -148,12 +148,13 @@ class DotsTTSSGLangModel(nn.Module):
             input_embeds = forward_batch.input_embeds
         else:
             pass
-        hidden_states = self.qwen2.model(
-            input_ids=input_ids,
-            positions=positions,
-            forward_batch=forward_batch,
-            input_embeds=input_embeds,
-        )
+        with torch.no_grad() if input_ids.device.type == "musa" else nullcontext():
+            hidden_states = self.qwen2.model(
+                input_ids=input_ids,
+                positions=positions,
+                forward_batch=forward_batch,
+                input_embeds=input_embeds,
+            )
         # note (db-ol): dots consumes hidden states only and the runner
         # overwrites next_token_ids, dummy logits just satisfy the contract.
         if forward_batch.forward_mode.is_extend():
