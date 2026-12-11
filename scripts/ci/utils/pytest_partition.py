@@ -3,8 +3,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -12,32 +12,25 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from sglang.test.ci.ci_register import CIRegistry, HWBackend, auto_partition
 
 if __package__:
     from scripts.ci.utils import pytest_partition_discovery as discovery
     from scripts.ci.utils import pytest_partition_inspection as inspection
     from scripts.ci.utils import pytest_partition_plugins as plugins
+    from scripts.ci.utils import pytest_partition_split as split
+    from scripts.ci.utils.pytest_partition_split import PartitionPlan
 else:
     import pytest_partition_discovery as discovery
     import pytest_partition_inspection as inspection
     import pytest_partition_plugins as plugins
+    import pytest_partition_split as split
+    from pytest_partition_split import PartitionPlan
 
 PROBE_ENVIRONMENT_VARIABLE = "SGLANG_PYTEST_PARTITION_PROBE"
 
 
 def is_probe_mode() -> bool:
     return os.environ.get(PROBE_ENVIRONMENT_VARIABLE) == "1"
-
-
-@dataclass(frozen=True, kw_only=True)
-class PartitionPlan:
-    selected_relative_paths: frozenset[str]
-    unselected_relative_paths: frozenset[str]
-    fixture_plugin_relative_paths: frozenset[str]
-    skippable_directories: frozenset[Path]
-    disable_ignore_collect: bool
-    allow_directory_skip: bool
 
 
 @dataclass(kw_only=True)
@@ -60,26 +53,33 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--allow-empty-partition", action="store_true", default=False)
 
 
-def load_duration_model(duration_path: Path) -> dict[str, float]:
+def load_duration_model(
+    duration_path: Path,
+) -> tuple[dict[str, float], dict[str, float]]:
     raw_model: object = json.loads(duration_path.read_text(encoding="utf-8"))
     if not isinstance(raw_model, dict):
         raise pytest.UsageError(
             f"Partition model {duration_path} must be a JSON object."
         )
     else:
-        durations: dict[str, float] = {}
-        for file_path, seconds in raw_model.items():
+        file_durations: dict[str, float] = {}
+        item_durations: dict[str, float] = {}
+        for entry_key, seconds in raw_model.items():
             if (
-                isinstance(file_path, str)
+                isinstance(entry_key, str)
                 and isinstance(seconds, (int, float))
                 and not isinstance(seconds, bool)
+                and math.isfinite(float(seconds))
             ):
-                durations[file_path] = float(seconds)
+                if "::" in entry_key:
+                    item_durations[entry_key] = float(seconds)
+                else:
+                    file_durations[entry_key] = float(seconds)
             else:
                 raise pytest.UsageError(
-                    f"Invalid partition model entry in {duration_path}: {file_path!r}."
+                    f"Invalid partition model entry in {duration_path}: {entry_key!r}."
                 )
-        return durations
+        return file_durations, item_durations
 
 
 def partition_relative_paths(
@@ -88,24 +88,17 @@ def partition_relative_paths(
     partition_id: int,
     partition_size: int,
 ) -> set[str]:
-    test_files = [
-        CIRegistry(
-            backend=HWBackend.CPU,
-            filename=file_path,
-            est_time=duration_seconds_by_file.get(file_path, 1.0),
-        )
-        for file_path in sorted(relative_paths)
-    ]
-    return {
-        test_file.filename
-        for test_file in auto_partition(test_files, partition_id, partition_size)
-    }
+    return split.partition_whole_files(
+        relative_paths, duration_seconds_by_file, partition_id, partition_size
+    )
 
 
 def build_partition_plan(
     config: pytest.Config, partition_id: int, partition_size: int
 ) -> PartitionPlan | None:
-    durations = load_duration_model(config.getoption("--partition-model-file"))
+    file_durations, item_durations = load_duration_model(
+        config.getoption("--partition-model-file")
+    )
     discovered = discovery.discover_partition_inputs(config)
     if discovered is None:
         return None
@@ -140,12 +133,20 @@ def build_partition_plan(
             fixture_paths.add(relative_path)
         else:
             pass
-    selected = frozenset(
-        partition_relative_paths(set(files), durations, partition_id, partition_size)
+    selected_normal, unselected_normal, oversized, normal_loads = (
+        split.plan_normal_and_oversized_files(
+            set(files),
+            file_durations,
+            item_durations,
+            partition_id,
+            partition_size,
+        )
     )
-    unselected = frozenset(set(files) - selected)
+    selected = frozenset(selected_normal)
+    unselected = frozenset(unselected_normal)
+    oversized_paths = frozenset(oversized)
     kept_directories = set(non_skippable_directories)
-    for relative_path in selected | fixture_paths:
+    for relative_path in selected | oversized_paths | fixture_paths:
         kept_directories.update(
             discovery.ancestor_directories(files[relative_path], rootpath)
         )
@@ -165,8 +166,12 @@ def build_partition_plan(
     return PartitionPlan(
         selected_relative_paths=selected,
         unselected_relative_paths=unselected,
+        oversized_relative_paths=oversized_paths,
         fixture_plugin_relative_paths=frozenset(fixture_paths),
         skippable_directories=skippable_directories,
+        normal_loads=normal_loads,
+        file_durations=file_durations,
+        item_durations=item_durations,
         disable_ignore_collect=disable_skip,
         allow_directory_skip=not bool(
             config.getoption("doctestmodules", default=False)
@@ -303,27 +308,25 @@ def pytest_collection_modifyitems(
         for item in items
     ]
     if plan is None:
+        file_durations, _ = load_duration_model(
+            config.getoption("--partition-model-file")
+        )
         selected = partition_relative_paths(
             set(item_paths),
-            load_duration_model(config.getoption("--partition-model-file")),
+            file_durations,
             partition_id,
             partition_size,
         )
         keep_mask = [relative_path in selected for relative_path in item_paths]
     else:
-        known = plan.selected_relative_paths | plan.unselected_relative_paths
-        keep_mask = [
-            (
-                relative_path in plan.selected_relative_paths
-                if relative_path in known
-                else int.from_bytes(
-                    hashlib.sha256(os.fsencode(relative_path)).digest()[:8], "big"
-                )
-                % partition_size
-                == partition_id
-            )
-            for relative_path in item_paths
-        ]
+        keep_mask = split.compute_planned_keep_mask(
+            items,
+            item_paths,
+            plan,
+            config.rootpath,
+            partition_id,
+            partition_size,
+        )
     selected_items: list[pytest.Item] = []
     deselected_items: list[pytest.Item] = []
     for item, keep in zip(items, keep_mask):

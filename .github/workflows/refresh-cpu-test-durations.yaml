@@ -1,0 +1,110 @@
+name: Refresh CPU Test Durations
+
+on:
+  schedule:
+    - cron: "0 2 * * 1" # Weekly on Monday 02:00 UTC (10:00 Beijing)
+  pull_request:
+    paths:
+      - ".github/workflows/refresh-cpu-test-durations.yaml"
+      - "scripts/ci/refresh_cpu_test_durations.py"
+      - "scripts/ci/utils/cpu_duration_aggregation.py"
+      - "scripts/ci/utils/cpu_duration_model.py"
+      - "tests/unit_test/ci/test_refresh_cpu_test_durations.py"
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: "Optional owner/repo to sample Omni CI artifacts from (defaults to current repository)."
+        required: false
+        type: string
+      trusted_sources:
+        description: "Run trust policy when manually dispatched."
+        required: false
+        default: "main_and_merged_pr"
+        type: choice
+        options:
+          - main_and_merged_pr
+          - main_only
+          - all
+      min_runs:
+        description: "Minimum complete 8-shard green runs required."
+        required: false
+        default: "3"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: refresh-cpu-test-durations-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Refresh CPU duration model artifact
+    if: github.event_name != 'schedule' || github.repository == 'sgl-project/sglang-omni'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Aggregate CPU partition durations from recent runs
+        id: refresh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          CURRENT_REPO: ${{ github.repository }}
+          INPUT_SOURCE_REPO: ${{ github.event.inputs.source_repo }}
+          INPUT_TRUSTED_SOURCES: ${{ github.event.inputs.trusted_sources }}
+          INPUT_MIN_RUNS: ${{ github.event.inputs.min_runs }}
+        run: |
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            target_repo="${INPUT_SOURCE_REPO:-${CURRENT_REPO}}"
+            trusted="${INPUT_TRUSTED_SOURCES:-main_and_merged_pr}"
+            min_runs="${INPUT_MIN_RUNS:-3}"
+          else
+            target_repo="${CURRENT_REPO}"
+            trusted="main_and_merged_pr"
+            min_runs="3"
+          fi
+          python3 scripts/ci/refresh_cpu_test_durations.py validate \
+            --model-file .github/unit_test_durations.json \
+            --print-sha256 >/dev/null
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ "${CURRENT_REPO}" != "sgl-project/sglang-omni" ]; then
+            # note (0xtoward): fork PR self-tests may only have upstream runs to sample before the first fork Omni CI run.
+            target_repo="sgl-project/sglang-omni"
+          fi
+          python3 scripts/ci/refresh_cpu_test_durations.py refresh \
+            --repo "${target_repo}" \
+            --workflow omni-ci.yaml \
+            --repo-root . \
+            --lookback-days 14 \
+            --max-runs 10 \
+            --min-runs "${min_runs}" \
+            --min-file-samples 3 \
+            --expected-partitions 8 \
+            --item-split-threshold-seconds 90.0 \
+            --trusted-sources "${trusted}" \
+            --fallback-model .github/unit_test_durations.json \
+            --output "${RUNNER_TEMP}/unit_test_durations.json" \
+            --summary-output "${RUNNER_TEMP}/durations_summary.md"
+          sha256=$(python3 scripts/ci/refresh_cpu_test_durations.py validate \
+            --model-file "${RUNNER_TEMP}/unit_test_durations.json" \
+            --print-sha256)
+          echo "model_sha256=${sha256}" >> "${GITHUB_OUTPUT}"
+          cat "${RUNNER_TEMP}/durations_summary.md" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload refreshed CPU durations artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-test-durations
+          path: ${{ runner.temp }}/unit_test_durations.json
+          retention-days: 60

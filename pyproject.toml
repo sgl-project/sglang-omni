@@ -175,6 +175,7 @@ markers = [
     "tts_stage(name): select an in-file TTS benchmark CI stage",
     "accelerator: requires accelerator hardware",
     "multi_gpu: accelerator tests that require at least two visible GPUs",
+    "no_partition_split: keep all tests in a file together during CI partitioning",
     "serial: accelerator tests that require exclusive GPU memory or process state",
 ]
 
