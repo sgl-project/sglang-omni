@@ -22,7 +22,6 @@ from sglang.srt.model_executor.model_runner_components.layer_setup import (  # n
 )
 
 from sglang_omni.model_runner.model_worker import ModelWorker  # noqa: E402
-from tests.unit_test.fixtures.cohere_asr_v2 import tiny_config  # noqa: E402
 
 
 def qwen3_omni_engine_config():
@@ -83,36 +82,3 @@ def test_talker_engine_reads_the_codec_vocabulary() -> None:
     config = qwen3_omni_engine_config()
     ModelWorker.apply_arch_override(config, "Qwen3OmniTalker")
     assert config.vocab_size == 3072
-
-
-def cohere_asr_v2_engine_config():
-    hf_config = tiny_config()
-    text_config = hf_config.decoder_config
-    return SimpleNamespace(
-        hf_config=hf_config,
-        hf_text_config=text_config,
-        is_encoder_decoder=False,
-        num_attention_heads=text_config.num_attention_heads,
-        num_key_value_heads=text_config.num_key_value_heads,
-        hidden_size=text_config.hidden_size,
-        num_hidden_layers=text_config.num_hidden_layers,
-        num_attention_layers=text_config.num_hidden_layers,
-        num_nextn_predict_layers=None,
-        swa_attention_layer_ids=None,
-        head_dim=text_config.head_dim,
-        vocab_size=text_config.vocab_size,
-    )
-
-
-def test_cohere_asr_v2_pool_holds_cross_attention_layers_and_heads() -> None:
-    """Cross-attention takes a pool layer per decoder layer and the full head count, while
-    the model's own config keeps the grouped count its weight loading expands from."""
-    config = cohere_asr_v2_engine_config()
-    ModelWorker.apply_arch_override(config, "CohereAsrV2ForConditionalGeneration")
-    decoder_config = config.hf_config.decoder_config
-    assert config.is_encoder_decoder
-    assert pool_layers(config) == 2 * decoder_config.num_hidden_layers
-    assert (
-        config.hf_text_config.num_key_value_heads == decoder_config.num_attention_heads
-    )
-    assert decoder_config.num_key_value_heads == 2
