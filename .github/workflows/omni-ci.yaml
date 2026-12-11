@@ -522,7 +522,7 @@ jobs:
             pytest tests/ -v -m "not benchmark and not accelerator" -x \
             -p scripts.ci.utils.pytest_partition --auto-partition-id "$PARTITION" \
             --auto-partition-size "$PARTITIONS" --partition-model-file .github/unit_test_durations.json \
-            --junitxml="$RUNNER_TEMP/unit-test.xml"
+            --allow-empty-partition --junitxml="$RUNNER_TEMP/unit-test.xml"
 
       - name: Upload partition results
         if: ${{ !cancelled() }}
