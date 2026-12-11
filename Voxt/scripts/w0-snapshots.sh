@@ -43,11 +43,11 @@ render() { # render SRC_DIR OUT_DIR
 	mkdir -p "${sets[@]/#/$out/}"
 	echo "rendering $(git -C "$src" rev-parse --short HEAD)$(git -C "$src" diff --quiet HEAD -- . 2>/dev/null || echo '+changes') into $out" >&2
 	run() { (cd "$src" && nice -n 19 env GOMAXPROCS="${GOMAXPROCS:-4}" CGO_ENABLED=0 VOXTNEW_OMNI_RUNTIME="${VOXTNEW_OMNI_RUNTIME:-$root/build/no-omni}" "$@" >&2); }
-	run env VOXTNEW_SNAPSHOTS="$out/main" go test -count=1 -timeout 30m -run 'TestSnapshots' .
-	run env VOXTNEW_SNAPSHOTS="$out/min" VOXTNEW_SNAPSHOTS_SIZE=min go test -count=1 -timeout 30m -run 'TestSnapshots' .
-	run env VOXTNEW_HOME_SHOTS="$out/home" go test -count=1 -timeout 30m -run 'TestHomeSnapshots' .
-	run env VOXTNEW_OVERLAY_SHOTS="$out/overlay" go test -count=1 -timeout 30m -run 'TestOverlayShots' .
-	run env VOXTNEW_INK="$out/ink" go test -count=1 -timeout 30m -run 'TestOverlayInk|TestAnswerCardInk' .
+	run env VOXTNEW_SNAPSHOTS="$out/main" go test -count=1 -timeout 30m -run 'TestSnapshots' ./app
+	run env VOXTNEW_SNAPSHOTS="$out/min" VOXTNEW_SNAPSHOTS_SIZE=min go test -count=1 -timeout 30m -run 'TestSnapshots' ./app
+	run env VOXTNEW_HOME_SHOTS="$out/home" go test -count=1 -timeout 30m -run 'TestHomeSnapshots' ./app
+	run env VOXTNEW_OVERLAY_SHOTS="$out/overlay" go test -count=1 -timeout 30m -run 'TestOverlayShots' ./app
+	run env VOXTNEW_INK="$out/ink" go test -count=1 -timeout 30m -run 'TestOverlayInk|TestAnswerCardInk' ./app
 	echo "$(find "$out" -type f | wc -l) files" >&2
 }
 

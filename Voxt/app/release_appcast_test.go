@@ -464,7 +464,7 @@ func TestPreviousBetaIsToldByItsReport(t *testing.T) {
 	const field = `json:"notPublished"`
 	for file, want := range map[string]string{
 		"scripts/mac-update-feed-e2e.sh": "grep -aqF '" + field + "' \"$bin\"",
-		"update_check.go":                field,
+		"app/update_check.go":            field,
 	} {
 		data, err := os.ReadFile(file)
 		if err != nil {

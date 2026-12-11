@@ -7,10 +7,15 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/hehehai/actnowkit/family"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 )
 
 func TestCICallsCheckScript(t *testing.T) {
@@ -25,7 +30,7 @@ func TestCICallsCheckScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, check := range []string{"xargs -0 gofmt -l", "go tool mygo vet .", "go test -count=1 ./internal/archtest"} {
+	for _, check := range []string{"xargs -0 gofmt -l", "go tool mygo vet ./app", "go test -count=1 ./internal/archtest"} {
 		if !strings.Contains(string(script), check) {
 			t.Errorf("scripts/check.sh no longer runs %q", check)
 		}
@@ -40,9 +45,9 @@ func TestCIChecksBrowserAndFixtureDemo(t *testing.T) {
 	for _, check := range []string{
 		"CGO_ENABLED=0 go test -count=1 -v -run '^TestPageSanitizesTranscriptInBrowser$' ./internal/transcriptpreview",
 		"grep -q -- '--- PASS: TestPageSanitizesTranscriptInBrowser'",
-		"CGO_ENABLED=0 go build -tags meetingdemo -o /dev/null .",
-		"CGO_ENABLED=0 go vet -tags meetingdemo .",
-		"GOFLAGS=-tags=meetingdemo go tool mygo vet .",
+		"CGO_ENABLED=0 go build -tags meetingdemo -o /dev/null ./app",
+		"CGO_ENABLED=0 go vet -tags meetingdemo ./app",
+		"GOFLAGS=-tags=meetingdemo go tool mygo vet ./app",
 	} {
 		if !strings.Contains(string(ci), check) {
 			t.Errorf("Voxt CI no longer runs %q", check)
@@ -71,7 +76,7 @@ func TestCIShardsRunEveryTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(ci), "go test -list . . | scripts/test-shard.sh ${{ matrix.shard }}") {
+	if !strings.Contains(string(ci), "go test -list . ./app | scripts/test-shard.sh ${{ matrix.shard }}") {
 		t.Error("Voxt CI does not take its shards from scripts/test-shard.sh")
 	}
 	names := []string{"TestA", "TestAB", "ExampleC", "FuzzD", "TestE", "TestF", "TestG"}
@@ -95,6 +100,27 @@ func TestCIShardsRunEveryTest(t *testing.T) {
 	for _, name := range names {
 		if ran[name] != 1 {
 			t.Errorf("%s runs in %d shards, want 1", name, ran[name])
+		}
+	}
+}
+
+// TestRegressSmokeClonesTheModelLibraryWhereTheAppLooks: scripts/mac-regress.sh
+// gives the smoke run the family directory $dir/ActNow and clones the model
+// library to where the app looks for it beside that directory. A clone the
+// app does not see leaves the speech model asked for uninstalled.
+func TestRegressSmokeClonesTheModelLibraryWhereTheAppLooks(t *testing.T) {
+	script, err := os.ReadFile("scripts/mac-regress.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const dir = "/smoke"
+	hub, err := filepath.Rel(dir, models.HubIn(family.Dir{Root: filepath.Join(dir, "ActNow")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`ACTNOW_FAMILY_DIR="$dir/ActNow"`, `cp -Rc "$hub" "$dir/` + hub + `"`} {
+		if !strings.Contains(string(script), want) {
+			t.Errorf("scripts/mac-regress.sh lacks %s", want)
 		}
 	}
 }

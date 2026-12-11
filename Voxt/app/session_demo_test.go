@@ -413,7 +413,7 @@ func sessionOverlayContentSentinel(state sessionOverlayViewState) string {
 }
 
 func TestSessionDemoActionCoverage(t *testing.T) {
-	syntax, err := parser.ParseFile(token.NewFileSet(), "session_overlay_state.go", nil, 0)
+	syntax, err := parser.ParseFile(token.NewFileSet(), "app/session_overlay_state.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

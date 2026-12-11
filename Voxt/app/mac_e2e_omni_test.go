@@ -12,7 +12,7 @@ package main
 //
 //	MAC_DIR=code/VoxtNew-omni scripts/mac.sh 'VOXTNEW_MAC_E2E=1 VOXTNEW_HELPER=… \
 //	  VOXTNEW_OMNI_RUNTIME=… VOXTNEW_OMNI_MODELS="asr.fast=…;vad.silero=…" \
-//	  go test -count=1 -run TestMacE2EOmni -v .'
+//	  go test -count=1 -run TestMacE2EOmni -v ./app'
 
 import (
 	"context"

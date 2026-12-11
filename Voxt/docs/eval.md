@@ -47,7 +47,7 @@ On mac-air, from the persistent models and runtimes:
 ```sh
 # the whole eval; tables in build/eval (asr.md, long-asr.md, long-asr-texts.md, dict-asr.md)
 MAC_DIR=code/VoxtNew-xyz scripts/mac.sh 'VOXTNEW_EVAL=1 VOXTNEW_OMNI_RUNTIME=$HOME/voxtnew-runtime/omni \
-  VOXTNEW_EVAL_OUT=build/eval go test -count=1 -timeout 2h -run TestEval -v .'
+  VOXTNEW_EVAL_OUT=build/eval go test -count=1 -timeout 2h -run TestEval -v ./app'
 # quick: a clip of each kind, checked against floors (part of scripts/mac-regress.sh)
 … VOXTNEW_EVAL_QUICK=1 …
 # some clips only
