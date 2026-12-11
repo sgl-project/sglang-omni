@@ -2861,8 +2861,8 @@ def create_thinker_scheduler(
     return builder.build(
         model_path,
         dtype=dtype,
-        device=str(concrete_device),
-        gpu_id=concrete_device.index or 0,
+        device=concrete_device.type,
+        gpu_id=concrete_device.index,
         server_args_overrides=server_args_overrides,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
     )
