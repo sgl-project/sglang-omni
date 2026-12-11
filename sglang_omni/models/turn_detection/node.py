@@ -35,10 +35,11 @@ SESSION_PORTS = SessionPorts(
 
 
 class TurnDetectionFactoryArgs(FactoryArgs):
-    """The end-of-turn model and the eagerness of every session of the stage; a session's `turn_detection` overrides the eagerness."""
+    """The semantic EOU model and stage defaults; a session's `turn_detection` overrides eagerness."""
 
+    eou_backend: Literal["smart_turn", "p99_mini"] = "smart_turn"
     model_path: str = SMART_TURN_MODEL_REPO
-    "The Smart Turn ONNX file, its directory, or the Hugging Face repository holding it."
+    "The selected model file, directory, or Hugging Face repository."
     eagerness: Literal["low", "medium", "high"] = "medium"
     threshold: float | None = Field(default=None, ge=0, le=1)
     prefix_padding_ms: int | None = Field(default=None, ge=0)

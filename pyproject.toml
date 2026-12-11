@@ -211,6 +211,7 @@ version = {attr = "sglang_omni.__version__"}
 
 # Non-Python data files that must ship with the wheel.
 [tool.setuptools.package-data]
+"sglang_omni.audio" = ["NOTICE-p99-mini"]
 "sglang_omni.models.auk" = ["LICENSE"]
 "sglang_omni.models.ellsa2" = ["normalization.json"]
 "sglang_omni.models.fishaudio_s2_pro" = ["fish_speech/configs/*.yaml"]

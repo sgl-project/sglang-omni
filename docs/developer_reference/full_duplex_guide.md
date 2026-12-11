@@ -1463,7 +1463,38 @@ Instructions and sampling (`sglang.sampling.temperature`, `max_new_tokens_per_un
 
 Without semantic turn detection, an utterance ends when server VAD hears `silence_duration_ms` of silence, so a pause to think in the middle of a sentence can end the turn early. A profile with the fused `turn_detection` node, such as `qwen3-asr-qwen3-tts-base-clone`, runs Silero VAD and then scores each candidate pause with the [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3) end-of-turn model. The node reads PCM and Session controls directly and publishes `session`: its `speech.started` opens the turn and its `speech.stopped` ends it, so the recognizer, dialog and client read `turn_detection:session`; speech that resumes inside a held pause continues the utterance instead of interrupting a reply.
 
-The stage loads the BSD-2 licensed `smart-turn-v3.2-gpu.onnx` from the Hugging Face repository `pipecat-ai/smart-turn-v3` through the Hugging Face cache, or from the file or directory `stages.turn_detection.factory.model_path` names, and verifies its SHA-256 at startup. The stage's `factory.eagerness` (`low`, `medium` or `high`, default `medium`) sets how readily a pause ends the turn: `high` takes a shorter silence on a confident score and gives up a held pause sooner, `low` waits longer. The profile sets the fused detector's `silence_duration_ms` to 160, the pause it scores as a candidate end; a client that selects `{"type": "server_vad"}` on this profile gets the VAD's boundaries unchanged, with that pause.
+With the default `eou_backend: smart_turn`, the stage loads the BSD-2 licensed `smart-turn-v3.2-gpu.onnx` from the Hugging Face repository `pipecat-ai/smart-turn-v3` through the Hugging Face cache, or from a file or directory named by `stages.turn_detection.factory.model_path`, and verifies its SHA-256 at startup. Smart Turn accepts a file, directory or Hub repository; its path does not use `@revision`. It scores audio through the candidate frame and retains that candidate-time score while a pause is held. The stage's `factory.eagerness` (`low`, `medium` or `high`, default `medium`) sets how readily a pause ends the turn: `high` takes a shorter silence on a confident score and gives up a held pause sooner, while `low` waits longer. The profile sets the fused detector's `silence_duration_ms` to 160, the pause it scores as a candidate end; a client that selects `{"type": "server_vad"}` on this profile gets the VAD's boundaries unchanged, with that pause.
+
+`eou_backend: p99_mini` selects [p99lab's turn-1-mini](https://huggingface.co/p99lab/turn-1-mini), an Apache-2.0 model by Rupesh Kollaikal. P99 Mini is opt-in and requires an existing fused `turn_detection` graph; set `model_path` explicitly to a local ONNX file, local checkpoint directory, Hub repository, or Hub repository with `@revision`. The shared checkpoint loader resolves the weights, and inference uses `CPUExecutionProvider`. Each step consumes 2,560 mono 16 kHz samples (160 ms) and returns eight 20 ms probabilities. On each completed VAD frame, the endpoint policy checks the latest causally available streaming score and applies its 0.36 threshold only when that score's sample position is after the pause began. This differs from Smart Turn's retained candidate-time score; the two backends do not reuse pause scores identically. The v1 evaluation is English-only, and the model card notes difficult pauses inside numbers, letters and email addresses. High is the historically evaluated timing configuration; Medium and Low are supported presets that have not been independently qualified. Keep Mini opt-in and evaluate it on the languages and audio conditions you serve. Model and training-data attribution is in `sglang_omni/audio/NOTICE-p99-mini`.
+
+| P99 Mini eagerness preset | Fast wait | Maximum pause |
+| --- | ---: | ---: |
+| `high` | 200 ms | 1200 ms |
+| `medium` | 250 ms | 2000 ms |
+| `low` | 500 ms | 3000 ms |
+
+On a fused graph, select Mini with:
+
+```bash
+--turn_detection.factory.eou_backend p99_mini \
+--turn_detection.factory.model_path p99lab/turn-1-mini \
+--turn_detection.factory.eagerness high \
+--turn_detection.factory.silence_duration_ms 160
+```
+
+The same selection in a launch configuration for an already-fused graph is:
+
+```yaml
+stages:
+  turn_detection:
+    factory:
+      eou_backend: p99_mini
+      model_path: p99lab/turn-1-mini
+      eagerness: high
+      silence_duration_ms: 160
+```
+
+Use `p99lab/turn-1-mini@<revision>` to select a Hub revision. Mini is not enabled by default in bundled profiles.
 
 A client selects the behaviour per session with the standard field, `{"turn_detection": {"type": "semantic_vad", "eagerness": "high"}}`; `session.created` lists `semantic_vad` under `turn_control` when the graph has the fused node. A graph that opts into semantic detection declares `turn_detection` with `input:pcm16` and `input:session`, removes its `vad` node, and routes consumers and publication to `turn_detection:session`. For example, in `examples/qwen3_omni/session_h200.yaml`, replace the `vad` node with `turn_detection`, change the dialog edge to `turn_detection:session`, and publish `turn_detection: [session]`. Split graphs that feed a separate VAD node into `turn_detection` fail when the profile loads; remove that VAD node from the semantic path, let `turn_detection` read PCM and session controls directly, move VAD overrides to `stages.turn_detection.factory`, and route downstream consumers and publication through `turn_detection:session`.
 
@@ -1913,7 +1944,8 @@ Declared as `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", 
 
 | Option | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `model_path` | string | `pipecat-ai/smart-turn-v3` | The Smart Turn ONNX file, its directory, or the Hugging Face repository holding `smart-turn-v3.2-gpu.onnx`. |
+| `eou_backend` | `smart_turn` or `p99_mini` | `smart_turn` | Selects the semantic EOU model when the stage is constructed. |
+| `model_path` | string | `pipecat-ai/smart-turn-v3` | Smart Turn accepts a file, directory or Hub repository. P99 Mini also accepts Hub `repo@revision` syntax and requires `model_path` to be set explicitly. |
 | `eagerness` | `low`, `medium` or `high` | `medium` | How readily a pause ends the turn: the silence a confident, a likely and an unlikely end of turn needs. |
 | `threshold` | number 0 to 1 | `0.5` | Speech probability above which a frame is speech. |
 | `prefix_padding_ms` | integer ≥ 0 | `300` | Audio before the first speech frame that belongs to the utterance. |
@@ -2228,7 +2260,7 @@ Voice activity detection is a stage node: `sglang_omni.models.vad` hosts one Sil
 **Turn detection node**
 
 
-End-of-turn detection is a fused stage: `sglang_omni.models.turn_detection` owns VAD and semantic endpoint decisions, declared with `stages: [turn_detection]`, reading PCM and Session controls and publishing `session`. Semantic decisions advance on completed VAD frames, and a candidate EOU score uses only audio available through the frame that detected the candidate. Incoming PCM append boundaries do not determine semantic turn decisions; the framework's external unit size remains unchanged. The fused stage requires contiguous nonempty PCM within each enabled detector epoch and rejects timeline gaps; COMMIT and switching to manual mode reset that epoch. Server VAD publishes VAD boundaries directly without Smart Turn scoring; semantic VAD scores candidate pauses and holds speech stops while speech may resume. CONFIGURE changes settings without emitting speech boundaries or scoring audio, and the new settings apply on the next audio append. A held semantic pause survives a switch to server VAD and uses the configured server silence duration; resumed speech cancels it without a duplicate start. Eagerness changes reuse the cached pause score. `turn_detection: null` clears the pause and disables automatic endpointing; explicit COMMIT closes the utterance. Nodes that place utterances or interrupt replies read `turn_detection:session`. The stage's `factory` options include `model_path`, `eagerness`, `threshold`, `prefix_padding_ms`, `silence_duration_ms` and `background_margin_db`; `SessionPorts.turn_detection_types` names the `turn_detection.type` values a Session's nodes implement, and the realtime bridge offers them as `turn_control`.
+End-of-turn detection is a fused stage: `sglang_omni.models.turn_detection` owns VAD and semantic endpoint decisions, declared with `stages: [turn_detection]`, reading PCM and Session controls and publishing `session`. Semantic decisions advance on completed VAD frames, and a Smart Turn candidate score uses only audio available through the frame that detected the candidate. P99 Mini instead checks its latest causally available streaming score on each completed frame. Incoming PCM append boundaries do not determine semantic turn decisions; the framework's external unit size remains unchanged. The fused stage requires contiguous nonempty PCM within each enabled detector epoch and rejects timeline gaps; COMMIT and switching to manual mode reset that epoch. Server VAD publishes VAD boundaries directly without semantic scoring; semantic VAD holds speech stops while speech may resume. CONFIGURE changes settings without emitting speech boundaries or scoring audio, and the new settings apply on the next audio append. A held semantic pause survives a switch to server VAD and uses the configured server silence duration; resumed speech cancels it without a duplicate start. Eagerness changes reuse the Smart Turn candidate score; P99 Mini continues checking the latest stream score. `turn_detection: null` clears the pause and disables automatic endpointing; explicit COMMIT closes the utterance. Nodes that place utterances or interrupt replies read `turn_detection:session`. The stage's `factory` options include `eou_backend`, `model_path`, `eagerness`, `threshold`, `prefix_padding_ms`, `silence_duration_ms` and `background_margin_db`; `SessionPorts.turn_detection_types` names the `turn_detection.type` values a Session's nodes implement, and the realtime bridge offers them as `turn_control`.
 
 (interruption)=
 
