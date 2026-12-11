@@ -1707,6 +1707,7 @@ def test_automatic_codec_slots_fit_within_stage_and_device_memory(
     free_slot_budget: int,
     expected_slots: int,
 ) -> None:
+    caplog.set_level(logging.WARNING, logger=code2wav_scheduler.__name__)
     probe = slot_factory_probe
     total_bytes = 2 * (probe.model_bytes + stage_slot_budget * probe.slot_bytes)
     probe.device_total_bytes = total_bytes
@@ -1831,6 +1832,7 @@ def test_automatic_codec_slot_expansion_requires_an_accelerator_budget(
     device: str,
     stage_fraction: float | None,
 ) -> None:
+    caplog.set_level(logging.WARNING, logger=code2wav_scheduler.__name__)
     monkeypatch.setattr(
         torch.cuda,
         "mem_get_info",
