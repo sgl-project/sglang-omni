@@ -266,9 +266,10 @@ requests, 40 audio-streaming WebSocket requests, 20 batch-32 requests, and 20
 long-prefill requests. Every 15 seconds, one request from each workload starts
 as an atomic five-way cohort. Background arrivals and 103 required API-coverage
 requests run between those cohorts, so the measured workloads contend with
-valid and expected-error serving traffic. The stage carries no streaming REST
-load of its own: `stream_stress/` sends it, and the TTS serving CI runs the two
-together (see [Stream Stress With a Quality Score](#stream-stress-with-a-quality-score)).
+valid and expected-error serving traffic. Streaming REST appears only as
+coverage requests: `stream_stress/` sends the streaming load, and the TTS
+serving CI runs the two together (see
+[Stream Stress With a Quality Score](#stream-stress-with-a-quality-score)).
 Coverage traffic is counted explicitly but excluded from per-workload
 percentiles. Corpus-backed requests consume globally distinct target texts;
 each batch item also receives its own text, avoiding exact-prompt cache replay.

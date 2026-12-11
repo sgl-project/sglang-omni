@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -26,6 +27,7 @@ from urllib.request import ProxyHandler, build_opener
 import pytest
 
 from benchmarks.tts_serving.spec import load_spec
+from benchmarks.tts_serving.stream_stress import score_wer
 from benchmarks.tts_serving.text_corpus import load_seedtts_target_texts
 from sglang_omni.utils import find_available_port
 from tests.test_model.omni_router_utils import (
@@ -69,7 +71,7 @@ STREAM_STRESS_AUDIO_DIR = "audio"
 STREAM_STRESS_REQUESTS = 100
 STREAM_STRESS_QPM = 20.0
 STREAM_STRESS_START_TIMEOUT_S = 120
-STREAM_WER_TIMEOUT_S = 1800
+STREAM_WER_FILE = "stream_wer.json"
 EXPECTED_WORKLOAD_SAMPLES = {
     "speech_normal": 50,
     "ws_normal": 50,
@@ -348,6 +350,9 @@ def run_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     else:
         resolved = tmp_path_factory.mktemp("tts-serving-ci")
     resolved.mkdir(parents=True, exist_ok=True)
+    # Note (Jiaxin Deng): a pull request's CI home keeps this directory across pushes, and a run that fails early must not upload the last run's stream results.
+    shutil.rmtree(resolved / STREAM_STRESS_DIR, ignore_errors=True)
+    (resolved / STREAM_WER_FILE).unlink(missing_ok=True)
     return resolved
 
 
@@ -1011,11 +1016,8 @@ def test_tts_serving_stress(serving_run: ServingRun) -> None:
 @pytest.mark.benchmark
 def test_tts_serving_stream_wer(run_dir: Path) -> None:
     audio_dir = run_dir / STREAM_STRESS_DIR / STREAM_STRESS_AUDIO_DIR
-    completed = subprocess.run(
+    returncode = score_wer.main(
         [
-            sys.executable,
-            "-m",
-            "benchmarks.tts_serving.stream_stress.score_wer",
             "--audio-dir",
             str(audio_dir),
             "--lang",
@@ -1024,17 +1026,13 @@ def test_tts_serving_stream_wer(run_dir: Path) -> None:
             MODEL_PATH,
             "--port",
             str(find_available_port()),
-        ],
-        cwd=PROJECT_ROOT,
-        env={**no_proxy_env(), "PYTHONPATH": str(PROJECT_ROOT)},
-        check=False,
-        timeout=STREAM_WER_TIMEOUT_S,
+        ]
     )
-    assert completed.returncode == 0, f"score_wer exited with {completed.returncode}"
+    assert returncode == 0, f"score_wer exited with {returncode}"
     summary = json.loads(
         (audio_dir / "wer_en" / "wer_results.json").read_text(encoding="utf-8")
     )["summary"]
-    (run_dir / "stream_wer.json").write_text(
+    (run_dir / STREAM_WER_FILE).write_text(
         json.dumps(summary, indent=2) + "\n", encoding="utf-8"
     )
     assert summary["evaluated"] == STREAM_STRESS_REQUESTS, summary
