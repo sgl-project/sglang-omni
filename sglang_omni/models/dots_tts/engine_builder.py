@@ -273,7 +273,11 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
                 model.allow_short_embed_padding = False
         else:
             pass
-        self.prepare_acoustic_tail(model, int(get_schedule().max_running_requests))
+        # note (yutong): Only session tails count as resident memory during KV sizing; standalone TTS defers to setup_model.
+        if self.enable_streaming_session:
+            self.prepare_acoustic_tail(model, int(get_schedule().max_running_requests))
+        else:
+            pass
 
     def setup_model(
         self,

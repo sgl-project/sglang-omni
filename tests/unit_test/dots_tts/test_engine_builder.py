@@ -258,22 +258,34 @@ def test_failed_overlay_restores_strict_embedding_loading(tmp_path: Path) -> Non
     assert not model.allow_short_embed_padding
 
 
-def test_single_request_tail_prepared_once(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("enable_streaming_session", "max_running_requests"),
+    [(False, 1), (False, 4), (True, 4)],
+)
+def test_only_streaming_sessions_prepare_acoustic_tail_before_kv_pool_init(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    enable_streaming_session: bool,
+    max_running_requests: int,
 ) -> None:
-    builder = DotsTTSEngineBuilder(optimize=False, max_running_requests=1)
-    model = SimpleNamespace(flow=SimpleNamespace(), eval=Mock())
+    """Standalone acoustic pools must not consume the backbone's KV budget."""
+    builder = DotsTTSEngineBuilder(
+        optimize=False,
+        max_running_requests=max_running_requests,
+        enable_streaming_session=enable_streaming_session,
+    )
+    model = SimpleNamespace(flow=Mock(), eval=Mock())
     worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
     monkeypatch.setattr(
-        engine_builder, "get_schedule", lambda: SimpleNamespace(max_running_requests=1)
+        engine_builder,
+        "get_schedule",
+        lambda: SimpleNamespace(max_running_requests=max_running_requests),
     )
     monkeypatch.setattr(
         engine_builder,
         "get_exec",
         lambda: SimpleNamespace(graph=SimpleNamespace(disable_cuda_graph=True)),
     )
-    prepare = Mock(wraps=builder.prepare_acoustic_tail)
-    monkeypatch.setattr(builder, "prepare_acoustic_tail", prepare)
     builder.before_memory_pool(
         model_worker=worker,
         checkpoint_dir=str(tmp_path),
@@ -281,7 +293,9 @@ def test_single_request_tail_prepared_once(
         gpu_id=0,
         server_args=None,
     )
-    assert builder.acoustic_tail is None
+    assert builder.is_acoustic_tail_prepared is enable_streaming_session
+    assert model.flow.init_batched_tail.called is enable_streaming_session
+
     builder.setup_model(
         model_worker=worker,
         checkpoint_dir=str(tmp_path),
@@ -289,7 +303,14 @@ def test_single_request_tail_prepared_once(
         gpu_id=0,
         server_args=None,
     )
-    prepare.assert_called_once_with(model, 1)
+    assert builder.is_acoustic_tail_prepared is True
+    model.eval.assert_called_once_with()
+    if max_running_requests == 1 and not enable_streaming_session:
+        assert builder.acoustic_tail is None
+        model.flow.init_batched_tail.assert_not_called()
+    else:
+        assert builder.acoustic_tail is model.flow.batched_tail
+        model.flow.init_batched_tail.assert_called_once()
 
 
 def test_session_adapter_factory_replaces_standalone_adapters() -> None:
