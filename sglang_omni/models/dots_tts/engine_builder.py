@@ -24,7 +24,7 @@ from sglang_omni.models.dots_tts.request_builders import (
 )
 from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
 from sglang_omni.models.dots_tts.stages import configure_optimized_kernels
-from sglang_omni.models.dots_tts.tail import DEFAULT_GUIDANCE_SCALE, DotsTtsAcousticTail
+from sglang_omni.models.dots_tts.tail import DotsTtsAcousticTail
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.engine_factory import (
@@ -62,7 +62,6 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         num_steps: int = 4,
         max_audio_patches: int = 500,
         max_running_requests: int = 16,
-        guidance_scale: float = DEFAULT_GUIDANCE_SCALE,
         dit_patch_capacity: int | None = None,
         max_total_tokens: int | None = None,
     ) -> None:
@@ -83,7 +82,6 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
             raise ValueError("dots.tts max_total_tokens must be positive")
         else:
             pass
-        self.guidance_scale = float(guidance_scale)
         self.dit_patch_capacity = (
             None if dit_patch_capacity is None else int(dit_patch_capacity)
         )
@@ -188,7 +186,6 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
                 nfe=self.num_steps,
                 max_audio_patches=self.max_audio_patches,
                 optimize=self.optimize,
-                guidance_scale=self.guidance_scale,
                 dit_patch_capacity=self.dit_patch_capacity,
             )
             self.acoustic_tail = model.flow.batched_tail

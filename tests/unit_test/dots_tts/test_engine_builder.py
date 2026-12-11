@@ -13,6 +13,8 @@ import torch
 
 import sglang_omni.models.dots_tts.engine_builder as engine_builder
 import sglang_omni.models.dots_tts.stages as stages
+from sglang_omni.config import EngineStageConfig
+from sglang_omni.config.runtime import resolve_stage_typed_kwargs
 from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
 from sglang_omni.models.dots_tts.stages import (
     create_sglang_latent_engine_executor,
@@ -28,6 +30,25 @@ def test_dots_engine_uses_shared_tts_builder() -> None:
     assert isinstance(builder, TtsEngineBuilder)
     assert builder.optimize is True
     assert builder.generation_defaults(dtype="bfloat16")["max_running_requests"] == 16
+
+
+def test_latent_engine_factory_forwards_dit_patch_capacity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stage = EngineStageConfig.model_validate(
+        {
+            "name": "latent_engine",
+            "factory_path": "sglang_omni.models.dots_tts.stages.create_sglang_latent_engine_executor",
+            "factory": {"dit_patch_capacity": 32},
+        }
+    )
+    builder = Mock()
+    monkeypatch.setattr(engine_builder, "DotsTTSEngineBuilder", builder)
+    monkeypatch.setattr(
+        stages, "resolve_concrete_device", lambda device, gpu_id: torch.device("cuda")
+    )
+    create_sglang_latent_engine_executor("stub", **resolve_stage_typed_kwargs(stage))
+    assert builder.call_args.kwargs["dit_patch_capacity"] == 32
 
 
 def test_dots_engine_accepts_continuous_batching() -> None:
@@ -154,7 +175,6 @@ def test_acoustic_tail_prepared_after_kv_pool_init(
         max_running_requests=slots,
         num_steps=10,
         max_audio_patches=64,
-        guidance_scale=1.5,
         dit_patch_capacity=32,
         max_total_tokens=512,
     )
@@ -199,7 +219,6 @@ def test_acoustic_tail_prepared_after_kv_pool_init(
             nfe=10,
             max_audio_patches=64,
             optimize=True,
-            guidance_scale=1.5,
             dit_patch_capacity=32,
         )
         builder.extra_scheduler_callbacks()["shutdown_callback"]()

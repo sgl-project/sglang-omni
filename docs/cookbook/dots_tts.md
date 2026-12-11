@@ -118,7 +118,7 @@ The reference worker sets `npu_conv_allow_hf32: false` for NPU convolution HF32.
 
 ## Synthesizing Speech
 
-For voice cloning, supply a reference clip and its transcript. Without a transcript, the clip provides only the speaker embedding. Without a clip, the model synthesizes from text alone.
+The speech endpoint requires exactly one reference clip and its transcript. Supply them in `references` or with `ref_audio` and `ref_text`.
 
 ### Voice Cloning
 
@@ -202,7 +202,7 @@ Top-level fields:
 |---|---|---|---|
 | `model` | string | served model | Served dots.tts model identifier |
 | `input` | string | (required) | Text to synthesize |
-| `references` | list | none | Reference audio for cloning. Each item has `audio_path` (local path, file URL, data URL, or HTTP URL) and `text` (transcript). At most one reference is accepted |
+| `references` | list | required unless using shorthand | Exactly one reference with `audio_path` (local path, file URL, data URL, or HTTP URL) and `text` (transcript) |
 | `ref_audio` / `ref_text` | string | `null` | Shorthand for `references[0].audio_path` / `references[0].text` |
 | `response_format` | string | `"wav"` | Output audio format (`wav`, `mp3`, `flac`, `opus`, `aac`, `pcm`) |
 | `stream` | bool | `false` | Enable raw PCM streaming |

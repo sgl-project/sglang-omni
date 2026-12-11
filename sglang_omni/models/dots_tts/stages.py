@@ -508,6 +508,7 @@ def create_sglang_latent_engine_executor(
     optimize: bool = True,
     max_generate_length: int = 500,
     num_steps: int = 4,
+    dit_patch_capacity: int | None = None,
     device: str | None = None,
     gpu_id: int | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
@@ -523,6 +524,7 @@ def create_sglang_latent_engine_executor(
         optimize=optimize,
         num_steps=num_steps,
         max_audio_patches=max_generate_length,
+        dit_patch_capacity=dit_patch_capacity,
     ).build(
         model_path,
         device=device,

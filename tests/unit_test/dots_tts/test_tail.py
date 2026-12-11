@@ -185,7 +185,6 @@ def build_tail(
     patch_capacity: int = 8,
     optimize: bool = False,
     mode: Literal["meanflow", "flow_matching"] = "meanflow",
-    guidance_scale: float = 1.0,
     dit_patch_capacity: int | None = None,
     null_hidden_row: torch.Tensor | None = None,
 ) -> tail.DotsTtsAcousticTail:
@@ -212,7 +211,6 @@ def build_tail(
             latent_dim=LATENT_DIM,
             fm_hidden_size=FM_HIDDEN,
             mode=mode,
-            guidance_scale=guidance_scale,
             dit_patch_capacity=dit_patch_capacity,
         ),
         device=device,
@@ -627,7 +625,6 @@ def test_flow_matching_tail_batch_matches_single_slot_cfg() -> None:
         single_model,
         slots=1,
         mode="flow_matching",
-        guidance_scale=2.0,
         null_hidden_row=null_row,
     )
     torch.manual_seed(11)
@@ -635,7 +632,6 @@ def test_flow_matching_tail_batch_matches_single_slot_cfg() -> None:
         copy.deepcopy(single_model),
         slots=1,
         mode="flow_matching",
-        guidance_scale=2.0,
         null_hidden_row=null_row,
     )
     torch.manual_seed(11)
@@ -643,7 +639,6 @@ def test_flow_matching_tail_batch_matches_single_slot_cfg() -> None:
         batched_model,
         slots=3,
         mode="flow_matching",
-        guidance_scale=2.0,
         null_hidden_row=null_row,
     )
     slot_a = single_a.acquire_slot()
@@ -696,14 +691,13 @@ def test_reused_flow_matching_slot_honors_guidance_and_patch_capacity() -> None:
         slots=1,
         patch_capacity=2,
         mode="flow_matching",
-        guidance_scale=2.5,
     )
     history = torch.randn(acoustic_tail.spec.unit_len, FM_HIDDEN)
     hidden = torch.randn(1, FM_HIDDEN)
     noise = torch.randn(1, PATCH_SIZE, LATENT_DIM)
     modulations = acoustic_tail.build_slot_modulations(torch.randn(1, FM_HIDDEN))
     samples: list[torch.Tensor] = []
-    for scales in (None, torch.tensor([1.0]), torch.tensor([2.5])):
+    for scales in (torch.tensor([2.5]), torch.tensor([1.0]), torch.tensor([2.5])):
         slot = acoustic_tail.acquire_slot()
         acoustic_tail.seed_fm_history(slot, fm_rows=history, all_mods=modulations)
         sampled = acoustic_tail.sample_patches(
@@ -712,7 +706,9 @@ def test_reused_flow_matching_slot_honors_guidance_and_patch_capacity() -> None:
         samples.append(sampled)
         acoustic_tail.commit_patches([slot], sampled)
         with pytest.raises(RuntimeError, match="flow history exceeded patch capacity"):
-            acoustic_tail.sample_patches([slot], fm_hidden_rows=hidden)
+            acoustic_tail.sample_patches(
+                [slot], fm_hidden_rows=hidden, guidance_scales=scales
+            )
         acoustic_tail.release_slot(slot)
     torch.testing.assert_close(samples[0], samples[2])
     assert not torch.allclose(samples[0], samples[1])
@@ -739,7 +735,6 @@ def test_flow_matching_tail_cuda_graph_matches_eager_and_varies_guidance() -> No
         patch_capacity=33,
         dit_patch_capacity=20,
         mode="flow_matching",
-        guidance_scale=2.0,
         null_hidden_row=null_row,
     )
     torch.manual_seed(9)
@@ -751,7 +746,6 @@ def test_flow_matching_tail_cuda_graph_matches_eager_and_varies_guidance() -> No
         patch_capacity=33,
         dit_patch_capacity=20,
         mode="flow_matching",
-        guidance_scale=2.0,
         optimize=True,
         null_hidden_row=null_row,
     )
