@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test that a mixture-of-experts Haru checkpoint loads whole and routes by its bias."""
 
+import json
+import shutil
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,9 +14,26 @@ from haru.config import CodecConfig, HeadConfig
 from haru.models.haru import AudioProjector
 from haru.models.meanflow_head import MeanFlowHead
 from haru.models.vibevoice_codec import VibeVoiceCodec
+from sglang.srt.configs.load_config import LoadConfig
+from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
-from sglang.srt.runtime_context import get_context, get_parallel
+from sglang.srt.layers.linear import LinearBase
+from sglang.srt.layers.moe.fused_moe_triton.layer import FusedMoE
+from sglang.srt.layers.moe.utils import MoeA2ABackend, MoeRunnerBackend
+from sglang.srt.layers.quantization.modelopt_quant import (
+    ModelOptMixedPrecisionConfig,
+    ModelOptNvFp4FusedMoEMethod,
+)
+from sglang.srt.layers.quantization.unquant import (
+    UnquantizedEmbeddingMethod,
+    UnquantizedLinearMethod,
+)
+from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
+from sglang.srt.model_loader.weight_utils import get_quant_config
+from sglang.srt.models.qwen3_5 import Qwen3_5MoeForCausalLM
+from sglang.srt.runtime_context import get_context, get_flags, get_parallel
 
+from sglang_omni.models.haru.engine import NVFP4_GROUP_SIZE, HaruEngineBuilder
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
 
 HIDDEN = 64
@@ -253,3 +273,205 @@ def test_a_tied_model_refuses_a_separate_output_head() -> None:
 
     with pytest.raises(ValueError, match="lm_head.weight"):
         model.load_weights(iter(weights.items()))
+
+
+def nvfp4_checkpoint() -> dict[str, torch.Tensor]:
+    """Build unfused per-expert NVFP4 tensors matching the published Haru layout."""
+    weights = checkpoint()
+    generator = torch.Generator().manual_seed(1)
+    for layer_index in range(len(LAYER_TYPES)):
+        prefix = f"lm.layers.{layer_index}.mlp.experts"
+        weights.pop(f"{prefix}.gate_up_proj")
+        weights.pop(f"{prefix}.down_proj")
+        for expert_id in range(EXPERTS):
+            expert = f"{prefix}.{expert_id}"
+            gate_scale_2 = 0.25 + 0.01 * expert_id
+            up_scale_2 = 0.35 + 0.01 * expert_id
+            down_scale_2 = 0.5 + 0.01 * expert_id
+            gate_input_scale = 0.1 + 0.005 * expert_id
+            up_input_scale = 0.15 + 0.005 * expert_id
+            down_input_scale = 0.2 + 0.005 * expert_id
+            weights |= {
+                f"{expert}.gate_proj.weight": torch.randint(
+                    0,
+                    256,
+                    (EXPERT_WIDTH, HIDDEN // 2),
+                    generator=generator,
+                    dtype=torch.uint8,
+                ),
+                f"{expert}.up_proj.weight": torch.randint(
+                    0,
+                    256,
+                    (EXPERT_WIDTH, HIDDEN // 2),
+                    generator=generator,
+                    dtype=torch.uint8,
+                ),
+                f"{expert}.down_proj.weight": torch.randint(
+                    0,
+                    256,
+                    (HIDDEN, EXPERT_WIDTH // 2),
+                    generator=generator,
+                    dtype=torch.uint8,
+                ),
+                f"{expert}.gate_proj.weight_scale": torch.rand(
+                    (EXPERT_WIDTH, HIDDEN // NVFP4_GROUP_SIZE),
+                    generator=generator,
+                ).to(torch.float8_e4m3fn),
+                f"{expert}.up_proj.weight_scale": torch.rand(
+                    (EXPERT_WIDTH, HIDDEN // NVFP4_GROUP_SIZE),
+                    generator=generator,
+                ).to(torch.float8_e4m3fn),
+                f"{expert}.down_proj.weight_scale": torch.rand(
+                    (HIDDEN, EXPERT_WIDTH // NVFP4_GROUP_SIZE),
+                    generator=generator,
+                ).to(torch.float8_e4m3fn),
+                f"{expert}.gate_proj.weight_scale_2": torch.tensor(
+                    gate_scale_2, dtype=torch.float32
+                ),
+                f"{expert}.up_proj.weight_scale_2": torch.tensor(
+                    up_scale_2, dtype=torch.float32
+                ),
+                f"{expert}.down_proj.weight_scale_2": torch.tensor(
+                    down_scale_2, dtype=torch.float32
+                ),
+                f"{expert}.gate_proj.input_scale": torch.tensor(
+                    gate_input_scale, dtype=torch.float32
+                ),
+                f"{expert}.up_proj.input_scale": torch.tensor(
+                    up_input_scale, dtype=torch.float32
+                ),
+                f"{expert}.down_proj.input_scale": torch.tensor(
+                    down_input_scale, dtype=torch.float32
+                ),
+            }
+    return weights
+
+
+def test_nvfp4_experts_dispatch_and_unfused_weights_load_whole(tmp_path: Path) -> None:
+    haru_config = {
+        **HARU,
+        "quantization_config": {
+            "quant_method": "modelopt",
+            "quant_algo": "NVFP4",
+            "group_size": NVFP4_GROUP_SIZE,
+            "kv_cache_quant_algo": None,
+            "quantized_modules": ["lm.layers.*.mlp.experts.*.{gate,up,down}_proj"],
+        },
+    }
+    (tmp_path / "config.json").write_text(json.dumps(haru_config))
+    (tmp_path / "model.safetensors").write_bytes(b"")
+    (tmp_path / "tokenizer.json").write_text("{}")
+
+    engine_builder = HaruEngineBuilder(max_sessions=1, codec_backend="auto")
+    shim_directory = Path(engine_builder.resolve_checkpoint(str(tmp_path)))
+    try:
+        model_config = ModelConfig(
+            str(shim_directory),
+            trust_remote_code=False,
+            dtype="float32",
+        )
+        assert model_config.quantization == "modelopt_mixed"
+        quant_config = get_quant_config(
+            model_config,
+            LoadConfig(),
+            Qwen3_5MoeForCausalLM.packed_modules_mapping,
+        )
+        assert isinstance(quant_config, ModelOptMixedPrecisionConfig)
+        with get_flags().moe.override(
+            runner_backend=MoeRunnerBackend.MARLIN,
+            a2a_backend=MoeA2ABackend.NONE,
+        ):
+            model = HaruSGLangModel(
+                model_config.hf_config,
+                quant_config=quant_config,
+            )
+            fused_moe_names: list[str] = []
+            linear_names: list[str] = []
+            embedding_names: list[str] = []
+            for name, module in model.named_modules():
+                if isinstance(module, FusedMoE):
+                    fused_moe_names.append(name)
+                    assert isinstance(
+                        module.quant_method, ModelOptNvFp4FusedMoEMethod
+                    ), name
+                elif isinstance(module, LinearBase):
+                    linear_names.append(name)
+                    assert isinstance(
+                        module.quant_method, UnquantizedLinearMethod
+                    ), name
+                elif isinstance(module, VocabParallelEmbedding):
+                    embedding_names.append(name)
+                    assert isinstance(
+                        module.quant_method, UnquantizedEmbeddingMethod
+                    ), name
+                else:
+                    pass
+            assert fused_moe_names == [
+                f"lm.layers.{index}.mlp.experts" for index in range(len(LAYER_TYPES))
+            ]
+            assert linear_names
+            assert set(embedding_names) == {"lm.embed_tokens", "lm_head"}
+
+            weights = nvfp4_checkpoint()
+            loaded = model.load_weights(iter(weights.items()))
+    finally:
+        shutil.rmtree(shim_directory, ignore_errors=True)
+
+    assert "lm_head.weight" in loaded
+    for layer_index, layer in enumerate(model.lm.layers):
+        experts = layer.mlp.experts
+        prefix = f"lm.layers.{layer_index}.mlp.experts"
+        assert experts.w13_weight.dtype == torch.uint8
+        assert experts.w2_weight.dtype == torch.uint8
+        assert experts.w13_weight_scale.dtype == torch.float8_e4m3fn
+        assert experts.w2_weight_scale.dtype == torch.float8_e4m3fn
+        for expert_id in range(EXPERTS):
+            expert = f"{prefix}.{expert_id}"
+            assert torch.equal(
+                experts.w13_weight[expert_id, :EXPERT_WIDTH],
+                weights[f"{expert}.gate_proj.weight"],
+            )
+            assert torch.equal(
+                experts.w13_weight[expert_id, EXPERT_WIDTH:],
+                weights[f"{expert}.up_proj.weight"],
+            )
+            assert torch.equal(
+                experts.w2_weight[expert_id],
+                weights[f"{expert}.down_proj.weight"],
+            )
+            assert torch.equal(
+                experts.w13_weight_scale[expert_id, :EXPERT_WIDTH].view(torch.uint8),
+                weights[f"{expert}.gate_proj.weight_scale"].view(torch.uint8),
+            )
+            assert torch.equal(
+                experts.w13_weight_scale[expert_id, EXPERT_WIDTH:].view(torch.uint8),
+                weights[f"{expert}.up_proj.weight_scale"].view(torch.uint8),
+            )
+            assert torch.equal(
+                experts.w2_weight_scale[expert_id].view(torch.uint8),
+                weights[f"{expert}.down_proj.weight_scale"].view(torch.uint8),
+            )
+            torch.testing.assert_close(
+                experts.w13_weight_scale_2[expert_id, 0],
+                weights[f"{expert}.gate_proj.weight_scale_2"],
+            )
+            torch.testing.assert_close(
+                experts.w13_weight_scale_2[expert_id, 1],
+                weights[f"{expert}.up_proj.weight_scale_2"],
+            )
+            torch.testing.assert_close(
+                experts.w2_weight_scale_2[expert_id],
+                weights[f"{expert}.down_proj.weight_scale_2"],
+            )
+            torch.testing.assert_close(
+                experts.w13_input_scale[expert_id, 0],
+                weights[f"{expert}.gate_proj.input_scale"],
+            )
+            torch.testing.assert_close(
+                experts.w13_input_scale[expert_id, 1],
+                weights[f"{expert}.up_proj.input_scale"],
+            )
+            torch.testing.assert_close(
+                experts.w2_input_scale[expert_id],
+                weights[f"{expert}.down_proj.input_scale"],
+            )

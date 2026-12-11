@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
 
+import torch
 from haru.config import HaruConfig
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
@@ -41,6 +42,40 @@ PROMPT_CUDA_GRAPH_MAX_POSITIONS = 2048
 # Measured on an Arc Pro B60: 9.92 GiB of weights on a 23.91 GiB card, where SGLang's automatic fraction scales its activation reserve from max_prefill_tokens, resolves to -0.128 and leaves the KV cache nothing. A stage default, so a configured fraction still replaces it.
 XPU_MEM_FRACTION_STATIC = 0.85
 NVFP4_GROUP_SIZE = 16
+NVFP4_MIN_CUDA_MAJOR = 8
+BLACKWELL_CUDA_MAJOR = 10
+
+
+def has_nvfp4_expert_quantization(quantization_config: object) -> bool:
+    """Return whether a backbone quantization config enables NVFP4 MoE experts."""
+    if not isinstance(quantization_config, Mapping):
+        return False
+    else:
+        pass
+    quant_algorithm = str(quantization_config.get("quant_algo") or "").upper()
+    if quant_algorithm == "NVFP4":
+        return True
+    elif quant_algorithm != "MIXED_PRECISION":
+        return False
+    else:
+        pass
+    quantized_layers = quantization_config.get("quantized_layers")
+    if not isinstance(quantized_layers, Mapping):
+        return False
+    else:
+        pass
+    for layer_name, layer_config in quantized_layers.items():
+        if not isinstance(layer_config, Mapping):
+            continue
+        else:
+            pass
+        is_expert_layer = layer_name.endswith(".experts") or ".experts." in layer_name
+        layer_algorithm = str(layer_config.get("quant_algo") or "").upper()
+        if is_expert_layer and layer_algorithm == "NVFP4":
+            return True
+        else:
+            pass
+    return False
 
 
 class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
@@ -64,6 +99,7 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         self.tp_rank: int = tp_rank
         self.tp_size: int = tp_size
         self.nccl_port: int | None = nccl_port
+        self.has_nvfp4_experts: bool = False
         self.source_directory: Path
         self.runner: HaruModelRunner
         self.session_adapter: HaruSessionAdapter
@@ -124,21 +160,25 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
                 # note (YzXiao101): SGLang ignores quantized_modules, so experts-only NVFP4 is translated to ModelOpt MIXED_PRECISION under the lm prefix.
                 expert_quantization_recipe = {
                     "quant_algo": "NVFP4",
-                    "group_size": quantization_config.get(
-                        "group_size", NVFP4_GROUP_SIZE
-                    ),
+                    "group_size": quantization_config.get("group_size")
+                    or NVFP4_GROUP_SIZE,
                 }
                 backbone_config["quantization_config"] = {
                     "quant_method": "modelopt",
                     "quant_algo": "MIXED_PRECISION",
                     "kv_cache_quant_algo": None,
                     "quantized_layers": {
-                        f"lm.layers.{layer_index}.mlp.experts.0.gate_proj": (
+                        f"lm.layers.{layer_index}.mlp.experts": (
                             expert_quantization_recipe
                         )
                         for layer_index in range(haru_config["lm"]["num_hidden_layers"])
                     },
                 }
+        self.has_nvfp4_experts = haru_config["lm"].get(
+            "model_type"
+        ) == "qwen3_5_moe_text" and has_nvfp4_expert_quantization(
+            backbone_config.get("quantization_config")
+        )
         shim = Path(tempfile.mkdtemp(prefix="sglang-omni-haru-"))
         atexit.register(shutil.rmtree, shim, ignore_errors=True)
         index_file = self.source_directory / "model.safetensors.index.json"
@@ -223,6 +263,32 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             )
         else:
             pass
+        if not self.has_nvfp4_experts:
+            return
+        else:
+            pass
+        if config.device != "cuda":
+            raise ValueError(
+                "Haru NVFP4 checkpoints require NVIDIA CUDA and are not supported on "
+                f"{config.device}"
+            )
+        else:
+            major, minor = torch.cuda.get_device_capability(self.gpu_id)
+            if major < NVFP4_MIN_CUDA_MAJOR:
+                raise ValueError(
+                    "Haru NVFP4 checkpoints require CUDA compute capability sm_80 or "
+                    f"higher; got sm_{major}{minor}"
+                )
+            elif config.moe_runner_backend == "auto" and major >= BLACKWELL_CUDA_MAJOR:
+                # note (YzXiao101): sglang==1.0.0 auto-routing for modelopt_mixed fails on Blackwell at startup or first forward.
+                raise ValueError(
+                    "Haru NVFP4 checkpoints cannot use moe_runner_backend='auto' on "
+                    f"Blackwell (sm_{major}{minor}); pass "
+                    "--haru.engine.moe_runner_backend marlin (or set "
+                    "stages.haru.engine.moe_runner_backend: marlin in YAML)"
+                )
+            else:
+                pass
 
     def setup_model(
         self,
