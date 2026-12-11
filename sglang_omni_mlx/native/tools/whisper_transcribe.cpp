@@ -4,6 +4,10 @@
 //
 //   whisper_transcribe --model-path DIR [--language L] [--max-new-tokens N]
 //     [--temperature T] [--draft-model-path DIR [--draft-steps N]] a.wav...
+//
+// --full-precision loads the weights as stored, without load-time
+// quantization.
+
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -16,6 +20,7 @@
 
 #include "common/audio.h"
 #include "common/generation.h"
+#include "common/layers.h"
 #include "nlohmann/json.hpp"
 #include "whisper/whisper_transcriber.h"
 
@@ -35,7 +40,9 @@ int main(int argc, char **argv) {
       }
       return std::string(argv[++i]);
     };
-    if (argument == "--model-path") {
+    if (argument == "--full-precision") {
+      omni_common::SetLoadTimeQuantization(false);
+    } else if (argument == "--model-path") {
       model_path = value();
     } else if (argument == "--draft-model-path") {
       draft_path = value();
@@ -86,9 +93,11 @@ int main(int argc, char **argv) {
                          ? nlohmann::json(*result.language)
                          : nlohmann::json()},
         {"generated_token_count", result.generated_token_count},
-        {"verify_rounds", result.verify_round_count},
-        {"proposed_draft_token_count", result.proposed_draft_token_count},
-        {"accepted_draft_token_count", result.accepted_draft_token_count},
+        {"verify_rounds", result.draft_statistics.verify_round_count},
+        {"proposed_draft_token_count",
+         result.draft_statistics.proposed_token_count},
+        {"accepted_draft_token_count",
+         result.draft_statistics.accepted_token_count},
         {"finish_reason", omni_common::FinishReasonName(result.finish_reason)},
         {"seconds", std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - started)

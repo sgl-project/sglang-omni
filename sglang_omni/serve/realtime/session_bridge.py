@@ -10,7 +10,7 @@ from functools import partial
 
 import numpy as np
 
-from sglang_omni.admission import ContextExhaustedError
+from sglang_omni.admission import ContextExhaustedError, SessionCapacityExhaustedError
 from sglang_omni.client.client import Client
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
@@ -33,7 +33,9 @@ from sglang_omni.proto.streams import (
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_TRUNCATED,
+    RESUME_OUTPUT,
     SESSION_CONTROL,
+    SPEECH_ERROR,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TEXT,
@@ -47,8 +49,10 @@ from sglang_omni.proto.streams import (
     TURN_QUEUED,
     TURN_STARTED,
     VIDEO,
+    YIELD_OUTPUT,
     ImagePort,
     SessionPorts,
+    control_type,
 )
 from sglang_omni.serve.realtime.adapters import pipeline_limits_with_idle_backup
 from sglang_omni.serve.realtime.constants import CLOSE_REASON_INTERNAL
@@ -57,6 +61,9 @@ from sglang_omni.serve.realtime.output import (
     AudioFinished,
     InputTranscription,
     OutputEvent,
+    PlaybackControl,
+    PlaybackControlCommand,
+    PluginChunk,
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
@@ -77,6 +84,7 @@ from sglang_omni.serve.realtime.types import (
     Capabilities,
     InteractionAdapter,
     OutputSink,
+    PlaybackControlSink,
     ProtocolError,
     RuntimeLimits,
     Unit,
@@ -108,7 +116,9 @@ OUTPUT_DECODERS: dict[str, Callable[[bytes], bytes]] = {
 }
 
 
-def capabilities_of(ports: SessionPorts) -> Capabilities:
+def capabilities_of(
+    ports: SessionPorts, *, supports_priority_output_control: bool = False
+) -> Capabilities:
     output_modalities = ("text", "audio") if ports.output is not None else ("text",)
     if ports.video_output is not None:
         output_modalities += ("video",)
@@ -138,7 +148,10 @@ def capabilities_of(ports: SessionPorts) -> Capabilities:
         supports_sampling_updates="sampling" in ports.hot_settings,
         supports_truncate=TRUNCATE in ports.controls,
         supports_cancel=INTERRUPT in ports.controls,
+        supports_priority_output_control=supports_priority_output_control,
         supports_client_commit=COMMIT in ports.controls,
+        skips_screen_blocks=ports.skips_screen_blocks,
+        plugin_output_ports=ports.plugin_output,
     )
 
 
@@ -201,6 +214,8 @@ class SessionBridge(InteractionAdapter):
             self.projections[(VIDEO, ports.video_output.format)] = self.on_video
         else:
             pass
+        for port in ports.plugin_output:
+            self.projections[(port.modality, port.format)] = self.on_plugin_chunk
         self.controls: dict[str, Callable[[OutputChunk], list[OutputEvent]]] = {
             SPEECH_STARTED: self.on_speech_started,
             SPEECH_STOPPED: self.on_speech_stopped,
@@ -215,6 +230,7 @@ class SessionBridge(InteractionAdapter):
         }
         self.session_identity: SessionIdentity | None = None
         self.output_sink: OutputSink | None = None
+        self.playback_control_sink: PlaybackControlSink | None = None
         self.output_reader_task: asyncio.Task[None] | None = None
         self.params: dict[str, object] = {}
         self.append_lock = asyncio.Lock()
@@ -238,10 +254,16 @@ class SessionBridge(InteractionAdapter):
         self.response_text = ""
         self.has_audio = False
         self.has_video = False
+        # Note (Junnan Li): Each turn's response id, and the turns whose reply was cancelled, for plugin media that trails its reply's audio past the reply's end.
+        self.turn_responses: dict[int | None, str] = {}
+        self.cancelled_turns: set[int | None] = set()
 
     def set_limits(self, runtime_limits: RuntimeLimits) -> None:
         self.cleanup_timeout_s = runtime_limits.cleanup_timeout_s
         self.limits = pipeline_limits_with_idle_backup(self.limits, runtime_limits)
+
+    def set_playback_control_sink(self, sink: PlaybackControlSink | None) -> None:
+        self.playback_control_sink = sink
 
     async def open(
         self, session_id: str, config: SessionConfiguration, emit: OutputSink
@@ -261,6 +283,12 @@ class SessionBridge(InteractionAdapter):
             limits=self.limits,
             session_id=session_id,
         )
+        if self.playback_control_sink is not None:
+            self.client.set_output_control_sink(
+                self.session_identity, self.on_output_control
+            )
+        else:
+            pass
         self.output_reader_task = asyncio.create_task(self.read_session_outputs())
 
     async def append_chunk(self, chunk: TimedChunk) -> None:
@@ -385,6 +413,8 @@ class SessionBridge(InteractionAdapter):
         except Exception as exc:
             if ContextExhaustedError.matches(exc):
                 code = ContextExhaustedError.CODE
+            elif SessionCapacityExhaustedError.matches(exc):
+                code = SessionCapacityExhaustedError.CODE
             else:
                 code = failure_code(exc)
             if code == CLOSE_REASON_INTERNAL:
@@ -418,6 +448,38 @@ class SessionBridge(InteractionAdapter):
         else:
             return projection(output)
 
+    def on_output_control(self, event: TimedChunk) -> None:
+        command = control_type(event)
+        if command not in (YIELD_OUTPUT, RESUME_OUTPUT, INTERRUPT):
+            raise ValueError(f"unsupported playback control {command!r}")
+        else:
+            pass
+        response_id = self.turn_responses.get(event.turn)
+        if response_id is None:
+            return
+        elif self.playback_control_sink is not None:
+            playback_commands: dict[str, PlaybackControlCommand] = {
+                YIELD_OUTPUT: "yield_output",
+                RESUME_OUTPUT: "resume_output",
+                INTERRUPT: "interrupt",
+            }
+            self.playback_control_sink(
+                PlaybackControl(response_id, playback_commands[command])
+            )
+        else:
+            pass
+
+    def on_plugin_chunk(self, output: OutputChunk) -> list[OutputEvent]:
+        """A chunk of a format the protocol does not interpret goes out as it is, with the response id of its turn's reply, or none; a cancelled reply's chunks are dropped."""
+        if output.turn is None:
+            return [PluginChunk.from_output(output, None)]
+        elif output.turn in self.cancelled_turns:
+            return []
+        else:
+            return [
+                PluginChunk.from_output(output, self.turn_responses.get(output.turn))
+            ]
+
     def on_control(self, output: OutputChunk) -> list[OutputEvent]:
         projection = self.controls.get(output.payload["type"])
         if projection is None:
@@ -439,6 +501,7 @@ class SessionBridge(InteractionAdapter):
             self.response_turn = turn
             self.response_item_id = f"item_{self.turn_count}"
             self.item_turns[self.response_item_id] = turn
+            self.turn_responses[turn] = self.response_id
             self.turn_count += 1
             self.response_text = ""
             self.has_audio = False
@@ -539,6 +602,18 @@ class SessionBridge(InteractionAdapter):
     def finish_response(
         self, status: str, reason: str, output: OutputChunk
     ) -> list[OutputEvent]:
+        if output.turn is not None:
+            known_response = self.turn_responses.get(output.turn)
+            if known_response is not None and (
+                self.response_id != known_response or self.response_turn != output.turn
+            ):
+                return []
+            elif self.response_id is not None and self.response_turn != output.turn:
+                return []
+            else:
+                pass
+        else:
+            pass
         events = self.start_response(output.turn)
         ids = (self.response_id, self.response_item_id)
         events.append(TextFinished(*ids, self.response_text))
@@ -561,12 +636,18 @@ class SessionBridge(InteractionAdapter):
             )
         )
         self.ended_response = (self.response_turn, *ids)
+        if status == "cancelled":
+            self.cancelled_turns.add(self.response_turn)
+        else:
+            pass
         self.response_id = None
         return events
 
     def on_turn_done(self, output: OutputChunk) -> list[OutputEvent]:
-        """A reply the talker stopped at its token budget is incomplete; any other reply completed."""
-        if output.payload.get(REPLY_TRUNCATED) is True:
+        """A speech whose speech service failed has failed and a reply the talker stopped at its token budget is incomplete; any other reply completed."""
+        if output.payload.get(SPEECH_ERROR) is not None:
+            return self.finish_response("failed", "speech_error", output)
+        elif output.payload.get(REPLY_TRUNCATED) is True:
             return self.finish_response("incomplete", "max_output_tokens", output)
         else:
             return self.finish_response("completed", "stop", output)
@@ -591,6 +672,7 @@ class SessionBridge(InteractionAdapter):
 
     async def close(self) -> None:
         self.is_closing = True
+        self.playback_control_sink = None
         try:
             if self.session_identity is not None:
                 await self.client.close_session(self.session_identity)

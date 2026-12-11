@@ -9,11 +9,19 @@ from array import array
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Protocol
+from unittest.mock import Mock
 
 import pytest
 import torch
+from sglang.srt.environ import envs
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.model_executor.forward_batch_info import ForwardMode, PPProxyTensors
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.dspark_components import dspark_draft as sglang_dspark_draft
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.srt.speculative.spec_tp_sync import SpecTpSync
+from sglang.srt.utils import DynamicGradMode
+from torch._dynamo.utils import counters
 
 from sglang_omni.models.fun_cosyvoice3 import dspark_draft, dspark_worker
 from sglang_omni.models.fun_cosyvoice3.dspark_draft import (
@@ -28,8 +36,9 @@ from sglang_omni.models.fun_cosyvoice3.dspark_draft import (
 from sglang_omni.models.fun_cosyvoice3.dspark_sampling import (
     EMPTY_HISTORY_TOKEN,
     TOP_K_BOUND,
+    DraftSamplingState,
+    ExactAccept,
     exact_accept,
-    rejection_sample,
     sample_draft_block,
     target_probabilities,
 )
@@ -40,6 +49,7 @@ from sglang_omni.models.fun_cosyvoice3.dspark_worker import (
     build_step_sampling_state,
 )
 from sglang_omni.models.fun_cosyvoice3.engine_builder import FunCosyVoice3EngineBuilder
+from sglang_omni.models.fun_cosyvoice3.exact_draft_graph import ExactDraftGraphSampler
 from sglang_omni.models.fun_cosyvoice3.model_runner import (
     COSYVOICE3_RAS_WINDOW_SIZE,
     FunCosyVoice3ModelRunner,
@@ -52,15 +62,104 @@ from sglang_omni.sampling.speculative_noise import (
     RESIDUAL_NOISE_SEED_SALT,
     seeded_exponential_noise,
     seeded_uniform_noise,
+    seeded_verify_noise,
 )
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.speculative.dspark_sampling import verify_draft_block
 
 REQUIRES_CUDA = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the seeded noise hashes with a CUDA kernel"
 )
+
+
+@pytest.mark.accelerator
+@REQUIRES_CUDA
+@pytest.mark.parametrize("batch_size", [1, 3, 64])
+@pytest.mark.parametrize("captured", [False, True])
+def test_fused_seeded_noise_preserves_the_existing_draws(
+    batch_size: int, captured: bool
+) -> None:
+    """Fusion must keep seeded proposals and acceptance decisions bit-identical."""
+    seeds = torch.arange(batch_size * 2, device="cuda", dtype=torch.int64)[::2]
+    output_lengths = torch.arange(batch_size, device="cuda", dtype=torch.int64) * 100003
+    draft_columns = DRAFT_TOKENS_PER_STEP * TOTAL_VOCAB_SIZE
+
+    def draw() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        draft = seeded_exponential_noise(
+            seeds,
+            output_lengths,
+            salt=DRAFT_NOISE_SEED_SALT,
+            column_count=draft_columns,
+        )
+        uniform, residual = seeded_verify_noise(
+            seeds,
+            output_lengths,
+            draft_count=DRAFT_TOKENS_PER_STEP,
+            vocab_size=TOTAL_VOCAB_SIZE,
+        )
+        return draft, residual, uniform
+
+    if captured:
+        draw()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            actual_draft, actual_residual, actual_uniform = draw()
+    else:
+        pass
+    seeds[-1] = 2**31 - 1
+    if batch_size >= 3:
+        # note (ruiling): These counters hit acceptance hashes 0 and 2**32 - 1 at column zero.
+        seeds[:2] = 0
+        output_lengths[:2] = torch.tensor([1639430020, 284207454], device="cuda")
+    else:
+        pass
+    if captured:
+        graph.replay()
+    else:
+        actual_draft, actual_residual, actual_uniform = draw()
+    expected_draft = (
+        -seeded_uniform_noise(
+            seeds,
+            output_lengths,
+            salt=DRAFT_NOISE_SEED_SALT,
+            column_count=draft_columns,
+        )
+        .log()
+        .float()
+    )
+    expected_residual = (
+        -seeded_uniform_noise(
+            seeds,
+            output_lengths,
+            salt=RESIDUAL_NOISE_SEED_SALT,
+            column_count=TOTAL_VOCAB_SIZE,
+        )
+        .log()
+        .float()
+    )
+    expected_uniform = (
+        seeded_uniform_noise(
+            seeds,
+            output_lengths,
+            salt=ACCEPTANCE_NOISE_SEED_SALT,
+            column_count=DRAFT_TOKENS_PER_STEP,
+        )
+        .float()
+        .clamp_(max=LARGEST_FLOAT32_BELOW_ONE)
+    )
+    assert torch.equal(actual_draft, expected_draft)
+    assert torch.equal(actual_residual, expected_residual)
+    assert torch.equal(actual_uniform, expected_uniform)
+    assert torch.isfinite(actual_draft).all() and (actual_draft > 0).all()
+    assert (actual_uniform > 0).all() and (actual_uniform < 1).all()
+    if batch_size >= 3:
+        assert actual_uniform[0, 0] == 2**-33
+        assert actual_uniform[1, 0] == 1.0 - 2**-24
+    else:
+        pass
 
 
 def stage_distribution(
@@ -299,14 +398,13 @@ def test_rejection_sampling_reproduces_the_target_distribution(
     draft_tokens, uniform_noise, exponential_noise = step_noise(
         draft_probabilities, samples
     )
-    accepted_count, next_tokens = rejection_sample(
-        target=target_rows.expand(samples, -1, -1),
-        draft_logits=draft_logits_rows.expand(samples, -1, -1),
-        draft_tokens=draft_tokens,
-        temperatures=torch.ones(samples),
-        greedy=torch.zeros(samples, dtype=torch.bool),
-        uniform_noise=uniform_noise,
-        exponential_noise=exponential_noise,
+    accepted_count, next_tokens = verify_draft_block(
+        target_rows.expand(samples, -1, -1),
+        draft_logits_rows.expand(samples, -1, -1),
+        draft_tokens,
+        torch.ones(samples),
+        uniform_noise,
+        exponential_noise,
     )
     first_tokens = torch.where(accepted_count > 0, draft_tokens[:, 0], next_tokens)
     first_distribution = torch.bincount(first_tokens, minlength=vocab_size) / samples
@@ -419,24 +517,6 @@ def test_exact_accept_verifies_each_row_with_the_drafts_before_it() -> None:
         assert int(next_tokens[row]) == int(expected.argmax())
 
 
-def test_greedy_rows_accept_only_the_target_argmax() -> None:
-    target = torch.zeros(2, 3, 4)
-    target[:, :, 2] = 1.0
-    target[1, 1] = torch.tensor([0.0, 1.0, 0.0, 0.0])
-    draft_tokens = torch.tensor([[2, 2], [2, 3]])
-    accepted_count, next_tokens = rejection_sample(
-        target=target,
-        draft_logits=torch.zeros(2, 2, 4),
-        draft_tokens=draft_tokens,
-        temperatures=torch.ones(2),
-        greedy=torch.ones(2, dtype=torch.bool),
-        uniform_noise=torch.rand(2, 2),
-        exponential_noise=torch.empty(2, 4).exponential_(),
-    )
-    assert accepted_count.tolist() == [2, 1]
-    assert next_tokens.tolist() == [2, 1]
-
-
 @pytest.mark.accelerator
 @REQUIRES_CUDA
 @pytest.mark.parametrize(
@@ -514,6 +594,7 @@ def run_speculative_step(
     markov_head: MirroredMarkovHead,
     base_logits: torch.Tensor,
     target_logits: torch.Tensor,
+    accept_function: ExactAccept = exact_accept,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Draft and verify one block per request, returning drafts, accepts and bonus."""
     device = base_logits.device
@@ -539,11 +620,14 @@ def run_speculative_step(
         batch, sampling_info, RequestHistories(slot_count=4, device=device)
     )
     markov_head.sampling_state = state.draft
-    draft_tokens, shaped_logits = markov_head.draw_block(
-        base_logits,
-        torch.tensor([request.output_ids[-1] for request in requests], device=device),
+    # As in serving, the anchor is a column of the step's token block.
+    token_block = torch.tensor(
+        [[request.output_ids[-1]] * VERIFY_TOKENS_PER_STEP for request in requests],
+        device=device,
     )
+    draft_tokens, shaped_logits = markov_head.draw_block(base_logits, token_block[:, 0])
     executor = object.__new__(ExactVerifyExecutor)
+    executor.accept_function = accept_function
     executor.step_state = state
     executor.gamma = DRAFT_TOKENS_PER_STEP
     executor.verify_num_draft_tokens = VERIFY_TOKENS_PER_STEP
@@ -560,6 +644,51 @@ def run_speculative_step(
         draft_tokens=draft_tokens,
     )
     return draft_tokens, accept.correct_len, accept.bonus
+
+
+@pytest.mark.accelerator
+@REQUIRES_CUDA
+def test_the_first_requests_after_the_warm_up_compile_nothing() -> None:
+    """The warm-up traced inputs laid out unlike serving's, so each server's first requests recompiled the draft block and the exact verify for seconds."""
+    device = torch.device("cuda")
+    markov_head = MirroredMarkovHead(vocab_size=TOTAL_VOCAB_SIZE, markov_rank=4).to(
+        device
+    )
+    worker = object.__new__(FunCosyVoice3DSparkWorker)
+    worker.device = device
+    worker.gamma = DRAFT_TOKENS_PER_STEP
+    worker.draft_model = SimpleNamespace(markov_head=markov_head)
+    worker.exact_verify_executor = object.__new__(ExactVerifyExecutor)
+    torch.compiler.reset()
+    accept_function = torch.compile(exact_accept, dynamic=True)
+    worker.exact_verify_executor.accept_function = accept_function
+    markov_head.block_sampler = torch.compile(sample_draft_block, dynamic=True)
+    worker.warm_up_compiled_sampling()
+    compiled_graphs = counters["stats"]["unique_graphs"]
+
+    with DynamicGradMode():
+        for request_count in (1, 3):
+            run_speculative_step(
+                [
+                    seeded_step_request(f"request-{slot}", None, [3, 4], slot=slot)
+                    for slot in range(request_count)
+                ],
+                markov_head,
+                torch.randn(
+                    request_count,
+                    DRAFT_TOKENS_PER_STEP,
+                    TOTAL_VOCAB_SIZE,
+                    device=device,
+                ),
+                torch.randn(
+                    request_count * VERIFY_TOKENS_PER_STEP,
+                    TOTAL_VOCAB_SIZE,
+                    device=device,
+                ),
+                accept_function=accept_function,
+            )
+
+    assert counters["stats"]["unique_graphs"] == compiled_graphs
 
 
 @pytest.mark.accelerator
@@ -773,7 +902,8 @@ def test_materialized_draft_names_the_stage_vocabulary_layout(tmp_path: Path) ->
         )
     )
 
-    draft_dir = materialize_draft_checkpoint(str(source), None)
+    draft_checkpoint = materialize_draft_checkpoint(str(source), None)
+    draft_dir = draft_checkpoint.name
 
     config = json.loads((Path(draft_dir) / "config.json").read_text())
     assert config["architectures"] == [DRAFT_ARCHITECTURE]
@@ -827,7 +957,7 @@ def materialized_draft(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(
         dspark_draft,
         "materialize_draft_checkpoint",
-        lambda draft_model_path, revision: draft_dir,
+        lambda draft_model_path, revision: SimpleNamespace(name=draft_dir),
     )
     return draft_dir
 
@@ -857,7 +987,7 @@ def test_dspark_draft_reserves_its_verify_windows_in_the_kv_pool_cap(
     materialized_draft: str,
 ) -> None:
     builder, overrides = dspark_overrides(
-        speculative_draft_model_path="yuekai/cosyvoice3_llm_dspark"
+        speculative_draft_model_path="wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark"
     )
 
     assert overrides["speculative_algorithm"] == "DSPARK"
@@ -876,18 +1006,20 @@ def test_scheduler_admits_the_default_repetition_penalty_under_dspark() -> None:
     """Every default request sets repetition_penalty, which the DSpark verify applies."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
+    scheduler.draft_algorithm = SpeculativeAlgorithm.DSPARK
     scheduler.model_runner = object.__new__(FunCosyVoice3ModelRunner)
     request = SimpleNamespace(
         sampling_params=SamplingParams(repetition_penalty=1.21),
         return_hidden_states=False,
     )
 
-    assert (
-        scheduler.speculative_request_error(
-            request, SimpleNamespace(return_logprob=False)
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override("static"):
+        assert (
+            scheduler.speculative_request_error(
+                request, SimpleNamespace(return_logprob=False)
+            )
+            is None
         )
-        is None
-    )
 
 
 def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
@@ -895,11 +1027,13 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
 ) -> None:
     """SGLang drafts through per-step biases, so a mirrored head draws its shaped
     block itself while every other head keeps SGLang's sampling."""
-    forwarded_heads: list[object] = []
+    forwarded_calls: list[tuple[object, bool]] = []
     monkeypatch.setattr(
         sglang_dspark_draft,
         "sample_draft_block",
-        lambda **kwargs: forwarded_heads.append(kwargs["markov_head"])
+        lambda **kwargs: forwarded_calls.append(
+            (kwargs["markov_head"], kwargs["sharded_accept"])
+        )
         or "sglang block",
     )
     monkeypatch.setattr(dspark_worker, "mirrored_draft_sampling_installed", False)
@@ -929,6 +1063,7 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
         device=torch.device("cpu"),
         tp_sync=None,
         greedy_draft=False,
+        sharded_accept=True,
     )
 
     mirrored_block = sglang_dspark_draft.sample_draft_block(
@@ -942,4 +1077,173 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
     assert mirrored_block.corrected_logits is shaped_logits
     assert mirrored_block.greedy_mask.tolist() == [False]
     assert other_block == "sglang block"
-    assert forwarded_heads == [other_head]
+    assert forwarded_calls == [(other_head, True)]
+
+
+def decode_step_worker(
+    draft_model: SimpleNamespace | dspark_draft.FunCosyVoice3DSparkDraftModel,
+    draft_sampler: SimpleNamespace | ExactDraftGraphSampler,
+    device: torch.device,
+) -> tuple[FunCosyVoice3DSparkWorker, SimpleNamespace]:
+    """A worker reduced to its decode step, and the batch it steps."""
+    worker = FunCosyVoice3DSparkWorker.__new__(FunCosyVoice3DSparkWorker)
+    worker.draft_model = draft_model
+    worker.request_histories = RequestHistories(slot_count=1, device=device)
+    worker.exact_verify_executor = SimpleNamespace(step_state=None)
+    worker._draft_sampler = (
+        draft_sampler  # noqa: leading-underscore  # inherited sampler slot under test
+    )
+    batch = SimpleNamespace(
+        forward_mode=ForwardMode.DECODE,
+        is_extend_in_batch=False,
+        return_logprob=False,
+        reqs=[],
+        sampling_info=SimpleNamespace(
+            penalizer_orchestrator=None,
+            need_min_p_sampling=False,
+            logit_bias=None,
+            has_custom_logit_processor=False,
+        ),
+    )
+    return worker, batch
+
+
+def test_worker_restages_every_step_a_captured_graph_can_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Consecutive decodes reused stale history when sampling tensor identities matched."""
+    staged_states: list[int] = []
+    sampler = SimpleNamespace(max_bs=2, stage_step_state=staged_states.append)
+    worker, batch = decode_step_worker(
+        SimpleNamespace(markov_head=SimpleNamespace(sampling_state=None)),
+        sampler,
+        torch.device("cpu"),
+    )
+    state_builder = Mock()
+    monkeypatch.setattr(dspark_worker, "build_step_sampling_state", state_builder)
+    monkeypatch.setattr(
+        dspark_worker.DSparkWorkerV2, "forward_batch_generation", Mock()
+    )
+
+    for output_length, request_count in ((7, 1), (14, 2), (21, 3), (0, 2)):
+        state_builder.return_value = SimpleNamespace(draft=output_length)
+        batch.reqs = [None] * request_count
+        worker.forward_batch_generation(batch)
+        assert worker.exact_verify_executor.step_state is state_builder.return_value
+
+    assert staged_states == [7, 14, 0]
+
+
+@pytest.mark.accelerator
+@REQUIRES_CUDA
+@pytest.mark.parametrize("graph_rows", [1, 4])
+@pytest.mark.parametrize("seeded", [False, True])
+def test_exact_draft_graph_refreshes_history_and_noise(
+    graph_rows: int,
+    seeded: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Graph replay must use current histories after shrink, growth, and slot reuse."""
+    torch.manual_seed(817)
+    model = dspark_draft.FunCosyVoice3DSparkDraftModel.__new__(
+        dspark_draft.FunCosyVoice3DSparkDraftModel
+    )
+    torch.nn.Module.__init__(model)
+    model.sample_from_anchor = False
+    model.confidence_head = None
+    model.lm_head = torch.nn.Linear(
+        32, TOTAL_VOCAB_SIZE, bias=False, device="cuda", dtype=torch.bfloat16
+    )
+    model.markov_head = MirroredMarkovHead(
+        vocab_size=TOTAL_VOCAB_SIZE, markov_rank=8
+    ).to("cuda", torch.bfloat16)
+    model.register_buffer(
+        "unreachable_logits", torch.zeros(TOTAL_VOCAB_SIZE, device="cuda")
+    )
+    sampler = ExactDraftGraphSampler(
+        draft_model=model,
+        gamma=7,
+        max_batch_size=graph_rows,
+        device=torch.device("cuda"),
+        draft_noise=sglang_dspark_draft.DraftNoise(
+            key=0, offset=torch.zeros((), device="cuda", dtype=torch.int64)
+        ),
+        tp_sync=SpecTpSync(SimpleNamespace(world_size=1)),
+    )
+    model.markov_head.block_sampler = sampler.compiled_sampler
+    worker, batch = decode_step_worker(model, sampler, torch.device("cuda"))
+    state_builder = Mock()
+    monkeypatch.setattr(dspark_worker, "build_step_sampling_state", state_builder)
+
+    def run_draft_step(
+        batch: ScheduleBatch,
+        on_publish: None,
+        grammar_barrier: None,
+        *,
+        pp_proxy_tensors: PPProxyTensors | None,
+    ) -> None:
+        graph.replay()
+
+    monkeypatch.setattr(
+        dspark_worker.DSparkWorkerV2,
+        "forward_batch_generation",
+        Mock(side_effect=run_draft_step),
+    )
+    with torch.inference_mode():
+        hidden_states = torch.randn(
+            graph_rows * 8, 32, device="cuda", dtype=torch.bfloat16
+        )
+        input_tokens = torch.randint(0, VOCAB_SIZE, (graph_rows * 8,), device="cuda")
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            for _ in range(3):
+                sampler(hidden_states, input_tokens)
+        torch.cuda.current_stream().wait_stream(stream)
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            sampler(hidden_states, input_tokens)
+        for step, request_count in enumerate(
+            (graph_rows, graph_rows, max(1, graph_rows - 1), graph_rows, graph_rows)
+        ):
+            state = DraftSamplingState(
+                presence_mask=torch.rand(request_count, TOTAL_VOCAB_SIZE, device="cuda")
+                < 0.2,
+                repetition_penalties=torch.full((request_count,), 1.2, device="cuda"),
+                output_lengths=torch.full(
+                    (request_count,), (step % 3) * 7, device="cuda", dtype=torch.long
+                ),
+                min_new_tokens=torch.full(
+                    (request_count,), 12, device="cuda", dtype=torch.long
+                ),
+                temperatures=torch.full((request_count,), 0.8, device="cuda"),
+                greedy=torch.arange(request_count, device="cuda") % 3 == step % 3,
+                seeds=(
+                    torch.arange(request_count, device="cuda") + 19 if seeded else None
+                ),
+            )
+            state_builder.return_value = SimpleNamespace(draft=state)
+            batch.reqs = [None] * request_count
+            hidden_states.normal_()
+            input_tokens.random_(0, VOCAB_SIZE)
+            random_state = torch.cuda.get_rng_state()
+            worker.forward_batch_generation(batch)
+            actual_tokens = (
+                sampler.out[: request_count * 7].view(request_count, 7).clone()
+            )
+            actual_logits = sampler.step_logits[:request_count].clone()
+            base_logits, _ = model.compute_base_logits(
+                hidden_states.view(graph_rows, 8, 32)[:request_count, 1:].reshape(
+                    -1, 32
+                )
+            )
+            torch.cuda.set_rng_state(random_state)
+            expected_tokens, expected_logits = model.markov_head.draw_block(
+                base_logits.view(request_count, 7, TOTAL_VOCAB_SIZE),
+                input_tokens.view(graph_rows, 8)[:request_count, 0],
+            )
+            torch.testing.assert_close(actual_tokens, expected_tokens, rtol=0, atol=0)
+            torch.testing.assert_close(
+                actual_logits, expected_logits, rtol=1e-5, atol=1e-5
+            )

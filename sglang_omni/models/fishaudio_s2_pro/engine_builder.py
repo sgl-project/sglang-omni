@@ -48,6 +48,11 @@ def resolve_fast_ar_attention_backend(*, gpu_id: int) -> str:
         return "ascend"
     else:
         pass
+    if current_platform.is_musa():
+        # note (ratish): the MUSA fa3 engine backend needs an FA3 module the MUSA stack does not ship.
+        return "triton"
+    else:
+        pass
 
     sm_version = get_visible_gpu_sm_version(gpu_id)
     if sm_version is None:

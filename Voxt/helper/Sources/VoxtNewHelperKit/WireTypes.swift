@@ -77,6 +77,9 @@ public struct PermissionsResult: Codable, Sendable {
     public var speechRecognition: String?
     /// Screen Recording (screen.window); nil while not allowed (Go's omitempty).
     public var screenRecording: Bool?
+    /// System Audio Recording as its self-test found it, granted or denied:
+    /// in permissions.request {systemAudio}'s answer only, as no call reads it.
+    public var systemAudio: String?
 
     public init(microphone: String, accessibility: Bool, speechRecognition: String, screenRecording: Bool = false) {
         self.microphone = microphone
@@ -121,13 +124,20 @@ public struct CaptureParams: Codable, Sendable {
     public var frameMs: Int?
     public var levelHz: Int?
     public var maxSeconds: Double?
+    /// How long a Bluetooth input that runs at 44.1 kHz or more stays
+    /// running after a stop. With nil or 0, leave no hold on stop. Either
+    /// way, a recording on a held input claims the hold and reads that input
+    /// directly; one on any other input lets the hold go.
+    public var holdSeconds: Double?
 
-    public init(devices: [String]? = nil, sampleRate: Int? = nil, frameMs: Int? = nil, levelHz: Int? = nil, maxSeconds: Double? = nil) {
+    public init(devices: [String]? = nil, sampleRate: Int? = nil, frameMs: Int? = nil, levelHz: Int? = nil, maxSeconds: Double? = nil,
+                holdSeconds: Double? = nil) {
         self.devices = devices
         self.sampleRate = sampleRate
         self.frameMs = frameMs
         self.levelHz = levelHz
         self.maxSeconds = maxSeconds
+        self.holdSeconds = holdSeconds
     }
 }
 
@@ -177,12 +187,17 @@ public struct PCMParams: Codable, Sendable {
     public var offset: Int
     /// Mono PCM16 little endian; base64 on the wire.
     public var data: Data
+    /// When the frame's first sample was in the air (the device's time stamp
+    /// less its latency, or plus it for the system tap), in ms of the host
+    /// clock every capture shares; nil for the test-only file inputs.
+    public var hostMs: Double?
 
-    public init(job: String, seq: Int, offset: Int, data: Data) {
+    public init(job: String, seq: Int, offset: Int, data: Data, hostMs: Double? = nil) {
         self.job = job
         self.seq = seq
         self.offset = offset
         self.data = data
+        self.hostMs = hostMs
     }
 }
 
@@ -251,6 +266,8 @@ public struct CaptureStopResult: Codable, Sendable {
 public typealias HotkeyBinding = Binding
 
 public struct HotkeyConfigureParams: Codable, Sendable {
+    /// Newer requests supersede older ones, including after a client timeout.
+    public var sequence: UInt64?
     public var bindings: [HotkeyBinding]
     public var doubleTapMs: Double?
     public var longPressMs: Double?
@@ -261,9 +278,15 @@ public struct HotkeyConfigureParams: Codable, Sendable {
     /// behavior a tap). Absent: nothing cancels. Never judged while
     /// inactive, so its keys reach the app in front.
     public var cancel: HotkeyBinding?
+    /// The configuration's number: the app counts up per hotkey.configure.
+    /// The helper applies a configuration only above the one in effect
+    /// (requests can land out of order) and reports it on every
+    /// hotkey.event. Nil: no generation (an old app).
+    public var generation: Int?
 
-    public init(bindings: [HotkeyBinding], doubleTapMs: Double? = nil, longPressMs: Double? = nil, tapMaxMs: Double? = nil,
-                swallowFn: Bool? = nil, active: Bool? = nil, cancel: HotkeyBinding? = nil) {
+    public init(sequence: UInt64? = nil, bindings: [HotkeyBinding], doubleTapMs: Double? = nil, longPressMs: Double? = nil, tapMaxMs: Double? = nil,
+                swallowFn: Bool? = nil, active: Bool? = nil, cancel: HotkeyBinding? = nil, generation: Int? = nil) {
+        self.sequence = sequence
         self.bindings = bindings
         self.doubleTapMs = doubleTapMs
         self.longPressMs = longPressMs
@@ -271,6 +294,7 @@ public struct HotkeyConfigureParams: Codable, Sendable {
         self.swallowFn = swallowFn
         self.active = active
         self.cancel = cancel
+        self.generation = generation
     }
 }
 
@@ -314,15 +338,20 @@ public struct HotkeyEventParams: Codable, Sendable {
     public var heldMs: Double?
     public var t: Double
     public var front: App?
+    /// The configuration (HotkeyConfigureParams.generation) the event was
+    /// decided under; the app drops events of a configuration it has
+    /// since replaced. Nil: no generation (an old helper).
+    public var generation: Int?
 
     /// The recognizer's event, with heldMs to 0.1 ms and t to 1 µs.
-    public init(_ e: HotkeyEvent, front: App?) {
+    public init(_ e: HotkeyEvent, front: App?, generation: Int? = nil) {
         binding = e.binding
         phase = e.phase
         behavior = e.behavior
         heldMs = e.heldMs.map { ($0 * 10).rounded() / 10 }
         t = (e.t * 1000).rounded() / 1000
         self.front = front
+        self.generation = generation
     }
 }
 
@@ -380,6 +409,14 @@ public struct FocusResult: Codable, Sendable {
 public struct SelectionParams: Codable, Sendable {
     public var allowCopy: Bool?
     public var copyTimeoutMs: Int?
+    /// A caret-only reading waits out a settle for a selection made with
+    /// ⌘A in the shortcut's motion (#4467), a reading every caretPollMs.
+    public var caretSettleMs: Int?
+    public var caretPollMs: Int?
+    /// The ⌘C waits this long for the shortcut's held modifiers to lift (#3835).
+    public var modifierWaitMs: Int?
+    /// The app to read, usually the session's target; nil or 0: the app in front.
+    public var pid: Int?
 }
 
 public enum SelectionVia {
@@ -392,12 +429,15 @@ public enum SelectionVia {
 
 public struct SelectionResult: Codable, Sendable {
     public var text: String?
+    /// The JPEG from the image the copy fallback captured before restoring the old clipboard.
+    public var image: Data?
     public var via: String
     public var ms: Double
     public var steps: [String]?
 
-    public init(text: String?, via: String, ms: Double, steps: [String]) {
+    public init(text: String?, image: Data? = nil, via: String, ms: Double, steps: [String]) {
         self.text = text?.isEmpty == true ? nil : text
+        self.image = image
         self.via = via
         self.ms = ms
         self.steps = steps.isEmpty ? nil : steps
@@ -555,7 +595,7 @@ public struct BrowserURLResult: Codable, Sendable {
 // MARK: app.configure
 
 public struct AppConfigureParams: Codable, Sendable {
-    /// Bundle ids that get AXManualAccessibility as they come to the front
+    /// Bundle ids that get accessibility activation as they come to the front
     /// (the app's Chromium browsers), besides Electron apps; replaces the
     /// last list.
     public var manualAccessibility: [String]?
@@ -668,7 +708,12 @@ public struct ClipboardImageParams: Codable, Sendable {
 public struct ClipboardImageResult: Codable, Sendable {
     /// A JPEG; base64 on the wire. nil: the clipboard holds no picture to send.
     public var jpeg: Data?
-    public init(jpeg: Data? = nil) { self.jpeg = jpeg }
+    /// True only when a source byte or pixel limit rejected the picture.
+    public var tooLarge: Bool?
+    public init(jpeg: Data? = nil, tooLarge: Bool? = nil) {
+        self.jpeg = jpeg
+        self.tooLarge = tooLarge
+    }
 }
 
 // MARK: output.*
@@ -743,6 +788,16 @@ public struct OutputRecoverResult: Codable, Sendable, Equatable {
     public var restored: [OutputDevice]?
 }
 
+/// output.playing: whether a process other than the helper and the app
+/// (its cues) is in a call, with input and output running.
+public struct OutputPlayingResult: Codable, Sendable, Equatable {
+    public var others: Bool
+
+    public init(others: Bool) {
+        self.others = others
+    }
+}
+
 /// output.released: the helper gave its claims back itself.
 public struct OutputReleasedParams: Codable, Sendable {
     public var devices: [OutputDevice]?
@@ -766,7 +821,7 @@ public enum WireTypes {
     public static func params(_ method: String) -> (Codable & Sendable).Type? {
         switch method {
         case Method.hello: HelloParams.self
-        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus:
+        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus, Method.outputPlaying:
             Empty.self
         case Method.jobCancel: CancelParams.self
         case Method.permissionsRequest: PermissionsRequestParams.self
@@ -795,6 +850,8 @@ public enum WireTypes {
         case Method.speechPartial: SpeechPartialParams.self
         case Method.outputChanged: OutputState.self
         case Method.outputReleased: OutputReleasedParams.self
+        case Method.micWatch: MicWatchParams.self
+        case Method.micChanged: MicUsers.self
         case Method.captureStarted: CaptureStartedParams.self
         case Method.captureLevel: LevelParams.self
         case Method.capturePCM: PCMParams.self
@@ -834,6 +891,8 @@ public enum WireTypes {
         case Method.outputMute: OutputMuteResult.self
         case Method.outputRelease: OutputReleaseResult.self
         case Method.outputRecover: OutputRecoverResult.self
+        case Method.micWatch: MicUsers.self
+        case Method.outputPlaying: OutputPlayingResult.self
         case Method.speechRecognize: SpeechResult.self
         default: nil
         }

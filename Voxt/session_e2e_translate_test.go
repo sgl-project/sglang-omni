@@ -61,6 +61,49 @@ func TestTranslateSelectionEndToEnd(t *testing.T) {
 	}
 }
 
+// TestTranslateUnchangedAnswer: a Chinese-to-English request that gets the
+// Chinese source back twice fails instead of replacing the selection with it.
+func TestTranslateUnchangedAnswer(t *testing.T) {
+	const source = "我们周五发布"
+	chat := &fakeChat{text: source}
+	set, keys, _ := fileSetup(t, "unused", chat)
+	ev := script(t, hotkeyLine(0, "translate/0", proto.PhaseTrigger))
+	a := newSessionApp(t, helpertest.Opt("selection", source)+","+ev, func(s *settings.Settings) {
+		set(s)
+		s.Features.Translate.Target = "en"
+	}, keys)
+	a.pump("the end", func() bool { return a.sess.State.Ended() })
+	if a.sess.State != session.Failed || a.sess.Result != "" || a.sess.Inserted || a.sess.Problem == nil || a.sess.Problem.Code != session.ProblemLLM || !a.answer.open {
+		t.Fatalf("end %+v, card %+v", a.sess, a.answer)
+	}
+	if pasted := a.pasted(); len(pasted) != 0 {
+		t.Errorf("pasted %+v", pasted)
+	}
+	reqs := chat.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("%d requests", len(reqs))
+	}
+	for i, req := range reqs {
+		msgs := chatMessages(req)
+		if !strings.Contains(msgs[0][1], "into English") || msgs[1][1] != "<input>\n"+source+"\n</input>" || i == 1 && !strings.Contains(msgs[0][1], "Strict:") {
+			t.Errorf("request %d: %q", i+1, msgs)
+		}
+	}
+	if entries := a.history(); len(entries) != 1 || entries[0].Status != store.StatusFailed || entries[0].SourceText != source {
+		t.Errorf("history %+v", entries)
+	}
+	card := a.cachedCard()
+	if len(card.Blocks) == 0 || card.Blocks[0].Text != "The language model did not translate the text. Try again." {
+		t.Errorf("failure text %+v", card.Blocks)
+	}
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
+	a.applyLocale()
+	card = a.cachedCard()
+	if len(card.Blocks) == 0 || card.Blocks[0].Text != "语言模型没有翻译这段文字，请重试。" {
+		t.Errorf("zh-Hans failure text %+v", card.Blocks)
+	}
+}
+
 // TestTranslateCopySelection: Accessibility shows no selection, ⌘C is
 // allowed in Slack: the selection comes through the clipboard.
 func TestTranslateCopySelection(t *testing.T) {
@@ -122,7 +165,7 @@ func TestTranslateSpeechCard(t *testing.T) {
 	chat.mu.Unlock()
 	a.retryAnswer("ja")
 	a.pump("the second session", func() bool { return a.sess.ID != first && a.sess.State == session.Composing })
-	if v := a.cardNow(); a.ov.mode != ovAnswer || !v.busy || v.text != "See you on Thursday." || v.lang != "ja" || v.canInsert || v.canLang || !v.canCopy {
+	if v := a.cachedCard(); a.ov.mode != ovAnswer || !v.Busy || cardTextForTest(v) != "See you on Thursday." || v.Language != "ja" || v.CanInsert || v.CanLanguage || !v.CanCopy {
 		t.Errorf("on its way: %s %+v", a.ov.mode, v)
 	}
 	redoStreamed := false
@@ -145,7 +188,7 @@ func TestTranslateSpeechCard(t *testing.T) {
 	if msgs := chatMessages(chat.requests()[1]); !strings.Contains(msgs[0][1], "翻译成日语") || msgs[1][1] != "<input>\n周四见\n</input>" {
 		t.Errorf("second request %q", msgs)
 	}
-	if es := a.history(); len(es) != 2 || es[0].TargetLang != "ja" || es[0].Delivery != "card" {
+	if es := a.history(); len(es) != 2 || es[0].TargetLang != "ja" || es[0].Delivery != "card" || es[0].Kind != store.KindTranslate || es[1].Kind != store.KindTranslate {
 		t.Errorf("history %+v", es)
 	}
 	// A language that fails: the card stays as it was, and says so.
@@ -216,23 +259,50 @@ func TestTranslateContinue(t *testing.T) {
 	if a.sess.TargetLanguage != "zh-Hans" || !a.answer.open || a.answer.lang != "zh-Hans" {
 		t.Fatalf("end %+v, card %+v", a.sess, a.answer)
 	}
-	if v := a.cardNow(); !v.canFollowUp || !v.canLang {
+	if v := a.cachedCard(); !v.CanFollowUp || !v.CanLanguage {
 		t.Errorf("the card offers no Continue: %+v", v)
 	}
-	a.retryAnswer("ja")
+	a.chooseLanguage("ja")
 	a.pump("Japanese", func() bool { return a.answer.redo == "" && a.answer.lang == "ja" })
+	if got := a.prefs.Features.Translate.Target; got != "ja" {
+		t.Errorf("the language picked on the card is not kept as Translate's target: %q", got)
+	}
 	a.recordFollowUp(t, tr, "make it shorter")
 	msgs := chatMessages(chat.requests()[2])
 	if len(msgs) != 4 || !strings.Contains(msgs[1][1], "Japanese") || !strings.Contains(msgs[1][1], "<selected_text>\n"+src+"\n</selected_text>") ||
 		msgs[2] != [2]string{"assistant", "テストがまだ走っているので、リリースは金曜日に移ります。"} || msgs[3][1] != "<instruction>\nmake it shorter\n</instruction>" {
 		t.Errorf("follow-up messages %q", msgs)
 	}
-	if a.answer.text != "リリースは金曜日。" || len(a.answer.turns) != 2 || !a.cardNow().conversation {
+	if a.answer.text != "リリースは金曜日。" || len(a.answer.turns) != 2 || !a.cachedCard().Conversation {
 		t.Errorf("card %+v", a.answer)
 	}
 	a.insertAnswer()
 	a.pump("the insert", func() bool { return !a.answer.open })
 	if p := a.pasted(); len(p) != 1 || p[0].Text != "リリースは金曜日。" {
 		t.Errorf("pasted %+v", p)
+	}
+}
+
+// TestTranslateCardMainLanguageKeepsTarget: picking the main language on
+// a translation card does not make it Translate's target; as the target
+// it would leave text in the main language untranslated (Wall 101).
+func TestTranslateCardMainLanguageKeepsTarget(t *testing.T) {
+	const src = "Good morning, team."
+	chat := &fakeChat{texts: []string{"早上好，团队。"}}
+	set, keys, _ := fileSetup(t, "unused", chat)
+	ev := script(t, hotkeyLine(0, "translate/0", proto.PhaseTrigger))
+	a := newSessionApp(t, helpertest.Opt("selection", src)+","+ev, func(s *settings.Settings) {
+		set(s)
+		s.Features.Translate.ShowCard = true
+		s.General.MainLanguage = "zh"
+	}, keys)
+	a.pump("the end", func() bool { return a.sess.State.Ended() })
+	if !a.answer.open || a.answer.lang != "zh-Hans" {
+		t.Fatalf("end %+v, card %+v", a.sess, a.answer)
+	}
+	before := a.prefs.Features.Translate.Target
+	a.chooseLanguage("zh-Hans")
+	if got := a.prefs.Features.Translate.Target; got != before {
+		t.Errorf("picking the main language made it Translate's target: %q, was %q", got, before)
 	}
 }

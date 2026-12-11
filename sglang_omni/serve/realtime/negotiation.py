@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from pydantic import ValidationError
 
 from sglang_omni.serve.realtime.schema import (
+    DEFAULT_MAX_TAIL_UNITS,
     GrantedCapabilities,
     SessionConfiguration,
     SessionState,
@@ -41,6 +42,8 @@ def admission_fields(
         )
     else:
         pass
+    admission_config.pop("tools", None)
+    admission_config.pop("tool_choice", None)
     if capabilities.supports_instruction_updates:
         admission_config.pop("instructions", None)
     else:
@@ -97,6 +100,18 @@ class SessionNegotiation:
             raise ProtocolError("invalid_request", "model differs from deployment")
         elif candidate.get("type", "realtime") != "realtime":
             raise ProtocolError("invalid_request", "session type is unavailable")
+        elif any(
+            tool["name"] not in self.capabilities.function_names
+            for tool in candidate.get("tools", [])
+        ):
+            raise ProtocolError(
+                "not_applicable", "function is unavailable", "session.tools"
+            )
+        elif candidate.get("tool_choice", "auto") != "auto":
+            # note (cuzmi): The model alone decides when it calls a function, so a client can neither require a call nor rule one out.
+            raise ProtocolError(
+                "not_applicable", "tool choice is unavailable", "session.tool_choice"
+            )
         else:
             pass
         self.validate_audio(candidate)
@@ -165,6 +180,32 @@ class SessionNegotiation:
             and not self.capabilities.supports_realization_kv_reset
         ):
             raise ProtocolError("not_applicable", "Manual DiT reset is unavailable")
+        else:
+            pass
+        finish_mode = extension.get("finish_mode", "input_end")
+        if finish_mode == "natural" and not self.capabilities.supports_natural_finish:
+            raise ProtocolError(
+                "not_applicable",
+                "natural finish is unavailable",
+                "session.sglang.finish_mode",
+            )
+        elif "max_tail_units" in extension and finish_mode != "natural":
+            raise ProtocolError(
+                "invalid_request",
+                "max_tail_units requires natural finish",
+                "session.sglang.max_tail_units",
+            )
+        else:
+            pass
+        if (
+            extension.get("priority_output_control", False)
+            and not self.capabilities.supports_priority_output_control
+        ):
+            raise ProtocolError(
+                "not_applicable",
+                "priority output control is unavailable",
+                "session.sglang.priority_output_control",
+            )
         else:
             pass
         unsupported_sampling = set(extension.get("sampling", {})) - set(
@@ -275,6 +316,15 @@ class SessionNegotiation:
         else:
             pass
         granted["microturn_ms"] = None
+        if self.capabilities.supports_natural_finish:
+            extension = candidate.setdefault("sglang", {})
+            extension.setdefault("finish_mode", "input_end")
+            if extension["finish_mode"] == "natural":
+                extension.setdefault("max_tail_units", DEFAULT_MAX_TAIL_UNITS)
+            else:
+                pass
+        else:
+            pass
         if granted_modalities != requested_modalities:
             granted["rejections"].append(
                 dict(

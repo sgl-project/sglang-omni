@@ -604,7 +604,9 @@ def test_auto_backend_selects_available_flash_version(
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: capability)
     fa3_available = Mock(return_value=is_flash_available if version == 3 else False)
     fa4_available = Mock(return_value=is_flash_available)
-    monkeypatch.setattr(attention_impl, "_is_fa3_supported", fa3_available)
+    monkeypatch.setattr(
+        attention_impl.current_platform, "supports_paged_fa3", fa3_available
+    )
     monkeypatch.setattr(
         attention_impl, "is_flash_attention_v4_available", fa4_available
     )
@@ -624,13 +626,12 @@ def test_auto_backend_selects_available_flash_version(
             if is_flash_available
             else f"SGLang packed FlashAttention (FA{version}) is unavailable"
         )
-        selected, unused = (
-            (fa3_available, fa4_available)
-            if version == 3
-            else (fa4_available, fa3_available)
-        )
-        selected.assert_called_once_with()
-        unused.assert_not_called()
+        if version == 3:
+            fa3_available.assert_called_once_with(torch.device("cuda"))
+            fa4_available.assert_not_called()
+        else:
+            fa4_available.assert_called_once_with()
+            fa3_available.assert_not_called()
     finally:
         attention_impl.packed_flash_version.cache_clear()
 

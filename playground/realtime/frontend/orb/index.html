@@ -70,6 +70,7 @@
     .stage { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 8px 16px; min-height: 0; }
     .orb { position: relative; width: min(58vw, 38dvh, 280px); aspect-ratio: 1; border: 0; padding: 0; background: none; cursor: pointer; border-radius: 50%; }
     .orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .skeleton-view { flex: none; width: min(92vw, 640px, 60dvh); aspect-ratio: 1; pointer-events: none; }
     /* CSS fallback when WebGL is unavailable. */
     .orb::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: linear-gradient(180deg, #edf3f0 0 45%, #74b3ab 60%, #3f7f7e 100%); }
     .orb.has-gl::before { display: none; }
@@ -78,6 +79,7 @@
       width: min(560px, 100%); min-height: 3.3em; margin: -12px 0 0; color: var(--text); font-size: 1.05rem; line-height: 1.65; text-align: center;
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; transition: opacity 500ms ease;
     }
+    .caption[data-follow="true"] { display: block; max-height: 3.3em; }
     .caption[data-fade="true"] { opacity: .3; }
     .warning {
       position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: min(520px, calc(100% - 32px));
@@ -180,6 +182,7 @@
       <video id="cameraPreview" muted playsinline autoplay aria-label="Camera preview"></video>
       <span id="frameCount"></span>
     </div>
+    <canvas id="skeletonView" class="skeleton-view" width="640" height="640" aria-label="Body motion" hidden></canvas>
     <button id="orb" class="orb" type="button" aria-label="Start conversation">
       <canvas id="orbCanvas" aria-hidden="true"></canvas>
     </button>
@@ -235,6 +238,8 @@
         <select id="setTurnType" aria-label="Turn detection"></select>
         <label id="silenceRow" class="field inline"><span>Silence that ends a turn (ms)</span><input id="setSilence" type="number" step="10" min="0" placeholder="default"></label>
         <label id="eagernessRow" class="field inline"><span>Eagerness</span><select id="setEagerness"><option value="">Deployment default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+        <label class="field inline"><span>Speech threshold (0 to 1)</span><input id="setThreshold" type="number" step="0.05" min="0" max="1" placeholder="default" aria-describedby="thresholdHint"></label>
+        <span id="thresholdHint" class="hint">Higher ignores more background sound.</span>
       </div>
       <details id="advanced">
         <summary>Advanced</summary>

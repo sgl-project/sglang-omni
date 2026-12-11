@@ -12,12 +12,14 @@ package main
 // what happened to <report.json> and quits. With --update-beta on it takes
 // betas (mygo.Updater.SetPrereleases), as Beta updates does; without it,
 // as the app does by default: betas when the running version is one.
-// Release builds do not have it.
+// Releases do not have it; betas do (Voxt Release), so that the workflow
+// can let the previous beta update itself to the one it just published.
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"slices"
 	"time"
@@ -55,7 +57,27 @@ type updateCheckReport struct {
 	HelperPID    int    `json:"helperPID"`
 }
 
+type githubAPIAuth struct {
+	token string
+	next  http.RoundTripper
+}
+
+func (g githubAPIAuth) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "api.github.com" {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer "+g.token)
+	}
+	return g.next.RoundTrip(r)
+}
+
+func installGitHubAPIAuth() {
+	if token := os.Getenv("GH_TOKEN"); token != "" {
+		http.DefaultTransport = githubAPIAuth{token: token, next: http.DefaultTransport}
+	}
+}
+
 func runUpdateCheck(out string) {
+	installGitHubAPIAuth()
 	rep := updateCheckReport{Running: mygo.App.Version(), Enabled: mygo.Updater.Enabled()}
 	var beta settings.Updates
 	if v := argAfter("--update-beta"); v != "" {

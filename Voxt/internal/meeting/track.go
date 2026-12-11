@@ -11,12 +11,14 @@ import (
 )
 
 type track struct {
-	src        Source
-	job        string
-	audio      session.Audio
-	stopping   bool
-	transcribe *trackTranscriber
-	done       chan struct{} // closed once Record returned and its PCM is handled
+	src      Source
+	job      string
+	audio    session.Audio
+	stopping bool
+	done     chan struct{} // closed once Record returned, its PCM is handled and its transcriber finished
+	settled  chan struct{} // closed after the track's reconnect decision has settled
+	silero   bool          // its live recognition has Silero, which decides Quiet (noteSpeech)
+	floor    roomFloor     // Quiet without Silero (quiet.go), under Manager.mu
 }
 
 func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio) *StartError {
@@ -24,14 +26,19 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 		return &StartError{
 			Source:   src,
 			Err:      fmt.Errorf("meeting: no capture for %s", src),
-			Guidance: "meeting.system.unavailable",
+			Guidance: GuidanceSystem,
 		}
 	}
 	job := m.nextJob(src)
 	m.mu.Lock()
+	if m.timeline == nil { // the meeting ended while a reconnect waited for the lock
+		m.mu.Unlock()
+		return &StartError{Source: src, Err: fmt.Errorf("meeting: ended before %s reopened", src)}
+	}
 	m.timeline.Begin(src, job, m.timeline.Elapsed())
 	done := make(chan struct{})
-	m.tracks[src] = &track{src: src, job: job, audio: audio, done: done}
+	tr := &track{src: src, job: job, audio: audio, done: done, settled: make(chan struct{})}
+	m.tracks[src] = tr
 	m.mu.Unlock()
 
 	tx, err := m.newTrackTranscriber(ctx, src, job)
@@ -43,7 +50,8 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 	}
 	if tx != nil {
 		m.mu.Lock()
-		m.tracks[src].transcribe = tx
+		tr.silero = tx.silero
+		tx.owner = tr
 		m.mu.Unlock()
 	}
 
@@ -56,20 +64,20 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 	go func() {
 		defer close(pumped)
 		for {
-			data, ok := pcm.pop()
+			chunk, ok := pcm.pop()
 			if !ok {
 				return
 			}
-			_ = m.archive.Write(src, data)
 			m.mu.Lock()
-			var tr *trackTranscriber
-			if tx := m.tracks[src]; tx != nil {
-				tr = tx.transcribe
+			if m.tracks[src] == tr && m.archive != nil {
+				_ = m.archive.WriteAt(src, chunk.data, chunk.hostMS)
+				if tx != nil {
+					tx.noteArchive(len(chunk.data), m.archive.End(src))
+				}
 			}
-			runCtx := m.runCtx
 			m.mu.Unlock()
-			if tr != nil && runCtx != nil {
-				_ = tr.onPCM(runCtx, data)
+			if tx != nil {
+				_ = tx.onPCM(ctx, chunk.data)
 			}
 		}
 	}()
@@ -85,7 +93,7 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				if !m.timeline.acceptJob(src, ev.PCM.Job) {
 					return
 				}
-				pcm.push(ev.PCM.Data)
+				pcm.push(pcmChunk{data: ev.PCM.Data, hostMS: ev.PCM.HostMS})
 			}
 			if ev.Level != nil {
 				if !m.timeline.acceptJob(src, ev.Level.Job) {
@@ -101,33 +109,59 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				levels[src] = h[max(len(h)-session.Bars, 0):]
 				m.snap.Levels = levels
 				m.snap.Elapsed = m.timeline.Elapsed()
+				if tr := m.tracks[src]; tr != nil && !tr.silero && tr.floor.heard(m.snap.Elapsed, ev.Level.RMS) {
+					m.heard = m.snap.Elapsed // no Silero on this track: its level over the room's floor
+				}
+				m.snap.Quiet = max(m.snap.Elapsed-m.heard, 0)
 				m.mu.Unlock()
 				m.noteLevel(src, ev.Level.RMS)
 			}
 		})
-		pcm.close()
-		<-pumped
-		close(done)
 		if err != nil {
+			// A slow Final must not hide the capture error behind the startup timeout.
 			select {
 			case started <- err:
 			default:
 			}
 		}
+		pcm.close()
+		<-pumped
+		// Decided before the Final: a lost track must reconnect even when
+		// the streaming ASR connection hangs (wake from sleep, network loss).
 		m.mu.Lock()
-		tr := m.tracks[src]
-		intentional := tr != nil && tr.stopping
+		lost := m.tracks[src] == tr && !tr.stopping
 		m.mu.Unlock()
-		if !intentional {
+		if tx != nil {
+			finished := make(chan struct{})
+			go func() {
+				// The capture's original error takes precedence over a Final teardown error.
+				_ = tx.finish(context.Background())
+				close(finished)
+			}()
+			if lost {
+				select {
+				case <-finished:
+				case <-time.After(lostFinalWait): // the late Final is dropped once the new track is installed
+				}
+			} else {
+				<-finished
+			}
+		}
+		close(done)
+		m.mu.Lock()
+		reconnect := lost && m.tracks[src] == tr && !tr.stopping
+		m.mu.Unlock()
+		if reconnect {
 			m.handleTrackLost(ctx, src)
 		}
+		close(tr.settled)
 	}()
 	select {
 	case err := <-started:
 		if err != nil {
-			guidance := "meeting.mic.unavailable"
+			guidance := GuidanceMic
 			if src == SourceSystem {
-				guidance = "meeting.system.unavailable"
+				guidance = GuidanceSystem
 			}
 			return &StartError{Source: src, Err: err, Guidance: guidance}
 		}
@@ -139,17 +173,21 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 	}
 }
 
+// lostFinalWait bounds how long a lost track waits for its transcriber's
+// Final before it reconnects.
+var lostFinalWait = 5 * time.Second
+
 // stop ends the capture first, so the transcriber sees its last PCM
 // before it finishes.
 func (t *track) stop() {
-	_ = t.audio.Stop(context.Background(), t.job)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Teardown continues to the shared deadline even when the helper refuses Stop.
+	_ = t.audio.Stop(ctx, t.job)
 	select {
 	case <-t.done:
-	case <-time.After(5 * time.Second): // a helper that never answers Stop
-	}
-	if t.transcribe != nil {
-		_ = t.transcribe.finish(context.Background())
-		t.transcribe = nil
+	case <-ctx.Done(): // a helper that never answers Stop; its PCM pump may still be running
+		// shortcut: with the final pass off, a tail Final slower than this is lost (CHANGELOG #4409); wait for it there if users hit it.
 	}
 }
 
@@ -157,14 +195,20 @@ func (t *track) stop() {
 // goroutine; it never blocks push, as a dropped chunk is lost audio.
 type pcmQueue struct {
 	mu     sync.Mutex
-	chunks [][]byte
+	chunks []pcmChunk
 	closed bool
 	ready  chan struct{}
 }
 
 func newPCMQueue() *pcmQueue { return &pcmQueue{ready: make(chan struct{}, 1)} }
 
-func (q *pcmQueue) push(b []byte) {
+// pcmChunk is a capture.pcm frame's audio and capture time.
+type pcmChunk struct {
+	data   []byte
+	hostMS float64
+}
+
+func (q *pcmQueue) push(b pcmChunk) {
 	q.mu.Lock()
 	q.chunks = append(q.chunks, b)
 	q.mu.Unlock()
@@ -186,7 +230,7 @@ func (q *pcmQueue) wake() {
 }
 
 // pop waits for the next chunk; false once closed and drained.
-func (q *pcmQueue) pop() ([]byte, bool) {
+func (q *pcmQueue) pop() (pcmChunk, bool) {
 	for {
 		q.mu.Lock()
 		if len(q.chunks) > 0 {
@@ -198,7 +242,7 @@ func (q *pcmQueue) pop() ([]byte, bool) {
 		closed := q.closed
 		q.mu.Unlock()
 		if closed {
-			return nil, false
+			return pcmChunk{}, false
 		}
 		<-q.ready
 	}

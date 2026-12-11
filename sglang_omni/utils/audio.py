@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import io
 import logging
 import math
@@ -19,11 +20,7 @@ import torch
 import torchaudio
 import xxhash
 from numpy.typing import NDArray
-
-try:
-    from sglang._lazy_import import LazyImport
-except ModuleNotFoundError:  # SGLang 0.5.23
-    from sglang.utils import LazyImport
+from sglang import LazyImport
 
 current_platform: LazyImport = LazyImport("sglang_omni.platforms", "current_platform")
 
@@ -421,3 +418,12 @@ def audio_fingerprint(audio: NDArray[np.generic]) -> str:
 
 def audio_fingerprint_int(fingerprint: str) -> int:
     return int(fingerprint[:16], 16)
+
+
+def audio_item_identity(fingerprint: str) -> bytes:
+    """The 32-byte identity of one audio's multimodal item.
+
+    It comes from the waveform fingerprint alone, so an item built without features on an
+    encoder cache hit gets the placeholder ids of the item that filled the cache.
+    """
+    return hashlib.sha256(b"audio\0" + fingerprint.encode()).digest()

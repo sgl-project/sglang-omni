@@ -10,6 +10,7 @@ from typing import Callable
 
 import torch
 import torch.nn as nn
+from sglang.kernels.ops.attention.flash_attention_v3 import flash_attn_with_kvcache
 from torch import Tensor
 from torch.nn import functional as F
 from transformers import PreTrainedModel
@@ -142,6 +143,45 @@ def npu_kvcache_attention(
     return out
 
 
+def fa3_kvcache_attention(
+    *,
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    k: torch.Tensor | None,
+    v: torch.Tensor | None,
+    cache_seqlens: torch.Tensor | None,
+    causal: bool,
+    num_splits: int,
+) -> torch.Tensor:
+    """Append the new rows to the cache at each request's length, then attend with FA3."""
+    if k is None or v is None:
+        raise ValueError("FA3 Fast-AR attention requires k and v")
+    else:
+        pass
+    if cache_seqlens is None:
+        raise ValueError("FA3 Fast-AR attention requires cache_seqlens")
+    else:
+        pass
+    # note (ratish): this FA3 kernel cannot append; the rows go in at a tensor position, so
+    # one captured graph serves every codebook step.
+    new_length = k.shape[1]
+    positions = cache_seqlens.long().unsqueeze(1) + torch.arange(
+        new_length, device=k.device
+    )
+    index = positions.view(-1, new_length, 1, 1).expand_as(k)
+    k_cache.scatter_(1, index, k)
+    v_cache.scatter_(1, index, v)
+    return flash_attn_with_kvcache(
+        q=q,
+        k_cache=k_cache,
+        v_cache=v_cache,
+        cache_seqlens=cache_seqlens + new_length,
+        causal=causal,
+        num_splits=num_splits,
+    )
+
+
 def cuda_kvcache_attention(
     *,
     q: torch.Tensor,
@@ -161,9 +201,7 @@ def cuda_kvcache_attention(
     else:
         pass
     if fast_ar_uses_fa3(device_index):
-        from sgl_kernel.flash_attn import flash_attn_with_kvcache
-
-        return flash_attn_with_kvcache(
+        return fa3_kvcache_attention(
             q=q,
             k_cache=k_cache,
             v_cache=v_cache,
@@ -183,6 +221,33 @@ def cuda_kvcache_attention(
         v=v,
         causal=causal,
         cache_position=cache_position,
+    )
+
+
+def musa_kvcache_attention(
+    *,
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    k: torch.Tensor | None,
+    v: torch.Tensor | None,
+    cache_seqlens: torch.Tensor | None,
+    causal: bool,
+    num_splits: int,
+    cache_position: int,
+) -> torch.Tensor:
+    """Run Fast-AR attention with MATE's FA3 implementation on MUSA."""
+    from flash_attn_interface import flash_attn_with_kvcache
+
+    return flash_attn_with_kvcache(
+        q=q,
+        k_cache=k_cache,
+        v_cache=v_cache,
+        k=k,
+        v=v,
+        cache_seqlens=cache_seqlens,
+        causal=causal,
+        num_splits=num_splits,
     )
 
 
@@ -210,6 +275,20 @@ def flash_attn_kvcache_op(
             v=v,
             cache_position=cache_position,
         )
+    elif device_type == "musa":
+        output = musa_kvcache_attention(
+            q=q,
+            k_cache=k_cache,
+            v_cache=v_cache,
+            k=k,
+            v=v,
+            cache_seqlens=(
+                cache_seqlens.contiguous() if cache_seqlens is not None else None
+            ),
+            causal=causal,
+            num_splits=num_splits,
+            cache_position=cache_position,
+        )
     elif device_type == "cuda":
         output = cuda_kvcache_attention(
             q=q,
@@ -226,7 +305,7 @@ def flash_attn_kvcache_op(
         )
     else:
         raise RuntimeError(
-            "FishAudio S2-Pro Fast-AR attention supports CUDA and NPU, "
+            "FishAudio S2-Pro Fast-AR attention supports CUDA, NPU and MUSA, "
             f"but got device type {device_type!r}"
         )
     return output

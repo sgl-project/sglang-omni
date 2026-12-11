@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
+from sglang_omni.proto.session import ChunkPayload, OutputChunk
 from sglang_omni.proto.streams import VideoFrameFormat
 
 ResponseStatus = Literal["completed", "cancelled", "failed", "incomplete"]
@@ -16,6 +17,14 @@ class ResponseEvent:
 @dataclass(frozen=True)
 class ResponseStarted(ResponseEvent):
     pass
+
+
+PlaybackControlCommand = Literal["yield_output", "resume_output", "interrupt"]
+
+
+@dataclass(frozen=True)
+class PlaybackControl(ResponseEvent):
+    command: PlaybackControlCommand
 
 
 @dataclass(frozen=True)
@@ -75,6 +84,17 @@ class AudioFinished(ResponseEvent):
 
 
 @dataclass(frozen=True)
+class FunctionCallFinished(ResponseEvent):
+    """The response asks the client to run the function name with the JSON arguments and to answer under call_id; the response goes on while the call runs."""
+
+    item_id: str
+    output_index: int
+    call_id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True)
 class ResponseFinished(ResponseEvent):
     item_id: str
     text: str
@@ -107,6 +127,29 @@ class SpeechStopped:
 
 
 @dataclass(frozen=True)
+class PluginChunk:
+    """A published chunk of a plugin format, one the realtime protocol does not interpret, sent as the Session produced it."""
+
+    response_id: str | None
+    modality: str
+    format: str
+    t_start_ms: float
+    duration_ms: float
+    payload: ChunkPayload
+
+    @classmethod
+    def from_output(cls, output: OutputChunk, response_id: str | None) -> "PluginChunk":
+        return cls(
+            response_id=response_id,
+            modality=output.modality,
+            format=output.format,
+            t_start_ms=output.t_start_ms,
+            duration_ms=output.duration_ms,
+            payload=output.payload,
+        )
+
+
+@dataclass(frozen=True)
 class InputTranscription:
     """Transcript of the user's utterance item; is_final closes the item."""
 
@@ -117,6 +160,7 @@ class InputTranscription:
 
 OutputEvent = (
     ResponseStarted
+    | PlaybackControl
     | TextDelta
     | TextFinished
     | AudioDelta
@@ -125,9 +169,11 @@ OutputEvent = (
     | AudioFinished
     | VideoDelta
     | VideoFinished
+    | FunctionCallFinished
     | ResponseFinished
     | TurnFailure
     | SpeechStarted
     | SpeechStopped
+    | PluginChunk
     | InputTranscription
 )

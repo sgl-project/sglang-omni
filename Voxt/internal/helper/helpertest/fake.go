@@ -42,6 +42,8 @@ package helpertest
 //	mic=STATE        the Microphone: granted (default), denied, notDetermined, restricted;
 //	                 notDetermined becomes granted on permissions.request or capture.start
 //	deny-mic         mic=denied
+//	system-audio=S   what permissions.request {systemAudio}'s self-test finds:
+//	                 granted (default), denied, or empty as from an older helper
 //	untrusted        no Accessibility: the tap is not installed, textio fails
 //	trust-after=MS   with untrusted: Accessibility comes MS ms after the start
 //	                 (then the tap installs and hotkey.state is sent)
@@ -57,9 +59,12 @@ package helpertest
 //	press=ID         once the tap is installed, binding ID fires (a trigger, with Front)
 //	front=BUNDLE     the app in front (default com.tinyspeck.slackmacgap, Slack, pid 812)
 //	selection=TEXT   textio.selection reads TEXT through Accessibility
+//	                 (a TEXT of only whitespace or U+FFFC is not read, as in the helper)
 //	copy-selection=TEXT  textio.selection reads TEXT only with allowCopy (via copy)
 //	selection-file=PATH  textio.selection reads PATH's text at each call ("" or no
-//	                 file: nothing selected): the user selects something else
+//	                 file: nothing selected; only whitespace or U+FFFC: on to the
+//	                 copy, as selection=): the user selects something else
+//	selection-log=PATH   append each textio.selection's params to PATH (JSON lines)
 //	readonly[=BUNDLE]  textio.focus: the focused element is not editable (of BUNDLE only)
 //	focus=none       textio.focus: nothing is focused (Finder's desktop)
 //	focus=secure     textio.focus: a password field (AXSecureTextField)
@@ -88,11 +93,15 @@ package helpertest
 //	                 "hello from system dictation"), a word more for each speech.audio
 //	                 with audio (speech.partial), in SpeechLangs only; without it
 //	                 speech.* are method_not_found, as in an older helper
+//	speech-empty     speech.recognize hears nothing: no speech.partial, and its result
+//	                 is the empty text
 //	speech-perm=STATE  Speech Recognition, as mic=
 //	no-screen        no Screen Recording until permissions.request asks for it:
 //	                 screen.window fails with permission_denied (else it answers
 //	                 Shot(pid) for any pid but 0)
 //	clipboard-image  clipboard.image answers ClipImage (else no picture)
+//	clipboard-too-large  clipboard.image rejects the source as too large
+//	clipboard-error  clipboard.image fails
 //
 // A capture.start whose first device is "crash" exits 3 after its first
 // frame; one whose first device is "gone" fails with device_unavailable;
@@ -144,9 +153,9 @@ func Main() {
 // most tests have their own speech model.
 func Methods() []string { return slices.DeleteFunc(slices.Clone(proto.Requests), isSpeech) }
 
-// oldMethods are an older helper's (no-output): without output.*.
+// oldMethods are an older helper's (no-output): without output.* and mic.watch.
 func oldMethods() []string {
-	return slices.DeleteFunc(Methods(), func(m string) bool { return strings.HasPrefix(m, "output.") })
+	return slices.DeleteFunc(Methods(), func(m string) bool { return strings.HasPrefix(m, "output.") || m == proto.MethodMicWatch })
 }
 
 // Devices are the fake's audio inputs.
@@ -207,10 +216,14 @@ type fake struct {
 	speechPerm string
 	trusted    bool
 	screen     bool // Screen Recording
+	// sysAudio is the System Audio Recording self-test's answer (system-audio=).
+	sysAudio   string
 	bindings   int
 	installed  bool
 	scripted   bool // the events= script and press= ran
 	hkActive   bool
+	hkGen      int64                    // the hotkey.configure generation in effect
+	hkBindings []proto.HotkeyBinding    // its bindings
 	hkCancel   bool                     // hotkey.configure's cancel is set (the tap installs for it alone too)
 	manual     []string                 // app.configure's manualAccessibility
 	running    map[string]string        // capture jobs: their method (one of each at a time)
@@ -236,7 +249,7 @@ func Run(optString string) {
 			opts[k] = v
 		}
 	}
-	f := &fake{opts: opts, out: bufio.NewWriter(os.Stdout), start: time.Now(), mic: proto.PermGranted, speechPerm: proto.PermGranted, trusted: true, screen: true,
+	f := &fake{opts: opts, out: bufio.NewWriter(os.Stdout), start: time.Now(), mic: proto.PermGranted, speechPerm: proto.PermGranted, trusted: true, screen: true, sysAudio: proto.PermGranted,
 		running: map[string]string{}, cancel: map[string]bool{},
 		stop: map[string]chan struct{}{}, finished: map[string]chan struct{}{}, speech: map[string]*speechJob{}}
 	if v, ok := opts["mic"]; ok {
@@ -247,6 +260,9 @@ func Run(optString string) {
 	}
 	if f.has("no-screen") {
 		f.screen = false
+	}
+	if v, ok := opts["system-audio"]; ok {
+		f.sysAudio = v
 	}
 	if f.has("deny-mic") {
 		f.mic = proto.PermDenied
@@ -400,31 +416,7 @@ func (f *fake) serve(m proto.Message) {
 	case proto.MethodPermissionsStatus:
 		f.result(m.ID, f.permissions())
 	case proto.MethodPermissionsRequest:
-		var p proto.PermissionsRequestParams
-		m.DecodeParams(&p)
-		switch p.Permission {
-		case proto.PermissionMicrophone:
-			f.mu.Lock()
-			if f.mic == proto.PermNotDetermined {
-				f.mic = proto.PermGranted
-			}
-			f.mu.Unlock()
-		case proto.PermissionAccessibility, proto.PermissionSystemAudio:
-		case proto.PermissionScreenRecording:
-			f.mu.Lock()
-			f.screen = true
-			f.mu.Unlock()
-		case proto.PermissionSpeechRecognition:
-			f.mu.Lock()
-			if f.speechPerm == proto.PermNotDetermined {
-				f.speechPerm = proto.PermGranted
-			}
-			f.mu.Unlock()
-		default:
-			f.fail(m.ID, proto.CodeBadRequest, "Unknown permission %s", p.Permission)
-			return
-		}
-		f.result(m.ID, f.permissions())
+		f.requestPermission(m)
 	case proto.MethodCaptureDevices:
 		f.result(m.ID, proto.DevicesResult{Devices: Devices()})
 	case proto.MethodCaptureStart, proto.MethodCaptureSystem:
@@ -507,10 +499,15 @@ func (f *fake) serve(m proto.Message) {
 			f.result(m.ID, proto.ScreenWindowResult{JPEG: Shot(p.PID)})
 		}
 	case proto.MethodClipboardImage:
+		if f.has("clipboard-error") {
+			f.fail(m.ID, proto.CodeInternal, "clipboard.image failed")
+			return
+		}
 		var r proto.ClipboardImageResult
 		if f.has("clipboard-image") {
 			r.JPEG = ClipImage
 		}
+		r.TooLarge = f.has("clipboard-too-large")
 		f.result(m.ID, r)
 	case proto.MethodAppIcons:
 		var p proto.AppIconsParams
@@ -537,21 +534,15 @@ func (f *fake) serve(m proto.Message) {
 		default:
 			f.speechAudio(m)
 		}
-	case proto.MethodOutputWatch, proto.MethodOutputMute, proto.MethodOutputRelease, proto.MethodOutputRecover:
+	case proto.MethodOutputWatch, proto.MethodOutputMute, proto.MethodOutputRelease, proto.MethodOutputRecover, proto.MethodOutputPlaying:
 		if f.has("no-output") {
 			f.fail(m.ID, proto.CodeMethodNotFound, "Unknown method %s", m.Method)
 			return
 		}
 		f.output(m)
 	default:
-		f.fail(m.ID, proto.CodeMethodNotFound, "Unknown method %s", m.Method)
+		f.serveMic(m) // fake_mic.go: mic.watch, else method_not_found
 	}
-}
-
-func (f *fake) permissions() proto.PermissionsResult {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return proto.PermissionsResult{Microphone: f.mic, Accessibility: f.trusted, SpeechRecognition: f.speechPerm, ScreenRecording: f.screen}
 }
 
 func (f *fake) handleHello(m proto.Message) {

@@ -4,7 +4,7 @@ Duo consumes video and speech, produces Intent hidden states with Qwen3-VL, and 
 
 ## Dependencies and checkpoints
 
-Use the [Duo Diffusion branch](https://github.com/Anmuliar/sglang/tree/duo-0.5.23), based on the SGLang 0.5.23 release required by this Omni branch. Install both in the same environment. An unmodified SGLang wheel does not include these components. This split retains the validated Omni baseline while moving DiT, physical KV, sampling, and Codec execution into SGLang multimodal_gen; Qwen/H50, realtime sessions, and reset policy remain in Omni. Use a dedicated environment and verify both import paths before serving.
+Use the [Duo Diffusion branch](https://github.com/Anmuliar/sglang/tree/duo-1.0.0), based on the SGLang 1.0.0 release required by this Omni branch. Install both in the same environment. An unmodified SGLang wheel does not include these components. This split retains the validated Omni baseline while moving DiT, physical KV, sampling, and Codec execution into SGLang multimodal_gen; Qwen/H50, realtime sessions, and reset policy remain in Omni. Use a dedicated environment and verify both import paths before serving.
 
 The model-specific tokenizer protocol, checkpoint reader, and causal sampler are provided by the Duo model sources. Obtain the matching Duo inference source bundle from [Duo](https://github.com/inclusionAI/Duo), then set `DUO_MODEL_SOURCE` to the directory containing `torchtitan`, `data`, and `tools/ckpt_to_oss/duo_protocol.py`. For the Duo inference release layout this is `third_party/duo`. Use the model-provider revision matching the checkpoint; this is a model dependency, not a dependency on vLLM.
 
@@ -12,10 +12,10 @@ The model-specific tokenizer protocol, checkpoint reader, and causal sampler are
 export DUO_MODEL_SOURCE=/path/to/Duo/third_party/duo
 export PYTHONPATH="$PWD:$DUO_MODEL_SOURCE${PYTHONPATH:+:$PYTHONPATH}"
 export TORCHTITAN_LIVE=1
-git clone --branch duo-0.5.23 https://github.com/Anmuliar/sglang.git ../sglang-duo
+git clone --branch duo-1.0.0 https://github.com/Anmuliar/sglang.git ../sglang-duo
 export SGLANG_SOURCE="$(cd ../sglang-duo && pwd)"
-git -C "$SGLANG_SOURCE" checkout --detach d13d06c684ae08c1f82a95028d1db9c61e3c28e7
-SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SGLANG=0.5.23+duo pip install -e "$SGLANG_SOURCE/python[diffusion]"
+git -C "$SGLANG_SOURCE" checkout --detach a836d4eb4523079e137509b7ae6f131a156d9561
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SGLANG=1.0.0+duo pip install -e "$SGLANG_SOURCE/python[diffusion]"
 pip install -e . peft tyro
 export PYTHONPATH="$SGLANG_SOURCE/python:$PWD:$DUO_MODEL_SOURCE"
 python -c "from sglang.multimodal_gen.runtime.models.dits.duo import native_dcp; print(native_dcp.__file__)"
@@ -50,7 +50,7 @@ Start the registered pipeline with one command after preparing the weights. Qwen
 sgl-omni serve --model-path /models --enable-realtime --host 127.0.0.1 --port 18082
 ```
 
-Add `--realization-modelopt-checkpoint /models/Duo-1.0-distill-quant/realization` to use released FP8 Linear weights with direct kernels. The default attention precision is BF16. To enable short-query split-KV on the registered pipeline, supply `--realization-fp8-attention-calibration /path/to/attention-calibration-rank{rank}.pt --realization-short-query-split-kv true` with a calibration file matching the model and TP layout, and install the SM90 sgl-fa3 wheel described in the [runtime guide](https://github.com/Anmuliar/sglang/blob/d13d06c684ae08c1f82a95028d1db9c61e3c28e7/python/sglang/multimodal_gen/runtime/pipelines/duo/README.md). The standalone launcher takes `--realization-short-query-split-kv` as a flag. In the native FA3 path, parallel calibrated E4M3 regions with fewer than 64 query tokens and at least 8,192 key tokens use FA3's automatic split count. Longer media queries keep one split. The option defaults off because the different reduction order can change the generated sequence at a fixed seed.
+Add `--realization-modelopt-checkpoint /models/Duo-1.0-distill-quant/realization` to use released FP8 Linear weights with direct kernels. The default attention precision is BF16. To enable short-query split-KV on the registered pipeline, supply `--realization-fp8-attention-calibration /path/to/attention-calibration-rank{rank}.pt --realization-short-query-split-kv true` with a calibration file matching the model and TP layout, and install the SM90 sgl-fa3 wheel described in the [runtime guide](https://github.com/Anmuliar/sglang/blob/a836d4eb4523079e137509b7ae6f131a156d9561/python/sglang/multimodal_gen/runtime/pipelines/duo/README.md). The standalone launcher takes `--realization-short-query-split-kv` as a flag. In the native FA3 path, parallel calibrated E4M3 regions with fewer than 64 query tokens and at least 8,192 key tokens use FA3's automatic split count. Longer media queries keep one split. The option defaults off because the different reduction order can change the generated sequence at a fixed seed.
 
 ## Streaming and state
 

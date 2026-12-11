@@ -11,6 +11,7 @@ appctx settings
 appicons helper/proto
 asr core
 asr lang
+asr vad
 asr/aliyun asr
 asr/doubao asr
 asr/gemini asr
@@ -18,6 +19,7 @@ asr/mimo asr
 asr/openai asr
 asr/openai core
 compose lang
+compose snippet
 datadir store/sqlitestore
 deliver helper/proto
 dict store
@@ -35,6 +37,7 @@ historyapi store
 hotkey helper/proto
 hotkey settings
 llm core
+llm/llmtest llm
 local asr
 local llm
 local vad
@@ -44,6 +47,7 @@ meeting core
 meeting helper/proto
 meeting llm
 meeting local
+meeting lang
 meeting session
 meeting settings
 meeting store
@@ -69,8 +73,10 @@ session helper/proto
 session lang
 session llm
 session settings
+session snippet
 session store
 session vad
+snippet lang
 store/sqlitestore core
 store/sqlitestore store
 uitext appctx
@@ -87,7 +93,6 @@ uitext i18n
 uitext lang
 uitext llm
 uitext local
-uitext permission
 uitext session
 uitext settings
 uitext store

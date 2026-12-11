@@ -20,8 +20,6 @@ from sglang_omni.config import (
 from sglang_omni.config.session_audio import AudioSessionPipelineConfig, StageGroup
 from sglang_omni.models.qwen3_omni.session_node import SESSION_PORTS
 from sglang_omni.platforms import current_platform
-from sglang_omni.proto.session import GRAPH_INPUT
-from sglang_omni.proto.streams import IMAGE, SessionPorts
 from sglang_omni.serve.protocol import ChatCompletionRequest, ChatMessage
 from sglang_omni.serve.server_warmup import WARMUP_MAX_TOKENS, warmup_tone_wav_bytes
 from sglang_omni.utils.cpu import effective_cpu_count
@@ -616,6 +614,9 @@ class Qwen3OmniSessionPipelineConfig(AudioSessionPipelineConfig):
         "thinker": EngineStageConfig,
         "talker_ar": EngineStageConfig,
     }
+    realtime_deployment_factory: ClassVar[str] = (
+        "sglang_omni.models.qwen3_omni.realtime.build_realtime_deployment"
+    )
     max_sessions: int = Field(ge=1)
     # The audio the dialog holds for one user turn before speech.stopped or a commit ends it; a client that never ends a turn is cut here.
     max_utterance_seconds: float = Field(default=60, gt=0)
@@ -664,25 +665,6 @@ class Qwen3OmniSessionPipelineConfig(AudioSessionPipelineConfig):
             }
         else:
             return {"max_open_sessions": self.max_sessions}
-
-    def session_ports(self) -> SessionPorts:
-        ports = super().session_ports()
-        blind_readers = sorted(
-            name
-            for name, node in self.session_graph().nodes.items()
-            if node.edges().get(GRAPH_INPUT, frozenset()) is None
-            and (
-                self.node_ports(name, self.session_nodes[name]) is None
-                or IMAGE
-                not in self.node_ports(name, self.session_nodes[name]).input_modalities
-            )
-        )
-        if IMAGE in ports.input_modalities and blind_readers:
-            raise ValueError(
-                f"nodes {blind_readers} read every format of {GRAPH_INPUT!r}, including camera frames they cannot consume"
-            )
-        else:
-            return ports
 
 
 EntryClass = Qwen3OmniSpeechPipelineConfig
