@@ -14,7 +14,7 @@ from torch import nn
 
 from sglang_omni.models.dots_tts.compat import import_dots_tts
 from sglang_omni.utils.cuda_staging import PinnedTransferSlot
-from sglang_omni.utils.device import has_device_streams
+from sglang_omni.utils.device import supports_device_streams
 
 if TYPE_CHECKING:
     from dots_tts.modules.backbone.dit_inference import DiTSolver, DiTSolverState
@@ -573,7 +573,7 @@ class DotsTTSFlowHead(nn.Module):
                 .gt(float(eos_threshold))
                 .reshape(())
             )
-            if has_device_streams(eos_hit.device):
+            if supports_device_streams(eos_hit.device):
                 if self.eos_transfer_slot is None:
                     self.eos_transfer_slot = PinnedTransferSlot(
                         eos_hit.device,
@@ -638,7 +638,7 @@ class DotsTTSFlowHead(nn.Module):
         )
         if eos_hit is None:
             finished = False
-        elif has_device_streams(eos_hit.device):
+        elif supports_device_streams(eos_hit.device):
             transfer_slot = self.eos_transfer_slot
             assert transfer_slot is not None
             transfer_slot.synchronize()
@@ -768,13 +768,13 @@ class DotsTTSFlowHead(nn.Module):
         self.batched_eos_pending = 0
         self.batched_eos_host = None
         self.batched_eos_transfer_slot = None
-        if has_device_streams(device) and capacity > 0:
+        if supports_device_streams(device) and capacity > 0:
             self.ensure_batched_eos_capacity(capacity, device)
         else:
             pass
 
     def ensure_batched_eos_capacity(self, capacity: int, device: torch.device) -> None:
-        if not has_device_streams(device) or capacity <= 0:
+        if not supports_device_streams(device) or capacity <= 0:
             return
         else:
             pass
@@ -801,7 +801,7 @@ class DotsTTSFlowHead(nn.Module):
             return
         else:
             pass
-        if has_device_streams(eos_hits.device):
+        if supports_device_streams(eos_hits.device):
             self.ensure_batched_eos_capacity(n, eos_hits.device)
             transfer_slot = self.batched_eos_transfer_slot
             assert transfer_slot is not None
