@@ -75,6 +75,7 @@ from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import JsonObject, SessionConfiguration
 from sglang_omni.serve.realtime.session_bridge import SessionBridge, capabilities_of
 from sglang_omni.serve.realtime.types import (
+    MS_PER_SECOND,
     Capabilities,
     ContextLimitError,
     Envelope,
@@ -104,6 +105,13 @@ TEST_WAIT_TIMEOUT_SECONDS = 5.0
 ACTIVITY_LIMITS = RuntimeLimits(
     session_update_timeout_s=ACTIVITY_TIMEOUT_SECONDS,
     idle_timeout_s=ACTIVITY_TIMEOUT_SECONDS,
+)
+LISTENING_GRACE_SECONDS = 1.0
+LISTENING_IDLE_TIMEOUT_SECONDS = 3.0
+LISTENING_LIMITS = RuntimeLimits(
+    idle_timeout_s=LISTENING_IDLE_TIMEOUT_SECONDS,
+    is_listening_event_enabled=True,
+    listening_event_grace_s=LISTENING_GRACE_SECONDS,
 )
 
 
@@ -2382,3 +2390,182 @@ async def test_cancellation_during_connection_cleanup_preserves_its_origin(
             await session.run()
     assert runtime.state == "CLOSED"
     assert adapter.close_call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_listening_event_fires_once_after_drain_and_keeps_idle_deadline(
+    fake_clock: FakeClock,
+) -> None:
+    """The grace starts at drain, elapsed time starts at input end, and the signal leaves the idle deadline in place."""
+    adapter = GatedAdapter([])
+    async with open_runtime(adapter, LISTENING_LIMITS) as runtime:
+        async with sending_session(runtime, set()) as (transport, _):
+            await runtime.append(b"\1" * UNIT_BYTES, 0, None, "client_append_0")
+            await asyncio.wait_for(
+                adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            await runtime.end("client_end")
+            await fake_clock.advance(LISTENING_GRACE_SECONDS)
+            adapter.release.set()
+            drained = await transport.wait_for_event("sglang.input_audio.drained")
+            await fake_clock.advance(LISTENING_GRACE_SECONDS / 2)
+            assert all(
+                event["type"] != "sglang.turn.listening"
+                for event in transport.sent_events
+            )
+            await fake_clock.advance(LISTENING_GRACE_SECONDS / 2)
+            listening = await transport.wait_for_event("sglang.turn.listening")
+            assert listening["event_id"].startswith("evt_")
+            assert listening == {
+                "event_id": listening["event_id"],
+                "type": "sglang.turn.listening",
+                "accepted_end_ms": drained["accepted_end_ms"],
+                "consumed_ms": drained["consumed_ms"],
+                "since_end_ms": 2 * LISTENING_GRACE_SECONDS * MS_PER_SECOND,
+                "client_event_id": "client_end",
+            }
+            assert drained["consumed_ms"] == float(NATIVE_UNIT_MS)
+            await fake_clock.advance(
+                LISTENING_IDLE_TIMEOUT_SECONDS - LISTENING_GRACE_SECONDS
+            )
+            closed = await transport.wait_for_event("session.closed")
+            assert closed["reason"] == "idle_timeout"
+            assert [
+                event
+                for event in transport.sent_events
+                if event["type"] == "sglang.turn.listening"
+            ] == [listening]
+
+
+@pytest.mark.parametrize(
+    "starts_before_drain", [True, False], ids=["before-drain", "during-grace"]
+)
+@pytest.mark.asyncio
+async def test_a_started_response_suppresses_the_listening_event(
+    fake_clock: FakeClock,
+    starts_before_drain: bool,
+) -> None:
+    """A response that started at either side of drain still counts after it finishes."""
+    adapter = GatedAdapter([])
+    async with open_runtime(adapter, LISTENING_LIMITS) as runtime:
+        async with sending_session(runtime, set()) as (transport, _):
+            await runtime.append(b"\1" * UNIT_BYTES, 0, None, "client_append_0")
+            await asyncio.wait_for(
+                adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            assert adapter.output_sink is not None
+            if starts_before_drain:
+                await adapter.output_sink(ResponseStarted("response_0"))
+            else:
+                pass
+            await runtime.end("client_end")
+            adapter.release.set()
+            await transport.wait_for_event("sglang.input_audio.drained")
+            if not starts_before_drain:
+                await adapter.output_sink(ResponseStarted("response_0"))
+            else:
+                pass
+            await adapter.output_sink(
+                ResponseFinished("response_0", "item_0", "", False, "completed", "stop")
+            )
+            await transport.wait_for_event("response.done")
+            await fake_clock.advance(LISTENING_GRACE_SECONDS)
+            assert all(
+                event["type"] != "sglang.turn.listening"
+                for event in transport.sent_events
+            )
+
+
+@pytest.mark.asyncio
+async def test_listening_event_is_suppressed_as_soon_as_close_starts(
+    fake_clock: FakeClock,
+) -> None:
+    """A close waiting for a command lock must suppress the listening notification at its deadline."""
+    adapter = GatedAdapter([])
+    adapter.release.set()
+    async with open_runtime(adapter, LISTENING_LIMITS) as runtime:
+        async with sending_session(runtime, set()) as (transport, _):
+            await runtime.end("client_end")
+            await transport.wait_for_event("sglang.input_audio.drained")
+            async with runtime.command_lock:
+                close_task = asyncio.create_task(runtime.close("client_closed"))
+                await fake_clock.advance(0)
+                await fake_clock.advance(LISTENING_GRACE_SECONDS)
+            await close_task
+            await transport.wait_for_event("session.closed")
+            assert all(
+                event["type"] != "sglang.turn.listening"
+                for event in transport.sent_events
+            )
+
+
+@pytest.mark.asyncio
+async def test_natural_tail_can_start_a_reply_after_the_listening_event(
+    fake_clock: FakeClock,
+) -> None:
+    """A tail that is still running at the grace deadline can start a response after the listening notification."""
+    adapter = GatedNaturalTailAdapter()
+    adapter.release.set()
+    async with open_runtime(
+        adapter,
+        LISTENING_LIMITS,
+        capabilities=Capabilities(supports_natural_finish=True),
+        config={"sglang": {"finish_mode": "natural", "max_tail_units": 3}},
+    ) as runtime:
+        async with sending_session(runtime, set()) as (transport, _):
+            await runtime.append(b"\1" * UNIT_BYTES, 0, None, "client_append")
+            await runtime.end("client_end")
+            await asyncio.wait_for(
+                adapter.tail_started.wait(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            await transport.wait_for_event("sglang.input_audio.drained")
+            await fake_clock.advance(LISTENING_GRACE_SECONDS)
+            await transport.wait_for_event("sglang.turn.listening")
+            assert adapter.output_sink is not None
+            await adapter.output_sink(ResponseStarted("tail_response"))
+            created = await transport.wait_for_event("response.created")
+            assert created["response"]["id"] == "tail_response"
+            adapter.release_tail.set()
+
+
+@pytest.mark.asyncio
+async def test_listening_event_is_off_by_default(fake_clock: FakeClock) -> None:
+    """The default session keeps its existing granted limits and stays silent after drain."""
+    adapter = GatedAdapter([])
+    adapter.release.set()
+    async with open_runtime(adapter) as runtime:
+        async with sending_session(runtime, set()) as (transport, _):
+            updated = await transport.wait_for_event("session.updated")
+            limits = updated["session"]["sglang"]["granted"]["limits"]
+            assert "is_listening_event_enabled" not in limits
+            assert "listening_event_grace_s" not in limits
+            await runtime.end("client_end")
+            await transport.wait_for_event("sglang.input_audio.drained")
+            await fake_clock.advance(LISTENING_GRACE_SECONDS * 2)
+            assert all(
+                event["type"] != "sglang.turn.listening"
+                for event in transport.sent_events
+            )
+
+
+@pytest.mark.asyncio
+async def test_listening_event_overflow_closes_with_the_output_budget_error(
+    fake_clock: FakeClock,
+) -> None:
+    """A full output queue at the grace deadline used to lose the event and leave the session open."""
+    adapter = GatedAdapter([])
+    adapter.release.set()
+    queued_event_count = 8
+    limits = replace(
+        LISTENING_LIMITS, max_output_bytes=queued_event_count * ENVELOPE_BYTES
+    )
+    async with open_runtime(adapter, limits) as runtime:
+        await runtime.end("client_end")
+        await receive_until(runtime, Drained)
+        for index in range(queued_event_count):
+            await runtime.update({}, f"client_update_{index}")
+        await fake_clock.advance(LISTENING_GRACE_SECONDS)
+        assert closing_failure(await receive_until(runtime, Closed)) == (
+            "output_budget_exhausted",
+            "output_budget_exhausted",
+        )

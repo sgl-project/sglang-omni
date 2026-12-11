@@ -25,6 +25,9 @@ DEFAULT_MAX_CHUNK_BYTES = 1024 * 1024
 DEFAULT_OPERATION_TIMEOUT_S = 30.0
 DEFAULT_IDLE_TIMEOUT_S = 300.0
 DEFAULT_SESSION_UPDATE_TIMEOUT_S = 60.0
+DEFAULT_LISTENING_EVENT_ENABLED = False
+# note (izhl): Most replies observed in field runs started within one second of drain.
+DEFAULT_LISTENING_EVENT_GRACE_S = 1.0
 DEFAULT_MAX_OUTPUT_LEAD_MS = 1000.0
 # Note (Junnan Li): Msgpack bin headers grow by 1 byte at 256 bytes and 3 bytes at 65536.
 MSGPACK_BIN8_LIMIT = 256

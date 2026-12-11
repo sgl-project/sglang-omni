@@ -521,6 +521,8 @@ Clients connect to `/v1/realtime` over WebSocket. They send 16 kHz mono PCM16 au
 2. Send audio with `input_audio_buffer.append` at the pace it is captured; replies arrive while you send.
 3. When the audio ends, send `sglang.input_audio.end`, wait for `sglang.input_audio.drained`, then send `session.close`. With MiniCPM-o natural finish, follow [Let MiniCPM-o finish a reply](#let-minicpm-o-finish-a-reply) before closing.
 
+After `sglang.input_audio.drained`, a server configured to emit `sglang.turn.listening` can report that the session has yet to start its first response. A reply can still begin later, including while MiniCPM-o processes its natural-finish tail. The listening event leaves the idle deadline in place.
+
 When the session ends, the server closes the WebSocket with one of these codes:
 
 | Close code | Meaning | Close reason |
@@ -533,6 +535,8 @@ When the session ends, the server closes the WebSocket with one of these codes:
 The server closes a session with `session_capacity_exhausted` when its next unit does not fit: the KV cache shared by all sessions, after what the sessions in flight have reserved, or the request slots have no room for it. This depends on the load, not on the session, so a new session may succeed once other sessions finish.
 
 If a session has no input and no output for `realtime_idle_timeout_s`, the server closes it with `idle_timeout`. The pipeline configuration defaults to 300 seconds for native sessions and 6 hours for audio Session graphs, including the streaming cascade. WebSocket pings do not count as activity. Set `realtime_idle_timeout_s` in the pipeline YAML or override it with `--realtime-idle-timeout-s`. The server also waits for the first `session.update` up to `realtime_session_update_timeout_s` (default 60 seconds), which can be overridden with `--realtime-session-update-timeout-s`.
+
+Set `realtime_listening_event_enabled: true` in the pipeline YAML or pass `--realtime-listening-event-enabled` to enable the event. Use `--no-realtime-listening-event` to disable it for a launch. An open session that has never started a response emits the event once after `realtime_listening_event_grace_s` seconds from drain (default 1, CLI override `--realtime-listening-event-grace-s`). The event repeats the drain's `accepted_end_ms` and `consumed_ms`, echoes the input end's `client_event_id`, and reports elapsed time from input end in `since_end_ms`.
 
 For a Python client, see `warmup` in `playground/realtime/app.py`.
 

@@ -212,7 +212,7 @@ class GrantedCapabilities(TypedDict, total=False):
     skips_screen_blocks: bool
     voices: list[str]
     plugin_output_ports: list[PluginPortDict]
-    limits: dict[str, int | float]
+    limits: dict[str, int | float | bool]
     rejections: list[Rejection]
 
 

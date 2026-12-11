@@ -1,7 +1,7 @@
 """Validate and negotiate realtime session configuration."""
 
 import copy
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 from pydantic import ValidationError
 
@@ -274,7 +274,7 @@ class SessionNegotiation:
         granted.update(
             {
                 "output_modalities": granted_modalities,
-                "limits": asdict(self.limits),
+                "limits": self.limits.granted_limits(),
                 "rejections": [],
             }
         )

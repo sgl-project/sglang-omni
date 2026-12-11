@@ -40,6 +40,7 @@ from sglang_omni.serve.realtime.control import (
     Ended,
     Failure,
     ImageAccepted,
+    Listening,
     UnitCompleted,
     Updated,
 )
@@ -47,6 +48,7 @@ from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     OutputEvent,
     PlaybackControl,
+    ResponseStarted,
     ResponseStatus,
     TurnFailure,
 )
@@ -59,6 +61,7 @@ from sglang_omni.serve.realtime.schema import (
 )
 from sglang_omni.serve.realtime.task_cleanup import cancel_local_tasks
 from sglang_omni.serve.realtime.types import (
+    MS_PER_SECOND,
     PCM16_BYTES_PER_SAMPLE,
     AdapterFactory,
     Capabilities,
@@ -118,6 +121,8 @@ class SessionRuntime:
         self.cleared_unit_receipt: Unit | None = None
         self.is_input_ended = False
         self.end_event_id: str | None = None
+        self.input_ended_at_seconds: float | None = None
+        self.has_started_response: bool = False
         self.command_lock = asyncio.Lock()
         self.input_ready = asyncio.Event()
         self.last_activity_seconds: float = time.monotonic()
@@ -127,6 +132,7 @@ class SessionRuntime:
         self.output_buffer = OutputBuffer(limits)
         self.pump_task: asyncio.Task[None] | None = None
         self.watchdog_task: asyncio.Task[None] | None = None
+        self.listening_task: asyncio.Task[None] | None = None
         self.close_task: asyncio.Task[None] | None = None
         self.closed_event: asyncio.Event = asyncio.Event()
         self.close_reason: str | None = None
@@ -210,6 +216,10 @@ class SessionRuntime:
         elif isinstance(event, TurnFailure):
             self.fail(event.message, event.code)
         else:
+            if isinstance(event, ResponseStarted):
+                self.has_started_response = True
+            else:
+                pass
             producing_unit = unit or self.processing_unit.get()
             modalities = (
                 producing_unit.output_modalities if producing_unit is not None else None
@@ -566,6 +576,7 @@ class SessionRuntime:
             else:
                 pass
             self.end_event_id = event_id
+            self.input_ended_at_seconds = time.monotonic()
             self.notify(
                 Ended(
                     self.capabilities.input_duration_ms(self.accepted_samples),
@@ -824,6 +835,17 @@ class SessionRuntime:
                             self.end_event_id,
                         )
                     )
+                    if (
+                        self.limits.is_listening_event_enabled
+                        and not self.has_started_response
+                    ):
+                        self.listening_task = asyncio.create_task(
+                            self.notify_listening_after_grace(
+                                time.monotonic() + self.limits.listening_event_grace_s
+                            )
+                        )
+                    else:
+                        pass
                     if is_natural_finish:
                         self.is_unit_in_flight = True
                         try:
@@ -860,6 +882,37 @@ class SessionRuntime:
                 exc_info=code == CLOSE_REASON_INTERNAL,
             )
             self.fail(str(exc), code)
+
+    async def notify_listening_after_grace(self, deadline_seconds: float) -> None:
+        """Report unanswered input once the drain grace period expires."""
+        while (remaining_seconds := deadline_seconds - time.monotonic()) > 0:
+            await asyncio.sleep(remaining_seconds)
+        if (
+            self.state != "OPEN"
+            or self.close_task is not None
+            or self.has_started_response
+        ):
+            return
+        else:
+            pass
+        assert self.end_event_id is not None
+        assert self.input_ended_at_seconds is not None
+        try:
+            self.notify(
+                Listening(
+                    accepted_end_ms=self.capabilities.input_duration_ms(
+                        self.accepted_samples
+                    ),
+                    consumed_ms=self.capabilities.input_duration_ms(
+                        self.consumed_samples
+                    ),
+                    since_end_ms=(time.monotonic() - self.input_ended_at_seconds)
+                    * MS_PER_SECOND,
+                    client_event_id=self.end_event_id,
+                )
+            )
+        except OutputBudgetError as exc:
+            self.fail(str(exc), CLOSE_REASON_OUTPUT_BUDGET_EXHAUSTED)
 
     async def watch_activity(self) -> None:
         # note (Haiyang Luo): OPEN has no wake-up event; cap waits at the idle timeout.
@@ -937,7 +990,8 @@ class SessionRuntime:
         finally:
             try:
                 await cancel_local_tasks(
-                    [self.pump_task, self.watchdog_task], self.limits.cleanup_timeout_s
+                    [self.pump_task, self.watchdog_task, self.listening_task],
+                    self.limits.cleanup_timeout_s,
                 )
             except Exception as exc:
                 cleanup_error = cleanup_error or exc

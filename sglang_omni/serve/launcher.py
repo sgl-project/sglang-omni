@@ -697,6 +697,8 @@ async def run_server(
     enable_realtime: bool = False,
     realtime_session_update_timeout_s: float | None = None,
     realtime_idle_timeout_s: float | None = None,
+    realtime_listening_event_enabled: bool | None = None,
+    realtime_listening_event_grace_s: float | None = None,
     allowed_local_media_path: str | None = None,
     allowed_media_domains: list[str] | None = None,
     tts_batch_max_items: int = DEFAULT_TTS_BATCH_MAX_ITEMS,
@@ -709,21 +711,21 @@ async def run_server(
     """
     export_media_policy(allowed_local_media_path, allowed_media_domains)
     deployment_factory = type(pipeline_config).realtime_deployment_factory
-    realtime_timeout_overrides_seconds = {
-        timeout_name: timeout_seconds
-        for timeout_name, timeout_seconds in (
+    realtime_limit_overrides: dict[str, float | bool] = {
+        limit_name: limit_value
+        for limit_name, limit_value in (
             ("session_update_timeout_s", realtime_session_update_timeout_s),
             ("idle_timeout_s", realtime_idle_timeout_s),
+            ("is_listening_event_enabled", realtime_listening_event_enabled),
+            ("listening_event_grace_s", realtime_listening_event_grace_s),
         )
-        if timeout_seconds is not None
+        if limit_value is not None
     }
     # note (Haiyang Luo): Validate overrides before starting any pipeline process.
-    RuntimeLimits(**realtime_timeout_overrides_seconds)
-    if realtime_timeout_overrides_seconds and (
-        not enable_realtime or deployment_factory is None
-    ):
+    RuntimeLimits(**realtime_limit_overrides)
+    if realtime_limit_overrides and (not enable_realtime or deployment_factory is None):
         raise ValueError(
-            "Realtime timeout overrides require --enable-realtime and a pipeline "
+            "Realtime limit overrides require --enable-realtime and a pipeline "
             "with a shared duplex realtime deployment"
         )
     else:
@@ -796,12 +798,12 @@ async def run_server(
                 realtime_deployment: RealtimeDeployment | None = import_string(
                     deployment_factory
                 )(client, pipeline_config)
-                if realtime_timeout_overrides_seconds:
+                if realtime_limit_overrides:
                     realtime_deployment = replace(
                         realtime_deployment,
                         limits=replace(
                             realtime_deployment.limits,
-                            **realtime_timeout_overrides_seconds,
+                            **realtime_limit_overrides,
                         ),
                     )
                 else:
@@ -1010,6 +1012,8 @@ def launch_server(
     enable_realtime: bool = False,
     realtime_session_update_timeout_s: float | None = None,
     realtime_idle_timeout_s: float | None = None,
+    realtime_listening_event_enabled: bool | None = None,
+    realtime_listening_event_grace_s: float | None = None,
     allowed_local_media_path: str | None = None,
     allowed_media_domains: list[str] | None = None,
     tts_batch_max_items: int = DEFAULT_TTS_BATCH_MAX_ITEMS,
@@ -1031,6 +1035,8 @@ def launch_server(
             endpoint (OpenAI Realtime API).
         realtime_session_update_timeout_s: Set the timeout for the first session.update, in seconds. To keep the pipeline configuration, use None.
         realtime_idle_timeout_s: Set the idle timeout for shared sessions, in seconds. To keep the pipeline configuration, use None.
+        realtime_listening_event_enabled: Emit sglang.turn.listening after input ends without a response. To keep the pipeline configuration, use None.
+        realtime_listening_event_grace_s: Seconds after drain without a started response before the listening event. To keep the pipeline configuration, use None.
         allowed_local_media_path: Directory that local media references in TTS
             requests must resolve inside. ``file://`` references are disabled
             when omitted; bare local paths remain allowed by default but are
@@ -1063,6 +1069,8 @@ def launch_server(
             enable_realtime=enable_realtime,
             realtime_session_update_timeout_s=realtime_session_update_timeout_s,
             realtime_idle_timeout_s=realtime_idle_timeout_s,
+            realtime_listening_event_enabled=realtime_listening_event_enabled,
+            realtime_listening_event_grace_s=realtime_listening_event_grace_s,
             allowed_local_media_path=allowed_local_media_path,
             allowed_media_domains=allowed_media_domains,
             tts_batch_max_items=tts_batch_max_items,

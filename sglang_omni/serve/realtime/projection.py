@@ -15,6 +15,7 @@ from sglang_omni.serve.realtime.control import (
     Ended,
     Failure,
     ImageAccepted,
+    Listening,
     UnitCompleted,
     Updated,
 )
@@ -136,6 +137,7 @@ class ServerEvent(TypedDict, total=False):
     accepted_end_ms: float
     discarded_ms: float
     consumed_ms: float
+    since_end_ms: float
     padding_ms: float
     tail_policy: TailPolicy
     text_end: int
@@ -391,6 +393,14 @@ def project_control(event: ControlEvent) -> ServerEvent:
             consumed_ms=event.consumed_ms,
             discarded_ms=event.discarded_ms,
             padding_ms=event.padding_ms,
+            client_event_id=event.client_event_id,
+        )
+    elif isinstance(event, Listening):
+        return dict(
+            type="sglang.turn.listening",
+            accepted_end_ms=event.accepted_end_ms,
+            consumed_ms=event.consumed_ms,
+            since_end_ms=event.since_end_ms,
             client_event_id=event.client_event_id,
         )
     else:

@@ -43,7 +43,11 @@ from sglang_omni.serve.realtime.types import Capabilities, RuntimeLimits
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.realtime_fakes import ScriptedAdapter
 
-TIMEOUT_FIELDS = ["realtime_session_update_timeout_s", "realtime_idle_timeout_s"]
+TIMEOUT_FIELDS = [
+    "realtime_session_update_timeout_s",
+    "realtime_idle_timeout_s",
+    "realtime_listening_event_grace_s",
+]
 INVALID_TIMEOUTS = ["0", "-1", "nan", "inf", "-inf"]
 
 
@@ -99,14 +103,26 @@ def invoke_serve(
 
 
 @pytest.mark.parametrize(
-    ("config_type", "pipeline_timeouts", "cli_timeouts", "expected_timeouts"),
+    (
+        "config_type",
+        "pipeline_settings",
+        "cli_options",
+        "expected_timeouts",
+        "listening_grace_seconds",
+    ),
     [
-        (DuplexPipelineConfig, {}, [], (60, 300)),
+        (DuplexPipelineConfig, {}, [], (60, 300), None),
         (
             DuplexPipelineConfig,
-            {"realtime_session_update_timeout_s": 15, "realtime_idle_timeout_s": 45},
+            {
+                "realtime_session_update_timeout_s": 15,
+                "realtime_idle_timeout_s": 45,
+                "realtime_listening_event_enabled": True,
+                "realtime_listening_event_grace_s": 4,
+            },
             [],
             (15, 45),
+            4,
         ),
         (
             DuplexPipelineConfig,
@@ -116,33 +132,45 @@ def invoke_serve(
                 "20",
                 "--realtime-idle-timeout-s",
                 "120",
+                "--realtime-listening-event-enabled",
+                "--realtime-listening-event-grace-s",
+                "2.5",
             ],
             (20, 120),
+            2.5,
         ),
         (
             DuplexPipelineConfig,
-            {"realtime_session_update_timeout_s": 15, "realtime_idle_timeout_s": 45},
-            ["--realtime-idle-timeout-s", "600"],
+            {
+                "realtime_session_update_timeout_s": 15,
+                "realtime_idle_timeout_s": 45,
+                "realtime_listening_event_enabled": True,
+            },
+            ["--realtime-idle-timeout-s", "600", "--no-realtime-listening-event"],
             (15, 600),
+            None,
         ),
         (
             DuplexPipelineConfig,
             {"realtime_session_update_timeout_s": 15, "realtime_idle_timeout_s": 45},
             ["--realtime-session-update-timeout-s", "20"],
             (20, 45),
+            None,
         ),
-        (StreamingCascadePipelineConfig, {}, [], (60, 21600)),
+        (StreamingCascadePipelineConfig, {}, [], (60, 21600), None),
         (
             StreamingCascadePipelineConfig,
             {"realtime_idle_timeout_s": 900},
             [],
             (60, 900),
+            None,
         ),
         (
             StreamingCascadePipelineConfig,
             {},
             ["--realtime-idle-timeout-s", "30"],
             (60, 30),
+            None,
         ),
     ],
 )
@@ -150,9 +178,10 @@ def test_timeout_configuration_reaches_served_capabilities(
     config_file: Path,
     cli_app: typer.Typer,
     config_type: type[PipelineConfig],
-    pipeline_timeouts: dict[str, float],
-    cli_timeouts: list[str],
+    pipeline_settings: dict[str, float | bool],
+    cli_options: list[str],
     expected_timeouts: tuple[float, float],
+    listening_grace_seconds: float | None,
 ) -> None:
     """The served limits must honor CLI, YAML and pipeline defaults in that order."""
     config_text = f"config_cls: {config_type.__name__}\nmodel_path: duplex-test\n"
@@ -165,8 +194,8 @@ def test_timeout_configuration_reaches_served_capabilities(
     else:
         pass
     config_text += "".join(
-        f"{field_name}: {timeout_seconds}\n"
-        for field_name, timeout_seconds in pipeline_timeouts.items()
+        f"{field_name}: {setting}\n"
+        for field_name, setting in pipeline_settings.items()
     )
     config_file.write_text(config_text)
     adapter = ScriptedAdapter()
@@ -182,7 +211,7 @@ def test_timeout_configuration_reaches_served_capabilities(
         limits=deployment_limits,
     )
     result, requested_launch = invoke_serve(
-        cli_app, config_file, ["--host", "127.0.0.1", "--port", "0", *cli_timeouts]
+        cli_app, config_file, ["--host", "127.0.0.1", "--port", "0", *cli_options]
     )
     assert result.exit_code == 0, result.output
 
@@ -196,6 +225,12 @@ def test_timeout_configuration_reaches_served_capabilities(
             limits["session_update_timeout_s"],
             limits["idle_timeout_s"],
         ) == expected_timeouts
+        if listening_grace_seconds is None:
+            assert "is_listening_event_enabled" not in limits
+            assert "listening_event_grace_s" not in limits
+        else:
+            assert limits["is_listening_event_enabled"] is True
+            assert limits["listening_event_grace_s"] == listening_grace_seconds
         assert limits["max_output_bytes"] == deployment_limits.max_output_bytes
         assert limits["cleanup_timeout_s"] == deployment_limits.cleanup_timeout_s
 
@@ -423,6 +458,12 @@ def test_pipeline_rejects_invalid_timeouts(
     )
     with pytest.raises(ValueError, match=field_name):
         ConfigManager.from_file(str(config_file))
+
+
+def test_false_is_not_a_positive_idle_timeout() -> None:
+    """A boolean used as a zero idle timeout must still fail validation."""
+    with pytest.raises(ValueError, match="finite and positive"):
+        RuntimeLimits(idle_timeout_s=False)
 
 
 def test_serving_timeouts_appear_in_cli_help(cli_app: typer.Typer) -> None:
