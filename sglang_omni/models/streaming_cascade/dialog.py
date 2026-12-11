@@ -20,11 +20,15 @@ from sglang_omni.models.streaming_cascade.base import (
     FunctionCall,
     StreamComponent,
     control_chunk,
+    early_transcript_withdrawn_chunk,
     messages_chunk,
+    prefetch_chunk,
 )
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     COMMIT,
+    EARLY_TRANSCRIPT,
+    EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MAX_HISTORY_CHARS,
     REPLY_DELIVERED,
@@ -152,6 +156,44 @@ def prompt_messages(messages: list[ChatMessage]) -> list[ChatMessage]:
     return prompt
 
 
+def joined_around(
+    messages: list[ChatMessage], empty_reply_index: int
+) -> list[ChatMessage]:
+    joined = ChatMessage(
+        role="user",
+        content=f"{messages[empty_reply_index - 1].content} {messages[empty_reply_index + 1].content}",
+        image_url=messages[empty_reply_index + 1].image_url
+        or messages[empty_reply_index - 1].image_url,
+    )
+    return [
+        *messages[: empty_reply_index - 1],
+        joined,
+        *messages[empty_reply_index + 2 :],
+    ]
+
+
+def image_url_of(chunk: TimedChunk) -> str | None:
+    image = chunk.payload.get("image")
+    if image is None:
+        return None
+    else:
+        # note (wenyao): The realtime protocol admits a camera frame only as JPEG or PNG.
+        media_type = "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
+        return f"data:{media_type};base64,{base64.b64encode(image).decode('ascii')}"
+
+
+def without_images(messages: list[ChatMessage]) -> list[ChatMessage]:
+    # note (wenyao): Only the newest user message keeps its frame: an older view of the camera answers nothing now, and every frame kept would go into each later prompt.
+    return [
+        (
+            message.model_copy(update={"image_url": None})
+            if message.image_url is not None
+            else message
+        )
+        for message in messages
+    ]
+
+
 def message_chars(message: ChatMessage) -> int:
     """The characters an entry adds to the prompt: its text and the arguments of its calls, which hold the text of a speech."""
     return len(message.content) + sum(
@@ -179,6 +221,13 @@ def tool_message(
         tool_call_id=tool_call_id,
         is_cut=is_cut,
     )
+
+
+@dataclass(frozen=True, kw_only=True)
+class UtterancePrompt:
+    messages_chunk: TimedChunk
+    empty_reply_index: int | None
+    remembered_language: str | None
 
 
 @dataclass(kw_only=True)
@@ -339,6 +388,7 @@ class Dialog(StreamComponent):
         self.reply_style_starts: list[tuple[int, str]] = []
         self.reply_turn = 0
         self.turns = 0
+        self.prefetched_turn: int | None = None
         # The speech the synthesizer holds: the TTS status of the Session, on while it is not None.
         self.speech: Speech | None = None
         # The latest turn the client was told about; a prompt after a speech stays unannounced until the model speaks.
@@ -380,6 +430,7 @@ class Dialog(StreamComponent):
             self.reply_style_starts = previous.reply_style_starts
             self.reply_turn = previous.reply_turn
             self.turns = previous.turns
+            self.prefetched_turn = previous.prefetched_turn
             self.speech = previous.speech
             self.announced_turn = previous.announced_turn
             self.should_follow_up = previous.should_follow_up
@@ -451,24 +502,35 @@ class Dialog(StreamComponent):
         assert self.emit is not None
         if chunk.format == TRANSCRIPT_FORMAT and chunk.payload["is_final"]:
             self.turns += 1
-            image = chunk.payload.get("image")
-            if image is not None:
-                # note (wenyao): The realtime protocol admits a camera frame only as JPEG or PNG.
-                media_type = (
-                    "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
-                )
-                image_url = f"data:{media_type};base64,{base64.b64encode(image).decode('ascii')}"
-            else:
-                image_url = None
             self.waiting.append(
                 (
                     self.turns,
                     str(chunk.payload["text"]).strip(),
                     chunk_language(chunk),
-                    image_url,
+                    image_url_of(chunk),
                 )
             )
             self.emit(control_chunk(TURN_QUEUED, turn=self.turns))
+        elif control_type(chunk) == EARLY_TRANSCRIPT:
+            text = str(chunk.payload["text"]).strip()
+            if (
+                self.can_start_reply
+                and not self.waiting
+                and text
+                and self.refusal(text) is None
+            ):
+                self.prefetched_turn = self.turns + 1
+                utterance = self.utterance_prompt(
+                    self.prefetched_turn,
+                    text,
+                    chunk_language(chunk),
+                    image_url_of(chunk),
+                )
+                self.emit(prefetch_chunk(utterance.messages_chunk))
+            else:
+                pass
+        elif control_type(chunk) == EARLY_TRANSCRIPT_WITHDRAWN:
+            self.emit(early_transcript_withdrawn_chunk())
         elif chunk.format == TEXT_DELTA and self.is_reply(chunk):
             style = chunk_style(chunk)
             if style is not None and (
@@ -847,19 +909,22 @@ class Dialog(StreamComponent):
             self.emit(control_chunk(TURN_INTERRUPTED, turn=turn))
         else:
             pass
+        # note (wenyao): The interrupt goes out of band and can reach the llm before the turn's prefetch, which no fence drops since it carries no turn; the withdrawal follows the prefetch on the ordered path and closes it in either order.
+        for output in self.prefetch_withdrawal(turn):
+            self.emit(output)
+
+    @property
+    def can_start_reply(self) -> bool:
+        # note (luojiaxuan): The next prompt shows the interrupted reply's cut, which has no bound until the graph reports the audio it delivered or a truncate arrives.
+        return self.reply is None and (
+            not self.awaits_delivery
+            or self.delivered_ms is not None
+            or self.heard_ms is not None
+        )
 
     def respond_to_waiting(self) -> None:
         assert self.emit is not None
-        # note (luojiaxuan): The next prompt shows the interrupted reply's cut, which has no bound until the graph reports the audio it delivered or a truncate arrives.
-        while (
-            self.reply is None
-            and self.waiting
-            and (
-                not self.awaits_delivery
-                or self.delivered_ms is not None
-                or self.heard_ms is not None
-            )
-        ):
+        while self.can_start_reply and self.waiting:
             for output in self.respond(*self.waiting.popleft()):
                 self.emit(output)
             if self.reply is not None and self.is_user_speaking:
@@ -932,81 +997,110 @@ class Dialog(StreamComponent):
 
     def join_around(self, index: int) -> None:
         """Drop the reply at index, which the history keeps nothing of, and join the user messages around it: nothing of the reply was heard, so the user kept talking, and an empty assistant entry would only show the model an empty answer to copy."""
-        self.messages[index - 1] = ChatMessage(
-            role="user",
-            content=f"{self.messages[index - 1].content} {self.messages[index + 1].content}",
-            image_url=self.messages[index + 1].image_url
-            or self.messages[index - 1].image_url,
-        )
-        del self.messages[index : index + 2]
+        self.messages = joined_around(self.messages, index)
         if self.truncatable is not None and self.truncatable[1] == index:
             self.truncatable = None
         else:
             pass
 
-    def respond(
+    def utterance_prompt(
         self, turn: int, text: str, language: str | None, image_url: str | None
-    ) -> list[TimedChunk]:
+    ) -> UtterancePrompt:
+        history = [
+            *self.messages,
+            ChatMessage(role="user", content=text, image_url=image_url),
+        ]
+        empty_reply_index = (
+            len(history) - 2
+            if history[-2].role == "assistant" and not history[-2].content
+            else None
+        )
+        if empty_reply_index is not None:
+            history = joined_around(history, empty_reply_index)
+        else:
+            pass
+        history = [*without_images(history[:-1]), history[-1]]
+        is_clear = (
+            len(CJK_CHAR.findall(text)) >= MIN_LANGUAGE_CJK_CHARS
+            or len(text.split()) >= MIN_LANGUAGE_WORDS
+        )
+        remembered_language = (
+            language if language is not None and is_clear else self.language
+        )
+        short_utterance_language = self.config.language or remembered_language
+        is_short_switch = (
+            not is_clear
+            and short_utterance_language is not None
+            and language != short_utterance_language
+            and (language is not None or bool(self.config.language))
+        )
+        prompt = prompt_messages(history)
+        if is_short_switch:
+            note = SHORT_UTTERANCE_NOTE.format(language=short_utterance_language)
+            prompt[-1] = prompt[-1].model_copy(
+                update={"content": f"{prompt[-1].content}\n\n[{note}]"}
+            )
+        else:
+            pass
+        if self.has_new_instructions and self.config.speech_tool is not None:
+            prompt[-1] = prompt[-1].model_copy(
+                update={
+                    "content": f"{prompt[-1].content}\n\n[{self.config.system_prompt}]"
+                }
+            )
+        else:
+            pass
+        return UtterancePrompt(
+            messages_chunk=messages_chunk(
+                prompt,
+                turn,
+                remembered_language if is_clear else short_utterance_language,
+                (None if self.config.speech_tool is None else SPEECH_TOOL_CHOICE),
+            ),
+            empty_reply_index=empty_reply_index,
+            remembered_language=remembered_language,
+        )
+
+    def refusal(self, text: str) -> str | None:
+        """Why respond refuses a transcript of this text, or None."""
         history_chars = sum(message_chars(message) for message in self.messages)
-        if not text:
-            return [control_chunk(TURN_EMPTY, turn=turn)]
-        elif len(text) > self.config.max_text_chars:
-            raise ValueError("transcript exceeds max_text_chars")
+        if len(text) > self.config.max_text_chars:
+            return "transcript exceeds max_text_chars"
         elif (
             history_chars + len(text) + self.config.max_text_chars
             > self.config.max_history_chars
         ):
-            raise ValueError(
-                "conversation exceeds max_history_chars; open a new session"
-            )
+            return "conversation exceeds max_history_chars; open a new session"
         else:
+            return None
+
+    def prefetch_withdrawal(self, turn: int) -> list[TimedChunk]:
+        return (
+            [early_transcript_withdrawn_chunk()] if self.prefetched_turn == turn else []
+        )
+
+    def respond(
+        self, turn: int, text: str, language: str | None, image_url: str | None
+    ) -> list[TimedChunk]:
+        refusal = self.refusal(text)
+        if not text:
+            return [
+                control_chunk(TURN_EMPTY, turn=turn),
+                *self.prefetch_withdrawal(turn),
+            ]
+        elif refusal is not None:
+            raise ValueError(refusal)
+        else:
+            utterance = self.utterance_prompt(turn, text, language, image_url)
             self.messages.append(
                 ChatMessage(role="user", content=text, image_url=image_url)
             )
-            if self.messages[-2].role == "assistant" and not self.messages[-2].content:
-                self.join_around(len(self.messages) - 2)
+            if utterance.empty_reply_index is not None:
+                self.join_around(utterance.empty_reply_index)
             else:
                 pass
-            # note (wenyao): Only the newest user message keeps its frame: an older view of the camera answers nothing now, and every frame kept would go into each later prompt.
-            for index, message in enumerate(self.messages[:-1]):
-                if message.image_url is not None:
-                    self.messages[index] = message.model_copy(
-                        update={"image_url": None}
-                    )
-                else:
-                    pass
-            is_clear = (
-                len(CJK_CHAR.findall(text)) >= MIN_LANGUAGE_CJK_CHARS
-                or len(text.split()) >= MIN_LANGUAGE_WORDS
-            )
-            if language is not None and is_clear:
-                self.language = language
-            else:
-                pass
-            short_utterance_language = self.config.language or self.language
-            is_short_switch = (
-                not is_clear
-                and short_utterance_language is not None
-                and language != short_utterance_language
-                and (language is not None or bool(self.config.language))
-            )
-            prompt = prompt_messages(self.messages)
-            if is_short_switch:
-                note = SHORT_UTTERANCE_NOTE.format(language=short_utterance_language)
-                prompt[-1] = prompt[-1].model_copy(
-                    update={"content": f"{prompt[-1].content}\n\n[{note}]"}
-                )
-            else:
-                pass
-            reply_language = self.language if is_clear else short_utterance_language
-            if self.has_new_instructions and self.config.speech_tool is not None:
-                prompt[-1] = prompt[-1].model_copy(
-                    update={
-                        "content": f"{prompt[-1].content}\n\n[{self.config.system_prompt}]"
-                    }
-                )
-            else:
-                pass
+            self.messages = [*without_images(self.messages[:-1]), self.messages[-1]]
+            self.language = utterance.remembered_language
             self.has_new_instructions = False
             self.reply = []
             self.reply_style_starts = []
@@ -1016,12 +1110,4 @@ class Dialog(StreamComponent):
             self.should_follow_up = False
             self.inference_count = 1
             self.text_reader = None
-            return [
-                control_chunk(TURN_STARTED, turn=turn),
-                messages_chunk(
-                    prompt,
-                    turn,
-                    reply_language,
-                    (None if self.config.speech_tool is None else SPEECH_TOOL_CHOICE),
-                ),
-            ]
+            return [control_chunk(TURN_STARTED, turn=turn), utterance.messages_chunk]

@@ -18,11 +18,16 @@ from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
     CONTROL,
+    EARLY_TRANSCRIPT,
+    EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MESSAGES,
+    PAUSE_COMPLETE,
     PCM16,
     PCM_F32,
+    PREFETCH,
     SESSION_CONTROL,
+    SESSION_CONTROL_INTERNAL,
     TEXT,
     TEXT_DELTA,
     TRANSCRIPT,
@@ -162,6 +167,58 @@ def transcript_chunk(
     )
 
 
+def early_transcript_chunk(
+    text: str, language: str | None = None, image: bytes | None = None
+) -> TimedChunk:
+    payload = with_language({"type": EARLY_TRANSCRIPT, "text": text}, language)
+    return TimedChunk(
+        CONTROL,
+        0,
+        0,
+        0,
+        payload if image is None else {**payload, "image": image},
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def early_transcript_withdrawn_chunk() -> TimedChunk:
+    return TimedChunk(
+        CONTROL,
+        0,
+        0,
+        0,
+        {"type": EARLY_TRANSCRIPT_WITHDRAWN},
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def pause_complete_chunk(pause_ms: float, silence_duration_ms: int) -> TimedChunk:
+    """The mark for the speech.paused whose t_ms is pause_ms, which a control edge takes to the VAD."""
+    return TimedChunk(
+        CONTROL,
+        pause_ms,
+        0,
+        0,
+        {
+            "type": PAUSE_COMPLETE,
+            "t_ms": pause_ms,
+            "silence_duration_ms": silence_duration_ms,
+        },
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def prefetch_chunk(messages_chunk: TimedChunk) -> TimedChunk:
+    return TimedChunk(
+        CONTROL,
+        0,
+        0,
+        0,
+        {**messages_chunk.payload, "type": PREFETCH},
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
 def text_chunk(
     text: str, turn: int, language: str | None = None, style: str | None = None
 ) -> TimedChunk:
@@ -229,8 +286,10 @@ def audio_bytes(chunk: TimedChunk) -> bytes:
 
 
 def messages_of(chunk: TimedChunk) -> list[ChatMessage]:
-    if chunk.format != MESSAGES or not isinstance(chunk.payload, dict):
-        raise ValueError("generator input must be messages chunks")
+    if (chunk.format != MESSAGES and control_type(chunk) != PREFETCH) or not isinstance(
+        chunk.payload, dict
+    ):
+        raise ValueError("generator input must be messages chunks or their prefetch")
     else:
         return [ChatMessage.model_validate(item) for item in chunk.payload["messages"]]
 
