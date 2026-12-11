@@ -1720,7 +1720,7 @@ async def close_output_stream(
         pytest.param("waiting_for_ack", id="shutdown-withheld-ack"),
     ],
 )
-async def test_reply_admission_shutdown_cancellation_is_not_a_graph_error(
+async def test_reply_admission_sender_deadline_and_shutdown_cleanup(
     monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
     coordinator = Coordinator("inproc://complete", "inproc://abort", "speaker")
@@ -1899,9 +1899,7 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert confirmed_group.pending_speech_ids == {4, 5}
     assert policy.latest_final_speech_id == 3
     assert graph.reply_admission_queue.empty()
-    runner.emit_session_output(
-        transcript, "final", 8, automatic_final([4], "yes")
-    )
+    runner.emit_session_output(transcript, "final", 8, automatic_final([4], "yes"))
     assert confirmed_group.pending_speech_ids == {5}
     queued_interrupt = graph.reply_admission_queue.get_nowait()
     assert (control_type(queued_interrupt), queued_interrupt.turn) == (INTERRUPT, 1)

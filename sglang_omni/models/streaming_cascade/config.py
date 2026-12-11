@@ -569,17 +569,10 @@ class ComponentGraphConfig(BaseModel):
             return False
         else:
             pass
-        if self.transcript_sources(reply_owner) != [transcript_source]:
-            return False
-        else:
-            pass
-        if (
-            reply_admission_target is not None
-            and self.node(reply_admission_target).component.kind != "openai_speech"
-        ):
-            return False
-        else:
-            return True
+        return self.transcript_sources(reply_owner) == [transcript_source] and (
+            reply_admission_target is None
+            or self.node(reply_admission_target).component.kind == "openai_speech"
+        )
 
     def transcript_sources(
         self,
@@ -983,27 +976,18 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             pass
         chat_sources = {
             name
-            for name, node in self.session_nodes.items()
-            if node.kind == "openai_chat"
-            and MESSAGES in graph.nodes[name].edges().get(dialog, frozenset())
+            for name in graph.reading_nodes(dialog, MESSAGES)
+            if self.session_nodes[name].kind == "openai_chat"
         }
-        admission_candidates = []
-        for name in audio_sources:
-            if self.session_nodes[name].kind != "openai_speech":
-                continue
-            else:
-                pass
-            inputs = graph.nodes[name].edges()
-            if (
-                TOOL_CALL in inputs.get(dialog, frozenset())
-                or any(
-                    TEXT_DELTA in inputs.get(source, frozenset())
-                    for source in chat_sources
-                )
-            ) and sum(target == name for target, _ in interrupt_controls) == 1:
-                admission_candidates.append(name)
-            else:
-                pass
+        speech_targets = set(graph.reading_nodes(dialog, TOOL_CALL))
+        for source in chat_sources:
+            speech_targets.update(graph.reading_nodes(source, TEXT_DELTA))
+        admission_candidates = [
+            name
+            for name in audio_sources & speech_targets
+            if self.session_nodes[name].kind == "openai_speech"
+            and sum(target == name for target, _ in interrupt_controls) == 1
+        ]
         admission_target = (
             admission_candidates[0] if len(admission_candidates) == 1 else None
         )

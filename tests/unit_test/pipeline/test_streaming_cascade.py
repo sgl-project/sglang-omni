@@ -121,6 +121,39 @@ def make_blocked_tts_scheduler(
     return scheduler
 
 
+def admission_test_config(
+    config: StreamingCascadePipelineConfig,
+    *,
+    blocked_append_paths: tuple[Path, Path] | None = None,
+) -> StreamingCascadePipelineConfig:
+    stages = []
+
+    for stage in config.stages:
+        if stage.name == "vad":
+            stage = stage.model_copy(
+                update={"factory_path": f"{__name__}.make_loudness_vad_scheduler"}
+            )
+        elif stage.name == "tts" and blocked_append_paths is not None:
+            started, released = blocked_append_paths
+            stage = stage.model_copy(
+                update={
+                    "factory_path": f"{__name__}.make_blocked_tts_scheduler",
+                    "factory": stage.factory.model_copy(
+                        update={
+                            "append_started_path": str(started),
+                            "append_release_path": str(released),
+                        }
+                    ),
+                }
+            )
+        else:
+            pass
+
+        stages.append(stage)
+
+    return config.model_copy(update={"stages": stages})
+
+
 @pytest.mark.asyncio
 async def test_configured_runner_streams_two_utterances_and_shuts_down(
     backends, tmp_path
@@ -357,6 +390,18 @@ async def wait_for_turn_output(session: Conversation, kind: str, turn: int) -> N
     )
 
 
+def reply_pcm(session: Conversation, turn: int) -> list[float]:
+    return np.concatenate(
+        [
+            np.frombuffer(output.payload, dtype="<f4")
+            for output in session.outputs
+            if output.kind == "data"
+            and output.turn == turn
+            and output.format == PCM_F32
+        ]
+    ).tolist()
+
+
 async def release_first_request_and_wait_for_deferred_second(
     released: threading.Event,
     sentence_events: asyncio.Queue[TimedChunk],
@@ -367,7 +412,6 @@ async def release_first_request_and_wait_for_deferred_second(
     released.set()
     await asyncio.wait_for(sentence_events.get(), 10)
     await asyncio.wait_for(first_sentence_finished.wait(), 10)
-    assert received_words == ["First."]
     await asyncio.wait_for(sentence_events.get(), 10)
     assert not second_started.is_set()
     assert received_words == ["First."]
@@ -377,13 +421,13 @@ async def release_first_request_and_wait_for_deferred_second(
 @pytest.mark.parametrize(
     ("backends", "confirmed"),
     [
-        pytest.param("tentative_backlog", False, id="empty-final-resumes"),
+        pytest.param("tentative_empty", False, id="empty-final-resumes"),
         pytest.param("tentative_confirmed", True, id="nonempty-final-cancels"),
     ],
     indirect=["backends"],
 )
 async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
-    backends, confirmed: bool, tentative_tts_events
+    backends, confirmed: bool, tentative_tts_gate
 ) -> None:
     config, _, _, messages = backends
     if not confirmed:
@@ -408,13 +452,8 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
             ]
         }
     )
-    started = tentative_tts_events.first_started
-    released = tentative_tts_events.first_release
-    async with conversation(
-        config,
-        tentative_barge_in=True,
-        release_events=(released,),
-    ) as session:
+    started, released = tentative_tts_gate
+    async with conversation(config, tentative_barge_in=True) as session:
         coordinator = session.coordinator
         graph = coordinator.graphs[session.identity.id]
         sources = graph.graph.tentative_barge_in_sources
@@ -519,7 +558,10 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
             and chunk.format == TRANSCRIPT_FORMAT
             and chunk.payload["is_final"]
         )
-        assert final.payload[SPEECH_ID] == boundary_start.payload[SPEECH_ID]
+        assert final.payload[TENTATIVE_BARGE_IN_SPEECH_IDS] == [
+            boundary_start.payload[SPEECH_ID]
+        ]
+        assert SPEECH_ID not in final.payload
 
         if confirmed:
             assert control_type(presentation_control) == INTERRUPT
@@ -588,12 +630,20 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
 @pytest.mark.parametrize(
     ("backends", "confirmed"),
     [
-        pytest.param("tentative_backlog", False, id="empty-final-resumes"),
-        pytest.param("tentative_confirmed", True, id="nonempty-final-cancels"),
+        pytest.param(
+            "tentative_backlog",
+            False,
+            id="false-bypasses-blocked-append",
+        ),
+        pytest.param(
+            "tentative_confirmed",
+            True,
+            id="true-cancels-deferred-sentence",
+        ),
     ],
     indirect=["backends"],
 )
-async def test_tentative_tts_admission_bypasses_blocked_append(
+async def test_tentative_tts_admission_recovers_or_cancels_deferred_sentence(
     backends,
     confirmed: bool,
     tentative_tts_events,
@@ -604,55 +654,24 @@ async def test_tentative_tts_admission_bypasses_blocked_append(
     append_started_path = tmp_path / "append-started"
     append_release_path = tmp_path / "append-release"
     if not confirmed:
-        config = config.model_copy(
-            update={
-                "stages": [
-                    (
-                        stage.model_copy(
-                            update={
-                                "factory_path": f"{__name__}.make_blocked_tts_scheduler",
-                                "factory": stage.factory.model_copy(
-                                    update={
-                                        "append_started_path": str(append_started_path),
-                                        "append_release_path": str(append_release_path),
-                                    }
-                                ),
-                            }
-                        )
-                        if stage.name == "tts"
-                        else stage
-                    )
-                    for stage in config.stages
-                ]
-            }
+        config = admission_test_config(
+            config,
+            blocked_append_paths=(append_started_path, append_release_path),
         )
     else:
-        pass
-    config = config.model_copy(
-        update={
-            "stages": [
-                (
-                    stage.model_copy(
-                        update={
-                            "factory_path": f"{__name__}.make_loudness_vad_scheduler"
-                        }
-                    )
-                    if stage.name == "vad"
-                    else stage
-                )
-                for stage in config.stages
-            ]
-        }
-    )
+        config = admission_test_config(config)
     started = tentative_tts_events.first_started
     released = tentative_tts_events.first_release
     second_started = tentative_tts_events.second_started
+    blocked_append_release_paths: tuple[Path, ...] = (
+        (append_release_path,) if not confirmed else ()
+    )
     async with conversation(
         config,
         tentative_barge_in=True,
         operation_timeout_s=60,
         release_events=(released,),
-        release_paths=(append_release_path,),
+        release_paths=blocked_append_release_paths,
     ) as session:
         graph = session.coordinator.graphs[session.identity.id]
         assert graph.graph.tentative_barge_in_sources is not None
@@ -718,14 +737,8 @@ async def test_tentative_tts_admission_bypasses_blocked_append(
                 "content": "Earlier question Follow-up",
             }
             assert received_words == ["First.", "Next."]
-            turn_two_audio = [
-                np.frombuffer(output.payload, dtype="<f4")
-                for output in session.outputs
-                if output.kind == "data"
-                and output.turn == 2
-                and output.format == PCM_F32
-            ]
-            assert np.concatenate(turn_two_audio).tolist() == [0.0, 0.5, -0.5]
+            assert not second_started.is_set()
+            assert reply_pcm(session, 2) == [0.0, 0.5, -0.5]
         else:
             await session.audio()
             presentation_control = await asyncio.wait_for(output_controls.get(), 10)
@@ -738,14 +751,7 @@ async def test_tentative_tts_admission_bypasses_blocked_append(
             await wait_for_turn_output(session, TURN_DONE, 1)
             assert len(messages) == 1
             assert received_words == ["First.", "Second."]
-            turn_one_audio = [
-                np.frombuffer(output.payload, dtype="<f4")
-                for output in session.outputs
-                if output.kind == "data"
-                and output.turn == 1
-                and output.format == PCM_F32
-            ]
-            assert np.concatenate(turn_one_audio).tolist() == [0.0, 0.5, -0.5] * 2
+            assert reply_pcm(session, 1) == [0.0, 0.5, -0.5] * 2
 
 
 @pytest.mark.asyncio
@@ -756,22 +762,7 @@ async def test_accepted_eos_resumes_held_tts_admission_and_drains(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config, _, received_words, messages = backends
-    config = config.model_copy(
-        update={
-            "stages": [
-                (
-                    stage.model_copy(
-                        update={
-                            "factory_path": f"{__name__}.make_loudness_vad_scheduler"
-                        }
-                    )
-                    if stage.name == "vad"
-                    else stage
-                )
-                for stage in config.stages
-            ]
-        }
-    )
+    config = admission_test_config(config)
     async with conversation(
         config,
         tentative_barge_in=True,
@@ -816,12 +807,7 @@ async def test_accepted_eos_resumes_held_tts_admission_and_drains(
         await asyncio.wait_for(eos_task, 20)
         await wait_for_turn_output(session, TURN_DONE, 1)
 
-        audio_chunks = [
-            np.frombuffer(output.payload, dtype="<f4")
-            for output in session.outputs
-            if output.kind == "data" and output.turn == 1 and output.format == PCM_F32
-        ]
-        assert np.concatenate(audio_chunks).tolist() == [0.0, 0.5, -0.5] * 2
+        assert reply_pcm(session, 1) == [0.0, 0.5, -0.5] * 2
         assert received_words == ["First.", "Second."]
         assert len(messages) == 1
         assert session.outputs[-1].kind == "input_done" and session.outputs[-1].eos
