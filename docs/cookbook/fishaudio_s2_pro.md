@@ -187,6 +187,29 @@ S2-Pro selects the `ascend` attention backend and enables NPU graph replay for d
 | NPU graph decode | Enabled with decode buckets `[1, 2, 4, 8, 16]` and `max_running_requests=16` |
 | SeedTTS full set (1088 utterances), concurrency 16 | 1.428 req/s, mean latency 11.14 s, RTF 2.88, 1088/1088 successful requests |
 
+## Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md). Install the DAC packages in that environment from the repository root, where the project's Protobuf override applies.
+
+```bash
+uv pip install \
+  "descript-audiotools==0.7.2" \
+  "descript-audio-codec==1.0.0"
+```
+
+From the repository root, use the standard S2-Pro configuration with the CPU engine enabled.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path fishaudio/s2-pro \
+  --config examples/configs/s2pro_tts.yaml \
+  --port 8000
+```
+
+Once `/health` returns HTTP 200, use the same [synthesis](#synthesize-speech), [voice cloning](#voice-cloning) and [streaming](#streaming) requests. The CPU engine uses BF16 and eager decode. By default it allows 8 running requests and sizes the KV pool to `max_running_requests × context_length`, which gives 32,768 tokens with the 4,096-token context. An explicit `max_total_tokens` or `kv_cache_bytes` takes precedence.
+
+The CPU path was exercised on an AMX-capable Intel Xeon 6980P with the stage's CPU affinity restored. The current CPU engine can restrict the stage to one core after startup, which makes synthesis slow. See the [CPU affinity fix in #5147](https://github.com/sgl-project/sglang-omni/pull/5147).
+
 ## Next steps
 
 Use the shared [Python requests](../basic_usage/tts.md#python), [OpenAI Python SDK](../basic_usage/tts.md#openai-python-sdk), [streaming](../basic_usage/tts.md#raw-wav-and-pcm), [SSE](../basic_usage/tts.md#sse-event-framing), [WebSocket](../basic_usage/tts.md#websocket-speech-streaming), and [S2-Pro playground](../basic_usage/tts.md#interactive-playground) examples with `fishaudio/s2-pro`. Omit `language`. Keep `voice` as `"default"` unless you are using an uploaded voice on the CUDA server.

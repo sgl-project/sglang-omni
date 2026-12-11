@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import torch
-from sglang.srt.utils.common import async_h2d
+from sglang.srt.utils import async_h2d
 
 from sglang_omni.models.whisper_asr.timestamp_logit_processor import (
     WhisperTimestampParams,

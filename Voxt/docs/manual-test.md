@@ -1355,9 +1355,9 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 **做**：在尚未授权时，从菜单栏菜单选「开始会议」。
 
-**应看到**：macOS 弹出 **系统音频录制** 或等价提示，英文/中文说明里含 “meeting” /「会议」；不应出现 **屏幕录制** 用途说明（`NSScreenCaptureUsageDescription` 不存在）。
+**应看到**：macOS 弹出 **系统音频录制** 或等价提示，说明只有一种语言：中文时含「会议」，英文时含 “meeting”，不会中英文挤在一起；不应出现 **屏幕录制** 用途说明（`NSScreenCaptureUsageDescription` 不存在）。
 
-**不对时看**：`Voxt/mygo.json` 与 `Voxt/helper/Support/Info.plist` 里的 `NSAudioCaptureUsageDescription`、`NSMicrophoneUsageDescription`；helper 日志里 `capture.system` 的 `permission_denied`。
+**不对时看**：`Voxt/mygo.json`（英文）、`Voxt/resources/darwin/zh-Hans.lproj/InfoPlist.strings`（中文）与 `Voxt/helper/Support/Info.plist` 里的 `NSAudioCaptureUsageDescription`、`NSMicrophoneUsageDescription`；包里的 `Contents/Resources/zh-Hans.lproj/InfoPlist.strings`；helper 日志里 `capture.system` 的 `permission_denied`。
 
 ---
 

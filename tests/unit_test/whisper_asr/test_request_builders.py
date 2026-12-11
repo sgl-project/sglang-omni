@@ -735,12 +735,14 @@ def test_result_adapter_returns_the_n_best_in_score_order() -> None:
     data.beam_hypotheses = [
         BeamHypothesis(
             token_ids=[50364, 7, 8, 50414],
+            token_logprobs=[-0.2, -0.4, -0.5, -0.4],
             cumulative_logprob=-1.5,
             score=-0.3,
             finish_reason="stop",
         ),
         BeamHypothesis(
             token_ids=[50364, 7, 9],
+            token_logprobs=[-0.3, -0.7, -1.0],
             cumulative_logprob=-2.0,
             score=-0.6,
             finish_reason="length",
@@ -756,12 +758,16 @@ def test_result_adapter_returns_the_n_best_in_score_order() -> None:
             "cum_logprob": -1.5,
             "score": -0.3,
             "finish_reason": "stop",
+            "token_ids": [50364, 7, 8, 50414],
+            "token_logprobs": [-0.2, -0.4, -0.5, -0.4],
         },
         {
             "text": "<|0.00|>7 9",
             "cum_logprob": -2.0,
             "score": -0.6,
             "finish_reason": "length",
+            "token_ids": [50364, 7, 9],
+            "token_logprobs": [-0.3, -0.7, -1.0],
         },
     ]
 
