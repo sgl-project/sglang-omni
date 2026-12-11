@@ -1,0 +1,33 @@
+docs/models/duo.md
+  s_ee6d87bfa99d96::t_4e483b1b754fc7 17,53,59-62
+scripts/serve_duo_realtime.py
+  s_ee6d87bfa99d96::t_7abb9de7ec4b3a 115-119,222-237,315-316,327
+sglang_omni/models/duo/config.py
+  s_ee6d87bfa99d96::t_2da45f7c96d500 21-22,25-26
+sglang_omni/models/duo/live_intent_srt.py
+  s_ee6d87bfa99d96::t_06970dd16d9fe5 296-300
+sglang_omni/models/duo/pipeline.py
+  s_ee6d87bfa99d96::t_f1b26383513eda 74-81,86-87
+sglang_omni/models/duo/realtime.py
+  s_ee6d87bfa99d96::t_6b1898c1098eb7 608-609,621,645-651,736-747,930-931,938,971-972
+sglang_omni/models/duo/reference.py
+  s_ee6d87bfa99d96::t_2bd419ca74f019 55-56,63-64,153-157,164-165,179-186,188-195,198-219
+sglang_omni/models/duo/reference_parallel.py
+  s_ee6d87bfa99d96::t_04ce77a6c38d14 62-63,96-97,188-189,221-222
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bea6ce669ee1b02890bfcbb151108c4a236384ca",
+  "prompts": {},
+  "sessions": {
+    "s_ee6d87bfa99d96": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2360b-2484-7b01-acd8-87d817670b92",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "珂淼 <wuchengzhang.wcz@antgroup.com>"
+    }
+  }
+}
