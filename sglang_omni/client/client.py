@@ -41,6 +41,7 @@ from sglang_omni.client.types import (
     UsageInfo,
 )
 from sglang_omni.pipeline.coordinator import Coordinator, CoordinatorHealth
+from sglang_omni.pipeline.sessions import OutputControlSink
 from sglang_omni.proto import OmniRequest, RequestState, StreamMessage
 from sglang_omni.proto.admin import AdminResponse
 from sglang_omni.proto.session import (
@@ -49,6 +50,7 @@ from sglang_omni.proto.session import (
     SessionLimits,
     TimedChunk,
 )
+from sglang_omni.proto.streams import RESUME_OUTPUT, YIELD_OUTPUT, control_type
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 
 
@@ -171,6 +173,23 @@ class Client:
         await self.coordinator.control_session(
             session_identity, event, stages=stages, should_preempt=should_preempt
         )
+
+    def apply_runtime_output_control(
+        self, session_identity: SessionIdentity, event: TimedChunk
+    ) -> bool:
+        """Apply an internal reply-scoped output command at the coordinator."""
+        if control_type(event) not in (YIELD_OUTPUT, RESUME_OUTPUT):
+            raise ValueError(
+                "only yield and resume use the internal output-control API"
+            )
+        else:
+            pass
+        return self.coordinator.apply_output_control(session_identity, event)
+
+    def set_output_control_sink(
+        self, session_identity: SessionIdentity, sink: OutputControlSink | None
+    ) -> None:
+        self.coordinator.set_output_control_sink(session_identity, sink)
 
     async def close_session(self, session_identity: SessionIdentity) -> None:
         await self.coordinator.close_session(session_identity)

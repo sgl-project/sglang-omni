@@ -8,9 +8,9 @@ Two kinds of labels combine: a stage label runs a part of the self-hosted CI, an
 
 ## PR approval
 
-`ci-approved` controls authorization for Omni CI, CPU CI, XPU CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver delegated in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator is rejected unless that account has delegated approval permission.
+`ci-approved` controls authorization for Omni CI, CPU CI, XPU CI, Mac CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver delegated in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator is rejected unless that account has delegated approval permission.
 
-Removing `ci-approved` revokes authorization and cancels the four protected workflows for that PR. `/rerun-failed-ci` refuses their reruns without authorization; authorized reruns restart the whole workflow so preflight checks the live label and current head again. Other workflows retain their existing failed-job rerun behavior. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
+Removing `ci-approved` revokes authorization and cancels the five protected workflows for that PR. `/rerun-failed-ci` refuses their reruns without authorization; authorized reruns restart the whole workflow so preflight checks the live label and current head again. Other workflows retain their existing failed-job rerun behavior. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
 
 Existing per-commit `ci/run-ci-approved` statuses do not grant PR approval. After this change, a fork PR using the previous approval mechanism needs one new `/approve-ci` command. No bot result is required by this interim per-PR policy. GitHub's own fork-workflow approval, when requested, is separate.
 
@@ -185,7 +185,7 @@ The three jobs share the pull request's Full-Duplex-Bench assets, so they run on
 
 ## Hardware workflows
 
-Each hardware stage is its own workflow. Its gate checks live labels and skips draft blocking, label resolution and lint checks unless its stage label selects it. None of them has model labels. Each keeps a path filter, so a stage label alone does not force a run: a pull request that changes none of the stage's paths skips its tests.
+Each hardware stage is its own workflow. Its gate checks live labels and skips draft blocking, label resolution and lint checks unless its stage label selects it. None of them has model labels of its own, and a model label never selects a hardware stage; Intel XPU CI additionally runs a listed model's tests when a model label joins its stage label (see [XPU CI](#xpu-ci)). Each keeps a path filter, so a stage label alone does not force a run: a pull request that changes none of the stage's paths skips its tests.
 
 ### CPU CI
 
@@ -195,9 +195,11 @@ The stage label is `run-intel-cpu-ci`. `run-unit-test-ci-only` does not select t
 
 ### XPU CI
 
-XPU CI pulls or builds the Intel GPU image from `docker/xpu.Dockerfile` and runs the device layer tests in `tests/unit_test/xpu/test_device_layer.py` and the dots.tts flow head and tail tests. Its tests run when the pull request touches `sglang_omni/`, `tests/unit_test/xpu/`, `tests/unit_test/dots_tts/`, `pyproject_xpu.toml`, `scripts/xpu/`, `docker/xpu.Dockerfile` or the workflow itself.
+XPU CI pulls or builds the Intel GPU image from `docker/xpu.Dockerfile` and runs the test modules listed in the `Run Unit Test` step of `.github/workflows/omni-xpu-ci.yaml`. Its tests run when the pull request touches a path in that workflow's `xpu` filter.
 
 The stage label is `run-intel-xpu-ci`.
+
+With `run-intel-xpu-ci`, a model label also runs that model's tests on the Intel GPU when `XPU_TEST_PATH_BY_MODEL_LABEL` in `.github/scripts/resolve_ci_labels.py` lists it. `run-qwen3-asr-1.7b` runs `tests/unit_test/qwen3_asr/`, so `/tag-and-rerun-ci intel-xpu qwen3-asr` tests Qwen3-ASR on H100 with SeedTTS ASR and on the Intel GPU with its unit tests. A model label without `run-intel-xpu-ci` runs only its H100 jobs. A new entry also belongs in the workflow's `xpu` filter, or a pull request that changes only that model's tests skips XPU CI.
 
 ### Mac CI
 

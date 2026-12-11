@@ -12,6 +12,7 @@ from sglang_omni.models.cosmos3.umm import (
     MAX_TEXT_CHARS,
     max_model_bytes,
 )
+from sglang_omni.native_generation import GENERATION_FACTORY_PATH
 from sglang_omni.pipeline.umm import (
     CONTROLLER_FACTORY_PATH,
     OUTPUT_FACTORY_PATH,
@@ -87,7 +88,7 @@ class Cosmos3UMMPipelineConfig(UMMPipelineConfig, Cosmos3PipelineConfig):
         StageConfig(
             name="generation",
             process="generation",
-            factory_path="sglang_omni.native_generation.stage.create_generation_scheduler",
+            factory_path=GENERATION_FACTORY_PATH,
             allow_child_processes=True,
             factory=FactoryArgs(),
             gpu=0,

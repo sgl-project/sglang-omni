@@ -19,6 +19,8 @@ Send one audio file to `POST /v1/audio/transcriptions`. The examples below use `
 
 On one CUDA GPU, Ming-3.0-asr-tiny serves with its [DSpark](https://huggingface.co/wirybeaver/Ming-3.0-asr-tiny-dspark) draft by default, at the revision `sglang_omni/speculative/draft_registry.py` pins. Greedy and sampled requests (`temperature` above 0) and `repetition_penalty` all run under the draft. The model path that launches, from `--model-path` or a config file, decides it: the draft is on for `inclusionAI/Ming-3.0-asr-tiny` and for a local directory whose path has `models--inclusionAI--Ming-3.0-asr-tiny` as one of its components, as every Hugging Face cache snapshot of it does, such as `/models/models--inclusionAI--Ming-3.0-asr-tiny/`. A local copy whose path has no such component serves without the draft, and so do Intel GPUs and other platforms. A `speculative_algorithm` other than `DSPARK`, such as `NEXTN` for [MTP](#mtp-decoding), replaces the DSpark draft.
 
+On one Intel Arc Pro B60 the draft is opt-in through `examples/configs/ming3_asr_dspark_xpu_b60.yaml`, which serves it with ReplaySSM verify, 32 running requests and 4096-token prefills, the settings a 24 GB card needs beside the model. It is about 1.3x plain decoding at one concurrent request and slower from 32, so plain decoding stays the default there. See the [XPU recipe](../other_platforms/installation_xpu.md#ming-30-asr-tiny-speech-to-text-single-xpu).
+
 Ming's stages load `--model-path` as a repo ID or a directory, so `inclusionAI/Ming-3.0-asr-tiny@<revision>` does not start. To pin the target, download that revision and serve its snapshot directory, which keeps the draft on:
 
 ```bash
