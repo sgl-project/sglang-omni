@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 from sglang_omni.client.client import Client
 from sglang_omni.models.personaplex.architecture import SAMPLE_RATE, SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.config import (
@@ -30,6 +32,11 @@ from sglang_omni.serve.realtime.output import (
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import MS_PER_SECOND, Capabilities
 
+# note (Zhiyuan Liang): Output units are 80 ms frames, so 2 s of quiet after the agent speaks is 25 units.
+TURN_END_QUIET_FRAMES = 25
+# note (Zhiyuan Liang): MIBURI's idle gate on the same Mimi audio, IDLE_MAX_AUDIO_NORM 0.5 over 3 frames, as a PCM16 RMS per frame: 0.5 / sqrt(3 * 1920) * 32768.
+QUIET_FRAME_RMS = 216
+
 
 def build_session_request(
     config: PersonaPlexSessionPipelineConfig, session: SessionConfiguration
@@ -53,14 +60,16 @@ def build_session_request(
 
 
 class PersonaPlexOutputConverter:
-    """The agent's side of a session is one response: its audio every frame and the
-    words it speaks as it speaks them, finished when the caller's input ends."""
+    """Each spoken turn of the agent is one response: its audio every frame and the words it speaks as it speaks them, finished by 2 s of quiet after it has spoken or when the caller's input ends."""
 
     def __init__(self) -> None:
         self.response_id: str | None = None
         self.item_id: str | None = None
+        self.response_number = 0
         self.text = ""
         self.audio = False
+        self.has_spoken = False
+        self.quiet_frames = 0
 
     def __call__(self, output: OutputChunk) -> list[OutputEvent]:
         value = output.payload
@@ -70,6 +79,7 @@ class PersonaPlexOutputConverter:
                 session_identity = output.session_identity
                 self.response_id = (
                     f"{session_identity.id}-o{session_identity.open_index}"
+                    f"-r{self.response_number}"
                 )
                 self.item_id = self.response_id + "-message"
                 events.append(ResponseStarted(self.response_id))
@@ -83,31 +93,58 @@ class PersonaPlexOutputConverter:
             if value["pcm"]:
                 self.audio = True
                 events.append(AudioDelta(self.response_id, self.item_id, value["pcm"]))
+                samples = np.frombuffer(value["pcm"], dtype="<i2").astype(np.float32)
+                is_quiet = float(np.sqrt(np.mean(np.square(samples)))) < QUIET_FRAME_RMS
+            else:
+                is_quiet = True
+            if value["text"]:
+                self.has_spoken = True
+                self.quiet_frames = 0
+            elif not is_quiet:
+                self.quiet_frames = 0
+            elif self.has_spoken:
+                self.quiet_frames += 1
             else:
                 pass
         else:
             pass
-        if output.eos and self.response_id is not None:
-            events.append(TextFinished(self.response_id, self.item_id, self.text))
-            if self.audio:
-                events.append(AudioFinished(self.response_id, self.item_id))
-            else:
-                pass
-            events.append(
-                ResponseFinished(
-                    self.response_id,
-                    self.item_id,
-                    self.text,
-                    self.audio,
-                    "completed",
-                    "input_audio_ended",
-                )
+        if output.eos:
+            events.extend(self.finish("input_audio_ended"))
+        elif self.quiet_frames == TURN_END_QUIET_FRAMES:
+            # note (Zhiyuan Liang): The audio stream goes on in the next response, so the pause reason tells a client to keep playing what it has buffered.
+            events.extend(self.finish("pause"))
+        else:
+            pass
+        return events
+
+    def finish(self, reason: str) -> list[OutputEvent]:
+        if self.response_id is None:
+            return []
+        else:
+            pass
+        events: list[OutputEvent] = [
+            TextFinished(self.response_id, self.item_id, self.text)
+        ]
+        if self.audio:
+            events.append(AudioFinished(self.response_id, self.item_id))
+        else:
+            pass
+        events.append(
+            ResponseFinished(
+                self.response_id,
+                self.item_id,
+                self.text,
+                self.audio,
+                "completed",
+                reason,
             )
-            self.response_id = None
-            self.text = ""
-            self.audio = False
-        else:
-            pass
+        )
+        self.response_id = None
+        self.response_number += 1
+        self.text = ""
+        self.audio = False
+        self.has_spoken = False
+        self.quiet_frames = 0
         return events
 
 
@@ -146,6 +183,8 @@ def create_realtime_deployment(
 
 
 __all__ = [
+    "QUIET_FRAME_RMS",
+    "TURN_END_QUIET_FRAMES",
     "PersonaPlexOutputConverter",
     "build_session_request",
     "create_realtime_deployment",
