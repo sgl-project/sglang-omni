@@ -345,6 +345,15 @@ func TestProblemCards(t *testing.T) {
 	if !hasExact(tt, "No language model") || !has(tt, "Open Language models") {
 		t.Errorf("language model card: %+v", a.notices)
 	}
+	// The card follows the language.
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
+	frames(tt)
+	zh := hasExact(tt, "没有语言模型")
+	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
+	frames(tt)
+	if !zh || !hasExact(tt, "No language model") {
+		t.Errorf("the card did not follow the language: zh %v, %q", zh, firstTexts(tt))
+	}
 	// The rail: a dot on Settings, which opens the cards.
 	a.setRail(true)
 	frames(tt)
@@ -459,8 +468,8 @@ func TestPermissionsAskRequired(t *testing.T) {
 	}
 }
 
-// TestPermissionsMoved: the old page's path, its deep link and the Home
-// page's button open the settings section; the sidebar has no such page.
+// TestPermissionsMoved: the old page's path and deep links open the
+// settings section; the sidebar has no such page.
 func TestPermissionsMoved(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	if slices.ContainsFunc(pages, func(p navPage) bool { return p.path == "/permissions" }) {
@@ -470,7 +479,6 @@ func TestPermissionsMoved(t *testing.T) {
 		func() { a.navigate("/permissions") },
 		func() { a.openURL("voxtnew://permissions") },
 		func() { a.openURL("voxtnew://settings/permissions") },
-		func() { a.navigate("/home"); frames(tt); click(t, tt, "Accessibility: Open Permissions") },
 	} {
 		a.settingsOpen = false
 		a.navigate("/home")
@@ -552,55 +560,6 @@ func TestPrivacyGoesOnline(t *testing.T) {
 	frames(tt)
 	if !has(tt, "Otherwise, Voxt goes online only to download models and read its announcements. Reading them sends nothing about you.") || has(tt, "check for updates") {
 		t.Errorf("without an update feed: %q", firstTexts(tt))
-	}
-}
-
-// TestPermissionsMeetingSystemAudio: Optional row for meeting system
-// audio. macOS lists Voxt under System Audio Recording only once it was
-// asked, so the row's Ask has the helper ask (#3948); without the helper
-// it asks nothing else.
-func TestPermissionsMeetingSystemAudio(t *testing.T) {
-	a, fs, tt := newTestApp(t)
-	// Everything else allowed, so the row's Ask is the only one.
-	allowed := proto.PermissionsResult{Microphone: proto.PermGranted, Accessibility: true, SpeechRecognition: proto.PermGranted}
-	fs.handlers[proto.MethodPermissionsStatus] = func(json.RawMessage) (any, error) { return allowed, nil }
-	request := fs.handlers[proto.MethodPermissionsRequest]
-	fs.handlers[proto.MethodPermissionsRequest] = func(raw json.RawMessage) (any, error) {
-		_, err := request(raw)
-		return allowed, err
-	}
-	a.navigate("/settings/permissions")
-	frames(tt)
-	if !hasExact(tt, "System audio recording") { // one line in English, so its ⓘ sits beside it
-		t.Errorf("permissions: %q", firstTexts(tt))
-	}
-	// Its status and Ask sit under the name, as on the other rows, not at
-	// the far right of the name's line.
-	name, _ := tt.Find("System audio recording")
-	status, _ := tt.Find("Unknown")
-	ask, _ := tt.Find("Ask")
-	if status.Y < name.Y+name.H || status.X > name.X+30 || ask.Y > status.Y+2 || ask.Y < status.Y-2 {
-		t.Errorf("name at %v, status at %v, Ask at %v: want status and Ask under the name", name, status, ask)
-	}
-	click(t, tt, "Ask")
-	if !slices.Equal(fs.asked, []string{proto.PermissionSystemAudio}) {
-		t.Errorf("asked %v", fs.asked)
-	}
-	// Once asked, the row says so instead of offering Ask again (#4364).
-	frames(tt)
-	if unknown, asked, ask := has(tt, "Unknown"), has(tt, "Asked: check System Settings"), hasExact(tt, "Ask"); unknown || !asked || ask {
-		t.Errorf("after asking: Unknown shown %v, Asked shown %v, Ask shown %v", unknown, asked, ask)
-	}
-	a.ob.step = obPermissions // the setup guide's row says the same
-	if p := a.onboardingViewStateForTranslator(i18n.CurrentTranslator()).Permissions; p == nil || p.SystemAudio.CanAsk || p.SystemAudio.Text != "Asked: check System Settings" {
-		t.Errorf("setup guide after asking: %+v", p)
-	}
-	fs.set(helper.Status{State: helper.Failed, Reason: helper.FailCrashed})
-	f := a.permSys.(*permission.Fake)
-	f.Mic = permission.NotDetermined
-	a.askPermission(proto.PermissionSystemAudio, nil)
-	if len(fs.asked) != 1 || f.Prompted != 0 || f.Mic != permission.NotDetermined {
-		t.Errorf("without the helper: asked %v, prompted %d, microphone %v", fs.asked, f.Prompted, f.Mic)
 	}
 }
 

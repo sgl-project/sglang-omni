@@ -7,8 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Callable
 
-from sglang.srt.managers.mm_utils import init_mm_embedding_cache
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -164,7 +163,7 @@ class MossTranscribeDiarizeEngineBuilder(
         prefill_cuda_graph_bs = build_default_prefill_cuda_graph_bs(
             4096, extra_token_buckets=(2,)
         )
-        return {
+        defaults: GenerationDefaults = {
             "max_running_requests": self.max_running_requests,
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
@@ -188,6 +187,28 @@ class MossTranscribeDiarizeEngineBuilder(
             },
             "dtype": dtype,
         }
+        self.apply_platform_attention_defaults(defaults)
+        return defaults
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        """Reject runtime settings that deadlock the scheduler after the first batch."""
+        if current_platform.is_npu():
+            from sglang.srt.arg_groups.model_override_base import resolved_view
+
+            from sglang_omni.platforms.npu import validate_npu_graph_environment
+
+            cfg = resolved_view(server_args)
+            # torch_npu reads the Host queue mode once at process start. A shared
+            # queue lets a graph update overlap a replay and stalls the scheduler,
+            # and capture rejects TASK_QUEUE_ENABLE=2 whatever the bucket size, so
+            # validate the queue setup whenever decode graphs run.
+            if cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED:
+                validate_npu_graph_environment(self.model_name)
+            else:
+                pass
+        else:
+            pass
+        super().validate_before_infrastructure(server_args)
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         # note (Dayuxiaoshui): context_length is an explicit server-args
@@ -215,6 +236,15 @@ class MossTranscribeDiarizeEngineBuilder(
         else:
             pass
 
+        if current_platform.is_npu():
+            # The fused QKV path queries the triton driver while dynamo traces,
+            # which aborts decode graph capture. This turns compile off for the
+            # whole decoder; decode graph replay and the fused NPU QKV path stay
+            # enabled.
+            overrides["enable_torch_compile"] = False
+        else:
+            pass
+
         draft_model_path = overrides.get("speculative_draft_model_path")
         speculative_algorithm = SpeculativeAlgorithm.from_string(
             overrides.get("speculative_algorithm")
@@ -237,24 +267,14 @@ class MossTranscribeDiarizeEngineBuilder(
             raise ValueError(
                 "speculative_algorithm=DFLASH needs speculative_draft_model_path"
             )
-        elif not current_platform.is_cuda():
-            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU")
+        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
+            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
             # note (wilsonzheng0327): hosts without a draft never load its kernels.
-            from sglang_omni.speculative.dflash_draft import (
-                draft_worker_class,
-                materialize_draft_checkpoint,
-            )
+            from sglang_omni.speculative.dflash_draft import prepare_dflash_draft
 
-            # note (wilsonzheng0327): SGLang reads the draft config while resolving
-            # the server args, so the flat copy must exist before that.
-            self.draft_checkpoint = materialize_draft_checkpoint(
-                str(draft_model_path), overrides.get("speculative_draft_model_revision")
-            )
-            overrides["speculative_draft_model_path"] = self.draft_checkpoint.name
-            overrides["speculative_draft_model_revision"] = None
-            self.speculative_worker_class = draft_worker_class(
-                self.draft_checkpoint.name
+            self.draft_checkpoint, self.speculative_worker_class = prepare_dflash_draft(
+                overrides
             )
             # note (Zhenning Guo): async decode under a draft means speculative overlap, which is on by default; plain fallback needs the synchronous verify loop, so it keeps overlap off.
             if self.enable_async_decode is None:
@@ -267,7 +287,7 @@ class MossTranscribeDiarizeEngineBuilder(
             else:
                 pass
             overrides["disable_overlap_schedule"] = not self.enable_async_decode
-            # note (wilsonzheng0327): on SGLang 0.5.23 the compiled path makes each DFlash verify step about four times slower, while decode without a draft still gains from it.
+            # note (wilsonzheng0327): the compiled path made each DFlash verify step about four times slower, while decode without a draft still gains from it.
             overrides["enable_torch_compile"] = False
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
@@ -293,9 +313,11 @@ class MossTranscribeDiarizeEngineBuilder(
     ) -> ModelRunner[MossTranscribeDiarizeRequestData]:
         model_runner = MossTranscribeDiarizeModelRunner(model_worker, output_proc)
         model_runner.speculative_ignores_request_seed = True
-        # note (wilsonzheng0327): the shared verify penalty is validated on CUDA only, where MOSS-TD's draft runs.
+        # note (wilsonzheng0327, siju-samuel): the shared verify penalty is validated on CUDA and Intel XPU, where MOSS-TD's draft runs.
         model_runner.speculative_repetition_penalty_owner = (
-            "verify_logits" if current_platform.is_cuda() else None
+            "verify_logits"
+            if current_platform.is_cuda() or current_platform.is_xpu()
+            else None
         )
         return model_runner
 
@@ -345,11 +367,6 @@ class MossTranscribeDiarizeEngineBuilder(
             duration_scaled_default=self.requested_max_new_tokens is None,
             audio_encoder_service=self.audio_encoder_service,
             enable_trimmed_fbank=self.enable_trimmed_fbank,
-            speculative_reserve_tokens=(
-                0
-                if self.speculative_worker_class is None or self.enable_plain_fallback
-                else get_alloc_reserve_per_decode()
-            ),
         )
 
     def extra_scheduler_kwargs(

@@ -13,10 +13,12 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from sglang.srt.environ import envs
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardMode, PPProxyTensors
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.dspark_components import dspark_draft as sglang_dspark_draft
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.speculative.spec_tp_sync import SpecTpSync
 from sglang.srt.utils import DynamicGradMode
 from torch._dynamo.utils import counters
@@ -37,7 +39,6 @@ from sglang_omni.models.fun_cosyvoice3.dspark_sampling import (
     DraftSamplingState,
     ExactAccept,
     exact_accept,
-    rejection_sample,
     sample_draft_block,
     target_probabilities,
 )
@@ -61,12 +62,13 @@ from sglang_omni.sampling.speculative_noise import (
     RESIDUAL_NOISE_SEED_SALT,
     seeded_exponential_noise,
     seeded_uniform_noise,
+    seeded_verify_noise,
 )
-from sglang_omni.sampling.speculative_noise_kernel import draw_seeded_noise
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.speculative.dspark_sampling import verify_draft_block
 
 REQUIRES_CUDA = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the seeded noise hashes with a CUDA kernel"
@@ -92,13 +94,11 @@ def test_fused_seeded_noise_preserves_the_existing_draws(
             salt=DRAFT_NOISE_SEED_SALT,
             column_count=draft_columns,
         )
-        residual, uniform = draw_seeded_noise(
+        uniform, residual = seeded_verify_noise(
             seeds,
             output_lengths,
-            exponential_columns=TOTAL_VOCAB_SIZE,
-            exponential_salt=RESIDUAL_NOISE_SEED_SALT,
-            acceptance_columns=DRAFT_TOKENS_PER_STEP,
-            acceptance_salt=ACCEPTANCE_NOISE_SEED_SALT,
+            draft_count=DRAFT_TOKENS_PER_STEP,
+            vocab_size=TOTAL_VOCAB_SIZE,
         )
         return draft, residual, uniform
 
@@ -398,14 +398,13 @@ def test_rejection_sampling_reproduces_the_target_distribution(
     draft_tokens, uniform_noise, exponential_noise = step_noise(
         draft_probabilities, samples
     )
-    accepted_count, next_tokens = rejection_sample(
-        target=target_rows.expand(samples, -1, -1),
-        draft_logits=draft_logits_rows.expand(samples, -1, -1),
-        draft_tokens=draft_tokens,
-        temperatures=torch.ones(samples),
-        greedy=torch.zeros(samples, dtype=torch.bool),
-        uniform_noise=uniform_noise,
-        exponential_noise=exponential_noise,
+    accepted_count, next_tokens = verify_draft_block(
+        target_rows.expand(samples, -1, -1),
+        draft_logits_rows.expand(samples, -1, -1),
+        draft_tokens,
+        torch.ones(samples),
+        uniform_noise,
+        exponential_noise,
     )
     first_tokens = torch.where(accepted_count > 0, draft_tokens[:, 0], next_tokens)
     first_distribution = torch.bincount(first_tokens, minlength=vocab_size) / samples
@@ -516,24 +515,6 @@ def test_exact_accept_verifies_each_row_with_the_drafts_before_it() -> None:
             is_top_k_bounded=False,
         )
         assert int(next_tokens[row]) == int(expected.argmax())
-
-
-def test_greedy_rows_accept_only_the_target_argmax() -> None:
-    target = torch.zeros(2, 3, 4)
-    target[:, :, 2] = 1.0
-    target[1, 1] = torch.tensor([0.0, 1.0, 0.0, 0.0])
-    draft_tokens = torch.tensor([[2, 2], [2, 3]])
-    accepted_count, next_tokens = rejection_sample(
-        target=target,
-        draft_logits=torch.zeros(2, 2, 4),
-        draft_tokens=draft_tokens,
-        temperatures=torch.ones(2),
-        greedy=torch.ones(2, dtype=torch.bool),
-        uniform_noise=torch.rand(2, 2),
-        exponential_noise=torch.empty(2, 4).exponential_(),
-    )
-    assert accepted_count.tolist() == [2, 1]
-    assert next_tokens.tolist() == [2, 1]
 
 
 @pytest.mark.accelerator
@@ -921,7 +902,8 @@ def test_materialized_draft_names_the_stage_vocabulary_layout(tmp_path: Path) ->
         )
     )
 
-    draft_dir = materialize_draft_checkpoint(str(source), None)
+    draft_checkpoint = materialize_draft_checkpoint(str(source), None)
+    draft_dir = draft_checkpoint.name
 
     config = json.loads((Path(draft_dir) / "config.json").read_text())
     assert config["architectures"] == [DRAFT_ARCHITECTURE]
@@ -975,7 +957,7 @@ def materialized_draft(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(
         dspark_draft,
         "materialize_draft_checkpoint",
-        lambda draft_model_path, revision: draft_dir,
+        lambda draft_model_path, revision: SimpleNamespace(name=draft_dir),
     )
     return draft_dir
 
@@ -1024,18 +1006,20 @@ def test_scheduler_admits_the_default_repetition_penalty_under_dspark() -> None:
     """Every default request sets repetition_penalty, which the DSpark verify applies."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.draft_worker = SimpleNamespace()
+    scheduler.draft_algorithm = SpeculativeAlgorithm.DSPARK
     scheduler.model_runner = object.__new__(FunCosyVoice3ModelRunner)
     request = SimpleNamespace(
         sampling_params=SamplingParams(repetition_penalty=1.21),
         return_hidden_states=False,
     )
 
-    assert (
-        scheduler.speculative_request_error(
-            request, SimpleNamespace(return_logprob=False)
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override("static"):
+        assert (
+            scheduler.speculative_request_error(
+                request, SimpleNamespace(return_logprob=False)
+            )
+            is None
         )
-        is None
-    )
 
 
 def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
@@ -1043,11 +1027,13 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
 ) -> None:
     """SGLang drafts through per-step biases, so a mirrored head draws its shaped
     block itself while every other head keeps SGLang's sampling."""
-    forwarded_heads: list[object] = []
+    forwarded_calls: list[tuple[object, bool]] = []
     monkeypatch.setattr(
         sglang_dspark_draft,
         "sample_draft_block",
-        lambda **kwargs: forwarded_heads.append(kwargs["markov_head"])
+        lambda **kwargs: forwarded_calls.append(
+            (kwargs["markov_head"], kwargs["sharded_accept"])
+        )
         or "sglang block",
     )
     monkeypatch.setattr(dspark_worker, "mirrored_draft_sampling_installed", False)
@@ -1077,6 +1063,7 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
         device=torch.device("cpu"),
         tp_sync=None,
         greedy_draft=False,
+        sharded_accept=True,
     )
 
     mirrored_block = sglang_dspark_draft.sample_draft_block(
@@ -1090,7 +1077,7 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
     assert mirrored_block.corrected_logits is shaped_logits
     assert mirrored_block.greedy_mask.tolist() == [False]
     assert other_block == "sglang block"
-    assert forwarded_heads == [other_head]
+    assert forwarded_calls == [(other_head, True)]
 
 
 def decode_step_worker(

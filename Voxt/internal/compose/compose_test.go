@@ -163,6 +163,10 @@ func TestEditedBuiltinPromptKeepsOneCleanup(t *testing.T) {
 	if n := strings.Count(edited.System, "Can you send the weekly report to Anna before 5?"); n != 1 {
 		t.Errorf("the example appears %d times:\n%s", n, edited.System)
 	}
+	precedence := "Custom rules and basic cleanup:\n- The custom rules above take precedence over basic cleanup when they request translation or reformatting."
+	if !strings.HasSuffix(edited.System, precedence) {
+		t.Errorf("edited built-in prompt lacks the final custom-rule precedence layer:\n%s", edited.System)
+	}
 }
 
 func TestLayersAndProfile(t *testing.T) {
@@ -502,6 +506,25 @@ func TestLanguageMismatch(t *testing.T) {
 	}
 }
 
+func TestTranslateInto(t *testing.T) {
+	for _, tc := range []struct {
+		target, main, text, want string
+	}{
+		{"en", "zh", "早上好，团队。", "en"},
+		{"en", "zh", "Good morning, team.", "zh-Hans"},
+		{"fr", "en", "Good morning", "fr"},
+		{"fr", "en", "Bonjour, je suis en retard ce matin.", "en"},
+		{"en", "es", "Where is the meeting this afternoon?", "es"},
+		{"en", "es", "Hola, gracias por el trabajo.", "en"},
+		{"fr", "en", "Voxt", "fr"},
+		{"en", "", "Good morning", "en"},
+	} {
+		if got := TranslateInto(tc.target, tc.main, tc.text); got != tc.want {
+			t.Errorf("TranslateInto(%q, %q, %q) = %q, want %q", tc.target, tc.main, tc.text, got, tc.want)
+		}
+	}
+}
+
 func TestTemplateSet(t *testing.T) {
 	for code, want := range map[string]string{"zh": Chinese, "zh-Hans": Chinese, "yue": Chinese, "cmn": Chinese, "en": English, "ja": English, "": English, "xx": English} {
 		if got := TemplateSet(code); got != want {
@@ -675,6 +698,32 @@ func TestTranslateBackLine(t *testing.T) {
 			}
 		} else if !strings.Contains(sys, tc.want) {
 			t.Errorf("%+v: no %q in:\n%s", tc, tc.want, sys)
+		}
+	}
+}
+
+// TestSnippetsRule: marked triggers come with the rule to keep them,
+// with the built-in prompt and with the user's own; without marks the
+// prompt is as before.
+func TestSnippetsRule(t *testing.T) {
+	for _, set := range []struct{ main, rule string }{{"en", "Text between ⟦ and ⟧"}, {"zh", "⟦ 和 ⟧ 之间"}} {
+		for _, custom := range []string{"", "Keep my words; add nothing."} {
+			in := Input{Task: Transcribe, Cleanup: true, MainLanguage: set.main, TaskPrompt: custom, Text: "send it to ⟦my email⟧"}
+			plain, err := Build(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Snippets = true
+			marked, err := Build(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(plain.System, set.rule) || strings.Count(marked.System, set.rule) != 1 {
+				t.Errorf("%s %q: without %v, with %v", set.main, custom, strings.Contains(plain.System, set.rule), strings.Count(marked.System, set.rule))
+			}
+			if got := strings.Replace(marked.System, "\n"+strings.TrimSpace(template(TemplateSet(set.main), "snippets")), "", 1); custom == "" && got != plain.System {
+				t.Errorf("%s: the rule changed more than its line:\n%s", set.main, marked.System)
+			}
 		}
 	}
 }

@@ -14,6 +14,8 @@ import (
 type meetingSettingsUI struct {
 	mode       string
 	hide       bool
+	detect     bool
+	auto       bool
 	seen       string
 	correction speechContextState
 }
@@ -25,6 +27,20 @@ func meetingCaptureSettings(c *ui.Context, state settingsMeetingViewState, actio
 			actions.setMeetingCaptureMode(settingsLanguageCode(captureMode, state.CaptureModeOptions))
 		}
 	})
+	settingRow(c, "mt-detect", i18n.T("Detect meetings"),
+		i18n.T("When a meeting app starts using the microphone, Voxt offers to record it."), func() {
+			if ui.Switch(c.Key("mt-detect-sw"), &local.detect).Label(i18n.T("Detect meetings")).Changed() {
+				actions.setMeetingDetect(local.detect)
+			}
+		})
+	if state.DetectMeetings {
+		settingRow(c, "mt-auto", i18n.T("Start recording automatically"),
+			i18n.T("A detected meeting is recorded without asking. Chat apps that also record voice messages still ask."), func() {
+				if ui.Switch(c.Key("mt-auto-sw"), &local.auto).Label(i18n.T("Start recording automatically")).Changed() {
+					actions.setMeetingAutoStart(local.auto)
+				}
+			})
+	}
 	settingRow(c, "mt-hide-share", i18n.T("Hide from screen sharing"),
 		"", func() {
 			if ui.Switch(c.Key("mt-hide-sw"), &local.hide).Label(i18n.T("Hide meeting overlay")).Changed() {
@@ -45,11 +61,37 @@ func meetingASRSettings(c *ui.Context, state settingsMeetingViewState, actions s
 		}
 	})
 	spokenLanguage := state.SpokenLanguageSelected
-	settingRow(c, "mt-lang", i18n.T("Spoken language"), i18n.T("The language the speech model listens for. Choose one when the whole meeting is in it. For Speaker 1–4 labels, install MOSS-Transcribe-Diarize and choose Chinese or English here."), func() {
+	settingRow(c, "mt-lang", i18n.T("Spoken language"), i18n.T("The language the speech model listens for. Choose one when the whole meeting is in it."), func() {
 		if ui.Select(c.Key("mt-lang-sel"), &spokenLanguage, settingsLanguageLabels(state.SpokenLanguageOptions)).Label(i18n.T("Spoken language in meetings")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
 			actions.setMeetingLanguage(settingsLanguageCode(spokenLanguage, state.SpokenLanguageOptions))
 		}
 	})
+	speakers, note := state.Speakers.Value, ""
+	if chosen := chosenOption(state.Speakers); chosen != nil {
+		note = chosen.Note
+	}
+	settingRowNoteTip(c, "mt-speakers", i18n.T("Speaker labels"),
+		i18n.T("Measured on one 52-minute meeting with a remote language model. A slower service adds 10–30 s to every choice."), note, func() {
+			options := make([]string, len(state.Speakers.Options))
+			for i, option := range state.Speakers.Options {
+				options[i] = option.Label
+			}
+			if ui.Select(c.Key("mt-speakers-sel"), &speakers, options).Label(i18n.T("Speaker labels in meetings")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
+				actions.setMeetingSpeakers(speakers == state.Speakers.Options[1].Label)
+			}
+		})
+	strategyPicture(c, "mt-speakers", i18n.T("While it records"), i18n.T("After it ends: you wait"), state.Speakers, meetingSpeakerBlocks, "")
+}
+
+// meetingSpeakerBlocks draws each speaker-label choice: the lines
+// corrected while it records, then what is left after it ends (light:
+// the system audio recognised; dark: correction and the summary), the
+// waits about 20 s and 85 s apart.
+var meetingSpeakerBlocks = map[string][]strategyBlock{
+	"off": {{from: 0.08, size: 0.06}, {from: 0.28, size: 0.06}, {from: 0.48, size: 0.06}, {from: 0.68, size: 0.06},
+		{from: 0.88, size: 0.06}, {after: true, from: 0.02, size: 0.12}},
+	"on": {{from: 0.08, size: 0.04}, {from: 0.28, size: 0.04}, {from: 0.48, size: 0.04}, {from: 0.68, size: 0.04},
+		{from: 0.88, size: 0.04}, {after: true, from: 0.02, size: 0.36, light: true}, {after: true, from: 0.4, size: 0.12}},
 }
 
 func meetingLLMSettings(c *ui.Context, state settingsMeetingViewState, actions settingsMeetingActions) {
@@ -63,6 +105,13 @@ func meetingLLMSettings(c *ui.Context, state settingsMeetingViewState, actions s
 			if state.NoLLM {
 				ui.Text(c, i18n.T("No language model is set up, so summaries and translation are off.")).
 					FontSize(px(t, fsCaption)).TextColor(t.TextMuted)
+			}
+		})
+	target := state.TranslateSelected
+	settingRow(c, "mt-translate", i18n.T("Live translation"),
+		i18n.T("The language live translation (the meeting window's ⋯ menu) writes in. Automatic follows Translate."), func() {
+			if ui.Select(c.Key("mt-translate-sel"), &target, settingsLanguageLabels(state.TranslateOptions)).Label(i18n.T("Translate into")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
+				actions.setMeetingTranslateTarget(settingsLanguageCode(target, state.TranslateOptions))
 			}
 		})
 }

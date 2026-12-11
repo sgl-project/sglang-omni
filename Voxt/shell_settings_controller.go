@@ -87,7 +87,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	// The live detail width moves only on the main thread (a drag save or
 	// a reset); a notification published before a reset must not restore it.
 	new.Appearance.HistoryDetailWidth = a.prefs.Appearance.HistoryDetailWidth
+	new.Overlay.Dark = a.prefs.Overlay.Dark // resolved, not stored: resolveOverlayFace compares
 	a.prefs = new
+	a.resolveOverlayFace()
 	a.familySettingsChanged(old, new) // family.go: the shared settings, the manifest
 	if (old.Dictionary.Learn && !new.Dictionary.Learn) || (old.Dictionary.Enabled && !new.Dictionary.Enabled) {
 		a.learner.Stop() // learn_link.go: nothing read from now on, nothing proposed
@@ -106,6 +108,8 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	}
 	if old.Privacy.KeepHistory != new.Privacy.KeepHistory {
 		a.loadTrayRecent() // the Reopen card list exists only with history on
+		a.keepSessions()   // history off: the saved sessions go at once
+		a.overlaySync()
 	}
 	if old.Updates.BetaOn(a.version) != new.Updates.BetaOn(a.version) {
 		a.applyBeta() // updates.go
@@ -114,8 +118,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		a.syncTrees() // appenhance.go
 	}
 	if !reflect.DeepEqual(old.Features, new.Features) {
-		a.syncHotkeys()   // session_hotkeys.go
-		a.buildTrayMenu() // the shortcuts it shows
+		a.syncHotkeys()          // session_hotkeys.go
+		a.buildTrayMenu()        // the shortcuts it shows
+		a.meetingDetectChanged() // meeting_detect.go: Detect meetings, the hidden Meetings
 	}
 	if !slices.Equal(old.Audio.Devices, new.Audio.Devices) {
 		a.buildTrayMenu() // the microphone it checks
@@ -134,7 +139,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		}()
 	}
 	if old.Overlay != new.Overlay {
-		a.overlayRestyle() // overlay.go
+		a.overlayStyleChanged()
 	}
 	if old.Appearance.Palette != new.Appearance.Palette {
 		a.invalidatePaletteOverlays()
@@ -151,10 +156,6 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	}
 	a.historySettingsChanged(old, new) // history_settings_ops.go
 	a.syncHistoryAccess()              // history_access.go
-	// The problems' cards: the language of their text may have changed
-	// (shell_notices.go).
-	a.checkModels()
-	a.checkHelper()
 	a.loadSettingsForm()
 }
 
@@ -171,6 +172,7 @@ func (a *app) loadSettingsForm() {
 	f.opening, f.openingSpeed = appearance.Opening, float64(appearance.OpeningLength)
 	a.loadAppearancePreview() // settings_appearance_controller.go
 	f.strictShortcuts, f.returnFinishes = s.Features.StrictShortcuts, s.Features.ReturnFinishes
+	f.sessionsOn = s.Features.SessionsOn
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	f.sendWindow, f.sendClipboard = s.Privacy.SendWindow, s.Privacy.SendClipboardImage
 	f.sendClipboardWithSelection = s.Privacy.SendClipboardImageWithSelection
@@ -271,10 +273,6 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "audio"
 		section := a.audioSettingsModel(now)
 		state.Audio = &section
-	case "overlay":
-		a.lastSettings = "overlay"
-		section := a.overlaySettingsModel()
-		state.Overlay = &section
 	case "shortcuts":
 		a.lastSettings = "shortcuts"
 		section := a.shortcutsSettingsModel()
@@ -283,6 +281,8 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "appearance"
 		section := a.appearanceSettingsModel()
 		state.Appearance = &section
+		overlay := a.overlaySettingsModel()
+		state.Overlay = &overlay
 	case "privacy":
 		a.lastSettings = "privacy"
 		section := a.privacySettingsModel(now)
@@ -291,6 +291,10 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "storage"
 		section := a.storageSettingsModel()
 		state.Storage = &section
+	case "experimental":
+		a.lastSettings = "experimental"
+		section := a.experimentalSettingsModel()
+		state.Experimental = &section
 	case "about":
 		a.lastSettings = "about"
 		section := a.aboutSettingsModel()

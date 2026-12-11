@@ -78,7 +78,7 @@ MAC_DIR=code/VoxtNew-logsel scripts/mac.sh scripts/mac-logs-shots.sh  # the logs
 MAC_DIR=code/VoxtNew-xyz scripts/mac.sh scripts/mac-regress.sh  # the real speech models ($HUB, ~/voxtnew-runtime): Swift tests, omni, quick eval, app smoke
 scripts/mac.sh 'VOXTNEW_EVAL=1 VOXTNEW_OMNI_RUNTIME=$HOME/voxtnew-runtime/omni go test -run TestEval -v .'  # the eval (docs/eval.md)
 scripts/vendor-mygo.sh --check                               # third_party/mygo is MyGo + our patches
-scripts/release-preflight.sh 2.1.3                           # before a stable tag, read-only: versions, CHANGELOG section, download links, unnamed pull requests, certificate date
+scripts/release-preflight.sh 2.2.0                           # before a stable tag, read-only: versions, CHANGELOG section, download links, unnamed pull requests, certificate date
 scripts/snapshots.sh check                                   # every snapshot, pixel for pixel, against the merge base
 GOMAXPROCS=1 scripts/w0-snapshots.sh check                   # the same comparison, accepting the measured PNG noise in scripts/w0-snapshots-noisy.list (docs/architecture.md, Testing)
 VOXTNEW_UPDATE_GOLDEN=1 go test -count=1 -run '^TestMeetingViewStateGolden$' .  # regenerate meeting, history, session, updates, home, onboarding, app enhancement, dictionary, remote, models, feature, settings and shell fixtures in English and Chinese
@@ -93,4 +93,5 @@ scripts/benchmarks.sh /tmp/voxt-bench-change && benchstat /tmp/voxt-bench-base/a
 python3 scripts/overlap.py 3856 3965 3966                    # view/logic overlap of pull requests (read-only GitHub access)
 go run ./internal/tools/declhash . ./internal/...            # a hash per declaration: equal before and after a pure move
 go vet -tags updatecheck .                                   # the update-check build
+go test -tags updatecheck -count=1 -run '^TestUpdateCheck' . # the tests of the update-check build
 ```

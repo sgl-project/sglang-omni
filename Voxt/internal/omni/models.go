@@ -39,6 +39,8 @@ const (
 	kindMoss       = "moss_transcribe_diarize"
 	// mossPlain is MOSS's Instruction; it still writes timestamps (plainText).
 	mossPlain = "Transcribe the audio as plain text without timestamps or speaker labels."
+	// mossDiarizePrompt is the native server's default when no prompt is sent.
+	mossDiarizePrompt = "Transcribe the audio into text. Start each segment with the start timestamp and speaker label ([S01], [S02], [S03], ...), write the corresponding spoken content, and end each segment with the ending timestamp to clearly mark the segment range."
 )
 
 // Spec is one curated model: what to run, and the parameters tuned for it.
@@ -113,8 +115,10 @@ type ASRTuning struct {
 	// model that takes no context: MOSS's task, plain text without its
 	// timestamps and speaker labels (the native CI's request).
 	Instruction string
+	// Hotwords sends the dictionary in MOSS's final-only prompt suffix.
+	Hotwords bool
 	// SpeechOnly: the model gets only the speech Silero finds (speech.go),
-	// as MOSS writes words for audio without any.
+	// as Whisper and MOSS invent words for audio without any.
 	SpeechOnly bool
 	// A live session longer than PiecesAfter is recognised in pieces while
 	// it records (pieces.go), so that Stop leaves only the tail: a piece
@@ -190,6 +194,14 @@ func batchTuning(chunk float64, maxTokens int) *ASRTuning {
 	}
 }
 
+// whisperTuning is batchTuning with Silero speech gating on: Whisper
+// fabricates text on silent pauses and background noise.
+func whisperTuning(chunk float64, maxTokens int) *ASRTuning {
+	t := batchTuning(chunk, maxTokens)
+	t.SpeechOnly = true
+	return t
+}
+
 // streamTuning is batchTuning for a model with a realtime API of its own
 // (Nemotron, MOSS): the live text is the socket's, the pieces as Qwen's.
 func streamTuning(chunk float64) *ASRTuning {
@@ -229,15 +241,15 @@ var specs = []Spec{
 	},
 	{
 		ID: ASRWhisperTurbo, Repo: "mlx-community/whisper-large-v3-turbo", Revision: "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRWhisperLarge, Repo: "mlx-community/whisper-large-v3-mlx", Revision: "49e6aa286ad60c14352c404340ded53710378a11",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRWhisperSmall, Repo: "mlx-community/whisper-small-mlx", Revision: "45f3915923c7a79a5a5b5a7d909d39aeb0e5630e",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRParakeet, Repo: "mlx-community/parakeet-tdt-0.6b-v3", Revision: "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
@@ -263,6 +275,8 @@ var specs = []Spec{
 		ID: ASRMoss, Repo: "OpenMOSS-Team/MOSS-Transcribe-Diarize", Revision: "704aa4a9c304e8520be88901e0d1960158ef5b15",
 		Kind: kindMoss, Binary: "moss_transcribe_diarize_server", Languages: []string{"zh", "en"}, ASR: func() *ASRTuning {
 			t := streamTuning(60)
+			t.ContextTerms, t.ContextChars = 500, 8000
+			t.Hotwords = true
 			t.Instruction = mossPlain
 			t.SpeechOnly = true
 			return t

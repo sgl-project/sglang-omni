@@ -115,11 +115,13 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 		}
 		scenarios = append(scenarios, scenario)
 	}
-	systemAudioAsked := newSettingsFixtureScenario("settings-permissions-system-audio-asked", "permissions")
-	systemAudioAsked.settings.permissions = permissionsStateInput{
-		Microphone: permission.Granted, Accessibility: true, SpeechRecognition: permission.Granted, SystemAudioAsked: true,
+	for _, found := range []string{proto.PermGranted, proto.PermDenied, systemAudioAsked} {
+		scenario := newSettingsFixtureScenario("settings-permissions-system-audio-"+found, "permissions")
+		scenario.settings.permissions = permissionsStateInput{
+			Microphone: permission.Granted, Accessibility: true, SpeechRecognition: permission.Granted, SystemAudio: found,
+		}
+		scenarios = append(scenarios, scenario)
 	}
-	scenarios = append(scenarios, systemAudioAsked)
 
 	appearance := newSettingsFixtureScenario("settings-appearance-dark-icons-reduce-motion", "appearance")
 	appearance.settings.preferences.Appearance.Theme = "dark"
@@ -142,7 +144,7 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	scale110.settings.preferences.Appearance.Scale = 1.1
 	scenarios = append(scenarios, scale110)
 
-	overlay := newSettingsFixtureScenario("settings-overlay-top-live-lines", "overlay")
+	overlay := newSettingsFixtureScenario("settings-appearance-overlay-top-live-lines", "appearance")
 	overlay.settings.preferences.Overlay.Position = "top"
 	overlay.settings.preferences.Overlay.LiveLines = true
 	scenarios = append(scenarios, overlay)
@@ -303,10 +305,7 @@ func newSettingsFixtureScenario(name, section string) meetingFixtureScenario {
 }
 
 func settingsFixtureAudioInputs() (settingsAudioStateInput, settingsSoundsStateInput) {
-	catalog, err := sounds.Load(testSoundsFS(), "sounds")
-	if err != nil {
-		panic(err)
-	}
+	catalog := testSounds()
 	audio := settings.Defaults().Audio
 	audio.Devices = []string{"fixture-mic-primary", "fixture-mic-secondary"}
 	audio.DeviceNames = map[string]string{

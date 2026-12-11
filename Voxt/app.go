@@ -30,7 +30,7 @@ import (
 //	historyState      history_controller.go the History page
 //	appEnhanceState   appenhance.go   App enhancement: the groups, address reads, the page
 //	dictionaryState   dictionary_controller.go  the Dictionary page
-//	homeState         home_controller.go Home: readiness, today, recent results
+//	homeState         home_controller.go Home: usage, the last speech model, the activity calendar
 //	onboardingState   onboarding.go   the setup guide
 //	scPromptState     settings_shortcuts_family_controller.go  a shortcut another ActNow app uses too: the prompt
 //	audioState        settings_audio.go   Settings → Audio, the recording's sounds
@@ -57,8 +57,11 @@ type app struct {
 	postQueue func(func())
 	// now is the clock of the view build and the sound previews; tests
 	// replace it with a fake one (production keeps time.Now).
-	now    func() time.Time
-	events // events.go: the observers of sessions and the history
+	now func() time.Time
+	// systemDark is the system's dark appearance, for overlays that follow
+	// a system or transparent theme (systemThemeChanged).
+	systemDark bool
+	events     // events.go: the observers of sessions and the history
 
 	shellState
 	settingsState
@@ -78,6 +81,7 @@ type app struct {
 	appEnhanceState
 	appIconsState
 	dictionaryState
+	snippetsState
 	homeState
 	shareState // share_controller.go: the share card and its hat studio
 	onboardingState
@@ -155,6 +159,7 @@ func (a *app) quit() {
 	a.closeBoxWindow()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.destroyMeetingOverlay()
+	a.destroyMeetingAsk()
 	a.closeTray()
 	a.closeMute() // mute_link.go: the output back before the helper goes
 	a.stopHelper()

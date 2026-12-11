@@ -61,13 +61,23 @@ Json DoneEvent(const TranscriptionResult &result,
     if (!result.window_texts.empty()) {
       event["generation_metadata"]["window_texts"] = result.window_texts;
     }
-    if (result.verify_round_count > 0) {
+    if (result.reused_audio_token_count > 0) {
+      event["generation_metadata"]["reused_audio_token_count"] =
+          result.reused_audio_token_count;
+    } else {
+    }
+    if (result.reused_prompt_token_count > 0) {
+      event["generation_metadata"]["reused_prompt_token_count"] =
+          result.reused_prompt_token_count;
+    } else {
+    }
+    if (result.draft_statistics.verify_round_count > 0) {
       event["generation_metadata"]["verify_round_count"] =
-          result.verify_round_count;
+          result.draft_statistics.verify_round_count;
       event["generation_metadata"]["proposed_draft_token_count"] =
-          result.proposed_draft_token_count;
+          result.draft_statistics.proposed_token_count;
       event["generation_metadata"]["accepted_draft_token_count"] =
-          result.accepted_draft_token_count;
+          result.draft_statistics.accepted_token_count;
     } else {
     }
   } else {

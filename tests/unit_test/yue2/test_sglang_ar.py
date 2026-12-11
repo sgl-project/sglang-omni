@@ -7,10 +7,17 @@ from unittest.mock import Mock
 import pytest
 import tiktoken
 import torch
+from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
 from sglang.srt.managers.schedule_policy import (
     AddReqResult,
     PrefillAdder,
     SchedulePolicy,
+)
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    KeyedReqList,
+    ListKind,
+    move,
 )
 
 from sglang_omni.models.yue2.engine_builder import Yue2EngineBuilder
@@ -29,6 +36,8 @@ from sglang_omni.models.yue2.request import (
     Yue2Tokenizer,
 )
 from sglang_omni.models.yue2.scheduler import (
+    PREFILL_SELECTION,
+    PrefillSelection,
     Yue2PrefillAdder,
     Yue2SchedulePolicy,
     Yue2Scheduler,
@@ -191,11 +200,15 @@ def test_prefill_adder_admits_both_cfg_rows_or_neither(
     adder = object.__new__(Yue2PrefillAdder)
     adder.can_run_list = []
     adder.tree_cache = Mock()
-    for req in rows:
-        if adder.add_one_req(req, False, None) != AddReqResult.CONTINUE:
-            break
-        else:
-            pass
+    selection_token = PREFILL_SELECTION.set(PrefillSelection(admitted_rows=2))
+    try:
+        for req in rows:
+            if adder.add_one_req(req, False, None) != AddReqResult.CONTINUE:
+                break
+            else:
+                pass
+    finally:
+        PREFILL_SELECTION.reset(selection_token)
     assert [id(req) for req in adder.can_run_list] == [
         id(req) for req in rows[:admitted_rows]
     ]
@@ -220,10 +233,12 @@ def test_cfg_twin_is_sorted_with_its_request_under_priority_scheduling(
         req.time_stats.wait_queue_entry_time = float(entry_time)
     guided._coalesce_enqueue_t = 0.0  # noqa: leading-underscore  # upstream spelling
     scheduler = object.__new__(Yue2Scheduler)
-    scheduler.waiting_queue = [earlier, guided]
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    move([earlier, guided], scheduler.waiting_queue)
     scheduler.enqueue_unconditional(guided.omni_data, twin.omni_data)
-    sort_by_priority(scheduler.waiting_queue)
-    assert [req.rid for req in scheduler.waiting_queue] == ["a", "b", "b-cfg"]
+    queue = list(scheduler.waiting_queue)
+    sort_by_priority(queue)
+    assert [req.rid for req in queue] == ["a", "b", "b-cfg"]
 
 
 def test_cfg_pairs_stay_together_when_the_policy_reorders_the_queue(
@@ -232,13 +247,84 @@ def test_cfg_pairs_stay_together_when_the_policy_reorders_the_queue(
     """schedule_policy=random placed each row alone, so a prefill batch capped at two rows took rows of two requests."""
     queue = [*cfg_pair(builder, "a"), *cfg_pair(builder, "b")]
 
-    def calc_priority(policy, waiting_queue, running_batch, processed_tokens) -> None:
+    def calc_priority(
+        policy, waiting, running_batch=None, processed_tokens=0, bootstrap_queue=()
+    ) -> list:
+        rows = list(waiting)
         # An order random.shuffle can produce.
-        waiting_queue[:] = [waiting_queue[index] for index in (2, 0, 3, 1)]
+        return [rows[index] for index in (2, 0, 3, 1)]
 
     monkeypatch.setattr(SchedulePolicy, "calc_priority", calc_priority)
-    object.__new__(Yue2SchedulePolicy).calc_priority(queue)
-    assert [req.rid for req in queue] == ["b", "b-cfg", "a", "a-cfg"]
+    ordered = object.__new__(Yue2SchedulePolicy).calc_priority(queue)
+    assert [req.rid for req in ordered] == ["b", "b-cfg", "a", "a-cfg"]
+
+
+def unsorted_priority(
+    policy, waiting, running_batch=None, processed_tokens=0, bootstrap_queue=()
+) -> list:
+    return list(waiting)
+
+
+def admission_scheduler(
+    rows: list[Req], allocatable_rows: int, input_budget_tokens: int
+) -> Yue2Scheduler:
+    scheduler = object.__new__(Yue2Scheduler)
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    move(rows, scheduler.waiting_queue)
+    scheduler.max_prefill_tokens = input_budget_tokens
+    scheduler.get_num_allocatable_reqs = lambda running_count: allocatable_rows
+    scheduler.policy = object.__new__(Yue2SchedulePolicy)
+    scheduler.policy.scheduler = scheduler
+    return scheduler
+
+
+@pytest.mark.parametrize("queued_pairs", [1, 2, 3])
+def test_cfg_twins_share_a_prefill_batch_at_every_queue_depth(
+    builder: Yue2RequestBuilder, monkeypatch: pytest.MonkeyPatch, queued_pairs: int
+) -> None:
+    rows = [
+        row
+        for index in range(queued_pairs)
+        for row in cfg_pair(builder, f"song-{index}")
+    ]
+    admitted: list[list[Req]] = []
+
+    def admit(scheduler: Yue2Scheduler, running_batch: ScheduleBatch) -> NextBatchPlan:
+        scheduler.waiting_queue.reorder(
+            scheduler.policy.calc_priority(
+                scheduler.waiting_queue, running_batch, bootstrap_queue=[]
+            )
+        )
+        adder = object.__new__(Yue2PrefillAdder)
+        adder.can_run_list = []
+        adder.tree_cache = Mock()
+        for req in scheduler.waiting_queue:
+            if len(adder.can_run_list) >= scheduler.get_num_allocatable_reqs(
+                len(running_batch.reqs)
+            ) or (adder.add_one_req(req, False, None) != AddReqResult.CONTINUE):
+                break
+            else:
+                pass
+        move(adder.can_run_list, KeyedReqList(ListKind.PREFILL_LAUNCHED))
+        admitted.append(adder.can_run_list)
+        return NextBatchPlan(batch_to_run=None, running_batch=running_batch)
+
+    monkeypatch.setattr(SchedulePolicy, "calc_priority", unsorted_priority)
+    monkeypatch.setattr(
+        PrefillAdder,
+        "add_one_req",
+        lambda adder, req, has_chunked_req, truncation_align_size: (
+            adder.can_run_list.append(req) or AddReqResult.CONTINUE
+        ),
+    )
+    monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit)
+    scheduler = admission_scheduler(rows, 5, 1 << 20)
+    scheduler.get_new_batch_prefill(SimpleNamespace(reqs=[]))
+    admitted_rows = 2 * min(queued_pairs, 2)
+    assert [id(req) for req in admitted[0]] == [id(req) for req in rows[:admitted_rows]]
+    assert [id(req) for req in scheduler.waiting_queue] == [
+        id(req) for req in rows[admitted_rows:]
+    ]
 
 
 @pytest.mark.parametrize("retraction_order", [[0], [1], [0, 1], [1, 0]])
@@ -269,6 +355,7 @@ def test_retracting_one_cfg_row_requeues_the_pair(
     scheduler = object.__new__(Yue2Scheduler)
     scheduler.waiting_queue = []
     scheduler.decoding_batch = batch
+    scheduler.request_retirer = Mock()
     for req in retracted:
         scheduler._add_request_to_queue(  # noqa: leading-underscore  # upstream spelling
             req, is_retracted=True
@@ -276,6 +363,10 @@ def test_retracting_one_cfg_row_requeues_the_pair(
     assert [id(req) for req in scheduler.waiting_queue] == [id(req) for req in rows]
     assert [id(req) for req in batch.reqs] == [id(single)]
     assert batch.release_req.call_count == 2 - len(retracted)
+    assert all(
+        call.args[2] is scheduler.request_retirer
+        for call in batch.release_req.call_args_list
+    )
 
 
 @pytest.mark.parametrize("client_abort", [True, False])
@@ -299,6 +390,7 @@ def test_retracted_row_with_an_aborted_twin(
     scheduler = object.__new__(Yue2Scheduler)
     scheduler.waiting_queue = []
     scheduler.decoding_batch = batch
+    scheduler.request_retirer = Mock()
     scheduler.emit_request_error = Mock()
     scheduler._add_request_to_queue(  # noqa: leading-underscore  # upstream spelling
         guided, is_retracted=True
@@ -316,17 +408,21 @@ def test_cfg_pair_above_the_prefill_budget_is_admitted_whole(
     rows = cfg_pair(builder, "b")
     pair_tokens = sum(len(req.origin_input_ids) for req in rows)
     budgets = []
-    monkeypatch.setattr(
-        OmniScheduler,
-        "get_new_batch_prefill",
-        lambda scheduler, running_batch: budgets.append(scheduler.max_prefill_tokens),
-    )
-    scheduler = object.__new__(Yue2Scheduler)
-    scheduler.waiting_queue = list(rows)
-    scheduler.max_prefill_tokens = pair_tokens - 1
-    scheduler.get_num_allocatable_reqs = lambda running_count: 16
+
+    def record_budget(
+        scheduler: Yue2Scheduler, running_batch: ScheduleBatch
+    ) -> NextBatchPlan:
+        scheduler.policy.calc_priority(scheduler.waiting_queue, running_batch)
+        budgets.append(
+            (scheduler.max_prefill_tokens, PREFILL_SELECTION.get().admitted_rows)
+        )
+        return NextBatchPlan(batch_to_run=None, running_batch=running_batch)
+
+    monkeypatch.setattr(SchedulePolicy, "calc_priority", unsorted_priority)
+    monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", record_budget)
+    scheduler = admission_scheduler(rows, 16, pair_tokens - 1)
     scheduler.get_new_batch_prefill(SimpleNamespace(reqs=[]))
-    assert budgets == [2 * pair_tokens - 1]
+    assert budgets == [(2 * pair_tokens - 1, 2)]
     assert scheduler.max_prefill_tokens == pair_tokens - 1
 
 
@@ -449,10 +545,10 @@ def test_paused_generation_requeues_cfg_rows_next_to_their_request(
     monkeypatch.setattr(
         OmniScheduler,
         "retract_running_requests",
-        lambda scheduler: scheduler.waiting_queue.extend(batch_order) or 5,
+        lambda scheduler: move(batch_order, scheduler.waiting_queue) or 5,
     )
     scheduler = object.__new__(Yue2Scheduler)
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     assert scheduler.retract_running_requests() == 5
     expected = [single, *second, *first]
     assert [id(req) for req in scheduler.waiting_queue] == [id(req) for req in expected]
@@ -476,13 +572,14 @@ def test_paused_cfg_pair_is_sorted_together_under_priority_scheduling(
     monkeypatch.setattr(
         OmniScheduler,
         "retract_running_requests",
-        lambda scheduler: scheduler.waiting_queue.extend(batch_order) or 3,
+        lambda scheduler: move(batch_order, scheduler.waiting_queue) or 3,
     )
     scheduler = object.__new__(Yue2Scheduler)
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     assert scheduler.retract_running_requests() == 3
-    sort_by_priority(scheduler.waiting_queue)
-    assert [req.rid for req in scheduler.waiting_queue] == ["b", "b-cfg", "a"]
+    queue = list(scheduler.waiting_queue)
+    sort_by_priority(queue)
+    assert [req.rid for req in queue] == ["b", "b-cfg", "a"]
 
 
 def test_retracted_row_resumes_sampling_from_its_committed_tokens() -> None:

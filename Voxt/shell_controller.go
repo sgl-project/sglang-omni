@@ -99,6 +99,7 @@ func (a *app) openShell(lib *library) {
 	a.bus = lib.bus
 	a.settings = lib.settings
 	a.prefs = lib.settings.Get()
+	a.prefs.Overlay.Dark = settings.OverlayDark(a.prefs, a.systemDark)
 	notes, err := notify.Open(context.Background(), lib.store.Documents(), a.bus)
 	if err != nil {
 		log.Printf("notifications: %v", err)
@@ -135,6 +136,7 @@ func (a *app) connectShell(logDir string) {
 		keepCrashes(logDir)
 	}
 	mygo.App.OnOpenURL(func(u string) { a.post(func() { a.openURL(u) }) })
+	mygo.Theme.OnUpdated(func() { a.post(a.systemThemeChanged) })
 }
 
 // keepCrashes has the Go runtime write a crash (a panic, a fatal error)
@@ -248,6 +250,7 @@ func (a *app) shellModel(now time.Time) *shellViewState {
 		Still:         a.win == nil || a.prefs.Appearance.ReduceMotion,
 		Toasts:        a.toasts,
 		Nav:           a.navModel(), Notices: a.noticesModel(),
+		Update:  a.sidebarUpdateModel(),
 		Palette: &a.paletteView, Sheet: &a.sheetView,
 		LogsHeight:   a.logsHeight,
 		SettingsOpen: a.settingsOpen,

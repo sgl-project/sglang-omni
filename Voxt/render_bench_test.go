@@ -99,8 +99,8 @@ func BenchmarkW0Pages(b *testing.B) {
 			a.navigate("/settings/" + section.id)
 			sentinel := map[string]string{
 				"general": "Languages", "permissions": "Microphone", "audio": "Recognition",
-				"overlay": "Preview", "shortcuts": "Transcribe", "appearance": "Sidebar",
-				"privacy": "What leaves this Mac", "storage": "Data folder", "about": "Self-check",
+				"shortcuts": "Transcribe", "appearance": "Sidebar",
+				"privacy": "What leaves this Mac", "storage": "Data folder", "experimental": "Sessions (experimental)", "about": "Self-check",
 			}[section.id]
 			benchmarkRenderFrames(b, tt, sentinel)
 		})

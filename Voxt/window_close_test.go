@@ -50,12 +50,15 @@ func findMenuItem(items []*mygo.MenuItem, label string) *mygo.MenuItem {
 	return nil
 }
 
-// newMenuApp is a test app with a menu bar. Its hotkeys need MyGo's main loop,
-// which tests lack, so the cleanup turns the menu off before the app quits.
+// newMenuApp is a test app with a menu bar. Its hotkeys and the Dock menu need
+// MyGo's main loop, which tests lack, so the Dock menu goes nowhere and the
+// cleanup turns the menu off before the app quits.
 func newMenuApp(t *testing.T) *app {
 	a, _, _ := newTestApp(t)
-	t.Cleanup(func() { a.tray = nil; a.hasMenu = false }) // runs before a.quit
-	a.hasMenu = true                                      // buildMenu sets the menu only in the running app
+	oldSetDockMenu := setDockMenu
+	setDockMenu = func(*mygo.Menu) {}
+	t.Cleanup(func() { a.tray, a.hasMenu, setDockMenu = nil, false, oldSetDockMenu }) // runs before a.quit
+	a.hasMenu = true                                                                  // buildMenu sets the menu only in the running app
 	return a
 }
 

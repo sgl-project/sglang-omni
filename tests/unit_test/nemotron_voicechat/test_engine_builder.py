@@ -6,6 +6,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.server_args import ServerArgs
 
 import sglang_omni.models.nemotron_voicechat.engine_builder as engine_builder
 from sglang_omni.models.nemotron_voicechat.duplex_stages import (
@@ -144,3 +146,16 @@ def test_duplex_stages_capture_decode_graphs_only_on_cuda(
     assert on_cuda["disable_cuda_graph"] is False
     assert on_cuda["cuda_graph_backend_prefill"] == CudaGraphBackend.DISABLED
     assert off_cuda["disable_cuda_graph"] is True
+
+
+@pytest.mark.parametrize(
+    "builder_class",
+    [engine_builder.NemotronVoiceChatTalkerEngineBuilder, TalkerBuilder],
+)
+def test_talker_keeps_one_full_kv_pool(builder_class: type) -> None:
+    server_args = ServerArgs(model_path="dummy")
+    assert resolved_view(server_args).disable_hybrid_swa_memory is False
+
+    builder_class().customize_server_args(server_args)
+
+    assert resolved_view(server_args).disable_hybrid_swa_memory is True
