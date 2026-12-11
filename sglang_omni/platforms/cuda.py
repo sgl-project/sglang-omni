@@ -73,6 +73,13 @@ def is_sm100_device() -> bool:
     return bool(is_sm100_supported())
 
 
+def is_sm120_device() -> bool:
+    """True on SM120-class Blackwell GPUs (RTX PRO 5000/6000, RTX 5090)."""
+    from sglang.srt.utils import is_sm120_supported
+
+    return bool(is_sm120_supported())
+
+
 def trtllm_nvfp4_non_gated_alignment(*, is_serialized: bool = True) -> int:
     """Return SGLang's active TRT-LLM NVFP4 hidden alignment for non-gated MoE."""
     from sglang.srt.environ import envs
@@ -473,6 +480,27 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
         fp4_gemm_backend = normalize_quantization(
             getattr(cfg, "fp4_gemm_runner_backend", None)
         )
+        if (
+            effective_quantization in MODELOPT_FP4_QUANTIZATIONS
+            and has_moe
+            and is_sm120_device()
+            and moe_runner_backend in (None, "auto")
+        ):
+            # On SM120 the auto MoE backend resolves to flashinfer_trtllm, whose
+            # NVFP4 apply path reads `layer.g1_scale_c` -- a parameter
+            # `create_weights` never registers outside srt/rocm_muse_spark, so
+            # every ModelOpt FP4 MoE model dies with AttributeError after the
+            # weights load. Marlin reaches the same kernels through
+            # get_marlin_quant_info and does not touch it.
+            moe_runner_backend = "marlin"
+            override_server_args(
+                server_args,
+                "sglang-omni-sm120-fp4-backend-policy",
+                moe_runner_backend=moe_runner_backend,
+            )
+        else:
+            pass
+
         if effective_quantization in MODELOPT_FP4_QUANTIZATIONS and is_sm100_device():
             modelopt_quant_dict = resolve_modelopt_quant_dict(model_config, quant_dict)
             is_serialized_nvfp4 = is_modelopt_nvfp4_serialized(
