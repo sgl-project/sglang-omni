@@ -576,7 +576,7 @@ def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path: Path) -> No
     slot = state.slot
     assert slot is not None
     tail = flow.tail
-    fm_seq_len = tail.fm_seq_len(slot)
+    fm_seq_len = tail.fm_sequence_lengths[slot]
     encoder_seq_len = tail.encoder_seq_len[slot]
     rng_state = tail.slot_rng_state(slot)
     assert rng_state is not None
@@ -592,7 +592,7 @@ def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path: Path) -> No
             eos_thresholds=[2.0],
             append_hidden=True,
         )
-    assert tail.fm_seq_len(slot) == fm_seq_len
+    assert tail.fm_sequence_lengths[slot] == fm_seq_len
     assert tail.encoder_seq_len[slot] == encoder_seq_len
     actual_rng_state = tail.slot_rng_state(slot)
     assert actual_rng_state is not None

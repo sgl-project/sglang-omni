@@ -15,7 +15,6 @@ from torch import nn
 from sglang_omni.models.dots_tts.codec import LatentNormalizer
 from sglang_omni.models.dots_tts.compat import import_dots_tts
 from sglang_omni.models.dots_tts.tail import (
-    DEFAULT_GUIDANCE_SCALE,
     DotsTtsAcousticTail,
     DotsTtsTailSpec,
     fuse_dit_for_inference,
@@ -190,7 +189,6 @@ class DotsTTSFlowHead(nn.Module):
         nfe: int,
         max_audio_patches: int,
         optimize: bool = False,
-        guidance_scale: float = DEFAULT_GUIDANCE_SCALE,
         dit_patch_capacity: int | None = None,
     ) -> None:
         parameter = next(self.parameters())
@@ -208,7 +206,6 @@ class DotsTTSFlowHead(nn.Module):
                 latent_dim=self.latent_dim,
                 fm_hidden_size=self.fm_hidden_size,
                 mode=self.mode,
-                guidance_scale=guidance_scale,
                 dit_patch_capacity=dit_patch_capacity,
             ),
             device=parameter.device,
@@ -434,6 +431,10 @@ class DotsTTSFlowHead(nn.Module):
                 torch.any(positions <= 0)
             ):
                 raise RuntimeError("dots.tts prompt spans do not match prompt latents")
+            else:
+                pass
+            if not positions.numel() and not decoded_count:
+                return
             else:
                 pass
             hidden_rows = self.hidden_proj(hidden_states[0, positions - 1])
@@ -689,10 +690,25 @@ class DotsTTSFlowHead(nn.Module):
             raise RuntimeError("dots.tts batched request is missing its tail slot")
         else:
             pass
-        normalized = self.sample_patches(
-            slots, hidden_states=hidden, guidance_scales=guidance_scales
+        normalized_patches = self.tail.sample_patches(
+            slots,
+            fm_hidden_rows=self.hidden_proj(hidden),
+            guidance_scales=(
+                hidden.new_tensor(guidance_scales)
+                if self.mode == "flow_matching"
+                else None
+            ),
         )
-        latent_patches, feedback = self.commit_patches(slots, normalized)
+        self.tail.commit_patches(slots, normalized_patches)
+        latent_patches = self.io.denormalize(normalized_patches)
+        encoder_input = (
+            normalized_patches
+            if self.patch_encoder.expects_normalized_input
+            else latent_patches
+        )
+        feedback = self.tail.encode_feedback(
+            slots, encoder_input.to(dtype=next(self.patch_encoder.parameters()).dtype)
+        )
         self.tail.note_decode_cycle()
         self.stage_batched_eos(eos_hits)
         results = []
@@ -709,47 +725,6 @@ class DotsTTSFlowHead(nn.Module):
                 )
             )
         return results
-
-    @torch.inference_mode()
-    def sample_patches(
-        self,
-        slots: list[int],
-        *,
-        hidden_states: torch.Tensor,
-        noise_patches: torch.Tensor | None = None,
-        guidance_scales: list[float] | None = None,
-    ) -> torch.Tensor:
-        """Sample normalized latent patches for the active slots."""
-        assert self.tail is not None
-        hidden = hidden_states[:, -1] if hidden_states.ndim == 3 else hidden_states
-        return self.tail.sample_patches(
-            slots,
-            fm_hidden_rows=self.hidden_proj(hidden),
-            noise_patches=noise_patches,
-            guidance_scales=(
-                hidden.new_tensor(guidance_scales)
-                if guidance_scales is not None
-                else None
-            ),
-        )
-
-    @torch.inference_mode()
-    def commit_patches(
-        self, slots: list[int], normalized_patches: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Commit accepted patches and return denormalized latents and feedback embeddings."""
-        assert self.tail is not None
-        self.tail.commit_patches(slots, normalized_patches)
-        latent_patches = self.io.denormalize(normalized_patches)
-        encoder_input = (
-            normalized_patches
-            if self.patch_encoder.expects_normalized_input
-            else latent_patches
-        )
-        feedback = self.tail.encode_feedback(
-            slots, encoder_input.to(dtype=next(self.patch_encoder.parameters()).dtype)
-        )
-        return latent_patches, feedback
 
     @property
     def has_pending_batched_eos(self) -> bool:
