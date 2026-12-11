@@ -281,6 +281,9 @@ class TalkerAdapter(ARSessionAdapter):
         payload.data["codec_tokens"] = codec_tokens
         payload.data["end_of_turn"] = is_turn_end
         payload.data["is_speech_cut"] = is_turn_end and owes_speech
+        payload.data["is_talker_budget_exhausted"] = (
+            state.unit_kind == "drain" and is_turn_end and owes_speech
+        )
         state.is_turn_start = False
         state.is_reset_pending = is_turn_end
         if is_turn_end:
