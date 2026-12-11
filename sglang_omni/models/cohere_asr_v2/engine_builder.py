@@ -121,6 +121,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         enable_device_mel_features: bool = False,
         enable_device_resample: bool = False,
         encoder_graph_mel_frontend: bool = False,
+        mixed_prefill_decode: bool = False,
     ) -> None:
         self.max_running_requests = max_running_requests
         self.stream_emit_interval_s = stream_emit_interval_s
@@ -185,6 +186,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             self.encoder_graph_mel_frontend = False
         else:
             self.encoder_graph_mel_frontend = encoder_graph_mel_frontend
+        self.mixed_prefill_decode = mixed_prefill_decode
         self.audio_encoder_service: CohereAsrV2PreLMEncoderService | None = None
         self.context_length = 0
 
@@ -468,4 +470,5 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             "prefill_coalesce_after_builds_during_decode": (
                 self.prefill_coalesce_after_builds_during_decode
             ),
+            "mixed_prefill_decode": self.mixed_prefill_decode,
         }

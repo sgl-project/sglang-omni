@@ -87,6 +87,9 @@ class CohereAsrV2PipelineConfig(PipelineConfig):
                 # Fused encoder kernels that keep every bit: one rotary launch per
                 # layer, the macaron scale folded into the feed-forward weights.
                 encoder_exact_fusions=True,
+                # A whole-prompt prefill joins the running decode rows in one
+                # step instead of holding them back for a step.
+                mixed_prefill_decode=True,
             ),
             gpu=0,
             terminal=True,

@@ -253,6 +253,39 @@ def detach_request_data(req: Req) -> None:
     req.omni_data = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
 
+def mixes_prefill_with_decode(
+    chunked_prefill_size: int | None,
+    enable_mixed_chunk: bool,
+    mixed_prefill_decode: bool,
+) -> bool:
+    """Whether a prefill batch takes the running decode rows into its forward.
+
+    SGLang mixes only chunked prefills; mixed_prefill_decode also mixes whole-prompt prefills when chunking is off.
+    """
+    if chunked_prefill_size is None:
+        return mixed_prefill_decode
+    else:
+        return enable_mixed_chunk
+
+
+def align_mixed_encoder_cached(batch: ScheduleBatch) -> None:
+    """Mark the decode rows of a mixed batch encoder-cached.
+
+    merge_batch appends the decode rows' encoder lengths but not their cached flags, which prepare_for_decode set to True.
+    """
+    decode_rows = len(batch.decoding_reqs)
+    encoder_cached = batch.encoder_cached
+    if encoder_cached is None:
+        return
+    elif len(encoder_cached) + decode_rows == len(batch.reqs):
+        batch.encoder_cached = encoder_cached + [True] * decode_rows
+    else:
+        pass
+    assert (
+        len(batch.encoder_cached) == len(batch.reqs) == len(batch.encoder_lens_cpu)
+    ), (len(batch.encoder_cached), len(batch.reqs), len(batch.encoder_lens_cpu))
+
+
 class NoOpSender:
     """Stub for send_to_detokenizer — stream_output handles emission."""
 
@@ -379,6 +412,7 @@ class OmniSchedulerArguments(TypedDict, Generic[RequestDataT], total=False):
     shutdown_callback: Callable[[], None] | None
     continuation_aware_admission: bool
     wake_on_admission_ready: bool
+    mixed_prefill_decode: bool
 
 
 class AdmissionWakeQueue(_queue_mod.Queue):
@@ -430,6 +464,8 @@ class OmniScheduler(Generic[RequestDataT]):
     # Installed by init_beam_coordinator; shared with the runner and the result processor.
     beam_coordinator: OmniBeamCoordinator | None = None
     async_prefill: bool = False
+    mixed_prefill_decode: bool = False
+    mixed_prefill_decode_logged: bool = False
     request_build_admission_wait_s: float = _REQUEST_BUILD_ADMISSION_WAIT_S
     enable_plain_fallback: bool = False
     speculative_steps_since_plain: int = 0
@@ -480,6 +516,7 @@ class OmniScheduler(Generic[RequestDataT]):
         shutdown_callback: Callable[[], None] | None = None,
         continuation_aware_admission: bool = True,
         wake_on_admission_ready: bool = False,
+        mixed_prefill_decode: bool = False,
     ) -> None:
         # note (0xjeffro): while requests wait on pending builds or deferred admissions, the idle loop blocks on this event, set by an inbox put or a pending future's completion, instead of polling every 0.1 ms.
         self.admission_wake_event: threading.Event | None = (
@@ -735,9 +772,20 @@ class OmniScheduler(Generic[RequestDataT]):
             abort=self._abort_chunked,  # noqa: leading-underscore  # upstream scheduler contract
         )
         self._pending_chunked_abort_req = None  # noqa: leading-underscore
-        self.is_mixed_chunk = (
-            self.chunked_prefill_size is not None and get_schedule().enable_mixed_chunk
+        self.is_mixed_chunk = mixes_prefill_with_decode(
+            self.chunked_prefill_size,
+            get_schedule().enable_mixed_chunk,
+            mixed_prefill_decode,
         )
+        self.mixed_prefill_decode = (
+            mixed_prefill_decode and self.chunked_prefill_size is None
+        )
+        if self.mixed_prefill_decode:
+            logger.info(
+                "OmniScheduler mixes prefill and decode rows without chunked prefill"
+            )
+        else:
+            pass
         self.dynamic_chunk_sizer = None
         self.prefill_decode_interval = get_schedule().prefill_decode_interval or 0
         self.prefill_decode_interval_min_bs = (
@@ -798,6 +846,10 @@ class OmniScheduler(Generic[RequestDataT]):
         elif server_args.enable_mixed_chunk:
             raise ValueError(
                 "speculative decoding verifies whole blocks; disable enable_mixed_chunk"
+            )
+        elif mixed_prefill_decode:
+            raise ValueError(
+                "speculative decoding verifies whole blocks; disable mixed_prefill_decode"
             )
         else:
             self.spec_algorithm = SpeculativeAlgorithm.from_string(
@@ -3292,7 +3344,9 @@ class OmniScheduler(Generic[RequestDataT]):
         # so the coalesce hold-off returns an empty plan rather than None.
         waiting = self.prefill_coalesce_waiting_requests(running_batch)
         if waiting is None:
-            return _Upstream.get_new_batch_prefill(self, running_batch)
+            return self.align_mixed_prefill_plan(
+                _Upstream.get_new_batch_prefill(self, running_batch)
+            )
         else:
             pass
         now = time.perf_counter()
@@ -3311,7 +3365,23 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.admit_imminent_request_builds()
             else:
                 pass
-            return _Upstream.get_new_batch_prefill(self, running_batch)
+            return self.align_mixed_prefill_plan(
+                _Upstream.get_new_batch_prefill(self, running_batch)
+            )
+
+    def align_mixed_prefill_plan(self, plan: NextBatchPlan) -> NextBatchPlan:
+        """Mark the decode rows a whole-prompt prefill took in as encoder-cached."""
+        batch = plan.batch_to_run
+        if self.mixed_prefill_decode and batch is not None and batch.decoding_reqs:
+            align_mixed_encoder_cached(batch)
+            if not self.mixed_prefill_decode_logged:
+                self.mixed_prefill_decode_logged = True
+                logger.info("OmniScheduler ran a mixed prefill and decode batch")
+            else:
+                pass
+        else:
+            pass
+        return plan
 
     def admit_imminent_request_builds(self) -> None:
         """Give a releasing prefill the builds that finish within the wait bound.

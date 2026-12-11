@@ -12,6 +12,7 @@ momentarily in flight.
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -21,7 +22,7 @@ from unittest import mock
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
 from sglang.srt.managers.scheduler import Scheduler
 from sglang.srt.managers.scheduler_components.invariant_checker import (
     SchedulerInvariantChecker,
@@ -1058,6 +1059,113 @@ def test_full_running_batch_with_a_finished_request_drains_before_the_mixed_pref
     s.event_loop_async_decode()
 
     assert events == ["resolve", ("schedule", None), "prefill"]
+
+
+@pytest.mark.parametrize(
+    ("chunked_prefill_size", "enable_mixed_chunk", "mixed_prefill_decode", "expected"),
+    [
+        pytest.param(None, False, True, True, id="whole-prompt-prefill-with-flag"),
+        pytest.param(None, False, False, False, id="whole-prompt-prefill-by-default"),
+        pytest.param(None, True, False, False, id="mixed-chunk-without-chunking"),
+        pytest.param(8192, True, False, True, id="mixed-chunk"),
+        pytest.param(8192, False, True, False, id="flag-under-chunking"),
+    ],
+)
+def test_prefills_mix_with_running_decode_rows(
+    chunked_prefill_size: int | None,
+    enable_mixed_chunk: bool,
+    mixed_prefill_decode: bool,
+    expected: bool,
+) -> None:
+    """The flag mixes whole-prompt prefills; chunked prefills still mix only under enable_mixed_chunk."""
+    assert (
+        omni_scheduler.mixes_prefill_with_decode(
+            chunked_prefill_size, enable_mixed_chunk, mixed_prefill_decode
+        )
+        is expected
+    )
+
+
+def mixed_prefill_batch(
+    decode_rows: int,
+    encoder_cached: list[bool] | None,
+    encoder_lens_cpu: list[int] | None,
+) -> types.SimpleNamespace:
+    """Two prefill rows, then the decode rows a mixed prefill took into its forward."""
+    decoding_reqs = [object() for _ in range(decode_rows)]
+    return types.SimpleNamespace(
+        reqs=[object(), object()] + decoding_reqs,
+        decoding_reqs=decoding_reqs or None,
+        encoder_cached=encoder_cached,
+        encoder_lens_cpu=encoder_lens_cpu,
+    )
+
+
+ALIGNED_FLAGS = [False, False, True, True, True]
+
+
+@pytest.mark.parametrize(
+    ("mixed_prefill_decode", "coalesced", "decode_rows", "encoder_cached", "expected"),
+    [
+        pytest.param(True, False, 3, [False, False], ALIGNED_FLAGS, id="direct"),
+        pytest.param(True, True, 3, [False, False], ALIGNED_FLAGS, id="coalesced"),
+        pytest.param(True, False, 0, [False, False], [False, False], id="prefill-only"),
+        pytest.param(False, False, 3, [False, False], [False, False], id="flag-off"),
+        pytest.param(True, False, 3, None, None, id="decoder-only-model"),
+    ],
+)
+def test_a_mixed_prefill_marks_its_decode_rows_encoder_cached(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    mixed_prefill_decode: bool,
+    coalesced: bool,
+    decode_rows: int,
+    encoder_cached: list[bool] | None,
+    expected: list[bool] | None,
+) -> None:
+    """A mixed batch had no encoder-cached flag for its decode rows; both prefill paths append them under the flag only, and log the first mixed batch once."""
+    encoder_lens_cpu = (
+        None if encoder_cached is None else [4, 9, 5, 6, 7][: 2 + decode_rows]
+    )
+    batch = mixed_prefill_batch(decode_rows, encoder_cached, encoder_lens_cpu)
+    monkeypatch.setattr(
+        Scheduler,
+        "get_new_batch_prefill",
+        lambda scheduler, running_batch: NextBatchPlan(
+            batch_to_run=batch, running_batch=running_batch
+        ),
+    )
+    s = object.__new__(OmniScheduler)
+    s.mixed_prefill_decode = mixed_prefill_decode
+    waiting = [types.SimpleNamespace()] if coalesced else None
+    s.prefill_coalesce_waiting_requests = lambda running_batch: waiting
+    s.prefill_coalesce_holds = lambda waiting_requests, now_s: False
+
+    with caplog.at_level(logging.INFO, logger=omni_scheduler.__name__):
+        # A second pass must neither append the flags again nor log again.
+        for _ in range(2):
+            assert s.get_coalesced_batch_prefill(object()).batch_to_run is batch
+
+    assert batch.encoder_cached == expected
+    assert caplog.text.count("ran a mixed prefill and decode batch") == int(
+        mixed_prefill_decode and decode_rows > 0
+    )
+
+
+@pytest.mark.parametrize(
+    ("encoder_cached", "encoder_lens_cpu"),
+    [
+        pytest.param([False], [4, 9, 5, 6, 7], id="prefill-flag-missing"),
+        pytest.param([False, False], [4, 9], id="decode-lengths-missing"),
+    ],
+)
+def test_alignment_rejects_inconsistent_lengths(
+    encoder_cached: list[bool], encoder_lens_cpu: list[int]
+) -> None:
+    """Flags that do not line up with the rows stop the batch rather than skip a prefill row's encoder states."""
+    batch = mixed_prefill_batch(3, encoder_cached, encoder_lens_cpu)
+    with pytest.raises(AssertionError):
+        omni_scheduler.align_mixed_encoder_cached(batch)
 
 
 # ---------------------------------------------------------------------------

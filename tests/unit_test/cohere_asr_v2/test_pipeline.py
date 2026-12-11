@@ -32,6 +32,10 @@ from sglang_omni.models.cohere_asr_v2.request_builders import (
 from sglang_omni.models.cohere_asr_v2.stages import create_sglang_cohere_asr_v2_executor
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.omni_scheduler import (
+    OmniScheduler,
+    align_mixed_encoder_cached,
+)
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from tests.unit_test.fixtures.cohere_asr_v2 import (
     tiny_audio_model,
@@ -249,6 +253,33 @@ def test_pipeline_runs_exact_encoder_fusions_and_factories_keep_them_off() -> No
     for factory in (create_sglang_cohere_asr_v2_executor, CohereAsrV2EngineBuilder):
         parameters = inspect.signature(factory).parameters
         assert parameters["encoder_exact_fusions"].default is False
+
+
+def test_pipeline_mixes_prefills_into_decode_steps_and_factories_keep_it_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pipeline mixes prefills into decode steps and the flag reaches the scheduler; the stage factory and engine builder keep it off."""
+    config = CohereAsrV2PipelineConfig(
+        model_path="CohereLabs/cohere-transcribe-2.0-nano"
+    )
+    typed_kwargs = resolve_stage_typed_kwargs(config.stages[0])
+    assert typed_kwargs["mixed_prefill_decode"] is True
+    for factory in (create_sglang_cohere_asr_v2_executor, CohereAsrV2EngineBuilder):
+        parameters = inspect.signature(factory).parameters
+        assert parameters["mixed_prefill_decode"].default is False
+    builders: list[CohereAsrV2EngineBuilder] = []
+    monkeypatch.setattr(
+        CohereAsrV2EngineBuilder,
+        "build",
+        lambda builder, *args, **kwargs: builders.append(builder),
+    )
+    create_sglang_cohere_asr_v2_executor(config.model_path, **typed_kwargs)
+    builders[0].tokenizer = SimpleNamespace(get_vocab=dict)
+    scheduler_kwargs = builders[0].extra_scheduler_kwargs()
+    assert scheduler_kwargs["mixed_prefill_decode"] is True
+    assert set(scheduler_kwargs) <= set(
+        inspect.signature(OmniScheduler.__init__).parameters
+    )
 
 
 def test_native_clip_limit_matches_the_feature_extractor() -> None:
@@ -554,3 +585,33 @@ def test_decode_steps_do_not_rewrite_encoder_states() -> None:
         is_decode=lambda: True, is_target_verify=lambda: False
     )
     assert model.pending_encoder_states(batch) is None
+
+
+def test_a_mixed_prefill_reads_only_its_prefill_rows_encoder_states() -> None:
+    """Decode rows a prefill takes into its forward already hold their cross-attention keys and values.
+
+    The batch merge left no cached flag for them, so the scheduler appends one per decode row.
+    """
+    model = tiny_audio_model()
+    first = torch.randn(4, 32)
+    second = torch.randn(6, 32)
+    items = [
+        [audio_item(precomputed_embeddings=states)]
+        for states in (first, second, torch.randn(5, 32), torch.randn(7, 32))
+    ]
+    requests = [object() for _ in items]
+    schedule_batch = SimpleNamespace(
+        reqs=requests,
+        decoding_reqs=requests[2:],
+        encoder_cached=[False, False],
+        encoder_lens_cpu=[4, 6, 5, 7],
+    )
+    align_mixed_encoder_cached(schedule_batch)
+    batch = prefill_batch(
+        items,
+        encoder_lengths=schedule_batch.encoder_lens_cpu,
+        cached=schedule_batch.encoder_cached,
+    )
+    with torch.no_grad():
+        states = model.pending_encoder_states(batch)
+    torch.testing.assert_close(states, torch.cat([first, second]))
