@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from collections import defaultdict
 from contextlib import nullcontext
@@ -46,9 +47,12 @@ from sglang_omni.models.minicpm_o.components.token2wav.flow_cuda_graph import (
 from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph import (
     CapturedPackedDiTGraph,
 )
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph
 
 # note (Junnan Li): Classifier-free guidance runs the estimator on all conditioned rows, then all unconditioned rows, so a stream's estimator caches hold its two rows on this axis.
 ESTIMATOR_GUIDANCE_AXIS = 2
+logger = logging.getLogger(__name__)
 FLOW_NOISE_SEED = 123
 
 
@@ -78,7 +82,7 @@ class RaggedLayout:
 class ChunkGraph:
     """One captured Euler loop over static inputs for a fixed stream count, chunk length and history capacity."""
 
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     stream_count: int
     frame_count: int
     history_capacity: int
@@ -329,6 +333,12 @@ class CausalConditionalCFM(torch.nn.Module):
         All graphs share one attention window storage and one memory pool, since a forward replays one at a time.
         """
         device = attention_cache.device
+        backend = current_platform.get_device_graph_backend(device)
+        if backend is None:
+            return
+        else:
+            pass
+        device_module = torch.get_device_module(device)
         steps, depth, _, heads, _, key_value_width = attention_cache.shape
         convolution_channels, convolution_history = convolution_cache.shape[3:]
         activation_dtype = attention_cache.dtype
@@ -344,7 +354,7 @@ class CausalConditionalCFM(torch.nn.Module):
             dtype=activation_dtype,
             device=device,
         )
-        pool = torch.cuda.graph_pool_handle()
+        pool = backend.graph_pool_handle()
         for stream_count in sorted(stream_counts, reverse=True):
             for frame_count in sorted(frame_counts, reverse=True):
                 guided_rows = 2 * stream_count
@@ -424,14 +434,13 @@ class CausalConditionalCFM(torch.nn.Module):
                         [state.convolution for state in next_states]
                     )
 
-                current_stream = torch.cuda.current_stream(device)
-                side_stream = torch.cuda.Stream(device)
+                current_stream = device_module.current_stream(device)
+                side_stream = device_module.Stream(device=device)
                 side_stream.wait_stream(current_stream)
-                with torch.cuda.stream(side_stream):
+                with device_module.stream(side_stream):
                     run_chunk()
                 current_stream.wait_stream(side_stream)
-                graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(graph, pool=pool):
+                with backend.capture(pool=pool) as graph:
                     mel, next_convolution_cache = run_chunk()
                 self.chunk_graphs.append(
                     ChunkGraph(
@@ -453,6 +462,14 @@ class CausalConditionalCFM(torch.nn.Module):
         self.chunk_graphs.sort(
             key=lambda graph: (graph.stream_count, graph.frame_count)
         )
+        if device.type == "npu":
+            logger.info(
+                "Speech Flow captured %d chunk graphs with shared attention storage of %d bytes",
+                len(self.chunk_graphs),
+                window_storage.nbytes,
+            )
+        else:
+            pass
 
     def chunk_graph(
         self, stream_count: int, frame_count: int, history_count: int

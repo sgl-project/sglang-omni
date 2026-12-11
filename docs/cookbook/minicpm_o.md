@@ -14,12 +14,6 @@
 
 Follow [Installation](../get_started/installation.md) and install the `minicpm-o` extra before starting the default speech-enabled server (for a source install, run `uv pip install --prerelease=allow -e '.[minicpm-o]'`), with the host's FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the [MiniCPM-o XPU recipe](../other_platforms/installation_xpu.md#minicpm-o-45-omni-chat-and-speech-single-xpu). For Ascend, see [Ascend NPU](#ascend-npu).
 
-### Optional Speech Flow graph replay on Ascend
-
-Set `SPEECH_NPU_DISABLE_INTERNAL_FORMAT=1` and `SPEECH_FLOW_NPU_GRAPH=1` before starting the service. Speech Flow NPU graph capture cannot use `TASK_QUEUE_ENABLE=2`; use queue level 1 (or leave it unset with the graph-compatible runtime default) in the Speech worker. Queue level 2 is for eager Speech, so disable `SPEECH_FLOW_NPU_GRAPH` before using it. The server rejects the incompatible combination before loading the vocoder. The 910C realtime validation used `--variant session --enable-realtime --window.sliding_window_mode off`. Replay is off by default. Set `SPEECH_FLOW_NPU_GRAPH=0` and restart to return to eager execution. Unset `SPEECH_NPU_DISABLE_INTERNAL_FORMAT` to use the environment default again.
-
-The graph path supports eligible single-stream, FP32, five-step Flow chunks. The first successful capture binds the cache to its submitting NPU stream. Other streams and unsupported signatures use eager execution. The cache holds up to eight graphs, and first use can incur capture latency and additional device memory. Eager verification is enabled by default when using graphs. Set `SPEECH_FLOW_NPU_GRAPH_VERIFY=0` for performance measurements after validating correctness.
-
 ### Start the server and check readiness
 
 ```bash
@@ -50,6 +44,20 @@ python -m sglang_omni.cli serve \
 ```
 
 The [MiniCPM-o installation notes](../other_platforms/installation_npu.md#minicpm-o) list the tested software versions and explain how the encoders use NPU streams.
+
+For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech with five Flow steps and graph-compatible Host queues in the Speech worker; queue level 2 is only for eager Speech.
+
+```bash
+env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
+  sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 \
+    --variant session --enable-realtime --port 8000 \
+    --speech.dtype float32 --speech.n_timesteps 5 \
+    --speech.enable_chunk_npu_graph true \
+    --speech.env.PER_STREAM_QUEUE 1 --speech.env.TASK_QUEUE_ENABLE 1 \
+    --speech.env.ASCEND_LAUNCH_BLOCKING 0
+```
+
+Speech records graphs at startup for a single stream with a history no longer than the default voice's prompt plus the bounded streaming tail. Longer histories and wider batches run eagerly. The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, omit the flag or set it to false and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.
 
 ### Send a chat request
 

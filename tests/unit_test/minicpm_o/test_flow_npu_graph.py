@@ -1,251 +1,111 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise Speech graph ownership without an NPU."""
+"""Shared chunk graph coverage on Ascend."""
 
-from contextlib import contextmanager, nullcontext
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import torch
 
-from sglang_omni.models.minicpm_o.components import flow_npu_graph
-from sglang_omni.models.minicpm_o.components.token2wav.flow import RaggedLayout
-
-try:
-    import torch_npu
-except ImportError:
-    torch_npu = None
-
-
-@pytest.mark.parametrize("graph_flag", [None, "0"])
-def test_disabled_graph_allows_queue_level_two(
-    monkeypatch: pytest.MonkeyPatch, graph_flag: str | None
-) -> None:
-    if graph_flag is None:
-        monkeypatch.delenv("SPEECH_FLOW_NPU_GRAPH", raising=False)
-    else:
-        monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH", graph_flag)
-    monkeypatch.setenv("TASK_QUEUE_ENABLE", "2")
-    forward_chunk = Mock()
-    decoder = SimpleNamespace(forward_chunk=forward_chunk)
-    flow_npu_graph.install_flow_npu_graph(
-        SimpleNamespace(flow=SimpleNamespace(decoder=decoder))
-    )
-    assert decoder.forward_chunk is forward_chunk
-
-
-def test_graph_rejects_queue_level_two_before_capture(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH", "1")
-    monkeypatch.setenv("TASK_QUEUE_ENABLE", "2")
-    model = SimpleNamespace(device=SimpleNamespace(type="npu"))
-    with pytest.raises(ValueError, match="TASK_QUEUE_ENABLE unset, 0 or 1"):
-        flow_npu_graph.install_flow_npu_graph(model)
-
-
-@pytest.mark.parametrize("queue_level", [None, "0", "1"])
-def test_graph_accepts_compatible_queue_levels(
-    monkeypatch: pytest.MonkeyPatch, queue_level: str | None
-) -> None:
-    monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH", "1")
-    if queue_level is None:
-        monkeypatch.delenv("TASK_QUEUE_ENABLE", raising=False)
-    else:
-        monkeypatch.setenv("TASK_QUEUE_ENABLE", queue_level)
-    flow_npu_graph.validate_flow_npu_graph_environment()
-
-
-def test_graph_replays_on_owner_stream_and_returns_owned_outputs(monkeypatch):
-    class FakeNpuTensor(torch.Tensor):
-        @property
-        def device(self):
-            return torch.device("npu")
-
-    owner_stream = Mock()
-    other_stream = Mock()
-    npu = SimpleNamespace(
-        current_stream=Mock(return_value=owner_stream),
-        Stream=Mock(),
-        stream=lambda stream: nullcontext(),
-        synchronize=Mock(),
-    )
-    monkeypatch.setattr(torch, "npu", npu, raising=False)
-    monkeypatch.setattr(torch, "is_autocast_enabled", lambda device: False)
-    monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH", "1")
-    monkeypatch.setenv("SPEECH_NPU_DISABLE_INTERNAL_FORMAT", "1")
-    monkeypatch.setenv("TASK_QUEUE_ENABLE", "1")
-    monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH_VERIFY", "0")
-    monkeypatch.setattr(
-        flow_npu_graph,
-        "importlib",
-        SimpleNamespace(
-            import_module=lambda name: SimpleNamespace(
-                _C=SimpleNamespace(_npu_getOption=lambda option: b"disable")
-            )
-        ),
-    )
-
-    capture_calls = []
-    graph = SimpleNamespace(replay=Mock())
-    captured_inputs = None
-    captured_output = None
-
-    @contextmanager
-    def capture(*, pool):
-        capture_calls.append(pool)
-        yield graph
-
-    def eager(*inputs):
-        nonlocal captured_inputs, captured_output
-        mu, _, _, _, _, _, attention_window, _ = inputs
-        attention_window.add_(1)
-        output = mu + 10
-        if capture_calls and captured_inputs is None:
-            captured_inputs, captured_output = inputs, output
-        return output
-
-    def replay():
-        assert captured_inputs is not None and captured_output is not None
-        captured_inputs[6].add_(1)
-        captured_output.copy_(captured_inputs[0] + 10)
-
-    graph.replay.side_effect = replay
-    monkeypatch.setattr(
-        flow_npu_graph,
-        "NpuDeviceGraphBackend",
-        lambda: SimpleNamespace(graph_pool_handle=lambda: (1, 2), capture=capture),
-    )
-    decoder = SimpleNamespace(forward_chunk=Mock(side_effect=eager), training=False)
-    eager_forward = decoder.forward_chunk
-    model = SimpleNamespace(
-        device=torch.device("npu"), flow=SimpleNamespace(decoder=decoder)
-    )
-    flow_npu_graph.install_flow_npu_graph(model)
-
-    def run(value, frames=6):
-        mu = torch.full((1, 1, frames), value).as_subclass(FakeNpuTensor)
-        attention_window = torch.zeros((1, 1, 1, 1, 408))
-        with torch.no_grad():
-            output = decoder.forward_chunk(
-                mu,
-                None,
-                None,
-                n_timesteps=5,
-                convolution_cache=torch.zeros(1),
-                attention_window=attention_window,
-            )
-        assert attention_window.eq(1).all()
-        return output
-
-    first_output = run(1.0)
-    assert run(2.0).eq(12).all()
-    assert first_output.eq(11).all()
-    assert capture_calls == [(1, 2)]
-    assert graph.replay.call_count == 2
-
-    eager_forward.reset_mock()
-    npu.current_stream.return_value = other_stream
-    assert run(3.0).eq(13).all()
-    eager_forward.assert_called_once()
-    assert graph.replay.call_count == 2
-
-    eager_forward.reset_mock()
-    npu.current_stream.return_value = owner_stream
-    assert run(4.0, frames=7).eq(14).all()
-    eager_forward.assert_called_once()
-    assert graph.replay.call_count == 2
+from sglang_omni.platforms.device_graph import torch_npu
+from tests.unit_test.minicpm_o.test_flow_ragged import (
+    FLOW_CACHE_TAIL_FRAMES,
+    N_TIMESTEPS,
+    PROMPT_TOKENS,
+    UP_RATE,
+    WINDOW_TOKENS,
+    clone,
+    random_token_ids,
+    tiny_flow,
+    warmed_caches,
+)
 
 
 @pytest.mark.accelerator
-def test_real_npu_graph_replays_and_falls_back_across_streams(
+def test_npu_chunk_graph_storage_replay_and_eager_fallback(
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     if torch_npu is None or not torch.npu.is_available():
         pytest.skip("Requires an Ascend NPU")
     else:
         pass
-    monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH", "1")
-    monkeypatch.setenv("SPEECH_NPU_DISABLE_INTERNAL_FORMAT", "1")
+    device = torch.device("npu", torch.npu.current_device())
+    monkeypatch.setenv("PER_STREAM_QUEUE", "1")
     monkeypatch.setenv("TASK_QUEUE_ENABLE", "1")
-    monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH_VERIFY", "1")
-    previous_format = torch_npu._C._npu_getOption(  # noqa: leading-underscore  # torch-npu 2.10 has no public getter.
+    monkeypatch.setenv("ASCEND_LAUNCH_BLOCKING", "0")
+    previous_format = torch_npu._C._npu_getOption(  # noqa: leading-underscore  # torch-npu has no public getter.
         "ALLOW_INTERNAL_FORMAT"
     ).decode()
     torch.npu.config.allow_internal_format = False
-    device = torch.device("npu", torch.npu.current_device())
-    owner_stream = torch.npu.Stream(device=device)
-    other_stream = torch.npu.Stream(device=device)
-    eager_call_count = 0
-
-    def eager(
-        mu: torch.Tensor,
-        speaker_embeddings: torch.Tensor,
-        mel_conditioning: torch.Tensor,
-        n_timesteps: int,
-        temperature: float,
-        convolution_cache: torch.Tensor | None,
-        attention_window: torch.Tensor | None,
-        layout: RaggedLayout | None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        nonlocal eager_call_count
-        eager_call_count += 1
-        assert convolution_cache is not None and attention_window is not None
-        attention_window.add_(1)
-        return mu + 10, convolution_cache + 2, attention_window
-
-    decoder = SimpleNamespace(forward_chunk=eager, training=False)
-    model = SimpleNamespace(device=device, flow=SimpleNamespace(decoder=decoder))
-
-    def run(stream: torch.Stream, value: float, frame_count: int = 6) -> torch.Tensor:
-        with torch.no_grad(), torch.npu.stream(stream):
-            mu = torch.full((1, 1, frame_count), value, device=device)
-            speaker_embeddings = torch.zeros(1, device=device)
-            mel_conditioning = torch.zeros(1, device=device)
-            convolution_cache = torch.zeros(1, device=device)
-            attention_window = torch.zeros((1, 1, 1, 1, 408), device=device)
-            mel, next_convolution_cache, next_attention_window = decoder.forward_chunk(
-                mu,
-                speaker_embeddings,
-                mel_conditioning,
-                n_timesteps=5,
-                convolution_cache=convolution_cache,
-                attention_window=attention_window,
-            )
-            stream.synchronize()
-            torch.testing.assert_close(
-                mel.cpu(), torch.full((1, 1, frame_count), value + 10)
-            )
-            torch.testing.assert_close(
-                next_convolution_cache.cpu(), torch.full((1,), 2.0)
-            )
-            torch.testing.assert_close(
-                attention_window.cpu(), torch.ones(attention_window.shape)
-            )
-            torch.testing.assert_close(
-                next_attention_window.cpu(), attention_window.cpu()
-            )
-        return mel
-
     try:
-        flow_npu_graph.install_flow_npu_graph(model)
-        first_mel = run(owner_stream, 1.0)
-        previous_call_count = eager_call_count
-        run(owner_stream, 2.0)
-        assert eager_call_count == previous_call_count + 1  # eager verification only
-        torch.testing.assert_close(first_mel.cpu(), torch.full((1, 1, 6), 11.0))
+        eager, captured = tiny_flow(), tiny_flow()
+        with torch.inference_mode():
+            speakers, caches = warmed_caches(eager, [1, 2])
+            eager.to(device)
+            captured.to(device)
+            speakers = [speaker.to(device) for speaker in speakers]
+            caches = [
+                {name: tensor.to(device) for name, tensor in cache.items()}
+                for cache in caches
+            ]
+            captured.decoder.capture_chunk_graphs(
+                stream_counts=(1,),
+                frame_counts=(UP_RATE * 10, UP_RATE * (WINDOW_TOKENS - 1)),
+                history_capacity=PROMPT_TOKENS * UP_RATE + FLOW_CACHE_TAIL_FRAMES,
+                convolution_cache=caches[0]["estimator_convolution_cache"],
+                attention_cache=caches[0]["estimator_attention_cache"],
+            )
+            graphs = captured.decoder.chunk_graphs
+            assert len(graphs) == 2
+            assert graphs[0].attention_window.untyped_storage().data_ptr() == (
+                graphs[1].attention_window.untyped_storage().data_ptr()
+            )
+            replay = Mock(wraps=captured.decoder.replay_chunk)
+            monkeypatch.setattr(captured.decoder, "replay_chunk", replay)
+            eager_cache, graph_cache = clone(caches[0]), clone(caches[0])
+            saved_mel, saved_cache = None, None
+            for length, seed in ((10, 7), (WINDOW_TOKENS, 8)):
+                tokens = random_token_ids(length, seed).to(device)
+                ((expected_mel, eager_cache),) = eager.inference_chunks(
+                    [tokens], speakers[0], [eager_cache], [False], N_TIMESTEPS
+                )
+                ((actual_mel, graph_cache),) = captured.inference_chunks(
+                    [tokens], speakers[0], [graph_cache], [False], N_TIMESTEPS
+                )
+                torch.testing.assert_close(
+                    actual_mel, expected_mel, atol=1e-4, rtol=1e-4
+                )
+                for name, tensor in graph_cache.items():
+                    torch.testing.assert_close(
+                        tensor, eager_cache[name], atol=1e-4, rtol=1e-4
+                    )
+                if saved_mel is None:
+                    saved_mel = (actual_mel, actual_mel.clone())
+                    saved_cache = (
+                        graph_cache["estimator_attention_cache"],
+                        graph_cache["estimator_attention_cache"].clone(),
+                    )
+                else:
+                    pass
+            assert replay.call_count == 2
+            assert saved_mel is not None and saved_cache is not None
+            torch.testing.assert_close(*saved_mel, rtol=0, atol=0)
+            torch.testing.assert_close(*saved_cache, rtol=0, atol=0)
 
-        previous_call_count = eager_call_count
-        run(other_stream, 3.0)
-        assert eager_call_count == previous_call_count + 1
-        previous_call_count = eager_call_count
-        run(owner_stream, 4.0, frame_count=7)
-        assert eager_call_count == previous_call_count + 1
-        assert "SPEECH_FLOW_GRAPH_CAPTURE" in caplog.text
-        assert '"verify_pass": 2' in caplog.text
-        assert "reason=different_stream" in caplog.text
-        assert "reason=unsupported_shape" in caplog.text
+            assert captured.decoder.chunk_graph(2, 20, 16) is None
+            assert (
+                captured.decoder.chunk_graph(1, 20, graphs[0].history_capacity + 1)
+                is None
+            )
+            # Two streams must run eagerly, not split into graph-sized batches.
+            tokens = [random_token_ids(10, seed).to(device) for seed in (1, 2)]
+            captured.inference_chunks(
+                tokens,
+                torch.cat(speakers),
+                [clone(cache) for cache in caches],
+                [False, False],
+                N_TIMESTEPS,
+            )
+            assert replay.call_count == 2
     finally:
         torch.npu.synchronize()
         torch.npu.set_option({"ALLOW_INTERNAL_FORMAT": previous_format})

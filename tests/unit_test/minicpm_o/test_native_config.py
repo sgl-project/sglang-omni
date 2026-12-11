@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -707,3 +708,92 @@ def test_speech_talker_graph_fill_fast_path_default_is_cuda_only(
     assert "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH" not in (
         config.resolved_stage_env_defaults("talker")
     )
+
+
+@pytest.mark.parametrize(
+    (
+        "enabled",
+        "device_type",
+        "dtype",
+        "steps",
+        "queue",
+        "per_stream",
+        "blocking",
+        "raises",
+    ),
+    [
+        (False, "npu", "float32", 5, "2", "1", "0", False),
+        (True, "npu", "float32", 5, "1", "1", "0", False),
+        (True, "npu", "float32", 5, None, "1", "0", False),
+        (True, "npu", "float32", 5, "2", "1", "0", True),
+        (True, "npu", "float32", 5, "0", "1", "0", True),
+        (True, "npu", "float32", 5, "1", "0", "0", True),
+        (True, "npu", "float32", 5, "1", None, "0", True),
+        (True, "npu", "float32", 5, "1", "1", "1", True),
+        (True, "npu", "float16", 5, "1", "1", "0", True),
+        (True, "npu", "float32", 6, "1", "1", "0", True),
+        (True, "cpu", "float32", 5, "1", "1", "0", True),
+    ],
+)
+def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
+    enabled: bool,
+    device_type: str,
+    dtype: str,
+    steps: int,
+    queue: str | None,
+    per_stream: str | None,
+    blocking: str,
+    raises: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stub_stage_models: None,
+) -> None:
+    for variable, value in (
+        ("TASK_QUEUE_ENABLE", queue),
+        ("PER_STREAM_QUEUE", per_stream),
+        ("ASCEND_LAUNCH_BLOCKING", blocking),
+    ):
+        if value is None:
+            monkeypatch.delenv(variable, raising=False)
+        else:
+            monkeypatch.setenv(variable, value)
+    fake_device = Mock(type=device_type)
+    monkeypatch.setattr(
+        native_stages, "resolve_concrete_device", lambda *_: fake_device
+    )
+    npu_config = SimpleNamespace(allow_internal_format=True)
+    monkeypatch.setattr(
+        native_stages.torch, "npu", SimpleNamespace(config=npu_config), raising=False
+    )
+    reference_path = tmp_path / "reference.wav"
+    reference_path.write_bytes(b"reference")
+    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    config = manager.merge_config(
+        manager.parse_extra_args(
+            [
+                "--speech.enable_chunk_npu_graph",
+                str(enabled).lower(),
+                "--speech.dtype",
+                dtype,
+                "--speech.n_timesteps",
+                str(steps),
+            ]
+        )
+    )
+    native_stages.MiniCPMOCode2Wav.return_value.default_prompt_wav = str(reference_path)
+    if raises:
+        with pytest.raises(ValueError, match="NPU graphs require"):
+            native_stages.create_speech_scheduler(
+                config.model_path, **config.stage_factory_kwargs("speech")
+            )
+        native_stages.MiniCPMOCode2Wav.assert_not_called()
+        assert npu_config.allow_internal_format
+    else:
+        native_stages.create_speech_scheduler(
+            config.model_path, **config.stage_factory_kwargs("speech")
+        )
+        native_stages.MiniCPMOCode2Wav.assert_called_once()
+        native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
+            b"reference", capture_chunk_graphs=enabled
+        )
+        assert npu_config.allow_internal_format is not enabled

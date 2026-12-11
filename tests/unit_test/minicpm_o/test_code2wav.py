@@ -791,30 +791,6 @@ def test_hift_graph_without_capture_preserves_cpu_decode() -> None:
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
-def test_flow_graph_rejects_queue_level_two_before_model_loading(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("SPEECH_FLOW_NPU_GRAPH", "1")
-    monkeypatch.setenv("TASK_QUEUE_ENABLE", "2")
-    load_model = MagicMock()
-    monkeypatch.setattr(code2wav, "resolve_model_path", load_model)
-
-    with pytest.raises(ValueError, match="TASK_QUEUE_ENABLE unset, 0 or 1"):
-        MiniCPMOCode2Wav(
-            "unused",
-            device="npu:0",
-            enable_flow_variable_length=True,
-            enable_flow_cuda_graph=False,
-            flow_cuda_graph_capture_shapes=(),
-            packed_dit_cuda_graph_capture_shapes=(),
-            reference_workers=8,
-            prompt_cache_capacity=32,
-            decode_stream_priority=0,
-            enable_flow_block_compile=False,
-        )
-    load_model.assert_not_called()
-
-
 def test_dit_torch_compile_rejects_non_cuda_device() -> None:
     with pytest.raises(ValueError, match="CUDA only"):
         MiniCPMOCode2Wav(

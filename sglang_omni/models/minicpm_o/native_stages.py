@@ -52,6 +52,7 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexWindow,
 )
 from sglang_omni.models.weight_loader import resolve_model_path
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.preprocessing.audio import AudioMediaIO
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.proto.request import OmniRequest, StagePayload
@@ -583,9 +584,23 @@ def create_speech_scheduler(
     enable_hift_torch_compile: bool = DEFAULT_SPEECH_SETTINGS.enable_hift_torch_compile,
     n_timesteps: int = DEFAULT_SPEECH_SETTINGS.n_timesteps,
     enable_chunk_cuda_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_cuda_graph,
+    enable_chunk_npu_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_npu_graph,
     gather_window_ms: float = DEFAULT_SPEECH_SETTINGS.gather_window_ms,
 ) -> SessionScheduler:
-    device = str(resolve_concrete_device(device, gpu_id))
+    resolved_device = resolve_concrete_device(device, gpu_id)
+    device = str(resolved_device)
+    if enable_chunk_npu_graph:
+        if resolved_device.type != "npu" or dtype != "float32" or n_timesteps != 5:
+            raise ValueError(
+                "Speech Flow NPU graphs require an NPU, float32 and five Flow steps"
+            )
+        else:
+            pass
+        validate_npu_graph_environment("MiniCPM-o Speech Flow")
+        # note (GitWJW): NPU graph capture rejects weights loaded in internal format.
+        torch.npu.config.allow_internal_format = False
+    else:
+        pass
     # note (Junnan Li): Sessions stream one reference each, so the batched-offline options stay off.
     codec = MiniCPMOCode2Wav(
         model_path,
@@ -611,7 +626,14 @@ def create_speech_scheduler(
     )
     reference_audio_bytes = Path(codec.default_prompt_wav).read_bytes()
     # note (Junnan Li): Code2Wav warms only the offline flow, so the streaming chunk graphs and compiled forms are built here.
-    runtime.warm_up(reference_audio_bytes, capture_chunk_graphs=enable_chunk_cuda_graph)
+    runtime.warm_up(
+        reference_audio_bytes,
+        capture_chunk_graphs=(
+            enable_chunk_npu_graph
+            if resolved_device.type == "npu"
+            else enable_chunk_cuda_graph
+        ),
+    )
     return SessionScheduler(
         SpeechHooks(runtime, reference_audio_bytes, gather_window_ms=gather_window_ms),
         max_open_sessions=max_open_sessions,
