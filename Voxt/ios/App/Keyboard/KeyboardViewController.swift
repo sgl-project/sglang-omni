@@ -10,6 +10,7 @@ final class KeyboardViewController: UIInputViewController {
     private var model: KeyboardModel?
     private var hostingController: UIHostingController<KeyboardView>?
     private var lastFullAccess = false
+    fileprivate private(set) var isKeyboardVisible = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -19,6 +20,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        isKeyboardVisible = true
         hasDictationKey = true
         if hasFullAccess != lastFullAccess {
             reinstallKeyboard()
@@ -30,16 +32,19 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        isKeyboardVisible = false
         model?.disappear()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        guard isKeyboardVisible, viewIfLoaded?.window != nil else { return }
         model?.fieldChanged()
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
+        guard isKeyboardVisible, viewIfLoaded?.window != nil else { return }
         model?.fieldChanged()
     }
 
@@ -109,22 +114,29 @@ final class KeyboardViewController: UIInputViewController {
 /// `textDocumentProxy` so proxy swaps across field changes never target a stale proxy.
 @MainActor
 private final class ProxyInput: TextInput {
-    private weak var controller: UIInputViewController?
+    private weak var controller: KeyboardViewController?
 
-    init(controller: UIInputViewController) {
+    init(controller: KeyboardViewController) {
         self.controller = controller
     }
 
-    var documentIdentifier: UUID? { controller?.textDocumentProxy.documentIdentifier }
-    var documentContextBeforeInput: String? { controller?.textDocumentProxy.documentContextBeforeInput }
-    var documentContextAfterInput: String? { controller?.textDocumentProxy.documentContextAfterInput }
-    var selectedText: String? { controller?.textDocumentProxy.selectedText }
+    private var proxy: UITextDocumentProxy? {
+        guard let controller, controller.isKeyboardVisible, controller.viewIfLoaded?.window != nil else {
+            return nil
+        }
+        return controller.textDocumentProxy
+    }
+
+    var documentIdentifier: UUID? { proxy?.documentIdentifier }
+    var documentContextBeforeInput: String? { proxy?.documentContextBeforeInput }
+    var documentContextAfterInput: String? { proxy?.documentContextAfterInput }
+    var selectedText: String? { proxy?.selectedText }
 
     func insertText(_ text: String) {
-        controller?.textDocumentProxy.insertText(text)
+        proxy?.insertText(text)
     }
 
     func deleteBackward() {
-        controller?.textDocumentProxy.deleteBackward()
+        proxy?.deleteBackward()
     }
 }
