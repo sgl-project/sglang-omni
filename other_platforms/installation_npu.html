@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.2.0" />
-    <meta name="docbuild:last-update" content="Dec 10, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 11, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -969,6 +969,19 @@ graphs enabled, and runs the image and audio encoders on their own NPU stream.
 On NPU the reference audio for voice cloning is decoded through the soundfile
 fallback because torchcodec is not usable in NPU images. Validated on Ascend
 910 / CANN 9.1.0 / torch 2.10 / torch_npu 2.10.0.post6 / SGLang 0.5.22.</p>
+<p>For <a class="reference internal" href="../cookbook/minicpm_o.html#full-duplex"><span class="std std-ref">native full-duplex sessions</span></a> on Ascend 910C, the eager speech vocoder can use queue level 2 to reduce host dispatch overhead. The recipe was validated with four concurrent sessions, FP32 Speech and five Flow steps on CANN 9.1.0 and torch_npu 2.10.0.post6.</p>
+<p>Stage environment settings are defaults: an existing value in the launching shell takes precedence. Leave the three queue variables unset in the shell (including any <code class="docutils literal notranslate"><span class="pre">TASK_QUEUE_ENABLE=1</span></code> exported for another model). The following command clears them for this launch and scopes level 2 to the Speech worker, keeping the Thinker and Talker NPU decode graphs on their graph-compatible settings.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>env<span class="w"> </span>-u<span class="w"> </span>TASK_QUEUE_ENABLE<span class="w"> </span>-u<span class="w"> </span>PER_STREAM_QUEUE<span class="w"> </span>-u<span class="w"> </span>ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.dtype<span class="w"> </span>float32<span class="w"> </span>--speech.n_timesteps<span class="w"> </span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.enable_chunk_cuda_graph<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.env.PER_STREAM_QUEUE<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.env.TASK_QUEUE_ENABLE<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.env.ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="m">0</span>
+</pre></div>
+</div>
+<p>Do not export queue level 2 globally. To compare against level 1, change only <code class="docutils literal notranslate"><span class="pre">--speech.env.TASK_QUEUE_ENABLE</span> <span class="pre">2</span></code> to <code class="docutils literal notranslate"><span class="pre">--speech.env.TASK_QUEUE_ENABLE</span> <span class="pre">1</span></code>, restart the server, and repeat the same <a class="reference internal" href="../developer_reference/full_duplex_guide.html#serving-metrics"><span class="std std-ref">full-duplex serving sweep</span></a>. Check playback metrics and audio quality on your target workload; the C4 result does not establish a benefit at every concurrency or dtype.</p>
 </section>
 <section id="minimax-music3">
 <h3>MiniMax-Music3<a class="headerlink" href="#minimax-music3" title="Link to this heading">#</a></h3>
@@ -1080,7 +1093,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 10, 2026.
+  Last updated on Dec 11, 2026.
   <br/>
 </p>
   </div>
