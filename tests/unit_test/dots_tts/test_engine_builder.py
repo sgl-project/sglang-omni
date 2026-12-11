@@ -146,9 +146,10 @@ def test_dots_engine_rejects_unsupported_generation_modes(
 
 
 @pytest.mark.parametrize("slots", [1, 4])
-def test_acoustic_tail_prepared_before_memory_pool_once(
+def test_acoustic_tail_prepared_after_kv_pool_init(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, slots: int
 ) -> None:
+    """Standalone acoustic pools must not consume the backbone's KV budget."""
     builder = DotsTTSEngineBuilder(
         max_running_requests=slots,
         num_steps=10,
@@ -170,8 +171,6 @@ def test_acoustic_tail_prepared_before_memory_pool_once(
         "get_exec",
         lambda: SimpleNamespace(graph=SimpleNamespace(disable_cuda_graph=True)),
     )
-    prepare = Mock(wraps=builder.prepare_acoustic_tail)
-    monkeypatch.setattr(builder, "prepare_acoustic_tail", prepare)
     builder.before_memory_pool(
         model_worker=worker,
         checkpoint_dir=str(tmp_path),
@@ -179,6 +178,18 @@ def test_acoustic_tail_prepared_before_memory_pool_once(
         gpu_id=0,
         server_args=None,
     )
+    model.eval.assert_not_called()
+    model.flow.init_batched_tail.assert_not_called()
+
+    builder.setup_model(
+        model_worker=worker,
+        checkpoint_dir=str(tmp_path),
+        device="cpu",
+        gpu_id=0,
+        server_args=None,
+    )
+    model.eval.assert_called_once_with()
+    assert model.flow.optimize is (slots == 1)
     if slots == 1:
         assert builder.acoustic_tail is None
         model.flow.init_batched_tail.assert_not_called()
@@ -193,14 +204,6 @@ def test_acoustic_tail_prepared_before_memory_pool_once(
         )
         builder.extra_scheduler_callbacks()["shutdown_callback"]()
         model.flow.batched_tail.log_graph_counters.assert_called_once_with()
-    builder.setup_model(
-        model_worker=worker,
-        checkpoint_dir=str(tmp_path),
-        device="cpu",
-        gpu_id=0,
-        server_args=None,
-    )
-    prepare.assert_called_once_with(model, slots)
 
 
 @pytest.mark.parametrize(
