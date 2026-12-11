@@ -25,7 +25,7 @@ func TestCICallsCheckScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, check := range []string{"xargs -0 gofmt -l", "go tool mygo vet .", "go test -count=1 ./internal/archtest"} {
+	for _, check := range []string{"xargs -0 gofmt -l", "go tool mygo vet ./app", "go test -count=1 ./internal/archtest"} {
 		if !strings.Contains(string(script), check) {
 			t.Errorf("scripts/check.sh no longer runs %q", check)
 		}
@@ -40,9 +40,9 @@ func TestCIChecksBrowserAndFixtureDemo(t *testing.T) {
 	for _, check := range []string{
 		"CGO_ENABLED=0 go test -count=1 -v -run '^TestPageSanitizesTranscriptInBrowser$' ./internal/transcriptpreview",
 		"grep -q -- '--- PASS: TestPageSanitizesTranscriptInBrowser'",
-		"CGO_ENABLED=0 go build -tags meetingdemo -o /dev/null .",
-		"CGO_ENABLED=0 go vet -tags meetingdemo .",
-		"GOFLAGS=-tags=meetingdemo go tool mygo vet .",
+		"CGO_ENABLED=0 go build -tags meetingdemo -o /dev/null ./app",
+		"CGO_ENABLED=0 go vet -tags meetingdemo ./app",
+		"GOFLAGS=-tags=meetingdemo go tool mygo vet ./app",
 	} {
 		if !strings.Contains(string(ci), check) {
 			t.Errorf("Voxt CI no longer runs %q", check)
@@ -71,7 +71,7 @@ func TestCIShardsRunEveryTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(ci), "go test -list . . | scripts/test-shard.sh ${{ matrix.shard }}") {
+	if !strings.Contains(string(ci), "go test -list . ./app | scripts/test-shard.sh ${{ matrix.shard }}") {
 		t.Error("Voxt CI does not take its shards from scripts/test-shard.sh")
 	}
 	names := []string{"TestA", "TestAB", "ExampleC", "FuzzD", "TestE", "TestF", "TestG"}

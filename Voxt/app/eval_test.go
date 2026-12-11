@@ -8,7 +8,7 @@ package main
 //
 //	VOXTNEW_EVAL=1 \
 //	  VOXTNEW_OMNI_RUNTIME=~/voxtnew-runtime/omni \
-//	  go test -count=1 -timeout 1h -run 'TestEval' -v .
+//	  go test -count=1 -timeout 1h -run 'TestEval' -v ./app
 //
 // VOXTNEW_EVAL_QUICK=1 runs a clip of each kind and checks the scores
 // against floors (scripts/mac-regress.sh); VOXTNEW_EVAL_OUT=DIR writes the

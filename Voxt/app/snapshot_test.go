@@ -28,7 +28,7 @@ import (
 // (<name>-light-zh-Hans.png), at 2×. Set VOXTNEW_SNAPSHOTS to a
 // directory:
 //
-//	VOXTNEW_SNAPSHOTS=/tmp/shots go test -run TestSnapshots .
+//	VOXTNEW_SNAPSHOTS=/tmp/shots go test -run TestSnapshots ./app
 //
 // VOXTNEW_SNAPSHOTS_SIZE=680x440 renders at the window's smallest size
 // (snapshotSize).

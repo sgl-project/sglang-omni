@@ -50,6 +50,13 @@ func failListModels(context.Context, settings.Provider, string, *http.Client) ([
 }
 
 func TestMain(m *testing.M) {
+	// The tests read testdata/, docs/ and scripts/ by their paths from the
+	// module root, one level up; a test process started from there stays.
+	if _, err := os.Stat("go.mod"); err != nil {
+		if err := os.Chdir(".."); err != nil {
+			panic(err)
+		}
+	}
 	if helpertest.Enabled() {
 		helpertest.Main()
 	}

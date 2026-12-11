@@ -110,12 +110,12 @@ omni_models="asr.accurate=$(snap asr.accurate);asr.fast=$(snap asr.fast);vad.sil
 step helper-build 'built|helper' scripts/build-helper.sh --out "$OUT/helper"
 step helper-swift-test 'Executed .* tests' bash -c 'cd helper && swift test -j 2'
 step omni-e2e 'MEASURE asr.accurate live|^(ok|FAIL)' env VOXTNEW_MAC_E2E=1 VOXTNEW_OMNI_MODELS="$omni_models" \
-  go test -count=1 -run TestMacE2EOmni -v .
+  go test -count=1 -run TestMacE2EOmni -v ./app
 if ((FULL)); then
-  step eval-full '^(ok|FAIL)' env VOXTNEW_EVAL=1 VOXTNEW_EVAL_OUT="$OUT/eval" go test -count=1 -timeout 2h -run 'TestEval' -v .
+  step eval-full '^(ok|FAIL)' env VOXTNEW_EVAL=1 VOXTNEW_EVAL_OUT="$OUT/eval" go test -count=1 -timeout 2h -run 'TestEval' -v ./app
 else
   step eval-quick '^(ok|FAIL)' env VOXTNEW_EVAL=1 VOXTNEW_EVAL_QUICK=1 VOXTNEW_EVAL_OUT="$OUT/eval" \
-    go test -count=1 -timeout 1h -run 'TestEval' -v .
+    go test -count=1 -timeout 1h -run 'TestEval' -v ./app
 fi
 
 # The app, with the runtime inside (APFS clones: no copy on disk).

@@ -7,7 +7,7 @@ package main
 // (mac-air: 127.0.0.1:7897), and checks every request went through it.
 //
 //	env -u https_proxy -u http_proxy -u HTTPS_PROXY -u HTTP_PROXY -u ALL_PROXY -u all_proxy \
-//	  VOXTNEW_MODELS_REAL=1 go test -count=1 -v -run TestRealSystemProxy .
+//	  VOXTNEW_MODELS_REAL=1 go test -count=1 -v -run TestRealSystemProxy ./app
 
 import (
 	"net/http"

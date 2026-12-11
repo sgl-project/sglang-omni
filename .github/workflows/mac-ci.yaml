@@ -264,7 +264,7 @@ jobs:
     permissions:
       contents: read
     env:
-      # The headless end-to-end tests (Voxt/mac_e2e_test.go) run the job's one
+      # The headless end-to-end tests (Voxt/app/mac_e2e_test.go) run the job's one
       # helper build through the real supervisor. VOXTNEW_MIN_FREE=0:
       # mac-e2e.sh's free-memory guard is for a Mac shared with other work; a
       # CI runner is dedicated, so the guard must not stop these steps.
@@ -368,7 +368,7 @@ jobs:
         working-directory: Voxt
         run: |
           set -o pipefail
-          go test -count=1 -run 'TestMacHelperReadOnly|TestMacHelperIcons|TestMacHelperCaptureFile' -v . | tee "$RUNNER_TEMP/mac-e2e-helper.txt"
+          go test -count=1 -run 'TestMacHelperReadOnly|TestMacHelperIcons|TestMacHelperCaptureFile' -v ./app | tee "$RUNNER_TEMP/mac-e2e-helper.txt"
           ! grep -- '--- SKIP' "$RUNNER_TEMP/mac-e2e-helper.txt"
 
       - name: Text fit (Core Text)
@@ -378,12 +378,12 @@ jobs:
           VOXTNEW_TEXTFIT_AUDIT: strict
         run: |
           set -o pipefail
-          go test -count=1 -run 'TestTextFitsItsOwnWidth|TestTranslationsFit' -v . | tee "$RUNNER_TEMP/mac-e2e-textfit.txt"
+          go test -count=1 -run 'TestTextFitsItsOwnWidth|TestTranslationsFit' -v ./app | tee "$RUNNER_TEMP/mac-e2e-textfit.txt"
           ! grep -- '--- SKIP' "$RUNNER_TEMP/mac-e2e-textfit.txt"
 
       - name: A session over the fake local models
         working-directory: Voxt
         run: |
           set -o pipefail
-          go test -count=1 -run 'TestMacE2ESessionLocal' -v . | tee "$RUNNER_TEMP/mac-e2e-session.txt"
+          go test -count=1 -run 'TestMacE2ESessionLocal' -v ./app | tee "$RUNNER_TEMP/mac-e2e-session.txt"
           ! grep -- '--- SKIP' "$RUNNER_TEMP/mac-e2e-session.txt"

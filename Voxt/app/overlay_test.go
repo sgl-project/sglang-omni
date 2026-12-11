@@ -760,7 +760,7 @@ func TestOverlayInk(t *testing.T) {
 // TestOverlayShots renders the overlay's states alone (overlayShots),
 // English over a light desktop and Chinese over a dark one:
 //
-//	VOXTNEW_OVERLAY_SHOTS=/tmp/ov go test -run TestOverlayShots .
+//	VOXTNEW_OVERLAY_SHOTS=/tmp/ov go test -run TestOverlayShots ./app
 func TestOverlayShots(t *testing.T) { runSnapshots(t, "VOXTNEW_OVERLAY_SHOTS", snapshotsOverlay) }
 
 func snapshotsOverlay(t *testing.T, out string) {
