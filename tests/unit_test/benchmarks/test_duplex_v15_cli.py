@@ -25,6 +25,7 @@ from benchmarks.duplex.run_artifacts import (
     load_output_transcripts,
     load_run,
 )
+from benchmarks.duplex.serving import summarize_level
 from benchmarks.duplex.v15_audio import AudioChannel, apply_audio_channel
 from benchmarks.eval.benchmark_duplex_v15 import main
 from tests.unit_test.fixtures.duplex_fakes import (
@@ -191,6 +192,47 @@ def test_g711_downlink_resamples_24khz_output() -> None:
     assert len(samples) == 8001
     expected = speech_band[::3]
     np.testing.assert_allclose(samples[64:-64], expected[64:-64], atol=512)
+
+
+def test_phone_wav_export_failure_preserves_serving_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    dataset = tmp_path / "data"
+    run_dir = tmp_path / "run"
+    write_sample(dataset, "user_interruption", "1")
+    replace_path = Path.replace
+
+    def reject_phone_wav(path: Path, target: str | Path) -> Path:
+        if Path(target).name == "output-phone-8k.wav":
+            assert soundfile.info(path).samplerate == 8000
+            raise OSError("simulated WAV export failure")
+        else:
+            return replace_path(path, target)
+
+    monkeypatch.setattr(Path, "replace", reject_phone_wav)
+    with peer_server() as url:
+        code, summary = run_cli(
+            ["record", "--dataset-root", str(dataset), "--url", url]
+            + ["--output", str(run_dir), "--server-revision", SERVER_REVISION]
+            + ["--model", "nvidia/NVIDIA-NemotronLabs-VoiceChat-11B"]
+            + ["--dataset-revision", "fixture", "--timeout", "5"]
+            + ["--sample-id", "user_interruption/1", "--output-channel", "g711-alaw"]
+        )
+
+    assert code == 0, summary["failures"]
+    assert summary["variant_status"] == {"pass": 2}
+    assert summary["qualified_pairs"] == 1
+    _, run, _ = load_run(run_dir)
+    for variant in run["samples"][0]["variants"].values():
+        assert variant["phone_audio_export_error"] == "simulated WAV export failure"
+        assert "output-playout.wav" in variant["files"]
+        assert "output-phone-8k.wav" not in variant["files"]
+    assert "simulated WAV export failure" in caplog.text
+    assert not list(run_dir.rglob("*output-phone-8k.wav*"))
+
+    serving = summarize_level(run_dir, playback_reserve_s=0.1)
+    assert serving["sessions_failed"] == 0
+    assert serving["unit_miss_rate"] == 0.0
 
 
 class FakeWhisper:

@@ -669,6 +669,7 @@ async def run_samples(
                 else:
                     playout_path = output / files["output-playout.wav"]
                 phone_path = playout_path.with_name("output-phone-8k.wav")
+                partial_path = phone_path.with_name(f".{phone_path.name}.partial")
                 try:
                     playout_samples, sample_rate_hz = soundfile.read(
                         playout_path, dtype="int16"
@@ -680,16 +681,20 @@ async def run_samples(
                         output_sample_rate_hz=PHONE_SAMPLE_RATE_HZ,
                     )
                     soundfile.write(
-                        phone_path,
+                        partial_path,
                         np.frombuffer(phone_pcm16, dtype="<i2"),
                         PHONE_SAMPLE_RATE_HZ,
+                        format="WAV",
                         subtype="PCM_16",
                     )
+                    partial_path.replace(phone_path)
                 except (OSError, RuntimeError, ValueError) as exc:
-                    variant_state["status"] = "error"
-                    variant_state["failure_kind"] = "runtime"
-                    variant_state["qualified"] = False
-                    variant_state["errors"].append(f"phone audio export failed: {exc}")
+                    with contextlib.suppress(OSError):
+                        partial_path.unlink(missing_ok=True)
+                    variant_state["phone_audio_export_error"] = str(exc)
+                    logger.warning(
+                        "Could not export phone audio %s: %s", phone_path, exc
+                    )
                 else:
                     files[phone_path.name] = str(phone_path.relative_to(output))
         else:

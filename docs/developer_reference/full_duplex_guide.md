@@ -905,7 +905,7 @@ The options after `--` go unchanged to the `record` command of `benchmark_duplex
 
 For an 8 kHz telephone-channel comparison, run the v1.5 sweep once with the default PCM and again in a separate output directory with `--input-channel g711-alaw --output-channel g711-alaw` after `--`. Use `g711-ulaw` for μ-law. The recorder applies the input channel before replay and sends the resulting 16 kHz PCM16 at the original cadence. The optional `output-phone-8k.wav` is a decoded 8 kHz PCM16 copy of the reconstructed playout after the G.711 round trip.
 
-The phone WAV is generated after recording. Use it to compare output audio quality. The existing serving metrics measure Realtime events and simulated PCM playout, with no telephone gateway, packet loss, or codec processing latency in the timing.
+The phone WAV is generated after recording. Use it to compare output audio quality. If export fails, the recorder logs a warning and writes `phone_audio_export_error` for that variant in `run.json`. Its recorded session result still contributes to the serving metrics. The existing serving metrics measure Realtime events and simulated PCM playout, with no telephone gateway, packet loss, or codec processing latency in the timing.
 
 Each level is one row:
 
