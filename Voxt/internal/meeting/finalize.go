@@ -16,17 +16,13 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
-const (
-	vadWindowBatch  = 10 * time.Minute
-	vadOverlapBatch = time.Second
-)
-
 // ErrFinalizeRetry means the final pass stopped mid-track; live segments stay.
 var ErrFinalizeRetry = errors.New("meeting: final pass incomplete")
 
 // FinalizePass reruns file-mode ASR on the archived tracks and replaces live segments (C1-3a).
 func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress func(float64)) error {
-	if cfg.Settings().NoFinalPass {
+	prefs := cfg.Settings()
+	if prefs.NoFinalPass {
 		return nil
 	}
 	mode := fromStoreMode(mt.Mode)
@@ -69,6 +65,9 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		}
 	}
 	tookSpeech := time.Since(start)
+	system := found[SourceSystem]
+	diarizeMic := mode.Diarize() && prefs.Speakers && system != nil && system.silent &&
+		cfg.Diarizer != nil && (cfg.DiarizerReady == nil || cfg.DiarizerReady())
 	done := map[Source][]Segment{}
 	base := 0.0
 	for i, src := range sources {
@@ -76,8 +75,11 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		if !ok {
 			continue // its error is first's
 		}
-		diarize := mode.Diarize() && !live.has(src)
-		if src == SourceSystem && diarize && holdRelease != nil {
+		diarize := mode.Diarize() && src == SourceSystem && !live.has(src)
+		if diarizeMic {
+			diarize = src == SourceMic
+		}
+		if diarize && holdRelease != nil {
 			// MTD cannot start until the selected speech model's hold lets its server stop.
 			holdRelease()
 			holdRelease = nil
@@ -192,20 +194,44 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 		if ta.Pieces.Max > 0 || from > 0 {
 			chunks = planPieces(pcm, speech, from, ta.Pieces, chunkP)
 		}
-		if diarize && src == SourceSystem && cfg.Diarizer != nil {
-			d, err := cfg.Diarizer(ctx)
-			if err != nil {
-				return nil, err
+		if diarize && cfg.Diarizer != nil {
+			diarizer, diarizeErr := cfg.Diarizer(ctx)
+			if diarizeErr == nil && diarizer != nil {
+				diarizeSpeech := speech
+				diarizeProgress := onProgress
+				if src == SourceMic {
+					if ts.scannedFrom > 0 {
+						vadModel := cfg.VAD
+						if vadModel == nil {
+							vadModel = ta.VADModel
+						}
+						diarizeSpeech, _ = speechRegions(ctx, pcm, rate, vadModel) // Falls back to energy detection.
+					}
+					if onProgress != nil {
+						progress := onProgress
+						diarizeProgress = func(p float64) { progress(p / 2) }
+						onProgress = func(p float64) { progress(0.5 + p/2) }
+					}
+				}
+				var segments []Segment
+				segments, diarizeErr = diarizeTrack(ctx, src, scriptedDiarizer{diarizer, ta.Script}, req, rate, pcm, diarizeSpeech, diarizeProgress)
+				if diarizeErr == nil && (src == SourceSystem || hasMultipleSpeakers(segments)) {
+					if onProgress != nil {
+						onProgress(1)
+					}
+					if segments == nil {
+						segments = []Segment{}
+					}
+					return segments, nil
+				}
 			}
-			if d != nil {
-				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script}, req, rate, pcm, speech, onProgress)
-				if err != nil {
-					return nil, err
+			if diarizeErr != nil {
+				if src == SourceSystem || ctx.Err() != nil {
+					return nil, diarizeErr
 				}
-				if segs == nil {
-					segs = []Segment{}
+				if cfg.Log != nil {
+					cfg.Log(fmt.Sprintf("microphone speaker diarization failed: %v", diarizeErr))
 				}
-				return segs, nil
 			}
 		}
 		segs, err := transcribeChunks(ctx, src, file, req, rate, pcm, chunks, onProgress)
@@ -215,12 +241,33 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 		if len(head) > 0 {
 			segs = append(head, segs...)
 		}
+		if src == SourceMic {
+			for i := range segs {
+				if segs[i].Speaker == "" {
+					segs[i].Speaker = "me"
+				}
+			}
+		}
 		if segs == nil {
 			segs = []Segment{} // the track has audio but no words: still replace the live text
 		}
 		return segs, nil
 	}
 	return nil, fmt.Errorf("meeting: ASR not configured")
+}
+
+func hasMultipleSpeakers(segments []Segment) bool {
+	var first string
+	for _, segment := range segments {
+		if segment.Speaker == "" {
+			continue
+		}
+		if first != "" && segment.Speaker != first {
+			return true
+		}
+		first = segment.Speaker
+	}
+	return false
 }
 
 // diarizeChunkMax is how much of a track one MTD request covers: small
@@ -405,7 +452,6 @@ func sameWords(a, b []string) bool {
 	}
 	return true
 }
-
 func transcribeChunks(ctx context.Context, src Source, ft asr.FileTranscriber, req asr.FileRequest, rate int, pcm []byte, chunks []Chunk, onProgress func(float64)) ([]Segment, error) {
 	var out []Segment
 	var prevText string
@@ -451,65 +497,11 @@ func transcribeChunks(ctx context.Context, src Source, ft asr.FileTranscriber, r
 }
 
 func segmentToStore(s Segment, src Source) store.MeetingSegment {
-	sp := s.Speaker
-	if src == SourceMic && sp == "" {
-		sp = "me"
-	}
 	return store.MeetingSegment{
-		Source: toSegmentSource(src), Speaker: sp,
+		Source: toSegmentSource(src), Speaker: s.Speaker,
 		StartMS: s.Start.Milliseconds(), EndMS: s.End.Milliseconds(),
 		Text: s.Text, Translation: s.Translation, Final: true,
 	}
-}
-
-func speechRegions(ctx context.Context, pcm []byte, rate int, model vad.Model) ([]vad.Segment, error) {
-	if rate <= 0 {
-		rate = asr.SampleRate
-	}
-	samples := len(pcm) / 2
-	win := int(vadWindowBatch.Seconds() * float64(rate))
-	if model != nil && samples <= win {
-		segs, err := model.Speech(ctx, pcm, rate)
-		if err == nil {
-			return segs, nil
-		}
-	}
-	return batchedSpeechRegions(ctx, pcm, rate, model), nil
-}
-
-func batchedSpeechRegions(ctx context.Context, pcm []byte, rate int, model vad.Model) []vad.Segment {
-	win := int(vadWindowBatch.Seconds() * float64(rate))
-	ovl := int(vadOverlapBatch.Seconds() * float64(rate))
-	samples := len(pcm) / 2
-	var merged vad.Analysis
-	for start := 0; start < samples; {
-		end := min(start+win, samples)
-		chunk := pcm[start*2 : end*2]
-		var part vad.Analysis
-		usedModel := false
-		if model != nil {
-			if segs, err := model.Speech(ctx, chunk, rate); err == nil {
-				usedModel = true
-				if len(segs) > 0 {
-					energy := vad.Analyze(chunk, rate, vad.Defaults())
-					part = vad.FromSegments(segs, end-start, energy)
-				}
-			}
-		}
-		if !usedModel {
-			part = vad.Analyze(chunk, rate, vad.Defaults())
-		}
-		for i := range part.Segments {
-			part.Segments[i].Start += start
-			part.Segments[i].End += start
-		}
-		merged = vad.Merge(merged, part)
-		if end >= samples {
-			break
-		}
-		start = max(end-ovl, start+1)
-	}
-	return merged.Segments
 }
 
 func readTrackPCM(cfg Config, path string) ([]byte, int, error) {

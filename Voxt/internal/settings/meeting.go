@@ -15,7 +15,7 @@ type Meeting struct {
 	NoAutoSummary bool `json:"noAutoSummary,omitempty"`
 	// CorrectionStyle replaces the default transcript-correction rules; empty keeps them.
 	CorrectionStyle string `json:"correctionStyle,omitempty"`
-	// Speakers turns on speaker diarisation on the system track (C1-3b).
+	// Speakers turns on speaker diarisation after a meeting (C1-3b).
 	Speakers bool `json:"speakers,omitempty"`
 	// TranslateTarget is the language live translation writes in (a
 	// Translate target code); "" = the main language.

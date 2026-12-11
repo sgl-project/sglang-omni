@@ -75,7 +75,7 @@ func TestMeetingProblemMessageKeys(t *testing.T) {
 		key  string
 		want string
 	}{
-		{meeting.ProblemKeySystemSilent, "If you see no text when others speak, allow Voxt in System Settings → Privacy & Security → Screen & System Audio Recording."},
+		{meeting.ProblemKeySystemSilent, "No system audio. In person, use Meeting settings → Speaker labels. Online, check the meeting app's output and Voxt's System Audio Recording permission."},
 		{meeting.ProblemKeyLiveBacklog, "Live captions are falling behind. The final transcript will catch up after you end the meeting."},
 		{meeting.ProblemKeyDiskLow, "Disk space is running low. End the meeting soon or free space on this Mac."},
 		{meeting.ProblemKeyHelperOld, "Recording system audio needs a newer Voxt helper. Update Voxt, or record the microphone only."},

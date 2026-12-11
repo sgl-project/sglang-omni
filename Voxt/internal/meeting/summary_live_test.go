@@ -129,6 +129,27 @@ func TestSummaryWhileRecordingMissesATrack(t *testing.T) {
 	}
 }
 
+func TestSummaryWhileRecordingRejectsChangedSpeaker(t *testing.T) {
+	summary := newLiveSummary(settings.MeetingTuning{SummaryLive: "append", SummaryLiveMinutes: 5}, "", "en")
+	t.Cleanup(summary.cancel)
+	chat := &liveSumChat{}
+	segments := []Segment{
+		{Source: SourceMic, Speaker: "me", Start: time.Minute, Text: "first voice"},
+		{Source: SourceMic, Speaker: "me", Start: 6 * time.Minute, Text: "second voice"},
+	}
+	summary.feed(segments)
+	summary.advance(chat, nil)
+	labeled := slices.Clone(segments)
+	labeled[0].Speaker = "s1"
+	labeled[1].Speaker = "s2"
+	if _, ok := summary.finish(context.Background(), chat, labeled, nil, 0, nil); ok {
+		t.Fatal("reused an earlier summary that credited the numbered speaker as Me")
+	}
+	if len(chat.sums) != 1 {
+		t.Fatalf("got %d summary requests, want only the live part", len(chat.sums))
+	}
+}
+
 // TestSummaryLiveMinutesTuned: the parts asked while it records are
 // SummaryLiveMinutes long, 10 minutes when unset.
 func TestSummaryLiveMinutesTuned(t *testing.T) {

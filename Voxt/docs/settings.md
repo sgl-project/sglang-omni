@@ -266,7 +266,7 @@ And their own fields:
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |
 | `features.meeting.collapsed` | bool | `false` | | The overlay's compact layout |
 | `features.meeting.translateTarget` | string | `""` (= `en`) | a language code | (no settings row) |
-| `features.meeting.speakers` | bool | `false` | `true` labels the system audio Speaker 1–4 with MOSS-Transcribe-Diarize; a document from before version 8 gets `true` | Speaker labels |
+| `features.meeting.speakers` | bool | `false` | `true` runs MOSS-Transcribe-Diarize after a full meeting. It labels the system track, or the shared microphone if the recorded system track is silent and multiple speakers are detected. A document from before version 8 gets `true` | Speaker labels |
 | `features.meeting.noFinalPass` | bool | `false` | `true` skips re-recognising the meeting afterwards | (no settings row) |
 | `features.meeting.noAutoSummary` | bool | `false` | `true` skips the summary when a meeting ends | (no settings row) |
 

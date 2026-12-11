@@ -3,12 +3,14 @@ package meeting
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
@@ -127,6 +129,86 @@ func TestLivePiecesLeaveTheRestToTheFinalPass(t *testing.T) {
 	}
 	if n := calls(file); n != 1 || len(segs) != 3 || segs[0].Text != "one" || segs[1].Text != "two" {
 		t.Errorf("the final pass asked %d times for %d lines (%+v), want once, 3 lines after the pieces'", n, len(segs), segs)
+	}
+}
+
+// Microphone diarization needs the already-transcribed first piece. If the
+// result identifies one speaker, the final transcript still keeps that piece.
+func TestLiveMicrophonePiecesSurviveDiarization(t *testing.T) {
+	for _, secondSpeaker := range []bool{true, false} {
+		name := "two speakers label the live piece"
+		if !secondSpeaker {
+			name = "one speaker keeps the live piece"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			manager, file, _ := liveFixture(t, settings.MeetingTuning{})
+			const meetingID = "shared-microphone"
+			manager.cfg.Dir = t.TempDir()
+			manager.cfg.Settings = func() settings.Meeting { return settings.Meeting{Speakers: true} }
+			file.texts = []string{"plain tail"}
+
+			archive := newArchive(filepath.Join(manager.cfg.Dir, meetingID))
+			micPCM := tonePCMSamples(rateSamples(2 * time.Second))
+			if err := archive.Write(SourceMic, micPCM); err != nil {
+				t.Fatal(err)
+			}
+			if err := archive.Write(SourceSystem, asr.Silence(2*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if err := archive.Close(); err != nil {
+				t.Fatal(err)
+			}
+			storedMeeting, err := manager.cfg.Store.CreateMeeting(ctx, store.Meeting{
+				ID: meetingID, CreatedAt: time.Now(), Status: store.MeetingFinishing,
+				Mode: store.MeetingModeMeeting, Audio: meetingID, DurationMS: 2000,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := asr.Result{Segments: []asr.SpeakerSegment{
+				{End: time.Second, Speaker: "S01", Text: "labeled head"},
+			}}
+			expectedSpeakers := []string{"me", "me"}
+			expectedTexts := []string{"live head", "plain tail"}
+			if secondSpeaker {
+				result.Segments = append(result.Segments, asr.SpeakerSegment{
+					Start: time.Second, End: 2 * time.Second, Speaker: "S02", Text: "labeled tail",
+				})
+				expectedSpeakers = []string{"s1", "s2"}
+				expectedTexts = []string{"labeled head", "labeled tail"}
+			}
+			diarizer := &seqDiarizer{results: []asr.Result{result}}
+			manager.cfg.Diarizer = func(context.Context) (asr.Diarizer, error) { return diarizer, nil }
+			manager.cfg.DiarizerReady = func() bool { return true }
+			live := manager.startLivePieces(meetingID, ModeMeeting)
+			if live == nil {
+				t.Fatal("expected live microphone pieces")
+			}
+			t.Cleanup(live.discard)
+			if !live.add(Segment{Source: SourceMic, End: time.Second, Speaker: "me", Text: "live head"}) {
+				t.Fatal("expected the live microphone piece to be accepted")
+			}
+			manager.cfg.livePieces = live
+			if err := FinalizePass(ctx, manager.cfg, storedMeeting, nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(diarizer.requests) != 1 || !slices.Equal(diarizer.requests[0].Audio, micPCM) {
+				t.Fatalf("diarization needs one request for the whole microphone track, got %d", len(diarizer.requests))
+			}
+			_, segments, err := manager.cfg.Store.Meeting(ctx, meetingID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(segments) != len(expectedTexts) {
+				t.Fatalf("got segments %+v, want %q", segments, expectedTexts)
+			}
+			for i, segment := range segments {
+				if segment.Source != store.SegmentMic || segment.Speaker != expectedSpeakers[i] || segment.Text != expectedTexts[i] {
+					t.Errorf("segment %d = %+v, want %s %q", i, segment, expectedSpeakers[i], expectedTexts[i])
+				}
+			}
+		})
 	}
 }
 

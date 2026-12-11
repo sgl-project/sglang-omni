@@ -135,7 +135,7 @@ type Config struct {
 	ModelHold local.Holder
 	// ASR resolves live recognition per track; nil keeps WAV-only capture (tests).
 	ASR func(ctx context.Context, src Source) (TrackASR, error)
-	// Diarizer resolves MOSS-Transcribe-Diarize for the system track's final
+	// Diarizer resolves MOSS-Transcribe-Diarize for speaker labels in the final
 	// pass; a nil diarizer keeps the selected model's plain transcription.
 	Diarizer func(ctx context.Context) (asr.Diarizer, error)
 	// DiarizerReady says, without loading MOSS, whether Diarizer would
