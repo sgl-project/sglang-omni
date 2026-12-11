@@ -64,6 +64,22 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("settings.broken.json").path))
     }
 
+    @Test func v1SettingsMigrateToNaturalStructureWhileRespectingV2OptOut() throws {
+        let dir = scratchDirectory()
+        let v1 = #"{"version":1,"transcribe":{"cleanup":true,"structure":false,"prompt":"keep concise"}}"#
+        try Data(v1.utf8).write(to: dir.appendingPathComponent("settings.json"))
+        let migrated = SettingsStore(directory: dir).load()
+        #expect(migrated.version == AppSettings.currentVersion)
+        #expect(migrated.transcribe.structure == true)
+        #expect(migrated.transcribe.prompt == "keep concise")
+
+        let v2OptOut = #"{"version":2,"transcribe":{"cleanup":true,"structure":false,"prompt":""}}"#
+        try Data(v2OptOut.utf8).write(to: dir.appendingPathComponent("settings.json"))
+        let respected = SettingsStore(directory: dir).load()
+        #expect(respected.version == 2)
+        #expect(respected.transcribe.structure == false)
+    }
+
     @Test func mainLanguageFollowsTheDevice() {
         var s = AppSettings()
         #expect(s.mainLanguage(preferred: ["zh-Hans-CN"]) == "zh")

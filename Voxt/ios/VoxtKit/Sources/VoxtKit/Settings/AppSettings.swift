@@ -43,7 +43,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     public struct FeatureSettings: Codable, Equatable, Sendable {
-        public init() {}
+        public init(cleanup: Bool = true, structure: Bool = false, prompt: String = "") {
+            self.cleanup = cleanup
+            self.structure = structure
+            self.prompt = prompt
+        }
 
         public var cleanup = true
         public var structure = false
@@ -106,9 +110,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var terms: [Term] = []
     }
 
-    public var version = 1
+    public static let currentVersion = 2
+
+    public var version = AppSettings.currentVersion
     public var general = General()
-    public var transcribe = FeatureSettings()
+    public var transcribe = FeatureSettings(cleanup: true, structure: true)
     public var translate = Translate()
     public var rewrite = FeatureSettings()
     public var languageModel = LanguageModel()
@@ -196,9 +202,15 @@ public final class SettingsStore: @unchecked Sendable {
     /// whole document, which would reset the user's settings.
     static func decode(_ data: Data) throws -> AppSettings {
         let saved = try JSONSerialization.jsonObject(with: data)
+        let savedVersion = (saved as? [String: Any])?["version"] as? Int ?? 1
         let defaults = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings()))
         let merged = try JSONSerialization.data(withJSONObject: merge(saved, over: defaults))
-        return try JSONDecoder().decode(AppSettings.self, from: merged)
+        var settings = try JSONDecoder().decode(AppSettings.self, from: merged)
+        if savedVersion < AppSettings.currentVersion {
+            settings.transcribe.structure = true
+            settings.version = AppSettings.currentVersion
+        }
+        return settings
     }
 
     private static func merge(_ value: Any, over base: Any) -> Any {
