@@ -18,6 +18,8 @@ from sglang_omni.models.personaplex.config import (
     Variants,
 )
 from sglang_omni.models.personaplex.realtime import (
+    QUIET_FRAME_RMS,
+    TURN_END_QUIET_FRAMES,
     PersonaPlexOutputConverter,
     build_session_request,
     create_realtime_deployment,
@@ -44,6 +46,8 @@ from sglang_omni.utils.imports import import_string
 
 CALL = SessionIdentity("call")
 UNIT_BYTES = SAMPLES_PER_FRAME * 2
+# Note (Zhiyuan Liang): Negative samples, so reading PCM16 as unsigned would turn quiet into loud.
+QUIET_PCM = (1 - QUIET_FRAME_RMS).to_bytes(2, "little", signed=True) * SAMPLES_PER_FRAME
 
 
 def output(
@@ -61,10 +65,12 @@ def output(
     )
 
 
-def test_the_call_is_one_response_until_the_caller_stops():
+def test_a_response_opens_on_output_and_the_end_of_input_finishes_it():
     converter = PersonaPlexOutputConverter()
     first = converter(output(pcm=b"\x01\x00"))
     assert [type(event) for event in first] == [ResponseStarted, AudioDelta]
+    assert first[0].response_id == "call-o1-r0"
+    assert first[1].item_id == "call-o1-r0-message"
     assert [type(event) for event in converter(output("hi"))] == [TextDelta]
     last = converter(output("!", eos=True))
     assert [type(event) for event in last] == [
@@ -75,7 +81,8 @@ def test_the_call_is_one_response_until_the_caller_stops():
     ]
     assert last[1].text == last[3].text == "hi!"
     assert last[3].has_audio
-    assert len({event.response_id for event in first + last}) == 1
+    assert (last[3].status, last[3].reason) == ("completed", "input_audio_ended")
+    assert {event.response_id for event in first + last} == {"call-o1-r0"}
 
     reopened = converter(output("again", open_index=2, eos=True))
     assert [type(event) for event in reopened] == [
@@ -84,8 +91,90 @@ def test_the_call_is_one_response_until_the_caller_stops():
         TextFinished,
         ResponseFinished,
     ]
-    assert reopened[0].response_id != first[0].response_id
+    assert reopened[0].response_id == "call-o2-r1"
     assert not reopened[-1].has_audio
+
+
+def test_a_response_ends_once_the_agent_has_been_quiet_for_2_s_after_speaking():
+    """A call kept one response, so its text grew until the history limit closed the call."""
+    converter = PersonaPlexOutputConverter()
+    speech_pcm = (10 * QUIET_FRAME_RMS).to_bytes(2, "little") * SAMPLES_PER_FRAME
+    threshold_pcm = QUIET_FRAME_RMS.to_bytes(2, "little") * SAMPLES_PER_FRAME
+    finished: list[ResponseFinished] = []
+
+    def unit(pcm: bytes, text: str = "", eos: bool = False) -> list[str]:
+        events = converter(output(text, pcm, eos=eos))
+        finished.extend(
+            event for event in events if isinstance(event, ResponseFinished)
+        )
+        return [type(event).__name__ for event in events]
+
+    # Quiet audio before the agent first speaks does not end the response it opened.
+    assert unit(QUIET_PCM) == ["ResponseStarted", "AudioDelta"]
+    for _ in range(2 * TURN_END_QUIET_FRAMES):
+        assert unit(QUIET_PCM) == ["AudioDelta"]
+    assert unit(speech_pcm, "Hi,") == ["TextDelta", "AudioDelta"]
+    # Speech that outlasts its text, and a pause under 2 s, stay in the turn.
+    for _ in range(2 * TURN_END_QUIET_FRAMES):
+        assert unit(speech_pcm) == ["AudioDelta"]
+    for _ in range(TURN_END_QUIET_FRAMES - 1):
+        assert unit(QUIET_PCM) == ["AudioDelta"]
+    assert unit(speech_pcm) == ["AudioDelta"]
+    for _ in range(TURN_END_QUIET_FRAMES - 1):
+        assert unit(QUIET_PCM) == ["AudioDelta"]
+    # Audio at the threshold itself is not quiet.
+    assert unit(threshold_pcm) == ["AudioDelta"]
+    for _ in range(TURN_END_QUIET_FRAMES - 1):
+        assert unit(QUIET_PCM) == ["AudioDelta"]
+    assert unit(QUIET_PCM, " there.") == ["TextDelta", "AudioDelta"]
+    for _ in range(TURN_END_QUIET_FRAMES - 1):
+        assert unit(QUIET_PCM) == ["AudioDelta"]
+    # A unit with neither text nor audio is no output, so it does not count as quiet.
+    assert unit(b"") == []
+    assert unit(QUIET_PCM) == [
+        "AudioDelta",
+        "TextFinished",
+        "AudioFinished",
+        "ResponseFinished",
+    ]
+    assert [(event.status, event.reason, event.text) for event in finished] == [
+        ("completed", "pause", "Hi, there.")
+    ]
+
+    # The next response opens with its own id and stays open through quiet audio until the agent speaks again.
+    assert unit(QUIET_PCM) == ["ResponseStarted", "AudioDelta"]
+    for _ in range(2 * TURN_END_QUIET_FRAMES):
+        assert unit(QUIET_PCM) == ["AudioDelta"]
+    # Text without audio is speech too, and starts the quiet count.
+    assert unit(b"", "Again.") == ["TextDelta"]
+    for _ in range(TURN_END_QUIET_FRAMES - 1):
+        assert unit(QUIET_PCM) == ["AudioDelta"]
+    assert unit(QUIET_PCM)[-1] == "ResponseFinished"
+    assert [(event.response_id, event.reason, event.text) for event in finished] == [
+        ("call-o1-r0", "pause", "Hi, there."),
+        ("call-o1-r1", "pause", "Again."),
+    ]
+    # The end of input after a pause has no response left to finish.
+    assert unit(b"", eos=True) == []
+
+
+def test_the_end_of_input_on_the_last_quiet_unit_finishes_with_its_own_reason():
+    converter = PersonaPlexOutputConverter()
+    converter(output("Bye."))
+    for _ in range(TURN_END_QUIET_FRAMES - 1):
+        converter(output(pcm=QUIET_PCM))
+    events = converter(output(pcm=QUIET_PCM, eos=True))
+    assert [type(event) for event in events] == [
+        AudioDelta,
+        TextFinished,
+        AudioFinished,
+        ResponseFinished,
+    ]
+    assert (events[-1].status, events[-1].reason, events[-1].text) == (
+        "completed",
+        "input_audio_ended",
+        "Bye.",
+    )
 
 
 def test_a_call_that_ends_before_any_output_opens_no_response():
