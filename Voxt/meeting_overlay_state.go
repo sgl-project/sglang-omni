@@ -255,7 +255,7 @@ func meetingOverlayStateProblemText(translator *i18n.Translator, key string) str
 	}
 	switch key {
 	case meeting.ProblemKeySystemSilent:
-		return translator.T("If you see no text when others speak, allow Voxt in System Settings → Privacy & Security → Screen & System Audio Recording.")
+		return translator.T("No system audio. In person, use Meeting settings → Speaker labels. Online, check the meeting app's output and Voxt's System Audio Recording permission.")
 	case meeting.ProblemKeyLiveBacklog:
 		return translator.T("Live captions are falling behind. The final transcript will catch up after you end the meeting.")
 	case meeting.ProblemKeyDiskLow:

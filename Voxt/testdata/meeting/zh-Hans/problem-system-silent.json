@@ -26,7 +26,7 @@
     "mode_hint": "麦克风与系统音频",
     "finishing_text": "正在结束会议…",
     "problem_key": "meeting.system.silent",
-    "problem_text": "如果别人说话时这里没有文字，请在“系统设置 → 隐私与安全性 → 屏幕与系统音频录制”里允许 Voxt。",
+    "problem_text": "未录到系统音频。现场会议可在会议设置中开启说话人标签。线上会议请检查会议应用的音频输出，以及 Voxt 的系统音频录制权限。",
     "show_microphone": true,
     "show_system": true,
     "microphone_levels": [

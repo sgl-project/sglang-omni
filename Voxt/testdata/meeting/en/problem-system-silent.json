@@ -26,7 +26,7 @@
     "mode_hint": "Microphone and system audio",
     "finishing_text": "Finishing the meeting…",
     "problem_key": "meeting.system.silent",
-    "problem_text": "If you see no text when others speak, allow Voxt in System Settings → Privacy \u0026 Security → Screen \u0026 System Audio Recording.",
+    "problem_text": "No system audio. In person, use Meeting settings → Speaker labels. Online, check the meeting app's output and Voxt's System Audio Recording permission.",
     "show_microphone": true,
     "show_system": true,
     "microphone_levels": [

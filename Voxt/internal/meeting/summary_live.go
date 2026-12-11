@@ -190,16 +190,18 @@ func (s *liveSummary) finish(ctx context.Context, chat SummaryChat, segs []Segme
 	// (a track left to the final pass, as the system track with MTD, or the
 	// audio after a gap) is in no part: the whole meeting goes in one request.
 	s.mu.Lock()
-	fed := map[Source]map[int64]bool{}
+	type lineKey struct {
+		source  Source
+		startMS int64
+		speaker string
+	}
+	fed := map[lineKey]bool{}
 	for _, l := range s.lines {
-		if fed[l.Source] == nil {
-			fed[l.Source] = map[int64]bool{}
-		}
-		fed[l.Source][l.Start.Milliseconds()] = true
+		fed[lineKey{l.Source, l.Start.Milliseconds(), l.Speaker}] = true
 	}
 	s.mu.Unlock()
 	for _, l := range segs {
-		if l.Start < from && !fed[l.Source][l.Start.Milliseconds()] {
+		if l.Start < from && !fed[lineKey{l.Source, l.Start.Milliseconds(), l.Speaker}] {
 			return Summary{}, false
 		}
 	}
