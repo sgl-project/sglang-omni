@@ -43,7 +43,7 @@ import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from sglang.srt.utils.common import (
+from sglang.srt.entrypoints.server_utils import (
     add_prometheus_middleware,
     set_prometheus_multiproc_dir,
 )
@@ -55,6 +55,7 @@ from sglang_omni.config import PipelineConfig
 from sglang_omni.config.runtime import apply_engine_writes, metrics_label_engine_writes
 from sglang_omni.http import admin_auth
 from sglang_omni.models.model_capabilities import get_model_capabilities
+from sglang_omni.native_generation.config import native_generation_metrics_enabled
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
 from sglang_omni.preprocessing.resource_connector import export_media_policy
@@ -727,11 +728,15 @@ async def run_server(
         )
     else:
         pass
+    for stage in pipeline_config.stages:
+        stage.check_launch_inputs()
     # 0. Check port availability before loading models
     port = find_available_port(host, port)
     export_server_port(port)
     metrics_label_writes = metrics_label_engine_writes(pipeline_config)
-    serves_metrics = bool(metrics_label_writes)
+    serves_metrics = bool(metrics_label_writes) or native_generation_metrics_enabled(
+        pipeline_config
+    )
     if serves_metrics:
         pipeline_config = apply_engine_writes(pipeline_config, metrics_label_writes)
         # note (wilsonzheng0327): each stage's scheduler writes its series to this directory,
@@ -740,7 +745,10 @@ async def run_server(
     else:
         pass
 
-    async with ServiceProcesses(pipeline_config.services) as services:
+    async with ServiceProcesses(
+        pipeline_config.services,
+        service_startup_policy=pipeline_config.service_startup_policy,
+    ) as services:
         mp_runner = MultiProcessPipelineRunner(pipeline_config)
         startup_timeout = float(os.environ.get("SGLANG_OMNI_STARTUP_TIMEOUT", "600"))
         await mp_runner.start(timeout=startup_timeout)

@@ -169,7 +169,6 @@ class Qwen3OmniMoeThinkerTextAttention(nn.Module):
         config: Optional[PretrainedConfig] = None,
         quant_config: Optional[QuantizationConfig] = None,
         prefix: str = "",
-        dual_chunk_attention_config: Optional[Mapping[str, object]] = None,
         alt_stream: Optional[torch.Stream] = None,
     ) -> None:
         super().__init__()
@@ -227,7 +226,6 @@ class Qwen3OmniMoeThinkerTextAttention(nn.Module):
             max_position=max_position_embeddings,
             base=rope_theta,
             rope_scaling=rope_scaling,
-            dual_chunk_attention_config=dual_chunk_attention_config,
         )
         self.compatible_with_fused_kv_buffer = (
             False if isinstance(self.rotary_emb, MRotaryEmbedding) else True
@@ -494,7 +492,6 @@ class Qwen3OmniMoeThinkerTextDecoderLayer(nn.Module):
         head_dim = config.head_dim
         rms_norm_eps = config.rms_norm_eps
         attention_bias = config.attention_bias
-        dual_chunk_attention_config = config.dual_chunk_attention_config
         self.self_attn = Qwen3OmniMoeThinkerTextAttention(
             hidden_size=self.hidden_size,
             num_heads=config.num_attention_heads,
@@ -509,7 +506,6 @@ class Qwen3OmniMoeThinkerTextDecoderLayer(nn.Module):
             config=config,
             quant_config=quant_config,
             prefix=add_prefix("self_attn", prefix),
-            dual_chunk_attention_config=dual_chunk_attention_config,
             alt_stream=alt_stream,
         )
 
