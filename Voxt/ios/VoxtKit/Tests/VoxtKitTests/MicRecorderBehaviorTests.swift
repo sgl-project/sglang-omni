@@ -261,7 +261,7 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         recorder.release()
     }
 
-    @Test func configurationChangeDuringStartupGraceRearmsAndAfterGraceInterrupts() async throws {
+    @Test func configurationChangeMidRecordingRearmsAndOnlyInterruptsIfRearmFails() async throws {
         let session = FakeAudioSessionDriver()
         let engine = FakeAudioEngineDriver()
         let clockBox = LockBox<TimeInterval>(10.0)
@@ -271,15 +271,16 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         try await recorder.start(onLevel: { _ in }, onInterrupted: { interruptedBox.set(true) })
         let initialStarts = engine.lock.withLock { engine.startTapCount }
 
-        // Within 1.0s startup grace window -> re-arms without interrupting.
-        clockBox.set(10.4)
+        // Mid-recording route/configuration change (even at 45s into a long voice note) -> re-arms seamlessly.
+        clockBox.set(55.0)
         engine.postConfigurationChange()
         try await Task.sleep(for: .milliseconds(40))
         #expect(interruptedBox.get() == false)
         #expect(engine.lock.withLock { engine.startTapCount } == initialStarts + 1)
 
-        // After grace window -> interrupts cleanly so recording is saved.
-        clockBox.set(12.5)
+        // Only if re-arming fails does it interrupt cleanly so captured audio is saved.
+        engine.lock.withLock { engine.startTapError = RecorderError.noInput }
+        clockBox.set(60.0)
         engine.postConfigurationChange()
         try await Task.sleep(for: .milliseconds(40))
         #expect(interruptedBox.get() == true)
