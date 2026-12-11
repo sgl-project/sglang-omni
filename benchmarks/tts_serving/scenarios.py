@@ -87,9 +87,7 @@ VOICE_DESIGN_INSTRUCTIONS = (
     "A warm, steady adult voice with precise articulation and no dramatic affect."
 )
 INITIAL_CODEC_CHUNK_FRAMES = 4
-TEXT_CORPUS_SINGLE_REQUEST_WORKLOADS = frozenset(
-    {"speech_normal", "rest_stream", "ws_normal"}
-)
+TEXT_CORPUS_SINGLE_REQUEST_WORKLOADS = frozenset({"speech_normal", "ws_normal"})
 
 PROFILE_MIXES = {
     "stress": (
@@ -519,8 +517,6 @@ def _scheduled_workload_scenario(
             stage,
             random.Random(f"{spec.seed}:{stage.id}:{index}:scheduled"),
         )
-    if workload == "rest_stream":
-        return _speech_raw_pcm_stream(index, spec, stage)
     if workload == "batch_32_all_valid":
         return _batch_request(index, spec, stage, batch_size=32)
     if workload == "long_prefill_decode":
@@ -583,7 +579,7 @@ def _with_target_text(
     corpus_name: str,
     target_text: str,
 ) -> Scenario:
-    if scenario.workload in {"speech_normal", "rest_stream"}:
+    if scenario.workload == "speech_normal":
         payload = {**scenario.payload, "input": target_text}
         script = scenario.script
     elif scenario.workload == "ws_normal":
@@ -1410,7 +1406,6 @@ def _speech_raw_pcm_stream(
         category="speech_stream",
         stage_id=stage.id,
         capability_key="speech.stream",
-        workload="rest_stream",
         payload=payload,
         description="REST raw PCM streaming speech",
     )

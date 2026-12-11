@@ -257,16 +257,18 @@ headers or placeholder bytes cannot pass as generated audio.
 
 | Stage | Purpose |
 |-------|---------|
-| `mixed-production` | Deterministic mixed REST, streaming REST, WebSocket, batch-32, and long-prefill traffic over 300 seconds. |
+| `mixed-production` | Deterministic mixed REST, WebSocket, batch-32, and long-prefill traffic over 300 seconds. |
 | `voice-cache-pressure` | Uploaded-voice cache pressure below the speaker cap. |
 | `voice-speaker-cap` | State-aware speaker-cap validation. |
 
-The mixed stage schedules 50 normal speech requests, 50 streaming REST
-requests, 50 normal WebSocket requests, 40 audio-streaming WebSocket requests,
-20 batch-32 requests, and 20 long-prefill requests. Every 15 seconds, one
-request from each workload starts as an atomic six-way cohort. Background
-arrivals and 102 required API-coverage requests run between those cohorts, so
-the measured workloads contend with valid and expected-error serving traffic.
+The mixed stage schedules 50 normal speech requests, 50 normal WebSocket
+requests, 40 audio-streaming WebSocket requests, 20 batch-32 requests, and 20
+long-prefill requests. Every 15 seconds, one request from each workload starts
+as an atomic five-way cohort. Background arrivals and 103 required API-coverage
+requests run between those cohorts, so the measured workloads contend with
+valid and expected-error serving traffic. The stage carries no streaming REST
+load of its own: `stream_stress/` sends it, and the TTS serving CI runs the two
+together (see [Stream Stress With a Quality Score](#stream-stress-with-a-quality-score)).
 Coverage traffic is counted explicitly but excluded from per-workload
 percentiles. Corpus-backed requests consume globally distinct target texts;
 each batch item also receives its own text, avoiding exact-prompt cache replay.
@@ -285,7 +287,9 @@ fail the serving contract.
 `stream_stress/` drives `/v1/audio/speech` at a target QPM and reports TTFA,
 chunk gaps and broken streams. With `--save-audio-dir` it also keeps each
 request's audio, which `score_wer` transcribes and scores (WER for English,
-CER for Chinese). Run the three commands from the repository root.
+CER for Chinese). The TTS serving CI runs it against the two-worker router
+while `examples/stress.json`'s mixed stage is in flight, then scores the audio.
+Run the three commands from the repository root.
 
 ```bash
 # 1. Write SeedTTS samples as corpus.jsonl, with each line's reference wav in refs/.

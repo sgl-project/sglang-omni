@@ -301,6 +301,8 @@ jobs:
             */benchmark/manifest.json
             */benchmark.wall_time.json
             */benchmark_validation.json
+            */stream_stress/summary.json
+            */stream_wer.json
             */router_validation.json
             */cleanup_validation.json
           artifact-upload-name: tts-stage-serving-results-attempt-${{ github.run_attempt }}
