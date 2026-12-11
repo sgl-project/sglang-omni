@@ -124,6 +124,7 @@ class DotsTTSSGLangModel(nn.Module):
         self.qwen2.load_weights(qwen_weights)
         return loaded
 
+    @torch.no_grad()
     def forward(
         self,
         input_ids: torch.Tensor,

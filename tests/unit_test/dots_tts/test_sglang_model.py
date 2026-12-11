@@ -156,6 +156,7 @@ def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
             self.model_kwargs: dict | None = None
 
         def model(self, **kwargs) -> torch.Tensor:
+            assert not torch.is_grad_enabled()
             self.model_kwargs = kwargs
             return kwargs["input_embeds"]
 
