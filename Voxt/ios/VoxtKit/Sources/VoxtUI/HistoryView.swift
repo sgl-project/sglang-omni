@@ -35,7 +35,8 @@ struct HistoryView: View {
                         .deleteDisabled(model.retryingID == take.id)
                     }
                     .onDelete { offsets in
-                        model.deleteUnsent(Set(offsets.map { model.unsent[$0].id }))
+                        let ids = Set(offsets.compactMap { model.unsent.indices.contains($0) ? model.unsent[$0].id : nil })
+                        if !ids.isEmpty { model.deleteUnsent(ids) }
                     }
                 }
             }
@@ -61,7 +62,8 @@ struct HistoryView: View {
                 }
             }
             .onDelete { offsets in
-                model.deleteHistory(Set(offsets.map { model.history[$0].id }))
+                let ids = Set(offsets.compactMap { model.history.indices.contains($0) ? model.history[$0].id : nil })
+                if !ids.isEmpty { model.deleteHistory(ids) }
             }
         }
         .navigationTitle(L("History"))

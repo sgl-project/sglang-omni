@@ -156,6 +156,10 @@ public final class KeyboardModel: ObservableObject {
         refresh()
     }
 
+    deinit {
+        polling?.cancel()
+    }
+
     /// The keyboard is on screen: follows the app's state. An answer that
     /// finished while it was away is not typed here (it may be another
     /// app's field; the answer stays in Voxt's history).
@@ -177,8 +181,8 @@ public final class KeyboardModel: ObservableObject {
         polling = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: poll)
-                guard !Task.isCancelled else { return }
-                self?.follow()
+                guard let self, !Task.isCancelled else { return }
+                self.follow()
             }
         }
     }
@@ -216,7 +220,8 @@ public final class KeyboardModel: ObservableObject {
         case .processing:
             send(.cancel)
         case .recording:
-            break // the app records for another keyboard
+            // Recording for another surface: leave it alone.
+            break
         default:
             guard let id = send(.start) else { return }
             insertion = nil

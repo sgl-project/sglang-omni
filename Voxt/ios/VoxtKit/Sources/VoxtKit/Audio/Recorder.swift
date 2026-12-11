@@ -41,15 +41,228 @@ public enum RecorderError: Error, Equatable {
     case converter
 }
 
+/// Audio-session abstraction so MicRecorder's full session lifecycle and error
+/// paths (including OSStatus 560557684, interruptions, and media-services reset)
+/// execute and are tested identically on macOS and iOS.
+protocol AudioSessionDriver: AnyObject {
+    var recordPermissionGranted: Bool { get }
+    func configure(mixWithOthers: Bool) throws
+    func setActive(_ active: Bool) throws
+    func observe(
+        onInterruption: @escaping @Sendable (_ began: Bool, _ shouldResume: Bool) -> Void,
+        onMediaReset: @escaping @Sendable () -> Void
+    ) -> [NSObjectProtocol]
+    func removeObservers(_ observers: [NSObjectProtocol])
+}
+
+/// Audio-engine abstraction so tap installation, teardown, route changes, and
+/// media-services rebuilds are deterministically testable in CI.
+protocol AudioEngineDriver: AnyObject {
+    var isRunning: Bool { get }
+    func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
+    func stopAndReset()
+    func rebuild()
+    func observeConfigurationChange(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol
+    func removeObserver(_ observer: NSObjectProtocol)
+}
+
+/// Converts incoming microphone buffers of any hardware format (8/16/24/44.1/48 kHz,
+/// mono or multi-channel) into 16 kHz mono Float32 samples, recreating the converter
+/// safely whenever the hardware format changes across routes.
+final class SampleConverter {
+    private let targetFormat: AVAudioFormat
+    private var inputFormat: AVAudioFormat?
+    private var converter: AVAudioConverter?
+    private var outputBuffer: AVAudioPCMBuffer?
+
+    init?() {
+        guard let target = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: Double(Recording.sampleRate),
+            channels: 1,
+            interleaved: false
+        ) else {
+            return nil
+        }
+        self.targetFormat = target
+    }
+
+    func reset() {
+        converter?.reset()
+    }
+
+    /// Converts `buffer` into `Recording.sampleRate` mono Float32 samples and invokes `body`
+    /// with the converted buffer slice. Returns `false` if the buffer was empty or could not be converted.
+    @discardableResult
+    func convert(_ buffer: AVAudioPCMBuffer, body: (UnsafeBufferPointer<Float>) -> Void) -> Bool {
+        let frames = buffer.frameLength
+        let format = buffer.format
+        guard frames > 0, format.sampleRate > 0, format.channelCount > 0 else {
+            return false
+        }
+        if inputFormat != format || converter == nil {
+            guard let next = AVAudioConverter(from: format, to: targetFormat) else {
+                return false
+            }
+            inputFormat = format
+            converter = next
+        }
+        guard let converter else { return false }
+        let ratio = targetFormat.sampleRate / format.sampleRate
+        let capacity = AVAudioFrameCount(ceil(Double(frames) * ratio)) + 16
+        if outputBuffer.map({ $0.frameCapacity < capacity }) ?? true {
+            outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity)
+        }
+        guard let out = outputBuffer else { return false }
+        out.frameLength = 0
+        var fed = false
+        var error: NSError?
+        converter.convert(to: out, error: &error) { _, status in
+            if fed {
+                status.pointee = .noDataNow
+                return nil
+            }
+            fed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        guard error == nil, out.frameLength > 0, let channel = out.floatChannelData?[0] else {
+            return false
+        }
+        body(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
+        return true
+    }
+}
+
+private final class SystemAudioSessionDriver: AudioSessionDriver {
+    var recordPermissionGranted: Bool {
+        #if os(iOS)
+        AVAudioApplication.shared.recordPermission == .granted
+        #else
+        true
+        #endif
+    }
+
+    func configure(mixWithOthers: Bool) throws {
+        #if os(iOS)
+        // A held background session MUST keep .mixWithOthers and a single stable Bluetooth
+        // configuration so starting dictation from the keyboard in the background never drops
+        // .mixWithOthers or calls setActive(true) as an interrupting session (which iOS rejects
+        // with OSStatus 560557684 / AVAudioSessionErrorCodeCannotInterruptOthers).
+        var options: AVAudioSession.CategoryOptions = [mixWithOthers ? .mixWithOthers : .duckOthers, .defaultToSpeaker]
+        #if compiler(>=6.2)
+        options.insert(.allowBluetoothHFP)
+        #else
+        options.insert(.allowBluetooth)
+        #endif
+        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: options)
+        try AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
+        #endif
+    }
+
+    func setActive(_ active: Bool) throws {
+        #if os(iOS)
+        if active {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } else {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        #endif
+    }
+
+    func observe(
+        onInterruption: @escaping @Sendable (_ began: Bool, _ shouldResume: Bool) -> Void,
+        onMediaReset: @escaping @Sendable () -> Void
+    ) -> [NSObjectProtocol] {
+        #if os(iOS)
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        let interruption = center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume)
+            onInterruption(type == .began, shouldResume)
+        }
+        let reset = center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) { _ in
+            onMediaReset()
+        }
+        return [interruption, reset]
+        #else
+        return []
+        #endif
+    }
+
+    func removeObservers(_ observers: [NSObjectProtocol]) {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+}
+
+private final class SystemAudioEngineDriver: AudioEngineDriver {
+    private var engine = AVAudioEngine()
+
+    var isRunning: Bool {
+        engine.isRunning
+    }
+
+    func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        stopAndReset()
+        let input = engine.inputNode
+        let hwFormat = input.inputFormat(forBus: 0)
+        let outFormat = input.outputFormat(forBus: 0)
+        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0,
+              outFormat.sampleRate > 0, outFormat.channelCount > 0 else {
+            throw RecorderError.noInput
+        }
+        // Pass format: nil so AVAudioEngine binds the tap to the live hardware format instead
+        // of raising an uncatchable ObjC NSException if the route format transitions mid-call.
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            onBuffer(buffer)
+        }
+        do {
+            engine.prepare()
+            try engine.start()
+        } catch {
+            stopAndReset()
+            throw error
+        }
+    }
+
+    func stopAndReset() {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        engine.reset()
+    }
+
+    func rebuild() {
+        stopAndReset()
+        engine = AVAudioEngine()
+    }
+
+    func observeConfigurationChange(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol {
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
+            handler()
+        }
+    }
+
+    func removeObserver(_ observer: NSObjectProtocol) {
+        NotificationCenter.default.removeObserver(observer)
+    }
+}
+
 /// The microphone through AVAudioEngine, converted to 16 kHz mono as it
 /// comes in. The engine and the audio session are only touched on a
 /// serial queue, off the main thread (iOS warns that activating a
 /// session there can freeze the UI); the samples are under the lock.
 public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
     /// Grace period after a recording starts during which an engine
-    /// configuration change (such as Bluetooth switching from A2DP to HFP)
+    /// configuration change (such as a route switch right after start)
     /// re-arms the engine instead of interrupting the recording.
     static let startupRouteChangeGrace: TimeInterval = 1.0
+    /// Minimum interval between level callbacks (20 Hz max).
+    static let levelInterval: TimeInterval = 0.05
 
     enum ConfigurationChangeAction: Equatable {
         case rearmRecording
@@ -57,7 +270,8 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         case rearmHeld
     }
 
-    private let engine = AVAudioEngine()
+    private let session: AudioSessionDriver
+    private let engine: AudioEngineDriver
     private let queue = DispatchQueue(label: "voxt.recorder", qos: .userInitiated)
     private let lock = NSLock()
     private let clock: @Sendable () -> TimeInterval
@@ -66,25 +280,42 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     /// and the current recording's callbacks.
     private var running = false
     private var recordingStartedAt: TimeInterval?
+    private var lastLevelAt: TimeInterval = -.infinity
     private var onLevel: (@Sendable (Float) -> Void)?
     private var onInterrupted: (@Sendable () -> Void)?
     private var onLost: (@Sendable () -> Void)?
     /// On the queue: held open between recordings (hold()).
     private var held = false
-    /// On the queue: whether the audio session is currently in held A2DP mixing mode.
+    /// On the queue: whether the audio session is configured with .mixWithOthers.
     private var mixing = false
     /// On the queue: resources acquired in begin() that close() must release.
     private var sessionActive = false
-    private var tapInstalled = false
-    private var engineStarted = false
-    private var observers: [NSObjectProtocol] = []
+    private var sessionObservers: [NSObjectProtocol] = []
+    private var engineObserver: NSObjectProtocol?
 
     public convenience init() {
-        self.init(clock: { ProcessInfo.processInfo.systemUptime })
+        self.init(
+            session: SystemAudioSessionDriver(),
+            engine: SystemAudioEngineDriver(),
+            clock: { ProcessInfo.processInfo.systemUptime }
+        )
     }
 
-    init(clock: @escaping @Sendable () -> TimeInterval) {
+    init(
+        session: AudioSessionDriver = SystemAudioSessionDriver(),
+        engine: AudioEngineDriver = SystemAudioEngineDriver(),
+        clock: @escaping @Sendable () -> TimeInterval
+    ) {
+        self.session = session
+        self.engine = engine
         self.clock = clock
+    }
+
+    deinit {
+        session.removeObservers(sessionObservers)
+        if let engineObserver {
+            engine.removeObserver(engineObserver)
+        }
     }
 
     /// Asks for the microphone; true when allowed.
@@ -101,11 +332,15 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                     }
                     if !self.held {
                         try self.open(mixing: false)
-                    } else if self.mixing {
-                        try self.setCategory(mixing: false)
-                        try self.rearm()
                     } else if !self.engine.isRunning {
-                        try self.rearm() // stopped by an interruption that has not ended yet
+                        // A held background session stays mixable (.mixWithOthers) so re-arming
+                        // from the background never triggers OSStatus 560557684.
+                        do {
+                            try self.rearm(mixing: true)
+                        } catch {
+                            self.failHeld()
+                            throw error
+                        }
                     }
                     self.record(onLevel: onLevel, onInterrupted: onInterrupted) // a held microphone records at once
                 })
@@ -117,10 +352,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 continuation.resume(with: Result {
-                    if !self.engineStarted {
+                    if !self.engine.isRunning {
                         try self.open(mixing: true)
-                    } else if !self.lock.withLock({ self.running }) {
-                        try self.setCategory(mixing: true) // opened for a recording: stop ducking for the hours it is held
+                    } else if !self.lock.withLock({ self.running }) && !self.mixing {
+                        try self.setCategory(mixing: true)
                     }
                     self.held = true
                     self.lock.withLock { self.onLost = onLost }
@@ -148,6 +383,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             self.onLevel = onLevel
             self.onInterrupted = onInterrupted
             recordingStartedAt = startedAt
+            lastLevelAt = -.infinity
             running = true
         }
     }
@@ -165,127 +401,82 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     }
 
     private func begin(mixing: Bool) throws {
-        #if os(iOS)
-        guard AVAudioApplication.shared.recordPermission == .granted else {
+        guard session.recordPermissionGranted else {
             throw RecorderError.microphoneDenied
         }
         try setCategory(mixing: mixing)
-        try AVAudioSession.sharedInstance().setActive(true, options: .notifyOthersOnDeactivation)
+        try session.setActive(true)
         sessionActive = true
         installObservers()
-        #endif
         try startEngine()
     }
 
-    /// On the queue: a recording ducks other apps' audio and allows Bluetooth HFP;
-    /// a held idle microphone mixes with other audio over A2DP so headphones keep
-    /// media quality until a recording actually starts.
     private func setCategory(mixing: Bool) throws {
-        #if os(iOS)
-        var options: AVAudioSession.CategoryOptions = [mixing ? .mixWithOthers : .duckOthers, .defaultToSpeaker]
-        if mixing {
-            options.insert(.allowBluetoothA2DP)
-        } else {
-            #if compiler(>=6.2)
-            options.insert(.allowBluetoothHFP)
-            #else
-            options.insert(.allowBluetooth)
-            #endif
-        }
-        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .measurement, options: options)
-        try AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
-        #endif
+        try session.configure(mixWithOthers: mixing)
         self.mixing = mixing
     }
 
-    /// On the queue: the tap, at the input's current format, and the engine.
+    /// On the queue: installs the hardware tap and starts the engine.
     private func startEngine() throws {
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            throw RecorderError.noInput
-        }
-        guard let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(Recording.sampleRate), channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: format, to: target) else {
+        guard let converter = SampleConverter() else {
             throw RecorderError.converter
         }
-        let ratio = target.sampleRate / format.sampleRate
-        var out: AVAudioPCMBuffer? // reused while it is large enough (the tap's buffers are alike)
-        var converting = false
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        final class TapState: @unchecked Sendable {
+            var converting = false
+        }
+        let tapState = TapState()
+        try engine.startTap { [weak self] buffer in
             // A held microphone that does not record converts nothing; a
             // new recording starts the converter afresh.
             guard let self, self.lock.withLock({ self.running }) else {
-                converting = false
+                tapState.converting = false
                 return
             }
-            if !converting {
-                converting = true
+            if !tapState.converting {
+                tapState.converting = true
                 converter.reset()
             }
-            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
-            if out.map({ $0.frameCapacity < capacity }) ?? true {
-                out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity)
-            }
-            guard let out else { return }
-            out.frameLength = 0
-            var fed = false
-            var error: NSError?
-            converter.convert(to: out, error: &error) { _, status in
-                if fed {
-                    status.pointee = .noDataNow
-                    return nil
+            converter.convert(buffer) { chunk in
+                if let onLevel = self.append(chunk) {
+                    onLevel(Self.level(chunk))
                 }
-                fed = true
-                status.pointee = .haveData
-                return buffer
-            }
-            guard error == nil, let channel = out.floatChannelData?[0] else { return }
-            let chunk = UnsafeBufferPointer(start: channel, count: Int(out.frameLength))
-            if let onLevel = self.append(chunk) {
-                onLevel(Self.level(chunk))
             }
         }
-        tapInstalled = true
-        engine.prepare()
-        try engine.start()
-        engineStarted = true
     }
 
-    /// On the queue: removes the tap and stops the engine.
+    /// On the queue: removes the tap and stops/resets the engine.
     private func stopEngine() {
-        if tapInstalled {
-            tapInstalled = false
-            engine.inputNode.removeTap(onBus: 0)
-        }
-        if engineStarted {
-            engineStarted = false
-            engine.stop()
-            engine.reset()
-        }
+        engine.stopAndReset()
     }
 
-    /// On the queue: opens a held microphone again after the system
-    /// stopped it (the route's format may have changed).
-    private func rearm() throws {
+    /// On the queue: opens the engine again after the system stopped it
+    /// (for example after an interruption or route change).
+    private func rearm(mixing: Bool) throws {
         stopEngine()
-        #if os(iOS)
-        try AVAudioSession.sharedInstance().setActive(true, options: .notifyOthersOnDeactivation)
-        sessionActive = true
-        #endif
+        if self.mixing != mixing || !sessionActive {
+            try setCategory(mixing: mixing)
+        }
+        if !sessionActive {
+            try session.setActive(true)
+            sessionActive = true
+        }
         try startEngine()
+    }
+
+    /// On the queue: closes a held session that can no longer run and notifies onLost.
+    private func failHeld() {
+        let lost = lock.withLock { onLost }
+        close()
+        lost?()
     }
 
     /// On the queue: re-arms a held microphone, or reports it lost.
     private func rearmHeld() {
         guard held, !lock.withLock({ running }) else { return }
         do {
-            if !mixing {
-                try setCategory(mixing: true)
-            }
-            try rearm()
+            try rearm(mixing: true)
         } catch {
-            lock.withLock { onLost }?()
+            failHeld()
         }
     }
 
@@ -307,8 +498,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     }
 
     /// On the queue: handles AVAudioEngineConfigurationChange.
-    /// Within the startup grace window (for example when AirPods switch from
-    /// A2DP to HFP right after start()), re-arms the engine and keeps recording.
+    /// Within the startup grace window, re-arms the engine and keeps recording.
     /// If re-arming fails or the window has passed, interrupts the recording.
     func handleConfigurationChange(rearmRecording: () throws -> Void, rearmIdle: () -> Void) {
         let action = lock.withLock {
@@ -328,41 +518,82 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         }
     }
 
-    #if os(iOS)
-    /// A recording ends where it is interrupted, except for a route-change
-    /// configuration change within startupRouteChangeGrace of starting, which
-    /// re-arms the engine in place. A held microphone opens again when an
-    /// interruption ends or after a route change.
     private func installObservers() {
-        let center = NotificationCenter.default
-        let interruption = center.addObserver(forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: nil) { [weak self] note in
-            guard let self,
-                  let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
-            if type == .began {
+        removeObservers()
+        sessionObservers = session.observe(
+            onInterruption: { [weak self] began, shouldResume in
+                guard let self else { return }
+                if began {
+                    self.notifyInterrupted()
+                    self.queue.async {
+                        self.sessionActive = false
+                    }
+                } else {
+                    self.queue.async {
+                        guard self.held, !self.lock.withLock({ self.running }) else { return }
+                        if shouldResume {
+                            self.rearmHeld()
+                        }
+                    }
+                }
+            },
+            onMediaReset: { [weak self] in
+                guard let self else { return }
                 self.notifyInterrupted()
-            } else {
-                self.queue.async { self.rearmHeld() }
+                self.queue.async {
+                    self.sessionActive = false
+                    self.rebuildEngineObserver()
+                    if self.held && !self.lock.withLock({ self.running }) {
+                        self.rearmHeld()
+                    }
+                }
             }
+        )
+        installEngineObserver()
+    }
+
+    private func installEngineObserver() {
+        if let engineObserver {
+            engine.removeObserver(engineObserver)
         }
-        let configChange = center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+        engineObserver = engine.observeConfigurationChange { [weak self] in
             guard let self else { return }
             self.queue.async {
-                self.handleConfigurationChange(rearmRecording: { try self.rearm() }, rearmIdle: { self.rearmHeld() })
+                self.handleConfigurationChange(
+                    rearmRecording: { try self.rearm(mixing: self.held) },
+                    rearmIdle: { self.rearmHeld() }
+                )
             }
         }
-        observers = [interruption, configChange]
     }
-    #endif
+
+    private func rebuildEngineObserver() {
+        if let engineObserver {
+            engine.removeObserver(engineObserver)
+            self.engineObserver = nil
+        }
+        engine.rebuild()
+        installEngineObserver()
+    }
+
+    private func removeObservers() {
+        session.removeObservers(sessionObservers)
+        sessionObservers = []
+        if let engineObserver {
+            engine.removeObserver(engineObserver)
+            self.engineObserver = nil
+        }
+    }
 
     public func samples(from index: Int) -> [Float] {
-        lock.withLock { index < samples.count ? Array(samples[index...]) : [] }
+        lock.withLock { index >= 0 && index < samples.count ? Array(samples[index...]) : [] }
     }
 
     public func stop() -> Recording {
         let recording = lock.withLock {
             running = false
             recordingStartedAt = nil
+            lastLevelAt = -.infinity
             onLevel = nil
             onInterrupted = nil
             defer { samples = [] }
@@ -371,11 +602,8 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         queue.async {
             if !self.held {
                 self.close()
-            } else if !self.mixing {
-                try? self.setCategory(mixing: true) // return to A2DP mixing while held idle
-                if !self.engine.isRunning {
-                    try? self.rearm()
-                }
+            } else if !self.engine.isRunning {
+                self.rearmHeld()
             }
         }
         return recording
@@ -385,11 +613,14 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         _ = stop()
     }
 
-    /// Keeps chunk while recording; the recording's level callback then.
+    /// Keeps chunk while recording; returns the level callback at most once per `levelInterval`.
     private func append(_ chunk: UnsafeBufferPointer<Float>) -> (@Sendable (Float) -> Void)? {
-        lock.withLock {
+        let now = clock()
+        return lock.withLock {
             guard running else { return nil }
             samples.append(contentsOf: chunk)
+            guard now - lastLevelAt >= Self.levelInterval else { return nil }
+            lastLevelAt = now
             return onLevel
         }
     }
@@ -402,32 +633,30 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         lock.withLock {
             running = false
             recordingStartedAt = nil
+            lastLevelAt = -.infinity
             onLevel = nil
             onInterrupted = nil
             onLost = nil
         }
-        for observer in observers {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        observers = []
+        removeObservers()
         stopEngine()
-        #if os(iOS)
         if sessionActive {
             sessionActive = false
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            try? session.setActive(false)
         }
-        #endif
     }
 
-    /// A chunk's level for the meter: its RMS on a -50...0 dB scale.
-    static func level<C: Collection<Float>>(_ chunk: C) -> Float {
-        guard !chunk.isEmpty else { return 0 }
+    /// RMS level mapped to 0...1 on a log scale (-50...0 dB).
+    static func level(_ samples: UnsafeBufferPointer<Float>) -> Float {
+        guard !samples.isEmpty else { return 0 }
         var sum: Float = 0
-        for s in chunk {
-            sum += s * s
-        }
-        let rms = (sum / Float(chunk.count)).squareRoot()
+        for s in samples { sum += s * s }
+        let rms = sqrt(sum / Float(samples.count))
         let db = 20 * log10(max(rms, 1e-6))
-        return max(0, min(1, (db + 50) / 50))
+        return min(max((db + 50) / 50, 0), 1)
+    }
+
+    static func level(_ samples: [Float]) -> Float {
+        samples.withUnsafeBufferPointer { level($0) }
     }
 }

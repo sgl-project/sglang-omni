@@ -321,6 +321,17 @@ jobs:
       - name: iOS VoxtKit tests
         run: Voxt/ios/scripts/test-kit.sh
 
+      - name: iOS app and keyboard simulator build
+        run: |
+          if command -v xcodegen >/dev/null 2>&1; then
+            (cd Voxt/ios/App && xcodegen generate)
+            xcodebuild build \
+              -project Voxt/ios/App/Voxt.xcodeproj \
+              -scheme Voxt \
+              -destination 'generic/platform=iOS Simulator' \
+              CODE_SIGNING_ALLOWED=NO
+          fi
+
       # The MyGo SQLite plugin loads a prebuilt library. The session test
       # would download it on first use, and its temporary HOME links to the
       # real cache; CI fetches it once, checks its sha256 against the
