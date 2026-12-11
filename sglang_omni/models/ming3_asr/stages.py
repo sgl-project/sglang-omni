@@ -46,7 +46,7 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
 )
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
-from sglang_omni.speculative.dspark_checkpoint import materialize_draft_checkpoint
+from sglang_omni.speculative.draft_checkpoint import materialize_draft_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
 
 

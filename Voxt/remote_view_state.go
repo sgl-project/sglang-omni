@@ -55,8 +55,11 @@ type remoteViewState struct {
 	Wait    remoteWaitViewState     `json:"wait"`
 	Switch  bool                    `json:"switch,omitempty"`
 	Order   []remoteOrderRow        `json:"order,omitempty"`
-	Cards   remoteCardsViewState    `json:"cards"`
-	Dialog  *remoteDialogViewState  `json:"dialog,omitempty"`
+	// TranslateFirst: the model Translate asks before the order, once two
+	// models are set up (settings' Features.Translate.Fallback).
+	TranslateFirst *featureSelectViewState `json:"translate_first,omitempty"`
+	Cards          remoteCardsViewState    `json:"cards"`
+	Dialog         *remoteDialogViewState  `json:"dialog,omitempty"`
 }
 
 // remoteOrderRow is a language model in the order Switch models when one
@@ -70,13 +73,14 @@ type remoteOrderRow struct {
 }
 
 type remotePageStateInput struct {
-	BackBarText string
-	Wait        remoteWaitStateInput
-	Switch      bool
-	Models      []local.Model // the language models set up, for Order
-	Order       []string      // settings' Models.LLMOrder
-	Cards       remoteCardsStateInput
-	Dialog      *remoteDialogStateInput
+	BackBarText    string
+	Wait           remoteWaitStateInput
+	Switch         bool
+	Models         []local.Model // the language models set up, for Order
+	Order          []string      // settings' Models.LLMOrder
+	TranslateFirst string        // settings' Features.Translate.Fallback
+	Cards          remoteCardsStateInput
+	Dialog         *remoteDialogStateInput
 }
 
 type remoteCardsViewState struct {
@@ -153,6 +157,14 @@ func buildRemotePageViewState(translator *i18n.Translator, input remotePageState
 			name, model, _ := strings.Cut(m.Name, " · ") // remote services are named "service · model"
 			state.Order = append(state.Order, remoteOrderRow{ID: m.ID, Name: name, Model: model, Up: i > 0, Down: i < len(models)-1})
 		}
+	}
+	if len(input.Models) > 1 {
+		labels := []string{translator.T("None")}
+		for _, m := range input.Models {
+			labels = append(labels, m.Name)
+		}
+		first := featureModelSelect(labels, input.Models, modelLabel(input.Models, input.TranslateFirst, labels[0]), false)
+		state.TranslateFirst = &first
 	}
 	if input.Dialog != nil {
 		dialog := buildRemoteDialogViewState(translator, *input.Dialog)

@@ -665,3 +665,49 @@ func TestFinalizeTrustsEmptySileroOnNoiseTrack(t *testing.T) {
 		t.Fatalf("noise track kept segments %+v, want empty", segs)
 	}
 }
+
+// TestFinalizeCutsAsDictation: a track's final pass is cut into the
+// model's pieces (TrackASR.Pieces), as dictation cuts a recording: 100 s
+// of a steady tone, with no pause and no quieter moment, is cut at the
+// first quietest window past Min (10 s) until the rest fits in Max (25 s),
+// 9 requests; the meeting's own 60 s chunks make 2.
+func TestFinalizeCutsAsDictation(t *testing.T) {
+	for _, c := range []struct {
+		pieces asr.Pieces
+		want   int
+	}{{asr.Pieces{}, 2}, {asr.Pieces{Min: 10 * time.Second, Max: 25 * time.Second, PauseMin: 300 * time.Millisecond}, 9}} {
+		ctx := context.Background()
+		root := t.TempDir()
+		db, err := sqlitestore.Open(ctx, filepath.Join(root, "db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		meetDir := filepath.Join(root, "meetings", "m1")
+		if err := os.MkdirAll(meetDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeWAV(t, meetDir, "mic.wav", tonePCM(rateSamples(100*time.Second)))
+		created, err := db.Meetings().CreateMeeting(ctx, store.Meeting{ID: "m1", CreatedAt: time.Now(), Status: store.MeetingDone,
+			Mode: store.MeetingModeRecording, Audio: "m1", DurationMS: 100000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := &seqFileASR{texts: []string{"a", "b", "c", "d", "e", "f"}}
+		cfg := meeting.Config{
+			Store:    db.Meetings(),
+			Dir:      filepath.Join(root, "meetings"),
+			Settings: func() settings.Meeting { return settings.Meeting{} },
+			Privacy:  func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+			ASR: func(context.Context, meeting.Source) (meeting.TrackASR, error) {
+				return meeting.TrackASR{Caps: file.Caps(), File: file, Pieces: c.pieces}, nil
+			},
+		}
+		if err := meeting.FinalizePass(ctx, cfg, created, nil); err != nil {
+			t.Fatal(err)
+		}
+		if file.n != c.want {
+			t.Errorf("pieces %+v: %d requests, want %d", c.pieces, file.n, c.want)
+		}
+	}
+}
