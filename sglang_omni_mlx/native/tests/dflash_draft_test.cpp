@@ -2,6 +2,7 @@
 #include "common/dflash_draft.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -12,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -252,9 +254,10 @@ private:
   std::filesystem::path path_;
 };
 
-omni_common::DFlashDraft
-MakeConstantDraft(const omni_common::Qwen3Decoder &target,
-                  int proposed_token_id, int block_size, uint32_t seed) {
+omni_common::DFlashDraft MakeConstantDraft(
+    const omni_common::Qwen3Decoder &target, int proposed_token_id,
+    int block_size, uint32_t seed,
+    omni_common::DraftPolicy policy = omni_common::DraftPolicy::kFixed) {
   TempDir dir("draft");
   const nlohmann::json config = {
       {"block_size", block_size},
@@ -295,6 +298,7 @@ MakeConstantDraft(const omni_common::Qwen3Decoder &target,
 
   omni_common::DraftOptions options;
   options.directory = dir.path();
+  options.policy = policy;
   return omni_common::DFlashDraft(options, target.config());
 }
 
@@ -478,7 +482,7 @@ void TestRejectedRounds() {
         committed.push_back(token_id);
         return static_cast<int>(committed.size()) >= kMaxNewTokens;
       },
-      cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches);
+      cancel, caches, draft_caches);
 
   RequireTokensEqual(committed, plain, "rejected rounds");
   Require(stats.accepted_token_count == 0,
@@ -500,7 +504,7 @@ void TestRejectedRounds() {
         internal_committed.push_back(token_id);
         return static_cast<int>(internal_committed.size()) >= kMaxNewTokens;
       },
-      cancel, omni_common::DraftPolicy::kFixed);
+      cancel);
   RequireTokensEqual(internal_committed, plain,
                      "rejected rounds (internal caches)");
   Require(internal_stats.verify_round_count == stats.verify_round_count &&
@@ -536,7 +540,7 @@ void TestAcceptedRounds() {
         committed.push_back(token_id);
         return static_cast<int>(committed.size()) >= kMaxNewTokens;
       },
-      cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches);
+      cancel, caches, draft_caches);
 
   RequireTokensEqual(committed, plain, "accepted rounds");
   // note (BenYao21): rounds commit 4, 4, then a budget-clamped 2 (1 + 1).
@@ -578,7 +582,7 @@ void TestChunkedPrefill() {
           committed.push_back(token_id);
           return static_cast<int>(committed.size()) >= kMaxNewTokens;
         },
-        cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches);
+        cancel, caches, draft_caches);
 
     const std::string label = "chunked prefill step=" + std::to_string(step);
     RequireTokensEqual(committed, plain, label);
@@ -627,7 +631,7 @@ void TestStopTokens() {
           committed.push_back(token_id);
           return true;
         },
-        cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches);
+        cancel, caches, draft_caches);
     RequireTokensEqual(committed, {plain[0]}, "stop on prompt anchor");
     Require(stats.verify_round_count == 0,
             "stop on prompt anchor must not run a verify round");
@@ -645,7 +649,7 @@ void TestStopTokens() {
           committed.push_back(token_id);
           return committed.size() == 2;
         },
-        cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches);
+        cancel, caches, draft_caches);
     RequireTokensEqual(committed, {plain[0], plain[1]},
                        "stop mid-block on accepted proposal");
     Require(stats.verify_round_count == 1 && stats.accepted_token_count == 1,
@@ -665,7 +669,7 @@ void TestStopTokens() {
           committed.push_back(token_id);
           return committed.size() == 3;
         },
-        cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches);
+        cancel, caches, draft_caches);
     RequireTokensEqual(committed, {plain[0], plain[1], plain[2]},
                        "stop on bonus token");
     Require(stats.verify_round_count == 1 && stats.accepted_token_count == 1,
@@ -690,7 +694,7 @@ void TestStopTokens() {
           committed.push_back(token_id);
           return committed.size() == 3;
         },
-        cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches);
+        cancel, caches, draft_caches);
     RequireTokensEqual(committed, {kRepeatToken, kRepeatToken, kRepeatToken},
                        "stop mid-block all-accepted");
     Require(stats.verify_round_count == 1 && stats.accepted_token_count == 2,
@@ -735,8 +739,7 @@ void TestPrefillAndPromptGuesses() {
           committed.push_back(token_id);
           return static_cast<int>(committed.size()) >= kMaxNewTokens;
         },
-        cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches,
-        &accepted_guesses, &verified_guesses);
+        cancel, caches, draft_caches, &accepted_guesses, &verified_guesses);
     Require(accepted_guesses == 0 && verified_guesses == 3,
             "all-rejected prompt guesses must report 0 accepted of 3 verified");
     RequireTokensEqual(committed, plain, "prefill + all-rejected guesses");
@@ -762,8 +765,7 @@ void TestPrefillAndPromptGuesses() {
           committed.push_back(token_id);
           return static_cast<int>(committed.size()) >= kMaxNewTokens;
         },
-        cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches,
-        &accepted_guesses, &verified_guesses);
+        cancel, caches, draft_caches, &accepted_guesses, &verified_guesses);
     Require(accepted_guesses == 2 &&
                 verified_guesses == static_cast<int>(guesses.size()),
             "partially-accepted prompt guesses must report 2 accepted");
@@ -790,8 +792,7 @@ void TestPrefillAndPromptGuesses() {
           committed.push_back(token_id);
           return committed.size() == 2;
         },
-        cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches,
-        &accepted_guesses, &verified_guesses);
+        cancel, caches, draft_caches, &accepted_guesses, &verified_guesses);
     Require(accepted_guesses == 2 && verified_guesses == 4,
             "stop-on-guess must report 2 accepted of 4 verified");
     Require(stats.verify_round_count == 0,
@@ -815,8 +816,7 @@ void TestPrefillAndPromptGuesses() {
           committed.push_back(token_id);
           return static_cast<int>(committed.size()) >= kMaxNewTokens;
         },
-        cancel, omni_common::DraftPolicy::kFixed, caches, draft_caches,
-        &accepted_guesses, &verified_guesses);
+        cancel, caches, draft_caches, &accepted_guesses, &verified_guesses);
     Require(accepted_guesses == 3 && verified_guesses == 3,
             "all-accepted prompt guesses must report 3 accepted of 3 verified");
     Require(stats.verify_round_count > 0,
@@ -829,6 +829,48 @@ void TestPrefillAndPromptGuesses() {
   }
 }
 
+void TestAdaptiveProbeResumes() {
+  const TargetModel model(108);
+  const std::vector<int> prompt_ids = {1, 4, 9, 12, 7};
+  const mx::array embeddings = PromptEmbeddings(model.decoder, prompt_ids);
+  constexpr int kMaxNewTokens = 20;
+  constexpr int kPlainProbeTokenCount = 5;
+  // note (wilsonzheng0327): with no plain timing stored the backoff probes
+  // after its ninth round, and rejected rounds commit a token each, so the
+  // probe's tokens follow the first ten. Slow commits there make plain
+  // decoding measure slower than the draft, which then resumes.
+  constexpr size_t kTokensBeforeProbe = 10;
+
+  const std::vector<int> plain = RunPlainDecode(
+      model.decoder, embeddings, kMaxNewTokens, "adaptive probe");
+  const omni_common::DFlashDraft draft =
+      MakeConstantDraft(model.decoder, PickAbsentToken(plain), kBlockSize, 208,
+                        omni_common::DraftPolicy::kAdaptive);
+  std::vector<int> committed;
+  auto caches = model.decoder.NewCaches();
+  auto draft_caches = draft.NewCaches();
+  const std::atomic<bool> cancel{false};
+  const omni_common::DraftStatistics stats = draft.Decode(
+      model.decoder, embeddings, {}, kMaxNewTokens, 0,
+      [&](int token_id) {
+        committed.push_back(token_id);
+        if (committed.size() > kTokensBeforeProbe) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        } else {
+        }
+        return static_cast<int>(committed.size()) >= kMaxNewTokens;
+      },
+      cancel, caches, draft_caches);
+
+  RequireTokensEqual(committed, plain, "adaptive probe");
+  Require(stats.verify_round_count == kMaxNewTokens - 1 - kPlainProbeTokenCount,
+          "the draft must resume after the probe, one round per token");
+  VerifyCaches(model.decoder, draft, embeddings, committed, caches,
+               draft_caches,
+               static_cast<int>(prompt_ids.size()) + kMaxNewTokens - 1,
+               "adaptive probe");
+}
+
 } // namespace
 
 int main() {
@@ -838,6 +880,7 @@ int main() {
     TestChunkedPrefill();
     TestStopTokens();
     TestPrefillAndPromptGuesses();
+    TestAdaptiveProbeResumes();
   } catch (const std::exception &error) {
     std::cerr << "dflash_draft_test failed: " << error.what() << "\n";
     return 1;
