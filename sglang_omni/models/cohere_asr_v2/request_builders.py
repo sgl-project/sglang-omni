@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -50,6 +51,8 @@ from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
 from sglang_omni.utils.audio import cached_resample
+
+logger = logging.getLogger(__name__)
 
 TranscriptMode = Literal["verbatim", "clean"]
 
@@ -188,6 +191,10 @@ def make_cohere_asr_v2_scheduler_adapters(
         hf_config.encoder_config,
         torch.arange(log_mel.mel_frame_count(int(max_duration_s * sample_rate)) + 1),
     ).tolist()
+    logger.info(
+        "Cohere ASR v2 ends a one-log-mel-frame clip after its first token "
+        "(its features are all NaN)"
+    )
 
     def request_builder(
         payload: StagePayload,
@@ -268,7 +275,11 @@ def make_cohere_asr_v2_scheduler_adapters(
         prompt_token_ids = build_decoder_prompt_ids(
             tokenizer, language, DEFAULT_TRANSCRIPT_MODE
         )
-        output_budget = decoder_max_length - len(prompt_token_ids)
+        if mel_frames == 1:
+            # note (zhaochenyang20): one frame's per-clip variance divides by zero, so every feature is NaN and decoding repeats <unk>: the transcript is empty after any number of tokens.
+            output_budget = 1
+        else:
+            output_budget = decoder_max_length - len(prompt_token_ids)
         requested_max_new_tokens = params.get("max_new_tokens")
         max_new_tokens = (
             output_budget

@@ -288,6 +288,51 @@ def test_one_and_two_frame_clips_build_like_the_feature_extractor(
 
 
 @pytest.mark.parametrize(
+    "device_flags",
+    [
+        {},
+        {"device_mel_features": True},
+        {"device_mel_features": True, "device_resample": True},
+    ],
+    ids=["host_mel", "device_mel", "device_resample"],
+)
+@pytest.mark.parametrize("source_rate", list(FRAME_BOUNDARY_SAMPLES))
+@pytest.mark.parametrize(
+    ("mel_frames", "max_new_tokens"), [(1, 1), (2, DECODER_MAX_LENGTH - 6)]
+)
+def test_one_frame_clips_stop_after_their_first_token(
+    device_flags: dict[str, bool],
+    source_rate: int,
+    mel_frames: int,
+    max_new_tokens: int,
+) -> None:
+    """A one-frame clip's features are all NaN on the host and on the encoder's device, and it decoded <unk>, an empty transcript, for the whole output budget."""
+    request_builder, _ = adapters(**device_flags)
+    request_data = request_builder(
+        int16_wav_payload(FRAME_BOUNDARY_SAMPLES[source_rate][mel_frames], source_rate)
+    )
+    audio_item = request_data.req.multimodal_inputs.mm_items[0]
+    if device_flags:
+        model = tiny_audio_model()
+        model.mel_frontend = CohereAsrV2MelFrontend(
+            CohereAsrFeatureExtractor(max_audio_clip_s=35, overlap_chunk_second=5),
+            torch.device("cpu"),
+        )
+        model.resampler = CohereAsrV2Resampler(torch.device("cpu"), SAMPLE_RATE)
+        features = model.mel_features(
+            [audio_item.feature.squeeze(0)],
+            [audio_item.model_specific_data["audio_sample_rate"]],
+            [audio_item.model_specific_data.get("audio_dither")],
+        )[0]
+    else:
+        features = audio_item.feature.squeeze(0)
+    assert features.shape[0] == mel_frames
+    assert bool(torch.isnan(features).all()) == (mel_frames == 1)
+    assert bool(torch.isfinite(features).all()) == (mel_frames == 2)
+    assert request_data.req.sampling_params.max_new_tokens == max_new_tokens
+
+
+@pytest.mark.parametrize(
     ("requested", "expected"), [(32, 32), (10_000, DECODER_MAX_LENGTH - 6)]
 )
 def test_max_new_tokens_stays_within_the_decoder_length(
