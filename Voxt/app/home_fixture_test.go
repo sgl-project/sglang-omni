@@ -48,7 +48,7 @@ func checkHomeFixtureValues(t *testing.T, locale string, fixtures map[string]mee
 			}
 		}
 	}
-	assertMeetingFixtureSet(t, locale+" home readiness actions", meetingNamedConstants(t, "home_actions.go", "homeFix"), fixes)
+	assertMeetingFixtureSet(t, locale+" home readiness actions", meetingNamedConstants(t, "app/home_actions.go", "homeFix"), fixes)
 
 	for name := range homePermissionConstantNames(t) {
 		fixture := "home-microphone-" + strings.ToLower(name)

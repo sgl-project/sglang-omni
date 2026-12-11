@@ -13,7 +13,7 @@ import (
 // TestHomeSnapshots renders Home empty and with usage, at the window's
 // default and smallest sizes, Chinese dark and English light:
 //
-//	VOXTNEW_HOME_SHOTS=/tmp/home go test -run TestHomeSnapshots .
+//	VOXTNEW_HOME_SHOTS=/tmp/home go test -run TestHomeSnapshots ./app
 //
 // Files: home-<state>-<w>x<h>-<lang>-<theme>.png.
 func TestHomeSnapshots(t *testing.T) { runSnapshots(t, "VOXTNEW_HOME_SHOTS", snapshotsHome) }

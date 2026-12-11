@@ -20,7 +20,7 @@ package main
 // live text (long sessions: memory, the live text's pace, the Final):
 //
 //	VOXTNEW_LATENCY=1 VOXTNEW_OMNI_RUNTIME=… VOXTNEW_OMNI_MODELS="asr.accurate=…;asr.fast=…;vad.silero=…" \
-//	  go test -count=1 -run TestMacE2EFirstLatency -v -timeout 30m .
+//	  go test -count=1 -run TestMacE2EFirstLatency -v -timeout 30m ./app
 
 import (
 	"crypto/sha256"

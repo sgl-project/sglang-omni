@@ -90,7 +90,7 @@ func TestMeetingViewStateGolden(t *testing.T) {
 					t.Fatal(err)
 				}
 				if !bytes.Equal(data, want) {
-					t.Fatalf("fixture differs; regenerate with VOXTNEW_UPDATE_GOLDEN=1 go test -run '^TestMeetingViewStateGolden$' .\n--- want\n%s\n--- got\n%s", want, data)
+					t.Fatalf("fixture differs; regenerate with VOXTNEW_UPDATE_GOLDEN=1 go test -run '^TestMeetingViewStateGolden$' ./app\n--- want\n%s\n--- got\n%s", want, data)
 				}
 			})
 		}
