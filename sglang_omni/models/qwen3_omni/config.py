@@ -325,9 +325,14 @@ def colocated_speech_stages() -> list[StageConfig]:
         partial_start_min_chunks=TALKER_START_MIN_CHUNKS,
     )
     # note (ericligit05): under MPS an equal-priority thinker takes GPU time from the talker, which paces the audio; without MPS the variable has no effect.
-    next(stage for stage in stages if stage.name == "thinker").env[
-        "CUDA_MPS_CLIENT_PRIORITY"
-    ] = "1"
+    thinker = next((stage for stage in stages if stage.name == "thinker"), None)
+    if thinker is None:
+        raise ValueError(
+            f"colocated speech stages have no 'thinker' stage: {[stage.name for stage in stages]}"
+        )
+    else:
+        pass
+    thinker.env["CUDA_MPS_CLIENT_PRIORITY"] = "1"
     return stages
 
 
