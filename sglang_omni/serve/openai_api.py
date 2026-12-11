@@ -27,7 +27,7 @@ import logging
 import time
 import uuid
 from contextlib import aclosing, suppress
-from dataclasses import asdict, replace
+from dataclasses import replace
 from enum import Enum
 from typing import AsyncGenerator, AsyncIterator, Literal
 from urllib.parse import quote
@@ -1868,7 +1868,7 @@ def register_realtime(app: FastAPI) -> None:
                 return {
                     "model": model_name,
                     **deployment.capabilities.to_granted_capabilities(),
-                    "limits": asdict(deployment.limits),
+                    "limits": deployment.limits.granted_limits(),
                 }
 
     else:

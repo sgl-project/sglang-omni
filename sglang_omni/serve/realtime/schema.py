@@ -257,7 +257,7 @@ class GrantedCapabilities(TypedDict, total=False):
     input_audio_channels: list[int]
     output_audio_channels: list[int]
     plugin_output_ports: list[PluginPortDict]
-    limits: dict[str, int | float]
+    limits: dict[str, int | float | bool]
     rejections: list[Rejection]
 
 

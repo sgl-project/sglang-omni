@@ -641,7 +641,7 @@ def serve(
     realtime_listening_event_enabled: Annotated[
         bool | None,
         typer.Option(
-            "--realtime-listening-event-enabled",
+            "--realtime-listening-event-enabled/--no-realtime-listening-event",
             help=(
                 "Emit sglang.turn.listening after input ends without a response. "
                 "Use --enable-realtime with this option. "

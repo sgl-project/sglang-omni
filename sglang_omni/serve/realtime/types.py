@@ -103,12 +103,24 @@ class RuntimeLimits:
     def __post_init__(self) -> None:
         if any(
             not math.isfinite(limit) or limit <= 0
-            for limit in asdict(self).values()
-            if not isinstance(limit, bool)
+            for limit_name, limit in asdict(self).items()
+            if limit_name != "is_listening_event_enabled"
         ):
             raise ValueError("runtime limits must be finite and positive")
+        elif not isinstance(self.is_listening_event_enabled, bool):
+            raise ValueError("is_listening_event_enabled must be a boolean")
         else:
             pass
+
+    def granted_limits(self) -> dict[str, int | float | bool]:
+        """Expose listening settings only for deployments that emit the event."""
+        limits = asdict(self)
+        if not self.is_listening_event_enabled:
+            limits.pop("is_listening_event_enabled")
+            limits.pop("listening_event_grace_s")
+        else:
+            pass
+        return limits
 
 
 @dataclass(frozen=True)

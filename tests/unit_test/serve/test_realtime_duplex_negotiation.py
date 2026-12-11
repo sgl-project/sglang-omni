@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, replace
+from dataclasses import replace
 
 import pytest
 
@@ -69,7 +69,14 @@ def test_empty_update_grants_deployment_defaults() -> None:
     assert granted["supports_priority_output_control"] is False
     assert granted["native_unit_ms"] == 20
     assert granted["microturn_ms"] is None
-    assert granted["limits"] == asdict(limits)
+    assert granted["limits"] == {
+        "max_input_bytes": limits.max_input_bytes,
+        "max_output_bytes": limits.max_output_bytes,
+        "max_history_chars": limits.max_history_chars,
+        "cleanup_timeout_s": limits.cleanup_timeout_s,
+        "session_update_timeout_s": limits.session_update_timeout_s,
+        "idle_timeout_s": limits.idle_timeout_s,
+    }
     assert granted["rejections"] == []
 
 
