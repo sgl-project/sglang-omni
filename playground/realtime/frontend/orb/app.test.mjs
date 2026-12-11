@@ -3,21 +3,23 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-import { DuplexSession } from "./session.js";
+import { DuplexSession, registerPluginRenderer } from "./session.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
 const workletSource = readFileSync(new URL("./worklet.js", import.meta.url), "utf8");
 
-// elements receives the page's elements by id, so a test can read a control's state or label; microphone grants a fake
-// microphone whose capture node a test feeds frames; the clock is performance.now, advanced by advance(ms).
-function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptions = {}, elements = new Map(), microphone = false } = {}) {
+// elements receives the page's elements by id, so a test can read a control's state or label; microphone grants a fake microphone whose capture node a test feeds frames; the clock is performance.now, advanced by advance(ms); pageConfig adds the window.DEMO_* settings a deployment's config.js sets.
+function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptions = {}, elements = new Map(), microphone = false, pageConfig = {} } = {}) {
   const nodes = [];
   const sockets = [];
   const clock = { now: 12345 };
   let microphoneRequests = 0;
   const context = vm.createContext({
     DuplexSession,
-    window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
+    registerPluginRenderer,
+    SMPLX_MOTION: "smplx_motion",
+    SkeletonView: class { push() {} draw() {} reset() {} voiceAt(mediaMs, playing) { this.voice = [mediaMs, playing]; } },
+    window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {}, ...pageConfig },
     location: { search: "" },
     URLSearchParams,
     performance: { now: () => clock.now },
@@ -29,8 +31,9 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
     document: {
       documentElement: { dataset: {} },
       addEventListener() {},
+      createElement: () => ({}),
       getElementById: (id) => {
-        if (!elements.has(id)) elements.set(id, { dataset: {}, attributes: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute(name, value) { this.attributes[name] = value; } });
+        if (!elements.has(id)) elements.set(id, { dataset: {}, attributes: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute(name, value) { this.attributes[name] = value; }, replaceChildren() {} });
         return elements.get(id);
       },
     },
@@ -137,6 +140,15 @@ function grant(socket, unitMilliseconds, outputSampleRate = 24000, interaction =
 function status(generation) {
   return { type: "status", generation, droppedMs: 10, rate: 1, queueMs: 500, targetMs: 300, playedMs: 1000, buffering: false, underruns: 2, outputRms: 0.2, responseOpen: true, responseId: "unattributed" };
 }
+
+test("a registered renderer draws sglang.output_chunk of its format and other formats are dropped", () => {
+  const session = new DuplexSession({ transport: () => {}, now: () => 0 });
+  const drawn = [];
+  registerPluginRenderer("image_asset", (event, owner) => drawn.push([event.payload.url, owner === session]));
+  session.handle({ type: "sglang.output_chunk", response_id: null, modality: "image", format: "image_asset", t_start_ms: 0, duration_ms: 0, payload: { url: "a.png" } });
+  session.handle({ type: "sglang.output_chunk", response_id: "resp_0", modality: "motion", format: "smplx_motion", t_start_ms: 0, duration_ms: 80, payload_b64: "cG9zZQ==" });
+  assert.deepEqual(drawn, [["a.png", true]]);
+});
 
 test("reused nodes restore each granted profile and attribute status only to its session", async () => {
   const app = createApp({ actualSampleRate: 48000 });
@@ -514,4 +526,63 @@ test("a stop's mute does not carry into the next session", async () => {
   const playback = app.nodes[0];
   assert.equal(playback.messages.filter((message) => message.type === "push").length, 2);
   assert.notEqual(app.run("mood(0, 0, performance.now()).line"), "Muted until you speak");
+});
+
+test("the skeleton follows the voice the playback has reached, and holds while it stalls", async () => {
+  const app = createApp();
+  await app.connect();
+  const socket = app.sockets.at(-1);
+  socket.open();
+  grant(socket, 80);
+  await app.settled();
+  const node = app.nodes[0];
+  socket.receive({ type: "response.output_audio.delta", response_id: "reply", delta: Buffer.alloc(48000).toString("base64") });
+  await app.settled();
+  node.render(12000);
+  const [mediaMs, playing] = app.run("skeleton.voice");
+  const { playedMs } = app.session.trace.findLast((row) => row.event.type === "playback.status").event;
+  assert.ok(playing);
+  assert.ok(Math.abs(mediaMs - playedMs) < 20);
+  node.render(24000);
+  assert.deepEqual([...app.run("skeleton.voice")], [1000, false]);
+});
+
+test("a native session's caption shows the end of its reply, and a turn-based one keeps its opening lines", async () => {
+  for (const [interaction, follow, scrollTop] of [["native", "true", 332], ["turn_based", "false", 0]]) {
+    const elements = new Map();
+    const app = createApp({ elements });
+    await app.connect();
+    const socket = app.sockets.at(-1);
+    socket.open();
+    grant(socket, 80, 24000, interaction);
+    await app.settled();
+    const caption = elements.get("caption");
+    caption.scrollHeight = 332;
+    socket.receive({ type: "response.output_audio_transcript.delta", delta: "There are five cars in the picture." });
+    await app.settled();
+    assert.equal(caption.textContent, "There are five cars in the picture.");
+    assert.equal(caption.dataset.follow, follow);
+    assert.equal(caption.scrollTop, scrollTop);
+  }
+});
+
+test("the status counts a call up when the deployment sets no cap, and down to an ended call when it sets one", async () => {
+  for (const { pageConfig, callMilliseconds, statusText, isCallOpen } of [
+    { pageConfig: {}, callMilliseconds: 660_000, statusText: "11:00", isCallOpen: true },
+    { pageConfig: { DEMO_SESSION_CAP_S: 240 }, callMilliseconds: 240_000, statusText: "0:00", isCallOpen: false },
+  ]) {
+    const app = createApp({ pageConfig });
+    await app.connect();
+    const socket = app.sockets.at(-1);
+    socket.open();
+    grant(socket, 100);
+    await app.settled();
+    app.run("tick()");
+    app.advance(callMilliseconds);
+    app.run("tick()");
+    assert.equal(app.run("ui.statusText.textContent"), statusText);
+    assert.equal(app.run("ui.warning.textContent") === "Session time limit reached. Start a new conversation to continue.", !isCallOpen);
+    await app.settled();
+    assert.equal(socket.sent.some((event) => event.type === "session.close"), !isCallOpen);
+  }
 });

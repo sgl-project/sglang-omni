@@ -1,0 +1,432 @@
+import Foundation
+import VoxtBridge
+
+/// What the keyboard types into: the other app's text field (the
+/// extension's UITextDocumentProxy).
+@MainActor
+public protocol TextInput: AnyObject {
+    var documentIdentifier: UUID? { get }
+    var documentContextBeforeInput: String? { get }
+    var documentContextAfterInput: String? { get }
+    var selectedText: String? { get }
+    func insertText(_ text: String)
+    func deleteBackward()
+}
+
+/// The keyboard's side of the dictation: it asks the app (VoxtKit's
+/// DictationHost) through the channel, shows the app's state and types
+/// each answer once.
+///
+/// Pressing the button starts recording at once for the selected mode
+/// (defaulting to transcribe); while the finger is down it can also slide
+/// left to transcribe or right to translate. Recording continues after the
+/// finger lifts until the user finishes or cancels. Without a live session
+/// in the app, a press opens the app, which turns one on.
+@MainActor
+public final class KeyboardModel: ObservableObject {
+    public enum Status: Equatable {
+        /// The keyboard has no full access, so no shared container.
+        case needsFullAccess
+        /// No session in the app: a press opens it.
+        case off
+        case ready
+        case recording(Float)
+        case processing(translating: Bool)
+        case failed(String)
+    }
+
+    /// Where a recording for this keyboard is.
+    public enum Stage: Equatable {
+        /// The finger is on the button choosing the feature.
+        case choosing
+        /// The finger lifted; a tap finishes.
+        case listening
+    }
+
+    /// What the caption under the hero shows. A warning keeps the Undo
+    /// pill beside it: an answer the app had to warn about is one the
+    /// user is likelier to take back.
+    public enum Caption: Equatable {
+        /// What releasing the button will do.
+        case choosing(DictationFeature)
+        /// The app's words, with the Undo pill when the last answer can
+        /// still be taken back.
+        case warning(String, undo: Bool)
+        /// The pill that takes back the last answer.
+        case undo
+        /// The idle hint.
+        case speak
+    }
+
+    private struct Field: Equatable {
+        let id: UUID?
+        let before: String?
+        let after: String?
+        let selected: String?
+
+        @MainActor init(_ input: TextInput) {
+            id = input.documentIdentifier
+            before = input.documentContextBeforeInput
+            after = input.documentContextAfterInput
+            selected = input.selectedText
+        }
+    }
+
+    private struct Insertion {
+        let text: String
+        let replaced: String?
+        let after: Field
+    }
+
+    private var insertion: Insertion? {
+        didSet { canUndo = insertion != nil }
+    }
+    @Published public private(set) var canUndo = false
+    @Published public private(set) var status: Status = .off
+    /// A warning beside the last answer typed (the app's words).
+    @Published public private(set) var note = ""
+    /// Recording for this keyboard, nil when not.
+    @Published public private(set) var stage: Stage?
+    /// The feature the recording is for (the view sets it as the finger slides).
+    @Published public var choice = DictationFeature.transcribe
+    /// The default feature selected in the mode pill before recording starts.
+    @Published public private(set) var preferredChoice = DictationFeature.transcribe
+    /// The UI language preference synced from the app ("", "en", "zh-Hans").
+    @Published public private(set) var language = ""
+    /// The recent levels, oldest first, for the waveform.
+    @Published public private(set) var levels: [Float] = []
+    /// When the recording started, for its timer.
+    @Published public private(set) var startedAt: Date?
+
+    public var isRecording: Bool { stage != nil }
+
+    /// The caption under the hero, as the view shows it: a warning does
+    /// not hide the Undo pill.
+    public var caption: Caption {
+        if stage == .choosing { return .choosing(choice) }
+        if let alert = alertMessage { return .warning(alert, undo: canUndo) }
+        return canUndo ? .undo : .speak
+    }
+
+    /// The app's words for the caption: the failure it just reported, or
+    /// the warning that came with the last answer.
+    private var alertMessage: String? {
+        switch status {
+        case .failed(let message):
+            return message.isEmpty ? nil : message
+        case .ready:
+            return note.isEmpty ? nil : note
+        default:
+            return nil
+        }
+    }
+
+    static let levelCount = 24
+
+    private let channel: DictationChannel?
+    private let input: TextInput
+    private let openApp: (URL) -> Void
+    /// How often the keyboard reads the state when no notification comes
+    /// (the app's heartbeat running out, a missed notification).
+    var poll: Duration = .seconds(1)
+    private var lastTyped: Int
+    /// The start sent for this recording: the app's state after it tells
+    /// whether the recording ended on the app's side.
+    private var started = 0
+    /// The stop sent, until the app has handled it: the keyboard shows the
+    /// answer being written meanwhile.
+    private var awaitingStop: Int?
+    private var observation: DarwinObservation?
+    private var polling: Task<Void, Never>?
+    /// Between appear and disappear: a notification that comes later
+    /// types nothing.
+    private var onScreen = false
+
+    public init(channel: DictationChannel?, input: TextInput, openApp: @escaping (URL) -> Void) {
+        self.channel = channel
+        self.input = input
+        self.openApp = openApp
+        // A keyboard shown again does not type an answer it typed before.
+        lastTyped = channel?.state()?.resultID ?? 0
+        refresh()
+    }
+
+    /// The keyboard is on screen: follows the app's state. An answer that
+    /// finished while it was away is not typed here (it may be another
+    /// app's field; the answer stays in Voxt's history).
+    public func appear() {
+        onScreen = true
+        if let state = channel?.state() {
+            lastTyped = max(lastTyped, state.resultID)
+            if !state.result.isEmpty {
+                try? channel?.acknowledge(state.resultID)
+            }
+        }
+        awaitingStop = nil
+        refresh()
+        guard let channel, observation == nil else { return }
+        observation = channel.observe(.state) { [weak self] in
+            Task { @MainActor in self?.follow() }
+        }
+        let poll = self.poll
+        polling = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: poll)
+                guard !Task.isCancelled else { return }
+                self?.follow()
+            }
+        }
+    }
+
+    /// The keyboard left the screen: a recording for it is dropped.
+    public func disappear() {
+        onScreen = false
+        observation = nil
+        polling?.cancel()
+        polling = nil
+        insertion = nil
+        cancel()
+    }
+
+    /// A finger on the button: starts recording, cancels an answer being
+    /// written, or opens the app without a session. While listening, the
+    /// touch is the tap that finishes (on release).
+    public func press() {
+        guard let channel else {
+            show(.needsFullAccess)
+            return
+        }
+        guard stage == nil else { return }
+        guard let state = channel.state(), state.isAlive(at: Date()) else {
+            openApp(DictationChannel.startURL)
+            return
+        }
+        if awaitingStop != nil {
+            awaitingStop = nil
+            send(.cancel)
+            show(.ready)
+            return
+        }
+        switch state.phase {
+        case .processing:
+            send(.cancel)
+        case .recording:
+            break // the app records for another keyboard
+        default:
+            guard let id = send(.start) else { return }
+            insertion = nil
+            started = id
+            stage = .choosing
+            choice = preferredChoice
+            note = ""
+            levels = []
+            startedAt = Date()
+            show(.recording(0))
+        }
+    }
+
+    /// Selects the active feature from the mode switcher, applying immediately
+    /// when idle or while listening.
+    public func select(_ feature: DictationFeature) {
+        preferredChoice = feature
+        if stage != .choosing {
+            choice = feature
+        }
+    }
+
+    /// The finger lifted: after choosing, recording goes on for choice;
+    /// after the tap while listening, the recording finishes.
+    public func release() {
+        switch stage {
+        case .choosing: stage = .listening
+        case .listening: finish()
+        case nil: break
+        }
+    }
+
+    /// Stops recording and has the app run the chosen feature.
+    public func finish() {
+        guard stage != nil else { return }
+        stage = nil
+        show(.processing(translating: choice == .translate))
+        awaitingStop = send(.stop, feature: choice)
+    }
+
+    /// Drops an active recording.
+    public func cancel() {
+        guard stage != nil else { return }
+        stage = nil
+        send(.cancel)
+        show(.ready)
+    }
+
+    /// Cancels an in-flight stop or processing request without ever starting a
+    /// new recording or opening the app if processing already finished.
+    public func cancelProcessing() {
+        if awaitingStop != nil {
+            awaitingStop = nil
+            send(.cancel)
+            show(.ready)
+            return
+        }
+        guard let channel, let state = channel.state(), state.isAlive(at: Date()) else {
+            refresh()
+            return
+        }
+        if state.phase == .processing {
+            send(.cancel)
+        } else {
+            refresh()
+        }
+    }
+
+    /// Opens the Voxt app when no session is alive; otherwise refreshes state
+    /// without starting an orphaned recording.
+    public func activateApp() {
+        guard let channel else {
+            show(.needsFullAccess)
+            return
+        }
+        if let state = channel.state(), state.isAlive(at: Date()) {
+            refresh()
+            return
+        }
+        openApp(DictationChannel.startURL)
+    }
+
+    public func type(_ text: String) {
+        insertion = nil
+        input.insertText(text)
+    }
+
+    public func deleteBackward() {
+        insertion = nil
+        input.deleteBackward()
+    }
+
+    /// The host can report our own insertion as a change.
+    public func fieldChanged() {
+        if let insertion, Field(input) != insertion.after {
+            self.insertion = nil
+        }
+    }
+
+    /// Rechecks the caret because the host may not report a change.
+    /// Restores replaced text, but the keyboard cannot reselect it.
+    public func undo() {
+        guard let insertion else { return }
+        self.insertion = nil
+        let field = Field(input)
+        guard field.id == insertion.after.id, Self.answerAtCaret(readBack: field.before, answer: insertion.text),
+              field.selected?.isEmpty != false else { return }
+        for _ in 0..<insertion.text.count { input.deleteBackward() }
+        if let replaced = insertion.replaced { input.insertText(replaced) }
+    }
+
+    private func insert(_ text: String, at now: Field) {
+        input.insertText(text)
+        let post = Field(input)
+        if post.id == now.id, Self.answerAtCaret(readBack: post.before, answer: text), post.selected?.isEmpty != false {
+            insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: post)
+        } else {
+            insertion = nil
+        }
+    }
+
+    /// True when the read-back puts the answer immediately before the
+    /// caret. A host often reports only the text after the last sentence
+    /// end or line break, so the read-back can be shorter than the
+    /// answer: the shorter of the two strings must be a suffix of the
+    /// longer one. A nil or empty read-back proves nothing and offers no
+    /// Undo.
+    static func answerAtCaret(readBack: String?, answer: String) -> Bool {
+        guard let readBack, !readBack.isEmpty else { return false }
+        if readBack.count >= answer.count {
+            return readBack.hasSuffix(answer)
+        }
+        return answer.hasSuffix(readBack)
+    }
+
+    @discardableResult
+    private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil) -> Int? {
+        guard let channel else { return nil }
+        let id = max(channel.command()?.id ?? 0, channel.state()?.command ?? 0) + 1
+        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature))) != nil else { return nil }
+        return id
+    }
+
+    private func follow() {
+        if onScreen {
+            refresh()
+        }
+    }
+
+    /// Publishes a status only when it changes: the view is not redrawn
+    /// on every poll.
+    private func show(_ new: Status) {
+        if status != new {
+            status = new
+        }
+    }
+
+    /// Reads the app's state: types a new answer, then shows the state.
+    func refresh() {
+        guard let channel else {
+            show(.needsFullAccess)
+            return
+        }
+        let preferredLanguage = channel.language()
+        if language != preferredLanguage {
+            language = preferredLanguage
+        }
+        guard let state = channel.state() else {
+            show(.off)
+            return
+        }
+        if state.resultID < lastTyped {
+            lastTyped = state.resultID // the app's state started over
+        }
+        if state.resultID > lastTyped {
+            lastTyped = state.resultID
+            if !state.result.isEmpty {
+                let now = Field(input)
+                insert(state.result, at: now)
+                try? channel.acknowledge(state.resultID)
+            }
+            note = state.message
+        }
+        guard state.isAlive(at: Date()) else {
+            stage = nil
+            awaitingStop = nil
+            show(state.phase == .off && !state.message.isEmpty ? .failed(state.message) : .off)
+            return
+        }
+        if stage != nil {
+            let ended = state.command >= started && [.processing, .done, .failed].contains(state.phase)
+            if !ended {
+                // The app may not have started yet: the recording shows from the press.
+                if state.phase == .recording {
+                    levels = Array((levels + [state.level]).suffix(Self.levelCount))
+                    show(.recording(state.level))
+                } else {
+                    show(.recording(0))
+                }
+                return
+            }
+            stage = nil // the app ended it (an interruption, a failure): show what it says
+        }
+        if let id = awaitingStop {
+            if state.command < id {
+                return // the app has not handled the stop: still shown as written
+            }
+            awaitingStop = nil
+        }
+        switch state.phase {
+        case .off: show(.off)
+        case .ready, .done: show(.ready)
+        case .recording: show(.recording(state.level))
+        case .processing: show(.processing(translating: state.feature == .translate))
+        case .failed: show(.failed(state.message))
+        }
+    }
+}

@@ -36,6 +36,7 @@ func (a *app) connectEvents() {
 		func(_, s session.Snapshot) { a.obSessionChanged(s) }, // onboarding.go: a try of the setup guide passes
 		a.recordingAudio, // mute_link.go: the start and stop sounds, the output's mute
 		a.inputSwitched,  // mute_link.go: the pill names the microphone that took over
+		a.meetingsHint,   // mute_link.go: the pill points to Meetings while another app plays sound
 	)
 	a.afterSession = append(a.afterSession,
 		func(was, s session.Snapshot) {
@@ -44,6 +45,11 @@ func (a *app) connectEvents() {
 			}
 		},
 		func(_, _ session.Snapshot) { a.overlaySync() }, // overlay.go
+		func(was, s session.Snapshot) {
+			if was.State.Live() && !s.State.Live() {
+				a.meetingAfterDictation() // meeting_detect.go: a meeting found, or asked for, during it
+			}
+		},
 	)
 	a.onSessionEnd = append(a.onSessionEnd,
 		a.learnFromSession,                         // learn_link.go

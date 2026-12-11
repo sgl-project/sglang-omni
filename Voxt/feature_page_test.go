@@ -28,7 +28,7 @@ import (
 func trTester(t *testing.T) (*app, *ui.Tester) {
 	t.Helper()
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 2400)
+	tt.SetSize(windowWidth, 2800) // the whole page: a click below the window misses
 	a.navigate("/transcribe")
 	frames(tt)
 	return a, tt
@@ -349,24 +349,31 @@ func TestTranscribeEndWord(t *testing.T) {
 	}
 }
 
-// TestTranslateFallbackModel: Translate's Models section picks a
-// fallback model, None by default, among the language models set up; a
-// fallback no longer set up reads None.
+// TestTranslateFallbackModel: the Language models page, beside Switch
+// models when one fails, picks the model Translate asks first, None by
+// default, among the language models set up; one no longer set up reads
+// None. The Translate page no longer has its own row.
 func TestTranslateFallbackModel(t *testing.T) {
 	a, tt := trTester(t)
 	readyModels(a)
 	a.local.(*fakeLocal).MoreLLM = []local.Model{{Kind: local.LLM, ID: models.LLMFast, Name: "Qwen3.5 2B (4bit)"}}
 	a.navigate("/translate")
 	frames(tt)
-	if !has(tt, "Fallback model") || !has(tt, "None") || !slices.Contains(tt.AccessLabels(), "Fallback language model for Translate") {
+	if has(tt, "Fallback model") || has(tt, "Translate asks first") {
+		t.Fatalf("the Translate page still has a fallback row: %q", tt.Texts())
+	}
+	a.navigate(remotePath)
+	frames(tt)
+	label := "Model Translate asks first when its language model fails"
+	if !has(tt, "Translate asks first") || !slices.Contains(tt.AccessLabels(), label) {
 		t.Fatalf("no fallback row: %q", tt.AccessLabels())
 	}
-	click(t, tt, "Fallback language model for Translate")
+	click(t, tt, label)
 	click(t, tt, "Qwen3.5 2B (4bit)")
 	if id := a.lib.settings.Get().Features.Translate.Fallback; id != models.LLMFast {
 		t.Errorf("fallback %q", id)
 	}
-	click(t, tt, "Fallback language model for Translate")
+	click(t, tt, label)
 	click(t, tt, "None")
 	if id := a.lib.settings.Get().Features.Translate.Fallback; id != "" {
 		t.Errorf("fallback %q", id)
@@ -669,6 +676,19 @@ func TestFeaturePageColumns(t *testing.T) {
 			var b bytes.Buffer
 			png.Encode(&b, tt.Image())
 			os.WriteFile(filepath.Join(dir, fmt.Sprintf("rewrite-%d.png", c.w)), b.Bytes(), 0o644)
+		}
+	}
+}
+
+// TestCleanWhenShortNames: the Transcribe page's picture names each
+// clean-up timing by its short name, which fits the picture's label
+// column where the full choice ("Balanced: clean up finished sentences")
+// was cut off.
+func TestCleanWhenShortNames(t *testing.T) {
+	want := map[string]string{settings.CleanAhead: "Fastest", settings.CleanTurns: "Balanced", settings.CleanAtStop: "Fewest requests"}
+	for _, o := range featureCleanWhen(i18n.CurrentTranslator(), settings.CleanAhead).Options {
+		if o.Short != want[o.Value] || !strings.HasPrefix(o.Label, o.Short+": ") {
+			t.Errorf("%s: short %q, label %q", o.Value, o.Short, o.Label)
 		}
 	}
 }

@@ -140,6 +140,7 @@ class MingOmniVisionEncoder(nn.Module):
         super().__init__()
 
         from sglang.srt.layers.rotary_embedding import get_rope
+        from sglang.srt.layers.utils.common import add_prefix
         from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
         from sglang.srt.models.qwen3_omni_moe import Qwen3OmniMoeVisionPatchMerger
         from sglang.srt.models.qwen3_vl import (
@@ -147,7 +148,6 @@ class MingOmniVisionEncoder(nn.Module):
             Qwen3VLVisionPatchEmbed,
         )
         from sglang.srt.models.utils import RotaryPosMixin
-        from sglang.srt.utils import add_prefix
 
         # Store mixin method as a static helper
         self.rot_pos_ids = RotaryPosMixin.rot_pos_ids
