@@ -54,7 +54,8 @@ Pick extras with `--extras` (comma-separated). `[eval]` adds SeedTTS/WER tools
 and tests; `[all]` is an alias. See [Fun-CosyVoice3](#fun-cosyvoice3-text-to-speech-single-xpu),
 [Zonos2](#zonos2-moe-tts-single-xpu), [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu),
 and [Haru](#haru-full-duplex-speech-to-speech-single-xpu) for their optional dependencies,
-and [Fish Audio Drama 3](#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel) for
+and [Fish Audio S2-Pro](#fish-audio-s2-pro-text-to-speech-single-xpu) and
+[Fish Audio Drama 3](#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel) for
 packages that install outside the manifest.
 
 ```bash
@@ -820,6 +821,50 @@ curl -fS http://localhost:8000/health
 frame with one frame of its own, about 60 ms per frame on one Arc Pro B60 against the 133 ms
 budget. Two concurrent sessions fit on one Arc Pro B60 when launched with `--max_sessions 2`; a third is then refused with HTTP 503. The default limit is one session.
 
+### Fish Audio S2-Pro (text-to-speech, single XPU)
+
+The codec needs the same Descript packages as Fish Audio Drama 3, installed without
+their stale `protobuf<3.20` metadata:
+
+```bash
+pip install --no-deps descript-audio-codec==1.0.0 descript-audiotools==0.7.2
+pip install argbind einops ffmpy flatten-dict hydra-core importlib-resources \
+  julius markdown2 pyloudnorm pystoi randomname rich tensorboard torch-stoi
+hf download fishaudio/s2-pro
+```
+
+The cookbook's `mem_fraction_static` of 0.85 gives the KV cache 12.6 GiB of a
+24 GB card and leaves 3.7 GiB for the reference encoder and the vocoder, which run
+out of device memory on an 8-second utterance. 0.55 keeps a 39,843-token KV cache
+and leaves 10.8 GiB, measured on Arc Pro B60; a card of another size needs its own
+value. Fast-AR attention runs PyTorch SDPA, and CUDA graphs and `torch.compile`
+stay off.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path fishaudio/s2-pro \
+  --config examples/configs/s2pro_tts.yaml \
+  --tts_engine.engine.mem_fraction_static 0.55 \
+  --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"fishaudio/s2-pro","voice":"default","input":"Hello, how are you?"}' \
+  -o out.wav
+```
+
+Voice cloning through `references` and streaming with `"stream": true` and
+`"response_format": "pcm"` both work as documented in the
+[cookbook](../cookbook/fishaudio_s2_pro.md).
+
+**Expected result:** `out.wav` holds 44.1 kHz mono speech of the requested text.
+
 ### Fish Audio Drama 3 (MoE TTS, multi-XPU tensor parallel)
 
 The codec loader needs the Descript packages and Hydra, which are not part of the XPU manifest: `descript-audiotools` caps `protobuf<3.20`, and the manifest's `onnx` needs `protobuf>=4.25.1`, so naming them as an extra would leave the whole XPU install unresolvable. That cap is stale — the only protobuf use in `descript-audiotools` is a function-local import inside its optional ViSQOL metric, and the `tensorboard` it depends on itself requires `protobuf>=6.31.1` — so install the two packages without their dependency metadata and name their real runtime dependencies instead:
@@ -1332,8 +1377,8 @@ Health check for any of the above: `curl http://localhost:8000/v1/models`.
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
 > Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
-> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
+> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU**
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
 > Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > Ming-Omni chat single-card and speech two-card, with the thinker offloaded to host memory;

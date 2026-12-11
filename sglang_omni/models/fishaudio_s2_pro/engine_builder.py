@@ -130,6 +130,19 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
             }
         else:
             pass
+        if current_platform.is_xpu():
+            # CUDA graph and torch.compile are not qualified for S2-Pro on XPU.
+            return {
+                "max_running_requests": 64,
+                "disable_cuda_graph": True,
+                "mem_fraction_static": 0.85,
+                "chunked_prefill_size": 8192,
+                "dtype": "bfloat16",
+                "enable_torch_compile": False,
+                "random_seed": int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF,
+            }
+        else:
+            pass
 
         sm_version = get_visible_gpu_sm_version(self.gpu_id)
         return {
@@ -145,6 +158,11 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
         }
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if current_platform.is_xpu():
+            # XPU Fast-AR uses Torch SDPA; Slow-AR keeps SGLang's XPU default.
+            return
+        else:
+            pass
         fast_ar_backend = resolve_fast_ar_attention_backend(gpu_id=self.gpu_id)
         if overrides.get("attention_backend") is None:
             overrides["attention_backend"] = fast_ar_backend

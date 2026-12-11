@@ -114,7 +114,7 @@ def test_fast_ar_attention_rejects_unsupported_device_clearly() -> None:
     k_cache = torch.zeros(1, 11, 4, 8)
     v_cache = torch.zeros(1, 11, 4, 8)
 
-    with pytest.raises(RuntimeError, match="supports CUDA, NPU and MUSA"):
+    with pytest.raises(RuntimeError, match="supports CUDA, NPU, MUSA and XPU"):
         fish_audio_decoder.flash_attn_kvcache_op(
             q=q,
             k_cache=k_cache,
@@ -154,7 +154,9 @@ def test_npu_kvcache_attention_requires_kv_and_cache_position() -> None:
 def test_fish_engine_builder_npu_defaults(monkeypatch) -> None:
     from sglang_omni.models.fishaudio_s2_pro import engine_builder as fish_engine
 
-    fake_npu = SimpleNamespace(is_npu=lambda: True, device_type="npu")
+    fake_npu = SimpleNamespace(
+        is_npu=lambda: True, is_xpu=lambda: False, device_type="npu"
+    )
     monkeypatch.setattr(fish_engine, "current_platform", fake_npu)
 
     builder = fish_engine.FishS2ProEngineBuilder(max_new_tokens=256, ras_window=16)
