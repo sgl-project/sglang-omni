@@ -294,7 +294,7 @@ class SessionRuntime:
                 self.pump_task = asyncio.create_task(self.pump())
             else:
                 assert self.adapter is not None
-                await self.adapter.update(candidate)
+                await self.adapter.update_at_input(candidate, self.accepted_samples)
                 self.mark_activity()
             self.config, self.granted = candidate, granted
             public_config = {
