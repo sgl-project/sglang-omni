@@ -142,6 +142,9 @@ def create_realtime_deployment(
         adapter_factory=create_adapter,
         limits=runtime_limits_for_pipeline(pipeline_config),
         max_connections=pipeline_config.max_sessions,
+        # Note (Junnan Li): Sessions step in shared batches; a unit waits at most a
+        # quarter unit for its boundary.
+        tick_groups=4,
     )
 
 
