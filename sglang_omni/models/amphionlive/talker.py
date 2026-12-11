@@ -1263,7 +1263,16 @@ class NativeDotsTalkerBackend:
     def warmup(self) -> None:
         """Pre-warm default speaker embedding and the vocoder CUDA graphs before serving."""
         warmup_start = time.perf_counter()
-        self.voice_cache.get_speaker_embedding(self.default_voice)
+        warmed_voice: str = self.default_voice
+        try:
+            self.voice_cache.get_speaker_embedding(self.default_voice)
+        except FileNotFoundError:
+            warmed_voice = "none"
+            logger.warning(
+                f"Default voice {self.default_voice!r} not found in voices_dir; "
+                "skipping default speaker warmup (supply per-session reference_audio "
+                "or export with --voices-dir)"
+            )
         if (
             self.enable_cuda_graph
             and self.device.type == "cuda"
@@ -1296,7 +1305,7 @@ class NativeDotsTalkerBackend:
         )
         logger.info(
             f"Warmed NativeDotsTalkerBackend in {elapsed_seconds:.2f}s "
-            f"(voice={self.default_voice}, vocoder_graphs={captured_keys})"
+            f"(voice={warmed_voice}, vocoder_graphs={captured_keys})"
         )
 
     @torch.no_grad()

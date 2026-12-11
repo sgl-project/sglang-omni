@@ -939,13 +939,32 @@ def test_engine_builder_prefill_cuda_graph_policy() -> None:
     assert dense_off["disable_cuda_graph"] is True
     assert dense_off["cuda_graph_backend_prefill"] == "disabled"
 
-    hybrid_on = AmphionLiveThinkerEngineBuilder(
+    hybrid_builder = AmphionLiveThinkerEngineBuilder(
         hybrid_spec, max_open_sessions=8, enable_prefill_cuda_graph=True
-    ).generation_defaults(dtype="bfloat16")
+    )
+    hybrid_on = hybrid_builder.generation_defaults(dtype="bfloat16")
     assert hybrid_on["disable_cuda_graph"] is False
     assert hybrid_on["cuda_graph_backend_prefill"] == "disabled"
-    assert hybrid_on["cuda_graph_bs"] == [1, 2, 3, 4, 6, 8]
+    assert hybrid_on["max_running_requests"] == 10
+    assert hybrid_on["cuda_graph_bs"] == [1, 2, 3, 4, 6, 8, 10]
     assert "cuda_graph_bs_prefill" not in hybrid_on
+
+    # Config raises max_running_requests to max_sessions + 4 (12); adjust_overrides aligns cuda_graph_bs.
+    adjusted_overrides: dict[str, object] = {
+        "disable_cuda_graph": False,
+        "max_running_requests": 12,
+        "cuda_graph_max_bs": 12,
+        "cuda_graph_bs": list(hybrid_on["cuda_graph_bs"]),
+    }
+    hybrid_builder.adjust_overrides(adjusted_overrides)
+    assert adjusted_overrides["cuda_graph_bs"] == [1, 2, 3, 4, 6, 8, 12]
+
+    from sglang_omni.models.amphionlive.thinker import build_hybrid_decode_cuda_graph_bs
+
+    # High-concurrency (>64 slots) bucket generation and dynamic buffer sizing.
+    large_buckets = build_hybrid_decode_cuda_graph_bs(68)
+    assert large_buckets[-1] == 68
+    assert 64 in large_buckets
 
     hybrid_off = AmphionLiveThinkerEngineBuilder(
         hybrid_spec, max_open_sessions=8, enable_prefill_cuda_graph=False
@@ -1660,6 +1679,8 @@ def run_pytorch_reference_session(
 
 
 @pytest.mark.accelerator
+@pytest.mark.benchmark
+@pytest.mark.serial
 @pytest.mark.parametrize(
     ("env_var", "is_hybrid"),
     [
@@ -1672,10 +1693,9 @@ def test_gpu_thinker_parity_isolation_and_timings(
     env_var: str, is_hybrid: bool
 ) -> None:
     """Verify BF16 SGLang Thinker parity vs PyTorch, N=2 isolation, and micro-timings."""
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA device required")
-    else:
-        pass
+    from tests.unit_test.fixtures.accelerator import require_cuda
+
+    require_cuda()
     model_dir = os.environ.get(env_var)
     if not model_dir or not Path(model_dir).is_dir():
         pytest.skip(f"Set {env_var} to an exported AmphionLive model directory")
@@ -1902,6 +1922,57 @@ def test_create_thinker_scheduler_resolves_device_before_loading_manifest(
     assert calls == [("cuda", 1)]
 
 
+def test_create_thinker_scheduler_passes_unindexed_device_to_builder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """create_thinker_scheduler must pass unindexed device type + gpu_id to builder.build."""
+    from sglang_omni.models.amphionlive import thinker as thinker_module
+    from sglang_omni.models.amphionlive.thinker import (
+        AmphionLiveThinkerEngineBuilder,
+        create_thinker_scheduler,
+    )
+
+    recorded: list[tuple[str, int]] = []
+    stub_spec = make_test_spec()
+
+    def fake_from_model_dir(model_dir: str) -> AmphionLiveSpec:
+        del model_dir
+        return stub_spec
+
+    def fake_build(
+        self: AmphionLiveThinkerEngineBuilder,
+        model_path: str,
+        *,
+        dtype: str,
+        device: str,
+        gpu_id: int,
+        server_args_overrides: object = None,
+        total_gpu_memory_fraction: float | None = None,
+    ) -> object:
+        del self, model_path, dtype, server_args_overrides, total_gpu_memory_fraction
+        recorded.append((device, gpu_id))
+        return "fake-scheduler"
+
+    monkeypatch.setattr(AmphionLiveSpec, "from_model_dir", fake_from_model_dir)
+    monkeypatch.setattr(AmphionLiveThinkerEngineBuilder, "build", fake_build)
+    monkeypatch.setattr(
+        thinker_module,
+        "resolve_concrete_device",
+        lambda device, gpu_id: torch.device(
+            f"{device}:{gpu_id}" if gpu_id is not None and device != "cpu" else device
+        ),
+    )
+
+    assert (
+        create_thinker_scheduler("unused", device="cuda", gpu_id=2) == "fake-scheduler"
+    )
+    assert (
+        create_thinker_scheduler("unused", device="cpu", gpu_id=None)
+        == "fake-scheduler"
+    )
+    assert recorded == [("cuda", 2), ("cpu", 0)]
+
+
 def test_dense_qwen3_decode_reads_static_decode_embeds_buffer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1966,10 +2037,9 @@ def test_dense_static_decode_embeds_buffer_cuda_graph_replay_matches_eager(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Synthetic-weights CUDA graph test: replay preserves in-place fusion residuals."""
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA device required")
-    else:
-        pass
+    from tests.unit_test.fixtures.accelerator import require_cuda
+
+    require_cuda()
 
     from types import SimpleNamespace
 

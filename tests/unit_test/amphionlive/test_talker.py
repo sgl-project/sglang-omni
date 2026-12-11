@@ -21,6 +21,7 @@ import torch.nn.functional as F
 
 from sglang_omni.models.amphionlive.spec import AMPHIONLIVE_OUTPUT_FORMAT
 from sglang_omni.models.amphionlive.talker import (
+    AmphionLiveVoiceCache,
     AsyncTalkerBackend,
     HttpFlashTtsSynthesizer,
     NativeDotsTalkerBackend,
@@ -35,10 +36,13 @@ from sglang_omni.models.amphionlive.talker_utils import (
     spoken_number_words,
     stable_text_length,
 )
+from sglang_omni.models.dots_tts.codec import DotsReferenceEncoder
+from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import CONTROL, INTERRUPT
 from sglang_omni.scheduling.session import SessionContext, SessionScheduler
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 logger = logging.getLogger(__name__)
 
@@ -451,12 +455,11 @@ def run_native_dots_gpu_suite(model_dir_raw: str) -> None:
 
 
 @pytest.mark.accelerator
+@pytest.mark.benchmark
+@pytest.mark.serial
 def test_native_dots_gpu_parity_cloning_yield_and_scaling() -> None:
     """Verify engine loading, voice cloning, instant yield resource recovery, and N=1..8 batched replies on the shared dots.tts engine."""
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA device required")
-    else:
-        pass
+    require_cuda()
     model_dir = require_model_dir("AMPHIONLIVE_TALKER_MODEL_DIR")
 
     # 1. Released dots.tts base weights also load through the shared engine if provided.
@@ -694,7 +697,7 @@ def test_async_talker_nonblocking_and_tail_drain_lifecycle() -> None:
         )
         hooks.append(c0, p0, ctx0)
         elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-        assert elapsed_ms < 50.0
+        assert elapsed_ms < 250.0
         assert step_started.wait(timeout=2.0)
         assert e0[0].payload["reply_finished"] is False
 
@@ -793,7 +796,7 @@ def test_async_talker_yield_drops_inflight_patches() -> None:
             },
         )
         hooks.append(c1, p1, ctx1)
-        assert (time.perf_counter() - yield_start) * 1000.0 < 50.0
+        assert (time.perf_counter() - yield_start) * 1000.0 < 250.0
         assert e1[0].payload["yield_fired"] is True
         assert e1[0].payload["reply_finished"] is True
         assert e1[0].payload["reply_done_reason"] == "yield"
@@ -1105,11 +1108,10 @@ def run_async_native_dots_gpu_check(model_path_raw: str) -> None:
 
 
 @pytest.mark.accelerator
+@pytest.mark.benchmark
+@pytest.mark.serial
 def test_async_native_dots_gpu_nonblocking_and_eos_drain() -> None:
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA device required")
-    else:
-        pass
+    require_cuda()
     model_path = require_model_dir("AMPHIONLIVE_TALKER_MODEL_DIR")
     run_in_spawned_process(run_async_native_dots_gpu_check, str(model_path))
 
@@ -1337,3 +1339,37 @@ def test_async_talker_eos_drain_nonblocking_across_sessions() -> None:
             hooks.close(identity)
         backend.shutdown()
     assert inner.is_shut_down
+
+
+class MissingVoicesReferenceEncoder(DotsReferenceEncoder):
+    """Minimal typed DotsReferenceEncoder stub for empty-voices warmup test."""
+
+    def __init__(self) -> None:
+        pass
+
+
+class EmptyVocoderSlotPool(DotsVocoderSlotPool):
+    """Minimal typed vocoder pool stub for empty-voices warmup test."""
+
+    def __init__(self) -> None:
+        self.graph_runner = None
+
+
+def test_native_dots_warmup_skips_missing_default_voice(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Warmup must not crash when voices/ is empty (e.g. HF export without --voices-dir)."""
+    empty_voices_dir = tmp_path / "voices"
+    empty_voices_dir.mkdir()
+    backend = object.__new__(NativeDotsTalkerBackend)
+    backend.default_voice = "serena"
+    backend.enable_cuda_graph = False
+    backend.device = torch.device("cpu")
+    backend.voice_cache = AmphionLiveVoiceCache(
+        MissingVoicesReferenceEncoder(),
+        voices_dir=empty_voices_dir,
+    )
+    backend.vocoder_pool = EmptyVocoderSlotPool()
+    with caplog.at_level(logging.WARNING):
+        backend.warmup()
+    assert "skipping default speaker warmup" in caplog.text

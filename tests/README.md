@@ -15,7 +15,8 @@ tests/
 │   ├── test_asr_ci_multi_speaker.py
 │   ├── test_asr_ci_seedtts.py
 │   ├── test_fun_asr_realtime.py
-│   └── test_haru_realtime.py
+│   ├── test_haru_realtime.py
+│   └── test_amphionlive_realtime.py
 └── unit_test/
     ├── benchmarks/
     │   ├── test_duplex_*.py
@@ -971,11 +972,15 @@ that happened to contain an older version of the test.
   but do not start an engine.
 
 - `unit_test/amphionlive/`: AmphionLive-1.0 80 ms full-duplex perception,
-  thinker, talker, and end-to-end tests covering streaming Nemotron
-  FastConformer framing, batched audio-text fusion and barge-in yield head,
-  9B hybrid 1-token CUDA graph eligibility, native Dots.TTS DiT/vocoder
-  equivalence, pipeline config registration, and `/v1/realtime` +
-  `/ws/amphionlive` session adapters. Tests run on CPU without model weights.
+  thinker, talker, HF bundle export, and end-to-end session adapter tests
+  covering streaming Nemotron FastConformer framing, batched audio-text fusion
+  and barge-in yield head, 9B hybrid and 4B/1.7B dense CUDA graph policies,
+  native Dots.TTS DiT/vocoder equivalence, pipeline config registration, and
+  `/v1/realtime` + `/ws/amphionlive` adapters. Non-accelerator tests run on CPU
+  without model weights (`test_thinker.py` requires SGLang); the synthetic-weights
+  dense CUDA graph replay test is marked `accelerator`, and optional real-checkpoint
+  parity tests are marked `accelerator`, `benchmark`, and `serial`. Live
+  multi-process server equivalence lives in `test_model/test_amphionlive_realtime.py`.
 
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count
   contract (thinker tokens vs talker steps), streaming code2wav equivalence

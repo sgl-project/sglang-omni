@@ -61,7 +61,11 @@ from sglang_omni.models.amphionlive.spec import (
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
-from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
+from sglang_omni.scheduling.generation_batch_policy import (
+    CudaGraphBackend,
+    get_decode_cuda_graph_max_bs,
+    validate_generation_batch_policy,
+)
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
@@ -2640,13 +2644,10 @@ def build_prefill_token_buckets(max_open_sessions: int) -> list[int]:
     return buckets
 
 
-def build_hybrid_decode_cuda_graph_bs(max_open_sessions: int) -> list[int]:
-    """Build DECODE CUDA graph batch-size buckets for 1-token hybrid streaming steps."""
-    target_cap = min(
-        HYBRID_DECODE_GRAPH_BUFFER_SLOTS,
-        max(1, int(max_open_sessions)),
-    )
-    candidates = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64)
+def build_hybrid_decode_cuda_graph_bs(max_batch_size: int) -> list[int]:
+    """Build DECODE CUDA graph batch-size buckets covering max_batch_size."""
+    target_cap = max(1, int(max_batch_size))
+    candidates = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128)
     buckets = [size for size in candidates if size <= target_cap]
     if not buckets or buckets[-1] < target_cap:
         buckets.append(target_cap)
@@ -2697,7 +2698,11 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         # max_sessions occupancy to preserve VRAM for colocated Perception + Talker,
         # while allowing single/low-concurrency sessions to burst up to context_length (16K).
         # Operators can override via server_args_overrides["max_total_tokens"].
+        # Full-concurrency default budgets ~5.4 min per session (4096 frames * 80 ms)
+        # without eviction; sliding-window KV eviction and long-session reopen are
+        # tracked for a follow-up PR.
         kv_token_budget = max(self.context_length, self.max_open_sessions * 4096)
+        max_running_requests = self.max_open_sessions + EXTRA_REQUEST_SLOTS
         use_hybrid_decode_graph = (
             self.enable_prefill_cuda_graph and self.spec.is_hybrid_backbone
         )
@@ -2705,7 +2710,7 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             self.enable_prefill_cuda_graph and not self.spec.is_hybrid_backbone
         )
         defaults: dict[str, str | int | float | bool | list[int]] = {
-            "max_running_requests": self.max_open_sessions + EXTRA_REQUEST_SLOTS,
+            "max_running_requests": max_running_requests,
             "max_total_tokens": kv_token_budget,
             "dtype": dtype,
             "enable_streaming_session": True,
@@ -2728,7 +2733,7 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         elif use_hybrid_decode_graph:
             defaults["cuda_graph_backend_prefill"] = CudaGraphBackend.DISABLED
             defaults["cuda_graph_bs"] = build_hybrid_decode_cuda_graph_bs(
-                self.max_open_sessions
+                max_running_requests
             )
         else:
             defaults["cuda_graph_backend_prefill"] = CudaGraphBackend.DISABLED
@@ -2737,6 +2742,69 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         else:
             pass
         return defaults
+
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if (
+            self.spec.is_hybrid_backbone
+            and not bool(overrides.get("disable_cuda_graph"))
+            and "cuda_graph_max_bs" in overrides
+        ):
+            target_max_bs = int(overrides["cuda_graph_max_bs"])
+            raw_buckets = overrides.get("cuda_graph_bs")
+            if (
+                not isinstance(raw_buckets, list)
+                or not raw_buckets
+                or max(int(bucket) for bucket in raw_buckets) != target_max_bs
+            ):
+                overrides["cuda_graph_bs"] = build_hybrid_decode_cuda_graph_bs(
+                    target_max_bs
+                )
+            else:
+                pass
+        else:
+            pass
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        validate_generation_batch_policy(
+            model_name=self.model_name,
+            server_args=server_args,
+            allowed_prefill_backends=self.allowed_prefill_cuda_graph_backends(),
+        )
+
+    def setup_model(
+        self,
+        *,
+        model_worker: ModelWorker,
+        checkpoint_dir: str,
+        device: str,
+        gpu_id: int,
+        server_args: ServerArgs,
+    ) -> None:
+        del checkpoint_dir, device, gpu_id
+        model = model_worker.model_runner.model
+        cfg = resolved_view(server_args)
+        decode_max_bs = get_decode_cuda_graph_max_bs(server_args)
+        target_slots = max(
+            HYBRID_DECODE_GRAPH_BUFFER_SLOTS,
+            int(cfg.max_running_requests or 1),
+            int(decode_max_bs or 1),
+        )
+        if hasattr(model, "ensure_decode_embeds_buffer"):
+            model.ensure_decode_embeds_buffer(target_slots)
+        else:
+            pass
+
+    def validate_after_model_setup(
+        self, model: torch.nn.Module, server_args: ServerArgs
+    ) -> None:
+        buffer = getattr(model, "decode_embeds_buffer", None)
+        model_buffer_bs = int(buffer.shape[0]) if buffer is not None else None
+        validate_generation_batch_policy(
+            model_name=self.model_name,
+            server_args=server_args,
+            model_buffer_bs=model_buffer_bs,
+            allowed_prefill_backends=self.allowed_prefill_cuda_graph_backends(),
+        )
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         cfg = resolved_view(server_args)
@@ -2862,7 +2930,7 @@ def create_thinker_scheduler(
         model_path,
         dtype=dtype,
         device=concrete_device.type,
-        gpu_id=concrete_device.index,
+        gpu_id=concrete_device.index or 0,
         server_args_overrides=server_args_overrides,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
     )

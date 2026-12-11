@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
+import pytest
 import torch
 from safetensors.torch import save_file as save_safetensors
 from tokenizers import Tokenizer
@@ -13,11 +15,9 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
-from scripts.export_amphionlive import (
-    DEFAULT_CONTRACT_PATH,
-    export_hf_bundle,
-    verify_export_directory,
-)
+from scripts.export_amphionlive import DEFAULT_CONTRACT_PATH, export_hf_bundle
+from scripts.export_amphionlive import main as export_main
+from scripts.export_amphionlive import verify_export_directory
 from sglang_omni.models.amphionlive.fusion import DuplexHeads
 from sglang_omni.models.amphionlive.spec import AmphionLiveSpec, YieldAudioSpec
 from sglang_omni.models.amphionlive.talker_utils import resolve_amphionlive_talker_dir
@@ -193,3 +193,113 @@ def test_export_hf_bundle_assembles_verifies_and_loads_manifest(
     assert checkpoint_paths.vocoder_weights_path.is_file()
     assert checkpoint_paths.speaker_weights_path.is_file()
     assert checkpoint_paths.latent_stats_path.is_file()
+
+
+def test_export_hf_bundle_dense_sharded_with_voices_and_copy(tmp_path: Path) -> None:
+    thinker_dir, talker_dir, encoder_dir = build_synthetic_hf_repos(tmp_path)
+    (thinker_dir / "config.json").write_text(
+        json.dumps({"model_type": "qwen3", "hidden_size": 32, "vocab_size": 64}),
+        encoding="utf-8",
+    )
+    (thinker_dir / "model.safetensors").unlink()
+    save_safetensors(
+        {"model.embed_tokens.weight": torch.zeros((64, 32))},
+        str(thinker_dir / "model-00001-of-00002.safetensors"),
+    )
+    save_safetensors(
+        {"lm_head.weight": torch.zeros((64, 32))},
+        str(thinker_dir / "model-00002-of-00002.safetensors"),
+    )
+    (thinker_dir / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "model.embed_tokens.weight": "model-00001-of-00002.safetensors",
+                    "lm_head.weight": "model-00002-of-00002.safetensors",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    voices_src = tmp_path / "voices_src"
+    voices_src.mkdir()
+    (voices_src / "serena.wav").write_bytes(b"RIFF")
+
+    output_dir = tmp_path / "exported_dense"
+    export_hf_bundle(
+        str(thinker_dir),
+        output_dir,
+        talker_source=str(talker_dir),
+        encoder_source=str(encoder_dir),
+        voices_dir=voices_src,
+        copy_assets=True,
+    )
+    summary = verify_export_directory(output_dir)
+    assert summary["model_type"] == "qwen3"
+    assert summary["shard_count"] == 2
+    assert summary["voice_wav_count"] == 1
+    assert not (output_dir / "model-00001-of-00002.safetensors").is_symlink()
+
+
+def test_export_hf_bundle_rejects_inplace_and_conflicting_cli_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    thinker_dir, talker_dir, encoder_dir = build_synthetic_hf_repos(tmp_path)
+    with pytest.raises(ValueError, match="must not match thinker"):
+        export_hf_bundle(
+            str(thinker_dir),
+            thinker_dir,
+            talker_source=str(talker_dir),
+            encoder_source=str(encoder_dir),
+        )
+    assert (thinker_dir / "model.safetensors").is_file()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "export_amphionlive.py",
+            "--verify",
+            "--thinker",
+            str(thinker_dir),
+            "--output",
+            str(tmp_path / "out"),
+        ],
+    )
+    with pytest.raises(ValueError, match="--verify is verify-only"):
+        export_main()
+
+
+def test_export_hf_bundle_validates_canonical_contract_sha(tmp_path: Path) -> None:
+    thinker_dir, talker_dir, encoder_dir = build_synthetic_hf_repos(tmp_path)
+    raw_contract = json.loads(DEFAULT_CONTRACT_PATH.read_text(encoding="utf-8"))
+    raw_contract.pop("sha256", None)
+    contract_no_sha = tmp_path / "contract_no_sha.json"
+    contract_no_sha.write_text(json.dumps(raw_contract), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="sha256"):
+        export_hf_bundle(
+            str(thinker_dir),
+            tmp_path / "exported_missing_sha",
+            talker_source=str(talker_dir),
+            encoder_source=str(encoder_dir),
+            contract_path=contract_no_sha,
+        )
+
+    output_dir = tmp_path / "exported_contract"
+    export_hf_bundle(
+        str(thinker_dir),
+        output_dir,
+        talker_source=str(talker_dir),
+        encoder_source=str(encoder_dir),
+    )
+    summary = verify_export_directory(output_dir)
+    assert summary["model_type"] == "qwen3_5_text"
+
+    tampered = json.loads((output_dir / "frontend_contract.json").read_text("utf-8"))
+    tampered["system_prompt"] = "tampered prompt"
+    (output_dir / "frontend_contract.json").write_text(
+        json.dumps(tampered), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="prompt and tools hash to"):
+        verify_export_directory(output_dir)

@@ -8,9 +8,9 @@ This integration brings AmphionLive-1.0 into SGLang-Omni as a self-contained 3-s
 
 ```text
 16 kHz PCM16 (80 ms frames)
-  -> Stage 1: Perception (streaming cache-aware Nemotron FastConformer)
-  -> Stage 2: Thinker (SGLang Qwen3.5 Hybrid 9B or Qwen3 Dense 4B/1.7B + Batched Fusion/Yield)
-  -> Stage 3: Talker (native Dots.TTS streaming LLM + 10-step DiT ODE + cached 48 kHz vocoder)
+  -> Stage 0: Perception (streaming cache-aware Nemotron FastConformer)
+  -> Stage 1: Thinker (SGLang Qwen3.5 Hybrid 9B or Qwen3 Dense 4B/1.7B + Batched Fusion/Yield)
+  -> Stage 2: Talker (native Dots.TTS streaming LLM + 10-step DiT ODE + cached 48 kHz vocoder)
   -> 48 kHz PCM16 + full-duplex control events (/ws/amphionlive & Realtime API)
 ```
 
@@ -40,7 +40,7 @@ In AmphionLive-1.0 9B (`Qwen3.5` hybrid: 24 Gated DeltaNet + 8 full-attention la
 
 On A100-80GB, this delivers `2.28x–2.42x` Thinker speedup (`47.62 -> 19.70 ms` at `N=4`, `49.30 -> 21.67 ms` at `N=8`, `100%` graph hit rate, `+0.04 GiB` VRAM) and cuts live single-session `frame_ms` from ~89–92 ms to `43.5 ms`.
 
-### 3. 4B and 1.7B Dense Prefill CUDA Graph (`O4`)
+### 3. 4B and 1.7B Dense Prefill CUDA Graph
 
 For `AmphionLive-1.0-4B` and `AmphionLive-1.0-1.7B` (`Qwen3` full-attention), SGLang's `PrefillCudaGraphRunner` accelerates batched 1-token prefill embeddings (`30.04 -> 15.09 ms` for 4B at `N=1`, `25.62 -> 12.91 ms` for 1.7B at `N=1`, up to `713.8 slots/s` at `N=16`).
 
@@ -87,7 +87,7 @@ For Hopper/H20 FP8 serving or dedicated-GPU Talker placement, set `quantization:
 
 ### Full Full-Duplex-Bench v1.0 + v1.5 Accuracy Parity (1,225 / 1,225 Samples, 9B)
 
-| Subset | Samples | Metric | PyTorch Offline (`B0`) | SGLang-Omni (`ode=10`) |
+| Subset | Samples | Metric | PyTorch Offline | SGLang-Omni (`ode=10`) |
 | --- | ---: | --- | ---: | ---: |
 | v1.0 `synthetic_pause_handling` | 137 | TOR ↓ | `0.1168` | `0.1168` |
 | v1.0 `candor_pause_handling` | 216 | TOR ↓ | `0.4352` | `0.4676` |
@@ -105,21 +105,21 @@ For Hopper/H20 FP8 serving or dedicated-GPU Talker placement, set `quantization:
 | Model | N=1 `first_audio` p50 | N=1 `frame_ms` p50 | N=1 `audio_rtf` p50 | N=1 `c200` | N=2 `frame_ms` p50 | N=2 `c200` | VRAM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `AmphionLive-1.0-9B` (Hybrid CG) | `529 ms` | `43.5 ms` | `0.840` | `100%` | `55.2 ms` | `100%` | `40.0 GiB` |
-| `AmphionLive-1.0-4B` (O4 CG) | `551 ms` | `45.5 ms` | `0.838` | `100%` | `56.1 ms` | `100%` | `46.2 GiB` |
-| `AmphionLive-1.0-1.7B` (O4 CG) | `548 ms` | `42.1 ms` | `0.839` | `100%` | `54.5 ms` | `100%` | `39.9 GiB` |
+| `AmphionLive-1.0-4B` (Prefill CG) | `551 ms` | `45.5 ms` | `0.838` | `100%` | `56.1 ms` | `100%` | `46.2 GiB` |
+| `AmphionLive-1.0-1.7B` (Prefill CG) | `548 ms` | `42.1 ms` | `0.839` | `100%` | `54.5 ms` | `100%` | `39.9 GiB` |
 
 ### Full FD-Bench v1.5 Wall-Clock Validation (498 / 498 Samples per Model, `N=2`, `--audio-clock wall`)
 
 | Model | OK | `frame_ms` p50 | `first_audio` p50 | `c200` | `user_interruption` Stop / Resp | UTMOS Mean / Median |
 | --- | :---: | ---: | ---: | ---: | ---: | :---: |
 | `AmphionLive-1.0-9B` (Hybrid CG) | 498/498 | `71.4 ms` | `600.3 ms` | `97.4%` | `1.472 s` / `1.548 s` | `4.261` / `4.347` |
-| `AmphionLive-1.0-4B` (O4 CG) | 498/498 | `68.6 ms` | `590.9 ms` | `98.8%` | `1.167 s` / `1.795 s` | `4.238` / `4.322` |
-| `AmphionLive-1.0-1.7B` (O4 CG) | 498/498 | `61.9 ms` | `556.4 ms` | `97.8%` | `1.025 s` / `1.441 s` | `4.116` / `4.188` |
+| `AmphionLive-1.0-4B` (Prefill CG) | 498/498 | `68.6 ms` | `590.9 ms` | `98.8%` | `1.167 s` / `1.795 s` | `4.238` / `4.322` |
+| `AmphionLive-1.0-1.7B` (Prefill CG) | 498/498 | `61.9 ms` | `556.4 ms` | `97.8%` | `1.025 s` / `1.441 s` | `4.116` / `4.188` |
 
 ## Testing
 
 ```bash
-CUDA_VISIBLE_DEVICES="" pytest -q tests/unit_test/amphionlive/
+CUDA_VISIBLE_DEVICES="" pytest -q tests/unit_test/amphionlive/ -m "not accelerator"
 ```
 
-All 59 CPU unit tests and all 6 repository linters (`black`, `isort`, `ruff`, `F401/F841`, `check_leading_underscore.py`, `check_if_else.py`) pass cleanly.
+All CPU unit tests and repository linters (`black`, `isort`, `ruff`, `check_leading_underscore.py`, `check_if_else.py`) pass cleanly.

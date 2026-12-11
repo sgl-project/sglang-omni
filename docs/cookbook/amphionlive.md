@@ -68,7 +68,7 @@ Continue once this returns HTTP 200 with `"native_full_duplex":true`, `"native_u
 
 Over `ws://127.0.0.1:8080/v1/realtime`, clients speak the shared [Native Full-Duplex Protocol](../developer_reference/full_duplex_guide.md#native-full-duplex-protocol):
 
-1. Wait for `session.created`, then send `session.update` with optional `instructions`, a packaged `voice` (`serena`, `vivian`, `ryan`, `ono_anna`, or `sohee` when `--voices-dir` was bundled), or a custom `session.sglang.reference_audio` PCM16 WAV clip.
+1. Wait for `session.created`, then send `session.update` with optional `instructions` and either a packaged `voice` (when exported with `--voices-dir`) or a per-session `session.sglang.reference_audio` PCM16 WAV clip. When exported without `--voices-dir`, `/v1/realtime/capabilities` reports `"voices": []`, Talker skips default-speaker warmup at startup, and sessions should pass `session.sglang.reference_audio`.
 2. Wait for `session.updated`.
 3. Stream **16 kHz mono PCM16** audio in 80 ms (1,280-sample) units via `input_audio_buffer.append` with contiguous `sglang.seq` starting at `0`.
 4. Receive **48 kHz mono PCM16** speech in `response.output_audio.delta`, text in `response.output_text.delta`, and per-unit receipts in `sglang.unit.done`.
