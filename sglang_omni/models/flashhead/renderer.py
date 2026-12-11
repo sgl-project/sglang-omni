@@ -34,6 +34,7 @@ from sglang_omni.models.speech_video_common.session import (
     RendererState,
     SpeechVideoHooks,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
 from sglang_omni.scheduling.session import DEFAULT_MAX_CONCURRENCY, SessionScheduler
 from sglang_omni.utils.device import device_guard, resolve_device_spec
@@ -113,10 +114,13 @@ class FlashHeadRenderer(ChunkRenderer):
                 posterior_generator,
             )
             frames = ((video[0].float() + 1) / 2).clip(0, 1) * 255
-            jpegs = encode_jpeg(
-                list(frames[:, MOTION_FRAMES:].to(torch.uint8).transpose(0, 1)),
-                quality=JPEG_QUALITY,
-            )
+            pixels = frames[:, MOTION_FRAMES:].to(torch.uint8).transpose(0, 1)
+            # note (anupa): torchvision encodes a JPEG on the device through nvjpeg, which only an NVIDIA CUDA build carries, so every other accelerator encodes the chunk's frames on the host.
+            if current_platform.is_cuda() and model.device.type == "cuda":
+                pass
+            else:
+                pixels = pixels.cpu()
+            jpegs = encode_jpeg(list(pixels), quality=JPEG_QUALITY)
             ends = np.cumsum([len(jpeg) for jpeg in jpegs])[:-1]
             return (
                 FlashHeadState(
