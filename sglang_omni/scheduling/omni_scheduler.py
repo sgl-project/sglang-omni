@@ -63,6 +63,7 @@ from sglang.srt.managers.scheduler_components.gc_freezer import GCFreezer
 from sglang.srt.managers.scheduler_components.invariant_checker import (
     SchedulerInvariantChecker,
 )
+from sglang.srt.managers.scheduler_components.metrics_reporter import PrefillStats
 from sglang.srt.managers.scheduler_components.pause_state import PauseState
 from sglang.srt.managers.scheduler_components.profiler_manager import (
     SchedulerProfilerManager,
@@ -85,6 +86,7 @@ from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     ReqToTokenPool,
 )
+from sglang.srt.observability.metrics_collector import DPCooperationInfo
 from sglang.srt.runtime_context import (
     get_device,
     get_model,
@@ -199,6 +201,8 @@ _COMPLETED_REQUEST_ID_LIMIT = 10000
 _PENDING_STREAM_REQUEST_LIMIT = 10000
 _PENDING_STREAM_REQUEST_RETAINED = 5000
 _IDLE_WAIT_S = 0.02
+# note (0xjeffro): wake_on_admission_ready blocks on an event while admissions are pending; this bounds the wait for anything that does not signal it (admin actions, futures without add_done_callback).
+_ADMISSION_WAKE_TIMEOUT_S = 0.002
 MAX_STREAM_ALLOCATION_ATTEMPTS = 65
 ADMIN_TORCH_PROFILER_START = "torch_profiler_start"
 ADMIN_TORCH_PROFILER_STOP = "torch_profiler_stop"
@@ -249,6 +253,39 @@ def compact_decode_input_history(data: ARRequestData) -> None:
 def detach_request_data(req: Req) -> None:
     """Break Req -> data; async snapshots retain the one-way data -> Req edge."""
     req.omni_data = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+
+
+def mixes_prefill_with_decode(
+    chunked_prefill_size: int | None,
+    enable_mixed_chunk: bool,
+    mixed_prefill_decode: bool,
+) -> bool:
+    """Whether a prefill batch takes the running decode rows into its forward.
+
+    SGLang mixes only chunked prefills; mixed_prefill_decode also mixes whole-prompt prefills when chunking is off.
+    """
+    if chunked_prefill_size is None:
+        return mixed_prefill_decode
+    else:
+        return enable_mixed_chunk
+
+
+def align_mixed_encoder_cached(batch: ScheduleBatch) -> None:
+    """Mark the decode rows of a mixed batch encoder-cached.
+
+    merge_batch appends the decode rows' encoder lengths but not their cached flags, which prepare_for_decode set to True.
+    """
+    decode_rows = len(batch.decoding_reqs)
+    encoder_cached = batch.encoder_cached
+    if encoder_cached is None:
+        return
+    elif len(encoder_cached) + decode_rows == len(batch.reqs):
+        batch.encoder_cached = encoder_cached + [True] * decode_rows
+    else:
+        pass
+    assert (
+        len(batch.encoder_cached) == len(batch.reqs) == len(batch.encoder_lens_cpu)
+    ), (len(batch.encoder_cached), len(batch.reqs), len(batch.encoder_lens_cpu))
 
 
 class NoOpSender:
@@ -358,7 +395,6 @@ class OmniSchedulerArguments(TypedDict, Generic[RequestDataT], total=False):
     stream_done_handler: Callable[[RequestDataT | SGLangARRequestData], None] | None
     abort_callback: Callable[[str], None] | None
     request_finished_callback: Callable[[str], None] | None
-    enable_overlap: bool
     enable_async_decode: bool
     enable_plain_fallback: bool
     async_decode_min_batch_size: int
@@ -377,6 +413,24 @@ class OmniSchedulerArguments(TypedDict, Generic[RequestDataT], total=False):
     early_request_builds: bool
     shutdown_callback: Callable[[], None] | None
     continuation_aware_admission: bool
+    wake_on_admission_ready: bool
+    mixed_prefill_decode: bool
+    skip_prefill_batch_log: bool
+
+
+class AdmissionWakeQueue(_queue_mod.Queue):
+    """Inbox that also wakes a scheduler parked on pending admissions."""
+
+    def __init__(self, wake_event: threading.Event) -> None:
+        super().__init__()
+        self.wake_event = wake_event
+
+    def put(
+        self, item: object, block: bool = True, timeout: float | None = None
+    ) -> None:
+        # put_nowait calls put, and the item is queued before the event is set.
+        super().put(item, block, timeout)
+        self.wake_event.set()
 
 
 class OmniScheduler(Generic[RequestDataT]):
@@ -413,6 +467,8 @@ class OmniScheduler(Generic[RequestDataT]):
     # Installed by init_beam_coordinator; shared with the runner and the result processor.
     beam_coordinator: OmniBeamCoordinator | None = None
     async_prefill: bool = False
+    mixed_prefill_decode: bool = False
+    mixed_prefill_decode_logged: bool = False
     request_build_admission_wait_s: float = _REQUEST_BUILD_ADMISSION_WAIT_S
     enable_plain_fallback: bool = False
     speculative_steps_since_plain: int = 0
@@ -444,7 +500,6 @@ class OmniScheduler(Generic[RequestDataT]):
         ) = None,
         abort_callback: Callable[[str], None] | None = None,
         request_finished_callback: Callable[[str], None] | None = None,
-        enable_overlap: bool = False,
         enable_async_decode: bool = False,
         enable_plain_fallback: bool = False,
         async_decode_min_batch_size: int = 1,
@@ -463,8 +518,20 @@ class OmniScheduler(Generic[RequestDataT]):
         early_request_builds: bool = False,
         shutdown_callback: Callable[[], None] | None = None,
         continuation_aware_admission: bool = True,
+        wake_on_admission_ready: bool = False,
+        mixed_prefill_decode: bool = False,
+        skip_prefill_batch_log: bool = False,
     ) -> None:
-        self.inbox: _queue_mod.Queue[IncomingMessage] = _queue_mod.Queue()
+        # note (0xjeffro): while requests wait on pending builds or deferred admissions, the idle loop blocks on this event, set by an inbox put or a pending future's completion, instead of polling every 0.1 ms.
+        self.admission_wake_event: threading.Event | None = (
+            threading.Event() if wake_on_admission_ready else None
+        )
+        self.admission_wake_watched: dict[int, object] = {}
+        self.inbox: _queue_mod.Queue[IncomingMessage] = (
+            _queue_mod.Queue()
+            if self.admission_wake_event is None
+            else AdmissionWakeQueue(self.admission_wake_event)
+        )
         self.outbox: _queue_mod.Queue[OutgoingMessage] = _queue_mod.Queue()
         self.requires_tp_work_fanout: bool = False
 
@@ -568,10 +635,9 @@ class OmniScheduler(Generic[RequestDataT]):
             pass
         if tp_worker.speculative_worker is not None:
             enable_async_decode = resolve_speculative_async_decode(enable_async_decode)
-            enable_overlap = resolve_speculative_async_decode(enable_overlap)
         else:
             pass
-        self.enable_overlap = enable_overlap or (
+        self.enable_overlap = (
             tp_worker.speculative_worker is not None and enable_async_decode
         )
         self.enable_async_decode = enable_async_decode
@@ -594,13 +660,6 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         self.request_build_admission_wait_s = request_build_admission_wait_s
-        if self.enable_overlap and tp_worker.speculative_worker is None:
-            raise ValueError(
-                "enable_overlap requires a speculative worker; use "
-                "enable_async_decode for ordinary decoding"
-            )
-        else:
-            pass
 
         # Range and type are enforced at configuration validation
         # (FactoryArgs); only the TP interaction is this scheduler's call.
@@ -717,9 +776,20 @@ class OmniScheduler(Generic[RequestDataT]):
             abort=self._abort_chunked,  # noqa: leading-underscore  # upstream scheduler contract
         )
         self._pending_chunked_abort_req = None  # noqa: leading-underscore
-        self.is_mixed_chunk = (
-            self.chunked_prefill_size is not None and get_schedule().enable_mixed_chunk
+        self.is_mixed_chunk = mixes_prefill_with_decode(
+            self.chunked_prefill_size,
+            get_schedule().enable_mixed_chunk,
+            mixed_prefill_decode,
         )
+        self.mixed_prefill_decode = (
+            mixed_prefill_decode and self.chunked_prefill_size is None
+        )
+        if self.mixed_prefill_decode:
+            logger.info(
+                "OmniScheduler mixes prefill and decode rows without chunked prefill"
+            )
+        else:
+            pass
         self.dynamic_chunk_sizer = None
         self.prefill_decode_interval = get_schedule().prefill_decode_interval or 0
         self.prefill_decode_interval_min_bs = (
@@ -781,6 +851,10 @@ class OmniScheduler(Generic[RequestDataT]):
             raise ValueError(
                 "speculative decoding verifies whole blocks; disable enable_mixed_chunk"
             )
+        elif mixed_prefill_decode:
+            raise ValueError(
+                "speculative decoding verifies whole blocks; disable mixed_prefill_decode"
+            )
         else:
             self.spec_algorithm = SpeculativeAlgorithm.from_string(
                 get_spec().speculative_algorithm
@@ -802,7 +876,6 @@ class OmniScheduler(Generic[RequestDataT]):
                 or not current_platform.is_cuda()
                 or server_args.tp_size != 1
                 or self.pp_size != 1
-                or self.enable_overlap
                 or self.enable_async_decode
                 or server_args.enable_mixed_chunk
                 or get_prefill_cuda_graph_backend(server_args)
@@ -931,6 +1004,30 @@ class OmniScheduler(Generic[RequestDataT]):
         self.ipc_channels: OmniIpcChannels[RequestDataT] = OmniIpcChannels(self)
         self.init_metrics_collector()
         self.init_metrics_reporter()
+        if skip_prefill_batch_log:
+            metrics_reporter = self.metrics_reporter
+            report_prefill_stats = metrics_reporter.report_prefill_stats
+
+            def report_prefill_stats_without_log(
+                batch: ScheduleBatch | None,
+                prefill_stats: PrefillStats,
+                can_run_cuda_graph: bool,
+                dp_cooperation_info: DPCooperationInfo | None = None,
+            ) -> None:
+                # note (zhaochenyang20): SGLang formats and logs a line for every prefill batch on the scheduler thread; off the logging rank it still records the metrics.
+                is_stats_logging_rank = metrics_reporter.is_stats_logging_rank
+                metrics_reporter.is_stats_logging_rank = False
+                try:
+                    report_prefill_stats(
+                        batch, prefill_stats, can_run_cuda_graph, dp_cooperation_info
+                    )
+                finally:
+                    metrics_reporter.is_stats_logging_rank = is_stats_logging_rank
+
+            metrics_reporter.report_prefill_stats = report_prefill_stats_without_log
+            logger.info("OmniScheduler skips the per-batch prefill stats log")
+        else:
+            pass
         self.scheduler_stage_metrics = self.metrics_reporter.scheduler_stage_metrics
         self.init_upstream_scheduler_components()
 
@@ -986,7 +1083,6 @@ class OmniScheduler(Generic[RequestDataT]):
         bridge = SGLangExecutionBridge(
             device=torch.device(self.device),
             worker=self.tp_worker,
-            spec_algorithm=SpeculativeAlgorithm.NONE,
             future_map=self.plain_future_map,
         )
         model_runner.async_enabled = (
@@ -1313,6 +1409,28 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def self_check_during_idle(self) -> None:
         self.new_token_ratio_tracker.reset()
+        metrics_reporter = self.metrics_reporter
+        scheduler_stats = metrics_reporter.stats
+        if (
+            metrics_reporter.current_scheduler_metrics_enabled
+            and (
+                scheduler_stats.num_running_reqs.total > 0
+                or scheduler_stats.num_queue_reqs.total > 0
+                or scheduler_stats.gen_throughput > 0.0
+                or scheduler_stats.decode_sum_seq_lens > 0
+            )
+            and self.running_batch.is_empty()
+            and self.chunked_req is None
+            and not self.active_request_ids()
+            and self.is_fully_idle()
+        ):
+            metrics_reporter.last_gen_throughput = 0.0
+            scheduler_stats.decode_sum_seq_lens = 0
+            metrics_reporter.metrics_collector.last_log_time = float("-inf")
+            metrics_reporter._maybe_log_idle_metrics()  # noqa: leading-underscore  # native reporter contract
+        else:
+            pass
+
         idle_sleeper = self.idle_sleeper
         if idle_sleeper is not None:
             idle_sleeper.maybe_sleep()
@@ -1881,13 +1999,34 @@ class OmniScheduler(Generic[RequestDataT]):
         return req_data
 
     def sleep_during_idle(self) -> None:
+        # Schedulers built without __init__ (test doubles) carry no wake state and poll.
+        wake_event = getattr(self, "admission_wake_event", None)
+        pending_futures: list[object] = []
         with self.request_admission_lock:
             request_admission_pending = bool(
                 self.pending_request_builds or self.pending_request_admissions
             )
+            if request_admission_pending and wake_event is not None:
+                pending_futures.extend(
+                    build[2] for build in self.pending_request_builds.values()
+                )
+                pending_futures.extend(
+                    admission[2].ready
+                    for admission in self.pending_request_admissions.values()
+                )
+            else:
+                pass
         if request_admission_pending:
-            time.sleep(0.0001)
+            if wake_event is None:
+                time.sleep(0.0001)
+            else:
+                self.wait_for_admission_wakeup(wake_event, pending_futures)
             return
+        else:
+            pass
+        if wake_event is not None and self.admission_wake_watched:
+            # Drop watched futures (and the encoder states they hold) once nothing waits.
+            self.admission_wake_watched.clear()
         else:
             pass
         if self.tp_size > 1 and not self.is_entry_rank:
@@ -1901,6 +2040,45 @@ class OmniScheduler(Generic[RequestDataT]):
             self.idle_wait_message = self.inbox.get(timeout=_IDLE_WAIT_S)
         except _queue_mod.Empty:
             self.idle_wait_message = None
+
+    def wait_for_admission_wakeup(
+        self, wake_event: threading.Event, pending_futures: list[object]
+    ) -> None:
+        """Park until a pending future completes, the inbox gets a message, or the timeout.
+
+        A set that lands after the loop's last drain leaves the event set, so
+        the wait returns at once; clearing after the wait can only drop a set
+        whose state the loop's next pass reads anyway.
+        """
+        watched = self.admission_wake_watched
+        current = {id(future): future for future in pending_futures}
+        for key in [key for key in watched if key not in current]:
+            del watched[key]
+        for key, future in current.items():
+            if key in watched:
+                continue
+            else:
+                pass
+            # Holding the future keeps its id from being reused while watched.
+            watched[key] = future
+            add_done_callback = getattr(future, "add_done_callback", None)
+            if add_done_callback is not None:
+                # A future already done runs the callback here, so the wait returns at once.
+                add_done_callback(lambda _future: wake_event.set())
+            else:
+                pass
+        wake_event.wait(_ADMISSION_WAKE_TIMEOUT_S)
+        wake_event.clear()
+        # A done future has already fired its callback. Dropping it here keeps a
+        # busy stretch from holding finished builds and their encoder states; if
+        # it still waits for admission at the next idle pass it is watched again
+        # and its callback runs at once.
+        for key, future in list(watched.items()):
+            done = getattr(future, "done", None)
+            if done is not None and done():
+                del watched[key]
+            else:
+                pass
 
     def queued_admission_count(self) -> int:
         return (
@@ -2568,6 +2746,7 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
 
+        stage = _get_active_stage() or "stage"
         kv_cache_bytes = getattr(
             getattr(self, "tp_worker", None), "kv_cache_bytes", None
         )
@@ -2585,26 +2764,26 @@ class OmniScheduler(Generic[RequestDataT]):
                 "KV pool; lower max_tokens or shorten the input."
             )
         elif kv_cache_bytes is not None:
-            capacity_hint = " Try raising engine.kv_cache_bytes."
+            capacity_hint = f" Try raising {stage}.engine.kv_cache_bytes."
         # note (evanderfan): SGLang caps the pool at max_total_tokens only when memory allows more, then aligns it down to a page.
         elif (
             schedule.max_total_tokens is not None
             and schedule.max_total_tokens < self.max_total_num_tokens + self.page_size
         ):
             capacity_hint = (
-                f" engine.max_total_tokens={schedule.max_total_tokens} caps the "
-                "KV pool; try raising it."
+                f" {stage}.engine.max_total_tokens={schedule.max_total_tokens} caps "
+                "the KV pool; try raising it."
             )
         elif schedule.mem_fraction_static is not None:
             capacity_hint = (
-                f" Current engine.mem_fraction_static is "
+                f" Current {stage}.engine.mem_fraction_static is "
                 f"{schedule.mem_fraction_static:.3f}; try raising it."
             )
         else:
-            capacity_hint = " Try raising engine.mem_fraction_static."
+            capacity_hint = f" Try raising {stage}.engine.mem_fraction_static."
 
         return (
-            "Request requires more tokens than the thinker KV cache can hold "
+            f"Request requires more tokens than the {stage} KV cache can hold "
             f"(input_tokens={input_len}, max_new_tokens={max_new_tokens}, "
             f"required_tokens={required_tokens}, kv_capacity={request_capacity})."
             f"{capacity_hint}"
@@ -2644,6 +2823,19 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             return fallback_reason
         request_data.fallback_reason = fallback_reason
+        # note (zheyuan-lin): SGLang's presence penalizer would subtract a relaxed presence from the verify rows on top of the exact one apply_speculative_output_penalties subtracts, and its spec-path history records one token a step at most, so the spec path takes the value over instead of correcting it afterwards. Taking over only a penalty that is still set keeps a second call from overwriting it with zero.
+        if (
+            request_data.decode_path == "spec"
+            and request.sampling_params.presence_penalty != 0.0
+            and self.model_runner.speculative_repetition_penalty_owner
+            == "verify_logits"
+        ):
+            request.speculative_presence_penalty = (
+                request.sampling_params.presence_penalty
+            )
+            request.sampling_params.presence_penalty = 0.0
+        else:
+            pass
         if self.enable_plain_fallback:
             request.cache_salt = (
                 f"omni:{request_data.decode_path}:{request.cache_salt!r}"
@@ -2731,7 +2923,12 @@ class OmniScheduler(Generic[RequestDataT]):
                 ),
                 ("temperature", is_sampled_under_xpu_greedy_verify),
                 ("frequency_penalty", sampling_params.frequency_penalty != 0.0),
-                ("presence_penalty", sampling_params.presence_penalty != 0.0),
+                (
+                    "presence_penalty",
+                    sampling_params.presence_penalty != 0.0
+                    and self.model_runner.speculative_repetition_penalty_owner
+                    != "verify_logits",
+                ),
                 (
                     "repetition_penalty",
                     sampling_params.repetition_penalty != 1.0
@@ -2757,6 +2954,7 @@ class OmniScheduler(Generic[RequestDataT]):
             and ragged_verify_compact_enabled()
             and (
                 sampling_params.repetition_penalty != 1.0
+                or sampling_params.presence_penalty != 0.0
                 or self.model_runner.verify_rows_take_logits_hooks(
                     [SchedulerRequest(request_id=request.rid, data=request_data)]
                 )
@@ -2766,8 +2964,9 @@ class OmniScheduler(Generic[RequestDataT]):
             # before the shared verify hooks would scale them.
             return (
                 "Speculative decoding does not support repetition_penalty, "
-                "length_penalty or codec suppression under a compact verify. Unset "
-                "them for this request, or serve with SGLANG_RAGGED_VERIFY_MODE=static."
+                "presence_penalty, length_penalty or codec suppression under a compact "
+                "verify. Unset them for this request, or serve with "
+                "SGLANG_RAGGED_VERIFY_MODE=static."
             )
         else:
             return None
@@ -3193,7 +3392,9 @@ class OmniScheduler(Generic[RequestDataT]):
         # so the coalesce hold-off returns an empty plan rather than None.
         waiting = self.prefill_coalesce_waiting_requests(running_batch)
         if waiting is None:
-            return _Upstream.get_new_batch_prefill(self, running_batch)
+            return self.align_mixed_prefill_plan(
+                _Upstream.get_new_batch_prefill(self, running_batch)
+            )
         else:
             pass
         now = time.perf_counter()
@@ -3212,7 +3413,23 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.admit_imminent_request_builds()
             else:
                 pass
-            return _Upstream.get_new_batch_prefill(self, running_batch)
+            return self.align_mixed_prefill_plan(
+                _Upstream.get_new_batch_prefill(self, running_batch)
+            )
+
+    def align_mixed_prefill_plan(self, plan: NextBatchPlan) -> NextBatchPlan:
+        """Mark the decode rows a whole-prompt prefill took in as encoder-cached."""
+        batch = plan.batch_to_run
+        if self.mixed_prefill_decode and batch is not None and batch.decoding_reqs:
+            align_mixed_encoder_cached(batch)
+            if not self.mixed_prefill_decode_logged:
+                self.mixed_prefill_decode_logged = True
+                logger.info("OmniScheduler ran a mixed prefill and decode batch")
+            else:
+                pass
+        else:
+            pass
+        return plan
 
     def admit_imminent_request_builds(self) -> None:
         """Give a releasing prefill the builds that finish within the wait bound.
@@ -3455,23 +3672,14 @@ class OmniScheduler(Generic[RequestDataT]):
         return result
 
     def publish_verify_requests(self, batch: ScheduleBatch) -> None:
-        """Hand this step's verify its requests in row order, when the runner hooks, penalizes or masks verify rows."""
-        if (
-            self.model_runner.speculative_verify_takes_logits_hooks
+        """Hand this step's verify its requests in row order, when the runner hooks, penalizes or masks verify rows; an earlier step's list would otherwise penalize or mask this step's rows."""
+        self.tp_worker.speculative_target_worker.verify_requests = (
+            self.build_sched_output(batch).requests
+            if self.model_runner.speculative_verify_takes_logits_hooks
             or self.model_runner.speculative_penalized_rows(batch.reqs)
             or self.model_runner.speculative_masks_min_p_of(batch.reqs)
-        ):
-            self.tp_worker.speculative_target_worker.verify_requests = (
-                self.build_sched_output(batch).requests
-            )
-        elif (
-            self.model_runner.speculative_repetition_penalty_owner == "verify_logits"
-            or self.model_runner.speculative_verify_masks_min_p
-        ):
-            # An earlier step's list would penalize or mask this step's rows.
-            self.tp_worker.speculative_target_worker.verify_requests = []
-        else:
-            pass
+            else []
+        )
 
     def build_sched_output(self, batch):
         """Wrap a ScheduleBatch into the SchedulerOutput the model runner
@@ -5272,8 +5480,6 @@ class OmniScheduler(Generic[RequestDataT]):
         return (
             mode is not None
             and mode.is_extend()
-            and not mode.is_target_verify()
-            and not mode.is_draft_extend_v2()
             and self.chunked_req is None
             and batch.chunked_req is None
             and not batch.decoding_reqs

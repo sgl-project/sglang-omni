@@ -39,7 +39,7 @@ app="$out/VoxtNewLogsCheck.app"
 rm -rf "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 echo "== build"
-nice -n 10 go build -tags logscheck -o "$app/Contents/MacOS/VoxtNewLogsCheck" .
+nice -n 10 go build -tags logscheck -o "$app/Contents/MacOS/VoxtNewLogsCheck" ./app
 swiftc -O scripts/logs-shots/drive.swift -o "$out/drive"
 # The store's SQLite, which mygo build puts in an app: from a built one.
 for lib in "$HOME"/code/VoxtNew*/build/darwin-arm64/Voxt.app/Contents/Resources/libmygo-sqlite3.dylib \
