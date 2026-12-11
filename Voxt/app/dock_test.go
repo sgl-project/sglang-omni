@@ -69,7 +69,7 @@ func TestDockBeforeLaunch(t *testing.T) {
 // not only inside it (#3918). Voxt cannot launch in a test, so this reads
 // main.go: the statements of main, in order.
 func TestMainAppliesDockBeforeReady(t *testing.T) {
-	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	f, err := parser.ParseFile(token.NewFileSet(), "app/main.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

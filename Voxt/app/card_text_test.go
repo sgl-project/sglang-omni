@@ -25,7 +25,7 @@ func TestCardsShareTextStyles(t *testing.T) {
 		"overlay_card_view.go", "overlay_card_inputs.go", "overlay_card_buttons.go", "overlay_face.go", "overlay_lang.go",
 		"overlay_session_row.go", "rewrite_box_view.go", "rewrite_box_preview_view.go", "meeting_overlay.go", "meeting_ask_view.go",
 	} {
-		src, err := os.ReadFile(file)
+		src, err := os.ReadFile("app/" + file)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +46,7 @@ func TestCardsShareCapsules(t *testing.T) {
 	capsule := regexp.MustCompile(`Radius\(layout\.CardBtn / 2\)`)
 	shape := regexp.MustCompile(`Padding\(0, 10-layout\.Border\)|Size\(layout\.CardBtn, layout\.CardBtn\)`)
 	for _, file := range []string{"overlay_card_buttons.go", "rewrite_box_view.go", "meeting_overlay.go", "meeting_ask_view.go", "overlay_face.go", "overlay_card_view.go"} {
-		src, err := os.ReadFile(file)
+		src, err := os.ReadFile("app/" + file)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +69,7 @@ func TestCardsShareCapsules(t *testing.T) {
 func TestCardsShareIconButtons(t *testing.T) {
 	button := regexp.MustCompile(`Size\(layout\.CardBtn, layout\.CardBtn\)`)
 	for _, file := range []string{"rewrite_box_view.go", "meeting_overlay.go", "meeting_ask_view.go", "overlay_face.go", "overlay_card_view.go", "overlay_lang.go"} {
-		src, err := os.ReadFile(file)
+		src, err := os.ReadFile("app/" + file)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +86,7 @@ func TestCardsShareIconButtons(t *testing.T) {
 // Rewrite card's icon had no badge on the light face.
 func TestCardsShareTheirMark(t *testing.T) {
 	for _, file := range []string{"overlay_card_view.go", "rewrite_box_view.go"} {
-		src, err := os.ReadFile(file)
+		src, err := os.ReadFile("app/" + file)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func em(v float32) string { return strings.TrimPrefix(fmt.Sprintf("%g", v), "0")
 func TestCardsShareTheirMenuRow(t *testing.T) {
 	row := regexp.MustCompile(`(?m)^func \w*[mM]enuRow\(`)
 	for _, file := range []string{"overlay_lang.go", "overlay_think.go", "meeting_overlay.go", "meeting_ask_view.go", "rewrite_box_view.go"} {
-		src, err := os.ReadFile(file)
+		src, err := os.ReadFile("app/" + file)
 		if err != nil {
 			t.Fatal(err)
 		}
