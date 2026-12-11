@@ -9,7 +9,10 @@ from typing import ClassVar
 
 import torch
 from safetensors import safe_open
-from sglang.multimodal_gen.runtime.distributed import get_local_torch_device
+from sglang.multimodal_gen.runtime.distributed import (
+    get_local_torch_device,
+    get_tp_group,
+)
 from sglang.multimodal_gen.runtime.layers.linear import (
     ColumnParallelLinear,
     RowParallelLinear,
@@ -282,6 +285,24 @@ class TensorParallelSenseNovaModel(NEOChatModel):
                         bias=dense.bias is not None,
                     ),
                 )
+
+    def sample_image_noise(
+        self,
+        shape: tuple[int, int, int, int],
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+        seed: int | list[int],
+    ) -> torch.Tensor:
+        # note (Wes): CUDA can draw different noise from the same seed on GPUs with different SM counts.
+        group = get_tp_group()
+        if group.is_first_rank:
+            noise = super().sample_image_noise(
+                shape, device=device, dtype=dtype, seed=seed
+            )
+        else:
+            noise = torch.empty(shape, device=device, dtype=dtype)
+        return group.broadcast(noise)
 
     def post_load_weights(self) -> None:
         # note (Wes): Rotary frequencies are derived buffers and absent from the checkpoint.

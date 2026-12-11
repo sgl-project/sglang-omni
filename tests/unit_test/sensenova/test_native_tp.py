@@ -184,12 +184,20 @@ def check_tp_generation(rank: int, tp_size: int, checkpoint: Path) -> None:
                 (True, True),
                 (True, False),
             ):
-                with patch.object(
-                    dist, "all_reduce", wraps=dist.all_reduce
-                ) as reductions:
+                with (
+                    patch.object(torch, "randn", wraps=torch.randn) as sample_noise,
+                    patch.object(
+                        dist, "all_reduce", wraps=dist.all_reduce
+                    ) as reductions,
+                ):
+                    if rank != 0:
+                        sample_noise.return_value = torch.zeros(1, 3, 64, 64)
+                    else:
+                        pass
                     result, calls = generate(
                         stage, args, edit=edit, cache=cache, seed=7
                     )
+                assert sample_noise.call_count == int(rank == 0)
                 # Cache hits depend on a scalar similarity shared by the TP ranks.
                 if cache:
                     assert any(

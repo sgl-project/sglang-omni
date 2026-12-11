@@ -20,6 +20,7 @@ from sglang.multimodal_gen.registry import get_model_info
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages import base as stage_base
 from sglang.multimodal_gen.runtime.platforms import current_platform
+from sglang.multimodal_gen.runtime.utils import hf_diffusers_utils
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import WhitespaceSplit
@@ -534,6 +535,42 @@ def test_warmup_generation_uses_native_extra_defaults(
     assert generation_arguments["t_eps"] == 0.02
     assert generation_arguments["think_mode"] is False
     assert output.usage is None
+
+
+def test_tp_loader_downloads_weights_when_only_config_is_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cached_snapshot = tmp_path / "cached"
+    cached_snapshot.mkdir()
+    (cached_snapshot / "config.json").write_text("{}")
+    full_snapshot = tmp_path / "downloaded"
+    full_snapshot.mkdir()
+    shard = full_snapshot / "model-00001-of-00001.safetensors"
+    save_file({"weight": torch.ones(1)}, str(shard))
+    (full_snapshot / loader.CHECKPOINT_INDEX_FILE_NAME).write_text(
+        json.dumps({"weight_map": {"weight": shard.name}})
+    )
+    monkeypatch.setattr(
+        hf_diffusers_utils,
+        "snapshot_download",
+        lambda *, local_files_only=False, **kwargs: str(
+            cached_snapshot if local_files_only else full_snapshot
+        ),
+    )
+    monkeypatch.setattr(loader.AutoConfig, "from_pretrained", Mock())
+    monkeypatch.setattr(loader.AutoTokenizer, "from_pretrained", Mock())
+    monkeypatch.setattr(loader, "get_local_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(current_platform, "set_device", Mock())
+    load_weights = Mock()
+    monkeypatch.setattr(loader, "maybe_load_fsdp_model", load_weights)
+    server_args = SimpleNamespace(
+        pipeline_config=SimpleNamespace(model_precision="fp32"),
+        trust_remote_code=False,
+        revision=None,
+        tp_size=2,
+    )
+    loader.load_model_and_tokenizer("sensenova/SenseNova-U1.5-8B-MoT", server_args)
+    assert load_weights.call_args.kwargs["weight_dir_list"] == [str(shard)]
 
 
 @pytest.mark.parametrize(
