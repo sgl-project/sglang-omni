@@ -140,10 +140,16 @@ func runSmoke(dir string) int {
 			return
 		}
 		t0 := time.Now()
-		p, _, err := a.local.ASR(ctx, asrs[0].ID)
+		p, m, err := a.local.ASR(ctx, asrs[0].ID)
 		ft, ok := p.(asr.FileTranscriber)
 		if err != nil || !ok {
 			done <- result{err: fmt.Errorf("speech model %s: %v", asrs[0].ID, err)}
+			return
+		}
+		// The library opens its first installed model when the one asked
+		// for is not installed: that would test another model.
+		if m.ID != asrs[0].ID {
+			done <- result{err: fmt.Errorf("speech model %s is not installed in %s: the library opened %s", asrs[0].ID, a.models.Hub(), m.ID)}
 			return
 		}
 		if _, err := ft.Transcribe(ctx, asr.FileRequest{Audio: make([]byte, 2*asr.SampleRate), Format: "pcm"}); err != nil {
