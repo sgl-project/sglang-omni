@@ -830,7 +830,9 @@ class PipelineConfig(BaseModel):
     )
     "Seconds without input or output before a shared realtime session closes."
     services: list[ServiceConfig] = Field(default_factory=list)
-    "The services started in this order before the pipeline, each waited for until its /v1/models answers."
+    "The services started before the pipeline, with readiness dependencies from the startup policy."
+    service_startup_policy: Literal["sequential", "gpu_aware"] = "sequential"
+    "Whether services may start concurrently when their GPU resources are disjoint."
 
     def model_dump(self, **kwargs: Unpack[ModelDumpOptions]) -> dict[str, object]:
         """Dump with each stage serialized by its runtime class.

@@ -10,12 +10,12 @@ from tempfile import TemporaryDirectory
 
 import torch
 from pydantic import JsonValue
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
-from sglang.srt.utils.hf_transformers.tokenizer import get_tokenizer
 from transformers import AutoConfig
 
 from sglang_omni.models.ming3_audio.preprocessing import (
@@ -45,8 +45,8 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
 )
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.speculative.dflash_draft import (
-    ReducedVocabularyDFlashWorker,
-    materialize_draft_checkpoint,
+    dflash_verify_width,
+    prepare_dflash_draft,
 )
 from sglang_omni.utils.audio import decode_audio_data_uri
 from sglang_omni.utils.audio_payload import audio_waveform_payload
@@ -159,45 +159,19 @@ def create_audio_encoder_executor(
 
 def prepare_draft_checkpoint(
     overrides: dict[str, JsonValue],
-) -> TemporaryDirectory[str]:
-    """Point the engine at a loadable copy of a DFlash draft; the caller removes it once loaded."""
-    draft_model_path = overrides.get("speculative_draft_model_path")
-    if not isinstance(draft_model_path, str) or not draft_model_path:
-        raise ValueError(
-            "speculative_algorithm DFLASH needs speculative_draft_model_path"
-        )
-    else:
-        pass
-    revision = overrides.get("speculative_draft_model_revision")
-    draft_checkpoint = materialize_draft_checkpoint(
-        draft_model_path, None if revision is None else str(revision)
-    )
-    # note (evanderfff123-boop): fold accepted KDA inputs from a power-of-two ring covering twice the draft block instead of keeping per-draft-token state snapshots.
+) -> tuple[TemporaryDirectory[str], type[BaseSpecWorker]]:
+    """Point the engine at a loadable copy of a DFlash draft and its worker; the caller removes the copy once loaded."""
+    draft_checkpoint, speculative_worker_class = prepare_dflash_draft(overrides)
+    # note (evanderfff123-boop): fold accepted KDA inputs from a power-of-two ring holding one verify window, folded at every commit, instead of keeping per-draft-token state snapshots.
     if overrides.setdefault("enable_linear_replayssm_spec", True):
-        dflash_block_size = overrides.get("speculative_dflash_block_size")
-        num_draft_tokens = overrides.get("speculative_num_draft_tokens")
-        # note (evanderfff123-boop): SGLang verifies speculative_dflash_block_size tokens per step, else speculative_num_draft_tokens, else the draft's block size.
-        if dflash_block_size is not None:
-            draft_width = int(dflash_block_size)
-        elif num_draft_tokens is not None:
-            draft_width = int(num_draft_tokens)
-        else:
-            draft_config = json.loads(
-                (Path(draft_checkpoint.name) / "config.json").read_text()
-            )
-            draft_width = int(draft_config["dflash_config"]["block_size"])
+        draft_width = dflash_verify_width(overrides, draft_checkpoint.name)
         overrides.setdefault(
-            "linear_replayssm_cache_len", 2 ** (2 * draft_width - 1).bit_length()
+            "linear_replayssm_cache_len", 2 ** (draft_width - 1).bit_length()
         )
     else:
         pass
-    overrides.update(
-        speculative_draft_model_path=draft_checkpoint.name,
-        speculative_draft_model_revision=None,
-        disable_overlap_schedule=True,
-        enable_mixed_chunk=False,
-    )
-    return draft_checkpoint
+    overrides.update(disable_overlap_schedule=True, enable_mixed_chunk=False)
+    return draft_checkpoint, speculative_worker_class
 
 
 def create_thinker_executor(
@@ -232,8 +206,7 @@ def create_thinker_executor(
         else:
             pass
     elif speculative_algorithm.is_dflash():
-        draft_checkpoint = prepare_draft_checkpoint(overrides)
-        speculative_worker_class = ReducedVocabularyDFlashWorker
+        draft_checkpoint, speculative_worker_class = prepare_draft_checkpoint(overrides)
         # note (wilsonzheng0327): SGLang also applies json_model_override_args to the draft's
         # config, so the thinker's architecture comes from Ming3AudioConfig instead.
         model_overrides = {}
@@ -326,6 +299,7 @@ def create_thinker_executor(
             top_p=parameters.get("top_p", 1.0),
             top_k=parameters.get("top_k", -1),
             repetition_penalty=parameters.get("repetition_penalty", 1.0),
+            presence_penalty=parameters.get("presence_penalty", 0.0),
             sampling_seed=parameters.get("seed"),
         )
         sampling.normalize(tokenizer)
