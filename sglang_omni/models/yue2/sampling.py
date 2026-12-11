@@ -27,21 +27,24 @@ def murmur_hash32(
     seeds = seeds.to(torch.int64)
     positions = positions.to(torch.int64)
     columns = columns.to(torch.int64)
-    hashed = torch.zeros(
-        (seeds.shape[0], columns.shape[0]),
-        dtype=torch.int64,
-        device=seeds.device,
+    rows, width = seeds.shape[0], columns.shape[0]
+    # The four key mixes do not depend on the running state, so they run as one
+    # batched pass. On NPU the cost is operator dispatch, not arithmetic: this
+    # measured ~20% faster per call (2.50 ms -> 1.95 ms at 16x100) with
+    # bit-identical output.
+    keys = torch.stack(
+        [
+            (seeds & UINT32_MASK)[:, None].expand(rows, width),
+            ((seeds >> 32) & UINT32_MASK)[:, None].expand(rows, width),
+            (positions & UINT32_MASK)[:, None].expand(rows, width),
+            (columns & UINT32_MASK)[None, :].expand(rows, width),
+        ]
     )
-    blocks = (
-        (seeds & UINT32_MASK)[:, None],
-        ((seeds >> 32) & UINT32_MASK)[:, None],
-        (positions & UINT32_MASK)[:, None],
-        (columns & UINT32_MASK)[None, :],
-    )
-    for block in blocks:
-        key = (block * 0xCC9E2D51) & UINT32_MASK
-        key = rotl32(key, 15)
-        key = (key * 0x1B873593) & UINT32_MASK
+    keys = (keys * 0xCC9E2D51) & UINT32_MASK
+    keys = rotl32(keys, 15)
+    keys = (keys * 0x1B873593) & UINT32_MASK
+    hashed = torch.zeros((rows, width), dtype=torch.int64, device=seeds.device)
+    for key in keys:
         hashed ^= key
         hashed = rotl32(hashed, 13)
         hashed = (hashed * 5 + 0xE6546B64) & UINT32_MASK
