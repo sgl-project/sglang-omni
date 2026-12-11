@@ -95,6 +95,8 @@ class SchedulerExtras(TypedDict, Generic[RequestDataT], total=False):
     request_build_max_workers: int
     request_build_max_pending: int | None
     early_request_builds: bool
+    separate_session_openings: bool
+    steady_session_units_as_decode: bool
 
 
 class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):

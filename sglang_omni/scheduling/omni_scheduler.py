@@ -67,6 +67,7 @@ from sglang.srt.mem_cache.memory_pool import (
     ReqToTokenPool,
 )
 from sglang.srt.runtime_context import get_model, get_parallel, get_serving, get_spec
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.session.session_controller import SessionController
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
@@ -129,6 +130,7 @@ from sglang_omni.scheduling.message import (
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionBridge,
+    BridgeSession,
     SessionPrefillAdder,
     SessionUnit,
     is_close_request,
@@ -348,6 +350,8 @@ class OmniSchedulerArguments(TypedDict, Generic[RequestDataT], total=False):
     early_request_builds: bool
     shutdown_callback: Callable[[], None] | None
     continuation_aware_admission: bool
+    separate_session_openings: bool
+    steady_session_units_as_decode: bool
 
 
 class OmniScheduler(Generic[RequestDataT]):
@@ -372,10 +376,18 @@ class OmniScheduler(Generic[RequestDataT]):
         which credits a unit's held row once the unit is in the batch, so a
         batch admits such units only when it has a free row for the first
         one; the KV is still retained and the row still reused.
+        ``separate_session_openings=True`` keeps the first unit of a session out of
+        a prefill batch of units whose sessions hold KV, alternating the two while
+        both wait.
+        ``steady_session_units_as_decode=True`` keeps a session one request: its
+        first unit starts the request and each later unit grants it decode steps.
     """
 
     model_runner: ModelRunner[RequestDataT] | None = None
     session_bridge: ARSessionBridge | None = None
+    separate_session_openings: bool = False
+    steady_session_units_as_decode: bool = False
+    last_prefill_continued_sessions: bool = False
     scheduler_thread_id: int | None = None
     previous_pending_decode: PendingDecode | None = None
     async_decode_resolve_before_prefill: bool = False
@@ -433,6 +445,8 @@ class OmniScheduler(Generic[RequestDataT]):
         early_request_builds: bool = False,
         shutdown_callback: Callable[[], None] | None = None,
         continuation_aware_admission: bool = True,
+        separate_session_openings: bool = False,
+        steady_session_units_as_decode: bool = False,
     ) -> None:
         self.inbox: _queue_mod.Queue[IncomingMessage] = _queue_mod.Queue()
         self.outbox: _queue_mod.Queue[OutgoingMessage] = _queue_mod.Queue()
@@ -442,6 +456,8 @@ class OmniScheduler(Generic[RequestDataT]):
         self.session_adapter = session_adapter
         self.session_bridge: ARSessionBridge | None = None
         self.continuation_aware_admission = continuation_aware_admission
+        self.separate_session_openings = separate_session_openings
+        self.steady_session_units_as_decode = steady_session_units_as_decode
         if session_adapter is not None and not server_args.enable_streaming_session:
             raise ValueError("session_adapter requires enable_streaming_session")
         elif session_adapter is not None and enable_plain_fallback:
@@ -1055,7 +1071,11 @@ class OmniScheduler(Generic[RequestDataT]):
         if self.session_adapter is None:
             pass
         elif self.draft_worker is None:
-            self.session_bridge = ARSessionBridge(self, self.session_adapter)
+            self.session_bridge = ARSessionBridge(
+                self,
+                self.session_adapter,
+                steps_in_place=self.steady_session_units_as_decode,
+            )
         else:
             self.session_bridge = ARSessionBridge(
                 self,
@@ -1540,6 +1560,13 @@ class OmniScheduler(Generic[RequestDataT]):
                         data=payload,
                     )
                 )
+                return False
+            elif not is_empty_eos and bridge.is_stepping(unit.session_identity):
+                try:
+                    bridge.feed(unit, payload)
+                except Exception:
+                    bridge.complete(payload.request_id)
+                    raise
                 return False
             elif not is_empty_eos:
                 return True
@@ -2704,9 +2731,32 @@ class OmniScheduler(Generic[RequestDataT]):
                 running_batch.batch_is_full = False
             else:
                 pass
-            batch_plan = _Upstream.get_next_batch_to_run(
-                self, running_batch, self.last_batch
-            )
+            bridge = self.session_bridge
+            if self.steady_session_units_as_decode and bridge.stepped_by_request_id:
+                running_batch = self.resume_parked_session_requests(running_batch)
+            else:
+                pass
+            if self.separate_session_openings and bridge is not None:
+                continuing, opening = bridge.split_openings(self.waiting_queue)
+            else:
+                continuing, opening = [], []
+            if not continuing or not opening:
+                take, defer = self.waiting_queue, []
+            elif self.last_prefill_continued_sessions:
+                take, defer = opening, continuing
+            else:
+                take, defer = continuing, opening
+            self.waiting_queue = take
+            try:
+                batch_plan = _Upstream.get_next_batch_to_run(
+                    self, running_batch, self.last_batch
+                )
+            finally:
+                self.waiting_queue = [*self.waiting_queue, *defer]
+            if defer and batch_plan.batch_to_run is not None:
+                self.last_prefill_continued_sessions = take is continuing
+            else:
+                pass
             self.running_batch = batch_plan.running_batch
             if batch_plan.batch_to_run is None and self.session_bridge is not None:
                 # Note (Junnan Li): The bridge's capacity check passes units that SGLang's prefill budget, which keeps headroom past a request's own slots, still refuses.
@@ -2732,6 +2782,24 @@ class OmniScheduler(Generic[RequestDataT]):
         return None
 
     def update_running_batch(self, batch: ScheduleBatch) -> ScheduleBatch | None:
+        bridge = self.session_bridge
+        if self.steady_session_units_as_decode and bridge.stepped_by_request_id:
+            keep = []
+            for index, req in enumerate(batch.reqs):
+                if bridge.should_park(req):
+                    bridge.park(req)
+                else:
+                    keep.append(index)
+            if len(keep) < len(batch.reqs):
+                batch.filter_batch(keep_indices=keep)
+            else:
+                pass
+            if batch.is_empty():
+                return batch
+            else:
+                pass
+        else:
+            pass
         if not self.enable_plain_fallback:
             return _Upstream.update_running_batch(self, batch)
         else:
@@ -2884,6 +2952,47 @@ class OmniScheduler(Generic[RequestDataT]):
             if self.decode_path == "plain"
             else self.speculative_future_map
         )
+
+    def resume_parked_session_requests(
+        self, running_batch: ScheduleBatch
+    ) -> ScheduleBatch:
+        reqs = self.session_bridge.take_resumable()
+        if not reqs:
+            return running_batch
+        else:
+            pass
+        resumed = ScheduleBatch.init_new(
+            reqs=reqs,
+            req_to_token_pool=self.req_to_token_pool,
+            token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
+            tree_cache=self.tree_cache,
+            model_config=self.model_config,
+            enable_overlap=self.enable_overlap,
+            spec_algorithm=self.spec_algorithm,
+        )
+        # Note (Junnan Li): Every position but the last sampled one has KV.
+        seq_lens = [len(req.origin_input_ids) + len(req.output_ids) - 1 for req in reqs]
+        rows = torch.tensor(
+            [[req.kv.req_pool_idx for req in reqs], seq_lens], dtype=torch.int64
+        )
+        resumed.req_pool_indices_cpu, resumed.seq_lens_cpu = rows
+        resumed.req_pool_indices, resumed.seq_lens = rows.to(self.device)
+        resumed.orig_seq_lens = resumed.seq_lens.to(torch.int32)
+        resumed.seq_lens_sum = sum(seq_lens)
+        # Note (Junnan Li): Merging concatenates per-request entries, so the batch needs
+        # one each.
+        resumed.multimodal_inputs = [req.multimodal_inputs for req in reqs]
+        # Note (Junnan Li): The last sampled tokens stay in the token relay under each
+        # request's row.
+        resumed.input_ids = None
+        resumed.sampling_info = SamplingBatchInfo.from_schedule_batch(
+            resumed, self.model_config.vocab_size
+        )
+        if running_batch.is_empty():
+            return resumed
+        else:
+            running_batch.merge_batch(resumed)
+            return running_batch
 
     def get_num_allocatable_reqs(
         self,
@@ -3605,6 +3714,40 @@ class OmniScheduler(Generic[RequestDataT]):
         for request_id in tuple(self.prefill_start_done):
             self.emit_model_path_end_once(request_id, status=status)
 
+    def stream_stepped_output(self, req: Req, session: BridgeSession) -> None:
+        bridge = self.session_bridge
+        try:
+            results = bridge.take_stepped_results(session)
+        except Exception as exc:
+            # Note (Junnan Li): Fail only this session; the other rows of the step keep
+            # their results.
+            logger.exception(f"OmniScheduler stepped unit output failed for {req.rid}")
+            for request_id in bridge.end_stepped(session):
+                self.emit_request_error(request_id, exc)
+            if not req.finished():
+                self.abort(req.rid)
+            else:
+                pass
+            return
+        for request_id, result in results:
+            if result is not None:
+                self.outbox.put(
+                    OutgoingMessage(request_id=request_id, type="result", data=result)
+                )
+            else:
+                pass
+        if req.finished():
+            error = ValueError(f"session request finished: {req.finished_reason}")
+            for request_id in bridge.end_stepped(session):
+                self.emit_request_error(request_id, error)
+            self.emit_model_path_end_once(req.rid, status="aborted")
+            if self.close_completed_request(req):
+                self.run_abort_callback(req.rid)
+            else:
+                pass
+        else:
+            pass
+
     def stream_output(self, reqs, return_logprob=False, skip_req=None):
         """Intercept finished requests and emit to outbox.
 
@@ -3614,8 +3757,17 @@ class OmniScheduler(Generic[RequestDataT]):
         Under speculative decoding each request's newly committed tokens are
         emitted here, ahead of its flush and terminal result.
         """
+        bridge = self.session_bridge
         for req in reqs:
             if skip_req is not None and req is skip_req:
+                continue
+            else:
+                pass
+            stepped_session = (
+                bridge.stepped_session(req.rid) if bridge is not None else None
+            )
+            if stepped_session is not None:
+                self.stream_stepped_output(req, stepped_session)
                 continue
             else:
                 pass
