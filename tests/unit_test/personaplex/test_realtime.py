@@ -4,6 +4,7 @@
 import asyncio
 import base64
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Literal
 
 import pytest
@@ -237,8 +238,12 @@ def test_a_call_over_the_websocket_streams_speech_and_its_transcript(model_dir):
     app = create_app(
         client,
         model_name="personaplex",
-        realtime_deployment=create_realtime_deployment(
-            client, PersonaPlexSessionPipelineConfig(model_path=model_dir)
+        # Note (Junnan Li): Off the unit grid, so each unit sent here is one append.
+        realtime_deployment=replace(
+            create_realtime_deployment(
+                client, PersonaPlexSessionPipelineConfig(model_path=model_dir)
+            ),
+            tick_groups=0,
         ),
     )
     with TestClient(app).websocket_connect("/v1/realtime") as websocket:
