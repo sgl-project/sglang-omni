@@ -75,3 +75,35 @@ def seeded_multinomial(
         return multinomial_with_seed_npu(logprobs, seeds, positions)
     else:
         return multinomial_with_seed(logprobs, seeds, positions)
+
+
+# murmur_hash32(seed 831001, position 0, column 1) under SGLang's reference
+# semantics. SGLang pins the same function in test/registered/cpu/test_sampling.py,
+# so this value belongs to the algorithm, not to this mirror.
+WARMUP_HASH = 564067429
+
+
+def warmup_npu_sampling(device: torch.device) -> None:
+    """Fail at startup instead of on the first request if NPU sampling breaks."""
+    seeds = torch.tensor([831001], dtype=torch.long, device=device)
+    positions = torch.tensor([0], dtype=torch.long, device=device)
+    columns = torch.tensor([1], dtype=torch.long, device=device)
+    hashed = murmur_hash32(seeds, positions, columns)
+    # A wrong hash is silent: shapes stay valid while the token stream diverges,
+    # which is exactly the failure this file exists to prevent.
+    if int(hashed[0, 0]) != WARMUP_HASH:
+        raise RuntimeError(
+            f"YuE2 NPU sampling warmup hashed {int(hashed[0, 0])}, expected {WARMUP_HASH}"
+        )
+    else:
+        pass
+    # masked_scores hands the sampler bfloat16 or float32 depending on the mode.
+    for dtype in (torch.float32, torch.bfloat16):
+        logprobs = torch.tensor([[0.0, -1.0, -2.0, -3.0]], dtype=dtype, device=device)
+        sampled = multinomial_with_seed_npu(logprobs, seeds, positions)
+        if sampled.shape != (1, 1):
+            raise RuntimeError(
+                f"YuE2 NPU sampling warmup returned {sampled.shape} for {dtype}"
+            )
+        else:
+            pass

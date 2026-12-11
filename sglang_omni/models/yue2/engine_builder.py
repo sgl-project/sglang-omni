@@ -4,6 +4,7 @@
 from collections.abc import Mapping
 from pathlib import Path
 
+import torch
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
@@ -16,6 +17,7 @@ from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.yue2.layers import Yue2ModelConfig
 from sglang_omni.models.yue2.model_runner import Yue2ModelRunner
 from sglang_omni.models.yue2.request import Yue2Tokenizer
+from sglang_omni.models.yue2.sampling import warmup_npu_sampling
 from sglang_omni.models.yue2.scheduler import Yue2Scheduler
 from sglang_omni.models.yue2.sglang_model import register_yue2_config
 from sglang_omni.models.yue2.sglang_request_builder import (
@@ -24,6 +26,7 @@ from sglang_omni.models.yue2.sglang_request_builder import (
     Yue2ResultAdapter,
 )
 from sglang_omni.models.yue2.shared_weights import export_ar_weights
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
     SchedulerExtras,
@@ -116,9 +119,13 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
-        del device, gpu_id, server_args
+        del gpu_id, server_args
         model = model_worker.model_runner.model
         model.eval()
+        if current_platform.is_npu():
+            warmup_npu_sampling(torch.device(device))
+        else:
+            pass
         if self.shared_weights_dir is None:
             pass
         else:
