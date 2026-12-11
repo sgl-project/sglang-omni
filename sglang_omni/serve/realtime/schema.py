@@ -191,7 +191,9 @@ class GrantedCapabilities(TypedDict, total=False):
     output_modalities: list[str]
     input_image_format: ImageFormat
     input_audio_format: AudioFormat
+    input_audio_formats: list[AudioFormat]
     output_audio_format: AudioFormat
+    output_audio_formats: list[AudioFormat]
     native_unit_ms: int
     first_unit_ms: int
     microturn_ms: str | float | None

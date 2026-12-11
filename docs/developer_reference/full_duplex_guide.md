@@ -517,6 +517,10 @@ An empty field falls back to the deployment's default, which lives here:
 
 Clients connect to `/v1/realtime` over WebSocket. They send 16 kHz mono PCM16 audio in `input_audio_buffer.append`; the server returns 24 kHz audio in `response.output_audio.delta` and text in `response.output_audio_transcript.delta`. The model decides once per second of audio whether to keep listening or to speak.
 
+For deployments that list 8 kHz G.711 in `input_audio_formats`, set `session.audio.input.format` to `{"type":"audio/pcma","rate":8000}` for A-law or `{"type":"audio/pcmu","rate":8000}` for μ-law in the first `session.update`. Send base64-encoded G.711 bytes in `input_audio_buffer.append` with the usual contiguous sequence numbers and timestamps in milliseconds. There is one payload byte per 8 kHz sample. The server decodes to 16 kHz PCM and resets the decoder when the client clears the input buffer.
+
+On deployments that list G.711 in `output_audio_formats`, set `session.audio.output.format` to either 8 kHz format to receive raw G.711 bytes in `response.output_audio.delta`. Choose the two directions independently. Reply deltas carry a variable number of samples and follow the existing reply IDs and termination events. A telephony gateway can packetize and pace those bytes for its media transport and discard already received audio when it interrupts a reply.
+
 1. After `session.created`, send `session.update` and wait for `session.updated`.
 2. Send audio with `input_audio_buffer.append` at the pace it is captured; replies arrive while you send.
 3. When the audio ends, send `sglang.input_audio.end`, wait for `sglang.input_audio.drained`, then send `session.close`. With MiniCPM-o natural finish, follow [Let MiniCPM-o finish a reply](#let-minicpm-o-finish-a-reply) before closing.

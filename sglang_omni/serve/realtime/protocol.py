@@ -6,6 +6,7 @@ import binascii
 import json
 import logging
 import uuid
+from copy import copy
 
 from pydantic import ValidationError
 from starlette.status import (
@@ -26,8 +27,17 @@ from sglang_omni.serve.realtime.constants import (
     CLOSE_REASON_OUTPUT_BUDGET_EXHAUSTED,
     CLOSE_REASON_SESSION_IDLE_TIMEOUT,
     CLOSE_REASON_SESSION_UPDATE_TIMEOUT,
+    G711_AUDIO_FORMATS,
+    G711_SAMPLE_RATE_HZ,
 )
 from sglang_omni.serve.realtime.control import ControlEvent, Failure
+from sglang_omni.serve.realtime.g711 import G711StreamDecoder
+from sglang_omni.serve.realtime.g711_output import G711StreamEncoder
+from sglang_omni.serve.realtime.output import (
+    AudioDelta,
+    AudioFinished,
+    ResponseFinished,
+)
 from sglang_omni.serve.realtime.projection import project_control, project_output
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import (
@@ -41,6 +51,7 @@ from sglang_omni.serve.realtime.schema import (
 )
 from sglang_omni.serve.realtime.task_cleanup import cancel_local_tasks
 from sglang_omni.serve.realtime.types import (
+    PCM16_BYTES_PER_SAMPLE,
     OutputBudgetError,
     ProtocolError,
     failure_code,
@@ -71,6 +82,7 @@ class SharedRealtimeSession:
         self.websocket = websocket
         self.runtime = runtime
         self.session_id = runtime.session_id
+        self.input_decoder: G711StreamDecoder | None = None
 
     async def run(self) -> None:
         self.runtime.start()
@@ -111,12 +123,41 @@ class SharedRealtimeSession:
         await self.runtime.close(CLOSE_REASON_DISCONNECT)
 
     async def send(self) -> None:
+        output_encoders: dict[str, G711StreamEncoder] = {}
         async for envelope in self.runtime.outputs():
-            if isinstance(envelope.event, ControlEvent):
-                server_event = project_control(envelope.event)
+            event = envelope.event
+            if isinstance(event, ControlEvent):
+                server_event = project_control(event)
             else:
+                audio_payload = None
+                if isinstance(event, AudioDelta):
+                    output_format = self.runtime.granted.get("output_audio_format")
+                    g711_format = (
+                        G711_AUDIO_FORMATS.get(output_format["type"])
+                        if output_format
+                        else None
+                    )
+                    if g711_format is not None:
+                        encoder = output_encoders.get(event.response_id)
+                        if encoder is None:
+                            encoder = G711StreamEncoder(
+                                g711_format,
+                                self.runtime.capabilities.output_sample_rate_hz,
+                            )
+                            output_encoders[event.response_id] = encoder
+                        else:
+                            pass
+                        audio_payload = encoder.encode(event.pcm)
+                    else:
+                        pass
+                elif isinstance(event, (AudioFinished, ResponseFinished)):
+                    output_encoders.pop(event.response_id, None)
+                else:
+                    pass
                 server_event = project_output(
-                    envelope.event, output_modalities=envelope.output_modalities
+                    event,
+                    output_modalities=envelope.output_modalities,
+                    audio_payload=audio_payload,
                 )
             server_event["event_id"] = "evt_" + uuid.uuid4().hex
             if envelope.unit is not None:
@@ -139,7 +180,7 @@ class SharedRealtimeSession:
                 pass
             self.runtime.output_buffer.before_send(envelope)
             await self.websocket.send_text(json.dumps(server_event, allow_nan=False))
-            if not isinstance(envelope.event, ControlEvent):
+            if not isinstance(event, ControlEvent):
                 self.runtime.mark_activity()
             else:
                 pass
@@ -229,7 +270,21 @@ class SharedRealtimeSession:
         if isinstance(event, SessionUpdateEvent):
             await self.runtime.update(event.session, event.event_id)
         elif isinstance(event, AudioAppendEvent):
-            max_encoded_audio_chars = (self.runtime.limits.max_input_bytes + 2) // 3 * 4
+            input_format = self.runtime.granted.get("input_audio_format")
+            g711_format = (
+                G711_AUDIO_FORMATS.get(input_format["type"]) if input_format else None
+            )
+            max_payload_bytes = self.runtime.limits.max_input_bytes
+            if g711_format is not None:
+                bytes_per_code = (
+                    self.runtime.capabilities.input_sample_rate_hz
+                    // G711_SAMPLE_RATE_HZ
+                    * PCM16_BYTES_PER_SAMPLE
+                )
+                max_payload_bytes //= bytes_per_code
+            else:
+                pass
+            max_encoded_audio_chars = (max_payload_bytes + 2) // 3 * 4
             if len(event.audio) > max_encoded_audio_chars:
                 raise ProtocolError(
                     "buffer_overflow", "encoded audio exceeds input budget"
@@ -237,14 +292,26 @@ class SharedRealtimeSession:
             else:
                 pass
             try:
-                pcm = base64.b64decode(event.audio, validate=True)
+                payload = base64.b64decode(event.audio, validate=True)
             except (ValueError, binascii.Error) as exc:
                 raise ProtocolError(
                     "invalid_request", "invalid base64 audio", "audio"
                 ) from exc
+            if g711_format is not None:
+                # note (Cole): A rejected append can be retried with the same sequence and decoder history.
+                decoder = (
+                    G711StreamDecoder(g711_format)
+                    if self.input_decoder is None
+                    else copy(self.input_decoder)
+                )
+                pcm = decoder.decode(payload)
+            else:
+                decoder = None
+                pcm = payload
             await self.runtime.append(
                 pcm, event.sglang.seq, event.sglang.t_start_ms, event.event_id
             )
+            self.input_decoder = decoder
         elif isinstance(event, ImageAppendEvent):
             max_encoded_image_chars = (
                 (self.runtime.capabilities.max_image_bytes + 2) // 3 * 4
@@ -264,6 +331,7 @@ class SharedRealtimeSession:
             await self.runtime.append_image(image, event.sglang.t_ms, event.event_id)
         elif event.type == "input_audio_buffer.clear":
             await self.runtime.clear(event.event_id)
+            self.input_decoder = None
         elif event.type == "response.cancel":
             await self.runtime.cancel()
         elif event.type == "input_audio_buffer.commit":

@@ -356,6 +356,62 @@ async def open_runtime(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("input_type", "input_rate", "output_type", "output_rate"),
+    [
+        ("audio/pcma", 8000, "audio/pcm", 24000),
+        ("audio/pcmu", 8000, "audio/pcm", 24000),
+        ("audio/pcm", 16000, "audio/pcmu", 8000),
+        ("audio/pcma", 8000, "audio/pcmu", 8000),
+    ],
+)
+async def test_adapter_receives_pcm_when_wire_formats_are_g711(
+    input_type: str, input_rate: int, output_type: str, output_rate: int
+) -> None:
+    adapter_configs: list[SessionConfiguration] = []
+
+    class PcmAdapter(GatedAdapter):
+        async def open(
+            self, session_id: str, config: SessionConfiguration, emit: OutputSink
+        ) -> None:
+            await super().open(session_id, config, emit)
+            adapter_configs.append(config)
+
+        async def update(self, config: SessionConfiguration) -> None:
+            adapter_configs.append(config)
+
+    wire_config: SessionConfiguration = {
+        "audio": {
+            "input": {"format": {"type": input_type, "rate": input_rate}},
+            "output": {"format": {"type": output_type, "rate": output_rate}},
+        }
+    }
+    capabilities = Capabilities(
+        output_sample_rate_hz=24000, output_modalities=("audio",)
+    )
+    async with open_runtime(
+        PcmAdapter([]), capabilities=capabilities, config=wire_config
+    ) as runtime:
+        await runtime.update({"output_modalities": ["audio"]}, "hot_update")
+        assert runtime.config["audio"] == wire_config["audio"]
+        assert (
+            runtime.granted["input_audio_format"]
+            == wire_config["audio"]["input"]["format"]
+        )
+        assert (
+            runtime.granted["output_audio_format"]
+            == wire_config["audio"]["output"]["format"]
+        )
+
+    assert [config["audio"] for config in adapter_configs] == [
+        {
+            "input": {"format": {"type": "audio/pcm", "rate": 16000}},
+            "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+        }
+    ] * 2
+
+
+@pytest.mark.asyncio
 async def test_bridge_controls_pause_resume_fifo_after_inflight_audio_without_losing_pcm() -> (
     None
 ):
