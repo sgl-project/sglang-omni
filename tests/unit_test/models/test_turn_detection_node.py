@@ -676,24 +676,32 @@ def test_factory_loads_only_selected_backend_and_uses_explicit_mini_path(
         "scores",
         "silence_duration_ms",
         "silence_frame_count",
-        "resume_ms",
-        "expect_endpoint",
+        "expected_commit_ms",
     ),
     [
-        pytest.param((0.1, 0.36), 160, 7, 384, True, id="fast-endpoint"),
-        pytest.param((0.1, 0.1), 160, 38, 1376, True, id="maximum-pause"),
-        pytest.param((0.1, 0.8), 160, 6, 352, False, id="resume-in-deadline-frame"),
-        pytest.param((0.8, 0.1), 0, 38, 1376, True, id="zero-candidate-silence"),
+        pytest.param((0.1, 0.36), 160, 7, 384, id="fast-endpoint"),
+        pytest.param((0.1, 0.1, 0.8), 160, 11, 480, id="latest-refresh"),
+        pytest.param((0.1, 0.1), 160, 38, 1376, id="maximum-pause"),
+        pytest.param((0.1, 0.8), 160, 6, None, id="resume-in-deadline-frame"),
+        pytest.param((0.8, 0.1), 0, 38, 1376, id="zero-candidate-silence"),
     ],
 )
 def test_mini_endpoint_policy_is_partition_invariant_and_preserves_pcm_ownership(
     scores: Sequence[float],
     silence_duration_ms: int,
     silence_frame_count: int,
-    resume_ms: int,
-    expect_endpoint: bool,
+    expected_commit_ms: int | None,
 ) -> None:
-    pcm = pcm_frames([True] * 5 + [False] * silence_frame_count + [True] * 5)
+    frame_duration_ms = VAD_FRAME_SAMPLES * 1000 // SAMPLE_RATE_HZ
+    initial_speech_frame_count = 5
+    following_speech_frame_count = 5
+    acoustic_stop_ms = initial_speech_frame_count * frame_duration_ms
+    resume_ms = (initial_speech_frame_count + silence_frame_count) * frame_duration_ms
+    pcm = pcm_frames(
+        [True] * initial_speech_frame_count
+        + [False] * silence_frame_count
+        + [True] * following_speech_frame_count
+    )
     probability_steps = [[score] * 8 for score in scores]
     partition_samples = (
         (len(pcm) // 2,),
@@ -702,14 +710,17 @@ def test_mini_endpoint_policy_is_partition_invariant_and_preserves_pcm_ownership
         (1, 511, 7, 2000, 13),
     )
     expected_boundaries = [(SPEECH_STARTED, 0)]
-    if expect_endpoint:
-        expected_boundaries.extend([(SPEECH_STOPPED, 160), (SPEECH_STARTED, resume_ms)])
+    if expected_commit_ms is not None:
+        expected_boundaries.extend(
+            [(SPEECH_STOPPED, acoustic_stop_ms), (SPEECH_STARTED, resume_ms)]
+        )
     else:
         pass
-    endpoint_sample_index = resume_ms * SAMPLE_RATE_HZ // 1000
 
     for sample_partitions in partition_samples:
-        node, _ = mini_node(probability_steps, silence_duration_ms=silence_duration_ms)
+        node, inference_session = mini_node(
+            probability_steps, silence_duration_ms=silence_duration_ms
+        )
         replay_partitioned_audio(pcm, sample_partitions, node=node, eos=False)
         assert node.boundaries() == expected_boundaries
         assert node.session.is_open
@@ -727,11 +738,24 @@ def test_mini_endpoint_policy_is_partition_invariant_and_preserves_pcm_ownership
             ),
             len(node.outputs),
         )
-        assert b"".join(
+        pcm_before_stop = b"".join(
             chunk.payload
             for chunk in node.outputs[:stop_index]
             if chunk.modality == AUDIO and isinstance(chunk.payload, bytes)
-        ) == (pcm[: endpoint_sample_index * 2] if expect_endpoint else pcm)
+        )
+        if expected_commit_ms is not None:
+            expected_commit_sample = expected_commit_ms * SAMPLE_RATE_HZ // 1000
+            assert pcm_before_stop == pcm[: expected_commit_sample * 2]
+        else:
+            assert pcm_before_stop == pcm
+            assert [
+                float(state.flat[0])
+                for state in inference_session.state_inputs["state_audio"]
+            ] == [0.0, 1.0, 2.0]
+            assert [
+                float(state.flat[0])
+                for state in inference_session.state_inputs["state_cache"]
+            ] == [0.0, 2.0, 4.0]
 
 
 def test_mini_hot_eagerness_uses_the_new_preset_and_mini_threshold() -> None:
@@ -1322,7 +1346,9 @@ def test_interleaved_sessions_have_independent_vad_and_turn_state() -> None:
 def test_interleaved_mini_sessions_share_the_model_without_state_contamination() -> (
     None
 ):
-    inference_session = FakeMiniInferenceSession([[0.1] * 8] * 4)
+    inference_session = FakeMiniInferenceSession(
+        [[score] * 8 for score in (0.1, 0.2, 0.3, 0.4)]
+    )
     mini_model = P99MiniModel(inference_session)
     hooks = TurnDetectionHooks(
         None,
@@ -1362,6 +1388,8 @@ def test_interleaved_mini_sessions_share_the_model_without_state_contamination()
     assert inference_session.audio_inputs[3][0, 0] < 0
     assert first_stream.score_sample_index == 5120
     assert second_stream.score_sample_index == 13120
+    assert first_stream.score == pytest.approx(0.3)
+    assert second_stream.score == pytest.approx(0.4)
 
 
 @pytest.mark.parametrize("entry_point", ["audio-session", "cascade"])
