@@ -49,11 +49,14 @@ from sglang_omni.models.amphionlive.config import (
     AmphionLivePipelineConfig,
 )
 from sglang_omni.models.amphionlive.realtime import (
+    AMPHIONLIVE_MAX_OUTPUT_BYTES,
+    AMPHIONLIVE_MAX_OUTPUT_CHUNKS,
     TALKER_SPEAKING_CONTROL_TYPE,
     AmphionLiveOutputConverter,
     build_session_request,
     create_realtime_deployment,
     decode_reference_wav_to_pcm16,
+    native_terminal_for_reason,
 )
 from sglang_omni.models.amphionlive.spec import (
     AMPHIONLIVE_INSERT_FORMAT,
@@ -77,7 +80,7 @@ from sglang_omni.proto.session import (
     TimedChunk,
 )
 from sglang_omni.serve.openai_api import create_app
-from sglang_omni.serve.realtime.output import ResponseStarted
+from sglang_omni.serve.realtime.output import ResponseFinished, ResponseStarted
 from sglang_omni.serve.realtime.schema import AudioReference, JsonObject
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -615,10 +618,10 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
                             realtime_tool_calls.append(json.loads(transcript))
                         else:
                             realtime_spoken_replies.append(transcript)
-                            if status == "cancelled" and reason == "yield":
+                            if status == "incomplete" and reason == "max_output_tokens":
                                 realtime_yield_reasons.append(reason)
                             else:
-                                pass
+                                assert status == "completed" and reason == "stop"
                     else:
                         pass
             send_realtime_event(websocket, "sglang.input_audio.end")
@@ -1009,6 +1012,106 @@ def test_output_converter_rejects_invalid_payload(
     assert isinstance(events[0], ResponseStarted)
 
 
+@pytest.mark.parametrize(
+    ("raw_reason", "expected_status", "expected_reason"),
+    [
+        ("eos", "completed", "stop"),
+        ("next_reply", "completed", "stop"),
+        ("input_audio_ended", "completed", "stop"),
+        ("stop", "completed", "stop"),
+        (None, "completed", "stop"),
+        ("yield", "incomplete", "max_output_tokens"),
+    ],
+)
+def test_output_converter_maps_terminal_reasons_for_native_oracle(
+    raw_reason: str | None,
+    expected_status: str,
+    expected_reason: str,
+) -> None:
+    assert native_terminal_for_reason(raw_reason) == (expected_status, expected_reason)
+    converter = AmphionLiveOutputConverter()
+    session_identity = SessionIdentity("terminal-reason-session")
+    start_chunk = OutputChunk(
+        session_identity=session_identity,
+        seq=0,
+        input_seq=0,
+        modality="audio",
+        t_start_ms=0.0,
+        duration_ms=float(FRAME_DURATION_MS),
+        payload=scripted_frame_payload(2),
+        format=AMPHIONLIVE_OUTPUT_FORMAT,
+        eos=False,
+    )
+    assert any(isinstance(event, ResponseStarted) for event in converter(start_chunk))
+    terminal_payload = dict(scripted_frame_payload(3))
+    terminal_payload["frame_index"] = 8
+    terminal_payload["tool_calls"] = []
+    terminal_payload["reply_finished"] = True
+    terminal_payload["reply_done_reason"] = raw_reason
+    terminal_payload["reply_text"] = "Hello world"
+    terminal_payload["yield_fired"] = raw_reason == "yield"
+    terminal_chunk = replace(start_chunk, seq=1, input_seq=1, payload=terminal_payload)
+    terminal_events = [
+        event
+        for event in converter(terminal_chunk)
+        if isinstance(event, ResponseFinished)
+    ]
+    assert len(terminal_events) == 1
+    assert terminal_events[0].status == expected_status
+    assert terminal_events[0].reason == expected_reason
+
+
+def test_output_converter_maps_open_response_on_eos_chunk() -> None:
+    converter = AmphionLiveOutputConverter()
+    session_identity = SessionIdentity("eos-chunk-session")
+    open_chunk = OutputChunk(
+        session_identity=session_identity,
+        seq=0,
+        input_seq=0,
+        modality="audio",
+        t_start_ms=0.0,
+        duration_ms=float(FRAME_DURATION_MS),
+        payload=scripted_frame_payload(2),
+        format=AMPHIONLIVE_OUTPUT_FORMAT,
+        eos=False,
+    )
+    list(converter(open_chunk))
+    eos_payload = dict(scripted_frame_payload(3))
+    eos_payload["frame_index"] = 4
+    eos_payload["tool_calls"] = []
+    eos_chunk = replace(open_chunk, seq=1, input_seq=1, payload=eos_payload, eos=True)
+    terminal_events = [
+        event for event in converter(eos_chunk) if isinstance(event, ResponseFinished)
+    ]
+    assert len(terminal_events) == 1
+    assert terminal_events[0].status == "completed"
+    assert terminal_events[0].reason == "stop"
+
+
+def test_create_realtime_deployment_sets_amphionlive_output_budget() -> None:
+    pipeline_config = AmphionLive9BPipelineConfig(
+        model_path="AmphionLive/AmphionLive-1.0-9B",
+        max_sessions=4,
+    )
+    client = ScriptedAmphionLiveClient()
+    default_deployment = create_realtime_deployment(client, pipeline_config)
+    assert (
+        default_deployment.session_limits.max_output_chunks
+        == AMPHIONLIVE_MAX_OUTPUT_CHUNKS
+    )
+    assert (
+        default_deployment.session_limits.max_output_bytes
+        == AMPHIONLIVE_MAX_OUTPUT_BYTES
+    )
+    custom_limits = SessionLimits(
+        max_output_chunks=256, max_output_bytes=8 * 1024 * 1024
+    )
+    custom_deployment = create_realtime_deployment(
+        client, pipeline_config, session_limits=custom_limits
+    )
+    assert custom_deployment.session_limits == custom_limits
+
+
 def load_pcm16_16khz_input(wav_path: Path | None) -> bytes:
     if wav_path is None:
         return b"\x00\x00" * (FRAME_SAMPLES * 25)
@@ -1165,13 +1268,19 @@ def test_live_pipeline_dual_protocol_equivalence() -> None:
                     realtime_text_parts.append(str(event["delta"]))
                 elif event_type == "response.done":
                     response_body = event["response"]
-                    if (
-                        isinstance(response_body, dict)
-                        and response_body.get("status") == "cancelled"
-                        and isinstance(response_body.get("status_details"), dict)
-                        and response_body["status_details"].get("reason") == "yield"
-                    ):
-                        realtime_yield_count += 1
+                    if isinstance(response_body, dict):
+                        status = response_body.get("status")
+                        details = response_body.get("status_details")
+                        reason = (
+                            details.get("reason") if isinstance(details, dict) else None
+                        )
+                        if status == "incomplete" and reason == "max_output_tokens":
+                            realtime_yield_count += 1
+                        else:
+                            assert status == "completed" and reason in (
+                                "stop",
+                                "tool_call",
+                            ), response_body
                     else:
                         pass
                 elif event_type == "sglang.unit.done":

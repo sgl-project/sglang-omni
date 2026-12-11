@@ -67,6 +67,18 @@ VOICE_FILENAME_SUFFIXES: tuple[str, ...] = (
     "_ref",
 )
 TALKER_SPEAKING_CONTROL_TYPE = "amphionlive.talker_speaking"
+AMPHIONLIVE_MAX_OUTPUT_CHUNKS = 1024
+AMPHIONLIVE_MAX_OUTPUT_BYTES = 32 * 1024 * 1024
+NATIVE_TERMINAL_COMPLETED: tuple[ResponseStatus, str] = ("completed", "stop")
+NATIVE_TERMINAL_CUT: tuple[ResponseStatus, str] = ("incomplete", "max_output_tokens")
+
+
+def native_terminal_for_reason(raw_reason: str | None) -> tuple[ResponseStatus, str]:
+    """Map an AmphionLive internal reply done reason to a native realtime terminal."""
+    if raw_reason == "yield":
+        return NATIVE_TERMINAL_CUT
+    else:
+        return NATIVE_TERMINAL_COMPLETED
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -534,9 +546,8 @@ class AmphionLiveOutputConverter:
         events: list[OutputEvent] = []
 
         if frame_output.previous_reply_finished and self.response_id is not None:
-            previous_reason = frame_output.previous_reply_done_reason or "next_reply"
-            previous_status: ResponseStatus = (
-                "cancelled" if previous_reason == "yield" else "completed"
+            previous_status, previous_reason = native_terminal_for_reason(
+                frame_output.previous_reply_done_reason
             )
             events.extend(
                 self.close_response(
@@ -550,10 +561,11 @@ class AmphionLiveOutputConverter:
 
         if frame_output.reply_started:
             if self.response_id is not None:
+                close_status, close_reason = NATIVE_TERMINAL_COMPLETED
                 events.extend(
                     self.close_response(
-                        status="completed",
-                        reason="next_reply",
+                        status=close_status,
+                        reason=close_reason,
                     )
                 )
             else:
@@ -587,17 +599,17 @@ class AmphionLiveOutputConverter:
             events.extend(self.emit_tool_call_events(session_identity, tool_call))
 
         if frame_output.yield_fired and self.response_id is not None:
+            cut_status, cut_reason = NATIVE_TERMINAL_CUT
             events.extend(
                 self.close_response(
-                    status="cancelled",
-                    reason="yield",
+                    status=cut_status,
+                    reason=cut_reason,
                     final_text=frame_output.reply_text,
                 )
             )
         elif frame_output.reply_finished and self.response_id is not None:
-            done_reason = frame_output.reply_done_reason or "stop"
-            done_status: ResponseStatus = (
-                "cancelled" if done_reason == "yield" else "completed"
+            done_status, done_reason = native_terminal_for_reason(
+                frame_output.reply_done_reason
             )
             events.extend(
                 self.close_response(
@@ -610,10 +622,13 @@ class AmphionLiveOutputConverter:
             pass
 
         if output_chunk.eos and self.response_id is not None:
+            eos_status, eos_reason = native_terminal_for_reason(
+                frame_output.reply_done_reason
+            )
             events.extend(
                 self.close_response(
-                    status="completed",
-                    reason="input_audio_ended",
+                    status=eos_status,
+                    reason=eos_reason,
                     final_text=frame_output.reply_text,
                 )
             )
@@ -793,7 +808,14 @@ def create_realtime_deployment(
         )
     else:
         pass
-    resolved_limits = session_limits if session_limits is not None else SessionLimits()
+    resolved_limits = (
+        session_limits
+        if session_limits is not None
+        else SessionLimits(
+            max_output_chunks=AMPHIONLIVE_MAX_OUTPUT_CHUNKS,
+            max_output_bytes=AMPHIONLIVE_MAX_OUTPUT_BYTES,
+        )
+    )
     proxy_client = AmphionLiveControlProxyClient(client)
 
     def create_adapter() -> CoordinatorAdapter:
@@ -830,16 +852,21 @@ def create_realtime_deployment(
 
 
 __all__ = [
+    "AMPHIONLIVE_MAX_OUTPUT_BYTES",
+    "AMPHIONLIVE_MAX_OUTPUT_CHUNKS",
     "AmphionLiveControlProxyClient",
     "AmphionLiveFrameOutput",
     "AmphionLiveOutputConverter",
     "AmphionLiveToolCall",
+    "NATIVE_TERMINAL_COMPLETED",
+    "NATIVE_TERMINAL_CUT",
     "TALKER_SPEAKING_CONTROL_TYPE",
     "TalkerSpeakingFeedbackState",
     "build_session_request",
     "create_realtime_deployment",
     "decode_reference_wav_to_pcm16",
     "discover_packaged_voices",
+    "native_terminal_for_reason",
     "parse_amphionlive_output_chunk",
     "sync_talker_speaking_to_thinker",
 ]
