@@ -5,6 +5,7 @@ first unit, the streaming Mimi encoder and the streaming Mimi decoder."""
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -175,26 +176,43 @@ class Code2WavHooks(BatchedSessionHooks):
         self.decode_slots = decode_slots
         self.relays_agent_frames = relays_agent_frames
         self.states: dict[SessionIdentity, Code2WavState] = {}
+        device = decode_slots.codec.device
+        # Note (Junnan Li): A read-back on the LM's stream would wait for the LM steps
+        # queued on it.
+        self.decode_stream: torch.cuda.Stream | None = None
+        if device.type == "cuda":
+            self.decode_stream = torch.cuda.Stream(device=device)
+            self.decode_stream.wait_stream(torch.cuda.current_stream(device))
+        else:
+            pass
+
+    def decode_context(self) -> AbstractContextManager[None]:
+        if self.decode_stream is None:
+            return nullcontext()
+        else:
+            return torch.cuda.stream(self.decode_stream)
 
     @torch.inference_mode()
     def warm_up_serving_thread(self) -> None:
         """Decode silence as a session's units arrive, on a slot freed again, so the
         codec's first use on the serving thread happens before the first session."""
-        slot_index = self.decode_slots.acquire()
-        silence = torch.tensor(
-            SILENCE_CODES, dtype=torch.long, device=self.decode_slots.codec.device
-        )
-        for num_frames in FRAMES_PER_UNIT:
-            self.decode_slots.decode_step(
-                silence.repeat(num_frames, 1).T[None], [slot_index]
+        with self.decode_context():
+            slot_index = self.decode_slots.acquire()
+            silence = torch.tensor(
+                SILENCE_CODES, dtype=torch.long, device=self.decode_slots.codec.device
             )
-        self.decode_slots.release(slot_index)
+            for num_frames in FRAMES_PER_UNIT:
+                self.decode_slots.decode_step(
+                    silence.repeat(num_frames, 1).T[None], [slot_index]
+                )
+            self.decode_slots.release(slot_index)
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         # Note (Junnan Li): The stage opens at most as many sessions as it has slots.
-        self.states[session_identity] = Code2WavState(
-            slot_index=self.decode_slots.acquire()
-        )
+        with self.decode_context():
+            self.states[session_identity] = Code2WavState(
+                slot_index=self.decode_slots.acquire()
+            )
 
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
         units = [PersonaPlexState.from_dict(append.payload.data) for append in appends]
@@ -206,32 +224,35 @@ class Code2WavHooks(BatchedSessionHooks):
                 rows_by_width[unit.codes.shape[0]].append(index)
             else:
                 pass
-        for indices in rows_by_width.values():
-            codes_BKF = torch.stack([units[index].codes.T for index in indices])
-            waveform = self.decode_slots.decode_step(
-                codes_BKF.to(device=self.decode_slots.codec.device),
-                [
-                    self.states[appends[index].context.session_identity].slot_index
-                    for index in indices
-                ],
-            )
-            for samples, index in zip(
-                pcm16_samples(waveform[:, 0]), indices, strict=True
-            ):
-                pcm[index] = samples.tobytes()
-            if self.relays_agent_frames:
-                energies = (
-                    (
-                        waveform[:, 0].float().view(len(indices), -1, SAMPLES_PER_FRAME)
-                        ** 2
-                    )
-                    .sum(dim=-1)
-                    .tolist()
+        with self.decode_context():
+            for indices in rows_by_width.values():
+                codes_BKF = torch.stack([units[index].codes.T for index in indices])
+                waveform = self.decode_slots.decode_step(
+                    codes_BKF.to(device=self.decode_slots.codec.device),
+                    [
+                        self.states[appends[index].context.session_identity].slot_index
+                        for index in indices
+                    ],
                 )
-                for row, index in enumerate(indices):
-                    audio_energies[index] = energies[row]
-            else:
-                pass
+                for samples, index in zip(
+                    pcm16_samples(waveform[:, 0]), indices, strict=True
+                ):
+                    pcm[index] = samples.tobytes()
+                if self.relays_agent_frames:
+                    energies = (
+                        (
+                            waveform[:, 0]
+                            .float()
+                            .view(len(indices), -1, SAMPLES_PER_FRAME)
+                            ** 2
+                        )
+                        .sum(dim=-1)
+                        .tolist()
+                    )
+                    for row, index in enumerate(indices):
+                        audio_energies[index] = energies[row]
+                else:
+                    pass
         for append, unit, unit_pcm, energies in zip(
             appends, units, pcm, audio_energies, strict=True
         ):

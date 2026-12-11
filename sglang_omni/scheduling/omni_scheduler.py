@@ -112,6 +112,7 @@ from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.session import (
     LM_STEP_MS_KEY,
     NS_PER_MS,
+    SESSION_METADATA_KEY,
     Cohort,
     find_session_operation,
 )
@@ -408,6 +409,7 @@ class OmniScheduler(Generic[RequestDataT]):
     is_on_tick_grid: bool = False
     # Note (Junnan Li): An average, so one slow step does not move the grid.
     lm_step_ms: float | None = None
+    step_unit_results: list[OutgoingMessage] | None = None
     scheduler_thread_id: int | None = None
     previous_pending_decode: PendingDecode | None = None
     async_decode_resolve_before_prefill: bool = False
@@ -3327,7 +3329,18 @@ class OmniScheduler(Generic[RequestDataT]):
             self.hold_verify_token_logprobs(batch, result)
         else:
             pass
-        _Upstream.process_batch_result(self, batch, result)
+        # Note (Junnan Li): Only a stage on the unit grid runs a step's results as one
+        # cohort; off the grid each result goes out as it is made.
+        if self.is_on_tick_grid:
+            step_unit_results: list[OutgoingMessage] = []
+            self.step_unit_results = step_unit_results
+            try:
+                _Upstream.process_batch_result(self, batch, result)
+            finally:
+                self.step_unit_results = None
+                self.put_step_unit_results(batch, step_unit_results)
+        else:
+            _Upstream.process_batch_result(self, batch, result)
         # note (Richard Wang): cache prompt before blocking tail inserts
         for req in batch.reqs:
             if req.output_ids and getattr(
@@ -3336,6 +3349,35 @@ class OmniScheduler(Generic[RequestDataT]):
                 req.skip_radix_cache_insert = True
             else:
                 pass
+
+    def put_step_unit_results(
+        self, batch: ScheduleBatch, unit_results: list[OutgoingMessage]
+    ) -> None:
+        """Sends a step's session unit results on together, as the cohort the next
+        stage runs in one batch."""
+        if self.lm_step_ms is None:
+            pass
+        else:
+            # Note (Junnan Li): The next step's results are a step away, so a late
+            # result of this step is not waited for any longer than that.
+            cohort = Cohort(
+                index=batch.forward_iter,
+                size=len(unit_results),
+                due_ns=time.monotonic_ns() + round(self.lm_step_ms * NS_PER_MS),
+            ).to_dict()
+            for message in unit_results:
+                metadata = message.data.request.metadata
+                message.data.request = replace(
+                    message.data.request,
+                    metadata={
+                        **metadata,
+                        SESSION_METADATA_KEY: {
+                            **metadata[SESSION_METADATA_KEY],
+                            "tick": cohort,
+                        },
+                    },
+                )
+        put_messages(self.outbox, unit_results)
 
     def stamp_batch_launch(self, batch) -> None:
         """Mirror upstream per-forward bookkeeping for custom runner paths."""
@@ -3820,16 +3862,20 @@ class OmniScheduler(Generic[RequestDataT]):
                 pass
             return
         for request_id, result in results:
-            if result is not None:
-                self.outbox.put(
-                    OutgoingMessage(
-                        request_id=request_id,
-                        type="result",
-                        data=self.with_step_cost(result),
-                    )
-                )
-            else:
+            if result is None:
                 pass
+            else:
+                message = OutgoingMessage(
+                    request_id=request_id,
+                    type="result",
+                    data=self.with_step_cost(result),
+                )
+                # Note (Junnan Li): Outside a step's results there is no step to send
+                # the unit with.
+                if self.step_unit_results is None:
+                    self.outbox.put(message)
+                else:
+                    self.step_unit_results.append(message)
         if req.finished():
             error = ValueError(f"session request finished: {req.finished_reason}")
             for request_id in bridge.end_stepped(session):

@@ -24,6 +24,9 @@ from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.session import SessionAppend, SessionContext
 
 CALL = SessionIdentity("call")
+# Note (Junnan Li): Long enough that a decode waiting for it is told from one that
+# does not.
+CUDA_FORWARD_DELAY_CYCLES = 2_000_000_000
 PROMPT_IDS = [11, 12, 13]
 
 
@@ -232,3 +235,47 @@ def test_warm_up_runs_both_codecs_and_opens_no_call(random_codec):
     decode.warm_up_serving_thread()
     assert encode.states == {} and decode.states == {}
     assert decode.decode_slots.active_slot_count == 0
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_code2wav_does_not_wait_for_an_unrelated_forward(random_codec):
+    codec = random_codec.cuda()
+    codes = torch.randint(0, 2048, (2, 8), generator=torch.Generator().manual_seed(42))
+
+    def decode_call(forward_pending: bool) -> bytes:
+        hooks = open_hooks(Code2WavHooks(decode_slots(codec, 1)))
+        pcm = b""
+        for index in range(len(codes)):
+            emitted: list[TimedChunk] = []
+            torch.cuda.synchronize()
+            unrelated_done = torch.cuda.Event()
+            if forward_pending:
+                torch.cuda._sleep(CUDA_FORWARD_DELAY_CYCLES)  # noqa: leading-underscore
+            else:
+                pass
+            unrelated_done.record()
+            hooks.append_batch(
+                [
+                    SessionAppend(
+                        chunk=unit(index),
+                        payload=payload(
+                            PersonaPlexState(codes=codes[index : index + 1])
+                        ),
+                        context=context(emitted),
+                    )
+                ]
+            )
+            if forward_pending:
+                assert not unrelated_done.query(), "Code2wav waited for the forward"
+            else:
+                pass
+            unrelated_done.synchronize()
+            pcm += emitted[0].payload["pcm"]
+        hooks.close(CALL)
+        return pcm
+
+    # Note (Junnan Li): The quiet call runs first so the codec's first-use setup is
+    # done before a forward is pending.
+    quiet = decode_call(forward_pending=False)
+    assert decode_call(forward_pending=True) == quiet
