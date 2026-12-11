@@ -24,6 +24,11 @@ from sglang_omni.config.session_audio import (
     StageGroup,
     validate_fused_endpoint_graph,
 )
+from sglang_omni.models.flashhead.node import (
+    FLASHHEAD_STAGE,
+    FlashHeadStageConfig,
+    flashhead_stage,
+)
 from sglang_omni.models.musetalk.node import (
     SPEECH_VIDEO_STAGE,
     SpeechVideoStageConfig,
@@ -33,6 +38,7 @@ from sglang_omni.models.nemotron3_5_asr.config import (
     Nemotron3_5ASRPipelineConfig,
     Nemotron3_5ASRStageConfig,
 )
+from sglang_omni.models.speech_video_common.node import ChunkRendererStageConfig
 from sglang_omni.models.streaming_cascade.base import ComponentConfig
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.models.streaming_cascade.dialog import DialogConfig
@@ -679,11 +685,13 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             NEMOTRON_ASR_MODEL_PATH,
         ),
         StageGroup(lambda: [speech_video_stage()], None, None),
+        StageGroup(lambda: [flashhead_stage()], None, None),
     )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         **AudioSessionPipelineConfig.stage_config_types,
         **Nemotron3_5ASRPipelineConfig.stage_config_types,
         SPEECH_VIDEO_STAGE: SpeechVideoStageConfig,
+        FLASHHEAD_STAGE: FlashHeadStageConfig,
     }
     timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     max_sessions: int = Field(default=NODE_STAGE_MAX_OPEN_SESSIONS, ge=1)
@@ -792,9 +800,24 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                     if isinstance(entry, SessionControlEdgeConfig)
                 ),
             )
+        reply_owners = [
+            name
+            for name, node in self.session_nodes.items()
+            if node.kind and COMPONENTS.kind(node.kind).opens_turns
+        ]
+        reply_owner = (
+            reply_owners[0]
+            if len(reply_owners) == 1
+            and any(
+                AUDIO_FORMATS & set(formats)
+                for formats in self.session_publish.values()
+            )
+            else None
+        )
         return SessionGraph(
             shared_timeline=True,
             nodes=nodes,
+            reply_owner=reply_owner,
             publish={
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
@@ -840,7 +863,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             }
         elif stage_name in {VAD_STAGE, TURN_DETECTION_STAGE}:
             return {"max_open_sessions": self.max_sessions}
-        elif stage_name == SPEECH_VIDEO_STAGE:
+        elif isinstance(self.stage_named(stage_name), ChunkRendererStageConfig):
             return {
                 "max_output_lead_ms": self.max_output_lead_ms,
             }
@@ -852,10 +875,13 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
     ) -> SessionPorts | None:
         if node.kind is not None:
             return self.component_graph().ports(self.unit_ms)
-        elif node.stages[0] == SPEECH_VIDEO_STAGE:
-            return self.stage_named(SPEECH_VIDEO_STAGE).session_ports()
         else:
-            return super().node_ports(name, node)
+            # note (ratish): A stage that renders a reply's picture is known by its config's type, so a model that adds one changes no branch here.
+            stage = self.stage_named(node.stages[0])
+            if isinstance(stage, ChunkRendererStageConfig):
+                return stage.session_ports()
+            else:
+                return super().node_ports(name, node)
 
 
 EntryClass = StreamingCascadePipelineConfig

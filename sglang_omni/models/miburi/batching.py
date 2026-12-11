@@ -284,7 +284,7 @@ class GestureBatch:
         device_module = torch.get_device_module(device)
         capture_stream = device_module.Stream(device=device)
         graph_pool = graph_backend.graph_pool_handle()
-        with device_module.device(device), current_platform.graph_capture_attention():
+        with device_module.device(device):
             capture_stream.wait_stream(device_module.current_stream(device))
             # Note (Junnan Li): Largest batch first, so smaller graphs reuse its blocks from the shared pool.
             for batch_size in range(self.max_open_sessions, 0, -1):
