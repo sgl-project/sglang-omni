@@ -19,7 +19,7 @@ from itertools import groupby
 import torch
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.utils.common import async_h2d, async_h2d_stack
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -71,6 +71,12 @@ class PersonaPlexFrameBatch:
 
 class PersonaPlexModelRunner(ModelRunner):
     depformer_cuda_graph: DepformerCudaGraphRunner | None = None
+    # Note (Junnan Li): A batch that lacks only each request's next row is a decode step
+    # in all but name.
+    live_rows_as_decode: bool = False
+    # Note (Junnan Li): A session's later units append caller rows to the host timeline,
+    # so a step of such requests carries them to the device in one copy.
+    steady_units_as_decode: bool = False
 
     def sample_before_post_prefill(
         self,
@@ -444,18 +450,33 @@ class PersonaPlexModelRunner(ModelRunner):
             live_embeds = model.embed_rows(rows).to(model.fusion_buffer.dtype)
         else:
             live_embeds = None
-        if len(live_pieces) == len(pieces):
-            input_embeds = live_embeds
+        if len(live_pieces) == len(pieces) and self.live_rows_as_decode:
+            model.fusion_buffer[: len(pieces)] = live_embeds
+            forward_batch.forward_mode = ForwardMode.DECODE
         else:
-            for row, index in enumerate(live_pieces):
-                pieces[index] = live_embeds[row : row + 1]
-            input_embeds = torch.cat(pieces, dim=0)
-        attach_omni_prefill_inputs(
-            forward_batch,
-            OmniPrefillInputs(
-                input_embeds=input_embeds, input_embeds_are_projected=True
-            ),
-        )
+            if len(live_pieces) == len(pieces):
+                input_embeds = live_embeds
+            else:
+                for row, index in enumerate(live_pieces):
+                    pieces[index] = live_embeds[row : row + 1]
+                input_embeds = torch.cat(pieces, dim=0)
+            attach_omni_prefill_inputs(
+                forward_batch,
+                OmniPrefillInputs(
+                    input_embeds=input_embeds, input_embeds_are_projected=True
+                ),
+            )
+
+    def cleanup_prefill(
+        self,
+        forward_batch: ForwardBatch,
+        schedule_batch: ScheduleBatch,
+        requests: list[SchedulerRequest],
+    ) -> None:
+        if forward_batch.forward_mode.is_decode():
+            forward_batch.forward_mode = ForwardMode.EXTEND
+        else:
+            pass
 
     def post_prefill(
         self,
@@ -482,22 +503,51 @@ class PersonaPlexModelRunner(ModelRunner):
         is_lookahead: bool = False,
     ) -> None:
         model = self.model
-        rows = []
-        for request in requests:
-            data = request.data
-            timeline = self.request_timeline(data)
-            feedback = self.decode_feedback(data)
-            position = timeline.input_position(feedback.launched_frames)
-            row = torch.empty(NUM_STREAMS, dtype=torch.long, device=self.model_device)
-            assert feedback.text_token is not None
-            row[0] = feedback.text_token
-            row[AGENT_STREAM_OFFSET:USER_STREAM_OFFSET] = feedback.agent_row
-            row[USER_STREAM_OFFSET:] = feedback.user_rows[position]
-            rows.append(row)
-        batch = len(rows)
-        model.fusion_buffer[:batch] = model.embed_rows(torch.stack(rows)).to(
-            model.fusion_buffer.dtype
-        )
+        if self.steady_units_as_decode:
+            feedbacks = []
+            user_rows = []
+            for request in requests:
+                data = request.data
+                timeline = self.request_timeline(data)
+                feedback = data.talker_model_inputs["decode_feedback"]
+                feedbacks.append(feedback)
+                user_rows.append(
+                    timeline.user_rows[
+                        timeline.input_position(feedback.launched_frames)
+                    ]
+                )
+            rows = torch.empty(
+                len(requests), NUM_STREAMS, dtype=torch.long, device=self.model_device
+            )
+            rows[:, 0] = torch.stack([feedback.text_token for feedback in feedbacks])
+            rows[:, AGENT_STREAM_OFFSET:USER_STREAM_OFFSET] = torch.stack(
+                [feedback.agent_row for feedback in feedbacks]
+            )
+            rows[:, USER_STREAM_OFFSET:] = async_h2d_stack(
+                user_rows, device=self.model_device
+            )
+            model.fusion_buffer[: len(requests)] = model.embed_rows(rows).to(
+                model.fusion_buffer.dtype
+            )
+        else:
+            rows = []
+            for request in requests:
+                data = request.data
+                timeline = self.request_timeline(data)
+                feedback = self.decode_feedback(data)
+                position = timeline.input_position(feedback.launched_frames)
+                row = torch.empty(
+                    NUM_STREAMS, dtype=torch.long, device=self.model_device
+                )
+                assert feedback.text_token is not None
+                row[0] = feedback.text_token
+                row[AGENT_STREAM_OFFSET:USER_STREAM_OFFSET] = feedback.agent_row
+                row[USER_STREAM_OFFSET:] = feedback.user_rows[position]
+                rows.append(row)
+            batch = len(rows)
+            model.fusion_buffer[:batch] = model.embed_rows(torch.stack(rows)).to(
+                model.fusion_buffer.dtype
+            )
 
     def post_decode(
         self,

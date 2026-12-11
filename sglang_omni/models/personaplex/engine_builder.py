@@ -238,18 +238,34 @@ class PersonaPlexSessionEngineBuilder(PersonaPlexEngineBuilder):
         )
         self.tokenizer = tokenizer
 
+    def make_model_runner(
+        self,
+        model_worker: ModelWorker,
+        output_proc: SGLangOutputProcessor,
+    ) -> PersonaPlexModelRunner:
+        runner = super().make_model_runner(model_worker, output_proc)
+        runner.live_rows_as_decode = True
+        runner.steady_units_as_decode = True
+        return runner
+
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         return {
             **super().generation_defaults(dtype=dtype),
             "enable_streaming_session": True,
         }
 
-    def extra_scheduler_kwargs(self) -> dict[str, PersonaPlexSessionAdapter]:
+    def extra_scheduler_kwargs(self) -> dict[str, PersonaPlexSessionAdapter | bool]:
         # Note (wilsonzheng0327): The shim config's vocabulary is TEXT_CARD.
         return {
             "session_adapter": PersonaPlexSessionAdapter(
                 vocab_size=TEXT_CARD,
                 context_length=self.context_length,
                 tokenizer=self.tokenizer,
-            )
+            ),
+            # Note (Junnan Li): A unit adds one or two positions to its session, so the
+            # session stays one request and its units run as decode steps.
+            "steady_session_units_as_decode": True,
+            # Note (Junnan Li): A new prompt in the batch would make it an extend, which
+            # cannot replay the decode graph.
+            "separate_session_openings": True,
         }
