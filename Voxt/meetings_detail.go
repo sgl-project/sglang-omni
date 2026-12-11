@@ -178,7 +178,7 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 		})
 	}, func() {
 		if state.SpeakerHelp {
-			ui.Text(c, i18n.T("Download MOSS-Transcribe-Diarize on the Speech models page to label the other side as Speaker 1–4.")).TextColor(tok(t).Text3).Selectable()
+			ui.Text(c, i18n.T("Download MOSS-Transcribe-Diarize on the Speech models page to label speakers in meetings.")).TextColor(tok(t).Text3).Selectable()
 			ui.Row(c).Children(func() {
 				if ui.Button(c.Key("mt-open-speakers"), i18n.T("Open Speech models")).Clicked() {
 					actions.openMeetingSpeechModels()
