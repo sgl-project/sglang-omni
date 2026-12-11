@@ -37,7 +37,7 @@ from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from types import FrameType
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
 import httpx
 import uvicorn
@@ -611,6 +611,12 @@ async def send_warmup_requests(
     return True
 
 
+class ServerReadyCallback(Protocol):
+    """Callback invoked when the server transitions to ready."""
+
+    def __call__(self) -> None: ...
+
+
 async def warm_up_server(
     server: PipelineUvicornServer,
     app: FastAPI,
@@ -622,6 +628,7 @@ async def warm_up_server(
     ],
     timeout_s: float,
     realtime_warmup: Callable[[float], Awaitable[None]] | None = None,
+    on_server_ready: ServerReadyCallback | None = None,
 ) -> None:
     """Mark the server up once its warmup requests have crossed every stage.
 
@@ -635,6 +642,10 @@ async def warm_up_server(
         await asyncio.sleep(SERVER_START_POLL_S)
     if not requests and realtime_warmup is None:
         app.state.server_status = ServerStatus.UP
+        if on_server_ready is not None:
+            on_server_ready()
+        else:
+            pass
         await freeze_serving_gc(server, coordinator)
         return
     else:
@@ -678,6 +689,10 @@ async def warm_up_server(
     # it runs before the server is up, as the freeze would keep them for good.
     gc.collect()
     app.state.server_status = ServerStatus.UP
+    if on_server_ready is not None:
+        on_server_ready()
+    else:
+        pass
     await freeze_serving_gc(server, coordinator)
     realtime_note = "" if realtime_warmup is None else " and a realtime session"
     logger.info(
@@ -745,13 +760,18 @@ async def run_server(
     else:
         pass
 
+    server_start_seconds = time.monotonic()
     async with ServiceProcesses(
         pipeline_config.services,
         service_startup_policy=pipeline_config.service_startup_policy,
     ) as services:
+        pipeline_start_seconds = time.monotonic()
+        services_elapsed_seconds = pipeline_start_seconds - server_start_seconds
         mp_runner = MultiProcessPipelineRunner(pipeline_config)
         startup_timeout = float(os.environ.get("SGLANG_OMNI_STARTUP_TIMEOUT", "600"))
         await mp_runner.start(timeout=startup_timeout)
+        http_setup_start_seconds = time.monotonic()
+        pipeline_elapsed_seconds = http_setup_start_seconds - pipeline_start_seconds
         coordinator = mp_runner.coordinator
 
         # Plans are resolved once inside ``mp_runner.start()`` (which applies
@@ -770,9 +790,8 @@ async def run_server(
         )
         log_model_capabilities(pipeline_config)
         logger.info(
-            "Pipeline '%s' started (%d GPU(s))",
-            pipeline_config.name,
-            len(gpu_ids),
+            f"Pipeline {pipeline_config.name!r} started ({len(gpu_ids)} GPU(s)) "
+            f"in {pipeline_elapsed_seconds:.2f} s"
         )
 
         try:
@@ -808,9 +827,10 @@ async def run_server(
                     pass
             else:
                 realtime_deployment = None
+            resolved_model_name = model_name or pipeline_config.name
             app = create_app(
                 client,
-                model_name=model_name or pipeline_config.name,
+                model_name=resolved_model_name,
                 supports_image_api=pipeline_config.supports_image_api,
                 image_decode_mode=pipeline_config.image_decode_mode(),
                 image_decode_steps=pipeline_config.image_decode_steps(),
@@ -893,6 +913,20 @@ async def run_server(
             else:
                 loopback_host = host
             base_url = NetworkAddress(loopback_host, port).to_url()
+
+            def log_server_ready() -> None:
+                ready_seconds = time.monotonic()
+                ready_elapsed_seconds = ready_seconds - server_start_seconds
+                http_setup_and_warmup_elapsed_seconds = (
+                    ready_seconds - http_setup_start_seconds
+                )
+                logger.info(
+                    f"Server ready for {resolved_model_name!r} in {ready_elapsed_seconds:.2f} s "
+                    f"(services={services_elapsed_seconds:.2f} s, "
+                    f"pipeline={pipeline_elapsed_seconds:.2f} s, "
+                    f"http_setup_and_warmup={http_setup_and_warmup_elapsed_seconds:.2f} s)"
+                )
+
             warmup_task = asyncio.create_task(
                 warm_up_server(
                     server,
@@ -908,6 +942,7 @@ async def run_server(
                         if skip_server_warmup or realtime_deployment is None
                         else realtime_deployment.warmup
                     ),
+                    on_server_ready=log_server_ready,
                 )
             )
             try:

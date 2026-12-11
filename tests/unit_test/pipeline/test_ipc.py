@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import logging
 import signal
 import threading
+import time
 import weakref
 from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
@@ -937,7 +939,17 @@ async def test_launcher_sends_one_warmup_request_per_replica_of_the_most_replica
         requests: list[ChatCompletionRequest],
         timeout_s: float,
         realtime_warmup: Callable[[float], Awaitable[None]] | None,
+        on_server_ready: launcher.ServerReadyCallback | None = None,
     ) -> Coroutine[None, None, None]:
+        del (
+            server,
+            app,
+            coordinator,
+            base_url,
+            timeout_s,
+            realtime_warmup,
+            on_server_ready,
+        )
         warmup_requests.append(requests)
         return asyncio.sleep(0)
 
@@ -980,7 +992,17 @@ async def test_launcher_warms_up_through_the_bind_host_or_loopback_for_a_wildcar
         requests: list[ChatCompletionRequest],
         timeout_s: float,
         realtime_warmup: Callable[[float], Awaitable[None]] | None,
+        on_server_ready: launcher.ServerReadyCallback | None = None,
     ) -> Coroutine[None, None, None]:
+        del (
+            server,
+            app,
+            coordinator,
+            requests,
+            timeout_s,
+            realtime_warmup,
+            on_server_ready,
+        )
         warmup_base_urls.append(base_url)
         return asyncio.sleep(0)
 
@@ -1654,3 +1676,169 @@ def test_launcher_cleans_up_before_passing_on_sigterm(
         assert "RuntimeError: stop failed" in error_text
     else:
         pass
+
+
+@pytest.mark.parametrize("skip_warmup", [True, False])
+@pytest.mark.asyncio
+async def test_launcher_logs_pipeline_and_server_ready_phase_timings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    skip_warmup: bool,
+) -> None:
+    config = make_config(tmp_path)
+    posted: list[ChatCompletionRequest] = []
+    if not skip_warmup:
+        monkeypatch.setattr(
+            PipelineConfig,
+            "server_warmup_request_factory",
+            f"{__name__}.build_test_warmup_request",
+        )
+    else:
+        pass
+
+    current_seconds = [100.0]
+    ready_logged = asyncio.Event()
+    freeze_finished = asyncio.Event()
+    created_apps: list[FastAPI] = []
+    ready_statuses_at_freeze: list[ServerStatus] = []
+
+    class ReadyLogWatcher(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if "Server ready for " in record.getMessage():
+                ready_logged.set()
+            else:
+                pass
+
+    class FakeServices:
+        def __init__(self, services, service_startup_policy="sequential") -> None:
+            del services, service_startup_policy
+            self.startup_elapsed_seconds = 0.0
+
+        async def __aenter__(self) -> FakeServices:
+            current_seconds[0] += 12.0
+            self.startup_elapsed_seconds = 12.0
+            return self
+
+        async def __aexit__(self, *exc_info: object) -> None:
+            del exc_info
+
+        async def watch(self) -> None:
+            await asyncio.Future()
+
+    class TimedRunner:
+        def __init__(self, pipeline_config: PipelineConfig) -> None:
+            del pipeline_config
+            self.coordinator = StubCoordinator()
+            self.stage_control_endpoints = {}
+            self.stage_http_routes = []
+            self.prep = SimpleNamespace(
+                placement_plan=SimpleNamespace(gpus={}),
+                process_plan=SimpleNamespace(groups=(), tp_stage_to_processes={}),
+                logical_process_plan=SimpleNamespace(
+                    processes=(SimpleNamespace(num_replicas=1),)
+                ),
+            )
+
+        async def start(self, timeout: float) -> None:
+            del timeout
+            current_seconds[0] += 5.0
+
+        async def stop(self) -> None:
+            pass
+
+        async def wait_failed(self) -> None:
+            await asyncio.Future()
+
+    class FakeProfilerControl:
+        def __init__(self, stage_control_endpoints: dict[str, str]) -> None:
+            del stage_control_endpoints
+
+    def fake_monotonic() -> float:
+        return current_seconds[0]
+
+    original_create_app = launcher.create_app
+
+    def timed_create_app(*args: object, **kwargs: object) -> FastAPI:
+        current_seconds[0] += 1.25
+        app_instance = original_create_app(*args, **kwargs)
+        created_apps.append(app_instance)
+        return app_instance
+
+    async def timed_freeze_serving_gc(
+        server_instance: object, coordinator_instance: object
+    ) -> None:
+        del server_instance, coordinator_instance
+        ready_statuses_at_freeze.append(created_apps[0].state.server_status)
+        assert (
+            ready_logged.is_set()
+        ), "Server ready log must happen at ServerStatus.UP before freeze_serving_gc"
+        current_seconds[0] += 4.0
+        freeze_finished.set()
+
+    if not skip_warmup:
+
+        def timed_warmup_respond(request: httpx.Request) -> httpx.Response:
+            posted.append(ChatCompletionRequest.model_validate_json(request.content))
+            current_seconds[0] += 3.5
+            return httpx.Response(200)
+
+        route_warmup_to(monkeypatch, httpx.MockTransport(timed_warmup_respond))
+    else:
+        pass
+
+    async def fake_serve(self_server: uvicorn.Server, sockets=None) -> None:
+        del sockets
+        self_server.started = True
+        await asyncio.wait_for(freeze_finished.wait(), timeout=5.0)
+
+    monkeypatch.setattr(
+        launcher,
+        "time",
+        SimpleNamespace(
+            monotonic=fake_monotonic,
+            perf_counter=time.perf_counter,
+            strftime=time.strftime,
+        ),
+    )
+    monkeypatch.setattr(launcher, "ServiceProcesses", FakeServices)
+    monkeypatch.setattr(launcher, "MultiProcessPipelineRunner", TimedRunner)
+    monkeypatch.setattr(launcher, "ProfilerControlClient", FakeProfilerControl)
+    monkeypatch.setattr(launcher, "create_app", timed_create_app)
+    monkeypatch.setattr(launcher, "find_available_port", lambda host, port: port)
+    monkeypatch.setattr(launcher, "freeze_serving_gc", timed_freeze_serving_gc)
+    monkeypatch.setattr(launcher.uvicorn.Server, "_serve", fake_serve)
+
+    watcher = ReadyLogWatcher()
+    launcher.logger.addHandler(watcher)
+    caplog.set_level("INFO", logger=launcher.__name__)
+    try:
+        async with asyncio.timeout(5):
+            await launcher.run_server(
+                config,
+                host="127.0.0.1",
+                port=8000,
+                skip_server_warmup=skip_warmup,
+            )
+    finally:
+        launcher.logger.removeHandler(watcher)
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        f"Pipeline {config.name!r} started (0 GPU(s)) in 5.00 s" in message
+        for message in messages
+    ), f"expected pipeline duration log in {messages}"
+    assert ready_statuses_at_freeze == [ServerStatus.UP]
+    expected_http_setup_and_warmup = 1.25 + (0.0 if skip_warmup else 3.5)
+    expected_total = 17.0 + expected_http_setup_and_warmup
+    expected_ready = (
+        f"Server ready for {config.name!r} in {expected_total:.2f} s "
+        f"(services=12.00 s, pipeline=5.00 s, "
+        f"http_setup_and_warmup={expected_http_setup_and_warmup:.2f} s)"
+    )
+    assert len(posted) == (
+        0 if skip_warmup else 1
+    ), "warmup request runs only when warmup is enabled"
+    assert any(
+        expected_ready in message for message in messages
+    ), f"expected {expected_ready!r} in {messages}"

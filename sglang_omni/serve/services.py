@@ -9,6 +9,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from typing import Literal
 
 from sglang_omni.config.schema import ServiceConfig
@@ -32,6 +33,16 @@ def is_serving(port: int) -> bool:
         return False
 
 
+@dataclass(frozen=True, kw_only=True)
+class ServiceStartupTiming:
+    """Recorded startup outcome and duration for one external service."""
+
+    name: str
+    port: int
+    status: Literal["started", "reused"]
+    elapsed_seconds: float
+
+
 class ServiceProcesses:
     """A pipeline's services, started by policy and stopped together."""
 
@@ -44,13 +55,17 @@ class ServiceProcesses:
         self.service_startup_policy = service_startup_policy
         self.started: list[tuple[ServiceConfig, subprocess.Popen[bytes]]] = []
         self.ready_processes: set[subprocess.Popen[bytes]] = set()
+        self.startup_timings: dict[str, ServiceStartupTiming] = {}
+        self.startup_elapsed_seconds: float = 0.0
 
     async def __aenter__(self) -> "ServiceProcesses":
         if not self.services:
+            self.startup_elapsed_seconds = 0.0
             return self
         else:
             pass
 
+        startup_start_seconds = time.monotonic()
         dependencies = self.startup_dependencies()
         tasks: list[asyncio.Task[None]] = []
         for service_index, service in enumerate(self.services):
@@ -77,6 +92,25 @@ class ServiceProcesses:
             else:
                 pass
             self.check_ready_processes()
+            self.startup_elapsed_seconds = time.monotonic() - startup_start_seconds
+            summary_parts: list[str] = []
+            for service in self.services:
+                timing = self.startup_timings.get(service.name)
+                if timing is not None:
+                    suffix = " (reused)" if timing.status == "reused" else ""
+                    summary_parts.append(
+                        f"{timing.name}={timing.elapsed_seconds:.2f} s{suffix}"
+                    )
+                else:
+                    pass
+            if summary_parts:
+                breakdown = ", ".join(summary_parts)
+                logger.info(
+                    f"services startup summary (policy={self.service_startup_policy}, "
+                    f"total={self.startup_elapsed_seconds:.2f} s): {breakdown}"
+                )
+            else:
+                pass
             return self
         except BaseException:
             for task in tasks:
@@ -186,8 +220,19 @@ class ServiceProcesses:
         await self.stop()
 
     async def start(self, service: ServiceConfig) -> None:
+        service_start_seconds = time.monotonic()
         if await asyncio.to_thread(is_serving, service.port):
-            logger.info("service %r already serving on :%d", service.name, service.port)
+            elapsed_seconds = time.monotonic() - service_start_seconds
+            self.startup_timings[service.name] = ServiceStartupTiming(
+                name=service.name,
+                port=service.port,
+                status="reused",
+                elapsed_seconds=elapsed_seconds,
+            )
+            logger.info(
+                f"service {service.name!r} already serving on :{service.port} "
+                f"in {elapsed_seconds:.2f} s"
+            )
             return
         else:
             pass
@@ -221,7 +266,17 @@ class ServiceProcesses:
             else:
                 await asyncio.sleep(POLL_INTERVAL_S)
         self.ready_processes.add(process)
-        logger.info("service %r serving on :%d", service.name, service.port)
+        elapsed_seconds = time.monotonic() - service_start_seconds
+        self.startup_timings[service.name] = ServiceStartupTiming(
+            name=service.name,
+            port=service.port,
+            status="started",
+            elapsed_seconds=elapsed_seconds,
+        )
+        logger.info(
+            f"service {service.name!r} serving on :{service.port} "
+            f"in {elapsed_seconds:.2f} s"
+        )
 
     def check_ready_processes(self) -> None:
         for service, process in self.started:
