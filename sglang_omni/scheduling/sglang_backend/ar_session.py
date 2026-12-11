@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from array import array
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -17,7 +18,11 @@ from sglang.srt.managers.io_struct import (
     TokenizedGenerateReqInput,
 )
 from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req
-from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.managers.schedule_policy import (
+    CLIP_MAX_NEW_TOKENS,
+    AddReqResult,
+    PrefillAdder,
+)
 from sglang.srt.managers.scheduler_components.request_list import IndexedReqList
 from sglang.srt.mem_cache.base_prefix_cache import window_sub_pool_of
 from sglang.srt.session.session_controller import Session, SessionController
@@ -73,6 +78,9 @@ class SessionTreeCache(SessionRows, Protocol):
         pass
 
     def evictable_size(self) -> int:
+        pass
+
+    def release_session(self, session_id: str) -> None:
         pass
 
 
@@ -173,6 +181,8 @@ class ARSessionPreparation:
 class ARSessionAdapter:
     """Convert unit inputs and outputs without mutating streaming session state."""
 
+    retain_completed_kv: bool = True
+
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         """Initialize auxiliary model history after the streaming session is created."""
 
@@ -269,6 +279,7 @@ class SessionUnit:
     session_identity: SessionIdentity
     stages: tuple[str, ...]
     chunk: TimedChunk
+    capacity_wait_started_at: float | None = None
     # Note (chenyang):
     # There are multiple requests in SGLang Omni. Let's make a distinction between them.
     # payload.request is the user's OmniRequest: inputs, params, and metadata. It is not queued.
@@ -695,7 +706,13 @@ class ARSessionBridge:
         finally:
             self.cancelling_request_id = previous_cancelling_request_id
 
-    def check_session_capacity(self, request_id: str) -> str | None:
+    def check_session_capacity(
+        self,
+        request_id: str,
+        *,
+        running_request_ids: frozenset[str] = frozenset(),
+        new_token_ratio: float = 1.0,
+    ) -> str | None:
         unit = self.units_by_request_id[request_id]
         session_request = unit.session_request
         assert (
@@ -708,6 +725,7 @@ class ARSessionBridge:
         free_request_slots = self.bridge_scheduler.req_to_token_pool.free_slots
         unallocated_request_count = sum(
             active_append_unit is not unit
+            and active_append_unit.is_enqueued
             and active_append_unit.session_request is not None
             and not active_append_unit.session_request.kv.holds_kv
             and active_append_unit.session_identity.id not in records
@@ -736,6 +754,7 @@ class ARSessionBridge:
             for active_append_unit in self.units_by_request_id.values():
                 if (
                     active_append_unit is unit
+                    or not active_append_unit.is_enqueued
                     or active_append_unit.session_request is None
                 ):
                     continue
@@ -749,11 +768,28 @@ class ARSessionBridge:
                         and not active_session_request.kv.holds_kv
                         else 0
                     )
+                    output_token_count = int(
+                        active_session_request.sampling_params.max_new_tokens or 0
+                    )
+                    if active_append_unit.request_id in running_request_ids:
+                        generated_token_count = len(active_session_request.output_ids)
+                        remaining_token_count = min(
+                            max(0, output_token_count - generated_token_count),
+                            CLIP_MAX_NEW_TOKENS,
+                        )
+                        output_ratio = (
+                            1.0
+                            if active_session_request.sampling_params.ignore_eos
+                            else new_token_ratio
+                        )
+                        output_token_count = generated_token_count + math.ceil(
+                            remaining_token_count * output_ratio
+                        )
+                    else:
+                        pass
                     reserved_kv_slots += additional_kv_slots(
                         len(active_session_request.origin_input_ids)
-                        + int(
-                            active_session_request.sampling_params.max_new_tokens or 0
-                        )
+                        + output_token_count
                         + self.speculative_reserve_tokens,
                         allocated_kv_tokens,
                         allocator.page_size,
@@ -895,6 +931,12 @@ class ARSessionBridge:
                         end=start + len(request_data.decode_input_embeds),
                         input_embeds=torch.stack(request_data.decode_input_embeds),
                     )
+                )
+            else:
+                pass
+            if unit.is_enqueued and not self.adapter.retain_completed_kv:
+                self.bridge_scheduler.tree_cache.release_session(
+                    unit.session_identity.id
                 )
             else:
                 pass
