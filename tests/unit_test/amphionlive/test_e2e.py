@@ -7,6 +7,7 @@ import asyncio
 import base64
 import io
 import json
+import logging
 import threading
 import wave
 from collections.abc import AsyncIterator
@@ -70,7 +71,13 @@ from sglang_omni.proto.session import (
     TimedChunk,
 )
 from sglang_omni.serve.openai_api import create_app
-from sglang_omni.serve.realtime.output import ResponseFinished, ResponseStarted
+from sglang_omni.serve.realtime.control import Drained, UnitCompleted
+from sglang_omni.serve.realtime.output import (
+    AudioDelta,
+    ResponseFinished,
+    ResponseStarted,
+)
+from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import AudioReference, JsonObject
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -767,6 +774,96 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
         stages == ["thinker"] and not preempt
         for _, stages, preempt in amphion_client.control_events
     )
+
+
+@pytest.mark.asyncio
+async def test_padded_unit_ack_precedes_eos_audio_and_drained(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Final real input previously waited for the Talker EOS drain."""
+    caplog.set_level(logging.DEBUG, logger="sglang_omni.serve.realtime.runtime")
+    eos_started = asyncio.Event()
+    release_eos = asyncio.Event()
+
+    class GatedTailClient(ScriptedAmphionLiveClient):
+        async def append_session(
+            self,
+            session_identity: SessionIdentity,
+            chunk: TimedChunk,
+            *,
+            ready_timestamp_ns: int | None = None,
+            ready_run_id: str | None = None,
+        ) -> int:
+            if chunk.eos:
+                eos_started.set()
+                await release_eos.wait()
+                await self.queues[session_identity].put(
+                    OutputChunk(
+                        session_identity=session_identity,
+                        seq=chunk.seq,
+                        input_seq=chunk.seq,
+                        modality="audio",
+                        format=AMPHIONLIVE_OUTPUT_FORMAT,
+                        t_start_ms=chunk.t_start_ms,
+                        duration_ms=0,
+                        eos=True,
+                        payload={"pcm_patches": [make_pcm_patch(1)]},
+                    )
+                )
+            return await super().append_session(
+                session_identity,
+                chunk,
+                ready_timestamp_ns=ready_timestamp_ns,
+                ready_run_id=ready_run_id,
+            )
+
+    client = GatedTailClient()
+    deployment = create_realtime_deployment(
+        client, AmphionLive9BPipelineConfig(model_path="AmphionLive/AmphionLive-1.0-9B")
+    )
+    runtime = SessionRuntime(
+        "amphionlive",
+        deployment.capabilities,
+        deployment.adapter_factory,
+        deployment.limits,
+    )
+    await runtime.update({"output_modalities": ["audio"]}, "open")
+    try:
+        await runtime.append(bytes(FRAME_BYTES // 2), 0, None, "append")
+        await runtime.end("end")
+        await asyncio.wait_for(eos_started.wait(), 2)
+        before = []
+        while (envelope := runtime.output_buffer.dequeue()) is not None:
+            before.append(envelope.event)
+        assert [
+            event.unit_id for event in before if isinstance(event, UnitCompleted)
+        ] == ["unit_0"]
+        assert not any(isinstance(event, Drained) for event in before)
+        release_eos.set()
+        assert runtime.pump_task is not None
+        await asyncio.wait_for(runtime.pump_task, 2)
+        after = []
+        while (envelope := runtime.output_buffer.dequeue()) is not None:
+            after.append(envelope.event)
+        assert [event.pcm for event in after if isinstance(event, AudioDelta)] == [
+            make_pcm_patch(1)
+        ]
+        assert isinstance(after[-2], ResponseFinished)
+        assert after[-1] == Drained(40, 40, 0, 40, "end")
+        assert not any(isinstance(event, UnitCompleted) for event in after)
+        assert [(chunk.payload, chunk.eos) for chunk in client.appended_chunks] == [
+            (bytes(FRAME_BYTES), False),
+            (b"", True),
+        ]
+        assert any(
+            "seq=0 queue_ms=" in message
+            and "service_ms=" in message
+            and "unit_done=True" in message
+            for message in caplog.messages
+        )
+    finally:
+        release_eos.set()
+        await runtime.close("client_closed")
 
 
 @pytest.mark.asyncio

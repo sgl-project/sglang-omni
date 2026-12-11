@@ -1617,7 +1617,10 @@ class OmniScheduler(Generic[RequestDataT]):
                             data=session_payload,
                         )
                     )
-            return False
+            return (
+                operation.operation == "open"
+                and payload.request_id in bridge.units_by_request_id
+            )
         else:
             unit = bridge.accept(payload, operation)
             chunk = unit.chunk

@@ -860,6 +860,27 @@ class PerceptionHooks(BatchedSessionHooks):
 
         self.states: dict[SessionIdentity, PerceptionSessionState] = {}
 
+    @torch.inference_mode()
+    def warm_up_serving_thread(self) -> None:
+        identity = SessionIdentity(id="perception-warmup")
+        self.open(identity, OmniRequest(inputs=None))
+        try:
+            state = self.states[identity]
+            state.speech_detector.evaluate_block(
+                np.zeros(FRAME_SAMPLES, dtype=np.float32)
+            )
+            silence = torch.zeros(
+                max(
+                    FRAME_SAMPLES,
+                    self.required_chunk_samples(state) - state.total_samples,
+                ),
+                dtype=torch.float32,
+            )
+            state.audio_buffer = torch.cat((state.audio_buffer, silence))
+            self.encode_ready_sessions([state])
+        finally:
+            self.close(identity)
+
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         if session_identity in self.states:
             raise ValueError(f"Perception session already open: {session_identity}")
@@ -945,18 +966,20 @@ class PerceptionHooks(BatchedSessionHooks):
             [SessionAppend(chunk=chunk, payload=payload, context=context)]
         )[0]
 
-    def has_ready_chunk(self, state: PerceptionSessionState) -> bool:
+    def required_chunk_samples(self, state: PerceptionSessionState) -> int:
         chunk_mel_frames = (
             self.first_mel_frames
             if state.mel_used_frames == 0
             else self.subsequent_mel_frames
         )
         mel_end = state.mel_used_frames + chunk_mel_frames
-        required_samples = (
+        return (
             (mel_end - 1) * self.mel_extractor.hop_length_samples
             + self.mel_extractor.half_window_samples
         )
-        return state.total_samples >= required_samples
+
+    def has_ready_chunk(self, state: PerceptionSessionState) -> bool:
+        return state.total_samples >= self.required_chunk_samples(state)
 
     def pop_chunk_segment(
         self, state: PerceptionSessionState

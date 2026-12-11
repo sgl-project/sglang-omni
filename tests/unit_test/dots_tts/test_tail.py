@@ -295,7 +295,7 @@ def test_kv_cached_tail_matches_full_recompute(slots: int) -> None:
     actual = acoustic_tail.sample_patches([slot], fm_hidden_rows=hidden)
 
     torch.testing.assert_close(actual, expected, rtol=2e-4, atol=2e-4)
-    assert acoustic_tail.dit_contiguous_view_steps == (NFE if slots == 1 else 0)
+    assert acoustic_tail.dit_contiguous_view_steps == NFE
 
 
 def test_tail_slots_are_bounded_and_reusable() -> None:

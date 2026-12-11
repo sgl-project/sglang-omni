@@ -828,6 +828,9 @@ def test_scheduler_factory_streams_encoder_frames_and_releases_session(
     hooks = scheduler.session_hooks
     assert isinstance(hooks, PerceptionHooks)
     try:
+        scheduler.warm_up_serving_thread()
+        assert not hooks.states
+        assert not hooks.state_pool.active_slots
         ctx = make_session_context("factory-session")
         hooks.open(ctx.session_identity, OmniRequest(inputs=None, params={}))
         assert hooks.usage(ctx.session_identity).bytes > 0

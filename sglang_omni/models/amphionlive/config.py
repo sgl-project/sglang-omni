@@ -34,7 +34,7 @@ DEFAULT_MAX_SESSIONS_4B = 16
 DEFAULT_MAX_SESSIONS_1_7B = 24
 DEFAULT_ODE_STEPS = 10
 DEFAULT_LEAD_TRIM_MS = 160
-DEFAULT_COALESCE_MS = 16.0
+DEFAULT_COALESCE_MS = 10.0
 EXTRA_THINKER_REQUEST_SLOTS = 4
 MIN_THINKER_MAX_QUEUED_REQUESTS = 64
 DEFAULT_VOICE = "serena"
@@ -161,6 +161,7 @@ class AmphionLivePipelineConfig(PipelineConfig):
     }
 
     model_path: str
+    mps: Literal["off", "on", "auto"] = "auto"
     max_sessions: int = Field(default=DEFAULT_MAX_SESSIONS_9B, ge=1)
     talker_backend: TalkerBackendKind = "native_dots"
     flash_tts_model_path: str | None = None

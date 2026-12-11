@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 import torch
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from torch import nn
 
 from sglang_omni.models.dots_tts.flow_head import DotsFlowStep
@@ -504,7 +505,7 @@ def prefill_unit(
 ) -> SimpleNamespace:
     extend_len = len(request.data.req.get_fill_ids()) - prefix_len
     forward_batch = SimpleNamespace(
-        input_ids=torch.zeros(extend_len, dtype=torch.long),
+        input_ids=torch.tensor(request.data.req.get_fill_ids()[prefix_len:]),
         input_embeds=None,
         extend_prefix_lens_cpu=[prefix_len],
         extend_seq_lens_cpu=[extend_len],
@@ -630,7 +631,7 @@ def test_session_prefill_embeds_the_batch_extend_window(
     unit.data.session_embedding_spans = spans
     extend_len = 3 - prefix_len
     forward_batch = SimpleNamespace(
-        input_ids=torch.zeros(extend_len, dtype=torch.long),
+        input_ids=torch.tensor(unit.data.req.get_fill_ids()[prefix_len:]),
         input_embeds=None,
         extend_prefix_lens_cpu=[prefix_len],
         extend_seq_lens_cpu=[extend_len],
@@ -692,3 +693,123 @@ def test_incremental_batch_only_projects_and_reads_eos_when_requested() -> None:
         project.assert_called_once()
     assert [unit.data.eos_reached for unit in units] == [False, True]
     assert result.next_token_ids.tolist() == [9, 9]
+
+
+@pytest.mark.parametrize("width", [1, 2], ids=["repeat", "push"])
+def test_session_decode_replays_preserve_causal_kv_and_prefill_rows(width: int) -> None:
+    runner, _flow = session_runner()
+    prefixes = [1, 3]
+    token_rows = [[9, 3][:width], [9, 4][:width]]
+    units = [
+        session_unit(str(i), tokens[1:], [0] * prefix + tokens, session_id=str(i))
+        for i, (prefix, tokens) in enumerate(zip(prefixes, token_rows, strict=True))
+    ]
+    for i, unit in enumerate(units):
+        unit.data.session_embedding_spans = [
+            EmbeddingSpan(
+                start=prefixes[i],
+                end=prefixes[i] + 1,
+                input_embeds=torch.full((1, HIDDEN_SIZE), 20.0 + i),
+            )
+        ]
+    lengths = torch.tensor(prefixes) + width
+    locations = torch.tensor([[8, 1][:width], [3, 6][:width]]).flatten()
+    batch = ForwardBatch(
+        forward_mode=ForwardMode.EXTEND,
+        batch_size=2,
+        input_ids=torch.tensor(token_rows).flatten(),
+        req_pool_indices=torch.tensor([2, 0]),
+        positions=torch.stack(
+            [torch.arange(prefix, prefix + width) for prefix in prefixes]
+        ).flatten(),
+        seq_lens=lengths,
+        seq_lens_cpu=lengths,
+        seq_lens_sum=int(lengths.sum()),
+        extend_seq_lens_cpu=[width, width],
+        extend_prefix_lens_cpu=prefixes,
+        out_cache_loc=locations,
+    )
+    runner.before_prefill(batch, None, units)
+    expected_inputs = torch.tensor(
+        [
+            [[20.0] * 4, [12.0, 13.0, 14.0, 15.0]][:width],
+            [[21.0] * 4, [16.0, 17.0, 18.0, 19.0]][:width],
+        ]
+    )
+    expected_hidden = expected_inputs.cumsum(dim=1)
+    feedback = torch.zeros(2, HIDDEN_SIZE)
+    runner.model.graph_feedback_buffer = feedback
+    runner.tp_worker.model_runner.decode_cuda_graph_runner = Mock(
+        can_run_graph=Mock(return_value=True)
+    )
+    runner.tp_worker.model_runner.runner_ids = Mock()
+    cache = torch.zeros(10, HIDDEN_SIZE)
+    output_buffer = torch.zeros_like(feedback)
+    calls = 0
+
+    def forward(decode: ForwardBatch) -> SimpleNamespace:
+        nonlocal calls
+        assert decode.forward_mode == ForwardMode.DECODE
+        torch.testing.assert_close(decode.req_pool_indices, batch.req_pool_indices)
+        expected_lengths = torch.tensor(prefixes) + calls + 1
+        torch.testing.assert_close(decode.seq_lens, expected_lengths)
+        torch.testing.assert_close(decode.seq_lens_cpu, expected_lengths)
+        torch.testing.assert_close(decode.positions, expected_lengths - 1)
+        torch.testing.assert_close(decode.input_ids, torch.tensor(token_rows)[:, calls])
+        assert decode.seq_lens_sum == int(expected_lengths.sum())
+        assert decode.max_seq_len_host == int(expected_lengths.max())
+        if calls:
+            output_buffer.copy_(cache[locations[::width]])
+        output_buffer.add_(feedback)
+        cache[decode.out_cache_loc] = output_buffer
+        calls += 1
+        return SimpleNamespace(
+            logits_output=SimpleNamespace(hidden_states=output_buffer),
+            can_run_cuda_graph=True,
+        )
+
+    runner.tp_worker.forward_batch_generation = forward
+    result = runner.custom_prefill_forward(batch, None, units)
+    assert calls == width and result.can_run_cuda_graph
+    torch.testing.assert_close(cache[locations], expected_hidden.flatten(0, 1))
+    torch.testing.assert_close(
+        result.logits_output.hidden_states, expected_hidden.flatten(0, 1)
+    )
+    assert batch.forward_mode == ForwardMode.EXTEND
+
+
+@pytest.mark.parametrize(
+    ("lengths", "prefixes", "session", "captured"),
+    [
+        ([1, 1], [1, 1], False, True),
+        ([2, 2], [0, 3], True, True),
+        ([2, 1], [1, 3], True, True),
+        ([1, 1], [2, 2], True, False),
+    ],
+)
+def test_session_prefill_keeps_ineligible_batches_eager(
+    lengths: list[int], prefixes: list[int], session: bool, captured: bool
+) -> None:
+    runner = make_runner()
+    runner.model = SimpleNamespace(graph_feedback_buffer=torch.zeros(2, 4))
+    runner.tp_worker.model_runner.decode_cuda_graph_runner = Mock(
+        can_run_graph=Mock(return_value=captured)
+    )
+    batch = ForwardBatch(
+        forward_mode=ForwardMode.EXTEND,
+        batch_size=2,
+        input_ids=torch.zeros(sum(lengths), dtype=torch.long),
+        input_embeds=torch.zeros(sum(lengths), 4),
+        req_pool_indices=torch.arange(2),
+        seq_lens=torch.tensor(lengths) + torch.tensor(prefixes),
+        seq_lens_sum=sum(lengths) + sum(prefixes),
+        out_cache_loc=torch.arange(sum(lengths)),
+        positions=torch.zeros(sum(lengths)),
+        extend_seq_lens_cpu=lengths,
+        extend_prefix_lens_cpu=prefixes,
+    )
+    units = [
+        SimpleNamespace(data=SimpleNamespace(is_incremental_session=session))
+        for _ in lengths
+    ]
+    assert runner.custom_prefill_forward(batch, None, units) is None

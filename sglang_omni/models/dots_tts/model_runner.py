@@ -8,7 +8,11 @@ from dataclasses import dataclass
 import torch
 from sglang.srt.managers.schedule_batch import FINISH_MATCHED_TOKEN, ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
-from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardBatch
+from sglang.srt.model_executor.forward_batch_info import (
+    CaptureHiddenMode,
+    ForwardBatch,
+    ForwardMode,
+)
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -19,9 +23,7 @@ from sglang_omni.models.dots_tts.request_builders import (
 )
 from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
-from sglang_omni.scheduling.sglang_backend.request_data import (
-    session_projected_prefill_rows,
-)
+from sglang_omni.scheduling.sglang_backend.request_data import splice_embedding_spans
 from sglang_omni.scheduling.types import SchedulerRequest
 
 
@@ -71,6 +73,7 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         rows: list[torch.Tensor] = []
         materialized: list[tuple[str, DotsTTSSGLangRequestData]] = []
         created_sessions: set[str] = set()
+        token_offset = 0
         try:
             for row_index, request in enumerate(requests):
                 data: DotsTTSSGLangRequestData = request.data
@@ -94,31 +97,30 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                     )
                     self.request_data[request.request_id] = data
                     materialized.append((request.request_id, data))
-                    device = forward_batch.input_ids.device
                     prefix_len = forward_batch.extend_prefix_lens_cpu[row_index]
                     extend_len = forward_batch.extend_seq_lens_cpu[row_index]
-                    embed_tokens = self.model.get_input_embeddings()
-                    embed_dtype = next(self.model.parameters()).dtype
-                    if data.session_embedding_spans:
+                    window_ids = forward_batch.input_ids[
+                        token_offset : token_offset + extend_len
+                    ]
+                    token_offset += extend_len
+                    spans = data.session_embedding_spans
+                    if (
+                        spans
+                        and spans[-1].start == prefix_len
+                        and spans[-1].end == prefix_len + extend_len
+                    ):
                         rows.append(
-                            session_projected_prefill_rows(
-                                data,
-                                embed_tokens,
-                                device,
-                                embed_dtype,
-                                prefix_len=prefix_len,
-                                extend_len=extend_len,
+                            spans[-1].input_embeds.to(
+                                device=window_ids.device,
+                                dtype=next(self.model.parameters()).dtype,
                             )
                         )
+                        continue
                     else:
-                        token_ids = torch.tensor(
-                            data.req.get_fill_ids()[
-                                prefix_len : prefix_len + extend_len
-                            ],
-                            dtype=torch.long,
-                            device=device,
-                        )
-                        rows.append(embed_tokens(token_ids).to(embed_dtype))
+                        pass
+                    # Talker control IDs are in-vocabulary; overwrite feedback rows without a device-side coverage check.
+                    embeddings = self.model.get_input_embeddings()(window_ids)
+                    rows.append(splice_embedding_spans(embeddings, prefix_len, spans))
                     continue
                 else:
                     pass
@@ -200,6 +202,100 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                 else:
                     pass
             raise
+
+    def custom_prefill_forward(
+        self,
+        forward_batch: ForwardBatch | None,
+        schedule_batch: ScheduleBatch,
+        requests: list[SchedulerRequest],
+    ) -> GenerationBatchResult | None:
+        """Replay retained single-token repeats and two-token pushes in causal order."""
+        if (
+            not requests
+            or not all(request.data.is_incremental_session for request in requests)
+            or forward_batch is None
+            or forward_batch.forward_mode != ForwardMode.EXTEND
+        ):
+            return None
+        else:
+            pass
+        lengths = forward_batch.extend_seq_lens_cpu
+        prefixes = forward_batch.extend_prefix_lens_cpu
+        buffer = self.model.graph_feedback_buffer
+        model_runner = self.tp_worker.model_runner
+        graph = model_runner.decode_cuda_graph_runner
+        if (
+            buffer is None
+            or graph is None
+            or not lengths
+            or not prefixes
+            or not all(prefix > 0 for prefix in prefixes)
+            or not all(length == lengths[0] for length in lengths)
+            or lengths[0] not in (1, 2)
+            or forward_batch.global_num_tokens_cpu is not None
+            or forward_batch.batch_size > buffer.shape[0]
+        ):
+            return None
+        else:
+            pass
+        width = lengths[0]
+        batch_size = forward_batch.batch_size
+        embeddings = forward_batch.input_embeds
+        assert embeddings is not None
+        virtual_slots = forward_batch.out_cache_loc_virtual
+        if virtual_slots is None:
+            virtual_slots = forward_batch.out_cache_loc
+        else:
+            pass
+        packed_hidden = None
+        for column in range(width):
+            remaining = width - column - 1
+            sequence_lengths = forward_batch.seq_lens
+            sequence_lengths_cpu = forward_batch.seq_lens_cpu
+            if remaining:
+                sequence_lengths = sequence_lengths - remaining
+                if sequence_lengths_cpu is not None:
+                    sequence_lengths_cpu = sequence_lengths_cpu - remaining
+                else:
+                    pass
+            else:
+                pass
+            decode = ForwardBatch(
+                forward_mode=ForwardMode.DECODE,
+                batch_size=batch_size,
+                input_ids=forward_batch.input_ids[column::width],
+                req_pool_indices=forward_batch.req_pool_indices,
+                seq_lens=sequence_lengths,
+                seq_lens_cpu=sequence_lengths_cpu,
+                seq_lens_sum=sum(prefixes) + (column + 1) * batch_size,
+                max_seq_len_host=max(prefixes) + column + 1,
+                out_cache_loc=virtual_slots[column::width],
+                positions=forward_batch.positions[column::width],
+                capture_hidden_mode=forward_batch.capture_hidden_mode,
+                global_num_token_non_padded_cpu=batch_size,
+            )
+            if column == 0 and not graph.can_run_graph(decode):
+                return None
+            else:
+                pass
+            runner_ids = model_runner.runner_ids
+            runner_ids.own_plan(decode).bind(decode, runner_ids)
+            buffer[:batch_size].copy_(embeddings[column::width])
+            result = self.tp_worker.forward_batch_generation(decode)
+            if width == 1:
+                return result
+            else:
+                # Preserve row-major prefill output before the next replay overwrites the graph buffer.
+                hidden = self.hidden_states(result)
+                if packed_hidden is None:
+                    packed_hidden = hidden.new_empty(
+                        (batch_size * width, *hidden.shape[1:])
+                    )
+                else:
+                    pass
+                packed_hidden[column::width].copy_(hidden)
+        result.logits_output.hidden_states = packed_hidden
+        return result
 
     def before_decode(
         self,
@@ -510,11 +606,17 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             data.session_patch_index += 1
             self.session_patch_counts[data.session_id] = data.session_patch_index
             next_token_ids.append(data.control_token_id)
-        result.next_token_ids = torch.tensor(
-            next_token_ids,
-            dtype=torch.long,
-            device=hidden.device,
-        )
+        if all(token_id == next_token_ids[0] for token_id in next_token_ids):
+            result.next_token_ids = torch.full(
+                (len(next_token_ids),),
+                next_token_ids[0],
+                dtype=torch.long,
+                device=hidden.device,
+            )
+        else:
+            result.next_token_ids = torch.tensor(
+                next_token_ids, dtype=torch.long, device=hidden.device
+            )
         return DotsFlowLaunchBuf(
             data_rows=data_rows,
             steps=[],

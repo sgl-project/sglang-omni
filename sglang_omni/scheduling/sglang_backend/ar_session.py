@@ -173,8 +173,11 @@ class ARSessionPreparation:
 class ARSessionAdapter:
     """Convert unit inputs and outputs without mutating streaming session state."""
 
-    def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        """Initialize auxiliary model history after the streaming session is created."""
+    def open(
+        self, session_identity: SessionIdentity, request: OmniRequest
+    ) -> TimedChunk | None:
+        """Return an optional opening unit whose completion acknowledges the session."""
+        return None
 
     def close(self, session_identity: SessionIdentity) -> None:
         """Release auxiliary history after streaming session work and KV are released."""
@@ -339,7 +342,17 @@ class ARSessionBridge:
                 self.sessions[session_identity.id] = BridgeSession(
                     session_identity=session_identity
                 )
-                self.adapter.open(session_identity, payload.request)
+                opening_chunk = self.adapter.open(session_identity, payload.request)
+                if isinstance(opening_chunk, TimedChunk):
+                    self.accept(
+                        payload,
+                        SessionOperation(
+                            "append", session_identity, operation.stages, opening_chunk
+                        ),
+                    )
+                    return []
+                else:
+                    pass
                 payload.data = {"opened": True}
                 return [payload]
             else:

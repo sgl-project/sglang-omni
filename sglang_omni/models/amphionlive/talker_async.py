@@ -121,7 +121,11 @@ class AsyncTalkerBackend:
         self.run_ahead_ms = max(0, int(run_ahead_ms))
         self.run_ahead_frames = max(0, round(self.run_ahead_ms / FRAME_DURATION_MS))
         self.eos_drain_timeout_seconds = max(0.1, float(eos_drain_timeout_seconds))
-        if cuda_device is not None and cuda_device.type == "cuda":
+        if (
+            cuda_device is not None
+            and cuda_device.type == "cuda"
+            and torch.cuda.is_available()
+        ):
             device_index = (
                 cuda_device.index
                 if cuda_device.index is not None
@@ -129,7 +133,14 @@ class AsyncTalkerBackend:
             )
             self.cuda_device: torch.device | None = torch.device("cuda", device_index)
         else:
-            self.cuda_device = cuda_device
+            self.cuda_device = None
+
+        self.worker_stream: torch.cuda.Stream | None = None
+        if self.cuda_device is not None:
+            self.worker_stream = torch.cuda.Stream(device=self.cuda_device)
+            self.worker_stream.wait_stream(torch.cuda.current_stream(self.cuda_device))
+        else:
+            pass
 
         self.lock = threading.Lock()
         self.wakeup = threading.Condition(self.lock)
@@ -482,11 +493,12 @@ class AsyncTalkerBackend:
 
     def worker_loop(self) -> None:
         try:
-            if self.cuda_device is not None and self.cuda_device.type == "cuda":
+            if self.worker_stream is not None:
                 torch.cuda.set_device(self.cuda_device)
+                with torch.cuda.stream(self.worker_stream):
+                    self.run_worker_iterations()
             else:
-                pass
-            self.run_worker_iterations()
+                self.run_worker_iterations()
         except BaseException as exc:
             logger.exception("AsyncTalkerBackend worker thread crashed")
             with self.lock:

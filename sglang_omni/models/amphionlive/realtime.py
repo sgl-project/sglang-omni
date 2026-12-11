@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import wave
 from collections.abc import AsyncIterator, Iterable, Mapping
 from dataclasses import dataclass
@@ -55,6 +56,8 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import Capabilities, RuntimeLimits
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PACKAGED_VOICES: tuple[str, ...] = (
     "ono_anna",
@@ -754,6 +757,12 @@ class AmphionLiveControlProxyClient:
             ):
                 frame_output = parse_amphionlive_output_chunk(output_chunk)
                 feedback_state.observe(frame_output)
+                logger.debug(
+                    "amphionlive stage timing session=%s seq=%d micro_timings=%s",
+                    session_identity.id,
+                    output_chunk.input_seq,
+                    frame_output.micro_timings,
+                )
             else:
                 pass
             yield output_chunk
@@ -824,6 +833,7 @@ def create_realtime_deployment(
             output_modalities=("audio", "text"),
             native_unit_ms=FRAME_DURATION_MS,
             tail_policy="pad",
+            separate_audio_eos=True,
             supports_reference_audio=True,
             voices=discover_packaged_voices(pipeline_config.model_path),
         ),

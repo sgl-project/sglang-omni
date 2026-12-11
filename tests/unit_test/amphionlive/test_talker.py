@@ -24,6 +24,7 @@ import torch.nn.functional as F
 from sglang_omni.models.amphionlive import talker
 from sglang_omni.models.amphionlive.config import (
     TALKER_STAGE,
+    THINKER_STAGE,
     AmphionLiveDecodeConfig,
     AmphionLivePipelineConfig,
 )
@@ -74,6 +75,13 @@ from sglang_omni.scheduling.session import SessionContext
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 logger = logging.getLogger(__name__)
+
+
+def test_thinker_default_prefill_coalesce_wait() -> None:
+    config = AmphionLivePipelineConfig(model_path="AmphionLive/AmphionLive-1.0-9B")
+    assert (
+        config.stage_factory_kwargs(THINKER_STAGE)["prefill_coalesce_wait_ms"] == 10.0
+    )
 
 
 def cosine_similarity_flat(first: torch.Tensor, second: torch.Tensor) -> float:

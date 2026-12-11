@@ -64,7 +64,7 @@ from sglang_omni.models.amphionlive.spec import (
     YieldReadoutMode,
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import SessionIdentity, SessionOperation, TimedChunk
 from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
@@ -106,6 +106,7 @@ IDLE_PAUSE_QUIET_FRAMES = 37
 EXTRA_REQUEST_SLOTS = max(
     REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV, EXTRA_THINKER_REQUEST_SLOTS
 )
+DEFAULT_OPENING_SYSTEM_TOKENS = 24
 HYBRID_DECODE_GRAPH_BUFFER_SLOTS = 64
 MAX_SPEECH_GRACE_FRAMES = 20
 FRAME_DURATION_SECONDS = FRAME_DURATION_MS / 1000.0
@@ -125,6 +126,7 @@ ThinkerFramePayload = dict[
 ]
 UnitPhase = Literal[
     "frame_step",
+    "system_prefix",
     "header_burst",
     "decision_word",
     "tool_burst",
@@ -477,6 +479,7 @@ class AmphionLiveSessionState:
     force_yield_blocks: int = 0
     apply_bias_window: bool = True
     fusion_rows: list[torch.Tensor] = field(default_factory=list)
+    opening_chunk: TimedChunk | None = None
     position_count: int = 0
     fusion_history: torch.Tensor | None = None
     yield_audio_history: torch.Tensor | None = None
@@ -844,6 +847,8 @@ class AmphionLiveUnitRequestData(SGLangARRequestData):
     fusion_window_ms: float = 0.0
     sglang_backbone_ms: float = 0.0
     yield_head_ms: float = 0.0
+    build_to_prefill_ms: float = 0.0
+    last_sample_time: float | None = None
     unit_start_time: float = field(default_factory=time.perf_counter)
 
 
@@ -900,6 +905,12 @@ def extract_last_hidden_rows(
         )
     else:
         pass
+    if int(raw_hidden.shape[0]) == batch_size and row_indices == list(
+        range(batch_size)
+    ):
+        return raw_hidden
+    else:
+        pass
     index_tensor = torch.tensor(row_indices, dtype=torch.long, device=raw_hidden.device)
     if int(raw_hidden.shape[0]) == batch_size:
         return raw_hidden[index_tensor]
@@ -916,6 +927,32 @@ def extract_last_hidden_rows(
         return raw_hidden[last_indices[index_tensor]]
     else:
         return raw_hidden[index_tensor]
+
+
+def fuse_system_prefix(
+    embed_layer: torch.nn.Embedding,
+    heads: DuplexHeads,
+    system_ids: list[int],
+    state: AmphionLiveSessionState,
+    fusion_history_len: int,
+) -> torch.Tensor:
+    device = embed_layer.weight.device
+    with (
+        torch.inference_mode(),
+        torch.autocast(
+            device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
+        ),
+    ):
+        system_tensor = torch.tensor([system_ids], dtype=torch.long, device=device)
+        system_embeds = embed_layer(system_tensor)
+        fused_system, projected_system = heads.fusion(
+            system_embeds,
+            torch.zeros_like(system_embeds),
+            torch.zeros((1, len(system_ids)), dtype=torch.bool, device=device),
+            history=None,
+        )
+        append_fusion_history(state, projected_system, fusion_history_len)
+        return fused_system[0].to(dtype=embed_layer.weight.dtype)
 
 
 @torch.inference_mode()
@@ -951,23 +988,13 @@ def materialize_prefill_fusion_batch(
             unit_blocks = prefix_blocks_per_unit[unit_index]
             if plan.needs_system_prefill:
                 fusion_start = time.perf_counter()
-                system_tensor = torch.tensor(
-                    [plan.system_ids], dtype=torch.long, device=device
+                fused_system = fuse_system_prefix(
+                    embed_layer, heads, plan.system_ids, state, fusion_history_len
                 )
-                system_embeds = embed_layer(system_tensor)
-                fused_system, projected_system = heads.fusion(
-                    system_embeds,
-                    torch.zeros_like(system_embeds),
-                    torch.zeros(
-                        (1, len(plan.system_ids)), dtype=torch.bool, device=device
-                    ),
-                    history=None,
-                )
-                append_fusion_history(state, projected_system, fusion_history_len)
                 unit_data.fusion_window_ms += (
                     time.perf_counter() - fusion_start
                 ) * 1000.0
-                unit_blocks.append(fused_system[0].to(dtype=embed_dtype))
+                unit_blocks.append(fused_system)
             else:
                 pass
 
@@ -1216,6 +1243,17 @@ class AmphionLiveThinkerRunner(ModelRunner):
             extract_unit_request_data(scheduler_request)
             for scheduler_request in requests
         ]
+        prefill_start = time.perf_counter()
+        for unit_data in units:
+            if (
+                unit_data.prefill_plan is not None
+                and not unit_data.prefill_plan.is_materialized
+            ):
+                unit_data.build_to_prefill_ms = (
+                    prefill_start - unit_data.unit_start_time
+                ) * 1000.0
+            else:
+                pass
         materialize_prefill_fusion_batch(
             units,
             embed_layer=self.embedding_layer(),
@@ -1366,21 +1404,38 @@ class AmphionLiveThinkerRunner(ModelRunner):
             token_tensor = torch.tensor(
                 [[unit_data.next_decode_input_token_id] for unit_data in units],
                 dtype=torch.long,
-                device=device,
-            )
+                device="cpu",
+            ).to(device=device, non_blocking=True)
             text_embeds = embed_layer(token_tensor)
-            zero_users = torch.zeros_like(text_embeds)
-            open_masks = torch.zeros((len(units), 1), dtype=torch.bool, device=device)
             histories: list[torch.Tensor | None] = []
             for unit_data in units:
                 assert unit_data.session_state is not None
                 histories.append(unit_data.session_state.fusion_history)
-            fused_rows, projected_steps = self.heads.fusion.forward_batched_histories(
-                text_embeds,
-                zero_users,
-                open_masks,
-                histories,
-            )
+            fusion = self.heads.fusion
+            if len(units) == 1:
+                # Open text-only slots have a zero user channel and a bias-free user projection.
+                projected_steps = fusion.carrier_proj(text_embeds)
+                history = histories[0]
+                window = (
+                    projected_steps
+                    if history is None
+                    else torch.cat([history, projected_steps], dim=1)
+                )
+                residual = fusion.run_window(
+                    window,
+                    output_tokens=1,
+                    left_pad_frames=fusion.window_frames - window.shape[1],
+                )
+                fused_rows = text_embeds + fusion.residual_scale * fusion.up_proj(
+                    fusion.norm(residual)
+                )
+            else:
+                fused_rows, projected_steps = fusion.forward_batched_histories(
+                    text_embeds,
+                    torch.zeros_like(text_embeds),
+                    torch.zeros((len(units), 1), dtype=torch.bool, device=device),
+                    histories,
+                )
             fused_rows_embed = fused_rows.to(dtype=embed_dtype).detach()
             projected_steps_detached = projected_steps.detach()
         batch_fusion_ms = (time.perf_counter() - fusion_start) * 1000.0
@@ -1774,10 +1829,8 @@ class AmphionLiveThinkerRunner(ModelRunner):
             if has_pad_bias:
                 frame_logits = frame_logits.clone()
                 bias_tensor = torch.tensor(
-                    pad_biases,
-                    dtype=frame_logits.dtype,
-                    device=frame_logits.device,
-                )
+                    pad_biases, dtype=frame_logits.dtype, device="cpu"
+                ).to(device=frame_logits.device, non_blocking=True)
                 frame_logits[:, self.spec.pad_token_id] += bias_tensor
             else:
                 pass
@@ -1853,7 +1906,9 @@ class AmphionLiveThinkerRunner(ModelRunner):
             state = unit_data.session_state
             assert state is not None
             row_logits = logits_matrix[row_index]
-            if unit_data.phase == "header_burst":
+            if unit_data.phase == "system_prefix":
+                next_token = unit_data.next_decode_input_token_id
+            elif unit_data.phase == "header_burst":
                 next_token = self.step_header_burst_phase(unit_data, state)
             elif unit_data.phase == "decision_word":
                 next_token = self.step_decision_word_phase(unit_data, state, row_logits)
@@ -1866,9 +1921,13 @@ class AmphionLiveThinkerRunner(ModelRunner):
                 )
                 next_token = self.spec.im_end_token_id
             sampled_token_ids[row_index] = next_token
-        return torch.tensor(
-            sampled_token_ids, dtype=torch.long, device=logits_matrix.device
-        )
+        sampled_ids = torch.tensor(
+            sampled_token_ids, dtype=torch.long, device="cpu"
+        ).to(device=logits_matrix.device, non_blocking=True)
+        sample_end = time.perf_counter()
+        for unit_data in units:
+            unit_data.last_sample_time = sample_end
+        return sampled_ids
 
     def post_process_outputs(
         self,
@@ -2006,7 +2065,9 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
                 active_sessions if active_sessions > 1 else 0
             )
 
-    def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
+    def open(
+        self, session_identity: SessionIdentity, request: OmniRequest
+    ) -> TimedChunk | None:
         params: Mapping[str, object] = (
             request.params if isinstance(request.params, Mapping) else {}
         )
@@ -2122,6 +2183,13 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             apply_bias_window=apply_bias_window,
         )
         self.sync_coalesce_target()
+        if system_ids and self.spec.is_hybrid_backbone:
+            chunk = TimedChunk("text", 0.0, 0.0, -1, b"")
+            self.states[session_identity].opening_chunk = chunk
+            return chunk
+        else:
+            pass
+        return None
 
     def close(self, session_identity: SessionIdentity) -> None:
         self.states.pop(session_identity, None)
@@ -2403,6 +2471,29 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             return None
 
     @torch.inference_mode()
+    def make_request(
+        self, payload: StagePayload, opening_token_ids: list[int], max_new_tokens: int
+    ) -> Req:
+        sampling_params = SamplingParams(
+            max_new_tokens=max_new_tokens,
+            temperature=0.0,
+            top_p=1.0,
+            top_k=-1,
+            ignore_eos=True,
+            skip_special_tokens=False,
+        )
+        sampling_params.normalize(self.tokenizer)
+        sglang_req = Req(
+            payload.request_id,
+            "",
+            array("q", opening_token_ids),
+            sampling_params,
+            vocab_size=self.spec.vocab_size,
+        )
+        sglang_req.tokenizer = self.tokenizer
+        sglang_req.return_hidden_states = True
+        return sglang_req
+
     def build(
         self,
         session_identity: SessionIdentity,
@@ -2411,6 +2502,34 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
     ) -> AmphionLiveUnitRequestData:
         unit_start_time = time.perf_counter()
         state = self.states[session_identity]
+        if chunk is state.opening_chunk:
+            opening_ids = [self.placeholder_token_id] * len(state.system_ids)
+            if len(opening_ids) >= self.context_length:
+                raise ValueError("AmphionLive system prefix exceeds context length")
+            else:
+                pass
+            rows = fuse_system_prefix(
+                self.model.get_input_embeddings(),
+                self.heads,
+                state.system_ids,
+                state,
+                self.fusion_history_len,
+            )
+            state.fusion_rows.append(rows)
+            state.position_count = len(opening_ids)
+            state.opening_chunk = None
+            return AmphionLiveUnitRequestData(
+                req=self.make_request(payload, opening_ids, 1),
+                input_ids=torch.tensor(opening_ids),
+                max_new_tokens=1,
+                input_embeds_are_projected=True,
+                stage_payload=payload,
+                session_state=state,
+                phase="system_prefix",
+                next_decode_input_token_id=self.placeholder_token_id,
+            )
+        else:
+            pass
         spec = self.spec
         payload_mapping = self.extract_payload_mapping(payload)
         raw_talker_speaking = payload_mapping.get("talker_speaking")
@@ -2492,24 +2611,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             expected_new_positions=new_position_count,
         )
 
-        sampling_params = SamplingParams(
-            max_new_tokens=max_burst_tokens,
-            temperature=0.0,
-            top_p=1.0,
-            top_k=-1,
-            ignore_eos=True,
-            skip_special_tokens=False,
-        )
-        sampling_params.normalize(self.tokenizer)
-        sglang_req = Req(
-            payload.request_id,
-            "",
-            array("q", opening_token_ids),
-            sampling_params,
-            vocab_size=spec.vocab_size,
-        )
-        sglang_req.tokenizer = self.tokenizer
-        sglang_req.return_hidden_states = True
+        sglang_req = self.make_request(payload, opening_token_ids, max_burst_tokens)
         unit_eos = parse_optional_bool(payload_mapping, "eos", bool(chunk.eos))
         return AmphionLiveUnitRequestData(
             req=sglang_req,
@@ -2543,6 +2645,11 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         payload = request_data.stage_payload
         assert payload is not None
 
+        if request_data.phase == "system_prefix":
+            payload.data = {"opened": True}
+            return payload
+        else:
+            pass
         if request_data.unit_eos and state.active_reply is not None:
             closed_reply = state.active_reply
             state.active_reply = None
@@ -2555,7 +2662,8 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         else:
             pass
 
-        thinker_step_ms = (time.perf_counter() - request_data.unit_start_time) * 1000.0
+        result_time = time.perf_counter()
+        thinker_step_ms = (result_time - request_data.unit_start_time) * 1000.0
         merged_timings: dict[str, float] = {
             **request_data.upstream_micro_timings,
             "audio_proj_ms": request_data.audio_proj_ms,
@@ -2563,6 +2671,13 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             "sglang_backbone_ms": request_data.sglang_backbone_ms,
             "yield_head_ms": request_data.yield_head_ms,
             "thinker_step_ms": thinker_step_ms,
+            "build_to_prefill_ms": request_data.build_to_prefill_ms,
+            "sample_to_result_ms": (
+                (result_time - request_data.last_sample_time) * 1000.0
+                if request_data.last_sample_time is not None
+                else 0.0
+            ),
+            "thinker_forward_steps": float(request_data.generation_steps),
         }
         payload.data = {
             "frame_index": request_data.frame_index,
@@ -2591,7 +2706,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
 
 
 def build_prefill_token_buckets(max_open_sessions: int) -> list[int]:
-    """Build 1-token EXTEND prefill CUDA graph buckets covering 1..max_open_sessions."""
+    """Cover continuation batches and one or two concurrent opening prefills."""
     target_cap = max(1, int(max_open_sessions))
     candidates = (1, 2, 4, 8, 12, 16, 24, 32, 48, 64)
     buckets = [size for size in candidates if size <= target_cap]
@@ -2599,7 +2714,10 @@ def build_prefill_token_buckets(max_open_sessions: int) -> list[int]:
         buckets.append(target_cap)
     else:
         pass
-    return buckets
+    opening_positions = DEFAULT_OPENING_SYSTEM_TOKENS + 1
+    return sorted(
+        set(buckets) | {opening_positions * n for n in range(1, min(2, target_cap) + 1)}
+    )
 
 
 def build_hybrid_decode_cuda_graph_bs(max_batch_size: int) -> list[int]:
@@ -2833,6 +2951,106 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         model_runner: ModelRunner,
     ) -> None:
         self.adapter.bind_scheduler(scheduler)
+        if scheduler.server_args.skip_server_warmup:
+            return
+        else:
+            self.warm_up_sessions(scheduler)
+
+    @torch.inference_mode()
+    def warm_up_sessions(self, scheduler: OmniScheduler) -> None:
+        bridge = scheduler.session_bridge
+        assert bridge is not None
+        frame = torch.zeros(self.spec.encoder_dim)
+        for batch_size in range(1, min(2, self.max_open_sessions) + 1):
+            identities = [
+                SessionIdentity(f"thinker-warmup-{batch_size}-{row}")
+                for row in range(batch_size)
+            ]
+            request = OmniRequest(
+                inputs=None,
+                params={
+                    "system_ids": [self.spec.pad_token_id]
+                    * DEFAULT_OPENING_SYSTEM_TOKENS
+                },
+            )
+            try:
+                for identity in identities:
+                    bridge.apply_operation(
+                        StagePayload(identity.id, request, None),
+                        SessionOperation("open", identity, ("thinker",)),
+                    )
+                for sequence in range(-1 if self.spec.is_hybrid_backbone else 0, 2):
+                    chunk = TimedChunk(
+                        "audio",
+                        sequence * FRAME_DURATION_MS,
+                        FRAME_DURATION_MS,
+                        sequence,
+                        b"",
+                        "pcm16",
+                    )
+                    for identity in identities:
+                        payload = StagePayload(
+                            f"{identity.id}-{sequence}",
+                            request,
+                            {"encoder_frame": frame},
+                        )
+                        if sequence < 0:
+                            payload.request_id = identity.id
+                            opening_unit = bridge.units_by_request_id[identity.id]
+                            data = self.adapter.build(
+                                identity, opening_unit.chunk, payload
+                            )
+                            scheduler.enqueue_built_request(payload, False, data)
+                            continue
+                        else:
+                            pass
+                        unit = bridge.accept(
+                            payload,
+                            SessionOperation("append", identity, ("thinker",), chunk),
+                        )
+                        bridge.prepare_unit(unit, payload)
+                        data = self.adapter.build(identity, chunk, payload)
+                        # Limit synthetic units to one sample regardless of the model's reply decision.
+                        data.req.sampling_params.max_new_tokens = 1
+                        scheduler.enqueue_built_request(payload, False, data)
+                    batch = scheduler.get_next_batch_to_run()
+                    if batch is None or len(batch.reqs) != batch_size:
+                        raise RuntimeError(
+                            f"Thinker warmup could not schedule batch of {batch_size}"
+                        )
+                    else:
+                        scheduler.cur_batch = batch
+                    result = scheduler.run_batch(batch)
+                    if not isinstance(result, GenerationBatchResult):
+                        raise RuntimeError("Thinker warmup forward failed")
+                    else:
+                        scheduler.process_batch_result(batch, result)
+                    scheduler.last_batch = batch
+                    completed = set()
+                    while not scheduler.outbox.empty():
+                        message = scheduler.outbox.get_nowait()
+                        if message.type == "error":
+                            raise RuntimeError(f"Thinker warmup failed: {message.data}")
+                        elif message.type == "result":
+                            completed.add(message.request_id)
+                        else:
+                            pass
+                    if completed != {
+                        (identity.id if sequence < 0 else f"{identity.id}-{sequence}")
+                        for identity in identities
+                    }:
+                        raise RuntimeError(
+                            "Thinker warmup did not finish all session units"
+                        )
+                    else:
+                        for request_id in completed:
+                            scheduler.completed_request_ids.pop(request_id, None)
+                if scheduler.get_next_batch_to_run() is not None:
+                    raise RuntimeError("Unexpected pending batch after Thinker warmup")
+                else:
+                    scheduler.last_batch = scheduler.cur_batch = None
+            finally:
+                bridge.close_open_sessions()
 
     def build_runtime(
         self,

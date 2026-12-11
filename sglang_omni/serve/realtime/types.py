@@ -137,6 +137,7 @@ class Capabilities:
     # Note (Junnan Li): Only the ports the protocol does not interpret; reply audio is the granted output format above.
     plugin_output_ports: tuple[PluginPort, ...] = ()
     supports_priority_output_control: bool = False
+    separate_audio_eos: bool = False
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):

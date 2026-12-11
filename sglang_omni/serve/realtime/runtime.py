@@ -109,6 +109,7 @@ class SessionRuntime:
         self.pending_frames: dict[int, list[tuple[float, bytes]]] = {}
         self.ready_observations: dict[int, SessionUnitReadyObservation] | None = None
         self.next_unit_index = 0
+        self.debug_ready_seconds: dict[int, float] = {}
         self.next_frame_sequence = 0
         # note (wenyao): A turn-based session ends turns with its own VAD, so holding audio until a unit fills would end turns up to a unit late.
         self.forwards_partial_units = capabilities.interaction == "turn_based"
@@ -147,6 +148,14 @@ class SessionRuntime:
         self, first_ready_unit_index: int, ready_unit_count: int
     ) -> None:
         """Retain the first profiler observation for each runnable Unit."""
+        if logger.isEnabledFor(logging.DEBUG):
+            ready_seconds = time.monotonic()
+            for sequence in range(
+                first_ready_unit_index, first_ready_unit_index + ready_unit_count
+            ):
+                self.debug_ready_seconds.setdefault(sequence, ready_seconds)
+        else:
+            pass
         ready_observation = capture_session_unit_ready()
         if ready_observation is None:
             return
@@ -487,6 +496,7 @@ class SessionRuntime:
             else:
                 pass
             self.ready_observations = None
+            self.debug_ready_seconds.clear()
             self.discarded_samples += cleared_samples
             self.notify(
                 Cleared(self.capabilities.input_duration_ms(cleared_samples), event_id)
@@ -560,9 +570,12 @@ class SessionRuntime:
                 )
                 has_partial_unit = bool(partial_bytes)
             if has_partial_unit:
+                self.mark_ready_units(
+                    next_ready_index + pending_unit_count,
+                    2 if self.capabilities.separate_audio_eos else 1,
+                )
+            elif not pending_unit_count or self.capabilities.separate_audio_eos:
                 self.mark_ready_units(next_ready_index + pending_unit_count, 1)
-            elif not pending_unit_count:
-                self.mark_ready_units(next_ready_index, 1)
             else:
                 pass
             self.end_event_id = event_id
@@ -590,7 +603,11 @@ class SessionRuntime:
         pcm = bytes(self.pending_pcm[:unit_pcm_bytes])
         del self.pending_pcm[:unit_pcm_bytes]
         real_samples = len(pcm) // PCM16_BYTES_PER_SAMPLE
-        is_eos = self.is_input_ended and not self.pending_pcm
+        is_eos = (
+            self.is_input_ended
+            and not self.pending_pcm
+            and not (self.capabilities.separate_audio_eos and real_samples > 0)
+        )
         if self.open_unit_samples:
             unit_start_sample = self.open_unit_start_sample
         else:
@@ -636,7 +653,10 @@ class SessionRuntime:
             ),
             ready_observation=ready_observation,
         )
-        if ends_unit:
+        if self.capabilities.separate_audio_eos and is_eos and self.padding_samples:
+            # The padded final unit already has its receipt.
+            receipt = None
+        elif ends_unit:
             self.next_unit_index += 1
             self.open_unit_samples = 0
             receipt = replace(
@@ -760,6 +780,12 @@ class SessionRuntime:
                     unit = replace(unit, eos=False)
                 else:
                     pass
+                ready_seconds = self.debug_ready_seconds.pop(
+                    unit.pipeline_sequence, None
+                )
+                dispatch_seconds = (
+                    time.monotonic() if ready_seconds is not None else None
+                )
                 self.processing_unit.set(unit)
                 try:
                     consumption = (
@@ -770,6 +796,7 @@ class SessionRuntime:
                 finally:
                     self.is_unit_in_flight = False
                 self.mark_activity()
+                completion_seconds = self.last_activity_seconds
                 if isinstance(consumption, tuple):
                     consumed_samples, discarded_samples = consumption
                 else:
@@ -793,18 +820,23 @@ class SessionRuntime:
                     pass
                 self.consumed_samples += consumed_samples
                 self.discarded_samples += discarded_samples
-                if self.close_task is not None:
-                    pass
-                elif receipt is not None:
+                receipt = receipt or self.cleared_unit_receipt
+                if self.close_task is None and receipt is not None:
                     self.output_buffer.enqueue(
                         Envelope(event=UnitCompleted(receipt.unit_id), unit=receipt)
                     )
-                elif self.cleared_unit_receipt is not None:
-                    self.output_buffer.enqueue(
-                        Envelope(
-                            event=UnitCompleted(self.cleared_unit_receipt.unit_id),
-                            unit=self.cleared_unit_receipt,
-                        )
+                else:
+                    pass
+                if dispatch_seconds is not None and ready_seconds is not None:
+                    logger.debug(
+                        "realtime timing session=%s seq=%d queue_ms=%.3f service_ms=%.3f "
+                        "completion_to_enqueue_ms=%.3f unit_done=%s",
+                        self.session_id,
+                        unit.pipeline_sequence,
+                        (dispatch_seconds - ready_seconds) * 1000,
+                        (completion_seconds - dispatch_seconds) * 1000,
+                        (time.monotonic() - completion_seconds) * 1000,
+                        self.close_task is None and receipt is not None,
                     )
                 else:
                     pass

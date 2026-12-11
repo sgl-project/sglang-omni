@@ -8,7 +8,7 @@ import queue
 import statistics
 import threading
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -909,6 +909,88 @@ def test_materialize_prefill_fusion_batch_matches_single_session() -> None:
             )
 
 
+def test_open_prefix_and_burst_rows_match_unsplit_session() -> None:
+    """The split prompt preserves positions, fusion inputs and the audio carrier across burst steps."""
+    spec = replace(make_test_spec(), model_type="qwen3_5_text")
+    tokenizer = MinimalChatTokenizer(bos_token_id=0)
+    model = MinimalBackboneDouble(vocab_size=128, hidden_size=32)
+    heads = DuplexHeads(
+        hidden_size=spec.hidden_size,
+        encoder_dim=spec.encoder_dim,
+        fusion_dim=spec.fusion_dim,
+        fusion_window_frames=spec.fusion_window_frames,
+        open_user_norm=True,
+        yield_audio=spec.yield_audio,
+    ).eval()
+    with torch.no_grad():
+        heads.fusion.residual_scale.fill_(0.3)
+    adapter = AmphionLiveThinkerAdapter(
+        model,
+        heads,
+        spec=spec,
+        layout=make_test_layout(tokenizer),
+        tokenizer=tokenizer,
+        context_length=1024,
+        default_idle_pause=False,
+    )
+    reference, split = SessionIdentity("reference"), SessionIdentity("split")
+    request = OmniRequest(None, params={"system_ids": [7, 4, 8]})
+    adapter.open(reference, request)
+    opening = adapter.open(split, request)
+    assert opening is not None
+    prefix = adapter.build(split, opening, StagePayload("open", request, None))
+    assert adapter.result(split, prefix).data == {"opened": True}
+    assert adapter.states[split].frame_index == 0
+    audio = TimedChunk("audio", 0, 80, 0, b"")
+    payload = StagePayload(
+        "frame", request, {"encoder_frame": torch.randn(spec.encoder_dim)}
+    )
+    units = [adapter.build(identity, audio, payload) for identity in (reference, split)]
+    assert list(units[0].req.origin_input_ids) == [
+        *prefix.req.origin_input_ids,
+        prefix.next_decode_input_token_id,
+        *units[1].req.origin_input_ids,
+    ]
+    for unit in units:
+        materialize_prefill_fusion_batch(
+            [unit],
+            embed_layer=model.embeddings,
+            heads=heads,
+            pad_token_id=spec.pad_token_id,
+            fusion_history_len=adapter.fusion_history_len,
+        )
+    baseline, state = adapter.states[reference], adapter.states[split]
+    assert baseline.position_count == state.position_count == 4
+    assert torch.equal(torch.cat(state.fusion_rows), torch.cat(baseline.fusion_rows))
+    assert torch.equal(state.fusion_history, baseline.fusion_history)
+    assert len(slice_fusion_suffix(state, 3, 1)[0]) == 1
+    runner = AmphionLiveThinkerRunner.__new__(AmphionLiveThinkerRunner)
+    runner.embedding_layer = Mock(return_value=model.embeddings)
+    runner.backbone_model = Mock()
+    runner.heads = heads
+    runner.fusion_history_len = adapter.fusion_history_len
+    history = baseline.fusion_history
+    with torch.inference_mode():
+        for token in [4, 12, 3, 15]:
+            ids = torch.tensor([token])
+            embeddings = model.embeddings(ids[:, None])
+            expected, projected = heads.fusion.forward_batched_histories(
+                embeddings,
+                torch.zeros_like(embeddings),
+                torch.zeros((1, 1), dtype=torch.bool),
+                [history],
+            )
+            units[1].next_decode_input_token_id = token
+            runner.before_decode(Mock(), Mock(), [Mock(data=units[1])])
+            history = torch.cat([history, projected], dim=1)[
+                :, -adapter.fusion_history_len :
+            ]
+            assert torch.equal(state.fusion_rows[-1], expected[0])
+            assert torch.equal(state.fusion_history, history)
+    adapter.close(split)
+    assert split not in adapter.states
+
+
 def test_engine_builder_prefill_cuda_graph_policy() -> None:
     """Engine builder toggles prefill CUDA graph for dense Qwen3 and falls back on hybrid Qwen3.5."""
     dense_spec = make_test_spec()
@@ -933,15 +1015,15 @@ def test_engine_builder_prefill_cuda_graph_policy() -> None:
         header_frames=0,
         decode_preset=dense_spec.decode_preset,
     )
-    assert build_prefill_token_buckets(16) == [1, 2, 4, 8, 12, 16]
-    assert build_prefill_token_buckets(10) == [1, 2, 4, 8, 10]
+    assert build_prefill_token_buckets(1) == [1, 25]
+    assert build_prefill_token_buckets(10) == [1, 2, 4, 8, 10, 25, 50]
 
     dense_on = AmphionLiveThinkerEngineBuilder(
         dense_spec, max_open_sessions=16, enable_prefill_cuda_graph=True
     ).generation_defaults(dtype="bfloat16")
     assert dense_on["disable_cuda_graph"] is False
     assert dense_on["cuda_graph_backend_prefill"] == "breakable"
-    assert dense_on["cuda_graph_bs_prefill"] == [1, 2, 4, 8, 12, 16]
+    assert dense_on["cuda_graph_bs_prefill"] == [1, 2, 4, 8, 12, 16, 25, 50]
 
     dense_off = AmphionLiveThinkerEngineBuilder(
         dense_spec, max_open_sessions=16, enable_prefill_cuda_graph=False
@@ -1729,6 +1811,11 @@ def test_gpu_thinker_parity_and_session_isolation(
         max_open_sessions=4,
         total_gpu_memory_fraction=0.55,
     )
+    assert scheduler.session_bridge is not None
+    assert not scheduler.session_bridge.sessions
+    assert not scheduler.session_bridge.units_by_request_id
+    assert not scheduler.tree_cache.session_records()
+    assert scheduler.outbox.empty()
     sgl_runner = scheduler.model_runner.tp_worker.model_runner
     if is_hybrid:
         assert not isinstance(
