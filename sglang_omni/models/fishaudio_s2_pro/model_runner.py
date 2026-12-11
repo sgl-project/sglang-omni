@@ -9,10 +9,15 @@ import torch
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.model_runner.prefill_inputs import (
+    OmniPrefillInputs,
+    attach_omni_prefill_inputs,
+)
 from sglang_omni.models.fishaudio_s2_pro.request_builders import S2ProSGLangRequestData
 from sglang_omni.models.fishaudio_s2_pro.sglang_model import (
     _NO_SEED,
     S2ProSGLangTextModel,
+    slow_prefill_graph_enabled,
 )
 from sglang_omni.sampling.seed import resolve_row_seed
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
@@ -143,7 +148,17 @@ class FishS2ProModelRunner(ModelRunner):
         self.sync_decode_state(requests)
         input_embeds = self.build_prefill_input_embeds(forward_batch, requests)
         if input_embeds is not None:
-            forward_batch.input_embeds = input_embeds
+            hot_reference = slow_prefill_graph_enabled() and all(
+                data.vq_mask_tokens is None
+                or not bool(data.vq_mask_tokens.reshape(-1)[data.req.prefix_len :].any())
+                for data in (request.data for request in requests)
+            )
+            if hot_reference:
+                attach_omni_prefill_inputs(
+                    forward_batch, OmniPrefillInputs(input_embeds=input_embeds)
+                )
+            else:
+                forward_batch.input_embeds = input_embeds
         else:
             pass
 

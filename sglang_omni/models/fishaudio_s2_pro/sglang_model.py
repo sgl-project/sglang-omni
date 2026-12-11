@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import weakref
+from functools import cached_property
 from typing import TYPE_CHECKING, Iterable, Optional, Tuple
 
 import torch
@@ -45,6 +48,65 @@ _NO_SEED = -1  # sentinel: keep the legacy unseeded torch.multinomial draw
 _DEFAULT_TEMPERATURE = 0.8
 _DEFAULT_TOP_P = 0.8
 _DEFAULT_REP_PENALTY = 1.1
+SLOW_PREFILL_GRAPH_ENV = "SGLANG_OMNI_S2PRO_PREFILL_SLOW_GRAPH"
+# Above 128, hot-reference batches b4/b8 (about 180-470 tokens on H20) are
+# host-bound in eager mode; buckets step by at most 25% to bound padding while
+# larger extends stay eager.
+SLOW_PREFILL_GRAPH_TOKENS = [
+    16,
+    24,
+    32,
+    48,
+    64,
+    96,
+    128,
+    160,
+    192,
+    224,
+    256,
+    320,
+    384,
+    448,
+    512,
+]
+
+
+def slow_prefill_graph_enabled() -> bool:
+    value = os.environ.get(SLOW_PREFILL_GRAPH_ENV, "0")
+    if value not in ("0", "1"):
+        raise ValueError(f"{SLOW_PREFILL_GRAPH_ENV} must be exactly '0' or '1'")
+    else:
+        return value == "1"
+
+
+class S2ProSlowARBody(nn.Module):
+    """Non-owning Slow-AR body view for upstream PrefillCudaGraphRunner capture.
+
+    Keeps the S2-Pro checkpoint parameter names intact while isolating VQ
+    conditioning and codebook sampling outside the captured transformer body.
+    """
+
+    def __init__(self, owner: "S2ProSGLangTextModel") -> None:
+        super().__init__()
+        self.owner = weakref.ref(owner)
+
+    @property
+    def layers(self):
+        return self.owner().layers
+
+    def forward(
+        self,
+        input_ids: Tensor,
+        positions: Tensor,
+        forward_batch: ForwardBatch,
+        input_embeds: Optional[Tensor] = None,
+    ) -> Tensor:
+        owner = self.owner()
+        if input_embeds is None:
+            input_embeds = owner.embed_tokens(input_ids)
+        else:
+            pass
+        return owner.forward_transformer(positions, input_embeds, forward_batch)
 
 
 class S2ProAttention(nn.Module):
@@ -350,13 +412,50 @@ class S2ProSGLangTextModel(nn.Module):
             pass
         return int(self.vq_codes.shape[0])
 
+    def project_output_logits(self, hidden_states: Tensor) -> Tensor:
+        if self.tie_word_embeddings:
+            return torch.nn.functional.linear(hidden_states, self.embed_tokens.weight)
+        else:
+            return self.lm_head(hidden_states)
+
+    @cached_property
+    def model(self) -> S2ProSlowARBody:
+        # Non-owning view so checkpoint parameter names remain unchanged.
+        return S2ProSlowARBody(self)
+
+    def forward_transformer(
+        self,
+        positions: Tensor,
+        hidden_states: Tensor,
+        forward_batch: ForwardBatch,
+    ) -> Tensor:
+        residual = None
+        for layer_idx in range(self.start_layer, self.end_layer):
+            hidden_states, residual = self.layers[layer_idx](
+                positions, hidden_states, forward_batch, residual
+            )
+        hidden_states, _ = self.norm(hidden_states, residual)
+        return hidden_states
+
+    def decode_prefill_codebooks(self, logits: Tensor, hidden_states: Tensor) -> None:
+        from sglang_omni.models.fishaudio_s2_pro.prefill_codebook_graph import (
+            replay_prefill_codebooks,
+        )
+
+        if replay_prefill_codebooks(self, logits, hidden_states):
+            return
+        else:
+            self.decode_codebooks(logits, hidden_states)
+
     def forward(
         self,
         input_ids: Tensor,
         positions: Tensor,
         forward_batch: ForwardBatch,
         input_embeds: Optional[Tensor] = None,
+        omni_prefill_rids: Optional[list[str]] = None,
     ) -> LogitsProcessorOutput:
+        del omni_prefill_rids
         if input_embeds is None and forward_batch.input_embeds is not None:
             input_embeds = forward_batch.input_embeds
         else:
@@ -384,12 +483,14 @@ class S2ProSGLangTextModel(nn.Module):
                 pass
 
         # Transformer
-        residual = None
-        for layer_idx in range(self.start_layer, self.end_layer):
-            hidden_states, residual = self.layers[layer_idx](
-                positions, hidden_states, forward_batch, residual
+        if forward_batch.forward_mode.is_extend() and slow_prefill_graph_enabled():
+            hidden_states = self.model(
+                input_ids, positions, forward_batch, hidden_states
             )
-        hidden_states, _ = self.norm(hidden_states, residual)
+        else:
+            hidden_states = self.forward_transformer(
+                positions, hidden_states, forward_batch
+            )
 
         # Extend: prune to last-token positions
         if forward_batch.forward_mode.is_extend():
@@ -399,14 +500,14 @@ class S2ProSGLangTextModel(nn.Module):
             pass
 
         # Logits
-        if self.tie_word_embeddings:
-            logits = torch.nn.functional.linear(hidden_states, self.embed_tokens.weight)
-        else:
-            logits = self.lm_head(hidden_states)
+        logits = self.project_output_logits(hidden_states)
 
         # Codebook decode: constrained sampling + batched codebook loop
         if self.vq_ready:
-            self.decode_codebooks(logits, hidden_states)
+            if forward_batch.forward_mode.is_extend():
+                self.decode_prefill_codebooks(logits, hidden_states)
+            else:
+                self.decode_codebooks(logits, hidden_states)
         else:
             pass
 
