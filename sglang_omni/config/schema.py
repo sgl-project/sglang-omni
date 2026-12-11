@@ -201,7 +201,7 @@ class EngineArgs(BaseModel):
             pass
         if self.kv_cache_bytes is not None and self.max_total_tokens is not None:
             raise ValueError(
-                "engine.kv_cache_bytes cannot be set together with engine.max_total_tokens; both pin the generation stage's KV capacity, and the lower token cap silently shrinks the byte-derived pool"
+                "engine.kv_cache_bytes cannot be set together with engine.max_total_tokens; both pin the generation stage's KV capacity, and the lower token cap silently shrinks the byte-derived pool; keep exactly one (set the other to null on the same stage if it comes from the pipeline's built-in defaults)"
             )
         else:
             pass

@@ -18,9 +18,7 @@ from sglang_omni.models.higgs_tts.config import HiggsTtsPipelineConfig
 def test_tts_engine_engine_defaults_follow_the_platform(
     monkeypatch: pytest.MonkeyPatch, is_cpu: bool
 ) -> None:
-    """A CPU engine sized its KV pool from the stage's gpu_memory_fraction and
-    took 85% of host RAM, and its first decode step failed because async decode
-    stages tokens in pinned host memory that needs an accelerator allocator."""
+    """A CPU engine sized its KV pool from the stage's gpu_memory_fraction and took 85% of host RAM, and its first decode step failed because async decode stages tokens in pinned host memory that needs an accelerator allocator."""
     monkeypatch.setattr(
         higgs_config, "current_platform", SimpleNamespace(is_cpu=lambda: is_cpu)
     )
@@ -39,8 +37,7 @@ def test_tts_engine_engine_defaults_follow_the_platform(
 def test_written_stages_keep_their_engine_values_on_cpu(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The CPU values are defaults: an operator who writes the tts_engine stage
-    keeps the async decode and KV pool size they asked for."""
+    """The CPU values are defaults: an operator who writes the tts_engine stage keeps the async decode and KV pool size they asked for."""
     monkeypatch.setattr(
         higgs_config, "current_platform", SimpleNamespace(is_cpu=lambda: True)
     )

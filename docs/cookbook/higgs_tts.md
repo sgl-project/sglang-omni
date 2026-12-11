@@ -92,7 +92,7 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
   --port 8000
 ```
 
-The CPU engine sizes its KV pool in bytes rather than as a fraction of host RAM, defaulting to 8 GiB — about 58,000 tokens, or 14 sequences at the engine's context length. Resize it with `--tts_engine.engine.kv_cache_bytes`, which accepts a byte count or a binary size such as `4GiB`. The two ways of sizing the pool are mutually exclusive, so `--mem-fraction-static` needs `--tts_engine.engine.kv_cache_bytes null` beside it to take a fraction of the machine instead.
+The CPU engine sizes its KV pool in bytes rather than as a fraction of host RAM, defaulting to 8 GiB — about 58,000 tokens, or 14 sequences at the engine's context length. Resize it with `--tts_engine.engine.kv_cache_bytes`, which accepts a byte count or a binary size such as `4GiB`. The byte budget is mutually exclusive with the other ways of sizing the pool, so `--mem-fraction-static` or `--tts_engine.engine.max_total_tokens` needs `--tts_engine.engine.kv_cache_bytes null` beside it.
 
 Every request below works unchanged against the CPU server, streaming included. Generation runs slower than real time, so send one request at a time when latency matters.
 
