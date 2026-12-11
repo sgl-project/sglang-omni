@@ -8,7 +8,7 @@ package main
 //	VOXTNEW_EVAL=1 \
 //	  VOXTNEW_OMNI_RUNTIME=/Applications/Voxt.app/Contents/Resources/omni \
 //	  VOXTNEW_MTD_DIR=<MTD snapshot> VOXTNEW_MTD_DRAFT_DIR=<dflash snapshot> \
-//	  VOXTNEW_EVAL_OUT=build/eval go test -count=1 -timeout 2h -run TestEvalMTD -v .
+//	  VOXTNEW_EVAL_OUT=build/eval go test -count=1 -timeout 2h -run TestEvalMTD -v ./app
 //
 // Qwen3-ASR 1.7B and 0.6B come from the model library (models.Installed),
 // 1.7B with its DFlash draft as the app runs it; a model that is not

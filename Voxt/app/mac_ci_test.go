@@ -2,6 +2,9 @@ package main
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -53,5 +56,50 @@ func TestMacCIVendorsMyGoOnMacOS(t *testing.T) {
 	}
 	if count := strings.Count(string(linuxCI), `".github/workflows/mac-ci.yaml"`); count != 2 {
 		t.Errorf("Voxt CI has %d mac-ci.yaml path filters, want pull-request and push filters", count)
+	}
+}
+
+// TestMacCITestsTheAppInEitherLayout: Mac CI runs from main over a PR's code
+// (pull_request_target), so its Go steps test the app's package wherever the
+// PR has it: Voxt/, or Voxt/app/ once the Go files move there.
+func TestMacCITestsTheAppInEitherLayout(t *testing.T) {
+	data, err := os.ReadFile("../.github/workflows/mac-ci.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow := string(data)
+	tests := regexp.MustCompile(`(?m)^\s*go test .*$`).FindAllString(workflow, -1)
+	if len(tests) == 0 {
+		t.Fatal("Mac CI runs no go test")
+	}
+	for _, line := range tests {
+		if !strings.Contains(line, `-v "$VOXT_APP"`) {
+			t.Errorf("Mac CI tests a fixed package: %s", strings.TrimSpace(line))
+		}
+	}
+	step := regexp.MustCompile(`(?m)^\s*run: (if \[ -d app \].*VOXT_APP.*)$`).FindStringSubmatch(workflow)
+	if step == nil {
+		t.Fatal("Mac CI has no step that sets VOXT_APP")
+	}
+	for _, c := range []struct {
+		app  bool
+		want string
+	}{{false, "VOXT_APP=."}, {true, "VOXT_APP=./app"}} {
+		dir := t.TempDir()
+		if c.app {
+			if err := os.Mkdir(filepath.Join(dir, "app"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env := filepath.Join(dir, "env")
+		cmd := exec.Command("bash", "-c", step[1])
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), "GITHUB_ENV="+env)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		got, _ := os.ReadFile(env)
+		if strings.TrimSpace(string(got)) != c.want {
+			t.Errorf("app/ %v: GITHUB_ENV has %q, want %q", c.app, got, c.want)
+		}
 	}
 }

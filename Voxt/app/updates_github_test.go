@@ -513,7 +513,7 @@ func TestReleaseAbout(t *testing.T) {
 }
 
 // TestReleaseLive asks the real GitHub API, read-only, as 2.0.3 would:
-// VOXTNEW_LIVE_RELEASES=1 go test -run TestReleaseLive -v .
+// VOXTNEW_LIVE_RELEASES=1 go test -run TestReleaseLive -v ./app
 func TestReleaseLive(t *testing.T) {
 	if os.Getenv("VOXTNEW_LIVE_RELEASES") == "" {
 		t.Skip("set VOXTNEW_LIVE_RELEASES=1 to ask api.github.com")

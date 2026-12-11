@@ -542,7 +542,7 @@ func transcribeShots(a *app, tt *ui.Tester, save func(string)) {
 // TestTranscribeFullPage renders the whole feature pages (a tall window)
 // with a done try and the preview open, for looking at them:
 //
-//	VOXTNEW_SNAPSHOTS=/tmp/shots go test -run TestTranscribeFullPage .
+//	VOXTNEW_SNAPSHOTS=/tmp/shots go test -run TestTranscribeFullPage ./app
 func TestTranscribeFullPage(t *testing.T) {
 	out := os.Getenv("VOXTNEW_SNAPSHOTS")
 	if out == "" {

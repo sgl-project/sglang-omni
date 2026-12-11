@@ -42,7 +42,7 @@ func TestModelsFixtureCoverage(t *testing.T) {
 	assertMeetingFixtureSet(t, "models kinds", meetingTypedConstants(t, "internal/models/catalog.go", "Kind"), kinds)
 	assertMeetingFixtureSet(t, "models runtimes", meetingTypedConstants(t, "internal/models/catalog.go", "Runtime"), runtimes)
 	assertMeetingFixtureSet(t, "models keep choices", meetingNamedConstants(t, "internal/settings/models.go", "Keep"), keepValues)
-	assertMeetingFixtureSet(t, "models proxy modes", modelsConstantNames(t, "models_network.go", "proxy"), proxyModes)
+	assertMeetingFixtureSet(t, "models proxy modes", modelsConstantNames(t, "app/models_network.go", "proxy"), proxyModes)
 	assertMeetingFixtureSet(t, "models network sources", map[string]bool{"automatic": true, "official": true, "mirror": true, "custom": true}, sourceValues)
 	assertMeetingFixtureSet(t, "models download problem codes", modelsDownloadProblemCodes(t), errorCodes)
 	if !hasPathError {
