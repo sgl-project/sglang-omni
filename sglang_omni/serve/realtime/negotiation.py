@@ -126,24 +126,14 @@ class SessionNegotiation:
 
     def validate_audio(self, candidate: SessionConfiguration) -> None:
         audio = candidate.get("audio", {})
-        for direction, audio_format, sample_rate_hz in (
-            (
-                "input",
-                audio.get("input", {}).get("format"),
-                self.capabilities.input_sample_rate_hz,
-            ),
-            (
-                "output",
-                audio.get("output", {}).get("format"),
-                self.capabilities.output_sample_rate_hz,
-            ),
-        ):
-            if audio_format is not None and audio_format != dict(
-                type="audio/pcm", rate=sample_rate_hz
+        for direction in ("input", "output"):
+            audio_format = audio.get(direction, {}).get("format")
+            if audio_format is not None and (
+                audio_format not in self.capabilities.supported_audio_formats(direction)
             ):
                 raise ProtocolError(
                     "invalid_request",
-                    "unsupported PCM format or sample rate",
+                    "unsupported audio format or sample rate",
                     f"session.audio.{direction}.format",
                 )
             else:
@@ -322,6 +312,7 @@ class SessionNegotiation:
             "format",
             dict(type="audio/pcm", rate=self.capabilities.output_sample_rate_hz),
         )
+        granted["input_audio_format"] = audio["input"]["format"]
         session_type: SessionType = "realtime"
         candidate.update(
             {
