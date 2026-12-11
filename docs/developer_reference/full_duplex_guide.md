@@ -116,8 +116,9 @@ python -m sglang_omni.cli serve \
 | `instructions` | the offline role prompt | Role prompt used when a session sends no `instructions` |
 | `sampling` | the offline defaults | Default sampling when a session does not set its own: `temperature`, `top_k`, `top_p`, `min_p`, `repetition_penalty`, `audio_temperature`, `audio_top_k`, `seed` |
 | `--code2wav.factory.max_graph_frames` | 2 | Mimi decode replays CUDA graphs for units of up to this many frames, for up to `max_sessions` conversations decoded together; `0` turns the graphs off |
-| `--mimi_encode.factory.max_concurrency` | 1 | Conversations whose audio Mimi encodes at the same time |
 | `--preprocessing.factory.voice_prompt_cache_bytes` | 512 MiB | Memory for the voice prompts loaded so far |
+
+Mimi encode always runs at a width of `max_sessions` conversations: a step with fewer conversations pads the rest with silent frames on a scratch encoder state. The fp32 matrix multiplies and convolutions pick different kernels at different batch sizes, and their rounding differences change some audio codes, so padding keeps each conversation's codes the same however many conversations are encoded alongside it. That one width is captured as a CUDA graph at startup; if the capture runs out of GPU memory, encode runs without the graph at the same width, and a warning names `max_sessions` as the setting to lower.
 
 Every 80 ms of input has to pass Mimi encode, the LM and Mimi decode within 80 ms, or the conversation falls behind; concurrent conversations share that budget, and the LM decodes synchronously. The first conversation after the server starts waits several seconds while the LM runs its first steps. A conversation holds at most the LM context, 8192 positions or about 10.8 minutes (`--lm.engine.context_length` changes it); the unit that would pass it ends the session with `context_exhausted`.
 
