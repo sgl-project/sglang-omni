@@ -166,9 +166,7 @@ class CoordinatorAdapter(InteractionAdapter):
         assert self.session_identity is not None and self.output_sink is not None
         try:
             async for output in self.client.session_outputs(self.session_identity):
-                if self.is_closing:
-                    return
-                elif (
+                if (
                     output.kind == "data"
                     and (output.modality, output.format) in self.plugin_outputs
                 ):

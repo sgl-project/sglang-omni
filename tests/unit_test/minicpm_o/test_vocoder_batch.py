@@ -346,9 +346,17 @@ def test_speech_hooks_gather_peers_only_for_units_the_vocoder_runs(
     assert hooks.gathers_peers(append.payload, chunk) is gathers
 
 
-def test_speech_hooks_emit_one_voice_chunk_per_unit() -> None:
+@pytest.mark.parametrize("stream_decode_chunks", [False, True])
+def test_speech_hooks_emit_voice_chunks_for_the_correct_session(
+    stream_decode_chunks: bool,
+) -> None:
     runtime = open_runtime([])
-    hooks = speech_hooks(runtime)
+    hooks = SpeechHooks(
+        runtime,
+        b"voice",
+        gather_window_ms=DEFAULT_SPEECH_SETTINGS.gather_window_ms,
+        stream_decode_chunks=stream_decode_chunks,
+    )
     listening, speaking = SessionIdentity("listening"), SessionIdentity("speaking")
     for session_identity in (listening, speaking):
         hooks.open(session_identity, SimpleNamespace(params={}))
@@ -359,7 +367,7 @@ def test_speech_hooks_emit_one_voice_chunk_per_unit() -> None:
         speech_append(
             speaking,
             speaking_chunks,
-            codec_tokens=list(range(CODEC_CHUNK_SIZE)),
+            codec_tokens=list(range(2 * CODEC_CHUNK_SIZE)),
             is_listen=False,
         ),
     ]
@@ -368,13 +376,41 @@ def test_speech_hooks_emit_one_voice_chunk_per_unit() -> None:
 
     assert payloads == [append.payload for append in appends]
     assert [chunk.payload["pcm"] for chunk in listening_chunks] == [b""]
-    (voice,) = speaking_chunks
-    decoded = [SILENCE_TOKEN_ID] * SILENCE_PREFIX_LENGTH + SPEAKING_TOKENS
-    decoded_pcm = np.array(decoded + [OPENED_HISTORY_FRAMES, 0], dtype="<i2")
-    assert voice.payload["pcm"] == decoded_pcm.tobytes()
-    assert voice.duration_ms == decoded_pcm.size * 1000 / OUTPUT_SAMPLE_RATE
-    assert voice.payload["is_speech_cut"] is False
-    assert runtime.token2wav.forward_sizes == [1]
+    assert not listening_chunks[0].payload["is_partial_unit"]
+    first_round_pcm = np.array(
+        [SILENCE_TOKEN_ID] * SILENCE_PREFIX_LENGTH
+        + SPEAKING_TOKENS
+        + [OPENED_HISTORY_FRAMES, 0],
+        dtype="<i2",
+    )
+    final_round_pcm = np.array(
+        list(range(CODEC_CHUNK_SIZE - PRE_LOOKAHEAD, 2 * CODEC_CHUNK_SIZE))
+        + [OPENED_HISTORY_FRAMES + 1, 0],
+        dtype="<i2",
+    )
+    decoded_pcm = np.concatenate((first_round_pcm, final_round_pcm))
+    if stream_decode_chunks:
+        assert [chunk.payload["is_partial_unit"] for chunk in speaking_chunks] == [
+            True,
+            False,
+        ]
+        assert [chunk.payload["pcm"] for chunk in speaking_chunks] == [
+            first_round_pcm.tobytes(),
+            final_round_pcm.tobytes(),
+        ]
+    else:
+        assert len(speaking_chunks) == 1
+        assert not speaking_chunks[0].payload["is_partial_unit"]
+    assert (
+        b"".join(chunk.payload["pcm"] for chunk in speaking_chunks)
+        == decoded_pcm.tobytes()
+    )
+    assert sum(chunk.duration_ms for chunk in speaking_chunks) == pytest.approx(
+        decoded_pcm.size * 1000 / OUTPUT_SAMPLE_RATE
+    )
+    assert "".join(chunk.payload["text"] for chunk in speaking_chunks) == "hi"
+    assert all(not chunk.payload["is_speech_cut"] for chunk in speaking_chunks)
+    assert runtime.token2wav.forward_sizes == [1, 1]
 
 
 def run_speech_stage(
