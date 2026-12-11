@@ -100,14 +100,14 @@ VoiceChat also serves live full-duplex voice sessions on `/v1/realtime` with its
 
 ### Ascend 910
 
-The single-session configuration targets one 64 GiB Ascend910_9362. Start with the [Omni Ascend installation](../other_platforms/installation_npu.md) for SGLang 0.5.23, CANN 9.1, PyTorch 2.10.0 and torch_npu 2.10.0.post6. VoiceChat needs the Mamba2, session KV and attention fixes tracked in [SGLang #52443](https://github.com/sgl-project/sglang/pull/52443). Apply their release-specific source backport in the environment used to start the service:
+The single-session configuration targets one 64 GiB Ascend910_9362. Follow the [Omni Ascend installation](../other_platforms/installation_npu.md) for SGLang 1.0.0. The session recipe needs the Mamba2 and private KV cache changes in [SGLang #52443](https://github.com/sgl-project/sglang/pull/52443). The patch in `examples/nemotron_voicechat` applies only to the pinned v1.0.0 release. Run these commands from the Omni repository root in the same shell as the service.
 
 ```bash
-git clone --branch v0.5.23 --depth 1 https://github.com/sgl-project/sglang.git voicechat-sglang
-git -C voicechat-sglang fetch https://github.com/celestial-micha/sglang.git refs/heads/codex/voicechat-v0523-backport
-git -C voicechat-sglang merge --ff-only 42ece9a87014387a0291e178e0832fecf427937e
+git clone --branch v1.0.0 --depth 1 https://github.com/sgl-project/sglang.git voicechat-sglang
+git -C voicechat-sglang apply --check ../examples/nemotron_voicechat/sglang-v1.0.0-session.patch
+git -C voicechat-sglang apply ../examples/nemotron_voicechat/sglang-v1.0.0-session.patch
 export PYTHONPATH="$(cd voicechat-sglang/python && pwd)${PYTHONPATH:+:$PYTHONPATH}"
-python -c 'import pathlib, sglang; assert pathlib.Path(sglang.__file__).resolve() == pathlib.Path("voicechat-sglang/python/sglang/__init__.py").resolve()'
+python -c 'from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache; assert callable(UnifiedRadixCache.enable_session_partial_page_append)'
 ```
 
 Run this command from the repository root with one NPU visible to the service. For a local checkpoint, pass its directory with `--model-path`.
@@ -118,11 +118,13 @@ sgl-omni serve \
   --enable-realtime --host 127.0.0.1 --port 8000
 ```
 
-This configuration selects Ascend attention with 128-token pages, eager Thinker decode and Talker graph replay. Wait for `/health` before opening a WebSocket session.
+The recipe uses 128-token pages, eager Thinker decode and Talker graph replay. It enables `enable_session_partial_page_append` for one session with one request per prefill batch. A second request slot holds the retained KV row. The option defaults to off elsewhere.
 
-#### Ascend validation
+The Talker uses Omni's existing single KV pool. The default context of 6144 positions fits within the checkpoint's 7500-position attention window. The model keeps its sliding-window layers and rotary embeddings. If the context exceeds the window, turn off partial-page append. Wait for `/health` before opening a WebSocket session.
 
-On November 24, 2026, the Full-Duplex-Bench v1.0 run used all 727 recordings with VoiceChat commit `fca77f42d0eb352054b883ac3a96139b1100f9ab` and the SGLang v0.5.23 backport `42ece9a87014387a0291e178e0832fecf427937e`. Each session ran on one 64 GiB Ascend910_9362, with physical cards 10 and 11 recording separate groups. Metrics include audio delivery and playout.
+### Earlier Ascend validation
+
+These measurements used the earlier dual-pool configuration. On November 24, 2026, the Full-Duplex-Bench v1.0 run used all 727 recordings with VoiceChat commit `fca77f42d0eb352054b883ac3a96139b1100f9ab` and the SGLang v0.5.23 backport `42ece9a87014387a0291e178e0832fecf427937e`. Each session ran on one 64 GiB Ascend910_9362, with physical cards 10 and 11 recording separate groups. Metrics include audio delivery and playout.
 
 | Metric | Ascend result |
 | --- | ---: |
