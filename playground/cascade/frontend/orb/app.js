@@ -8,13 +8,14 @@ import { Settings } from "./settings.js";
 
 const JITTER_MS = 300;
 const STATUS_POLL_MS = 5000;
-const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || 600;
+const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || null;
 // RMS below the floor reads as silence; above it the level rises to 1 at about -14 dBFS.
 const LEVEL_FLOOR = 0.008;
 const LEVEL_GAIN = 5;
 const MIC_TALK_LEVEL = 0.12;
 const MODEL_TALK_LEVEL = 0.04;
 const CAPTION_FADE_MS = 5000;
+const COPY_LABEL_MS = 1500;
 // Output quieter than this counts as silence when deciding to end a local interrupt.
 const QUIET_RMS = 0.01;
 const UNMUTE_QUIET_MS = 400;
@@ -24,7 +25,7 @@ const INTERRUPT_WINDOW_MS = 1500;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "screen", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView", "motionView"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "orb", "orbCanvas", "statusLine", "caption", "screen", "screenText", "screenCopy", "note", "startBtn", "dock", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView", "motionView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 
 function wsUrl() {
@@ -36,7 +37,7 @@ function wsUrl() {
 
 const CLOSE_MESSAGES = {
   4401: "This demo needs an access link with a token.",
-  4408: "The 10-minute limit was reached. Thanks for trying the demo!",
+  4408: "The session time limit was reached. Thanks for trying the demo!",
   4429: "Someone else is talking to the model right now, please try again in a minute.",
 };
 
@@ -203,10 +204,11 @@ function tick() {
   let label;
   let pill;
   if (isOpen() && sessionStart !== null) {
-    const left = Math.max(0, SESSION_CAP_S - Math.floor((performance.now() - sessionStart) / 1000));
-    label = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    const elapsedSeconds = Math.floor((performance.now() - sessionStart) / 1000);
+    const shownSeconds = SESSION_CAP_S === null ? elapsedSeconds : Math.max(0, SESSION_CAP_S - elapsedSeconds);
+    label = `${Math.floor(shownSeconds / 60)}:${String(shownSeconds % 60).padStart(2, "0")}`;
     pill = "live";
-    if (window.DEMO_SESSION_CAP_S && left === 0) {
+    if (SESSION_CAP_S !== null && shownSeconds === 0) {
       sessionStart = null;
       closeNow().catch((error) => warn(error.message));
       warn("Session time limit reached. Start a new conversation to continue.");
@@ -260,7 +262,7 @@ function renderTranscript() {
     ui.caption.textContent = "";
     delete ui.caption.dataset.key;
     ui.screen.hidden = true;
-    ui.screen.textContent = "";
+    ui.screenText.textContent = "";
     return;
   }
   ui.transcript.replaceChildren(...paragraphs.map((line) => {
@@ -273,11 +275,12 @@ function renderTranscript() {
 }
 
 // The caption shows the latest reply, the part already heard set apart from the rest; a cut reply keeps only the heard part.
-// The screen shows the blocks a played progress point has passed, so it follows playback too.
+// The screen shows the blocks a played progress point has passed, so it follows playback too. An earlier reply's blocks stay for follow-up questions, dimmed so that a newer reply without blocks never seems to own them.
 function renderHeard() {
-  const screen = session ? session.screen : "";
-  ui.screen.hidden = !screen;
-  if (ui.screen.textContent !== screen) ui.screen.textContent = screen;
+  const screen = session ? session.screen : { text: "", earlier: false };
+  ui.screen.hidden = !screen.text;
+  ui.screen.dataset.earlier = String(screen.earlier);
+  if (ui.screenText.textContent !== screen.text) ui.screenText.textContent = screen.text;
   const id = session && session.lastReplyId;
   const reply = id && session.reply(id);
   if (!reply || !reply.text) return;
@@ -586,6 +589,16 @@ ui.muteBtn.addEventListener("click", () => {
 ui.interruptBtn.addEventListener("click", interrupt);
 ui.endBtn.addEventListener("click", () => closeNow().catch((error) => warn(error.message)));
 ui.transcriptBtn.addEventListener("click", () => setSheet(ui.sheet.dataset.open !== "true"));
+// A browser that refuses the clipboard gets the card's text selected instead, for the user to copy.
+ui.screenCopy.addEventListener("click", () => {
+  navigator.clipboard.writeText(ui.screenText.textContent).then(
+    () => { ui.screenCopy.textContent = "Copied"; },
+    () => {
+      document.getSelection().selectAllChildren(ui.screenText);
+      ui.screenCopy.textContent = "Selected";
+    },
+  ).then(() => setTimeout(() => { ui.screenCopy.textContent = "Copy"; }, COPY_LABEL_MS));
+});
 ui.sheetClose.addEventListener("click", () => setSheet(false));
 ui.themeBtn.addEventListener("click", () => {
   const next = isDark() ? "light" : "dark";

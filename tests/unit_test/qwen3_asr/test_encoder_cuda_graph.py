@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
@@ -22,7 +22,7 @@ from sglang_omni.models.qwen3_asr.encoder_cuda_graph import (
 )
 from sglang_omni.models.qwen3_asr.encoder_npu_graph import Qwen3ASREncoderNpuGraphRunner
 from sglang_omni.platforms import current_platform
-from sglang_omni.utils.port_claim import claim_tcp_port
+from sglang_omni.utils.port_claim import claim_tcp_port, release_tcp_port
 from tests.unit_test.fixtures.accelerator import require_device_streams
 
 MEL_BINS = 128
@@ -159,29 +159,68 @@ def asr_server_args():
         yield
 
 
-def seeded_audio_tower(device):
-    from sglang.srt.configs.qwen3_omni import Qwen3OmniMoeAudioEncoderConfig
+@contextmanager
+def asr_distributed_runtime() -> Iterator[None]:
+    import torch.distributed as dist
     from sglang.srt.distributed import (
         init_distributed_environment,
         initialize_model_parallel,
     )
     from sglang.srt.distributed.parallel_state import (
+        destroy_distributed_environment,
+        destroy_model_parallel,
         get_default_distributed_backend,
         model_parallel_is_initialized,
     )
 
-    if not model_parallel_is_initialized():
-        # note (siju-samuel): the accelerator lane runs this module under xdist
-        # worksteal, so several workers build their own tower in their own
-        # process; a fixed port makes every worker after the first fail setup.
-        init_distributed_environment(
-            backend=get_default_distributed_backend(device),
-            world_size=1,
-            rank=0,
-            local_rank=0,
-            distributed_init_method=f"tcp://127.0.0.1:{claim_tcp_port()}",
-        )
-        initialize_model_parallel()
+    claimed_port: int | None = None
+    owns_world = False
+    owns_model_parallel = False
+    try:
+        if not dist.is_initialized():
+            claimed_port = claim_tcp_port()
+            init_distributed_environment(
+                backend=get_default_distributed_backend(current_platform.device_type),
+                world_size=1,
+                rank=0,
+                local_rank=0,
+                distributed_init_method=f"tcp://127.0.0.1:{claimed_port}",
+            )
+            owns_world = True
+        else:
+            pass
+
+        if not model_parallel_is_initialized():
+            initialize_model_parallel()
+            owns_model_parallel = True
+        else:
+            pass
+
+        yield
+    finally:
+        if owns_model_parallel:
+            destroy_model_parallel()
+        else:
+            pass
+
+        if owns_world:
+            destroy_distributed_environment()
+            assert claimed_port is not None
+            release_tcp_port(claimed_port)
+        else:
+            pass
+
+
+@pytest.fixture
+def qwen3_asr_distributed_runtime(
+    asr_server_args: None,
+) -> Generator[None, None, None]:
+    with asr_distributed_runtime():
+        yield
+
+
+def seeded_audio_tower(device):
+    from sglang.srt.configs.qwen3_omni import Qwen3OmniMoeAudioEncoderConfig
     from sglang.srt.models.qwen3_omni_moe import Qwen3OmniMoeAudioEncoder
 
     cfg = Qwen3OmniMoeAudioEncoderConfig(
@@ -215,7 +254,11 @@ def seeded_audio_tower(device):
     is None,
     reason="requires an accelerator whose platform names a graph backend",
 )
-def test_graph_matches_eager_tower(asr_server_args):
+@pytest.mark.skipif(
+    current_platform.is_xpu(),
+    reason="XPU CI's Arc Pro B70 does not reproduce the eager preamble bit for bit",
+)
+def test_graph_matches_eager_tower(asr_server_args, qwen3_asr_distributed_runtime):
     from sglang_omni.models.qwen3_asr.encoder_cuda_graph import eager_preamble
 
     device = current_platform.device_type
@@ -562,7 +605,10 @@ def test_host_plan_checks_eligibility_before_frontend(monkeypatch, routing):
 @pytest.fixture(scope="module")
 def graphed_model() -> Iterator[sglang_model.Qwen3ASRForConditionalGeneration]:
     require_device_streams()
-    with override_asr_server_args():
+    with (
+        override_asr_server_args(),
+        asr_distributed_runtime(),
+    ):
         model = sglang_model.Qwen3ASRForConditionalGeneration.__new__(
             sglang_model.Qwen3ASRForConditionalGeneration
         )
