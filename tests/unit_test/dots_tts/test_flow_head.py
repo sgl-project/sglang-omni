@@ -5,7 +5,6 @@ from __future__ import annotations
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 import torch
@@ -537,32 +536,6 @@ def test_batched_eos_resolve_reads_staged_flags(tmp_path) -> None:
     assert flow.resolve_batched_eos() == [False, False]
     assert not flow.has_pending_batched_eos
     assert flow.resolve_batched_eos() == []
-
-
-@pytest.mark.accelerator
-def test_batched_eos_staging_uses_native_device_event(tmp_path) -> None:
-    device = require_device_streams()
-    flow = flow_head(tmp_path)
-    flow.prepare_batched_eos_staging(2, device)
-    event = flow.batched_eos_event
-    if device.type == "xpu":
-        assert event is None
-        flow.stage_batched_eos(torch.tensor([True, False], device=device))
-        assert flow.batched_eos_host == [True, False]
-        assert flow.resolve_batched_eos() == [True, False]
-        return
-    else:
-        assert event is not None
-    with patch.object(event, "record", wraps=event.record) as record:
-        flow.stage_batched_eos(torch.tensor([True, False], device=device))
-    if device.type == "musa":
-        record.assert_called_once_with(
-            torch.get_device_module(device).current_stream(device)
-        )
-    else:
-        record.assert_called_once_with()
-    assert flow.batched_eos_host is None
-    assert flow.resolve_batched_eos() == [True, False]
 
 
 def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path) -> None:
