@@ -4,6 +4,7 @@ import Foundation
 /// Why a session ended without a result.
 public enum SessionProblem: Equatable, Sendable {
     case microphoneDenied
+    case microphoneBusy
     case speechNotAuthorized
     case noSpeech
     /// The device cannot recognise this language offline (its locale).
@@ -65,8 +66,9 @@ public struct SessionEnvironment: Sendable {
             case .onDevice:
                 return AppleSpeechEngine(requireOffline: settings.speech.requireOffline, scratch: scratch)
             case .remote:
-                return RemoteSpeechEngine(core: core, endpoint: settings.speech.endpoint, model: settings.speech.model,
-                                          key: keys.key(KeyAccount.speech), scratch: scratch)
+                return RemoteSpeechEngine(core: core, preset: settings.speech.preset, endpoint: settings.speech.endpoint,
+                                          model: settings.speech.model, key: keys.key(KeyAccount.speech(settings.speech.preset)),
+                                          appID: settings.speech.appID, scratch: scratch)
             }
         }
     }
@@ -92,6 +94,8 @@ public final class VoiceSession: ObservableObject {
 
     /// The settings a session starts with (read when it starts its steps).
     public var settings: () -> AppSettings
+    /// Optional peer check when two sessions share one microphone.
+    public var microphoneBusy: (@MainActor () -> Bool)?
     /// Called on the main actor after a new entry is written to the history store.
     public var onHistoryChange: (() -> Void)?
     private let env: SessionEnvironment
@@ -100,6 +104,8 @@ public final class VoiceSession: ObservableObject {
     /// Set from a tap on record until the recording runs: the microphone's
     /// prompt and opening the audio take a while.
     private var starting: UUID?
+    /// stop() came while starting: the recording stops as soon as it runs.
+    private var stopRequested = false
     /// The start attempt that currently owns (or is opening) the shared recorder.
     private var recorderOwner: UUID?
 
@@ -116,9 +122,17 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
+    public var isUsingMicrophone: Bool {
+        state == .starting || state == .recording
+    }
+
     /// Starts recording, after the microphone permission.
     public func start() async {
         guard !isBusy, starting == nil else { return }
+        if microphoneBusy?() == true {
+            state = .failed(.microphoneBusy)
+            return
+        }
         let attempt = UUID()
         starting = attempt
         defer {
@@ -154,17 +168,33 @@ public final class VoiceSession: ObservableObject {
             }
             started = Date()
             state = .recording
+            if stopRequested {
+                stopRequested = false
+                stop()
+            }
         } catch {
             if recorderOwner == attempt {
                 recorderOwner = nil
             }
             guard starting == attempt else { return }
-            state = .failed(error as? RecorderError == .microphoneDenied ? .microphoneDenied : .other(error.localizedDescription))
+            switch error as? RecorderError {
+            case .microphoneDenied:
+                state = .failed(.microphoneDenied)
+            case .busy:
+                state = .failed(.microphoneBusy)
+            default:
+                state = .failed(.other(error.localizedDescription))
+            }
         }
     }
 
-    /// Stops recording and runs the rest of the session.
+    /// Stops recording and runs the rest of the session; while the
+    /// recording is still starting, as soon as it runs.
     public func stop() {
+        if state == .starting {
+            stopRequested = true
+            return
+        }
         guard state == .recording else { return }
         recorderOwner = nil
         let recording = env.recorder.stop()
@@ -200,6 +230,7 @@ public final class VoiceSession: ObservableObject {
     /// Ends the session where it is; nothing is kept.
     public func cancel() {
         starting = nil
+        stopRequested = false
         if state == .recording {
             recorderOwner = nil
             env.recorder.cancel()
@@ -218,7 +249,17 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
+    /// Why the result was kept as recognised (the language model's step
+    /// was skipped), nil when it was not.
+    public var warningProblem: SessionProblem? {
+        if !warningField.isEmpty {
+            return .missing(warningField)
+        }
+        return warning.isEmpty ? nil : .other(warning)
+    }
+
     private func reset(keepTurns: Bool) {
+        stopRequested = false
         speech = ""
         result = ""
         title = ""

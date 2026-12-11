@@ -60,6 +60,19 @@ func Presets() []Preset {
 	return out
 }
 
+// SpeechPresets are the remote speech services the iOS settings offer
+// (OpenAI, Aliyun Bailian Qwen3-ASR, Doubao, Zhipu, StepFun, MiMo, Gemini).
+func SpeechPresets() []SpeechPreset {
+	var out []SpeechPreset
+	for _, p := range providers.SpeechPresets() {
+		out = append(out, SpeechPreset{
+			ID: p.ID, Name: p.Name, Endpoint: p.Endpoint, Models: p.Models,
+			DefaultModel: p.Model, KeyOptional: p.KeyOptional, AppID: p.AppID, KeyURL: p.KeyURL,
+		})
+	}
+	return out
+}
+
 // openBackend is p's transport, as the macOS app opens a setup: what it
 // lacks first (providers.Missing: an address, a model, a key), then
 // providers.NewLLM. A setup the app cannot use is a config Error.
@@ -99,9 +112,20 @@ func TestProvider(ctx context.Context, p Provider, client *http.Client) (TestRes
 	return TestResult{LatencyMillis: latency.Milliseconds()}, err
 }
 
-// Transcribe sends a 16 kHz mono 16-bit PCM WAV recording to a remote
-// OpenAI-compatible speech service (internal/asr/openai: https, or http
-// on loopback).
+// TestSpeech checks a remote speech service with a second of silence.
+func TestSpeech(ctx context.Context, p SpeechProvider, client *http.Client) (TestResult, error) {
+	preset := strings.TrimSpace(p.Preset)
+	if preset == "" {
+		preset = openai.ID
+	}
+	res := providers.TestSpeech(ctx, settings.Provider{
+		ID: preset, Endpoint: p.Endpoint, Model: p.Model, AppID: p.AppID,
+	}, p.Key, client)
+	return TestResult{LatencyMillis: res.Latency.Milliseconds()}, res.Err
+}
+
+// Transcribe sends a 16 kHz mono 16-bit PCM WAV recording to the configured
+// remote speech service (file upload or WebSocket stream via internal/providers.NewASR).
 func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (SpeechResult, error) {
 	audio, err := os.ReadFile(req.Path)
 	if err != nil {
@@ -114,7 +138,13 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 	if channels != 1 || rate != asr.SampleRate {
 		return SpeechResult{}, fmt.Errorf("voxtcore: expected %d Hz mono PCM WAV, got %d Hz %d channels", asr.SampleRate, rate, channels)
 	}
-	c, err := openai.New(asr.Config{Endpoint: req.Endpoint, Model: req.Model, Key: req.Key, HTTPClient: client})
+	preset := strings.TrimSpace(req.Preset)
+	if preset == "" {
+		preset = openai.ID
+	}
+	p, err := providers.NewASR(settings.Provider{
+		ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,
+	}, req.Key, client)
 	if err != nil {
 		return SpeechResult{}, err
 	}
@@ -123,7 +153,7 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 		hints = append(hints, t.Term)
 	}
 	start := time.Now()
-	res, err := asr.Recognize(ctx, c, pcm, req.Language, hints, req.Prompt, asr.Feed{})
+	res, err := asr.Recognize(ctx, p, pcm, req.Language, hints, req.Prompt, asr.Feed{})
 	if err != nil {
 		return SpeechResult{}, err
 	}
