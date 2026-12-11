@@ -11,12 +11,14 @@ from __future__ import annotations
 import math
 import random
 import threading
+from unittest.mock import Mock
 
 import pytest
 import torch
+import torchaudio.functional as audio_functional
 
 from sglang_omni.models.dots_tts import stages
-from sglang_omni.models.dots_tts.codec import DotsAudioCodec
+from sglang_omni.models.dots_tts.codec import DotsAudioCodec, DotsReferenceEncoder
 from sglang_omni.platforms import current_platform
 from tests.unit_test.fixtures.torch_backend_flags import (  # noqa: F401  # fixture
     CublasFlagSetter,
@@ -181,6 +183,51 @@ def test_consumed_prompt_latents_are_identical(
         expected = codec.sample_prompt_latents(single["latent_distribution"], seed=42)
         actual = codec.sample_prompt_latents(batch_item["latent_distribution"], seed=42)
         assert torch.equal(expected, actual)
+
+
+@pytest.mark.parametrize("sample_rate", [16000, 48000])
+def test_speaker_only_preserves_leading_silence_and_scales_embedding(
+    sample_rate: int,
+) -> None:
+    codec = make_codec()
+    codec.inference = Mock(spec=[])
+    codec.speaker.max_audio_seconds = 0.005
+    waveform = torch.zeros(207)
+    waveform[37:173] = 1.0
+    expected_audio = audio_functional.resample(
+        waveform,
+        sample_rate,
+        codec.speaker.sample_rate,
+        lowpass_filter_width=64,
+        rolloff=0.95,
+        resampling_method="sinc_interp_kaiser",
+    )[:240]
+    expected = codec.speaker(expected_audio.reshape(1, 1, -1))
+    embedding = codec.encode_speaker_waveform(waveform, sample_rate, speaker_scale=0.25)
+    torch.testing.assert_close(embedding, expected * 0.25)
+
+
+def test_speaker_only_cache_reuses_unscaled_embedding_and_evicts_least_recent() -> None:
+    codec = make_codec()
+    waveform = make_waveform(1, seed=73)
+    extract = Mock(wraps=codec.encode_speaker_waveform)
+    codec.encode_speaker_waveform = extract
+    encoder = DotsReferenceEncoder(codec, model_id="speaker")
+    try:
+        first = encoder.encode_speaker("0", waveform, codec.sample_rate)
+        for index in range(1, 256):
+            encoder.encode_speaker(str(index), waveform, codec.sample_rate)
+        scaled = encoder.encode_speaker(
+            "0", waveform, codec.sample_rate, speaker_scale=2.0
+        )
+        torch.testing.assert_close(scaled, 2 * first)
+        encoder.encode_speaker("256", waveform, codec.sample_rate)
+        encoder.encode_speaker("0", waveform, codec.sample_rate)
+        assert extract.call_count == 257
+        encoder.encode_speaker("1", waveform, codec.sample_rate)
+        assert extract.call_count == 258
+    finally:
+        encoder.close()
 
 
 def test_length_groups_are_exact_not_bucketed() -> None:

@@ -150,6 +150,11 @@ def test_slot_pool_batches_equal_t_and_preserves_independent_counters() -> None:
     assert pool.total_frames[reused] == 0
 
 
+def test_slot_bytes_counts_both_hidden_states_and_decoder_window() -> None:
+    pool = DotsVocoderSlotPool(FakeInference(), num_slots=3, chunk_size=6, latent_dim=5)
+    assert pool.slot_bytes() == (8 + 8 + 5 * 10) * 4
+
+
 def test_slot_pool_rejects_mixed_step_lengths() -> None:
     pool = DotsVocoderSlotPool(FakeInference(), num_slots=2, chunk_size=6, latent_dim=5)
     a = pool.acquire()
@@ -273,6 +278,37 @@ def test_stream_done_flushes_and_releases_slot() -> None:
     assert state.slot is None
     assert pool.flushes == [slot]
     assert slot not in pool.in_use
+
+
+def test_single_patch_steps_and_final_drain_without_flush() -> None:
+    pool = RecordingSlotPool(num_slots=2)
+    codec = make_codec()
+    vocoder = DotsTTSStreamingVocoder(
+        codec,
+        optimize=True,
+        merge_steps=1,
+        flush_on_final=False,
+        stream_slots=2,
+        slot_pool=pool,
+    )
+    state = vocoder.create_stream_state("voice")
+    vocoder.stream_states["voice"] = state
+    assert vocoder.cuda_graph_capture_keys() == [
+        (1, codec.patch_size),
+        (2, codec.patch_size),
+    ]
+    for index in range(5):
+        vocoder.ingest("voice", state, patch(float(index)))
+        participants = vocoder.select_step_participants()
+        assert participants == [("voice", state)]
+        plan = vocoder.build_step_plan(participants)
+        assert vocoder.run_step(participants, plan)["voice"].numel() == 8
+    vocoder.ingest("voice", state, patch(5.0))
+    final_waveform = vocoder.decode_delta("voice", state, is_final=True)
+    assert final_waveform is not None and final_waveform.numel() == 8
+    assert len(pool.steps) == 6
+    assert not pool.flushes and not pool.in_use and not state.pending
+    assert state.slot is None
 
 
 def test_release_stream_resources_returns_slot() -> None:

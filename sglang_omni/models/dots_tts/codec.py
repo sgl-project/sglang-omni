@@ -8,9 +8,11 @@ import logging
 import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from types import MethodType
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -30,8 +32,9 @@ from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.reference_encoder import (
     KeyedReferenceEncodeHook,
     ReferenceEncodeService,
+    TensorReferenceEncodeHook,
 )
-from sglang_omni.utils.audio import load_audio
+from sglang_omni.utils.audio import ResampleOptions, cached_resample, load_audio
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 
 import_dots_tts()
@@ -39,6 +42,12 @@ import_dots_tts()
 from dots_tts.modules.vocoder.alias_free_resample import UpSample1d
 
 logger = logging.getLogger(__name__)
+REFERENCE_RESAMPLE_OPTIONS: ResampleOptions = {
+    "lowpass_filter_width": 64,
+    "rolloff": 0.95,
+    "resampling_method": "sinc_interp_kaiser",
+}
+SILENCE_INPUT_PATCHES = 10
 
 
 def decoder_forward(module: nn.Module, latents: torch.Tensor) -> torch.Tensor:
@@ -78,16 +87,74 @@ def adapt_audio_vae_upsampling(audio_vae: torch.nn.Module) -> None:
         pass
 
 
-def load_module(module: torch.nn.Module, path: Path) -> None:
-    mismatch = module.load_state_dict(load_file(path, device="cpu"), strict=False)
+def load_module(
+    module: torch.nn.Module, path: Path, *, fold_weight_norm: bool = False
+) -> None:
+    weights = load_file(path, device="cpu")
+    if fold_weight_norm:
+        target_keys = set(module.state_dict().keys())
+        for magnitude_name in [name for name in weights if name.endswith(".weight_g")]:
+            prefix = magnitude_name.removesuffix(".weight_g")
+            plain_name = f"{prefix}.weight"
+            direction_name = f"{prefix}.weight_v"
+            if (
+                plain_name in target_keys
+                and magnitude_name not in target_keys
+                and direction_name in weights
+            ):
+                magnitude = weights.pop(magnitude_name)
+                direction = weights.pop(direction_name)
+                norm = torch.linalg.vector_norm(
+                    direction, dim=tuple(range(1, direction.ndim)), keepdim=True
+                )
+                weights[plain_name] = magnitude * (direction / norm)
+            else:
+                pass
+    else:
+        pass
+    mismatch = module.load_state_dict(weights, strict=False)
     if mismatch.missing_keys or mismatch.unexpected_keys:
         raise RuntimeError(f"Failed to load {path}: {mismatch}")
     else:
         pass
 
 
+def load_latent_statistics(path: Path) -> tuple[torch.Tensor, torch.Tensor]:
+    """Load latent mean and std tensors while keeping torch.load weights_only."""
+    core_attr = f"{chr(95)}core"
+    reconstruct_attr = f"{chr(95)}reconstruct"
+    numpy_core = getattr(np, core_attr, None)
+    if numpy_core is None:
+        numpy_core = getattr(np, "core", None)
+    else:
+        pass
+    reconstruct = (
+        getattr(numpy_core.multiarray, reconstruct_attr, None)
+        if numpy_core is not None and hasattr(numpy_core, "multiarray")
+        else None
+    )
+    allowed: list[object] = [np.ndarray, np.dtype]
+    if reconstruct is not None:
+        allowed.append((reconstruct, "numpy.core.multiarray._reconstruct"))
+        allowed.append(reconstruct)
+    else:
+        pass
+    if hasattr(np, "dtypes"):
+        allowed.extend([np.dtypes.Float32DType, np.dtypes.Float64DType])
+    else:
+        pass
+    with torch.serialization.safe_globals(allowed):
+        statistics = torch.load(path, map_location="cpu", weights_only=True)
+    mean = torch.as_tensor(statistics["mean"], dtype=torch.float32)
+    std = torch.as_tensor(statistics["var"], dtype=torch.float32).sqrt()
+    return mean, std
+
+
 class DotsAudioCodec:
     """Model-only AudioVAE/speaker bundle shared by reference and vocoder stages."""
+
+    latent_mean: torch.Tensor | None = None
+    latent_std: torch.Tensor | None = None
 
     def __init__(self, checkpoint: str, *, device: str) -> None:
         import_dots_tts()
@@ -107,7 +174,7 @@ class DotsAudioCodec:
             campplus_embedding_size=config.campplus_embedding_size,
             max_audio_seconds=config.xvec_max_audio_seconds,
         ).eval()
-        load_module(vocoder, root / "vocoder.safetensors")
+        load_module(vocoder, root / "vocoder.safetensors", fold_weight_norm=True)
         load_module(speaker, root / "speaker_encoder.safetensors")
         self.vocoder = vocoder.to(device=torch.device(device)).eval()
         adapt_audio_vae_upsampling(self.vocoder.decoder)
@@ -119,6 +186,13 @@ class DotsAudioCodec:
         self.hop_size = int(vocoder.hop_size)
         self.device = torch.device(device)
         self.lock = threading.RLock()
+        statistics_path = root / "latent_stats.pt"
+        if statistics_path.is_file():
+            mean, std = load_latent_statistics(statistics_path)
+            self.latent_mean = mean.to(device=self.device)
+            self.latent_std = std.to(device=self.device)
+        else:
+            pass
 
     @staticmethod
     def reference_load_workers(count: int) -> int:
@@ -131,16 +205,58 @@ class DotsAudioCodec:
             target_sample_rate=self.sample_rate,
             mono=True,
             trim_top_db=30,
-            resample_kwargs={
-                "lowpass_filter_width": 64,
-                "rolloff": 0.95,
-                "resampling_method": "sinc_interp_kaiser",
-            },
+            resample_kwargs=REFERENCE_RESAMPLE_OPTIONS,
         )
         audio = torch.as_tensor(waveform, dtype=torch.float32).reshape(1, -1)
         samples_per_patch = self.patch_size * self.hop_size
         target = math.ceil(audio.shape[-1] / samples_per_patch) * samples_per_patch
         return F.pad(audio, (0, target - audio.shape[-1]))
+
+    @torch.inference_mode()
+    def encode_speaker_waveform(
+        self, waveform: torch.Tensor, sample_rate: int, *, speaker_scale: float = 1.0
+    ) -> torch.Tensor:
+        """Encode one mono reference without trimming or AudioVAE patch padding."""
+        if waveform.ndim == 0 or waveform.numel() != waveform.shape[-1]:
+            raise ValueError(f"Expected one mono waveform, got {tuple(waveform.shape)}")
+        else:
+            pass
+        audio = waveform.reshape(1, 1, -1).float()
+        speaker_rate = self.speaker.sample_rate
+        if sample_rate != speaker_rate:
+            audio = cached_resample(
+                audio, sample_rate, speaker_rate, REFERENCE_RESAMPLE_OPTIONS
+            )
+        else:
+            pass
+        audio = audio.to(self.device)
+        audio_lengths = torch.tensor([audio.shape[-1]], device=self.device)
+        audio, audio_lengths = self.speaker_input(audio, audio_lengths)
+        with self.lock:
+            return (
+                self.speaker(audio, audio_lengths=audio_lengths).float() * speaker_scale
+            )
+
+    @torch.inference_mode()
+    def compute_initial_silence_patches(
+        self, patch_count: int
+    ) -> tuple[torch.Tensor, ...]:
+        if patch_count <= 0:
+            return ()
+        elif self.latent_mean is None or self.latent_std is None:
+            raise RuntimeError("Silence patch normalization requires latent_stats.pt")
+        else:
+            pass
+        sample_count = SILENCE_INPUT_PATCHES * self.patch_size * self.hop_size
+        silence = torch.zeros(
+            1, 1, sample_count, device=self.device, dtype=torch.float32
+        )
+        with self.lock:
+            distribution = self.inference.extract_latents(silence)
+        means = distribution.chunk(2, dim=1)[0]
+        latents = means[:, :, : patch_count * self.patch_size].transpose(1, 2)
+        normalized = (latents - self.latent_mean) / self.latent_std
+        return normalized.split(self.patch_size, dim=1)
 
     @torch.inference_mode()
     def encode_waveforms(
@@ -336,6 +452,35 @@ class DotsReferenceHook(KeyedReferenceEncodeHook[str, dict, dict, str]):
         return {name: tensor.clone() for name, tensor in stored.items()}
 
 
+@dataclass(frozen=True, kw_only=True)
+class SpeakerReference:
+    reference_key: str
+    waveform: torch.Tensor
+    sample_rate: int
+
+
+class DotsSpeakerHook(TensorReferenceEncodeHook[SpeakerReference, SpeakerReference]):
+    model_revision = ""
+    encoder_id = "dots_campplus"
+    artifact_kind = "speaker_embedding"
+
+    def __init__(self, codec: DotsAudioCodec, *, model_id: str) -> None:
+        self.codec = codec
+        self.model_id = model_id
+        self.encoder_config_hash = f"sr{codec.sample_rate}"
+
+    def input_key(self, reference: SpeakerReference) -> str:
+        return reference.reference_key
+
+    def options_key(self, reference: SpeakerReference) -> str:
+        return str(reference.sample_rate)
+
+    def encode_one(self, reference: SpeakerReference) -> torch.Tensor:
+        return self.codec.encode_speaker_waveform(
+            reference.waveform, reference.sample_rate
+        )
+
+
 class DotsReferenceEncoder:
     def __init__(
         self,
@@ -355,6 +500,12 @@ class DotsReferenceEncoder:
             max_batch_wait_ms=max_batch_wait_ms,
             batch_worker_name="dots-ref-encode-batch",
         )
+        self.speaker_service = ReferenceEncodeService(
+            DotsSpeakerHook(codec, model_id=model_id),
+            max_items=256,
+            max_bytes=64 * 1024 * 1024,
+            log_prefix="dots.tts speaker",
+        )
         logger.info(
             "dots.tts reference encode backend: %s (max_batch_size=%d, "
             "max_batch_wait_ms=%g)",
@@ -365,6 +516,23 @@ class DotsReferenceEncoder:
 
     def close(self) -> None:
         self.service.close()
+        self.speaker_service.close()
+
+    def encode_speaker(
+        self,
+        reference_key: str,
+        waveform: torch.Tensor,
+        sample_rate: int,
+        *,
+        speaker_scale: float = 1.0,
+    ) -> torch.Tensor:
+        reference = SpeakerReference(
+            reference_key=reference_key, waveform=waveform, sample_rate=sample_rate
+        )
+        return (
+            self.speaker_service.get_or_encode(reference, desc=reference_key)
+            * speaker_scale
+        )
 
     def encode_payload(self, payload: StagePayload) -> StagePayload:
         state = load_dots_tts_state(payload)

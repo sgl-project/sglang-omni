@@ -178,6 +178,7 @@ class DotsTTSStreamingVocoder(
         optimize: bool,
         enable_streaming_audio_vae_cuda_graph: bool = True,
         merge_steps: int = 4,
+        flush_on_final: bool = True,
         max_batch_size: int = 4,
         max_batch_wait_ms: int = 2,
         stream_slots: int = 16,
@@ -202,6 +203,7 @@ class DotsTTSStreamingVocoder(
         self.codec = codec
         self.optimize = bool(optimize)
         self.merge_steps = int(merge_steps) if optimize else 1
+        self.flush_on_final = flush_on_final
         self.stream_slots = int(stream_slots)
         self.enable_streaming_audio_vae_cuda_graph = bool(
             enable_streaming_audio_vae_cuda_graph
@@ -276,10 +278,7 @@ class DotsTTSStreamingVocoder(
     def decode_delta(
         self, request_id: str, state: DotsStreamState, *, is_final: bool
     ) -> torch.Tensor | None:
-        """Stream-done drain: pending -> slot step, flush, release.
-
-        Steady chunks are emitted by the coalesced run_step pump.
-        """
+        """Drain pending patches, optionally emit the decoder tail, and release the slot."""
         del request_id
         if not is_final:
             return None
@@ -306,10 +305,10 @@ class DotsTTSStreamingVocoder(
             else:
                 pass
             if state.slot is not None:
-                tail = pool.flush(state.slot)
+                tail = pool.flush(state.slot) if self.flush_on_final else None
                 pool.release(state.slot)
                 state.slot = None
-                if tail.numel():
+                if tail is not None and tail.numel():
                     chunks.append(tail)
                 else:
                     pass

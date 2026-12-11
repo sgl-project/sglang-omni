@@ -6,15 +6,21 @@ import asyncio
 import threading
 from pathlib import Path
 from types import MethodType, SimpleNamespace
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
+from safetensors.torch import save_file
 
 import sglang_omni.models.dots_tts.codec as codec_module
 from sglang_omni.models.dots_tts.codec import (
+    DotsAudioCodec,
     adapt_audio_vae_upsampling,
     decoder_forward,
+    load_latent_statistics,
+    load_module,
 )
 from sglang_omni.models.dots_tts.compat import import_dots_tts
 from sglang_omni.models.dots_tts.payload_types import DotsTTSState
@@ -110,6 +116,65 @@ def test_npu_native_upsampling_preserves_long_waveforms(
     actual = module(waveform.to(module.filter.device)).cpu()
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected, rtol=1e-3, atol=3e-4)
+
+
+def test_vocoder_loads_legacy_weight_norm_and_plain_parameters(tmp_path: Path) -> None:
+    retained = torch.nn.utils.weight_norm(torch.nn.Conv1d(1, 2, 2))
+    convolution = torch.nn.Sequential(torch.nn.Conv1d(1, 2, 2), retained)
+    checkpoint = tmp_path / "vocoder.safetensors"
+    save_file(
+        {
+            "0.weight_g": torch.tensor([2.0, 3.0]).reshape(2, 1, 1),
+            "0.weight_v": torch.tensor([[[3.0, 4.0]], [[0.0, -9.0]]]),
+            "0.bias": torch.tensor([1.0, -1.0]),
+            "1.weight_g": torch.tensor([5.0, 1.0]).reshape(2, 1, 1),
+            "1.weight_v": torch.tensor([[[3.0, 4.0]], [[1.0, 0.0]]]),
+            "1.bias": torch.tensor([0.25, -0.5]),
+        },
+        checkpoint,
+    )
+    load_module(convolution, checkpoint, fold_weight_norm=True)
+    torch.testing.assert_close(
+        convolution[0].weight, torch.tensor([[[1.2, 1.6]], [[0.0, -3.0]]])
+    )
+    torch.testing.assert_close(convolution[0].bias, torch.tensor([1.0, -1.0]))
+    torch.testing.assert_close(
+        convolution[1].weight_g, torch.tensor([5.0, 1.0]).reshape(2, 1, 1)
+    )
+    torch.testing.assert_close(
+        convolution[1].weight_v, torch.tensor([[[3.0, 4.0]], [[1.0, 0.0]]])
+    )
+    torch.testing.assert_close(convolution[1].bias, torch.tensor([0.25, -0.5]))
+
+
+def test_load_latent_statistics_supports_numpy_arrays(tmp_path: Path) -> None:
+    stats_path = tmp_path / "latent_stats.pt"
+    mean = np.array([1.5, -2.5], dtype=np.float32)
+    var = np.array([4.0, 9.0], dtype=np.float32)
+    torch.save({"mean": mean, "var": var}, stats_path)
+    loaded_mean, loaded_std = load_latent_statistics(stats_path)
+    torch.testing.assert_close(loaded_mean, torch.tensor([1.5, -2.5]))
+    torch.testing.assert_close(loaded_std, torch.tensor([2.0, 3.0]))
+
+
+def test_initial_silence_patches_use_normalized_distribution_means() -> None:
+    codec = DotsAudioCodec.__new__(DotsAudioCodec)
+    codec.device = torch.device("cpu")
+    codec.lock = threading.RLock()
+    codec.patch_size = 2
+    codec.hop_size = 4
+    codec.latent_mean = torch.tensor([1.0, 10.0])
+    codec.latent_std = torch.tensor([2.0, 4.0])
+    frames = torch.arange(20, dtype=torch.float32)
+    distribution = torch.stack([frames * 2 + 1, frames * 4 + 14, -frames, -frames])
+    codec.inference = Mock()
+    codec.inference.extract_latents.return_value = distribution.unsqueeze(0)
+    assert codec.compute_initial_silence_patches(0) == ()
+    first, second = codec.compute_initial_silence_patches(2)
+    (silence,) = codec.inference.extract_latents.call_args.args
+    torch.testing.assert_close(silence, torch.zeros(1, 1, 80))
+    torch.testing.assert_close(first, torch.tensor([[[0.0, 1.0], [1.0, 2.0]]]))
+    torch.testing.assert_close(second, torch.tensor([[[2.0, 3.0], [3.0, 4.0]]]))
 
 
 class FakeInference:
