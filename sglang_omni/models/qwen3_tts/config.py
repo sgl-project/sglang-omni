@@ -118,23 +118,23 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
         ),
     ]
 
-    def resolved_env_defaults(self) -> dict[str, str]:
-        derived: dict[str, str] = {}
-        if current_platform.is_rocm():
-            # note (ericligit05): hipBLASLt's split-K GEMMs that finish in one
-            # kernel (GSUAMBSK) meet through a flag buffer owned by the handle,
-            # so kernels sharing a handle can consume each other's flag
-            # (ROCm/rocm-libraries#13316). With the talker decode and predictor
-            # graphs captured, the server hangs on MI300X within 50 requests at
-            # C8. Those kernels keep their partial tiles in the workspace, so a
-            # 1 KiB workspace leaves no room for them. Drop this default once
-            # the hipBLASLt or torch in the image fixes the shared flag. The env
-            # must be in place before the stage process imports Torch; a written
-            # env_defaults entry or the shell value still wins.
-            derived["HIPBLASLT_WORKSPACE_SIZE"] = ROCM_HIPBLASLT_WORKSPACE_KIB
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        env_defaults = super().resolved_stage_env_defaults(stage_name)
+        process = stage_process_name(self.stage_named(stage_name))
+        written = "HIPBLASLT_WORKSPACE_SIZE" in self.env_defaults or any(
+            "HIPBLASLT_WORKSPACE_SIZE" in stage.env
+            for stage in self.stages
+            if stage_process_name(stage) == process
+        )
+        if current_platform.is_rocm() and not written:
+            # note (ericligit05): hipBLASLt's one-kernel split-K GEMMs share a
+            # flag buffer per handle and hang captured graphs on MI300X
+            # (ROCm/rocm-libraries#13316). A 1 KiB workspace leaves them no
+            # room. Drop this once the image's hipBLASLt fixes the flag.
+            env_defaults["HIPBLASLT_WORKSPACE_SIZE"] = ROCM_HIPBLASLT_WORKSPACE_KIB
         else:
             pass
-        return {**derived, **super().resolved_env_defaults()}
+        return env_defaults
 
     def preprocessing_in_own_process(self) -> bool:
         stages = {stage.name: stage for stage in self.stages}

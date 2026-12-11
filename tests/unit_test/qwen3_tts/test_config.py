@@ -9,7 +9,12 @@ from unittest.mock import Mock
 import pytest
 
 from sglang_omni.config.runtime import resolve_stage_factory_args
-from sglang_omni.config.schema import EngineArgs, FactoryArgs, ProcessConfig
+from sglang_omni.config.schema import (
+    EngineArgs,
+    FactoryArgs,
+    ProcessConfig,
+    stage_process_name,
+)
 from sglang_omni.config.topology import (
     compile_logical_processes,
     resolve_coordinator_max_in_flight,
@@ -60,6 +65,29 @@ def test_rocm_stages_start_with_a_small_hipblaslt_workspace(
     for stage in written.stages:
         env = written.resolved_stage_env_defaults(stage.name)
         assert env["HIPBLASLT_WORKSPACE_SIZE"] == "4096"
+
+    if platform.is_rocm():
+        stage_written = Qwen3TTSPipelineConfig(model_path="model")
+        stage_written.stage_named("tts_engine").env["HIPBLASLT_WORKSPACE_SIZE"] = "4096"
+        values_by_process: dict[str, set[str]] = {}
+        for stage in stage_written.stages:
+            env = stage_written.resolved_stage_env_defaults(stage.name)
+            value = env.get("HIPBLASLT_WORKSPACE_SIZE")
+            if value is not None:
+                values_by_process.setdefault(stage_process_name(stage), set()).add(value)
+            else:
+                pass
+        # patched_spawn_env raises when two stages of one process disagree, so each
+        # process must see exactly one value: the written one where it was written.
+        engine_process = stage_process_name(stage_written.stage_named("tts_engine"))
+        assert values_by_process[engine_process] == {"4096"}
+        assert all(
+            values == {"1"}
+            for process, values in values_by_process.items()
+            if process != engine_process
+        )
+    else:
+        pass
 
 
 @pytest.mark.parametrize(
