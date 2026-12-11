@@ -56,7 +56,7 @@ Pull requests:
 
 ## Commands
 
-Run from `Voxt/`; Go 1.27.4 (`GOTOOLCHAIN=auto` fetches it).
+Run from `Voxt/`; Go 1.27.5 (`GOTOOLCHAIN=auto` fetches it).
 
 ```sh
 scripts/check.sh                                             # the fast checks CI runs: gofmt, MyGo vet, archtest
