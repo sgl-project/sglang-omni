@@ -646,13 +646,14 @@ class OutputConverter:
         *,
         input_unit_index: int,
         is_input_end: bool = False,
+        is_talker_budget_exhausted: bool = False,
     ) -> list[OutputEvent]:
-        """End the open response and report whether the client, tail cap, input end, talker budget or model ended it."""
+        """End the open response with the cause reported by the pipeline."""
         reply = self.reply
         if reply is None or not reply.is_open:
             return []
         else:
-            ended_by: ResponseEndedBy
+            ended_by: ResponseEndedBy | None
             if reply.is_cancelled:
                 status: ResponseStatus = "cancelled"
                 reason = "interrupted"
@@ -661,14 +662,18 @@ class OutputConverter:
                 status = "incomplete"
                 reason = "max_output_tokens"
                 ended_by = "tail_cap"
+            elif is_input_end:
+                status = "incomplete" if is_speech_cut else "completed"
+                reason = "input_end" if is_speech_cut else "stop"
+                ended_by = "input_end"
             elif is_speech_cut:
                 status = "incomplete"
-                reason = "input_end" if is_input_end else "max_output_tokens"
-                ended_by = "input_end" if is_input_end else "talker_budget"
+                reason = "max_output_tokens"
+                ended_by = "talker_budget" if is_talker_budget_exhausted else None
             else:
                 status = "completed"
                 reason = "stop"
-                ended_by = "input_end" if is_input_end else "model_turn_end"
+                ended_by = "model_turn_end"
             events: list[OutputEvent] = [
                 TextFinished(reply.response_id, reply.item_id, reply.text)
             ]
@@ -768,6 +773,8 @@ class OutputConverter:
                     value["is_speech_cut"],
                     input_unit_index=output.input_seq,
                     is_input_end=output.eos,
+                    is_talker_budget_exhausted=value.get("is_talker_budget_exhausted")
+                    is True,
                 )
             )
         else:

@@ -28,12 +28,14 @@ from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
 )
 from sglang_omni.models.minicpm_o.native_stages import SpeechHooks
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.models.minicpm_o.session_adapters import OutputConverter
+from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.scheduling.session import (
     SessionAppend,
     SessionContext,
     SessionScheduler,
 )
+from sglang_omni.serve.realtime.output import ResponseFinished
 from tests.unit_test.scheduling.test_session_batch import message, opens
 
 PRE_LOOKAHEAD = 3
@@ -547,3 +549,45 @@ def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_rep
     assert chunks[4].payload["pcm"] == fresh_chunks[0].payload["pcm"]
     assert [chunk.payload["delegates"] for chunk in chunks[:4]] == [[]] * 4
     assert chunks[4].payload["delegates"] == ["weather in Nanjing"]
+
+
+def test_a_new_reply_cut_and_an_exhausted_talker_budget_report_distinct_causes() -> (
+    None
+):
+    """The previous reply's vocoder flush used to look like the new reply exhausting its speech budget."""
+    hooks = speech_hooks(open_runtime([]))
+    identity = SessionIdentity("s")
+    hooks.open(identity, SimpleNamespace(params={}))
+    chunks: list[TimedChunk] = []
+    first_reply = speech_append(
+        identity, chunks, codec_tokens=SPEAKING_TOKENS, is_listen=False
+    )
+    hooks.append_batch([first_reply])
+    next_reply = speech_append(
+        identity, chunks, codec_tokens=SPEAKING_TOKENS, is_listen=False
+    )
+    next_reply.payload.data["ends_previous_turn"] = True
+    hooks.append_batch([next_reply])
+    last_unit = speech_append(
+        identity, chunks, codec_tokens=SPEAKING_TOKENS, is_listen=True, end_of_turn=True
+    )
+    last_unit.payload.data.update(is_speech_cut=True, is_talker_budget_exhausted=True)
+    hooks.append_batch([last_unit])
+
+    converter = OutputConverter()
+    finished = []
+    for chunk in chunks:
+        output = OutputChunk.from_dict(
+            {
+                **chunk.to_dict(),
+                "session_identity": identity.to_dict(),
+                "input_seq": chunk.seq,
+            }
+        )
+        finished.extend(
+            event for event in converter(output) if isinstance(event, ResponseFinished)
+        )
+    assert [(reply.status, reply.reason, reply.ended_by) for reply in finished] == [
+        ("incomplete", "max_output_tokens", None),
+        ("incomplete", "max_output_tokens", "talker_budget"),
+    ]

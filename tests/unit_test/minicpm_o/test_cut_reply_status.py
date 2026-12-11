@@ -11,7 +11,11 @@ from sglang_omni.models.minicpm_o.components.tts_runtime import CODEC_CHUNK_SIZE
 from sglang_omni.models.minicpm_o.session_adapters import OutputConverter
 from sglang_omni.models.minicpm_o.talker_session import TalkerAdapter
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
-from sglang_omni.serve.realtime.output import ResponseFinished
+from sglang_omni.serve.realtime.output import (
+    ResponseEndedBy,
+    ResponseFinished,
+    ResponseStatus,
+)
 
 IDENTITY = SessionIdentity("session", 0)
 HIDDEN_SIZE = 4
@@ -42,6 +46,7 @@ class Spoken(NamedTuple):
     reset_history: bool = False
     masks_chunk_boundary_eos: bool = False
     min_new_tokens: int = 0
+    is_talker_budget_exhausted: bool = False
 
 
 FULL = CODEC_CHUNK_SIZE
@@ -114,6 +119,7 @@ def run_talker(units: list[Unit]) -> list[Spoken]:
                 preparation.reset_history,
                 masks_chunk_boundary_eos,
                 min_new_tokens,
+                payload.data.get("is_talker_budget_exhausted") is True,
             )
         )
     return spoken
@@ -146,7 +152,7 @@ def run_talker(units: list[Unit]) -> list[Spoken]:
                 Spoken(True, 1, False, False),
                 Spoken(True, 1, False, False),
                 Spoken(True, 1, False, False),
-                Spoken(True, 1, True, True),
+                Spoken(True, 1, True, True, is_talker_budget_exhausted=True),
                 SILENT_RESET,
             ],
         ),
@@ -258,7 +264,12 @@ def test_a_reply_the_model_ends_speaks_the_text_the_talker_still_owes(
 
 
 def voice(
-    text: str, *, end_of_turn: bool, is_speech_cut: bool, is_input_end: bool = False
+    text: str,
+    *,
+    end_of_turn: bool,
+    is_speech_cut: bool,
+    is_input_end: bool = False,
+    is_talker_budget_exhausted: bool = False,
 ) -> OutputChunk:
     return OutputChunk(
         IDENTITY,
@@ -274,6 +285,7 @@ def voice(
             is_listen=False,
             model_end_of_turn=end_of_turn,
             is_speech_cut=is_speech_cut,
+            is_talker_budget_exhausted=is_talker_budget_exhausted,
             delegates=[],
         ),
         None,
@@ -300,7 +312,7 @@ def voice(
             "incomplete",
             "max_output_tokens",
             " Hello there.",
-            "talker_budget",
+            None,
         ),
         (
             False,
@@ -330,16 +342,21 @@ def voice(
             "input_end",
         ),
     ],
-    ids=["cut", "finished", "cancelled-then-cut", "finished-at-input-end"],
+    ids=[
+        "cut-without-budget-evidence",
+        "finished",
+        "cancelled-then-cut",
+        "finished-at-input-end",
+    ],
 )
 def test_the_reply_status_follows_the_last_units_speech(
     is_cancelled: bool,
     is_speech_cut: bool,
     is_input_end: bool,
-    status: str,
+    status: ResponseStatus,
     reason: str,
     text: str,
-    ended_by: str,
+    ended_by: ResponseEndedBy | None,
 ) -> None:
     """A reply's status follows its last unit's speech, while response.done separately reports what ended it."""
     converter = OutputConverter()
@@ -377,7 +394,7 @@ def test_a_cut_reply_reports_why_it_stopped(
     is_input_end: bool,
     tail_cap_reached: bool,
     reason: str,
-    ended_by: str,
+    ended_by: ResponseEndedBy,
 ) -> None:
     """An input boundary cut, a natural-tail cap, and a token budget cut are distinct on response.done."""
     converter = OutputConverter()
@@ -390,6 +407,7 @@ def test_a_cut_reply_reports_why_it_stopped(
             end_of_turn=True,
             is_speech_cut=True,
             is_input_end=is_input_end,
+            is_talker_budget_exhausted=True,
         )
     )
 

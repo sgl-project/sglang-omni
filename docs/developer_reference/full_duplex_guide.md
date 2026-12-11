@@ -570,7 +570,9 @@ Suppose a client streams a recording that asks “Name three planets.” The rec
 
 2. Stream the recording as usual. Immediately after the last audio packet, send `sglang.input_audio.end`. The server acknowledges consumed input with `sglang.input_audio.drained`. Keep the WebSocket open and continue playing incoming audio.
 3. The server supplies silence one unit at a time so the model can finish speaking. In this example it processes up to 12 one-second units and stops early if the reply finishes. The client can omit padding entirely.
-4. For an active reply, read `response.status` and `response.status_details.reason` in its `response.done` event. A natural stop reports `completed` / `stop`. Reaching the tail cap or output token budget reports `incomplete` / `max_output_tokens`. On MiniCPM-o, top-level `sglang.ended_by` reports `model_turn_end`, `input_end`, `tail_cap`, `talker_budget` or `client_cancel`; the field is absent when the producer does not report it, and `model_turn_end` does not claim that the answer is semantically complete. Once input has drained and the reply has ended, send `session.close`.
+4. For an active reply, read `response.status` and `response.status_details.reason` in its `response.done` event. A natural stop reports `completed` / `stop`. Reaching the tail cap or output token budget reports `incomplete` / `max_output_tokens`. Once input has drained and the reply has ended, send `session.close`.
+
+MiniCPM-o also reports the runtime trigger in the optional top-level `sglang.ended_by` field on `response.done`. Its values are `model_turn_end`, `input_end`, `tail_cap`, `talker_budget`, and `client_cancel`. A model can end a turn mid-sentence. If new user speech or another reply interrupts the talker's drain, the field is omitted. Other unit metadata can still appear in `sglang`.
 
 ## Full-Duplex-Bench runbook
 

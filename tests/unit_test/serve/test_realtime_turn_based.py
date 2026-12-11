@@ -227,7 +227,7 @@ def test_realtime_events_project_to_openai_and_extension_names():
     }
 
 
-def test_response_done_reports_what_ended_the_reply():
+def test_response_done_reports_what_ended_the_reply() -> None:
     """The end cause stays out of the OpenAI-shaped response and is absent when no producer reports it."""
     reported = project_output(
         ResponseFinished(
