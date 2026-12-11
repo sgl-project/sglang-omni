@@ -74,7 +74,9 @@ def test_rocm_stages_start_with_a_small_hipblaslt_workspace(
             env = stage_written.resolved_stage_env_defaults(stage.name)
             value = env.get("HIPBLASLT_WORKSPACE_SIZE")
             if value is not None:
-                values_by_process.setdefault(stage_process_name(stage), set()).add(value)
+                values_by_process.setdefault(stage_process_name(stage), set()).add(
+                    value
+                )
             else:
                 pass
         # patched_spawn_env raises when two stages of one process disagree, so each
