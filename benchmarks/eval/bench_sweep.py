@@ -110,11 +110,13 @@ def _stop_client(proc, sig):
 def _collect_stage(stage_dir, n, rcs):
     """Return (per-client result dicts, invalid_reason).
 
-    Note (Jiaxin Deng): a nonzero exit, a missing result, or an unreadable
-    result invalidates the WHOLE stage; a partially failed stage must never
-    surface formal numbers.
+    Note (Jiaxin Deng): an exit code other than 0 or 1, a missing result, an
+    unreadable result, or a client that stopped before its load finished
+    invalidates the WHOLE stage; a partially run stage must never surface
+    formal numbers. Exit 1 means the client finished and wrote its results
+    with some requests failed or rejected, which a stage at its knee does, so
+    that stage is still measured.
     """
-    # note (wilsonzheng0327): the client exits 1 after writing its results when a request failed or was rejected, which a stage at its knee does; that stage is still measured.
     if any(rc not in (0, 1) for rc in rcs):
         return None, f"client exit codes {rcs}"
     results = []

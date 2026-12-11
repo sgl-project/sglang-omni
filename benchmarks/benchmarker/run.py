@@ -446,7 +446,7 @@ def print_table(loads: list[LoadResult]) -> None:
     is_streamed = any("speed.first_output_s.mean" in load.aggregate for load in loads)
     error_rate = next(iter(loads[0].repeats[0].accuracy))
     header = (
-        "| conc | scored/requests | failed | rejected | wall(s) mean | req/s mean | req/s best | RTFx mean | "
+        "| load | scored/requests | failed | rejected | wall(s) mean | req/s mean | req/s best | RTFx mean | "
         "lat mean(s) | lat p50(s) | lat p95(s) | RTF mean | RTF p95 | "
     )
     if is_streamed:
@@ -458,7 +458,7 @@ def print_table(loads: list[LoadResult]) -> None:
     print("|---:" * header.count("|", 1) + "|")
     for load in loads:
         row = (
-            f"| {load.concurrency} | {load.scored}/{load.requests} | {load.failed} | {load.rejected} "
+            f"| {load.name or load.concurrency} | {load.scored}/{load.requests} | {load.failed} | {load.rejected} "
             f"| {metric(mean(load, 'wall_s'), 3)} "
             f"| {metric(mean(load, 'speed.throughput_rps'), 3)} "
             f"| {metric(peak(load, 'speed.throughput_rps'), 3)} "

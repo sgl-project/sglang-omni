@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import socket
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -61,7 +62,7 @@ def score(
     benchmark_id: str | None = None,
     max_samples: int | None = None,
 ) -> list[RepeatResult]:
-    """Score the saved audio of a run and add each metric to its results.json.
+    """Score the saved audio of a run, add each metric to its results.json, and return its passes.
 
     wer transcribes through an ASR server, one this starts unless asr_base_url names a running one; similarity and utmos load their models in this process. A directory that is one pass with no results.json, as a CI test saves, is scored in place under benchmark_id.
     """
@@ -114,8 +115,6 @@ def score(
             },
             lang=benchmark.dataset.language,
             output_dir=str(directory),
-            # note (wilsonzheng0327): None rates every clip the pass generated; a number rates only the first rows of the dataset.
-            max_samples=max_samples,
             asr_model_path=asr_model,
             asr_concurrency=asr_concurrency,
             device=device,
@@ -126,7 +125,12 @@ def score(
         """Rewrite results.json, so a metric that fails later loses none of the ones before it."""
         if is_run:
             results.loads = [
-                aggregate_repeats(load.concurrency, load.repeats)
+                aggregate_repeats(
+                    load.concurrency,
+                    load.repeats,
+                    name=load.name,
+                    rejections_expected=load.rejections_expected,
+                )
                 for load in results.loads
             ]
             write_results(results, results_dir)
@@ -188,7 +192,10 @@ def score(
         pass
     for repeat, directory in passes:
         if "similarity" in metrics:
-            summary = run_seedtts_similarity(pass_config(directory))["summary"]
+            # note (wilsonzheng0327): only similarity limits rows; None rates every clip the pass generated, a number only the first rows of the dataset.
+            summary = run_seedtts_similarity(
+                replace(pass_config(directory), max_samples=max_samples)
+            )["summary"]
             repeat.accuracy["speaker_similarity"] = summary["speaker_similarity_mean"]
             repeat.details["similarity_summary"] = summary
             save()

@@ -767,7 +767,7 @@ def test_score_adds_the_error_rate_to_the_results_of_a_run(
             provenance={},
             options={},
             inputs=InputCounts(sent=2, unique=2),
-            loads=[aggregate_repeats(2, [generated])],
+            loads=[aggregate_repeats(2, [generated], name="16+16")],
         ),
         tmp_path,
     )
@@ -819,7 +819,7 @@ def test_score_adds_the_error_rate_to_the_results_of_a_run(
     }
     rewritten = read_results(tmp_path)
     load = rewritten.loads[0]
-    assert (load.scored, load.skipped) == (1, 1)
+    assert (load.scored, load.skipped, load.name) == (1, 1, "16+16")
     assert load.aggregate[f"accuracy.{error_rate}"].mean == 0.25
     assert load.repeats[0].accuracy == scored[0].accuracy
     assert load.repeats[0].details["wer_summary"]["evaluated"] == 1
@@ -1618,14 +1618,43 @@ def test_a_soak_is_complete_when_every_request_was_served_or_rejected() -> None:
     )[0]
     assert (rejected.failed, rejected.rejected) == (0, 1)
 
-    def results(options: dict[str, JsonValue]) -> Results:
+    def results(rejections_expected: bool) -> Results:
         return Results(
             benchmark="tts/seedtts-en",
             provenance={},
-            options=options,
+            options={},
             inputs=InputCounts(sent=2, unique=2),
-            loads=[aggregate_repeats(0, [rejected])],
+            loads=[
+                aggregate_repeats(
+                    0, [rejected], rejections_expected=rejections_expected
+                )
+            ],
         )
 
-    assert results({"duration_s": 5.0, "tts": {"mixture": None}}).is_complete
-    assert not results({"duration_s": None, "tts": {"mixture": None}}).is_complete
+    assert results(rejections_expected=True).is_complete
+    assert not results(rejections_expected=False).is_complete
+
+
+@pytest.mark.parametrize(
+    ("accuracy", "exit_code"),
+    [({"wer": 0.02}, 0), ({"wer": None}, 1), ({"cer": None}, 1)],
+)
+def test_score_exits_1_when_a_pass_transcribes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    accuracy: dict[str, float | None],
+    exit_code: int,
+) -> None:
+    from benchmarks import __main__ as cli
+
+    passes = [
+        SimpleNamespace(accuracy={"wer": 0.01}),
+        SimpleNamespace(accuracy=accuracy),
+    ]
+    monkeypatch.setattr(cli, "score", lambda *args, **kwargs: passes)
+    monkeypatch.setattr(
+        sys, "argv", ["benchmarks", "score", str(tmp_path), "--metrics", "wer"]
+    )
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == exit_code

@@ -94,7 +94,7 @@ def main() -> None:
         "--max-samples",
         type=int,
         default=None,
-        help="Rate speaker similarity on only the first rows of the dataset (default: every row generated).",
+        help="Rate speaker similarity on only the first rows of the dataset; wer and utmos rate every clip (default: every row generated).",
     )
     score_parser.add_argument(
         "--benchmark",
@@ -133,7 +133,7 @@ def main() -> None:
         if unknown:
             parser.error(f"--metrics takes {', '.join(SCORE_METRICS)}, got {unknown}")
         else:
-            score(
+            passes = score(
                 arguments.results_dir,
                 metrics=arguments.metrics,
                 asr_base_url=arguments.asr_base_url,
@@ -144,6 +144,12 @@ def main() -> None:
                 benchmark_id=arguments.benchmark,
                 max_samples=arguments.max_samples,
             )
+            # note (wilsonzheng0327): a pass with no transcribed clip has no error rate, so its score failed.
+            is_rated = "wer" not in arguments.metrics or all(
+                repeat.accuracy.get("wer", repeat.accuracy.get("cer")) is not None
+                for repeat in passes
+            )
+            sys.exit(0 if is_rated else 1)
     else:
         try:
             results = run(arguments.benchmark, run_options_from_arguments(arguments))

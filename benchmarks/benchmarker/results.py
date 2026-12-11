@@ -93,6 +93,10 @@ class LoadResult(BaseModel):
     repeats: list[RepeatResult]
     aggregate: dict[str, Stat]
     profile: JsonValue = None
+    # note (wilsonzheng0327): a mixture or a soak names its load, since concurrency counts its clients and two mixtures can share that count; a concurrency load has no name.
+    name: str | None = None
+    # note (wilsonzheng0327): a soak offers more than the server admits, so its rejections are the measurement and do not fail it.
+    rejections_expected: bool = False
 
 
 class InputCounts(BaseModel):
@@ -117,13 +121,9 @@ class Results(BaseModel):
     @property
     def is_complete(self) -> bool:
         # note (wilsonzheng0327): a skipped request was answered and has a reference that cannot be scored (it normalizes to nothing), which no server can change, so it does not fail the run.
-        # note (wilsonzheng0327): a soak offers more than the server admits, so its rejections are the measurement and do not fail it.
-        options = self.options
-        is_soak = options.get("duration_s") is not None and not (
-            options.get("tts") or {}
-        ).get("mixture")
         return not self.partial and all(
-            load.failed == 0 and (is_soak or load.rejected == 0) for load in self.loads
+            load.failed == 0 and (load.rejections_expected or load.rejected == 0)
+            for load in self.loads
         )
 
 
@@ -145,7 +145,13 @@ def numeric_leaves(prefix: str, value: JsonValue) -> dict[str, float]:
         return {}
 
 
-def aggregate_repeats(concurrency: int, repeats: list[RepeatResult]) -> LoadResult:
+def aggregate_repeats(
+    concurrency: int,
+    repeats: list[RepeatResult],
+    *,
+    name: str | None = None,
+    rejections_expected: bool = False,
+) -> LoadResult:
     """Combine a load's repeats without hiding failed or partial work."""
     if not repeats:
         raise ValueError("At least one repeat is required")
@@ -158,11 +164,11 @@ def aggregate_repeats(concurrency: int, repeats: list[RepeatResult]) -> LoadResu
         for block in AGGREGATED_BLOCKS:
             leaves.update(numeric_leaves(block, dumped[block]))
         per_repeat.append(leaves)
-    names = sorted({name for leaves in per_repeat for name in leaves})
+    metrics = sorted({metric for leaves in per_repeat for metric in leaves})
     aggregate: dict[str, Stat] = {}
-    for name in names:
-        values = [leaves[name] for leaves in per_repeat if name in leaves]
-        aggregate[name] = Stat(
+    for metric in metrics:
+        values = [leaves[metric] for leaves in per_repeat if metric in leaves]
+        aggregate[metric] = Stat(
             mean=statistics.mean(values),
             min=min(values),
             max=max(values),
@@ -180,6 +186,8 @@ def aggregate_repeats(concurrency: int, repeats: list[RepeatResult]) -> LoadResu
         finish_reason_observed=None if None in observed else sum(observed),
         repeats=repeats,
         aggregate=aggregate,
+        name=name,
+        rejections_expected=rejections_expected,
     )
 
 

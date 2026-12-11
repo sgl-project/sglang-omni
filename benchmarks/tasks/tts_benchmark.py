@@ -452,7 +452,12 @@ class TtsSeedttsTask:
                     pass
                 repeats.append(result)
                 keep_records([{"concurrency": concurrency, **row} for row in records])
-                load = aggregate_repeats(concurrency, repeats)
+                load = aggregate_repeats(
+                    concurrency,
+                    repeats,
+                    name=None if name == f"c{concurrency}" else name,
+                    rejections_expected=name == "overshoot",
+                )
                 if repeat == 1:
                     loads.append(load)
                 else:
