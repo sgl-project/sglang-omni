@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import math
+from functools import cache
 from typing import TYPE_CHECKING, Iterable, Optional, Tuple
 
 import torch
@@ -22,6 +23,7 @@ from sglang_omni.vendor.sglang.layers import (
     RadixAttention,
     RMSNorm,
     RowParallelLinear,
+    SiluAndMul,
     VocabParallelEmbedding,
     get_rope,
 )
@@ -45,6 +47,85 @@ _NO_SEED = -1  # sentinel: keep the legacy unseeded torch.multinomial draw
 _DEFAULT_TEMPERATURE = 0.8
 _DEFAULT_TOP_P = 0.8
 _DEFAULT_REP_PENALTY = 1.1
+COMPACT_PROJECTION_ALIGNMENT = 128
+
+
+def build_compact_semantic_metadata(
+    semantic_bias: Tensor,
+    *,
+    eos_global_id: int,
+) -> tuple[Tensor, Tensor, int]:
+    """Build compact <-> global token index maps for legal semantic + EOS outputs."""
+    compact_ids = (semantic_bias == 0).nonzero(as_tuple=True)[0]
+    eos_positions = (compact_ids == int(eos_global_id)).nonzero(as_tuple=True)[0]
+    if int(eos_positions.numel()) != 1:
+        raise ValueError(f"EOS global ID {eos_global_id} is not uniquely legal")
+    else:
+        pass
+
+    global_to_compact = torch.full(
+        semantic_bias.shape,
+        -1,
+        dtype=torch.long,
+        device=semantic_bias.device,
+    )
+    global_to_compact[compact_ids] = torch.arange(
+        int(compact_ids.numel()),
+        dtype=torch.long,
+        device=semantic_bias.device,
+    )
+    return compact_ids, global_to_compact, int(eos_positions[0].item())
+
+
+@cache
+def first_max_index_kernel():
+    import triton
+    import triton.language as tl
+
+    @triton.jit
+    def kernel(x_ptr, out_ptr, n_cols, row_stride, BLOCK: tl.constexpr):
+        row = tl.program_id(0)
+        cols = tl.arange(0, BLOCK)
+        mask = cols < n_cols
+        x = tl.load(x_ptr + row * row_stride + cols, mask=mask, other=float("-inf"))
+        x = x.to(tl.float32)
+        # Match torch.argmax semantics: NaN is the maximum; ties pick the first index.
+        first_nan = tl.min(tl.where(mask & (x != x), cols, n_cols), axis=0)
+        best = tl.argmax(
+            tl.where(x != x, float("-inf"), x), axis=0, tie_break_left=True
+        )
+        tl.store(out_ptr + row, tl.where(first_nan < n_cols, first_nan, best))
+
+    return kernel
+
+
+def first_max_index(logits: Tensor) -> Tensor:
+    """``torch.argmax(logits, dim=-1)`` for 2-D CUDA logits, one program per row.
+
+    PyTorch's generic reduction launches few CTAs for ``[bs, 4096]`` rows
+    (~15 us each at bs=256); this kernel is bit-identical, including NaN and
+    left tie-breaking semantics.
+    """
+    if (
+        not logits.is_cuda
+        or logits.dim() != 2
+        or logits.stride(-1) != 1
+        or logits.shape[1] <= 0
+    ):
+        return torch.argmax(logits, dim=-1)
+    else:
+        pass
+    try:
+        import triton
+    except ImportError:
+        return torch.argmax(logits, dim=-1)
+
+    rows, cols = logits.shape
+    out = torch.empty(rows, dtype=torch.long, device=logits.device)
+    first_max_index_kernel()[(rows,)](
+        logits, out, cols, logits.stride(0), BLOCK=triton.next_power_of_2(cols)
+    )
+    return out
 
 
 class S2ProAttention(nn.Module):
@@ -158,6 +239,7 @@ class S2ProDecoderLayer(nn.Module):
         )
         self.input_layernorm = RMSNorm(hidden_size, eps=rms_norm_eps)
         self.post_attention_layernorm = RMSNorm(hidden_size, eps=rms_norm_eps)
+        self.act_fn = SiluAndMul()
 
     def forward(
         self,
@@ -176,9 +258,7 @@ class S2ProDecoderLayer(nn.Module):
         hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
 
         gate_up, _ = self.gate_up_proj(hidden_states)
-        gate, up = gate_up.chunk(2, dim=-1)
-        hidden_states = torch.nn.functional.silu(gate) * up
-        del gate, up
+        hidden_states = self.act_fn(gate_up)
         hidden_states, _ = self.down_proj(hidden_states)
         return hidden_states, residual
 
@@ -228,6 +308,7 @@ class S2ProSGLangTextModel(nn.Module):
 
         # Set via setup_vq_decode() after model load
         self.vq_ready = False
+        self.compact_semantic_head_enabled = False
 
         self.embed_tokens = VocabParallelEmbedding(vocab_size, hidden_size)
         self.start_layer = 0
@@ -299,6 +380,87 @@ class S2ProSGLangTextModel(nn.Module):
         bias[im_end_token_id] = 0.0
         self.semantic_bias = bias
 
+        self.compact_semantic_head_enabled = False
+        full_weight = self.embed_tokens.weight
+        if (
+            getattr(self, "tie_word_embeddings", False)
+            and full_weight.ndim == 2
+            and full_weight.shape[0] == self.vocab_size
+        ):
+            (
+                compact_semantic_ids,
+                semantic_global_to_compact,
+                compact_eos_index,
+            ) = build_compact_semantic_metadata(
+                self.semantic_bias,
+                eos_global_id=self.im_end_token_id,
+            )
+            legal_count = int(compact_semantic_ids.numel())
+            aligned_rows = (
+                (legal_count + COMPACT_PROJECTION_ALIGNMENT - 1)
+                // COMPACT_PROJECTION_ALIGNMENT
+                * COMPACT_PROJECTION_ALIGNMENT
+            )
+            compact_projection_rows = (
+                aligned_rows if aligned_rows < self.vocab_size else legal_count
+            )
+            if _GRAPH_TOP_K <= compact_projection_rows < self.vocab_size:
+                padding_rows = compact_projection_rows - legal_count
+                legal_bias = self.semantic_bias.index_select(0, compact_semantic_ids)
+                legal_weight = full_weight.index_select(0, compact_semantic_ids)
+                if padding_rows > 0:
+                    compact_semantic_bias = torch.cat(
+                        (
+                            legal_bias,
+                            torch.full(
+                                (padding_rows,),
+                                -float("inf"),
+                                dtype=legal_bias.dtype,
+                                device=device,
+                            ),
+                        )
+                    ).contiguous()
+                    compact_lm_head_weight = torch.cat(
+                        (
+                            legal_weight,
+                            torch.zeros(
+                                padding_rows,
+                                full_weight.shape[1],
+                                dtype=full_weight.dtype,
+                                device=device,
+                            ),
+                        )
+                    ).contiguous()
+                    # Padding is impossible after the -inf bias; mapping to EOS keeps
+                    # every candidate index valid under CUDA graph replay.
+                    compact_sample_to_global = torch.cat(
+                        (
+                            compact_semantic_ids,
+                            torch.full(
+                                (padding_rows,),
+                                self.im_end_token_id,
+                                dtype=torch.long,
+                                device=device,
+                            ),
+                        )
+                    ).contiguous()
+                else:
+                    compact_semantic_bias = legal_bias.contiguous()
+                    compact_lm_head_weight = legal_weight.contiguous()
+                    compact_sample_to_global = compact_semantic_ids.contiguous()
+                self.compact_semantic_ids = compact_semantic_ids
+                self.semantic_global_to_compact = semantic_global_to_compact
+                self.compact_eos_index = compact_eos_index
+                self.compact_projection_rows = compact_projection_rows
+                self.compact_semantic_bias = compact_semantic_bias
+                self.compact_lm_head_weight = compact_lm_head_weight
+                self.compact_sample_to_global = compact_sample_to_global
+                self.compact_semantic_head_enabled = True
+            else:
+                pass
+        else:
+            pass
+
         # Output buffers: written by _decode_codebooks, read by ModelRunner
         self.output_codes = torch.zeros(
             max_batch_size, num_codebooks + 1, dtype=torch.long, device=device
@@ -350,6 +512,17 @@ class S2ProSGLangTextModel(nn.Module):
             pass
         return int(self.vq_codes.shape[0])
 
+    def project_output_logits(self, hidden_states: Tensor) -> Tensor:
+        if self.tie_word_embeddings:
+            weight = (
+                self.compact_lm_head_weight
+                if getattr(self, "compact_semantic_head_enabled", False)
+                else self.embed_tokens.weight
+            )
+            return torch.nn.functional.linear(hidden_states, weight)
+        else:
+            return self.lm_head(hidden_states)
+
     def forward(
         self,
         input_ids: Tensor,
@@ -399,10 +572,7 @@ class S2ProSGLangTextModel(nn.Module):
             pass
 
         # Logits
-        if self.tie_word_embeddings:
-            logits = torch.nn.functional.linear(hidden_states, self.embed_tokens.weight)
-        else:
-            logits = self.lm_head(hidden_states)
+        logits = self.project_output_logits(hidden_states)
 
         # Codebook decode: constrained sampling + batched codebook loop
         if self.vq_ready:
@@ -425,7 +595,14 @@ class S2ProSGLangTextModel(nn.Module):
         """
         bs = logits.shape[0]
 
-        biased_logits = logits + self.semantic_bias
+        use_compact_head = (
+            getattr(self, "compact_semantic_head_enabled", False)
+            and logits.shape[-1] == self.compact_projection_rows
+        )
+        semantic_bias = (
+            self.compact_semantic_bias if use_compact_head else self.semantic_bias
+        )
+        biased_logits = logits + semantic_bias
         biased_logits = biased_logits.to(torch.bfloat16).to(torch.float32)
 
         count = self.prev_token_count[:bs]
@@ -444,12 +621,32 @@ class S2ProSGLangTextModel(nn.Module):
         ).unsqueeze(1)
 
         prev = self.prev_tokens[:bs]
-        scores = torch.gather(biased_logits, dim=-1, index=prev)
+        if use_compact_head:
+            prev_compact = self.semantic_global_to_compact[prev]
+            mapped_history = prev_compact >= 0
+            # Invalid global history must not use -1 (the final padded row).
+            # EOS is a safe sentinel because terminal EOS is never added to
+            # repetition history and invalid entries are masked out below.
+            history_indices = torch.where(
+                mapped_history,
+                prev_compact,
+                torch.full_like(prev_compact, self.compact_eos_index),
+            )
+        else:
+            mapped_history = torch.ones_like(prev, dtype=torch.bool)
+            history_indices = prev
+        scores = torch.gather(biased_logits, dim=-1, index=history_indices)
         rep_penalty = self.sampling_rep_penalty[:bs].unsqueeze(1)
         penalized = torch.where(scores < 0, scores * rep_penalty, scores / rep_penalty)
-        valid_mask = self.rep_positions.unsqueeze(0) < count.unsqueeze(1)
+        valid_mask = (
+            self.rep_positions.unsqueeze(0) < count.unsqueeze(1)
+        ) & mapped_history
         scores = torch.where(valid_mask, penalized, scores)
-        biased_logits.scatter_(dim=-1, index=prev, src=scores.to(biased_logits.dtype))
+        biased_logits.scatter_(
+            dim=-1,
+            index=history_indices,
+            src=scores.to(biased_logits.dtype),
+        )
 
         top_k_logits, top_k_indices = torch.topk(
             biased_logits, self.graph_top_k, dim=-1
@@ -479,7 +676,12 @@ class S2ProSGLangTextModel(nn.Module):
             torch.log(probs), seeds.clamp_min(0), self.step_count[:bs]
         )
         choice = torch.where((seeds >= 0).unsqueeze(-1), seeded_choice, unseeded_choice)
-        semantic_token = top_k_indices.gather(-1, choice).squeeze(-1)
+        sampled_index = top_k_indices.gather(-1, choice).squeeze(-1)
+        semantic_token = (
+            self.compact_sample_to_global[sampled_index]
+            if use_compact_head
+            else sampled_index
+        )
 
         # Batched codebook loop
         self.audio_decoder.reset_caches()
@@ -503,7 +705,7 @@ class S2ProSGLangTextModel(nn.Module):
                 cb_hidden, codebook_idx=cb_idx
             )
             cb_logits = cb_logits[:, 0, : self.codebook_size]
-            cb_token = torch.argmax(cb_logits, dim=-1)  # [bs]
+            cb_token = first_max_index(cb_logits)  # [bs]
             cb_hidden = self.audio_decoder.embeddings(cb_token).unsqueeze(1)
             self.output_codes[:bs, cb_idx + 1] = cb_token
 

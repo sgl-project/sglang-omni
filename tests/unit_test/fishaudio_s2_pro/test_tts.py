@@ -18,7 +18,10 @@ from sglang_omni.models.fishaudio_s2_pro.request_builders import (
     S2ProSGLangRequestData,
     make_tts_scheduler_adapters,
 )
-from sglang_omni.models.fishaudio_s2_pro.sglang_model import S2ProSGLangTextModel
+from sglang_omni.models.fishaudio_s2_pro.sglang_model import (
+    S2ProSGLangTextModel,
+    first_max_index,
+)
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.types import SchedulerRequest
 from tests.unit_test.fixtures.fish_fakes import (
@@ -979,3 +982,109 @@ def test_fish_async_stable_rows_keep_device_state_and_reordered_rows_resync() ->
     assert runner.model.prev_token_count[:2].tolist() == [4, 4]
     assert runner.model.step_count[:2].tolist() == [7, 6]
     assert runner.lookahead_eligible(batch)
+
+
+def test_fish_s2pro_compact_semantic_head_matches_full_vocab_sampling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Compact semantic projection must match full-vocab sampling, including rep penalty."""
+    decode_codebooks = S2ProSGLangTextModel.decode_codebooks.__wrapped__
+    monkeypatch.setitem(
+        decode_codebooks.__globals__,
+        "multinomial_with_seed",
+        lambda logprobs, seeds, pos: logprobs.argmax(-1, keepdim=True),
+    )
+
+    torch.manual_seed(0)
+    vocab_size = 512
+    hidden_size = 16
+    codebook_size = 128
+    semantic_begin_id = 200
+    semantic_end_id = semantic_begin_id + codebook_size - 1
+    im_end_token_id = 99
+    embed_weight = torch.randn(vocab_size, hidden_size)
+    hidden_states = torch.randn(3, hidden_size)
+
+    def make_model() -> SimpleNamespace:
+        model = SimpleNamespace(
+            vocab_size=vocab_size,
+            tie_word_embeddings=True,
+            embed_tokens=SimpleNamespace(weight=embed_weight.clone()),
+        )
+        S2ProSGLangTextModel.setup_vq_decode(
+            model,
+            FishAsyncAudioDecoder("cpu"),
+            num_codebooks=4,
+            codebook_size=codebook_size,
+            semantic_begin_id=semantic_begin_id,
+            semantic_end_id=semantic_end_id,
+            im_end_token_id=im_end_token_id,
+            max_batch_size=3,
+            rep_history_len=4,
+        )
+        model.sampling_seeds[:3] = torch.tensor([11, 22, 33], dtype=torch.long)
+        model.sampling_rep_penalty[:3] = 1.3
+        # Include valid semantic history, duplicate tokens (triggers RAS), and
+        # an out-of-set global token id (0) that must be safely ignored.
+        model.prev_tokens[0] = torch.tensor([205, 205, 210, 0])
+        model.prev_token_count[0] = 4
+        model.prev_tokens[1] = torch.tensor([215, 0, 0, 0])
+        model.prev_token_count[1] = 2
+        model.prev_token_count[2] = 0
+        return model
+
+    compact_model = make_model()
+    full_model = make_model()
+    full_model.compact_semantic_head_enabled = False
+
+    assert compact_model.compact_semantic_head_enabled
+    assert compact_model.compact_projection_rows == 256
+    assert compact_model.compact_lm_head_weight.shape == (256, hidden_size)
+
+    compact_logits = S2ProSGLangTextModel.project_output_logits(
+        compact_model, hidden_states
+    )
+    full_logits = S2ProSGLangTextModel.project_output_logits(full_model, hidden_states)
+    assert compact_logits.shape == (3, 256)
+    assert full_logits.shape == (3, vocab_size)
+
+    S2ProSGLangTextModel.decode_codebooks(compact_model, compact_logits, hidden_states)
+    S2ProSGLangTextModel.decode_codebooks(full_model, full_logits, hidden_states)
+
+    torch.testing.assert_close(
+        compact_model.output_semantic_ids, full_model.output_semantic_ids
+    )
+    torch.testing.assert_close(compact_model.output_codes, full_model.output_codes)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=[
+                pytest.mark.accelerator,
+                pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA"),
+            ],
+        ),
+    ],
+)
+def test_fish_s2pro_first_max_index_matches_torch_argmax(device: str) -> None:
+    """first_max_index must match torch.argmax on normal rows, ties, and NaNs."""
+    torch.manual_seed(42)
+    logits = torch.randn(4, 300, device=device, dtype=torch.bfloat16)
+    # Row 1: exact tie at indices 5 and 200 -> must pick leftmost (5)
+    logits[1].fill_(-1.0)
+    logits[1, 5] = 3.5
+    logits[1, 200] = 3.5
+    # Row 2: NaNs at indices 17 and 100 -> must pick leftmost NaN (17)
+    logits[2, 17] = float("nan")
+    logits[2, 100] = float("nan")
+    logits[2, 1] = 100.0
+
+    got = first_max_index(logits)
+    expected = torch.argmax(logits, dim=-1)
+    torch.testing.assert_close(got, expected)
+    assert int(got[1].item()) == 5
+    assert int(got[2].item()) == 17
