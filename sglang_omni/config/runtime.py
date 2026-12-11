@@ -82,6 +82,14 @@ def resolve_stage_typed_kwargs(stage_cfg: StageConfig) -> dict[str, object]:
     out.update(group.model_extra or {})
     if stage_cfg.engine is not None:
         server_args_overrides = stage_cfg.engine.overrides()
+        _, replica_id = parse_replica_instance_name(stage_cfg.name)
+        if replica_id is not None and server_args_overrides.get("enable_metrics"):
+            server_args_overrides["extra_metric_labels"] = {
+                **(server_args_overrides.get("extra_metric_labels") or {}),
+                "stage_replica": str(replica_id),
+            }
+        else:
+            pass
         if server_args_overrides:
             out["server_args_overrides"] = server_args_overrides
         else:
