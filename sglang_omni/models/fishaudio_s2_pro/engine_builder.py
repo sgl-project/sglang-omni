@@ -23,6 +23,7 @@ from sglang_omni.scheduling.engine_factory import (
     TtsEngineBuilder,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 from sglang_omni.vendor.sglang.server_args import override_server_args
 from sglang_omni.vendor.sglang.utils import is_flashinfer_available
@@ -33,6 +34,8 @@ if TYPE_CHECKING:
     from sglang_omni.models.fishaudio_s2_pro.sglang_model import S2ProSGLangTextModel
 else:
     pass
+
+CPU_MAX_RUNNING_REQUESTS = 8  # measured on Xeon 6980P: 4.3 tok/s decode, 4.5 GB KV pool
 
 _VALIDATED_AUTO_ATTENTION_BACKENDS = {
     89: "flashinfer",
@@ -114,6 +117,17 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
         dtype: str,
     ) -> GenerationDefaults:
         del dtype
+        if current_platform.is_cpu():
+            return {
+                "max_running_requests": CPU_MAX_RUNNING_REQUESTS,
+                "disable_cuda_graph": True,
+                "chunked_prefill_size": 8192,
+                "dtype": "bfloat16",
+                "enable_torch_compile": False,
+                "random_seed": int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF,
+            }
+        else:
+            pass
         if current_platform.is_npu():
             # NPU graph decode avoids the ascend backend's eager concurrent-
             # decode content corruption. Limit concurrency to the validated NPU
@@ -145,6 +159,20 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
         }
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        """Pin the Fast-AR attention backend, or cap the host-RAM-sized CPU KV pool."""
+        if current_platform.is_cpu():
+            if (
+                overrides.get("max_total_tokens") is None
+                and peek_stage_kv_cache_bytes() is None
+            ):
+                overrides["max_total_tokens"] = (
+                    overrides["max_running_requests"] * self.context_length
+                )
+            else:
+                pass
+            return
+        else:
+            pass
         fast_ar_backend = resolve_fast_ar_attention_backend(gpu_id=self.gpu_id)
         if overrides.get("attention_backend") is None:
             overrides["attention_backend"] = fast_ar_backend
