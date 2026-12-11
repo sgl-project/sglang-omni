@@ -496,12 +496,12 @@
 **3.6a 备用模型**
 - **做**：
   1. 语言模型页设置两个服务，例如 DeepSeek 和本机的 Ollama。
-  2. 翻译页 → 模型：“语言模型”选 DeepSeek，“备用模型”选 Ollama。
+  2. 翻译页 → 模型：“语言模型”选 DeepSeek；语言模型页 →“翻译先问”选 Ollama。
   3. 把 DeepSeek 的地址改成一个连不上的地址（例如 `http://127.0.0.1:9`），保存。
   4. 选中一段英文，按右 ⌥ ⇧。
-  5. 把 DeepSeek 的地址改回来，“备用模型”改回“无”。
+  5. 把 DeepSeek 的地址改回来，“翻译先问”改回“无”。
 - **应看到**：
-  - “备用模型”的下拉里有“无”和设置好的语言模型，默认是“无”；只设置了一个服务时不能选。
+  - 语言模型页的“翻译先问”下拉里有“无”和设置好的语言模型，默认是“无”；只设置了一个服务时不显示；翻译页不再有“备用模型”。
   - 第 4 步：译文照常替换选中的文字（比平时慢一点：先等 DeepSeek 失败）；历史详情的“语言模型”一项是 Ollama。
 - **不对时看**：日志面板里 `asking the fallback` 那一行。
 
@@ -1355,9 +1355,9 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 **做**：在尚未授权时，从菜单栏菜单选「开始会议」。
 
-**应看到**：macOS 弹出 **系统音频录制** 或等价提示，英文/中文说明里含 “meeting” /「会议」；不应出现 **屏幕录制** 用途说明（`NSScreenCaptureUsageDescription` 不存在）。
+**应看到**：macOS 弹出 **系统音频录制** 或等价提示，说明只有一种语言：中文时含「会议」，英文时含 “meeting”，不会中英文挤在一起；不应出现 **屏幕录制** 用途说明（`NSScreenCaptureUsageDescription` 不存在）。
 
-**不对时看**：`Voxt/mygo.json` 与 `Voxt/helper/Support/Info.plist` 里的 `NSAudioCaptureUsageDescription`、`NSMicrophoneUsageDescription`；helper 日志里 `capture.system` 的 `permission_denied`。
+**不对时看**：`Voxt/mygo.json`（英文）、`Voxt/resources/darwin/zh-Hans.lproj/InfoPlist.strings`（中文）与 `Voxt/helper/Support/Info.plist` 里的 `NSAudioCaptureUsageDescription`、`NSMicrophoneUsageDescription`；包里的 `Contents/Resources/zh-Hans.lproj/InfoPlist.strings`；helper 日志里 `capture.system` 的 `permission_denied`。
 
 ---
 

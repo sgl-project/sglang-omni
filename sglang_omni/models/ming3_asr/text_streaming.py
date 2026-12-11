@@ -44,7 +44,7 @@ class Ming3ASRStreamOutputBuilder:
         payload = request_data.stage_payload
         if request is None or payload is None:
             return []
-        elif request.inflight_middle_chunks > 0 or request_data.is_stream_finished:
+        elif request_data.is_stream_finished:
             return []
         elif not payload.request.params.get("stream", False):
             return []

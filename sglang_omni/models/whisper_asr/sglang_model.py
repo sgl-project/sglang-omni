@@ -20,9 +20,10 @@ from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorO
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.mem_cache.memory_pool import KVWriteLoc
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.forward_context import get_attn_backend
 from sglang.srt.model_loader.weight_utils import default_weight_loader
+from sglang.srt.utils import async_h2d
 from torch import nn
 from transformers import WhisperConfig
 from transformers.activations import ACT2FN
@@ -30,15 +31,18 @@ from transformers.activations import ACT2FN
 from sglang_omni.models.whisper_asr.encoder_cuda_graph import (
     WhisperEncoderCudaGraphRunner,
 )
+from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTranscript
+from sglang_omni.platforms import current_platform
 
 if TYPE_CHECKING:
     from sglang.srt.managers.schedule_batch import MultimodalDataItem
 else:
     pass
 
-try:
-    from flash_attn.cute.interface import flash_attn_func
-except ImportError:
+# note (ratish): the FA4 kernels load cutlass at import, which only the CUDA build installs.
+if current_platform.is_cuda():
+    from sglang.kernels.ops.attention.flash_attn.cute.interface import flash_attn_func
+else:
     flash_attn_func = None
 
 try:
@@ -55,7 +59,8 @@ _KV_SHARDS = {"k_proj": 0, "v_proj": 1}
 class WhisperDecoderLayerNorm(nn.LayerNorm):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         if (
-            flashinfer_layer_norm is not None
+            not torch.compiler.is_compiling()
+            and flashinfer_layer_norm is not None
             and os.environ.get("FLASHINFER_USE_CUDA_NORM") != "1"
             and hidden_states.is_cuda
             and hidden_states.dtype == torch.float16
@@ -68,8 +73,7 @@ class WhisperDecoderLayerNorm(nn.LayerNorm):
                 hidden_states, self.weight, self.bias, self.eps
             )
         else:
-            pass
-        return super().forward(hidden_states)
+            return super().forward(hidden_states)
 
 
 def admits_audio(forward_batch: ForwardBatch) -> bool:
@@ -484,6 +488,7 @@ class WhisperForConditionalGeneration(nn.Module):
         self.start_layer = 0
         self.end_layer = int(config.decoder_layers) * 2
         self.encoder_graph_runner: WhisperEncoderCudaGraphRunner | None = None
+        self.start_of_transcript: WhisperStartOfTranscript | None = None
 
     def init_encoder_graphs(
         self,
@@ -672,6 +677,26 @@ class WhisperForConditionalGeneration(nn.Module):
             forward_batch,
             input_embeds=input_embeds,
         )
+        if self.start_of_transcript is not None and forward_batch.forward_mode in (
+            ForwardMode.EXTEND,
+            ForwardMode.MIXED,
+        ):
+            rows = self.start_of_transcript.extend_rows(forward_batch)
+            if rows.prompt_keys:
+                hidden_rows = async_h2d(
+                    rows.hidden_rows, dtype=torch.int64, device=hidden_states.device
+                )
+                self.start_of_transcript.record(
+                    rows.prompt_keys,
+                    self.start_of_transcript.score(
+                        hidden_states.index_select(0, hidden_rows),
+                        self.lm_head.weight,
+                    ),
+                )
+            else:
+                pass
+        else:
+            pass
         return self.logits_processor(
             input_ids, hidden_states, self.lm_head, forward_batch
         )
