@@ -8,9 +8,11 @@ import logging
 import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from functools import cached_property
 from pathlib import Path
 from types import MethodType
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -26,7 +28,7 @@ from sglang_omni.preprocessing.cache_key import (
     hash_media_item,
     reference_path_cache_key,
 )
-from sglang_omni.proto import StagePayload
+from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.reference_encoder import (
     KeyedReferenceEncodeHook,
     ReferenceEncodeService,
@@ -36,7 +38,11 @@ from sglang_omni.utils.checkpoint import resolve_checkpoint
 
 import_dots_tts()
 
+from dots_tts.models.dots_tts.config import ModelConfig
+from dots_tts.modules.speaker.encoder import SpeakerXVectorFeatures
 from dots_tts.modules.vocoder.alias_free_resample import UpSample1d
+from dots_tts.modules.vocoder.bigvgan import AudioVAE
+from dots_tts.modules.vocoder.vocoder_inference import VocoderInference
 
 logger = logging.getLogger(__name__)
 
@@ -78,24 +84,87 @@ def adapt_audio_vae_upsampling(audio_vae: torch.nn.Module) -> None:
         pass
 
 
-def load_module(module: torch.nn.Module, path: Path) -> None:
-    mismatch = module.load_state_dict(load_file(path, device="cpu"), strict=False)
+def load_module(
+    module: torch.nn.Module, path: Path, *, fold_weight_norm: bool = False
+) -> None:
+    weights = load_file(path, device="cpu")
+    if fold_weight_norm:
+        target_keys = set(module.state_dict().keys())
+        for magnitude_name in [name for name in weights if name.endswith(".weight_g")]:
+            prefix = magnitude_name.removesuffix(".weight_g")
+            plain_name = f"{prefix}.weight"
+            direction_name = f"{prefix}.weight_v"
+            if (
+                plain_name in target_keys
+                and magnitude_name not in target_keys
+                and direction_name in weights
+            ):
+                magnitude = weights.pop(magnitude_name)
+                direction = weights.pop(direction_name)
+                norm = torch.linalg.vector_norm(
+                    direction, dim=tuple(range(1, direction.ndim)), keepdim=True
+                )
+                weights[plain_name] = magnitude * (direction / norm)
+            else:
+                pass
+    else:
+        pass
+    mismatch = module.load_state_dict(weights, strict=False)
     if mismatch.missing_keys or mismatch.unexpected_keys:
         raise RuntimeError(f"Failed to load {path}: {mismatch}")
     else:
         pass
 
 
+def load_latent_statistics(path: Path) -> tuple[torch.Tensor, torch.Tensor]:
+    """Load latent mean and std tensors while keeping torch.load weights_only."""
+    numpy_core = getattr(
+        np, "_core", None
+    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    if numpy_core is None:
+        numpy_core = np.core
+    else:
+        pass
+    reconstruct = (
+        numpy_core.multiarray._reconstruct
+    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    with torch.serialization.safe_globals(
+        [
+            np.ndarray,
+            np.dtype,
+            type(np.dtype(np.float32)),
+            type(np.dtype(np.float64)),
+            (reconstruct, "numpy.core.multiarray._reconstruct"),
+            (reconstruct, "numpy._core.multiarray._reconstruct"),
+        ]
+    ):
+        statistics = torch.load(path, map_location="cpu", weights_only=True)
+    mean = torch.as_tensor(statistics["mean"], dtype=torch.float32)
+    std = torch.as_tensor(statistics["var"], dtype=torch.float32).sqrt()
+    return mean, std
+
+
+class LatentNormalizer:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    @cached_property
+    def statistics(self) -> tuple[torch.Tensor, torch.Tensor]:
+        return load_latent_statistics(self.path)
+
+    def normalize(self, latents: torch.Tensor) -> torch.Tensor:
+        mean, std = self.statistics
+        return (latents - mean.to(latents.device)) / std.to(latents.device)
+
+    def denormalize(self, latents: torch.Tensor) -> torch.Tensor:
+        mean, std = self.statistics
+        return latents * std.to(latents.device) + mean.to(latents.device)
+
+
 class DotsAudioCodec:
     """Model-only AudioVAE/speaker bundle shared by reference and vocoder stages."""
 
     def __init__(self, checkpoint: str, *, device: str) -> None:
-        import_dots_tts()
-        from dots_tts.models.dots_tts.config import ModelConfig
-        from dots_tts.modules.speaker.encoder import SpeakerXVectorFeatures
-        from dots_tts.modules.vocoder.bigvgan import AudioVAE
-        from dots_tts.modules.vocoder.vocoder_inference import VocoderInference
-
         root = Path(checkpoint)
         config = ModelConfig.model_validate(
             json.loads((root / "config.json").read_text(encoding="utf-8"))
@@ -107,7 +176,7 @@ class DotsAudioCodec:
             campplus_embedding_size=config.campplus_embedding_size,
             max_audio_seconds=config.xvec_max_audio_seconds,
         ).eval()
-        load_module(vocoder, root / "vocoder.safetensors")
+        load_module(vocoder, root / "vocoder.safetensors", fold_weight_norm=True)
         load_module(speaker, root / "speaker_encoder.safetensors")
         self.vocoder = vocoder.to(device=torch.device(device)).eval()
         adapt_audio_vae_upsampling(self.vocoder.decoder)
@@ -208,7 +277,7 @@ class DotsAudioCodec:
         return cropped, audio_lengths.clamp(max=limit)
 
     def speaker_sample_limit(self) -> int | None:
-        """Samples the speaker encoder keeps, or ``None`` if it never crops."""
+        """Samples the speaker encoder keeps, or None if it never crops."""
         max_seconds = float(getattr(self.speaker, "max_audio_seconds", 0.0) or 0.0)
         if max_seconds <= 0:
             return None
@@ -294,7 +363,12 @@ def load_dots_audio_codec(
         return codec
 
 
-class DotsReferenceHook(KeyedReferenceEncodeHook[str, dict, dict, str]):
+ReferenceArtifact = dict[str, torch.Tensor]
+
+
+class DotsReferenceHook(
+    KeyedReferenceEncodeHook[str, ReferenceArtifact, ReferenceArtifact, str]
+):
     model_revision = ""
     encoder_id = "dots_audio_vae_campplus"
     artifact_kind = "reference_conditioning"
@@ -309,7 +383,7 @@ class DotsReferenceHook(KeyedReferenceEncodeHook[str, dict, dict, str]):
     def input_key(self, item: str) -> str | None:
         return reference_path_cache_key(item, trust_stat=False) or hash_media_item(item)
 
-    def encode_one(self, item: str) -> dict:
+    def encode_one(self, item: str) -> ReferenceArtifact:
         return self.codec.encode_reference(item)
 
     def can_encode_batch(self) -> bool:
@@ -321,18 +395,18 @@ class DotsReferenceHook(KeyedReferenceEncodeHook[str, dict, dict, str]):
             torch.backends.cuda.matmul.allow_tf32 or torch.backends.cudnn.allow_tf32
         )
 
-    def encode_batch(self, items: list[str]) -> list[dict]:
+    def encode_batch(self, items: list[str]) -> list[ReferenceArtifact]:
         return self.codec.encode_reference_batch(list(items))
 
     @staticmethod
-    def store_artifact(artifact: dict) -> dict:
+    def store_artifact(artifact: ReferenceArtifact) -> ReferenceArtifact:
         return {
             name: tensor.detach().cpu().float().clone()
             for name, tensor in artifact.items()
         }
 
     @staticmethod
-    def load_artifact(stored: dict) -> dict:
+    def load_artifact(stored: ReferenceArtifact) -> ReferenceArtifact:
         return {name: tensor.clone() for name, tensor in stored.items()}
 
 
@@ -355,12 +429,10 @@ class DotsReferenceEncoder:
             max_batch_wait_ms=max_batch_wait_ms,
             batch_worker_name="dots-ref-encode-batch",
         )
+        backend = "coalesced batch" if self.service.batching_enabled else "per-request"
         logger.info(
-            "dots.tts reference encode backend: %s (max_batch_size=%d, "
-            "max_batch_wait_ms=%g)",
-            "coalesced batch" if self.service.batching_enabled else "per-request",
-            max_batch_size,
-            max_batch_wait_ms,
+            f"dots.tts reference encode backend: {backend} (max_batch_size={max_batch_size}, "
+            f"max_batch_wait_ms={max_batch_wait_ms:g})"
         )
 
     def close(self) -> None:

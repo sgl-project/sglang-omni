@@ -6,24 +6,36 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Literal
 
 import torch
 from einops import rearrange
 from torch import nn
 
+from sglang_omni.models.dots_tts.codec import LatentNormalizer
 from sglang_omni.models.dots_tts.compat import import_dots_tts
+from sglang_omni.models.dots_tts.tail import (
+    DEFAULT_GUIDANCE_SCALE,
+    DotsTtsAcousticTail,
+    DotsTtsTailSpec,
+    fuse_dit_for_inference,
+)
 
-if TYPE_CHECKING:
-    from dots_tts.modules.backbone.dit_inference import DiTSolver, DiTSolverState
-    from dots_tts.modules.backbone.encoder_inference import (
-        SemanticEncoderDecodeState,
-        SemanticEncoderInference,
-    )
+import_dots_tts()
 
-    from sglang_omni.models.dots_tts.tail import DotsTtsAcousticTail
-else:
-    pass
+from dots_tts.models.dots_tts.config import ModelConfig
+from dots_tts.modules.backbone.dit import DiT
+from dots_tts.modules.backbone.dit_inference import (
+    DiTInferenceContext,
+    DiTSolver,
+    DiTSolverState,
+)
+from dots_tts.modules.backbone.encoder import VAESemanticEncoder
+from dots_tts.modules.backbone.encoder_inference import (
+    SemanticEncoderDecodeState,
+    SemanticEncoderInference,
+)
+from dots_tts.modules.backbone.layers import RotaryEmbedding
 
 
 @dataclass
@@ -67,11 +79,6 @@ class DotsTTSFlowHead(nn.Module):
         optimize: bool,
     ) -> None:
         super().__init__()
-        import_dots_tts()
-        from dots_tts.models.dots_tts.config import ModelConfig
-        from dots_tts.models.dots_tts.core import IOHelper
-        from dots_tts.modules.backbone.dit import DiT
-        from dots_tts.modules.backbone.encoder import VAESemanticEncoder
 
         config = ModelConfig.model_validate(config_dict)
         self.config = config
@@ -80,7 +87,7 @@ class DotsTTSFlowHead(nn.Module):
         self.latent_patch_size = int(config.patch_size)
         self.latent_dim = int(config.latent_dim)
         self.optimize = bool(optimize)
-        self.mode = (
+        self.mode: Literal["meanflow", "flow_matching"] = (
             "meanflow"
             if config.meanflow is not None and config.meanflow.enabled
             else "flow_matching"
@@ -111,7 +118,7 @@ class DotsTTSFlowHead(nn.Module):
             nn.SiLU(),
             nn.Linear(int(llm_hidden_size), 2),
         )
-        self.io = IOHelper(Path(latent_stats_path))
+        self.io = LatentNormalizer(Path(latent_stats_path))
         self.patch_inference: SemanticEncoderInference | None = None
         self.dit_solver: DiTSolver | None = None
         self.tail: DotsTtsAcousticTail | None = None
@@ -139,11 +146,6 @@ class DotsTTSFlowHead(nn.Module):
 
     def patch_encoder_inference(self) -> SemanticEncoderInference:
         if self.patch_inference is None:
-            import_dots_tts()
-            from dots_tts.modules.backbone.encoder_inference import (
-                SemanticEncoderInference,
-            )
-
             self.patch_inference = SemanticEncoderInference(self.patch_encoder)
         else:
             pass
@@ -151,13 +153,6 @@ class DotsTTSFlowHead(nn.Module):
 
     def solver(self) -> DiTSolver:
         if self.dit_solver is None:
-            import_dots_tts()
-            from dots_tts.modules.backbone.dit_inference import (
-                DiTInferenceContext,
-                DiTSolver,
-            )
-            from dots_tts.modules.backbone.layers import RotaryEmbedding
-
             device_type = next(self.parameters()).device.type
             # note (yao-matrix): CUDA already disables rotary autocast in dots.tts.
             if device_type not in ("cpu", "cuda"):
@@ -195,19 +190,9 @@ class DotsTTSFlowHead(nn.Module):
         nfe: int,
         max_audio_patches: int,
         optimize: bool = False,
+        guidance_scale: float = DEFAULT_GUIDANCE_SCALE,
+        dit_patch_capacity: int | None = None,
     ) -> None:
-        if self.mode != "meanflow":
-            raise ValueError(
-                f"dots.tts continuous batching requires a MeanFlow checkpoint; this checkpoint is {self.mode}. Serve it with max_running_requests=1 (see examples/configs/dots_tts_soar.yaml)"
-            )
-        else:
-            pass
-        from sglang_omni.models.dots_tts.tail import (
-            DotsTtsAcousticTail,
-            DotsTtsTailSpec,
-            fuse_dit_for_inference,
-        )
-
         parameter = next(self.parameters())
         self.tail = DotsTtsAcousticTail(
             dit=fuse_dit_for_inference(self),
@@ -222,10 +207,14 @@ class DotsTTSFlowHead(nn.Module):
                 latent_patch_size=self.latent_patch_size,
                 latent_dim=self.latent_dim,
                 fm_hidden_size=self.fm_hidden_size,
+                mode=self.mode,
+                guidance_scale=guidance_scale,
+                dit_patch_capacity=dit_patch_capacity,
             ),
             device=parameter.device,
             dtype=parameter.dtype,
             optimize=optimize,
+            null_hidden_row=self.hidden_proj.bias,
         )
         self.batched_nfe = int(nfe)
         self.prepare_batched_eos_staging(int(num_slots), parameter.device)
@@ -252,10 +241,8 @@ class DotsTTSFlowHead(nn.Module):
             raise ValueError("dots.tts continuous batching currently requires euler")
         else:
             pass
-        if prompt_patch_count is not None and int(prompt_patch_count) <= 0:
-            raise ValueError(
-                "dots.tts continuous batching requires reference audio with its transcript"
-            )
+        if prompt_patch_count is not None and int(prompt_patch_count) < 0:
+            raise ValueError("dots.tts prompt patch count must be non-negative")
         else:
             pass
         max_spans = int(self.tail.spec.patch_capacity)
@@ -279,12 +266,6 @@ class DotsTTSFlowHead(nn.Module):
         parameter = next(self.parameters())
         device, dtype = (parameter.device, parameter.dtype)
         if self.is_batched:
-            if prompt_latents is None or prompt_latents.numel() == 0:
-                raise ValueError(
-                    "dots.tts continuous batching requires reference audio"
-                )
-            else:
-                pass
             slot = self.tail.acquire_slot()
             try:
                 self.tail.initialize_slot_rng(slot, rng)
@@ -294,22 +275,29 @@ class DotsTTSFlowHead(nn.Module):
                     g_cond = self.xvec_proj(speaker_embedding * float(speaker_scale))
                 else:
                     pass
-                grid = torch.linspace(
-                    0.0, 1.0, int(self.batched_nfe) + 1, device=device, dtype=dtype
-                )
-                all_mods = self.tail.dit.build_mods(
-                    grid[:-1], duration=grid[1:] - grid[:-1], g_cond=g_cond
-                )
-                prompt_latents = prompt_latents.to(device=device, dtype=dtype)
-                prompt_embeddings = self.tail.encode_prompt_patches(
-                    slot, self.patch_encoder_input(prompt_latents)
-                )
-                prompt_patches = rearrange(
-                    self.io.normalize(prompt_latents).to(dtype=dtype),
-                    "b (s p) d -> b s p d",
-                    p=self.latent_patch_size,
-                )
-                empty = torch.empty(0, device=device, dtype=dtype)
+                all_mods = self.tail.build_slot_modulations(g_cond)
+                empty = parameter.new_empty(0)
+                has_prompt = prompt_latents is not None and prompt_latents.numel() > 0
+                if has_prompt:
+                    prompt_latents = prompt_latents.to(device=device, dtype=dtype)
+                    prompt_embeddings = self.tail.encode_prompt_patches(
+                        slot, self.patch_encoder_input(prompt_latents)
+                    ).unsqueeze(0)
+                    prompt_patches = rearrange(
+                        self.io.normalize(prompt_latents).to(dtype=dtype),
+                        "b (s p) d -> b s p d",
+                        p=self.latent_patch_size,
+                    )
+                else:
+                    prompt_embeddings = None
+                    prompt_patches = empty.reshape(
+                        1, 0, self.latent_patch_size, self.latent_dim
+                    )
+                    self.tail.seed_fm_history(
+                        slot,
+                        fm_rows=empty.reshape(0, self.fm_hidden_size),
+                        all_mods=all_mods,
+                    )
                 return (
                     DotsFlowState(
                         fm_sequence=empty,
@@ -318,12 +306,12 @@ class DotsTTSFlowHead(nn.Module):
                         fm_capacity=0,
                         g_cond=g_cond,
                         prompt_patches=prompt_patches,
-                        drop_regenerated_prompt_patch=True,
-                        suppress_first_eos_check=True,
+                        drop_regenerated_prompt_patch=has_prompt,
+                        suppress_first_eos_check=has_prompt,
                         slot=slot,
                         all_mods=all_mods,
                     ),
-                    prompt_embeddings.unsqueeze(0),
+                    prompt_embeddings,
                 )
             except BaseException:
                 self.tail.release_slot(slot)
@@ -569,6 +557,7 @@ class DotsTTSFlowHead(nn.Module):
         if should_check_eos:
             eos_hit = (
                 self.eos_proj(hidden_states)
+                .float()
                 .softmax(dim=-1)[:, -1, 1]
                 .gt(float(eos_threshold))
                 .reshape(())
@@ -585,8 +574,6 @@ class DotsTTSFlowHead(nn.Module):
                 pass
         else:
             pass
-        import_dots_tts()
-        from dots_tts.modules.backbone.dit_inference import DiTSolverState
 
         if state.dit_state is None:
             state.dit_state = DiTSolverState()
@@ -690,7 +677,7 @@ class DotsTTSFlowHead(nn.Module):
         for steps, method in zip(num_steps, ode_methods, strict=True):
             self.validate_request(num_steps=steps, ode_method=method)
         hidden = hidden_states[:, -1] if hidden_states.ndim == 3 else hidden_states
-        probabilities = self.eos_proj(hidden).softmax(dim=-1)[:, 1]
+        probabilities = self.eos_proj(hidden).float().softmax(dim=-1)[:, 1]
         eos_hits = probabilities.gt(probabilities.new_tensor(eos_thresholds))
         for row, state in enumerate(states):
             if state.suppress_first_eos_check and state.decoded_patches == 0:
@@ -702,16 +689,10 @@ class DotsTTSFlowHead(nn.Module):
             raise RuntimeError("dots.tts batched request is missing its tail slot")
         else:
             pass
-        normalized = self.tail.sample_patches(
-            slots, fm_hidden_rows=self.hidden_proj(hidden)
+        normalized = self.sample_patches(
+            slots, hidden_states=hidden, guidance_scales=guidance_scales
         )
-        latent_patches = self.io.denormalize(normalized)
-        patch_encoder_input = (
-            normalized
-            if self.patch_encoder.expects_normalized_input
-            else latent_patches
-        ).to(dtype=next(self.patch_encoder.parameters()).dtype)
-        feedback = self.tail.encode_feedback(slots, patch_encoder_input)
+        latent_patches, feedback = self.commit_patches(slots, normalized)
         self.tail.note_decode_cycle()
         self.stage_batched_eos(eos_hits)
         results = []
@@ -728,6 +709,47 @@ class DotsTTSFlowHead(nn.Module):
                 )
             )
         return results
+
+    @torch.inference_mode()
+    def sample_patches(
+        self,
+        slots: list[int],
+        *,
+        hidden_states: torch.Tensor,
+        noise_patches: torch.Tensor | None = None,
+        guidance_scales: list[float] | None = None,
+    ) -> torch.Tensor:
+        """Sample normalized latent patches for the active slots."""
+        assert self.tail is not None
+        hidden = hidden_states[:, -1] if hidden_states.ndim == 3 else hidden_states
+        return self.tail.sample_patches(
+            slots,
+            fm_hidden_rows=self.hidden_proj(hidden),
+            noise_patches=noise_patches,
+            guidance_scales=(
+                hidden.new_tensor(guidance_scales)
+                if guidance_scales is not None
+                else None
+            ),
+        )
+
+    @torch.inference_mode()
+    def commit_patches(
+        self, slots: list[int], normalized_patches: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Commit accepted patches and return denormalized latents and feedback embeddings."""
+        assert self.tail is not None
+        self.tail.commit_patches(slots, normalized_patches)
+        latent_patches = self.io.denormalize(normalized_patches)
+        encoder_input = (
+            normalized_patches
+            if self.patch_encoder.expects_normalized_input
+            else latent_patches
+        )
+        feedback = self.tail.encode_feedback(
+            slots, encoder_input.to(dtype=next(self.patch_encoder.parameters()).dtype)
+        )
+        return latent_patches, feedback
 
     @property
     def has_pending_batched_eos(self) -> bool:

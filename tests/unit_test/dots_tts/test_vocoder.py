@@ -6,15 +6,21 @@ import asyncio
 import threading
 from pathlib import Path
 from types import MethodType, SimpleNamespace
+from unittest.mock import patch
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
+from safetensors.torch import save_file
 
 import sglang_omni.models.dots_tts.codec as codec_module
+from sglang_omni.config.runtime import apply_typed_stage_kwargs
 from sglang_omni.models.dots_tts.codec import (
+    LatentNormalizer,
     adapt_audio_vae_upsampling,
     decoder_forward,
+    load_module,
 )
 from sglang_omni.models.dots_tts.compat import import_dots_tts
 from sglang_omni.models.dots_tts.payload_types import DotsTTSState
@@ -110,6 +116,54 @@ def test_npu_native_upsampling_preserves_long_waveforms(
     actual = module(waveform.to(module.filter.device)).cpu()
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected, rtol=1e-3, atol=3e-4)
+
+
+def test_vocoder_loads_legacy_weight_norm_and_plain_parameters(tmp_path: Path) -> None:
+    retained = torch.nn.utils.weight_norm(torch.nn.Conv1d(1, 2, 2))
+    convolution = torch.nn.Sequential(torch.nn.Conv1d(1, 2, 2), retained)
+    checkpoint = tmp_path / "vocoder.safetensors"
+    save_file(
+        {
+            "0.weight_g": torch.tensor([2.0, 3.0]).reshape(2, 1, 1),
+            "0.weight_v": torch.tensor([[[3.0, 4.0]], [[0.0, -9.0]]]),
+            "0.bias": torch.tensor([1.0, -1.0]),
+            "1.weight_g": torch.tensor([5.0, 1.0]).reshape(2, 1, 1),
+            "1.weight_v": torch.tensor([[[3.0, 4.0]], [[1.0, 0.0]]]),
+            "1.bias": torch.tensor([0.25, -0.5]),
+        },
+        checkpoint,
+    )
+    load_module(convolution, checkpoint, fold_weight_norm=True)
+    torch.testing.assert_close(
+        convolution[0].weight, torch.tensor([[[1.2, 1.6]], [[0.0, -3.0]]])
+    )
+    torch.testing.assert_close(convolution[0].bias, torch.tensor([1.0, -1.0]))
+    torch.testing.assert_close(
+        convolution[1].weight_g, torch.tensor([5.0, 1.0]).reshape(2, 1, 1)
+    )
+    torch.testing.assert_close(
+        convolution[1].weight_v, torch.tensor([[[3.0, 4.0]], [[1.0, 0.0]]])
+    )
+    torch.testing.assert_close(convolution[1].bias, torch.tensor([0.25, -0.5]))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_load_latent_statistics_supports_numpy_arrays(
+    tmp_path: Path, dtype: type[np.float32] | type[np.float64]
+) -> None:
+    stats_path = tmp_path / "latent_stats.pt"
+    mean = np.array([1.5, -2.5], dtype=dtype)
+    var = np.array([4.0, 9.0], dtype=dtype)
+    torch.save({"mean": mean, "var": var}, stats_path)
+    with patch.object(torch, "load", wraps=torch.load) as load:
+        normalizer = LatentNormalizer(stats_path)
+        load.assert_not_called()
+        normalized = normalizer.normalize(torch.tensor([3.5, 3.5]))
+        torch.testing.assert_close(normalized, torch.tensor([1.0, 2.0]))
+        torch.testing.assert_close(
+            normalizer.denormalize(normalized), torch.tensor([3.5, 3.5])
+        )
+    load.assert_called_once_with(stats_path, map_location="cpu", weights_only=True)
 
 
 class FakeInference:
@@ -285,21 +339,16 @@ def test_non_streaming_batch_isolates_invalid_payload() -> None:
         ({"stream_slots": 0}, "stream_slots"),
     ],
 )
-def test_invalid_batch_config_is_rejected(kwargs: dict, message: str) -> None:
+def test_invalid_batch_config_is_rejected(kwargs: dict[str, int], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         DotsTTSStreamingVocoder(make_codec(), optimize=False, **kwargs)
 
 
 class TestVocoderFactorySignature:
-    """The vocoder factory declares every kwarg it accepts.
-
-    With a ``**kwargs`` catch-all, a mistyped ``factory.*`` key -- or a
-    correctly spelled one the factory never reads -- would be swallowed
-    silently; without it, the typed-kwargs check refuses it."""
+    """Vocoder stage configuration accepts only declared factory arguments."""
 
     def test_an_unknown_factory_key_is_refused(self) -> None:
         stages = pytest.importorskip("sglang_omni.models.dots_tts.stages")
-        from sglang_omni.config.runtime import apply_typed_stage_kwargs
 
         with pytest.raises(ValueError, match="stream_slotz"):
             apply_typed_stage_kwargs(
@@ -311,7 +360,6 @@ class TestVocoderFactorySignature:
 
     def test_declared_kwargs_still_pass(self) -> None:
         stages = pytest.importorskip("sglang_omni.models.dots_tts.stages")
-        from sglang_omni.config.runtime import apply_typed_stage_kwargs
 
         out = apply_typed_stage_kwargs(
             stages.create_vocoder_executor,
