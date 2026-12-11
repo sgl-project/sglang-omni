@@ -301,6 +301,7 @@ def speech_append(
         payload=SimpleNamespace(
             data=dict(
                 text="hi",
+                delegates=[],
                 codec_tokens=codec_tokens,
                 talker_conditions=[] if is_listen else [object()],
                 is_listen=is_listen,
@@ -396,6 +397,7 @@ def run_speech_stage(
             append = message(f"{session_id}{seq}", "append", session_id, seq)
             append.data.data = dict(
                 text=session_id,
+                delegates=[],
                 codec_tokens=list(range(100 * offset, 100 * offset + talker_tokens)),
                 talker_conditions=[object()],
                 is_listen=False,
@@ -491,24 +493,31 @@ def test_speech_hooks_stamp_voice_chunks_with_the_reply_turn(
 def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_reply_closes_it() -> (
     None
 ):
-    """The talker's speech in units after the model ended its turn was never vocoded, and a new reply that cut it left the old reply open with the old turn's audio state."""
+    """The talker's speech in units after the model ended its turn was never vocoded, and a new reply that cut it left the old reply open with the old turn's audio state, or put the tasks of the new reply's first unit on the old turn's end instead of that unit's own chunk."""
     hooks = speech_hooks(open_runtime([]))
     session_identity = SessionIdentity("s")
     hooks.open(session_identity, SimpleNamespace(params={}))
     chunks: list[TimedChunk] = []
     new_reply_tokens = list(range(100, 100 + CODEC_CHUNK_SIZE))
     units = [
-        (SPEAKING_TOKENS, False, True, False),
-        (SPEAKING_TOKENS, False, False, False),
-        (SPEAKING_TOKENS, True, False, False),
-        (new_reply_tokens, False, True, True),
+        (SPEAKING_TOKENS, False, True, False, []),
+        (SPEAKING_TOKENS, False, False, False, []),
+        (SPEAKING_TOKENS, True, False, False, []),
+        (new_reply_tokens, False, True, True, ["weather in Nanjing"]),
     ]
-    for codec_tokens, is_listen, speech_turn_start, ends_previous_turn in units:
+    for (
+        codec_tokens,
+        is_listen,
+        speech_turn_start,
+        ends_previous_turn,
+        delegates,
+    ) in units:
         append = speech_append(
             session_identity, chunks, codec_tokens=codec_tokens, is_listen=is_listen
         )
         append.payload.data["speech_turn_start"] = speech_turn_start
         append.payload.data["ends_previous_turn"] = ends_previous_turn
+        append.payload.data["delegates"] = delegates
         hooks.append_batch([append])
     fresh_hooks = speech_hooks(open_runtime([]))
     fresh_hooks.open(session_identity, SimpleNamespace(params={}))
@@ -536,3 +545,5 @@ def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_rep
     ]
     assert chunks[3].payload["is_speech_cut"] is True
     assert chunks[4].payload["pcm"] == fresh_chunks[0].payload["pcm"]
+    assert [chunk.payload["delegates"] for chunk in chunks[:4]] == [[]] * 4
+    assert chunks[4].payload["delegates"] == ["weather in Nanjing"]

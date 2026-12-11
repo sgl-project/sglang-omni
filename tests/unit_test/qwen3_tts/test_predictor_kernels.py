@@ -148,6 +148,7 @@ def test_cutedsl_talker_decode_cache(
                 device="cuda",
                 req_to_token_pool=request_pool,
                 token_to_kv_pool=cache,
+                runner_ids=None,
             )
         )
         sequence_lengths = torch.arange(batch_size, device="cuda") % 3 + 3
