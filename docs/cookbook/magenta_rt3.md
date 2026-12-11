@@ -26,29 +26,29 @@ python -m sglang_omni.cli serve \
   --port 8000
 ```
 
-Add `--generate.factory.max_batch_size N` (default `4`) to change how many concurrent offline requests are stepped together. `--model-path` accepts either `google/magenta-realtime-3` (downloading `checkpoints/mrt3_base.safetensors`, `resources/spectrostream/`, and `resources/musiccoca/`) or a local directory with the same layout.
+Add `--generate.factory.max_batch_size N` (default `4`) to change how many concurrent offline requests are stepped together. The realtime server is ready when it logs `the server is ready`, the offline server when it logs `Uvicorn running on`; a few `Coordinator aborted` lines during realtime warm-up are expected. The weights download without a Hugging Face token. `--model-path` accepts either `google/magenta-realtime-3` (downloading `checkpoints/mrt3_base.safetensors`, `resources/spectrostream/`, and `resources/musiccoca/`) or a local directory with the same layout.
 
 ## Realtime Sessions
 
-Connect to `ws://127.0.0.1:8000/v1/realtime`, wait for `session.created`, and send `session.update` with `type: "realtime"`, `output_modalities: ["audio"]`, and `audio.input.format` and `audio.output.format` set to `{"type": "audio/pcm", "rate": 48000, "channels": 2}` (other sample rates are rejected). Stream 48 kHz interleaved stereo signed 16-bit little-endian PCM in 40 ms frames (`1920` samples per channel, `7680` bytes) via `input_audio_buffer.append`. Without `channels`, a session is mono: its input is duplicated to both channels and its output is the mono downmix.
+Connect to `ws://127.0.0.1:8000/v1/realtime`, wait for `session.created`, and send `session.update` with `type: "realtime"`, `output_modalities: ["audio"]`, and `audio.input.format` and `audio.output.format` set to `{"type": "audio/pcm", "rate": 48000, "channels": 2}` (other sample rates are rejected). Stream 48 kHz interleaved stereo signed 16-bit little-endian PCM in 40 ms frames (`1920` samples per channel, `7680` bytes) via `input_audio_buffer.append`, each carrying `"sglang": {"seq": N}` with `N` counting frames from 0. Without `channels`, a session is mono: its input is duplicated to both channels and its output is the mono downmix.
 
 Set style through `instructions` (a text prompt), `sglang.sampling.magenta_rt3.style_prompts` (1 to 6 weighted text prompts), `sglang.reference_audio` (`{"media_type": "audio/wav", "data": "<base64 PCM16 WAV>"}`, fixed when the session opens), or `sglang.sampling.magenta_rt3.style_tokens` (12 raw codes, mutually exclusive with text and audio prompts). Set `role`, guidance scales, and sampling options under `sglang.sampling` and `sglang.sampling.magenta_rt3`. Send another `session.update` at any time during the session to update `instructions` or `sglang.sampling`; after `session.updated`, the new controls apply starting on the next 40 ms frame.
 
 The accompaniment arrives on `response.output_audio.delta` in the negotiated format: interleaved stereo (`7680` bytes per frame) for a stereo session, the mono downmix (`3840` bytes) otherwise. Send `sglang.input_audio.end`, wait for `sglang.input_audio.drained`, and then send `session.close`. The first emitted frame is silence while the streaming encoder primes (one-frame stream lag); delaying live playback by 6 additional frames (240 ms) aligns its musical content with the input track.
 
-Run the example client against a running session server; it streams a 48 kHz mono or stereo WAV paced like live input and writes the stereo accompaniment. Its options follow the official command line (`--prompt`, `--role`, `--temperature`, `--top-k`, `--cfg-musiccoca`, `--cfg-audio`, `--cfg-role`, plus `--seed` and `--url`):
+Run the example client against a running session server (pass `--url ws://127.0.0.1:<port>/v1/realtime` if the server is not on port 8000); it streams a 48 kHz mono or stereo WAV paced like live input and writes the stereo accompaniment. Its options follow the official command line (`--prompt`, `--role`, `--temperature`, `--top-k`, `--cfg-musiccoca`, `--cfg-audio`, `--cfg-role`, plus `--seed` and `--url`):
 
 ```bash
 python examples/run_magenta_rt3.py song.wav bass.wav --prompt "flute" --role bass
 ```
 
-To jam live from a sound card instead, install `sounddevice` (`pip install sounddevice`) and run the live client; it streams the input device in 40 ms blocks and plays the accompaniment on the output device (`--input-device`, `--input-gain-db` default `15`):
+To jam live from a sound card instead, install `sounddevice` (`uv pip install sounddevice`; it needs the PortAudio library, e.g. `apt-get install libportaudio2`) and run the live client; it streams the input device in 40 ms blocks and plays the accompaniment on the output device (`--input-device`, `--input-gain-db` default `15`):
 
 ```bash
 python examples/run_magenta_rt3_live.py --prompt bass --role bass
 ```
 
-To change controls mid-stream, send another `session.update`; for example, switch to drums driven by a weighted mix of two prompts:
+To change controls mid-stream, send another `session.update` from your own client; for example, switch to drums driven by a weighted mix of two prompts:
 
 ```json
 {
@@ -74,9 +74,9 @@ To change controls mid-stream, send another `session.update`; for example, switc
 
 ## Offline File-to-File
 
-With the default (offline) server running, send `POST /v1/chat/completions` with `"modalities": ["audio"]` and a single recording in `"audios"` (local path, HTTP(S) URL, or `data:` URI; any sample rate is resampled to 48 kHz, mono is duplicated to stereo, and inputs with more than two channels are rejected). Put a text style prompt in `messages` (or an empty string for no text prompt), `temperature`, `top_k`, and `seed` at the top level (or under `stage_params.preprocessing`), and Magenta RealTime 3 controls under `stage_params.preprocessing`. To restrict or allow `file://` local paths, start the server with `--allowed-local-media-path /abs/media-dir`.
+With the default (offline) server running, send `POST /v1/chat/completions` with `"modalities": ["audio"]` and a single recording in `"audios"` (local path, HTTP(S) URL, or `data:` URI; any sample rate is resampled to 48 kHz, mono is duplicated to stereo, and inputs with more than two channels are rejected). Put a text style prompt in `messages` (or an empty string for no text prompt), `temperature`, `top_k`, and `seed` at the top level (or under `stage_params.preprocessing`), and Magenta RealTime 3 controls under `stage_params.preprocessing`. Local paths and `file://` URLs are read as given; start the server with `--allowed-local-media-path /abs/media-dir` to confine them to that directory.
 
-By default, `output_alignment` is `"content"`, which delays the output by 6 frames (240 ms, with 6 leading silent frames) so its musical content aligns with the input track. Set `"output_alignment": "stream"` to return the unshifted stream output. The response returns base64-encoded 48 kHz stereo PCM16 WAV in `choices[0].message.audio.data`:
+By default, `output_alignment` is `"content"`, which delays the output by 6 frames (240 ms; with the priming frame it starts with 7 silent frames) so its musical content aligns with the input track. Set `"output_alignment": "stream"` to return the unshifted stream output. The response returns base64-encoded 48 kHz stereo PCM16 WAV in `choices[0].message.audio.data`:
 
 ```bash
 curl -s http://127.0.0.1:8000/v1/chat/completions \
