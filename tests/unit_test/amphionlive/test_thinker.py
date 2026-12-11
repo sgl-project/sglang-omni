@@ -1879,3 +1879,166 @@ def test_gpu_thinker_parity_isolation_and_timings(
     ):
         metric_values = [float(timing[metric_key]) for timing in steady_timings]
         assert statistics.median(metric_values) > 0.0
+
+
+def test_create_thinker_scheduler_resolves_device_before_loading_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.models.amphionlive import thinker as thinker_module
+    from sglang_omni.models.amphionlive.thinker import create_thinker_scheduler
+
+    calls: list[tuple[str | None, int | None]] = []
+
+    class DeviceProbeError(RuntimeError):
+        pass
+
+    def fake_resolve(device: str | None, gpu_id: int | None) -> str:
+        calls.append((device, gpu_id))
+        raise DeviceProbeError("device resolved first")
+
+    monkeypatch.setattr(thinker_module, "resolve_concrete_device", fake_resolve)
+    with pytest.raises(DeviceProbeError, match="device resolved first"):
+        create_thinker_scheduler("unused", device="cuda", gpu_id=1)
+    assert calls == [("cuda", 1)]
+
+
+def test_dense_qwen3_decode_reads_static_decode_embeds_buffer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dense Qwen3 decode capture with pending_decode_embeds=None must bind static buffer."""
+    from types import SimpleNamespace
+
+    from sglang.srt.model_executor.forward_batch_info import ForwardMode
+
+    from sglang_omni.models.amphionlive.thinker import AmphionLiveQwen3ForCausalLM
+
+    class StubDenseModel(AmphionLiveQwen3ForCausalLM):
+        def __init__(self) -> None:
+            torch.nn.Module.__init__(self)
+            self.embed = torch.nn.Embedding(32, 16)
+            self.pending_decode_embeds = None
+            self.decode_embeds_buffer = None
+
+        def get_input_embeddings(self) -> torch.nn.Embedding:
+            return self.embed
+
+    seen_ptrs: list[int] = []
+    seen_values: list[torch.Tensor] = []
+
+    def fake_super_forward(
+        self: object,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: object,
+        input_embeds: torch.Tensor | None = None,
+        get_embedding: bool = False,
+        pp_proxy_tensors: object = None,
+    ) -> torch.Tensor:
+        del self, input_ids, positions, forward_batch, get_embedding, pp_proxy_tensors
+        assert input_embeds is not None
+        seen_ptrs.append(input_embeds.data_ptr())
+        seen_values.append(input_embeds.clone())
+        return input_embeds
+
+    monkeypatch.setattr(SGLangQwen3ForCausalLM, "forward", fake_super_forward)
+
+    model = StubDenseModel()
+    static_buf = model.ensure_decode_embeds_buffer(8)
+    decode_batch = SimpleNamespace(forward_mode=ForwardMode.DECODE)
+    input_ids = torch.tensor([1, 2], dtype=torch.long)
+    positions = torch.tensor([5, 6], dtype=torch.long)
+
+    # Capture step: pending_decode_embeds is None, must still read from static_buf.
+    model.set_decode_input_embeds(None)
+    model.forward(input_ids=input_ids, positions=positions, forward_batch=decode_batch)
+    assert seen_ptrs[-1] == static_buf.data_ptr()
+
+    # Burst decode replay step: fused residual embeds copied in-place into static_buf.
+    fused_burst = torch.randn(2, 16)
+    model.set_decode_input_embeds(fused_burst)
+    model.forward(input_ids=input_ids, positions=positions, forward_batch=decode_batch)
+    assert seen_ptrs[-1] == static_buf.data_ptr()
+    assert torch.allclose(seen_values[-1], fused_burst)
+
+
+@pytest.mark.accelerator
+def test_dense_static_decode_embeds_buffer_cuda_graph_replay_matches_eager(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Synthetic-weights CUDA graph test: replay preserves in-place fusion residuals."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA device required")
+    else:
+        pass
+
+    from types import SimpleNamespace
+
+    from sglang.srt.model_executor.forward_batch_info import ForwardMode
+
+    from sglang_omni.models.amphionlive.thinker import AmphionLiveQwen3ForCausalLM
+
+    device = torch.device("cuda")
+
+    class StubDenseGraphModel(AmphionLiveQwen3ForCausalLM):
+        def __init__(self) -> None:
+            torch.nn.Module.__init__(self)
+            self.embed = torch.nn.Embedding(32, 16, device=device, dtype=torch.bfloat16)
+            self.head = torch.nn.Linear(
+                16, 32, bias=False, device=device, dtype=torch.bfloat16
+            )
+            self.pending_decode_embeds = None
+            self.decode_embeds_buffer = None
+
+        def get_input_embeddings(self) -> torch.nn.Embedding:
+            return self.embed
+
+    def fake_super_forward(
+        self: StubDenseGraphModel,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: object,
+        input_embeds: torch.Tensor | None = None,
+        get_embedding: bool = False,
+        pp_proxy_tensors: object = None,
+    ) -> torch.Tensor:
+        del positions, forward_batch, get_embedding, pp_proxy_tensors
+        hidden = input_embeds if input_embeds is not None else self.embed(input_ids)
+        return self.head(hidden)
+
+    monkeypatch.setattr(SGLangQwen3ForCausalLM, "forward", fake_super_forward)
+
+    model = StubDenseGraphModel().eval()
+    model.ensure_decode_embeds_buffer(4)
+    decode_batch = SimpleNamespace(forward_mode=ForwardMode.DECODE)
+    input_ids = torch.tensor([3, 7], dtype=torch.long, device=device)
+    positions = torch.tensor([10, 11], dtype=torch.long, device=device)
+    output_buf = torch.empty((2, 32), dtype=torch.bfloat16, device=device)
+
+    # Warmup and capture while pending_decode_embeds is None (matches SGLang capture).
+    model.set_decode_input_embeds(None)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            out = model.forward(
+                input_ids=input_ids, positions=positions, forward_batch=decode_batch
+            )
+            output_buf.copy_(out)
+    torch.cuda.current_stream().wait_stream(stream)
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        captured = model.forward(
+            input_ids=input_ids, positions=positions, forward_batch=decode_batch
+        )
+        output_buf.copy_(captured)
+
+    # Replay with non-zero fusion residual embeddings copied into the static buffer.
+    fused_burst = torch.randn((2, 16), device=device, dtype=torch.bfloat16)
+    model.set_decode_input_embeds(fused_burst)
+    graph.replay()
+    torch.cuda.synchronize()
+
+    expected = model.head(fused_burst)
+    max_abs = float((output_buf.float() - expected.float()).abs().max().item())
+    assert max_abs <= 1e-4

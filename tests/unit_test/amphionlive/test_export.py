@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: Apache-2.0
+"""CPU unit tests for scripts/export_amphionlive.py against published HF layouts."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import torch
+from safetensors.torch import save_file as save_safetensors
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
+from transformers import PreTrainedTokenizerFast
+
+from scripts.export_amphionlive import (
+    DEFAULT_CONTRACT_PATH,
+    export_hf_bundle,
+    verify_export_directory,
+)
+from sglang_omni.models.amphionlive.dots_native.config import resolve_dots_bundle_paths
+from sglang_omni.models.amphionlive.fusion import DuplexHeads
+from sglang_omni.models.amphionlive.spec import AmphionLiveSpec, YieldAudioSpec
+
+
+def write_synthetic_tokenizer(target_dir: Path) -> None:
+    vocab = {
+        "<|endoftext|>": 0,
+        "<|im_start|>": 1,
+        "<|im_end|>": 2,
+        "<tool_call>": 3,
+        "</tool_call>": 4,
+        "hello": 5,
+        "world": 6,
+    }
+    backend = Tokenizer(WordLevel(vocab=vocab, unk_token="<|endoftext|>"))
+    backend.pre_tokenizer = Whitespace()
+    fast_tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        eos_token="<|endoftext|>",
+        pad_token="<|endoftext|>",
+        additional_special_tokens=[
+            "<|im_start|>",
+            "<|im_end|>",
+            "<tool_call>",
+            "</tool_call>",
+        ],
+    )
+    fast_tokenizer.save_pretrained(str(target_dir))
+
+
+def build_synthetic_hf_repos(tmp_path: Path) -> tuple[Path, Path, Path]:
+    thinker_dir = tmp_path / "hf_thinker"
+    talker_dir = tmp_path / "hf_talker"
+    encoder_dir = tmp_path / "hf_encoder"
+    for directory in (thinker_dir, talker_dir, encoder_dir):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    hidden_size = 32
+    encoder_dim = 16
+    fusion_dim = 16
+    vocab_size = 64
+
+    write_synthetic_tokenizer(thinker_dir)
+    (thinker_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "qwen3_5_text",
+                "hidden_size": hidden_size,
+                "vocab_size": vocab_size,
+            }
+        ),
+        encoding="utf-8",
+    )
+    contract_json = json.loads(DEFAULT_CONTRACT_PATH.read_text(encoding="utf-8"))
+    (thinker_dir / "duplex_config.json").write_text(
+        json.dumps(
+            {
+                "frontend_contract": "frontend_contract_v5_1.json",
+                "frontend_contract_sha256": contract_json["sha256"],
+                "header_frames": 0,
+                "talker_number_words": True,
+                "speech_delay_frames": 1,
+                "fused_call_after_reply": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    save_safetensors(
+        {"model.embed_tokens.weight": torch.zeros((vocab_size, hidden_size))},
+        str(thinker_dir / "model.safetensors"),
+    )
+
+    heads = DuplexHeads(
+        hidden_size=hidden_size,
+        encoder_dim=encoder_dim,
+        fusion_dim=fusion_dim,
+        fusion_window_frames=13,
+        open_user_norm=False,
+        yield_audio=YieldAudioSpec(
+            audio_dim=encoder_dim,
+            dim=16,
+            window_frames=13,
+            num_layers=2,
+            num_heads=4,
+            ffn_mult=2,
+            null_hidden=True,
+            banded=True,
+        ),
+    )
+    state_dict = heads.state_dict()
+    audio_proj_tensors = {
+        key.removeprefix("audio_proj."): tensor
+        for key, tensor in state_dict.items()
+        if key.startswith("audio_proj.")
+    }
+    head_tensors = {
+        key: tensor
+        for key, tensor in state_dict.items()
+        if not key.startswith("audio_proj.")
+    }
+    save_safetensors(audio_proj_tensors, str(thinker_dir / "audio_proj.safetensors"))
+    save_safetensors(head_tensors, str(thinker_dir / "heads.safetensors"))
+
+    (talker_dir / "config.json").write_text(json.dumps({}), encoding="utf-8")
+    (talker_dir / "llm_config.json").write_text(json.dumps({}), encoding="utf-8")
+    for filename in (
+        "model.safetensors",
+        "vocoder.safetensors",
+        "speaker_encoder.safetensors",
+    ):
+        save_safetensors({"dummy": torch.zeros(1)}, str(talker_dir / filename))
+    torch.save(
+        {"mean": torch.zeros(4), "var": torch.ones(4)},
+        talker_dir / "latent_stats.pt",
+    )
+
+    (encoder_dir / "config.json").write_text(json.dumps({}), encoding="utf-8")
+    save_safetensors({"dummy": torch.zeros(1)}, str(encoder_dir / "model.safetensors"))
+
+    return thinker_dir, talker_dir, encoder_dir
+
+
+def test_export_hf_bundle_assembles_verifies_and_loads_manifest(
+    tmp_path: Path,
+) -> None:
+    thinker_dir, talker_dir, encoder_dir = build_synthetic_hf_repos(tmp_path)
+    output_dir = tmp_path / "exported_bundle"
+
+    export_hf_bundle(
+        str(thinker_dir),
+        output_dir,
+        talker_source=str(talker_dir),
+        encoder_source=str(encoder_dir),
+    )
+    summary = verify_export_directory(output_dir)
+    assert summary["model_type"] == "qwen3_5_text"
+    assert summary["hidden_size"] == 32
+    assert summary["vocab_size"] == 64
+    assert summary["shard_count"] == 1
+    assert summary["talker_ready"] is True
+    assert summary["encoder_ready"] is True
+
+    spec = AmphionLiveSpec.from_model_dir(output_dir)
+    assert spec.model_type == "qwen3_5_text"
+    assert spec.encoder_dim == 16
+    assert spec.fusion_dim == 16
+    assert spec.fusion_window_frames == 13
+    assert spec.open_user_norm is False
+    assert spec.yield_audio is not None
+    assert spec.yield_audio.num_layers == 2
+    assert spec.yield_audio.num_heads == 4
+    assert spec.yield_audio.window_frames == 13
+    assert spec.yield_audio.ffn_mult == 2
+    assert spec.yield_audio.null_hidden is True
+    assert spec.yield_audio.banded is True
+    assert spec.im_start_token_id == 1
+    assert spec.im_end_token_id == 2
+    assert spec.tool_open_token_id == 3
+    assert spec.tool_close_token_id == 4
+
+    loaded_heads = DuplexHeads.from_spec(spec, device=torch.device("cpu"))
+    assert loaded_heads.audio_proj.fc2.out_features == 32
+
+    bundle_paths = resolve_dots_bundle_paths(output_dir)
+    assert bundle_paths.core_weights_path.name == "model.safetensors"
+    assert bundle_paths.vocoder_weights_path.is_file()
+    assert bundle_paths.speaker_weights_path.is_file()
+    assert bundle_paths.latent_stats_path.is_file()

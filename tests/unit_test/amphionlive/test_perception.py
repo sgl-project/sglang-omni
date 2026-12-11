@@ -884,3 +884,23 @@ def test_scheduler_factory_and_chunk_step_latency() -> None:
         assert hooks.usage(ctx.session_identity).bytes == 0
     finally:
         hooks.shutdown()
+
+
+def test_create_perception_scheduler_resolves_device_before_loading_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.models.amphionlive import perception as perception_module
+
+    calls: list[tuple[str | None, int | None]] = []
+
+    class DeviceProbeError(RuntimeError):
+        pass
+
+    def fake_resolve(device: str | None, gpu_id: int | None) -> str:
+        calls.append((device, gpu_id))
+        raise DeviceProbeError("device resolved first")
+
+    monkeypatch.setattr(perception_module, "resolve_concrete_device", fake_resolve)
+    with pytest.raises(DeviceProbeError, match="device resolved first"):
+        create_perception_scheduler("unused", device="cuda", gpu_id=2)
+    assert calls == [("cuda", 2)]

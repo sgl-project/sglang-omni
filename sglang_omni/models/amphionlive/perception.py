@@ -1320,8 +1320,8 @@ def create_perception_scheduler(
     use_silero_vad: bool = True,
 ) -> SessionScheduler:
     """Create the native Stage 0 Perception SessionScheduler for AmphionLive-1.0."""
-    spec = AmphionLiveSpec.from_model_dir(model_path)
     concrete_device = torch.device(resolve_concrete_device(device, gpu_id))
+    spec = AmphionLiveSpec.from_model_dir(model_path)
     resolved_dtype = resolve_dtype(dtype)
     if resolved_dtype is None:
         raise ValueError(f"Unsupported perception dtype: {dtype!r}")

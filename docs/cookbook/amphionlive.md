@@ -2,7 +2,7 @@
 
 [AmphionLive-1.0](https://github.com/AmphionTeam/AmphionLive) ([technical report](https://arxiv.org/abs/2612.13684)) is an open-source native full-duplex voice interaction model family from [AmphionTeam](https://huggingface.co/AmphionLive). Every **80 ms** (12.5 Hz, 1,280 samples at 16 kHz), the model listens continuously while speaking, decides when to speak or yield on user barge-in, calls tools or delegates tasks, and synthesizes 48 kHz streaming speech.
 
-SGLang-Omni serves AmphionLive-1.0 as a self-contained three-stage streaming pipeline (`Perception -> Thinker -> Talker`) over `/v1/realtime`, and also provides the drop-in `/ws/amphionlive` (`livecode.pcm.v1`) adapter for the [AmphionLive harness](https://github.com/AmphionTeam/AmphionLive).
+SGLang-Omni serves AmphionLive-1.0 as a self-contained three-stage streaming pipeline (`Perception -> Thinker -> Talker`) over `/v1/realtime`. An optional `/ws/amphionlive` (`livecode.pcm.v1`) adapter is also provided in `sglang_omni.models.amphionlive.amphion_ws` for manual wiring with the [AmphionLive harness](https://github.com/AmphionTeam/AmphionLive).
 
 ```text
 16 kHz PCM16 (80 ms frames)
@@ -26,21 +26,22 @@ All sizes share the [`AmphionLive/AmphionLive-1.0-Talker`](https://huggingface.c
 
 Follow the [CUDA installation guide](../get_started/installation.md) on Linux with NVIDIA CUDA GPUs. Run the commands below from the repository root.
 
-Download a Thinker checkpoint and the shared Talker from Hugging Face, then run `scripts/export_amphionlive.py` to build and verify a self-contained serving bundle (`amphionlive.json`, merged backbone safetensors, `duplex_heads.safetensors`, `encoder/`, `talker/`, and `voices/`):
+Assemble and verify a self-contained serving bundle directly from the published Hugging Face repositories (`AmphionLive/AmphionLive-1.0-{9B,9B-FP8,4B,1.7B}`, `AmphionLive/AmphionLive-1.0-Talker`, and `nvidia/nemotron-3.5-asr-streaming-0.6b`). The script accepts either Hugging Face repo IDs (downloaded automatically via `huggingface_hub`) or local directories, bundles the default v5.1 frontend contract, merges `heads.safetensors` + `audio_proj.safetensors` into `duplex_heads.safetensors`, and runs `--verify` automatically:
 
 ```bash
-hf download AmphionLive/AmphionLive-1.0-9B --local-dir /path/to/amphionlive-9b-ckpt
-hf download AmphionLive/AmphionLive-1.0-Talker --local-dir /path/to/amphionlive-talker
-
 python scripts/export_amphionlive.py \
-  --checkpoint /path/to/amphionlive-9b-ckpt \
-  --talker-from /path/to/amphionlive-talker \
+  --thinker AmphionLive/AmphionLive-1.0-9B \
   --output /path/to/exported-amphionlive-9b
 
+# Optional: include the five packaged reference voices from AmphionTeam/AmphionLive
+#   --voices-dir /path/to/AmphionLive/model_serving/voices
+# Optional: re-verify an existing bundle directory
 python scripts/export_amphionlive.py \
   --verify \
   --output /path/to/exported-amphionlive-9b
 ```
+
+For prequantized FP8 serving on 24 GB GPUs, pass `--thinker AmphionLive/AmphionLive-1.0-9B-FP8` and set `quantization: fp8` in the launch config.
 
 ### Start the server and check readiness
 
@@ -63,11 +64,11 @@ curl -fS http://127.0.0.1:8080/v1/realtime/capabilities
 
 Continue once this returns HTTP 200 with `"native_full_duplex":true`, `"native_unit_ms":80`, and `"output_audio_format":{"type":"audio/pcm","rate":48000}`.
 
-### Connect over `/v1/realtime` or `/ws/amphionlive`
+### Connect over `/v1/realtime`
 
 Over `ws://127.0.0.1:8080/v1/realtime`, clients speak the shared [Native Full-Duplex Protocol](../developer_reference/full_duplex_guide.md#native-full-duplex-protocol):
 
-1. Wait for `session.created`, then send `session.update` with optional `instructions`, a packaged `voice` (`serena`, `vivian`, `ryan`, `ono_anna`, or `sohee`), or a custom `session.sglang.reference_audio` clip.
+1. Wait for `session.created`, then send `session.update` with optional `instructions`, a packaged `voice` (`serena`, `vivian`, `ryan`, `ono_anna`, or `sohee` when `--voices-dir` was bundled), or a custom `session.sglang.reference_audio` PCM16 WAV clip.
 2. Wait for `session.updated`.
 3. Stream **16 kHz mono PCM16** audio in 80 ms (1,280-sample) units via `input_audio_buffer.append` with contiguous `sglang.seq` starting at `0`.
 4. Receive **48 kHz mono PCM16** speech in `response.output_audio.delta`, text in `response.output_text.delta`, and per-unit receipts in `sglang.unit.done`.
@@ -79,7 +80,7 @@ To talk to the server in a browser, launch the realtime playground:
 python playground/realtime/app.py --api-base http://127.0.0.1:8080 --port 8090
 ```
 
-For clients using AmphionLive's native `livecode.pcm.v1` protocol (such as the [AmphionLive coding-agent harness](https://github.com/AmphionTeam/AmphionLive)), `sglang_omni.models.amphionlive.amphion_ws` provides `mount_amphion_ws` and `create_amphion_ws_app` on `/ws/amphionlive`.
+`sgl-omni serve --enable-realtime` exposes `/v1/realtime` only and does not auto-mount `/ws/amphionlive`. For clients using AmphionLive's native `livecode.pcm.v1` protocol (such as the [AmphionLive coding-agent harness](https://github.com/AmphionTeam/AmphionLive)), wire `mount_amphion_ws(app, client, pipeline_config)` or `create_amphion_ws_app(client=client, pipeline_config=pipeline_config)` from `sglang_omni.models.amphionlive.amphion_ws` manually.
 
 ## Common options
 
@@ -99,8 +100,9 @@ Pipeline settings can be set in YAML or overridden on the `sgl-omni serve` comma
 
 ## Known limitations
 
-- **Realtime-only endpoint.** AmphionLive-1.0 serves realtime full-duplex sessions only; `/v1/chat/completions` and `/v1/audio/speech` are not supported.
+- **Realtime-only endpoint.** `sgl-omni serve --enable-realtime` exposes `/v1/realtime` only; `/v1/chat/completions` and `/v1/audio/speech` are not supported, and `/ws/amphionlive` requires manual app wiring via `mount_amphion_ws` or `create_amphion_ws_app`.
 - **Exported bundle layout.** The pipeline expects a verified export bundle containing `amphionlive.json` and `duplex_heads.safetensors` produced by `scripts/export_amphionlive.py`.
+- **Session length and KV budget.** By default the Thinker allocates `max(16384, max_sessions * 4096)` KV positions (~5.4 minutes per concurrent call at full `max_sessions` occupancy at 12.5 Hz, and up to ~21.8 minutes for a single session) to preserve GPU memory for colocated Perception and Talker stages. Increase `--thinker.engine.max_total_tokens` for longer full-occupancy calls; sliding-window / session continuation for unbounded calls is planned in a follow-up PR.
 - **CUDA backend.** The SGLang-backed Thinker CUDA graphs and compiled Dots.TTS Talker target Linux with NVIDIA CUDA GPUs.
 
 ## Validation and benchmark summary

@@ -231,9 +231,13 @@ Set a character prompt in `session.instructions` and upload a reference voice as
 
 ### Native Full Duplex: AmphionLive
 
-[AmphionLive-1.0](https://github.com/AmphionTeam/AmphionLive) (`9B`, `4B`, and `1.7B`) serves native 80 ms full-duplex conversations on `/v1/realtime` via a three-stage pipeline (`Perception -> Thinker -> Talker`), and also provides a drop-in `/ws/amphionlive` (`livecode.pcm.v1`) adapter; [AmphionLive-1.0](../cookbook/amphionlive.md) covers bundle export, options, and benchmarks.
+[AmphionLive-1.0](https://github.com/AmphionTeam/AmphionLive) (`9B`, `4B`, and `1.7B`) serves native 80 ms full-duplex conversations on `/v1/realtime` via a three-stage pipeline (`Perception -> Thinker -> Talker`); [AmphionLive-1.0](../cookbook/amphionlive.md) covers exporting a bundle from the published Hugging Face repositories, options, and benchmarks.
 
 ```bash
+python scripts/export_amphionlive.py \
+  --thinker AmphionLive/AmphionLive-1.0-9B \
+  --output /path/to/exported-amphionlive-9b
+
 sgl-omni serve \
   --config examples/configs/amphionlive_9b.yaml \
   --model-path /path/to/exported-amphionlive-9b \
@@ -241,7 +245,7 @@ sgl-omni serve \
   --port 8080
 ```
 
-The WebSocket at `/v1/realtime` accepts 16 kHz mono PCM16 in 80 ms (1,280-sample) units and streams 48 kHz mono PCM16 speech with text deltas and `sglang.unit.done` receipts. Ending input pads any trailing partial unit with silence. Clients may pass `session.instructions`, a packaged `voice` (`serena`, `vivian`, `ryan`, `ono_anna`, or `sohee`), or a custom `session.sglang.reference_audio` clip in `session.update`.
+The WebSocket at `/v1/realtime` accepts 16 kHz mono PCM16 in 80 ms (1,280-sample) units and streams 48 kHz mono PCM16 speech with text deltas and `sglang.unit.done` receipts. Ending input pads any trailing partial unit with silence. Clients may pass `session.instructions`, a packaged `voice` (when bundled with `--voices-dir`), or a custom `session.sglang.reference_audio` PCM16 WAV clip in `session.update`. `sgl-omni serve` exposes `/v1/realtime` only; applications needing AmphionLive's native `/ws/amphionlive` (`livecode.pcm.v1`) endpoint wire `mount_amphion_ws` or `create_amphion_ws_app` from `sglang_omni.models.amphionlive.amphion_ws` manually.
 
 ### Turn-Based: Qwen3-Omni
 

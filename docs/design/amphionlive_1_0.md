@@ -56,7 +56,7 @@ For `AmphionLive-1.0-4B` and `AmphionLive-1.0-1.7B` (`Qwen3` full-attention), SG
 
 ```bash
 python scripts/export_amphionlive.py \
-  --checkpoint /path/to/amphionlive-checkpoint \
+  --thinker AmphionLive/AmphionLive-1.0-9B \
   --output /path/to/exported-amphionlive-9b
 
 python scripts/export_amphionlive.py \

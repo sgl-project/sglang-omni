@@ -16,6 +16,7 @@ from typing import ClassVar, Literal
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
@@ -34,7 +35,6 @@ from sglang.srt.models.qwen3_5_text import Qwen3_5ForCausalLM
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 from transformers import PretrainedConfig, PreTrainedTokenizerBase
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -74,6 +74,7 @@ from sglang_omni.scheduling.types import (
     SchedulerOutput,
     SchedulerRequest,
 )
+from sglang_omni.utils.device import resolve_concrete_device
 
 logger = logging.getLogger(__name__)
 
@@ -366,9 +367,41 @@ class AmphionLiveQwen3ForCausalLM(Qwen3ForCausalLM):
     ) -> None:
         super().__init__(config=config, quant_config=quant_config, prefix=prefix)
         self.pending_decode_embeds: torch.Tensor | None = None
+        self.decode_embeds_buffer: torch.Tensor | None = None
+
+    def ensure_decode_embeds_buffer(self, max_batch_size: int) -> torch.Tensor:
+        """Allocate or reuse the static GPU decode embedding buffer for CUDA graphs."""
+        embed_weight = self.get_input_embeddings().weight
+        target_slots = max(1, int(max_batch_size))
+        if (
+            self.decode_embeds_buffer is None
+            or self.decode_embeds_buffer.shape[0] < target_slots
+            or self.decode_embeds_buffer.device != embed_weight.device
+            or self.decode_embeds_buffer.dtype != embed_weight.dtype
+        ):
+            self.decode_embeds_buffer = torch.zeros(
+                (target_slots, int(embed_weight.shape[1])),
+                dtype=embed_weight.dtype,
+                device=embed_weight.device,
+            )
+        else:
+            pass
+        return self.decode_embeds_buffer
 
     def set_decode_input_embeds(self, decode_embeds: torch.Tensor | None) -> None:
-        self.pending_decode_embeds = decode_embeds
+        if decode_embeds is None:
+            self.pending_decode_embeds = None
+        elif (
+            self.decode_embeds_buffer is not None
+            and decode_embeds.shape[0] <= self.decode_embeds_buffer.shape[0]
+            and decode_embeds.device == self.decode_embeds_buffer.device
+        ):
+            self.decode_embeds_buffer[: decode_embeds.shape[0]].copy_(
+                decode_embeds.to(dtype=self.decode_embeds_buffer.dtype)
+            )
+            self.pending_decode_embeds = self.decode_embeds_buffer
+        else:
+            self.pending_decode_embeds = decode_embeds
 
     @torch.no_grad()
     def forward(
@@ -389,13 +422,22 @@ class AmphionLiveQwen3ForCausalLM(Qwen3ForCausalLM):
             )
         else:
             pass
-        if (
-            forward_batch.forward_mode.is_decode()
-            and self.pending_decode_embeds is not None
-        ):
-            resolved_embeds: torch.Tensor | None = self.pending_decode_embeds[
-                : input_ids.shape[0]
-            ]
+        if forward_batch.forward_mode.is_decode():
+            if (
+                self.decode_embeds_buffer is not None
+                and input_ids.shape[0] <= self.decode_embeds_buffer.shape[0]
+                and (
+                    self.pending_decode_embeds is self.decode_embeds_buffer
+                    or self.pending_decode_embeds is None
+                )
+            ):
+                resolved_embeds: torch.Tensor | None = self.decode_embeds_buffer[
+                    : input_ids.shape[0]
+                ]
+            elif self.pending_decode_embeds is not None:
+                resolved_embeds = self.pending_decode_embeds[: input_ids.shape[0]]
+            else:
+                resolved_embeds = input_embeds
         else:
             resolved_embeds = input_embeds
         if omni_prefill_rids is not None and len(omni_prefill_rids) == 0:
@@ -412,7 +454,7 @@ class AmphionLiveQwen3ForCausalLM(Qwen3ForCausalLM):
         )
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
-        """Skip duplex_heads.safetensors keys when loading single-shard Qwen3 checkpoints."""
+        """Skip duplex_heads.safetensors keys and allocate static decode embeds buffer."""
 
         def backbone_weights() -> Iterable[tuple[str, torch.Tensor]]:
             for name, loaded_weight in weights:
@@ -422,6 +464,10 @@ class AmphionLiveQwen3ForCausalLM(Qwen3ForCausalLM):
                     yield name, loaded_weight
 
         super().load_weights(backbone_weights())
+        if hasattr(self, "model"):
+            self.ensure_decode_embeds_buffer(HYBRID_DECODE_GRAPH_BUFFER_SLOTS)
+        else:
+            pass
 
 
 AmphionLiveBackboneModel = AmphionLiveQwen35ForCausalLM | AmphionLiveQwen3ForCausalLM
@@ -2647,6 +2693,10 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
     def generation_defaults(
         self, *, dtype: str
     ) -> dict[str, str | int | float | bool | list[int]]:
+        # Budget 4096 KV positions (~5.4 min at 12.5 Hz) per concurrent slot at full
+        # max_sessions occupancy to preserve VRAM for colocated Perception + Talker,
+        # while allowing single/low-concurrency sessions to burst up to context_length (16K).
+        # Operators can override via server_args_overrides["max_total_tokens"].
         kv_token_budget = max(self.context_length, self.max_open_sessions * 4096)
         use_hybrid_decode_graph = (
             self.enable_prefill_cuda_graph and self.spec.is_hybrid_backbone
@@ -2798,6 +2848,7 @@ def create_thinker_scheduler(
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler:
     """Create the SGLang-Omni Stage 1 Thinker scheduler for an exported AmphionLive model."""
+    concrete_device = resolve_concrete_device(device, gpu_id)
     spec = AmphionLiveSpec.from_model_dir(model_path)
     builder = AmphionLiveThinkerEngineBuilder(
         spec,
@@ -2810,8 +2861,8 @@ def create_thinker_scheduler(
     return builder.build(
         model_path,
         dtype=dtype,
-        device=device,
-        gpu_id=gpu_id,
+        device=str(concrete_device),
+        gpu_id=concrete_device.index or 0,
         server_args_overrides=server_args_overrides,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
     )

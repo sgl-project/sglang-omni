@@ -6,10 +6,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib
+import io
 import json
 import os
 import socket
 import urllib.request
+import wave
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
@@ -22,7 +24,7 @@ import uvicorn
 import websockets
 from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue
 from starlette.testclient import WebSocketTestSession
 
 from sglang_omni.admission import QueueFullError
@@ -48,7 +50,9 @@ from sglang_omni.models.amphionlive.config import (
 from sglang_omni.models.amphionlive.realtime import (
     TALKER_SPEAKING_CONTROL_TYPE,
     AmphionLiveOutputConverter,
+    build_session_request,
     create_realtime_deployment,
+    decode_reference_wav_to_pcm16,
 )
 from sglang_omni.models.amphionlive.spec import (
     AMPHIONLIVE_INSERT_FORMAT,
@@ -73,7 +77,7 @@ from sglang_omni.proto.session import (
 )
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.serve.realtime.output import ResponseStarted
-from sglang_omni.serve.realtime.schema import JsonObject
+from sglang_omni.serve.realtime.schema import AudioReference, JsonObject
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIGS_DIR = REPO_ROOT / "examples" / "configs"
@@ -392,12 +396,24 @@ def test_pipeline_config_registry_and_variants() -> None:
         is AmphionLiveFlashTTSPipelineConfig
     )
 
-    with pytest.raises(ValidationError, match="flash_tts_model_path"):
-        AmphionLiveFlashTTSPipelineConfig(model_path="AmphionLive/AmphionLive-1.0-9B")
+    default_flash_config = AmphionLiveFlashTTSPipelineConfig(
+        model_path="AmphionLive/AmphionLive-1.0-9B"
+    )
+    assert default_flash_config.talker_backend == "flash_tts"
+    assert default_flash_config.flash_tts_model_path is None
+
+    no_graph_config = AmphionLive9BPipelineConfig(
+        model_path="AmphionLive/AmphionLive-1.0-9B",
+        enable_cuda_graph=False,
+    )
+    assert (
+        no_graph_config.stage_factory_kwargs("thinker")["enable_prefill_cuda_graph"]
+        is False
+    )
 
     flash_config = AmphionLiveFlashTTSPipelineConfig(
         model_path="AmphionLive/AmphionLive-1.0-9B",
-        flash_tts_model_path="Qwen/Qwen3-TTS",
+        flash_tts_model_path="http://127.0.0.1:9000",
         ode_steps=6,
         quantization="awq",
         idle_pause=True,
@@ -407,6 +423,7 @@ def test_pipeline_config_registry_and_variants() -> None:
     thinker_kwargs = flash_config.stage_factory_kwargs("thinker")
     assert thinker_kwargs["idle_pause"] is True
     assert thinker_kwargs["quantization"] == "awq"
+    assert thinker_kwargs["enable_prefill_cuda_graph"] is True
     server_overrides = thinker_kwargs["server_args_overrides"]
     assert isinstance(server_overrides, dict)
     assert server_overrides["attention_backend"] == "triton"
@@ -419,6 +436,30 @@ def test_pipeline_config_registry_and_variants() -> None:
     assert talker_kwargs["talker_backend"] == "flash_tts"
     assert talker_kwargs["ode_steps"] == 6
     assert talker_kwargs["output_sample_rate_hz"] == 24000
+
+
+def test_realtime_reference_audio_decodes_wav_to_16k_pcm16() -> None:
+    wav_buffer = io.BytesIO()
+    with wave.open(wav_buffer, "wb") as writer:
+        writer.setparams((2, 2, 24000, 2400, "NONE", "not compressed"))
+        writer.writeframes(b"\x00\x10\x00\x10" * 2400)
+    wav_bytes = wav_buffer.getvalue()
+    pcm16_bytes = decode_reference_wav_to_pcm16(wav_bytes)
+    assert len(pcm16_bytes) == 1600 * 2
+
+    pipeline_config = AmphionLive9BPipelineConfig(
+        model_path="AmphionLive/AmphionLive-1.0-9B"
+    )
+    reference = AudioReference(
+        media_type="audio/wav",
+        data=base64.b64encode(wav_bytes).decode("ascii"),
+    )
+    request = build_session_request(
+        pipeline_config,
+        {"sglang": {"reference_audio": reference}},
+    )
+    assert request.params["voice"] == "clone"
+    assert request.params["voice_sample_pcm16"] == pcm16_bytes
 
 
 @pytest.mark.parametrize(

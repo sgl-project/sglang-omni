@@ -1128,6 +1128,10 @@ class NativeDotsTalkerBackend:
             else:
                 pass
             if should_stop or turn.patch_count >= turn.max_patches:
+                # Matches the AmphionLive reference StreamingDecoder (stream_vocoder.py)
+                # and original windowed dots stream_step: intentionally release without
+                # flushing the trailing 2 * num_decoder_lookahead (~80 ms) frames so
+                # emitted audio stays frame-aligned with the reference implementation.
                 self.release_turn(turn)
                 if plan.session_state.active_turn is turn:
                     plan.session_state.active_turn = None

@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+import io
 import json
+import wave
 from collections.abc import AsyncIterator, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+import torch
 from pydantic import JsonValue
 
 from sglang_omni.client.client import Client
@@ -16,6 +20,7 @@ from sglang_omni.models.amphionlive.config import (
     THINKER_STAGE,
     AmphionLivePipelineConfig,
 )
+from sglang_omni.models.amphionlive.dots_native.speaker import high_quality_resample
 from sglang_omni.models.amphionlive.spec import (
     FRAME_DURATION_MS,
     INPUT_SAMPLE_RATE_HZ,
@@ -349,6 +354,40 @@ def discover_packaged_voices(model_path: str) -> tuple[str, ...]:
         return DEFAULT_PACKAGED_VOICES
 
 
+def decode_reference_wav_to_pcm16(
+    wav_bytes: bytes,
+    *,
+    target_sample_rate_hz: int = INPUT_SAMPLE_RATE_HZ,
+) -> bytes:
+    """Decode validated PCM16 WAV bytes into 16 kHz mono little-endian PCM16 bytes."""
+    with wave.open(io.BytesIO(wav_bytes), "rb") as reader:
+        sample_rate_hz = reader.getframerate()
+        channel_count = reader.getnchannels()
+        sample_width = reader.getsampwidth()
+        frame_count = reader.getnframes()
+        raw_pcm = reader.readframes(frame_count)
+    if sample_width != PCM16_BYTES_PER_SAMPLE:
+        raise ValueError(
+            f"Expected 16-bit PCM WAV reference audio, got sample width {sample_width}"
+        )
+    else:
+        pass
+    samples = np.frombuffer(raw_pcm, dtype="<i2").astype(np.float32) / 32768.0
+    if channel_count > 1:
+        samples = samples.reshape(-1, channel_count).mean(axis=1)
+    else:
+        pass
+    waveform = torch.from_numpy(samples)
+    if sample_rate_hz != target_sample_rate_hz and waveform.numel() > 0:
+        waveform = high_quality_resample(
+            waveform.unsqueeze(0), sample_rate_hz, target_sample_rate_hz
+        )[0]
+    else:
+        pass
+    clipped = waveform.clamp(-1.0, 1.0).numpy()
+    return (clipped * 32767.0).astype("<i2").tobytes()
+
+
 def build_session_request(
     pipeline_config: AmphionLivePipelineConfig,
     session_config: SessionConfiguration,
@@ -359,6 +398,11 @@ def build_session_request(
     reference_audio = extension.get("tts_reference_audio") or extension.get(
         "reference_audio"
     )
+    voice_sample_pcm16 = (
+        decode_reference_wav_to_pcm16(reference_audio.data)
+        if reference_audio is not None
+        else None
+    )
     params: dict[str, JsonValue | bytes] = {
         "mode": pipeline_config.default_mode,
         "prompt_language": pipeline_config.default_prompt_language,
@@ -366,11 +410,8 @@ def build_session_request(
         "base_prompt": True,
         "memories": [],
         "without_tools": [],
-        "voice": selected_voice,
-        "voice_sample_wav": (
-            reference_audio.data if reference_audio is not None else None
-        ),
-        "voice_sample_pcm16": None,
+        "voice": "clone" if voice_sample_pcm16 is not None else selected_voice,
+        "voice_sample_pcm16": voice_sample_pcm16,
         "decode": pipeline_config.decode.to_override_dict(),
         "idle_pause": pipeline_config.idle_pause,
     }
@@ -797,6 +838,7 @@ __all__ = [
     "TalkerSpeakingFeedbackState",
     "build_session_request",
     "create_realtime_deployment",
+    "decode_reference_wav_to_pcm16",
     "discover_packaged_voices",
     "parse_amphionlive_output_chunk",
     "sync_talker_speaking_to_thinker",

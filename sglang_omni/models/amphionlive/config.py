@@ -210,16 +210,6 @@ class AmphionLivePipelineConfig(PipelineConfig):
     )
     stages: list[StageConfig] = Field(default_factory=amphionlive_9b_stages_factory)
 
-    @model_validator(mode="after")
-    def validate_talker_settings(self) -> "AmphionLivePipelineConfig":
-        if self.talker_backend == "flash_tts" and not self.flash_tts_model_path:
-            raise ValueError(
-                "flash_tts_model_path must be set when talker_backend is flash_tts"
-            )
-        else:
-            pass
-        return self
-
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, JsonValue]:
         if stage_name == PERCEPTION_STAGE:
             return {
@@ -255,6 +245,7 @@ class AmphionLivePipelineConfig(PipelineConfig):
                 "max_open_sessions": self.max_sessions,
                 "idle_pause": self.idle_pause,
                 "quantization": self.quantization,
+                "enable_prefill_cuda_graph": self.enable_cuda_graph,
                 "server_args_overrides": server_args_overrides,
             }
         elif stage_name == TALKER_STAGE:

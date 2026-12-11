@@ -173,6 +173,7 @@ tests/
     │   └── test_runner.py
     ├── amphionlive/
     │   ├── test_e2e.py
+    │   ├── test_export.py
     │   ├── test_perception.py
     │   ├── test_talker.py
     │   └── test_thinker.py

@@ -61,7 +61,7 @@ PROFILES: dict[ProfileName, DuplexProfile] = {
         native_unit_ms=80,
         output_sample_rate=48000,
         stop_requires_eos=False,
-        continuous_output=True,
+        continuous_output=False,
         protocol="native",
     ),
 }
