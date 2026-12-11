@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
+from sglang_omni.models.dots_tts.flow_head import DotsFlowStep, DotsTTSFlowHead
 from sglang_omni.platforms import current_platform
 from tests.unit_test.fixtures.accelerator import require_device_streams
 
@@ -20,7 +21,7 @@ PATCH_SIZE = 2
 NFE = 2
 
 
-def flow_head(tmp_path) -> DotsTTSFlowHead:
+def flow_head(tmp_path: Path, *, meanflow: bool = True) -> DotsTTSFlowHead:
     torch.save(
         {"mean": torch.zeros(LATENT_DIM), "var": torch.ones(LATENT_DIM)},
         tmp_path / "latent_stats.pt",
@@ -45,7 +46,7 @@ def flow_head(tmp_path) -> DotsTTSFlowHead:
             "rotary_bias": True,
         },
         "vocoder": {"sample_rate": 48000},
-        "meanflow": {"enabled": True, "use_duration_embedding": True},
+        "meanflow": {"enabled": meanflow, "use_duration_embedding": meanflow},
     }
     flow = DotsTTSFlowHead(
         config,
@@ -59,7 +60,7 @@ def flow_head(tmp_path) -> DotsTTSFlowHead:
     return flow.eval()
 
 
-def test_single_stream_decode_batch_accepts_2d_hidden(tmp_path) -> None:
+def test_single_stream_decode_batch_accepts_2d_hidden(tmp_path: Path) -> None:
     torch.manual_seed(1234)
     flow = flow_head(tmp_path)
     state, prompt_embeddings = flow.new_request(
@@ -72,7 +73,7 @@ def test_single_stream_decode_batch_accepts_2d_hidden(tmp_path) -> None:
     assert prompt_embeddings is None
     flow.append_hidden(state, torch.randn(1, 1, LLM_HIDDEN))
 
-    def decode(*, append_hidden: bool):
+    def decode(*, append_hidden: bool) -> list[DotsFlowStep]:
         # The model runner passes rank-2 [batch, hidden] rows for decode.
         return flow.decode_batch(
             [state],
@@ -95,7 +96,7 @@ def test_single_stream_decode_batch_accepts_2d_hidden(tmp_path) -> None:
     assert state.decoded_patches == 2
 
 
-def test_append_hidden_uses_bias_for_null_projection(tmp_path) -> None:
+def test_append_hidden_uses_bias_for_null_projection(tmp_path: Path) -> None:
     flow = flow_head(tmp_path)
     state, _ = flow.new_request(
         max_audio_patch_count=2,
@@ -236,7 +237,7 @@ def assert_single_stream_seed_survives_rematerialization(
     ids=["float32", "bfloat16"],
 )
 def test_flow_rematerialization_matches_uninterrupted_next_step(
-    tmp_path, dtype: torch.dtype
+    tmp_path: Path, dtype: torch.dtype
 ) -> None:
     torch.manual_seed(1618)
     flow = flow_head(tmp_path).to(dtype=dtype)
@@ -365,12 +366,16 @@ def test_validate_request_batched_gates_prompt_and_span_budget() -> None:
         flow, num_steps=4, ode_method="euler", prompt_patch_count=3, total_span_count=9
     )
 
-    with pytest.raises(ValueError, match="reference audio"):
+    validate(
+        flow, num_steps=4, ode_method="euler", prompt_patch_count=0, total_span_count=9
+    )
+
+    with pytest.raises(ValueError, match="non-negative"):
         validate(
             flow,
             num_steps=4,
             ode_method="euler",
-            prompt_patch_count=0,
+            prompt_patch_count=-1,
             total_span_count=9,
         )
     with pytest.raises(ValueError, match="audio spans"):
@@ -394,7 +399,7 @@ def test_validate_request_batched_gates_prompt_and_span_budget() -> None:
 
 @pytest.mark.parametrize("cuda_alias", [False, True])
 def test_flow_matching_checkpoint_runs_the_single_request_solver(
-    tmp_path, monkeypatch, cuda_alias: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cuda_alias: bool
 ) -> None:
     torch.save(
         {"mean": torch.zeros(LATENT_DIM), "var": torch.ones(LATENT_DIM)},
@@ -439,9 +444,6 @@ def test_flow_matching_checkpoint_runs_the_single_request_solver(
     # note (luojiaxuan): single-request serving keeps per-request num_steps and CFG.
     flow.validate_request(num_steps=10, ode_method="euler")
 
-    with pytest.raises(ValueError, match="max_running_requests=1"):
-        flow.init_batched_tail(num_slots=16, nfe=10, max_audio_patches=8)
-
     state, _ = flow.new_request(
         max_audio_patch_count=8,
         prompt_latents=None,
@@ -453,6 +455,8 @@ def test_flow_matching_checkpoint_runs_the_single_request_solver(
     state.suppress_first_eos_check = False
     if cuda_alias:
         monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda tensor: True))
+    else:
+        pass
     for eos_threshold, expected_finished in ((2.0, False), (-1.0, True)):
         step = flow.decode_next(
             state,
@@ -468,7 +472,9 @@ def test_flow_matching_checkpoint_runs_the_single_request_solver(
         assert step.finished is expected_finished
 
 
-def test_batched_eos_ignores_cuda_compatibility_alias(tmp_path, monkeypatch) -> None:
+def test_batched_eos_ignores_cuda_compatibility_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     flow = flow_head(tmp_path)
     flow.prepare_batched_eos_staging(2, torch.device("cpu"))
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda tensor: True))
@@ -479,7 +485,7 @@ def test_batched_eos_ignores_cuda_compatibility_alias(tmp_path, monkeypatch) -> 
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(not current_platform.is_npu(), reason="requires NPU")
-def test_batched_eos_staging_on_npu(tmp_path) -> None:
+def test_batched_eos_staging_on_npu(tmp_path: Path) -> None:
     flow = flow_head(tmp_path)
     device = torch.device("npu")
     flow.prepare_batched_eos_staging(2, device)
@@ -488,7 +494,7 @@ def test_batched_eos_staging_on_npu(tmp_path) -> None:
         assert flow.resolve_batched_eos() == flags
 
 
-def test_batched_eos_resolve_reads_staged_flags(tmp_path) -> None:
+def test_batched_eos_resolve_reads_staged_flags(tmp_path: Path) -> None:
     torch.manual_seed(7)
     flow = flow_head(tmp_path)
     flow.init_batched_tail(num_slots=2, nfe=NFE, max_audio_patches=8)
@@ -516,7 +522,7 @@ def test_batched_eos_resolve_reads_staged_flags(tmp_path) -> None:
     denormalize_shapes = []
     denormalize = flow.io.denormalize
 
-    def record_denormalize(value):
+    def record_denormalize(value: torch.Tensor) -> torch.Tensor:
         denormalize_shapes.append(tuple(value.shape))
         return denormalize(value)
 
@@ -538,7 +544,7 @@ def test_batched_eos_resolve_reads_staged_flags(tmp_path) -> None:
     assert flow.resolve_batched_eos() == []
 
 
-def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path) -> None:
+def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path: Path) -> None:
     torch.manual_seed(8)
     flow = flow_head(tmp_path)
     flow.init_batched_tail(num_slots=1, nfe=NFE, max_audio_patches=8)
@@ -595,7 +601,7 @@ def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path) -> None:
     assert flow.resolve_batched_eos() == [False]
 
 
-def test_batched_eos_suppresses_first_check_until_resolve(tmp_path) -> None:
+def test_batched_eos_suppresses_first_check_until_resolve(tmp_path: Path) -> None:
     torch.manual_seed(9)
     flow = flow_head(tmp_path)
     flow.init_batched_tail(num_slots=1, nfe=NFE, max_audio_patches=8)
@@ -703,3 +709,104 @@ def test_request_rng_replays_an_xpu_seed_on_the_xpu_generator(
 
     assert events == [("fork", [1], "xpu"), ("set", seeded.tolist(), 1), ("sample",)]
     assert torch.equal(state.rng_state, advanced)
+
+
+@pytest.mark.parametrize("batch_size", [1, 4])
+def test_speaker_only_flow_matching_matches_single_request_solver(
+    tmp_path: Path, batch_size: int
+) -> None:
+    torch.manual_seed(912)
+    reference = flow_head(tmp_path, meanflow=False)
+    flow = copy.deepcopy(reference)
+    flow.init_batched_tail(
+        num_slots=batch_size, nfe=NFE, max_audio_patches=8, dit_patch_capacity=2
+    )
+    assert flow.tail is not None
+    estimate = flow.tail.pool_memory_estimate(flow.tail.mods_width)
+    assert estimate.total_bytes == flow.tail.allocated_pool_bytes()
+    states = []
+    references = []
+    for index in range(batch_size):
+        speaker = torch.randn(1, 512)
+        for model, requests in ((flow, states), (reference, references)):
+            state, embeddings = model.new_request(
+                max_audio_patch_count=8,
+                prompt_latents=None,
+                speaker_embedding=speaker,
+                speaker_scale=1.5,
+                rng=75 + index,
+            )
+            assert embeddings is None
+            requests.append(state)
+    scales = [1.2 - index / 5 for index in range(batch_size)]
+    for patch_index in range(5):
+        hidden = torch.randn(batch_size, LLM_HIDDEN)
+        if patch_index == 0:
+            for index, state in enumerate(states):
+                flow.initialize_history(
+                    state,
+                    hidden_states=hidden[index : index + 1],
+                    prompt_span_positions=torch.empty(0, dtype=torch.long),
+                    audio_span_token_ids={1},
+                    generation_schedule=torch.tensor([[0, 1]]),
+                    prefill_end=1,
+                    decoded_latent_patches=[],
+                )
+        else:
+            pass
+        actual = flow.decode_batch(
+            states[::-1],
+            hidden_states=hidden.flip(0),
+            num_steps=[NFE] * batch_size,
+            ode_methods=["euler"] * batch_size,
+            guidance_scales=scales[::-1],
+            eos_thresholds=[2.0] * batch_size,
+            append_hidden=True,
+        )
+        assert flow.resolve_batched_eos() == [False] * batch_size
+        for index, state in enumerate(references):
+            [expected] = reference.decode_batch(
+                [state],
+                hidden_states=hidden[index : index + 1],
+                num_steps=[NFE],
+                ode_methods=["euler"],
+                guidance_scales=[scales[index]],
+                eos_thresholds=[2.0],
+                append_hidden=True,
+            )
+            result = actual[batch_size - 1 - index]
+            assert result.emit and not result.finished
+            torch.testing.assert_close(
+                result.latent_patch, expected.latent_patch, rtol=2e-4, atol=2e-4
+            )
+            torch.testing.assert_close(
+                result.feedback_embedding.flatten(),
+                expected.feedback_embedding.flatten(),
+                rtol=2e-4,
+                atol=2e-4,
+            )
+
+
+def test_batched_eos_compares_float_probabilities(tmp_path: Path) -> None:
+    flow = flow_head(tmp_path).to(torch.bfloat16)
+    flow.init_batched_tail(num_slots=1, nfe=NFE, max_audio_patches=4)
+    with torch.no_grad():
+        flow.eos_proj[-1].weight.zero_()
+        flow.eos_proj[-1].bias.copy_(torch.tensor([0.0, 0.003]))
+    state, _ = flow.new_request(
+        max_audio_patch_count=4,
+        prompt_latents=None,
+        speaker_embedding=None,
+        speaker_scale=1.0,
+        rng=0,
+    )
+    flow.decode_batch(
+        [state],
+        hidden_states=torch.zeros(1, LLM_HIDDEN, dtype=torch.bfloat16),
+        num_steps=[NFE],
+        ode_methods=["euler"],
+        guidance_scales=[1.0],
+        eos_thresholds=[0.5005],
+        append_hidden=True,
+    )
+    assert flow.resolve_batched_eos() == [True]
