@@ -86,6 +86,7 @@ report	fix	symptom	level	check
 #4799	#4800	With sessions on, the Rewrite shortcut in another app than the open card's follows up the card instead of starting a new session there	L	TestRewriteShortcutWhileTheCardShows
 #4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
 #4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
+#4878	#4913	Selecting a short term makes Transcribe add it to the dictionary instead of starting a recording	L	TestTranscribeShortcutWithSelectionStartsRecording
 #4573	#4573	Muting a chat call before the detection hold elapses restarts the wait on every unmute	L	TestChatHoldSurvivesMute
 #4573	#4573	Transcribe shows a Meetings hint while the meeting confirmation card already asks the same decision	L	TestMeetingsHintWithPendingCard
 #4573	#4573	The detected-meeting card has no direct action to persistently stop detection	L	TestMeetingDetectOff
