@@ -85,6 +85,9 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var status: Status = .off
     /// A warning beside the last answer typed (the app's words).
     @Published public private(set) var note = ""
+    /// A completed transcript that arrived after the user moved to a different text field,
+    /// offered as a one-tap Copy pill so it is never lost or typed into the wrong app.
+    @Published public private(set) var recoveryText: String?
     /// The take saved for this failure, or for a cancel just now.
     @Published public private(set) var saved: UUID?
     /// Recording for this keyboard, nil when not.
@@ -146,6 +149,13 @@ public final class KeyboardModel: ObservableObject {
     /// Between appear and disappear: a notification that comes later
     /// types nothing.
     private var onScreen = false
+    /// Document identifier where the current or most recent dictation started,
+    /// so returning to the same field after a brief dismiss auto-inserts at the caret.
+    private var recordingDocumentID: UUID?
+    /// Avoids re-reading language.json on 100 ms recording level ticks.
+    private static let languageRefreshInterval: TimeInterval = 5
+    private var lastPhase: DictationState.Phase?
+    private var lastLanguageCheck = Date.distantPast
 
     public init(channel: DictationChannel?, input: TextInput, openApp: @escaping (URL) -> Void) {
         self.channel = channel
@@ -153,26 +163,52 @@ public final class KeyboardModel: ObservableObject {
         self.openApp = openApp
         // A keyboard shown again does not type an answer it typed before.
         lastTyped = channel?.state()?.resultID ?? 0
-        refresh()
+        refresh(checkLanguage: true)
     }
 
     deinit {
         polling?.cancel()
     }
 
-    /// The keyboard is on screen: follows the app's state. An answer that
-    /// finished while it was away is not typed here (it may be another
-    /// app's field; the answer stays in Voxt's history).
+    /// The keyboard is on screen: follows the app's state, re-attaches to any
+    /// ongoing host recording/processing, and inserts an answer that finished
+    /// while briefly dismissed if the user returned to the same text field.
     public func appear() {
         onScreen = true
+        let now = Date()
         if let state = channel?.state() {
-            lastTyped = max(lastTyped, state.resultID)
-            if !state.result.isEmpty {
-                try? channel?.acknowledge(state.resultID)
+            let alive = state.isAlive(at: now)
+            if alive && state.phase == .recording {
+                if stage == nil {
+                    stage = .listening
+                    choice = state.feature
+                    if startedAt == nil { startedAt = now }
+                }
+            } else if state.resultID > lastTyped && !state.result.isEmpty {
+                let sameField = recordingDocumentID != nil && input.documentIdentifier == recordingDocumentID
+                if sameField {
+                    // Let refresh() insert the answer at the caret immediately.
+                } else {
+                    if recordingDocumentID != nil || awaitingStop != nil {
+                        recoveryText = state.result
+                    }
+                    lastTyped = max(lastTyped, state.resultID)
+                    try? channel?.acknowledge(state.resultID)
+                    recordingDocumentID = nil
+                }
+            } else if state.resultID > lastTyped {
+                lastTyped = max(lastTyped, state.resultID)
+                if !state.result.isEmpty {
+                    try? channel?.acknowledge(state.resultID)
+                }
             }
+            if !alive || state.phase != .processing {
+                awaitingStop = nil
+            }
+        } else {
+            awaitingStop = nil
         }
-        awaitingStop = nil
-        refresh()
+        refresh(checkLanguage: true)
         guard let channel, observation == nil else { return }
         observation = channel.observe(.state) { [weak self] in
             Task { @MainActor in self?.follow() }
@@ -187,14 +223,19 @@ public final class KeyboardModel: ObservableObject {
         }
     }
 
-    /// The keyboard left the screen: cancel its recording.
+    /// The keyboard left the screen: pause local observers and polling while
+    /// letting any active host recording continue uninterrupted (just like
+    /// screen-lock background recording), so returning to the keyboard resumes seamlessly.
     public func disappear() {
         onScreen = false
         observation = nil
         polling?.cancel()
         polling = nil
         insertion = nil
-        cancel()
+        if stage == .choosing {
+            // Finger lifted or keyboard closed while choosing: keep listening in host.
+            stage = .listening
+        }
     }
 
     /// A finger on the button: starts recording, cancels an answer being
@@ -220,13 +261,20 @@ public final class KeyboardModel: ObservableObject {
         case .processing:
             send(.cancel)
         case .recording:
-            // Recording for another surface: leave it alone.
-            break
+            // Re-attach to an already-active host recording (e.g. after keyboard
+            // extension reload while recording continued in the background).
+            stage = .listening
+            choice = state.feature
+            if startedAt == nil { startedAt = Date() }
+            if recordingDocumentID == nil { recordingDocumentID = input.documentIdentifier }
+            show(.recording(state.level))
         default:
             guard let id = send(.start) else { return }
             insertion = nil
+            recoveryText = nil
             saved = nil
             cancelled = nil
+            recordingDocumentID = input.documentIdentifier
             started = id
             stage = .choosing
             choice = preferredChoice
@@ -268,8 +316,14 @@ public final class KeyboardModel: ObservableObject {
     public func cancel() {
         guard stage != nil else { return }
         stage = nil
+        recordingDocumentID = nil
         cancelled = send(.cancel, feature: choice).map { ($0, Date()) }
         show(.ready)
+    }
+
+    /// Clears the recovery banner after the user copies or dismisses it.
+    public func dismissRecovery() {
+        recoveryText = nil
     }
 
     /// Asks the app to run the saved take again.
@@ -388,7 +442,7 @@ public final class KeyboardModel: ObservableObject {
 
     private func follow() {
         if onScreen {
-            refresh()
+            refresh(checkLanguage: false)
         }
     }
 
@@ -401,16 +455,24 @@ public final class KeyboardModel: ObservableObject {
     }
 
     /// Reads the app's state: types a new answer, then shows the state.
-    func refresh() {
+    func refresh(checkLanguage: Bool = true) {
         guard let channel else {
             show(.needsFullAccess)
             return
         }
-        let preferredLanguage = channel.language()
-        if language != preferredLanguage {
-            language = preferredLanguage
+        let now = Date()
+        let state = channel.state()
+        let phase = state?.phase
+        let phaseChanged = phase != lastPhase
+        lastPhase = phase
+        if checkLanguage || phaseChanged || now.timeIntervalSince(lastLanguageCheck) >= Self.languageRefreshInterval {
+            lastLanguageCheck = now
+            let preferredLanguage = channel.language()
+            if language != preferredLanguage {
+                language = preferredLanguage
+            }
         }
-        guard let state = channel.state() else {
+        guard let state else {
             if saved != nil { saved = nil }
             show(.off)
             return
@@ -421,25 +483,40 @@ public final class KeyboardModel: ObservableObject {
         if state.resultID > lastTyped {
             lastTyped = state.resultID
             if !state.result.isEmpty {
-                let now = Field(input)
-                insert(state.result, at: now)
+                let field = Field(input)
+                insert(state.result, at: field)
                 try? channel.acknowledge(state.resultID)
             }
+            recordingDocumentID = nil
+            recoveryText = nil
             note = state.message
         }
-        guard state.isAlive(at: Date()) else {
+        guard state.isAlive(at: now) else {
             if saved != nil { saved = nil }
             stage = nil
             awaitingStop = nil
+            recordingDocumentID = nil
             show(state.phase == .off && !state.message.isEmpty ? .failed(state.message) : .off)
             return
+        }
+        if stage == nil && awaitingStop == nil && state.phase == .recording {
+            // Re-attach seamlessly if the host is actively recording (e.g. after a
+            // temporary keyboard dismissal or extension process restart).
+            stage = .listening
+            choice = state.feature
+            if startedAt == nil { startedAt = now }
+            if recordingDocumentID == nil { recordingDocumentID = input.documentIdentifier }
+            started = state.command
         }
         if stage != nil {
             let ended = state.command >= started && [.processing, .done, .failed].contains(state.phase)
             if !ended {
                 // The app may not have started yet: the recording shows from the press.
                 if state.phase == .recording {
-                    levels = Array((levels + [state.level]).suffix(Self.levelCount))
+                    if levels.count >= Self.levelCount {
+                        levels.removeFirst(levels.count - Self.levelCount + 1)
+                    }
+                    levels.append(state.level)
                     show(.recording(state.level))
                 } else {
                     show(.recording(0))
@@ -455,7 +532,7 @@ public final class KeyboardModel: ObservableObject {
             awaitingStop = nil
         }
         let showTake = state.phase == .failed || (state.phase == .ready && cancelled.map {
-            state.command >= $0.command && Date().timeIntervalSince($0.at) < keptNotice
+            state.command >= $0.command && now.timeIntervalSince($0.at) < keptNotice
         } == true)
         let take = showTake ? state.take : nil
         if saved != take { saved = take }

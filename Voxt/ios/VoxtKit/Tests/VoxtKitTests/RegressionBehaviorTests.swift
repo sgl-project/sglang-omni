@@ -247,6 +247,24 @@ import Testing
             try await badRecorder.start(onLevel: { _ in }, onInterrupted: {})
         }
     }
+
+    @Test func appleSpeechSplitsLongRecordingsAtQuietPausesWithoutSampleLoss() {
+        let rate = Recording.sampleRate
+        var samples = Array(repeating: Float(0.35), count: 100 * rate)
+        for i in (42 * rate)..<(42 * rate + rate / 2) { samples[i] = 0.001 }
+        for i in (85 * rate)..<(85 * rate + rate / 2) { samples[i] = 0.001 }
+
+        let chunks = AppleSpeechEngine.splitChunks(Recording(samples: samples))
+        #expect(chunks.count == 3)
+        #expect(chunks.allSatisfy { $0.duration <= AppleSpeechEngine.maxChunkSeconds + 0.01 })
+        #expect(chunks.map(\.samples.count).reduce(0, +) == samples.count)
+        #expect(chunks[0].duration >= 41.9 && chunks[0].duration <= 42.6)
+
+        let short = Recording(samples: Array(repeating: 0.2, count: 10 * rate))
+        #expect(AppleSpeechEngine.splitChunks(short).count == 1)
+        #expect(AppleSpeechEngine.joinTranscriptParts(["第一段。", "第二段。"], language: "zh") == "第一段。第二段。")
+        #expect(AppleSpeechEngine.joinTranscriptParts(["First part.", "Second part."], language: "en") == "First part. Second part.")
+    }
 }
 
 // MARK: - Targeted test doubles

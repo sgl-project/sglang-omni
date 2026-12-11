@@ -46,6 +46,13 @@ public struct AppleSpeechEngine: SpeechEngine {
         }
     }
 
+    /// Maximum duration (seconds) passed to a single `SFSpeechURLRecognitionRequest`.
+    /// Apple's recognizer silently truncates or times out around 60 s; splitting longer
+    /// recordings near quiet pauses preserves full long-form voice notes and meetings.
+    static let maxChunkSeconds: Double = 45
+    /// Search window (seconds) before the chunk limit to look for a low-energy pause.
+    static let silenceSearchSeconds: Double = 6
+
     public func transcribe(_ input: SpeechInput) async throws -> String {
         // The first session asks; a refusal is the user's to undo in Settings.
         var authorized = SFSpeechRecognizer.authorizationStatus() == .authorized
@@ -62,14 +69,102 @@ public struct AppleSpeechEngine: SpeechEngine {
         if requireOffline && !recognizer.supportsOnDeviceRecognition {
             throw SpeechError.notOffline(locale.identifier)
         }
+        let chunks = Self.splitChunks(input.recording)
+        var parts: [String] = []
+        for chunk in chunks {
+            try Task.checkCancellation()
+            do {
+                let piece = try await transcribeChunk(
+                    chunk,
+                    recognizer: recognizer,
+                    locale: locale,
+                    terms: input.terms
+                )
+                let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    parts.append(trimmed)
+                }
+            } catch SpeechError.noSpeech where chunks.count > 1 {
+                // Silent segment inside a longer recording: skip and continue remaining segments.
+                continue
+            }
+        }
+        let joined = Self.joinTranscriptParts(parts, language: input.language)
+        guard !joined.isEmpty else {
+            throw SpeechError.noSpeech
+        }
+        return joined
+    }
+
+    /// Splits recordings longer than `maxChunkSeconds` at the lowest-energy 100 ms window
+    /// inside the trailing `silenceSearchSeconds` so long dictations never hit Apple's ~60 s cap.
+    static func splitChunks(
+        _ recording: Recording,
+        maxSeconds: Double = maxChunkSeconds,
+        searchSeconds: Double = silenceSearchSeconds
+    ) -> [Recording] {
+        let rate = Recording.sampleRate
+        let maxSamples = max(rate, Int(maxSeconds * Double(rate)))
+        let samples = recording.samples
+        guard samples.count > maxSamples else {
+            return [recording]
+        }
+        let windowSize = max(1, rate / 10) // 100 ms energy window
+        let searchSamples = min(maxSamples / 2, Int(searchSeconds * Double(rate)))
+        var chunks: [Recording] = []
+        var start = 0
+        while start < samples.count {
+            let remaining = samples.count - start
+            if remaining <= maxSamples {
+                chunks.append(Recording(samples: Array(samples[start..<samples.count])))
+                break
+            }
+            let hardEnd = start + maxSamples
+            let searchStart = max(start + windowSize, hardEnd - searchSamples)
+            var bestCut = hardEnd
+            var bestEnergy = Float.greatestFiniteMagnitude
+            var cursor = searchStart
+            while cursor + windowSize <= hardEnd {
+                var energy: Float = 0
+                for i in cursor..<(cursor + windowSize) {
+                    let s = samples[i]
+                    energy += s * s
+                }
+                if energy < bestEnergy {
+                    bestEnergy = energy
+                    bestCut = cursor + windowSize / 2
+                }
+                cursor += windowSize / 2
+            }
+            chunks.append(Recording(samples: Array(samples[start..<bestCut])))
+            start = bestCut
+        }
+        return chunks
+    }
+
+    static func joinTranscriptParts(_ parts: [String], language: String?) -> String {
+        guard parts.count > 1 else { return parts.first ?? "" }
+        let isCJK = language?.hasPrefix("zh") == true || language == "ja" || language == "yue"
+        if isCJK {
+            return parts.joined()
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private func transcribeChunk(
+        _ recording: Recording,
+        recognizer: SFSpeechRecognizer,
+        locale: Locale,
+        terms: [Term]
+    ) async throws -> String {
         try Task.checkCancellation()
-        let url = try input.recording.write(to: scratch)
+        let url = try recording.write(to: scratch)
         defer { try? FileManager.default.removeItem(at: url) }
         let request = SFSpeechURLRecognitionRequest(url: url)
         request.requiresOnDeviceRecognition = requireOffline
         request.shouldReportPartialResults = false
         request.addsPunctuation = true
-        request.contextualStrings = Array(input.terms.map(\.term).prefix(100))
+        request.contextualStrings = Array(terms.map(\.term).prefix(100))
         let box = TaskBox()
         let once = Once()
         let timeoutTask = Task {

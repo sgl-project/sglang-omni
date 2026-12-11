@@ -261,7 +261,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     /// configuration change (such as a route switch right after start)
     /// re-arms the engine instead of interrupting the recording.
     static let startupRouteChangeGrace: TimeInterval = 1.0
-    /// Minimum interval between level callbacks (20 Hz max).
+    /// Minimum interval between level meter updates (20 Hz max).
     static let levelInterval: TimeInterval = 0.05
 
     enum ConfigurationChangeAction: Equatable {
@@ -280,7 +280,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     /// and the current recording's callbacks.
     private var running = false
     private var recordingStartedAt: TimeInterval?
-    private var lastLevelAt: TimeInterval = -.infinity
+    private var lastLevelAt: TimeInterval?
     private var onLevel: (@Sendable (Float) -> Void)?
     private var onInterrupted: (@Sendable () -> Void)?
     private var onLost: (@Sendable () -> Void)?
@@ -383,7 +383,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             self.onLevel = onLevel
             self.onInterrupted = onInterrupted
             recordingStartedAt = startedAt
-            lastLevelAt = -.infinity
+            lastLevelAt = nil
             running = true
         }
     }
@@ -482,14 +482,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     static func configurationChangeAction(running: Bool, startedAt: TimeInterval?, now: TimeInterval,
                                           grace: TimeInterval = startupRouteChangeGrace) -> ConfigurationChangeAction {
-        guard running else { return .rearmHeld }
-        if let startedAt {
-            let elapsed = now - startedAt
-            if elapsed >= 0, elapsed <= grace {
-                return .rearmRecording
-            }
-        }
-        return .interruptRecording
+        // Always attempt to re-arm an active recording across route/configuration changes
+        // (Bluetooth handoff, lock screen, system notification) so long voice notes never cut off;
+        // handleConfigurationChange falls back to notifyInterrupted() if re-arming throws.
+        return running ? .rearmRecording : .rearmHeld
     }
 
     private func notifyInterrupted() {
@@ -593,7 +589,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         let recording = lock.withLock {
             running = false
             recordingStartedAt = nil
-            lastLevelAt = -.infinity
+            lastLevelAt = nil
             onLevel = nil
             onInterrupted = nil
             defer { samples = [] }
@@ -613,15 +609,19 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         _ = stop()
     }
 
-    /// Keeps chunk while recording; returns the level callback at most once per `levelInterval`.
-    private func append(_ chunk: UnsafeBufferPointer<Float>) -> (@Sendable (Float) -> Void)? {
+    /// Keeps chunk while recording; returns the level callback at most once
+    /// per levelInterval to avoid 47 Hz main-actor redraw churn.
+    func append(_ chunk: UnsafeBufferPointer<Float>) -> (@Sendable (Float) -> Void)? {
         let now = clock()
         return lock.withLock {
             guard running else { return nil }
             samples.append(contentsOf: chunk)
-            guard now - lastLevelAt >= Self.levelInterval else { return nil }
+            guard let callback = onLevel else { return nil }
+            if let last = lastLevelAt, now >= last, now - last < Self.levelInterval {
+                return nil
+            }
             lastLevelAt = now
-            return onLevel
+            return callback
         }
     }
 
@@ -633,7 +633,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         lock.withLock {
             running = false
             recordingStartedAt = nil
-            lastLevelAt = -.infinity
+            lastLevelAt = nil
             onLevel = nil
             onInterrupted = nil
             onLost = nil

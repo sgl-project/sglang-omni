@@ -13,11 +13,13 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        hasDictationKey = true
         installKeyboard()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        hasDictationKey = true
         if hasFullAccess != lastFullAccess {
             reinstallKeyboard()
         } else if let model, let host = hostingController {
