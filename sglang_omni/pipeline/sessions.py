@@ -137,6 +137,10 @@ class Session:
     in_flight_append: Literal["accepted", "submitted"] | None = None
     # Note (Junnan Li): The appends the owners hold, by request id; an interrupt names those of its turn to every owner.
     submitted_appends: dict[str, TimedChunk] = field(default_factory=dict)
+    # Note (Junnan Li): An append released on the unit grid finishes in the background,
+    # so the session's next one can reach its owners; this is the last one's finish.
+    ticked_append_finish: asyncio.Task[None] | None = None
+    ticked_appends_in_flight: int = 0
     outputs: deque[tuple[OutputChunk, int]] = field(default_factory=deque)
     output_bytes: int = 0
     pacer: DeliveryPacer | None = None
@@ -637,7 +641,15 @@ class CoordinatorSessions:
                     pass
                 pending_chunk = session.pending.popleft()
                 chunk = pending_chunk.chunk
+                if (
+                    pending_chunk.tick is None
+                    and session.ticked_append_finish is not None
+                ):
+                    await asyncio.wait([session.ticked_append_finish])
+                else:
+                    pass
                 session.in_flight_append = "accepted"
+                is_finishing_in_background = False
                 try:
                     operation = "fragment" if pending_chunk.continues else "append"
                     tick_kwargs = (
@@ -659,31 +671,84 @@ class CoordinatorSessions:
                         pass
                     session.in_flight_append = "submitted"
                     session.wake.set()
-                    result = await self.finish_session_operation(
-                        session, operation, request_id
-                    )
-                    step_ms = (
-                        result.get(LM_STEP_MS_KEY) if isinstance(result, dict) else None
-                    )
-                    self.emit_session_output(
-                        session,
-                        pending_chunk.request_id,
-                        chunk.seq,
-                        replace(
-                            chunk,
-                            payload=(
-                                None if step_ms is None else {LM_STEP_MS_KEY: step_ms}
-                            ),
-                        ),
-                        kind="input_done",
-                    )
+                    if pending_chunk.tick is None:
+                        result = await self.finish_session_operation(
+                            session, operation, request_id
+                        )
+                        self.emit_input_done(session, pending_chunk, result)
+                    else:
+                        session.ticked_appends_in_flight += 1
+                        session.ticked_append_finish = self.owned_session_task(
+                            self.finish_ticked_append(
+                                session,
+                                pending_chunk,
+                                request_id,
+                                session.ticked_append_finish,
+                            )
+                        )
+                        is_finishing_in_background = True
                 finally:
-                    session.in_flight_append = None
-                    session.pending_count -= 1
-                    session.pending_bytes -= pending_chunk.encoded_bytes
-                    session.wake.set()
+                    if is_finishing_in_background:
+                        pass
+                    else:
+                        session.in_flight_append = None
+                        session.pending_count -= 1
+                        session.pending_bytes -= pending_chunk.encoded_bytes
+                        session.wake.set()
         except Exception as exc:
             self.fail_session(session, exc)
+        # Note (Junnan Li): The close that follows the pump reaches the owners after
+        # the appends they still hold.
+        if session.ticked_append_finish is not None:
+            await asyncio.wait([session.ticked_append_finish])
+        else:
+            pass
+
+    def emit_input_done(
+        self, session: Session, pending_chunk: PendingSessionChunk, result: object
+    ) -> None:
+        step_ms = result.get(LM_STEP_MS_KEY) if isinstance(result, dict) else None
+        self.emit_session_output(
+            session,
+            pending_chunk.request_id,
+            pending_chunk.chunk.seq,
+            replace(
+                pending_chunk.chunk,
+                payload=None if step_ms is None else {LM_STEP_MS_KEY: step_ms},
+            ),
+            kind="input_done",
+        )
+
+    async def finish_ticked_append(
+        self,
+        session: Session,
+        pending_chunk: PendingSessionChunk,
+        request_id: str,
+        previous: asyncio.Task[None] | None,
+    ) -> None:
+        try:
+            result = await self.finish_session_operation(session, "append", request_id)
+            # Note (Junnan Li): The session reports its inputs done in input order.
+            if previous is not None:
+                await asyncio.wait([previous])
+            else:
+                pass
+            self.emit_input_done(session, pending_chunk, result)
+        except Exception as exc:
+            self.fail_session(session, exc)
+        finally:
+            session.ticked_appends_in_flight -= 1
+            # Note (Junnan Li): "accepted" is the pump submitting the next append.
+            if (
+                session.ticked_appends_in_flight
+                or session.in_flight_append == "accepted"
+            ):
+                pass
+            else:
+                session.in_flight_append = None
+            session.pending_count -= 1
+            session.pending_bytes -= pending_chunk.encoded_bytes
+            session.wake.set()
 
     def fail_session(self, session: Session, error: BaseException) -> None:
         """End the session with its first error; its output stream raises it."""

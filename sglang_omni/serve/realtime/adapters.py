@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from collections.abc import Iterable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 
 from sglang_omni.admission import ContextExhaustedError, SessionCapacityExhaustedError
@@ -60,6 +61,14 @@ class OutputConverter(Protocol):
     def __call__(self, output: OutputChunk, /) -> Iterable[OutputEvent]: ...
 
 
+@dataclass(eq=False)
+class QueuedUnit:
+    unit: Unit
+    completion: asyncio.Future[int]
+    output_events: list[OutputEvent] = field(default_factory=list)
+    output_bytes: int = 0
+
+
 class CoordinatorAdapter(InteractionAdapter):
     """Publish output after unit success."""
 
@@ -93,6 +102,9 @@ class CoordinatorAdapter(InteractionAdapter):
         self.unit_completion: asyncio.Future[int] | None = None
         self.unit_output_events: list[OutputEvent] = []
         self.unit_output_bytes = 0
+        # Note (Junnan Li): Units sent while an earlier one is in flight; each buffers
+        # its outputs until the units before it are done.
+        self.queued_units: deque[QueuedUnit] = deque()
         self.output_sink: OutputSink | None = None
         self.reader_error: Exception | None = None
         self.is_closing = False
@@ -127,10 +139,45 @@ class CoordinatorAdapter(InteractionAdapter):
         self.unit_output_events.clear()
         self.unit_output_bytes = 0
 
+    def activate_next_unit(self) -> None:
+        if self.queued_units:
+            queued_unit = self.queued_units.popleft()
+            self.active_unit = queued_unit.unit
+            self.unit_completion = queued_unit.completion
+            self.unit_output_events = queued_unit.output_events
+            self.unit_output_bytes = queued_unit.output_bytes
+        else:
+            self.active_unit = None
+            self.unit_completion = None
+            self.reset_unit_outputs()
+
+    def buffer_unit_output(
+        self, output_events: list[OutputEvent], output_bytes: int, event: OutputEvent
+    ) -> int:
+        """Returns the unit's buffered bytes with the event."""
+        event_size_bytes = len(repr(event).encode())
+        if (
+            len(output_events) >= self.limits.max_output_chunks
+            or output_bytes + event_size_bytes > self.limits.max_output_bytes
+        ):
+            raise OutputBudgetError("native unit output budget exhausted")
+        else:
+            pass
+        output_events.append(event)
+        return output_bytes + event_size_bytes
+
     async def read_session_outputs(self) -> None:
         assert self.session_identity is not None and self.output_sink is not None
         try:
             async for output in self.client.session_outputs(self.session_identity):
+                queued_unit = next(
+                    (
+                        queued_unit
+                        for queued_unit in self.queued_units
+                        if queued_unit.unit.pipeline_sequence == output.input_seq
+                    ),
+                    None,
+                )
                 if (
                     output.kind == "data"
                     and (output.modality, output.format) in self.plugin_outputs
@@ -140,6 +187,13 @@ class CoordinatorAdapter(InteractionAdapter):
                         await self.output_sink(PluginChunk.from_output(output, None))
                     else:
                         pass
+                elif queued_unit is not None:
+                    # Note (Junnan Li): The coordinator reports units done in input
+                    # order, so a queued unit only receives data.
+                    for event in self.output_converter(output):
+                        queued_unit.output_bytes = self.buffer_unit_output(
+                            queued_unit.output_events, queued_unit.output_bytes, event
+                        )
                 elif (
                     self.active_unit is None
                     or output.input_seq != self.active_unit.pipeline_sequence
@@ -163,22 +217,12 @@ class CoordinatorAdapter(InteractionAdapter):
                         self.unit_completion.set_result(self.active_unit.real_samples)
                     else:
                         pass
+                    self.activate_next_unit()
                 else:
                     for event in self.output_converter(output):
-                        event_size_bytes = len(repr(event).encode())
-                        if (
-                            len(self.unit_output_events)
-                            >= self.limits.max_output_chunks
-                            or self.unit_output_bytes + event_size_bytes
-                            > self.limits.max_output_bytes
-                        ):
-                            raise OutputBudgetError(
-                                "native unit output budget exhausted"
-                            )
-                        else:
-                            pass
-                        self.unit_output_events.append(event)
-                        self.unit_output_bytes += event_size_bytes
+                        self.unit_output_bytes = self.buffer_unit_output(
+                            self.unit_output_events, self.unit_output_bytes, event
+                        )
             if not self.is_closing:
                 raise RuntimeError("session output stream closed")
             else:
@@ -195,6 +239,11 @@ class CoordinatorAdapter(InteractionAdapter):
             else:
                 pass
             self.reader_error = exc
+            for queued_unit in self.queued_units:
+                if not queued_unit.completion.done():
+                    queued_unit.completion.set_exception(exc)
+                else:
+                    pass
             if self.unit_completion is not None and not self.unit_completion.done():
                 self.unit_completion.set_exception(exc)
             else:
@@ -208,8 +257,14 @@ class CoordinatorAdapter(InteractionAdapter):
             raise self.reader_error
         else:
             pass
-        self.active_unit = unit
-        self.unit_completion = asyncio.get_running_loop().create_future()
+        completion: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+        if self.active_unit is None:
+            queued_unit = None
+            self.active_unit = unit
+            self.unit_completion = completion
+        else:
+            queued_unit = QueuedUnit(unit, completion)
+            self.queued_units.append(queued_unit)
         start_ms = samples_to_ms(unit.start_sample, self.input_sample_rate_hz)
         end_ms = samples_to_ms(
             unit.start_sample + unit.real_samples, self.input_sample_rate_hz
@@ -243,11 +298,14 @@ class CoordinatorAdapter(InteractionAdapter):
                 ),
                 **tick_kwargs,
             )
-            return await self.unit_completion
+            return await completion
         finally:
-            self.active_unit = None
-            self.unit_completion = None
-            self.reset_unit_outputs()
+            if self.active_unit is unit:
+                self.activate_next_unit()
+            elif queued_unit in self.queued_units:
+                self.queued_units.remove(queued_unit)
+            else:
+                pass
 
     async def close(self) -> None:
         self.is_closing = True

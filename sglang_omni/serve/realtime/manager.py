@@ -38,6 +38,10 @@ class RealtimeDeployment:
     # note (Junnan Li): The most release boundaries a native unit is cut into; 0
     # releases each session's unit as it arrives.
     tick_groups: int = 0
+    # note (Junnan Li): On the unit grid a unit leaves on its boundary while fewer
+    # than this many units of its session are in flight, so a late unit does not make
+    # the next one miss its boundary.
+    max_units_in_flight: int = 1
 
     def __post_init__(self) -> None:
         if type(self.max_connections) is not int or self.max_connections < 1:
@@ -132,6 +136,7 @@ class RealtimeSessionManager:
                 self.deployment.adapter_factory,
                 self.deployment.limits,
                 tick_clock=self.tick_clock,
+                max_units_in_flight=self.deployment.max_units_in_flight,
             )
             session = SharedRealtimeSession(websocket, runtime)
             if self.tick_clock is not None:

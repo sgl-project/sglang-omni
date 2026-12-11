@@ -10,6 +10,7 @@ import pytest
 from sglang_omni.pipeline.sessions import Session
 from sglang_omni.proto import OmniRequest
 from sglang_omni.proto.session import (
+    Cohort,
     SessionOperationKind,
     TimedChunk,
     find_session_operation,
@@ -19,6 +20,7 @@ from tests.unit_test.fixtures.session_pipeline import chunk, event_log, pipeline
 
 IN_FLIGHT_ACCEPT_TIMEOUT_S = 1
 STAGE_REPLY_TIMEOUT_S = 5
+CLOSE_START_WAIT_S = 0.05
 
 
 def append_owners(events: Queue) -> list[str]:
@@ -71,6 +73,103 @@ async def test_a_units_receipt_carries_the_lm_step_cost_of_its_request(linear_pa
     receipt = await asyncio.wait_for(anext(output), 5)
     assert receipt.kind == "input_done" and receipt.payload == {"omni_lm_step_ms": 21.5}
     await output.aclose()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_grid_appends_overlap_and_report_done_in_input_order(
+    linear_pair, monkeypatch
+) -> None:
+    coordinator, _, _ = linear_pair
+    session_identity = await coordinator.open_session(
+        OmniRequest(None), stages=["source", "sink"]
+    )
+    release, second_finished = asyncio.Event(), asyncio.Event()
+    finished: list[str] = []
+    original = coordinator.finish_session_operation
+
+    async def hold_first_append(
+        session: Session, operation: SessionOperationKind, request_id: str
+    ) -> object:
+        result = await original(session, operation, request_id)
+        if operation != "append":
+            pass
+        elif not finished:
+            finished.append(request_id)
+            await release.wait()
+        else:
+            second_finished.set()
+        return result
+
+    monkeypatch.setattr(coordinator, "finish_session_operation", hold_first_append)
+    outputs = coordinator.session_outputs(session_identity)
+    try:
+        for seq in (0, 1):
+            await coordinator.append_session(
+                session_identity, chunk(seq), tick=Cohort(index=seq, size=1, due_ns=0)
+            )
+        await asyncio.wait_for(second_finished.wait(), STAGE_REPLY_TIMEOUT_S)
+        release.set()
+        done_seqs: list[int] = []
+        while len(done_seqs) < 2:
+            output = await asyncio.wait_for(anext(outputs), STAGE_REPLY_TIMEOUT_S)
+            if output.kind == "input_done":
+                done_seqs.append(output.input_seq)
+            else:
+                pass
+        assert done_seqs == [0, 1]
+    finally:
+        release.set()
+        await outputs.aclose()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_close_reaches_the_owners_after_the_grid_append_in_flight(
+    linear_pair, monkeypatch
+) -> None:
+    coordinator, _, _ = linear_pair
+    session_identity = await coordinator.open_session(
+        OmniRequest(None), stages=["source", "sink"]
+    )
+    held, release = asyncio.Event(), asyncio.Event()
+    order: list[str] = []
+    original_finish = coordinator.finish_session_operation
+    original_operation = coordinator.session_operation
+
+    async def hold_append(
+        session: Session, operation: SessionOperationKind, request_id: str
+    ) -> object:
+        result = await original_finish(session, operation, request_id)
+        if operation == "append":
+            held.set()
+            await release.wait()
+            order.append("append finished")
+        else:
+            pass
+        return result
+
+    async def record_close(
+        session: Session, operation: SessionOperationKind, **kwargs: object
+    ) -> None:
+        if operation == "close":
+            order.append("close sent")
+        else:
+            pass
+        await original_operation(session, operation, **kwargs)
+
+    monkeypatch.setattr(coordinator, "finish_session_operation", hold_append)
+    monkeypatch.setattr(coordinator, "session_operation", record_close)
+    try:
+        await coordinator.append_session(
+            session_identity, chunk(0), tick=Cohort(index=0, size=1, due_ns=0)
+        )
+        await asyncio.wait_for(held.wait(), STAGE_REPLY_TIMEOUT_S)
+        closing = asyncio.create_task(coordinator.close_session(session_identity))
+        await asyncio.sleep(CLOSE_START_WAIT_S)
+        release.set()
+        await asyncio.wait_for(closing, STAGE_REPLY_TIMEOUT_S)
+    finally:
+        release.set()
+    assert order == ["append finished", "close sent", "close sent"]
 
 
 @pytest.mark.asyncio
