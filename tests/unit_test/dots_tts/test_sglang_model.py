@@ -189,3 +189,39 @@ def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
     output = model.forward(torch.tensor([3]), torch.tensor([0]), prefill_batch)
     torch.testing.assert_close(output.hidden_states, prefill_embeds)
     assert model.qwen2.model_kwargs["input_embeds"] is prefill_embeds
+
+
+def test_weight_loader_pads_base_embeddings_and_skips_tied_lm_head() -> None:
+    """A base table with fewer rows than the core vocabulary loads into the larger embedding."""
+
+    class Backbone(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.model = SimpleNamespace(
+                embed_tokens=SimpleNamespace(
+                    org_vocab_size=3, weight=torch.zeros(8, 2)
+                )
+            )
+            self.received: list[tuple[str, torch.Tensor]] = []
+
+        def load_weights(self, weights: list[tuple[str, torch.Tensor]]) -> None:
+            self.received = list(weights)
+
+    model = DotsTTSSGLangModel.__new__(DotsTTSSGLangModel)
+    nn.Module.__init__(model)
+    model.qwen2 = Backbone()
+    model.flow = nn.Module()
+
+    loaded = model.load_weights(
+        [
+            ("llm.model.embed_tokens.weight", torch.ones(2, 2)),
+            ("llm.lm_head.weight", torch.ones(2, 2)),
+        ]
+    )
+
+    assert loaded == set()
+    [(name, tensor)] = model.qwen2.received
+    assert name == "model.embed_tokens.weight"
+    torch.testing.assert_close(
+        tensor, torch.tensor([[1.0, 1.0], [1.0, 1.0], [0.0, 0.0]])
+    )

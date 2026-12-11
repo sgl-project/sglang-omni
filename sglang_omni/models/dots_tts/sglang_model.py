@@ -92,7 +92,37 @@ class DotsTTSSGLangModel(nn.Module):
         qwen_weights: list[tuple[str, torch.Tensor]] = []
         flow_params = dict(self.flow.named_parameters())
         loaded: set[str] = set()
+        embed_tokens = getattr(getattr(self.qwen2, "model", None), "embed_tokens", None)
+        target_vocab_size = getattr(embed_tokens, "org_vocab_size", None)
+        if target_vocab_size is None:
+            embed_weight = getattr(embed_tokens, "weight", None)
+            if isinstance(embed_weight, torch.Tensor):
+                target_vocab_size = int(embed_weight.shape[0])
+            else:
+                target_vocab_size = None
+        else:
+            target_vocab_size = int(target_vocab_size)
         for name, tensor in weights:
+            if name == "llm.lm_head.weight":
+                # note (yutong): forward() stops at qwen2.model and the LM head is tied.
+                continue
+            else:
+                pass
+            if (
+                name == "llm.model.embed_tokens.weight"
+                and target_vocab_size is not None
+            ):
+                # note (yutong): a split checkpoint's base table has fewer rows than
+                # the logical core vocabulary (org_vocab_size); storage padding stays internal.
+                pad_rows = target_vocab_size - tensor.shape[0]
+                if pad_rows > 0:
+                    tensor = torch.cat(
+                        [tensor, tensor.new_zeros((pad_rows, *tensor.shape[1:]))], dim=0
+                    )
+                else:
+                    pass
+            else:
+                pass
             if name.startswith("llm."):
                 qwen_weights.append((name.removeprefix("llm."), tensor))
                 continue

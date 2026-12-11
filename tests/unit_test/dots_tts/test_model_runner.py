@@ -10,6 +10,12 @@ import torch
 from torch import nn
 
 from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
+from sglang_omni.models.dots_tts.payload_types import DotsTTSState
+from sglang_omni.models.dots_tts.request_builders import (
+    build_incremental_dots_tts_request,
+)
+from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
 
 
 def test_dots_abort_callback_clears_flow_state() -> None:
@@ -365,3 +371,251 @@ def test_dots_post_decode_resolve_uses_step_finished_for_single_request() -> Non
         runner.post_decode(result, object(), object(), [request])
 
     assert request.data.req.finished_reason == (finished_token, 3)
+
+
+HIDDEN_SIZE = 4
+
+
+class SessionFlow(nn.Module):
+    """Batched flow head stand-in: the EOS probability is sigmoid(hidden[0])."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.eos_proj = nn.Linear(HIDDEN_SIZE, 2)
+        with torch.no_grad():
+            self.eos_proj.weight.zero_()
+            self.eos_proj.weight[1, 0] = 1.0
+            self.eos_proj.bias.zero_()
+        self.tail = SimpleNamespace(note_decode_cycle=lambda: None)
+        self.slots_created = 0
+        self.released: list[SimpleNamespace] = []
+        self.sampled_noise: list[torch.Tensor | None] = []
+
+    def new_request(self, **_kwargs):
+        self.slots_created += 1
+        return SimpleNamespace(slot=self.slots_created - 1), None
+
+    def sample_patches(self, slots, *, hidden_states, noise_patches, guidance_scales):
+        self.sampled_noise.append(noise_patches)
+        if noise_patches is not None:
+            return noise_patches.clone()
+        else:
+            pass
+        return torch.full((len(slots), 2, 2), 1.0)
+
+    def commit_patches(self, slots, normalized_patches):
+        return normalized_patches * 10.0, normalized_patches.reshape(len(slots), -1)
+
+    def release_request(self, state) -> None:
+        self.released.append(state)
+
+
+def session_runner() -> tuple[DotsTTSModelRunner, SessionFlow]:
+    flow = SessionFlow()
+    runner = object.__new__(DotsTTSModelRunner)
+    runner.model = SimpleNamespace(
+        flow=flow,
+        get_input_embeddings=lambda: nn.Embedding.from_pretrained(
+            torch.arange(64, dtype=torch.float32).reshape(16, HIDDEN_SIZE)
+        ),
+        parameters=lambda: iter([torch.zeros(1)]),
+    )
+    runner.request_data = {}
+    return runner, flow
+
+
+def session_unit(
+    request_id: str,
+    input_ids: list[int],
+    fill_ids: list[int],
+    *,
+    check_eos: bool = False,
+    preroll_patches: tuple[torch.Tensor, ...] = (),
+    release_flow_on_finish: bool = False,
+    noise_patches: tuple[torch.Tensor, ...] = (),
+) -> SimpleNamespace:
+    state = DotsTTSState(vocab_size=16, eos_threshold=0.5, guidance_scale=1.0)
+    data = build_incremental_dots_tts_request(
+        StagePayload(
+            request_id=request_id,
+            request=OmniRequest(inputs={}, params={}),
+            data={},
+        ),
+        session_id="session",
+        input_ids=input_ids,
+        vocab_size=16,
+        control_token_id=9,
+        max_new_tokens=4,
+        state=state,
+        check_eos=check_eos,
+        preroll_patches=preroll_patches,
+        release_flow_on_finish=release_flow_on_finish,
+        record_raw_latents=True,
+        noise_patches=noise_patches,
+    )
+    # The scheduler owns the session history that precedes this unit's tokens.
+    data.req = SimpleNamespace(
+        get_fill_ids=lambda: list(fill_ids), finished_reason=None
+    )
+    return SimpleNamespace(request_id=request_id, data=data)
+
+
+def prefill_unit(
+    runner: DotsTTSModelRunner,
+    request: SimpleNamespace,
+    *,
+    prefix_len: int,
+    eos_logit: float,
+) -> SimpleNamespace:
+    extend_len = len(request.data.req.get_fill_ids()) - prefix_len
+    forward_batch = SimpleNamespace(
+        input_ids=torch.zeros(extend_len, dtype=torch.long),
+        input_embeds=None,
+        extend_prefix_lens_cpu=[prefix_len],
+        extend_seq_lens_cpu=[extend_len],
+    )
+    runner.before_prefill(forward_batch, None, [request])
+    hidden = torch.zeros(extend_len, HIDDEN_SIZE)
+    hidden[-1, 0] = eos_logit
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(hidden_states=hidden), next_token_ids=None
+    )
+    runner.post_prefill(result, forward_batch, None, [request])
+    return result
+
+
+def decode_unit(
+    runner: DotsTTSModelRunner, request: SimpleNamespace, *, eos_logit: float
+) -> SimpleNamespace:
+    hidden = torch.zeros(1, HIDDEN_SIZE)
+    hidden[0, 0] = eos_logit
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(hidden_states=hidden), next_token_ids=None
+    )
+    runner.post_decode(result, None, None, [request])
+    return result
+
+
+def test_session_units_share_one_flow_slot_until_eos() -> None:
+    """push, push, push, repeat, EOS: preroll fills the first patches and only EOS frees the slot."""
+    runner, flow = session_runner()
+    preroll = (torch.full((2, 2), 3.0), torch.full((2, 2), 4.0))
+    noise = torch.full((2, 2), 6.0)
+
+    first = session_unit("u1", [1], [1], preroll_patches=preroll)
+    result = prefill_unit(runner, first, prefix_len=0, eos_logit=8.0)
+    assert result.next_token_ids.tolist() == [9]
+    assert first.data.req.finished_reason is None
+    runner.on_request_finished("u1", first.data)
+
+    second = session_unit(
+        "u2", [2], [1, 9, 2], preroll_patches=preroll, noise_patches=(noise,)
+    )
+    prefill_unit(runner, second, prefix_len=2, eos_logit=8.0)
+    decode_unit(runner, second, eos_logit=8.0)
+    runner.on_request_finished("u2", second.data)
+
+    third = session_unit("u3", [3], [1, 9, 2, 9, 9, 3])
+    prefill_unit(runner, third, prefix_len=5, eos_logit=8.0)
+    runner.on_request_finished("u3", third.data)
+
+    repeat = session_unit("u4", [], [1, 9, 2, 9, 9, 3, 9], check_eos=True)
+    repeat.data.session_embedding_spans = [
+        EmbeddingSpan(start=6, end=7, input_embeds=torch.ones(1, HIDDEN_SIZE))
+    ]
+    prefill_unit(runner, repeat, prefix_len=6, eos_logit=-8.0)
+    assert repeat.data.req.finished_reason is None
+    decode_unit(runner, repeat, eos_logit=8.0)
+
+    assert flow.slots_created == 1
+    assert first.data.emitted_preroll_flags == [True]
+    assert second.data.emitted_preroll_flags == [True, False]
+    torch.testing.assert_close(
+        first.data.latent_patches[0], torch.full((1, 2, 2), 30.0)
+    )
+    torch.testing.assert_close(
+        second.data.latent_patches[0], torch.full((1, 2, 2), 40.0)
+    )
+    # The queued noise drives the first sample even when a preroll patch replaces it.
+    torch.testing.assert_close(
+        torch.cat(second.data.raw_latent_patches),
+        torch.stack([torch.full((2, 2), 6.0), torch.ones(2, 2)]),
+    )
+    torch.testing.assert_close(
+        second.data.latent_patches[1], torch.full((1, 2, 2), 10.0)
+    )
+    assert second.data.decode_input_embeds is not None
+    torch.testing.assert_close(
+        torch.stack(second.data.decode_input_embeds),
+        torch.stack([torch.full((HIDDEN_SIZE,), 4.0), torch.ones(HIDDEN_SIZE)]),
+    )
+    assert third.data.session_patch_index == 4
+    # A unit without check_eos never finishes on EOS probability.
+    assert third.data.eos_reached is False
+    assert flow.released == []
+    assert repeat.data.eos_reached is True
+    assert repeat.data.req.finished_reason is not None
+    assert len(repeat.data.eos_probs) == 2
+    assert repeat.data.eos_probs[0] < 0.5 < repeat.data.eos_probs[1]
+
+    runner.on_request_finished("u4", repeat.data)
+
+    assert len(flow.released) == 1
+    assert repeat.data.flow_state is None
+    assert runner.session_flow_store() == {}
+    assert runner.session_patch_count_store() == {}
+    assert runner.request_data == {}
+
+
+@pytest.mark.parametrize("release_path", ["finish_flag", "reset", "release_session"])
+def test_session_slot_release_paths(release_path: str) -> None:
+    runner, flow = session_runner()
+    unit = session_unit(
+        "u1", [1], [1], release_flow_on_finish=release_path == "finish_flag"
+    )
+    prefill_unit(runner, unit, prefix_len=0, eos_logit=-8.0)
+
+    if release_path == "finish_flag":
+        runner.on_request_finished("u1", unit.data)
+    elif release_path == "reset":
+        runner.reset_request("u1")
+    else:
+        runner.release_session("session")
+
+    assert len(flow.released) == 1
+    assert runner.session_flow_store() == {}
+    next_unit = session_unit("u2", [2], [2])
+    prefill_unit(runner, next_unit, prefix_len=0, eos_logit=-8.0)
+    assert flow.slots_created == 2
+    assert next_unit.data.session_patch_index == 1
+
+
+@pytest.mark.parametrize(
+    ("prefix_len", "spans", "expected_rows"),
+    [
+        (2, [], [[8.0, 9.0, 10.0, 11.0]]),
+        (
+            0,
+            [EmbeddingSpan(start=1, end=2, input_embeds=torch.full((1, 4), 7.0))],
+            [[4.0, 5.0, 6.0, 7.0], [7.0, 7.0, 7.0, 7.0], [8.0, 9.0, 10.0, 11.0]],
+        ),
+    ],
+    ids=["token_window", "projected_spans"],
+)
+def test_session_prefill_embeds_the_batch_extend_window(
+    prefix_len: int, spans: list[EmbeddingSpan], expected_rows: list[list[float]]
+) -> None:
+    runner, _flow = session_runner()
+    unit = session_unit("u1", [2], [1, 0, 2])
+    unit.data.session_embedding_spans = spans
+    extend_len = 3 - prefix_len
+    forward_batch = SimpleNamespace(
+        input_ids=torch.zeros(extend_len, dtype=torch.long),
+        input_embeds=None,
+        extend_prefix_lens_cpu=[prefix_len],
+        extend_seq_lens_cpu=[extend_len],
+    )
+
+    runner.before_prefill(forward_batch, None, [unit])
+
+    torch.testing.assert_close(forward_batch.input_embeds, torch.tensor(expected_rows))
