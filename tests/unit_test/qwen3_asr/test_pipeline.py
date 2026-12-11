@@ -299,6 +299,7 @@ def test_qwen3_asr_default_mm_attention_backend_by_sm(
     expected_backend: str | None,
 ) -> None:
     queried_gpu_ids: list[int] = []
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_xpu", lambda: False)
     monkeypatch.setattr(
         qwen3_asr_builder,
         "get_visible_gpu_sm_version",
@@ -315,6 +316,26 @@ def test_qwen3_asr_default_mm_attention_backend_by_sm(
         assert "mm_attention_backend" not in defaults
     else:
         assert defaults["mm_attention_backend"] == expected_backend
+
+
+def test_qwen3_asr_xpu_defaults_mm_attention_backend_to_triton(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The XPU attention backend fails encoder graph capture, leaving the tower eager, but a CPU stage takes no GPU default."""
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_xpu", lambda: True)
+    monkeypatch.setattr(
+        qwen3_asr_builder, "get_visible_gpu_sm_version", lambda gpu_id: None
+    )
+    builder = make_engine_builder()
+
+    defaults = builder.generation_defaults(dtype="bfloat16")
+
+    assert defaults["mm_attention_backend"] == "triton_attn"
+
+    builder.device = "cpu"
+    cpu_defaults = builder.generation_defaults(dtype="bfloat16")
+
+    assert "mm_attention_backend" not in cpu_defaults
 
 
 def test_qwen3_asr_explicit_mm_attention_backend_overrides_sm_default(
@@ -402,8 +423,11 @@ def test_qwen3_asr_applies_platform_attention_defaults_on_consumer_rdna(
     """Qwen3-ASR delegates consumer RDNA attention defaults to the shared platform hook while preserving explicit overrides and CPU stages."""
     monkeypatch.setattr(platforms, "current_platform", ROCMOmniPlatform())
     monkeypatch.setattr(qwen3_asr_builder, "is_gfx95_supported", lambda: False)
+    monkeypatch.setattr(
+        qwen3_asr_builder, "get_visible_gpu_sm_version", lambda gpu_id: None
+    )
     queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1201")
-    builder = make_engine_builder(mm_attention_backend="triton_attn")
+    builder = make_engine_builder(mm_attention_backend=None)
     builder.gpu_id = 1
 
     overrides = build_generation_batch_overrides(
@@ -413,13 +437,16 @@ def test_qwen3_asr_applies_platform_attention_defaults_on_consumer_rdna(
         **builder.generation_defaults(dtype="bfloat16"),
         server_args_overrides={
             "attention_backend": "aiter",
+            "mm_attention_backend": "aiter_attn",
             "enable_lean_attention": True,
         },
     )
 
     assert overrides["attention_backend"] == "triton"
+    assert overrides["mm_attention_backend"] == "triton_attn"
     assert overrides["enable_lean_attention"] is False
     assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["mm_attention_backend"] == "aiter_attn"
     assert explicit_overrides["enable_lean_attention"] is True
     assert queried_gpu_ids == [1, 1]
 
@@ -428,6 +455,7 @@ def test_qwen3_asr_applies_platform_attention_defaults_on_consumer_rdna(
         **builder.generation_defaults(dtype="bfloat16")
     )
     assert cpu_overrides.get("attention_backend") is None
+    assert cpu_overrides.get("mm_attention_backend") is None
     assert cpu_overrides.get("enable_lean_attention") is None
     assert queried_gpu_ids == [1, 1]
 
@@ -575,7 +603,7 @@ def patch_engine_dependencies(
         lambda device, gpu_id: f"cuda:{gpu_id or 0}",
     )
     # The scheduler SGLang would build reserves two verify widths of the block-8 test draft.
-    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
+    monkeypatch.setattr(qwen3_asr_builder, "get_decode_reserve", lambda: 16)
 
     monkeypatch.setattr(
         qwen3_asr_builder.AutoTokenizer,
@@ -592,6 +620,7 @@ def patch_engine_dependencies(
         "get_visible_gpu_sm_version",
         lambda gpu_id: 89,
     )
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_xpu", lambda: False)
     monkeypatch.setattr(
         qwen3_asr_builder,
         "get_process_gpu_memory_bytes",
@@ -1007,9 +1036,7 @@ def test_a_request_that_fits_the_context_without_a_draft_fits_with_its_reserve(
     builder.adjust_overrides(overrides)
 
     reserve_tokens = 16 if with_draft else 0
-    monkeypatch.setattr(
-        omni_scheduler, "get_alloc_reserve_per_decode", lambda: reserve_tokens
-    )
+    monkeypatch.setattr(omni_scheduler, "get_decode_reserve", lambda: reserve_tokens)
     # The scheduler sets max_req_len to one token below the model context.
     scheduler = SimpleNamespace(
         draft_worker=object() if with_draft else None,
@@ -1061,9 +1088,9 @@ def test_the_qwen3_asr_context_reserve_must_match_the_scheduler(
     )
     builder.draft_checkpoint.cleanup()
 
-    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 16)
+    monkeypatch.setattr(qwen3_asr_builder, "get_decode_reserve", lambda: 16)
     builder.validate_after_model_setup(object(), object())
-    monkeypatch.setattr(qwen3_asr_builder, "get_alloc_reserve_per_decode", lambda: 24)
+    monkeypatch.setattr(qwen3_asr_builder, "get_decode_reserve", lambda: 24)
     with pytest.raises(RuntimeError, match="16-token speculative reserve"):
         builder.validate_after_model_setup(object(), object())
 
@@ -1365,6 +1392,31 @@ def test_qwen3_asr_glue_graph_stage_override_is_preserved() -> None:
     config.stage_named("asr").env["SGLANG_ENABLE_METADATA_GLUE_GRAPH"] = "0"
     assert (
         config.resolved_stage_env_defaults("asr")["SGLANG_ENABLE_METADATA_GLUE_GRAPH"]
+        == "0"
+    )
+
+
+def test_qwen3_asr_graph_fill_fast_path_default_is_cuda_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = Qwen3ASRPipelineConfig(model_path="Qwen/Qwen3-ASR-1.7B")
+    assert "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH" not in (
+        config.resolved_stage_env_defaults("asr")
+    )
+
+    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: True)
+    assert (
+        config.resolved_stage_env_defaults("asr")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
+        == "1"
+    )
+
+    config.stage_named("asr").env["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"] = "0"
+    assert (
+        config.resolved_stage_env_defaults("asr")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
         == "0"
     )
 

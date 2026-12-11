@@ -367,6 +367,7 @@ Fields accepted by `/v1/chat/completions`. Model support and defaults vary; the 
 | `top_k` | int | model default | Top-k sampling |
 | `min_p` | float | model default | Minimum-token probability |
 | `repetition_penalty` | float | model default | Repetition penalty |
+| `presence_penalty` | float | `0` | Range `[-2, 2]`; subtracted once from every token the answer has already used. Served on Qwen3-Omni, MiniCPM-o and Ming-3.0-audio-flash. Under a draft it needs a runner that owns the verify penalty, which means CUDA, and on Qwen3-Omni an EAGLE3 tree of `speculative_eagle_topk 1`. A draft that does not own it, and a MiniCPM-o compact DSpark verify, answer a non-zero value with 400 instead of ignoring it, and these models have no plain fallback. Another model's chat stage ignores the field |
 | `stop` | string or list | `null` | Stop sequences |
 | `seed` | int | `null` | Random seed for reproducibility |
 | `stream` | bool | `false` | Stream results as Server-Sent Events |

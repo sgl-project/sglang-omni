@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # Build on the validated SGLang ROCm stack without replacing GPU-coupled components.
-ARG SGLANG_IMAGE=lmsysorg/sglang:v0.5.23-rocm720-mi35x@sha256:1f45d56fa6708a62a74fdf4211616fb0d57c336131b45729d2646c6db309eff6
+ARG SGLANG_IMAGE=lmsysorg/sglang:v1.0.0-rocm724-mi35x@sha256:d56cd0e13e93ba60ae16e7872ef586e8a67a94ad0d1dda563fab7b127ce4a445
 
 FROM ${SGLANG_IMAGE} AS runtime
 
