@@ -94,7 +94,7 @@ Once the terminal prints `Running on`, open <http://localhost:8080> and click **
 
 ### Partial audio delivery
 
-Set `--speech.stream_decode_chunks true --speech.deliver_partial_audio true` with the session variant to let realtime clients receive synthesized audio before the input unit finishes. Both options default to false. Early audio may already have reached the client if the rest of the unit fails.
+Set `--speech.stream_decode_chunks true --speech.deliver_partial_audio true` with the session variant to let realtime clients receive synthesized audio before the input unit finishes. Both options default to false. Early audio may already have reached the client if the rest of the unit fails. With chunk decoding enabled but partial delivery disabled, audio and reply state are buffered until the unit completes; cancelling an unfinished unit does not keep its buffered fragments in conversation history.
 
 ### Realtime-Venus checkpoints
 

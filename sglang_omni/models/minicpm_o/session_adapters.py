@@ -606,8 +606,7 @@ class Reply:
 
 
 class OutputConverter:
-    def __init__(self, *, deliver_partial_audio: bool = False) -> None:
-        self.deliver_partial_audio = deliver_partial_audio
+    def __init__(self) -> None:
         self.reply: Reply | None = None
         self.serial: int = 0
         self.call_serial: int = 0
@@ -694,7 +693,7 @@ class OutputConverter:
         value = output.payload
         reply = self.reply
         events: list[OutputEvent] = []
-        is_partial = self.deliver_partial_audio and value.get("is_partial_unit", False)
+        is_partial = value.get("is_partial_unit", False)
         if (
             reply is not None
             and reply.is_open
@@ -964,10 +963,12 @@ def build_realtime_deployment(
                     ),
                 },
             ),
-            output_converter=OutputConverter(
-                deliver_partial_audio=config.speech.deliver_partial_audio,
-            ),
+            output_converter=OutputConverter(),
             deliver_partial_audio=config.speech.deliver_partial_audio,
+            defer_output_conversion=(
+                config.speech.stream_decode_chunks
+                and not config.speech.deliver_partial_audio
+            ),
             input_sample_rate_hz=SAMPLE_RATE,
             atomic_consumption=True,
         )
