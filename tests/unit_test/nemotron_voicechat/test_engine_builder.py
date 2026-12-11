@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from sglang.srt.arg_groups.model_override_base import resolved_view
@@ -159,3 +161,54 @@ def test_talker_keeps_one_full_kv_pool(builder_class: type) -> None:
     builder_class().customize_server_args(server_args)
 
     assert resolved_view(server_args).disable_hybrid_swa_memory is True
+
+
+@pytest.mark.parametrize("builder_class", [ThinkerBuilder, TalkerBuilder])
+def test_partial_page_append_is_per_cache(
+    builder_class: type[ThinkerBuilder] | type[TalkerBuilder],
+) -> None:
+    builder = builder_class()
+    scheduler = Mock()
+    builder.post_scheduler_setup(scheduler, Mock())
+    scheduler.tree_cache.enable_session_partial_page_append.assert_not_called()
+    builder.enable_session_partial_page_append = True
+    builder.post_scheduler_setup(scheduler, Mock())
+    scheduler.tree_cache.enable_session_partial_page_append.assert_called_once_with()
+
+
+@pytest.mark.parametrize("context_length", [6144, 7500])
+def test_talker_accepts_partial_page_append_inside_the_window(
+    tmp_path: Path, context_length: int
+) -> None:
+    builder = TalkerBuilder(context_length=context_length)
+    builder.device = "npu:0"
+    builder.checkpoint_dir = str(tmp_path)
+    checkpoint = tmp_path / "config.json"
+    config = '{"sliding_window": 7500, "rope_theta": 10000}'
+    checkpoint.write_text(config)
+    overrides: dict[str, object] = {}
+    builder.adjust_overrides(overrides)
+    assert "disable_hybrid_swa_memory" not in overrides
+    builder.enable_session_partial_page_append = True
+    builder.adjust_overrides(overrides)
+    assert "disable_hybrid_swa_memory" not in overrides
+    server_args = ServerArgs(model_path="dummy")
+    builder.customize_server_args(server_args)
+    assert resolved_view(server_args).disable_hybrid_swa_memory is True
+    assert checkpoint.read_text() == config
+    with pytest.raises(ValueError, match="single KV pool"):
+        builder.adjust_overrides({"disable_hybrid_swa_memory": False})
+
+
+def test_talker_rejects_window_clipping_before_pool_allocation(tmp_path: Path) -> None:
+    builder = TalkerBuilder(context_length=7501)
+    builder.enable_session_partial_page_append = True
+    builder.checkpoint_dir = str(tmp_path)
+    (tmp_path / "config.json").write_text('{"sliding_window": 7500}')
+    builder.device = "npu:0"
+    with pytest.raises(ValueError, match="attention window"):
+        builder.adjust_overrides({})
+    builder.device = "cuda:0"
+    overrides: dict[str, object] = {}
+    builder.adjust_overrides(overrides)
+    assert "disable_hybrid_swa_memory" not in overrides

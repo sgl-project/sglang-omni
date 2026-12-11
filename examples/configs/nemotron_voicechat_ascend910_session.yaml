@@ -1,5 +1,6 @@
 config_cls: NemotronVoiceChatDuplexPipelineConfig
 model_path: nvidia/NVIDIA-NemotronLabs-VoiceChat-11B
+enable_session_partial_page_append: true
 
 stages:
   thinker:
