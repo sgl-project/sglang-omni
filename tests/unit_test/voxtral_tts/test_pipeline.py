@@ -843,6 +843,7 @@ def test_voxtral_generation_reenables_cuda_graph_after_bootstrap(
     )
 
     monkeypatch.setattr(current_platform, "device_type", "cuda", raising=False)
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
     scheduler = stages.create_generation_executor(
         "model",
         device="cuda",
