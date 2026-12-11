@@ -172,6 +172,16 @@ def joined_around(
     ]
 
 
+def image_url_of(chunk: TimedChunk) -> str | None:
+    image = chunk.payload.get("image")
+    if image is None:
+        return None
+    else:
+        # note (wenyao): The realtime protocol admits a camera frame only as JPEG or PNG.
+        media_type = "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
+        return f"data:{media_type};base64,{base64.b64encode(image).decode('ascii')}"
+
+
 def without_images(messages: list[ChatMessage]) -> list[ChatMessage]:
     # note (wenyao): Only the newest user message keeps its frame: an older view of the camera answers nothing now, and every frame kept would go into each later prompt.
     return [
@@ -492,21 +502,12 @@ class Dialog(StreamComponent):
         assert self.emit is not None
         if chunk.format == TRANSCRIPT_FORMAT and chunk.payload["is_final"]:
             self.turns += 1
-            image = chunk.payload.get("image")
-            if image is not None:
-                # note (wenyao): The realtime protocol admits a camera frame only as JPEG or PNG.
-                media_type = (
-                    "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
-                )
-                image_url = f"data:{media_type};base64,{base64.b64encode(image).decode('ascii')}"
-            else:
-                image_url = None
             self.waiting.append(
                 (
                     self.turns,
                     str(chunk.payload["text"]).strip(),
                     chunk_language(chunk),
-                    image_url,
+                    image_url_of(chunk),
                 )
             )
             self.emit(control_chunk(TURN_QUEUED, turn=self.turns))
@@ -520,7 +521,10 @@ class Dialog(StreamComponent):
             ):
                 self.prefetched_turn = self.turns + 1
                 utterance = self.utterance_prompt(
-                    self.prefetched_turn, text, chunk_language(chunk), None
+                    self.prefetched_turn,
+                    text,
+                    chunk_language(chunk),
+                    image_url_of(chunk),
                 )
                 self.emit(prefetch_chunk(utterance.messages_chunk))
             else:

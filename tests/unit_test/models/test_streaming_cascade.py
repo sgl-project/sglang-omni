@@ -2569,6 +2569,8 @@ def test_the_one_gpu_inkling_profile_is_the_two_gpu_profile_with_every_model_on_
     assert one_gpu_chat.pop(one_gpu_chat.index("--mem-fraction-static") + 1) == "0.70"
     two_gpu_chat.pop(two_gpu_chat.index("--mem-fraction-static") + 1)
     assert one_gpu_services == two_gpu_services
+    assert one_gpu.pop("service_startup_policy", "sequential") == "sequential"
+    assert two_gpu.pop("service_startup_policy") == "gpu_aware"
     assert one_gpu == two_gpu
 
 
@@ -3717,6 +3719,30 @@ async def test_speech_after_a_pause_withdraws_the_transcript_that_pause_sent():
         EARLY_TRANSCRIPT_WITHDRAWN,
         TRANSCRIPT_FORMAT,
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_kept_from_a_pause_keeps_the_frame_of_that_pause():
+    """With the camera on, the final request carried a frame the early request did not, so the completion prefetched at the pause never served the turn."""
+    transcribed = asyncio.Event()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        transcribed.set()
+        return httpx.Response(200, json={"text": "what is this"})
+
+    outputs = await drain(
+        transcriber(answer),
+        [
+            boundary_chunk(SPEECH_STARTED, 0),
+            audio_unit(0),
+            camera_frame(50, b"mug"),
+            boundary_chunk(SPEECH_PAUSED, 100),
+            transcribed.wait,
+            camera_frame(350, b"after the pause"),
+            boundary_chunk(SPEECH_STOPPED, 100),
+        ],
+    )
+    assert [output.payload.get("image") for output in outputs] == [b"mug", b"mug"]
 
 
 @pytest.mark.asyncio

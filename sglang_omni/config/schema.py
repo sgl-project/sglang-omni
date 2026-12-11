@@ -195,13 +195,13 @@ class EngineArgs(BaseModel):
             pass
         if self.kv_cache_bytes is not None and self.mem_fraction_static is not None:
             raise ValueError(
-                "engine.kv_cache_bytes cannot be set together with engine.mem_fraction_static; if the fraction comes from the pipeline's built-in defaults, set mem_fraction_static: null on the same stage"
+                "engine.kv_cache_bytes cannot be set together with engine.mem_fraction_static; keep exactly one (set the other to null on the same stage if it comes from the pipeline's built-in defaults)"
             )
         else:
             pass
         if self.kv_cache_bytes is not None and self.max_total_tokens is not None:
             raise ValueError(
-                "engine.kv_cache_bytes cannot be set together with engine.max_total_tokens; both pin the generation stage's KV capacity, and the lower token cap silently shrinks the byte-derived pool"
+                "engine.kv_cache_bytes cannot be set together with engine.max_total_tokens; both pin the generation stage's KV capacity, and the lower token cap silently shrinks the byte-derived pool; keep exactly one (set the other to null on the same stage if it comes from the pipeline's built-in defaults)"
             )
         else:
             pass
@@ -830,7 +830,9 @@ class PipelineConfig(BaseModel):
     )
     "Seconds without input or output before a shared realtime session closes."
     services: list[ServiceConfig] = Field(default_factory=list)
-    "The services started in this order before the pipeline, each waited for until its /v1/models answers."
+    "The services started before the pipeline, with readiness dependencies from the startup policy."
+    service_startup_policy: Literal["sequential", "gpu_aware"] = "sequential"
+    "Whether services may start concurrently when their GPU resources are disjoint."
 
     def model_dump(self, **kwargs: Unpack[ModelDumpOptions]) -> dict[str, object]:
         """Dump with each stage serialized by its runtime class.

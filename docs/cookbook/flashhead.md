@@ -12,6 +12,8 @@ The SoulX-FlashHead code and transformer weights are released under the Apache 2
 
 Install SGLang-Omni by following [Installation](../get_started/installation.md).
 
+For Intel GPUs, follow the [FlashHead XPU recipe](../other_platforms/installation_xpu.md#flashhead-avatar-rendering-stage-single-xpu).
+
 The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` runs on 2× H100:
 
 | GPU | Runs | Measured memory |
