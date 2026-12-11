@@ -5,6 +5,7 @@ import asyncio
 import base64
 import io
 import secrets
+import sys
 import wave
 from dataclasses import replace
 from functools import partial
@@ -345,7 +346,9 @@ def create_realtime_deployment(
             RuntimeLimits(
                 max_input_bytes=MAX_BUFFERED_INPUT_S
                 * SAMPLE_RATE_HZ
-                * PCM16_BYTES_PER_SAMPLE
+                * PCM16_BYTES_PER_SAMPLE,
+                # note (Haoling Pu): Haru-122B can write text on every frame for tens of minutes without going quiet, so a response's text has no cap of its own; at one text token per frame, the context length bounds it.
+                max_history_chars=sys.maxsize,
             ),
         ),
         max_connections=pipeline_config.max_sessions,

@@ -24,15 +24,19 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
 )
 from sglang_omni.serve.realtime.runtime import SessionRuntime
+from sglang_omni.serve.realtime.types import RuntimeLimits
 from tests.unit_test.fixtures.session_client import FakeSessionClient
 
 FRAME_PCM = bytes(2 * INPUT_FRAME_SAMPLES)
 
 
 class HaruSessionClient(FakeSessionClient):
-    def __init__(self, delayed_sequence: int | None = None) -> None:
+    def __init__(
+        self, delayed_sequence: int | None = None, first_frame_text: str = "hello"
+    ) -> None:
         super().__init__(auto_done=False)
         self.delayed_sequence = delayed_sequence
+        self.first_frame_text = first_frame_text
         self.delayed_output = asyncio.Event()
 
     async def append_session(
@@ -56,7 +60,10 @@ class HaruSessionClient(FakeSessionClient):
             self.emit(
                 "audio",
                 "haru",
-                {"pcm": FRAME_PCM, "text": "hello" if chunk.seq == 0 else ""},
+                {
+                    "pcm": FRAME_PCM,
+                    "text": self.first_frame_text if chunk.seq == 0 else "",
+                },
                 input_seq=chunk.seq,
             )
         else:
@@ -172,6 +179,38 @@ async def test_cancelling_an_in_flight_frame_only_ends_the_current_reply() -> No
         await runtime.close("test_finished")
 
 
+@pytest.mark.asyncio
+async def test_a_response_past_the_default_text_limit_keeps_the_session_open() -> None:
+    """Haru-122B can write text on every frame without going quiet, so the default limit closed the call."""
+    text = "x" * (RuntimeLimits().max_history_chars + 1)
+    coordinator = HaruSessionClient(first_frame_text=text)
+    deployment = create_realtime_deployment(
+        Client(coordinator), HaruPipelineConfig(model_path="Haru-4B")
+    )
+    runtime = SessionRuntime(
+        "Haru-4B",
+        deployment.capabilities,
+        deployment.adapter_factory,
+        deployment.limits,
+    )
+    try:
+        async with asyncio.timeout(5), aclosing(runtime.outputs()) as outputs:
+            await runtime.update(
+                {"sglang": {"sampling": {"speak_first": True}}}, "initial_update"
+            )
+            assert isinstance((await anext(outputs)).event, Updated)
+            assert isinstance((await anext(outputs)).event, ResponseStarted)
+            assert isinstance((await anext(outputs)).event, AudioDelta)
+            transcript = (await anext(outputs)).event
+            assert isinstance(transcript, TextDelta) and transcript.text == text
+
+            await runtime.append(FRAME_PCM, 0, None, "next_input")
+            assert isinstance((await anext(outputs)).event, Accepted)
+            assert isinstance((await anext(outputs)).event, AudioDelta)
+    finally:
+        await runtime.close("test_finished")
+
+
 def test_a_session_request_always_carries_its_seed() -> None:
     pipeline_config = HaruPipelineConfig(model_path="Haru-4B")
     drawn = [
@@ -187,7 +226,7 @@ def test_a_session_request_always_carries_its_seed() -> None:
 
 
 def test_a_response_ends_once_haru_has_been_quiet_for_2_s_after_speaking() -> None:
-    """A call kept one response, so its text grew until the history limit closed the call."""
+    """A call kept one response, so nothing marked where one of Haru's turns ended."""
     haru_output = HaruOutput()
     speech_pcm = (10 * QUIET_FRAME_RMS).to_bytes(2, "little") * INPUT_FRAME_SAMPLES
     quiet_pcm = (QUIET_FRAME_RMS - 1).to_bytes(2, "little") * INPUT_FRAME_SAMPLES
