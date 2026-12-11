@@ -543,7 +543,7 @@ class AmphionLiveSessionState:
             pass
 
     def is_reply_speaking(self) -> bool:
-        """Return whether yield evaluation is active, matching B0 batched_engine.py."""
+        """Return whether the active reply can yield while speaking or generating text."""
         return (
             self.active_reply is not None
             and self.active_reply.reply_id not in self.yielded_reply_ids
@@ -2089,6 +2089,12 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
                 for token_id in raw_system_ids
             ):
                 raise ValueError("system_ids must be a list of integer token IDs")
+            elif not raw_system_ids:
+                raise ValueError("system_ids must not be empty")
+            elif any(
+                not 0 <= token_id < self.spec.vocab_size for token_id in raw_system_ids
+            ):
+                raise ValueError(f"system_ids must be in [0, {self.spec.vocab_size})")
             else:
                 system_ids = list(raw_system_ids)
         else:
@@ -2532,6 +2538,32 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             pass
         spec = self.spec
         payload_mapping = self.extract_payload_mapping(payload)
+        needs_system_prefill = state.position_count == 0
+        system_ids = list(state.system_ids) if needs_system_prefill else []
+        replay_users = state.pending_replay_users
+        replay_length = (
+            sum(int(tensor.shape[1]) for tensor in replay_users)
+            if replay_users is not None
+            else 0
+        )
+        insert_ids = [
+            token_id
+            for message_ids in state.pending_inserts
+            for token_id in message_ids
+        ]
+
+        new_position_count = len(system_ids) + replay_length + len(insert_ids) + 1
+        max_burst_tokens = len(self.layout.header_ids) + state.max_tool_tokens + 4
+        if (
+            state.position_count + new_position_count + max_burst_tokens
+            > self.context_length
+        ):
+            raise ValueError(
+                "AmphionLive Thinker session reached context limit "
+                f"{self.context_length}"
+            )
+        else:
+            pass
         raw_talker_speaking = payload_mapping.get("talker_speaking")
         if isinstance(raw_talker_speaking, bool):
             raw_talker_reply_id = payload_mapping.get("talker_speaking_reply_id")
@@ -2550,20 +2582,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         state.block_listening.append(is_listening)
         state.block_talking_over.append(is_talking_over)
 
-        needs_system_prefill = state.position_count == 0
-        system_ids = list(state.system_ids) if needs_system_prefill else []
-        replay_users = state.pending_replay_users
         state.pending_replay_users = None
-        replay_length = (
-            sum(int(tensor.shape[1]) for tensor in replay_users)
-            if replay_users is not None
-            else 0
-        )
-        insert_ids = [
-            token_id
-            for message_ids in state.pending_inserts
-            for token_id in message_ids
-        ]
         state.pending_inserts.clear()
 
         token_in = state.prev_token_id
@@ -2582,18 +2601,6 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         pending_barge_frames = state.pending_barge_frames
         state.pending_barge_frames = None
 
-        new_position_count = len(system_ids) + replay_length + len(insert_ids) + 1
-        max_burst_tokens = len(self.layout.header_ids) + state.max_tool_tokens + 4
-        if (
-            state.position_count + new_position_count + max_burst_tokens
-            > self.context_length
-        ):
-            raise ValueError(
-                "AmphionLive Thinker session reached context limit "
-                f"{self.context_length}"
-            )
-        else:
-            pass
         if state.position_count == 0:
             opening_token_ids = [self.placeholder_token_id] * new_position_count
         else:

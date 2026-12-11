@@ -1565,6 +1565,39 @@ def test_scheduler_stop_closes_open_sessions_and_shuts_down_worker() -> None:
     assert not backend.worker_thread.is_alive()
 
 
+def test_shutdown_rejects_open_and_warmup_while_worker_is_stopping() -> None:
+    """Commands submitted after shutdown began used to wait for a stopped worker."""
+    inner = SlowFakeSteppableBackend()
+    backend = AsyncTalkerBackend(inner)
+    release_shutdown = threading.Event()
+    errors: list[RuntimeError] = []
+
+    def submit_commands() -> None:
+        try:
+            backend.open_session("late", "default", None)
+        except RuntimeError as error:
+            errors.append(error)
+        try:
+            backend.warmup()
+        except RuntimeError as error:
+            errors.append(error)
+
+    with patch.object(inner, "shutdown", side_effect=release_shutdown.wait):
+        try:
+            with pytest.raises(TimeoutError):
+                backend.shutdown(timeout_seconds=0)
+            caller = threading.Thread(target=submit_commands, daemon=True)
+            caller.start()
+            caller.join(timeout=2)
+            assert not caller.is_alive()
+            assert len(errors) == 2
+            assert all("shutdown" in str(error) for error in errors)
+        finally:
+            release_shutdown.set()
+            backend.worker_thread.join(timeout=2)
+    backend.shutdown()
+
+
 def test_worker_shutdown_propagates_inner_error() -> None:
     inner = SlowFakeSteppableBackend()
     backend = AsyncTalkerBackend(inner)

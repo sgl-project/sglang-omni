@@ -104,6 +104,7 @@ from sglang_omni.scheduling.omni_scheduler import (
     PendingDecode,
 )
 from sglang_omni.scheduling.pd_scheduler import OmniPrefillScheduler
+from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
@@ -285,11 +286,13 @@ def test_route_session_input_records_authoritative_ar_bypass(
         request=OmniRequest(inputs={}),
         data={"input_done": True},
     )
+    adapter = ARSessionAdapter()
+    monkeypatch.setattr(adapter, "finish_input", Mock(return_value=eos_payload))
     bridge = SimpleNamespace(
         accept=Mock(return_value=unit),
         prepare_unit=Mock(return_value=bypass_generation),
         complete=Mock(),
-        adapter=SimpleNamespace(finish_input=Mock(return_value=eos_payload)),
+        adapter=adapter,
     )
     scheduler = object.__new__(OmniScheduler)
     scheduler.session_bridge = bridge

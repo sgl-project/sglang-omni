@@ -42,6 +42,7 @@ from sglang_omni.models.amphionlive.spec import (
     AmphionLiveSpec,
     DecodePresetSpec,
     FrontendContract,
+    ModelArchitectureType,
     SessionMode,
     SessionPromptLayout,
     ToolSchemaSpec,
@@ -50,6 +51,7 @@ from sglang_omni.models.amphionlive.spec import (
 )
 from sglang_omni.models.amphionlive.thinker import (
     DUPLEX_HEAD_WEIGHT_PREFIXES,
+    IDLE_PAUSE_QUIET_FRAMES,
     TALKER_SPEAKING_CONTROL_FORMAT,
     TALKER_SPEAKING_CONTROL_TYPE,
     ActiveReplyState,
@@ -78,6 +80,10 @@ from sglang_omni.proto.session import (
 )
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.sglang_backend.ar_session import (
+    ARSessionBridge,
+    BridgeSession,
+)
 from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fixtures.amphionlive_tokenizer import MinimalChatTokenizer
 
@@ -415,6 +421,100 @@ def test_session_state_yield_window_speech_gate_bias_window_and_barge_replay() -
     assert replayed is not None
     assert len(replayed) == 3
     assert [int(tensor[0, 0, 0].item()) for tensor in replayed] == [4, 5, 6]
+
+
+def make_session_adapter(
+    model_type: ModelArchitectureType = "qwen3",
+) -> AmphionLiveThinkerAdapter:
+    spec = replace(make_test_spec(), model_type=model_type)
+    tokenizer = MinimalChatTokenizer()
+    return AmphionLiveThinkerAdapter(
+        Mock(),
+        Mock(),
+        spec=spec,
+        layout=make_test_layout(tokenizer),
+        tokenizer=tokenizer,
+        context_length=1024,
+        default_idle_pause=True,
+    )
+
+
+@pytest.mark.parametrize("model_type", ["qwen3", "qwen3_5_text"])
+@pytest.mark.parametrize("system_ids", [[], [-1], [127, 128]])
+def test_open_rejects_invalid_system_prefix(
+    model_type: ModelArchitectureType, system_ids: list[int]
+) -> None:
+    adapter = make_session_adapter(model_type)
+    identity = SessionIdentity("invalid-prefix")
+    with pytest.raises(ValueError, match="system_ids"):
+        adapter.open(identity, OmniRequest(None, params={"system_ids": system_ids}))
+    assert identity not in adapter.states
+
+
+def test_route_paused_frame_and_end_active_reply_without_generation() -> None:
+    """Bypassed frames must advance VAD history and close the active reply on EOS."""
+    adapter = make_session_adapter()
+    identity = SessionIdentity("bypass")
+    adapter.open(identity, OmniRequest(None, params={"system_ids": [0, 127]}))
+    state = adapter.states[identity]
+    state.quiet_frames_since_reply = IDLE_PAUSE_QUIET_FRAMES
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.outbox = queue.Queue()
+    bridge = ARSessionBridge(scheduler, adapter)
+    scheduler.session_bridge = bridge
+    bridge.sessions[identity.id] = BridgeSession(session_identity=identity)
+
+    def route(chunk: TimedChunk, encoder_frame: torch.Tensor | None) -> StagePayload:
+        operation = SessionOperation("append", identity, ("thinker",), chunk)
+        request = OmniRequest(
+            None, metadata={SESSION_METADATA_KEY: operation.to_dict()}
+        )
+        payload = StagePayload(
+            str(chunk.seq), request, {"encoder_frame": encoder_frame, "eos": chunk.eos}
+        )
+        assert not scheduler.route_session_input(payload)
+        assert bridge.sessions[identity.id].unit is None
+        return scheduler.outbox.get_nowait().data
+
+    frame = route(
+        TimedChunk("audio", 0, 80, 0, b"pcm"), torch.zeros(adapter.spec.encoder_dim)
+    )
+    assert frame.data["frame_index"] == 0
+    assert frame.data["reply_finished"] is False
+    assert state.frame_index == 1
+    assert (state.block_listening, state.block_talking_over) == ([False], [False])
+
+    state.active_reply = ActiveReplyState(reply_id=7, start_frame=1, token_ids=[23])
+    eos = route(TimedChunk("audio", 80, 0, 1, b"", eos=True), None)
+    assert eos.data["eos"] and eos.data["reply_finished"]
+    assert eos.data["reply_id"] == 7
+    assert eos.data["reply_text"] == "t23"
+    assert eos.data["reply_done_reason"] == "session_end"
+    assert state.active_reply is None
+
+
+def test_context_refusal_preserves_pending_frame_inputs() -> None:
+    adapter = make_session_adapter()
+    identity = SessionIdentity("context-limit")
+    adapter.open(identity, OmniRequest(None, params={"system_ids": [1]}))
+    state = adapter.states[identity]
+    state.position_count = adapter.context_length
+    replay = [torch.zeros(1, 2, adapter.spec.hidden_size)]
+    state.pending_replay_users = replay
+    state.pending_barge_frames = replay
+    state.pending_inserts.append([23, 24])
+    state.prev_token_id = adapter.spec.im_start_token_id
+    payload = StagePayload(
+        "frame",
+        OmniRequest(None),
+        {"encoder_frame": torch.zeros(adapter.spec.encoder_dim)},
+    )
+    with pytest.raises(ValueError, match="context limit"):
+        adapter.build(identity, TimedChunk("audio", 0, 80, 0, b"pcm"), payload)
+    assert state.pending_replay_users is replay and state.pending_barge_frames is replay
+    assert state.pending_inserts == [[23, 24]]
+    assert not state.block_listening and not state.block_talking_over
+    assert not state.is_open
 
 
 def test_adapter_placeholder_avoids_bos_and_slices_fusion_suffix() -> None:

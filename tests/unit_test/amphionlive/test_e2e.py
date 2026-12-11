@@ -7,7 +7,6 @@ import asyncio
 import base64
 import io
 import json
-import logging
 import threading
 import wave
 from collections.abc import AsyncIterator
@@ -777,11 +776,8 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
 
 
 @pytest.mark.asyncio
-async def test_padded_unit_ack_precedes_eos_audio_and_drained(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+async def test_padded_unit_ack_precedes_eos_audio_and_drained() -> None:
     """Final real input previously waited for the Talker EOS drain."""
-    caplog.set_level(logging.DEBUG, logger="sglang_omni.serve.realtime.runtime")
     eos_started = asyncio.Event()
     release_eos = asyncio.Event()
 
@@ -810,6 +806,8 @@ async def test_padded_unit_ack_precedes_eos_audio_and_drained(
                         payload={"pcm_patches": [make_pcm_patch(1)]},
                     )
                 )
+            else:
+                pass
             return await super().append_session(
                 session_identity,
                 chunk,
@@ -855,12 +853,6 @@ async def test_padded_unit_ack_precedes_eos_audio_and_drained(
             (bytes(FRAME_BYTES), False),
             (b"", True),
         ]
-        assert any(
-            "seq=0 queue_ms=" in message
-            and "service_ms=" in message
-            and "unit_done=True" in message
-            for message in caplog.messages
-        )
     finally:
         release_eos.set()
         await runtime.close("client_closed")

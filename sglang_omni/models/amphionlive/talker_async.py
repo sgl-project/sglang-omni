@@ -147,7 +147,7 @@ class AsyncTalkerBackend:
         self.mailboxes: dict[str, AsyncSessionMailbox] = {}
         self.control_commands: list[AsyncControlCommand] = []
         self.worker_error: BaseException | None = None
-        self.is_stopped = False
+        self.shutdown_command: AsyncControlCommand | None = None
 
         self.worker_thread = threading.Thread(
             target=self.worker_loop,
@@ -156,11 +156,13 @@ class AsyncTalkerBackend:
         )
         self.worker_thread.start()
 
-    def raise_if_worker_failed_locked(self) -> None:
+    def require_running_worker_locked(self) -> None:
         if self.worker_error is not None:
             raise RuntimeError(
                 "AsyncTalkerBackend worker thread failed"
             ) from self.worker_error
+        elif self.shutdown_command is not None:
+            raise RuntimeError("Talker worker shutdown has started")
         else:
             pass
 
@@ -168,7 +170,7 @@ class AsyncTalkerBackend:
         """Run inner backend warmup on the dedicated worker thread and CUDA stream."""
         command = AsyncControlCommand(kind="warmup")
         with self.lock:
-            self.raise_if_worker_failed_locked()
+            self.require_running_worker_locked()
             self.control_commands.append(command)
             self.wakeup.notify_all()
         command.done_event.wait()
@@ -195,7 +197,7 @@ class AsyncTalkerBackend:
             voice_sample_pcm16=voice_sample_pcm16,
         )
         with self.lock:
-            self.raise_if_worker_failed_locked()
+            self.require_running_worker_locked()
             self.mailboxes[session_key] = AsyncSessionMailbox(session_key=session_key)
             self.control_commands.append(command)
             self.wakeup.notify_all()
@@ -238,7 +240,7 @@ class AsyncTalkerBackend:
                 self.abort_mailbox_locked(mailbox)
             else:
                 pass
-            if self.is_stopped or self.worker_error is not None:
+            if self.shutdown_command is not None or self.worker_error is not None:
                 self.mailboxes.pop(session_key, None)
                 return
             else:
@@ -264,15 +266,15 @@ class AsyncTalkerBackend:
                 return mailbox.cached_usage_bytes
 
     def shutdown(self, timeout_seconds: float = 5.0) -> None:
-        command = AsyncControlCommand(kind="shutdown")
         with self.lock:
-            if self.is_stopped:
-                self.raise_if_worker_failed_locked()
-                return
+            if self.shutdown_command is None:
+                self.require_running_worker_locked()
+                self.shutdown_command = AsyncControlCommand(kind="shutdown")
+                self.control_commands.append(self.shutdown_command)
+                self.wakeup.notify_all()
             else:
                 pass
-            self.control_commands.append(command)
-            self.wakeup.notify_all()
+            command = self.shutdown_command
         if not command.done_event.wait(timeout=timeout_seconds):
             raise TimeoutError("Talker worker shutdown timed out")
         else:
@@ -339,7 +341,7 @@ class AsyncTalkerBackend:
         eos_wait_mailboxes: list[tuple[int, AsyncSessionMailbox]] = []
 
         with self.lock:
-            self.raise_if_worker_failed_locked()
+            self.require_running_worker_locked()
             for session_index, (session_key, frame_input) in enumerate(batch):
                 mailbox = self.mailboxes[session_key]
                 mailbox.latest_frame_index = max(
@@ -444,7 +446,7 @@ class AsyncTalkerBackend:
                 outputs[session_index].talker_speaking = False
         elif eos_wait_mailboxes:
             with self.lock:
-                self.raise_if_worker_failed_locked()
+                self.require_running_worker_locked()
                 for session_index, mailbox in eos_wait_mailboxes:
                     if outputs[session_index].reply_done_reason == "eos_drain_timeout":
                         continue
@@ -503,7 +505,6 @@ class AsyncTalkerBackend:
             logger.exception("AsyncTalkerBackend worker thread crashed")
             with self.lock:
                 self.worker_error = exc
-                self.is_stopped = True
                 for command in self.control_commands:
                     command.error = exc
                     command.done_event.set()
@@ -522,7 +523,8 @@ class AsyncTalkerBackend:
                     command.error = exc
                 finally:
                     with self.lock:
-                        self.is_stopped = True
+                        for mailbox in self.mailboxes.values():
+                            mailbox.eos_drain_done.set()
                     command.done_event.set()
                 return True
             elif command.kind == "open":

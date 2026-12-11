@@ -160,7 +160,7 @@ class SemanticEncoderDecodeStep(nn.Module):
         rotary_cos: torch.Tensor,
         rotary_sin: torch.Tensor,
         promote_positions: torch.Tensor | None = None,
-    ):
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         encoder = self.encoder
         raw = latent_patch.transpose(1, 2)
         projection = encoder.ds_proj
@@ -518,7 +518,6 @@ class DotsTtsAcousticTail:
         self.graph_replays: Counter[str] = Counter()
         self.graph_misses: Counter[str] = Counter()
         self.tail_steps = 0
-        self.dit_contiguous_view_steps = 0
         if optimize and device.type == "cuda":
             self.capture_cuda_graphs()
         else:
@@ -1006,10 +1005,6 @@ class DotsTtsAcousticTail:
         graph = self.select_graph(
             self.dit_graphs, len(slots), capacity, start_slot == 0
         )
-        if start_slot is not None and (graph is None or start_slot == 0):
-            self.dit_contiguous_view_steps += spec.nfe
-        else:
-            pass
         if graph is None:
             self.graph_misses[spec.mode] += 1
             latent = self.sample_patches_core(
