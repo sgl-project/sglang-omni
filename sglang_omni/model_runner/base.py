@@ -18,6 +18,7 @@ import torch
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 from sglang.srt.utils import async_h2d, is_pin_memory_available
 
+from sglang_omni.model_runner import shared_prefix_decode
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.prefill_inputs import (
     clear_omni_prefill_inputs,
@@ -217,6 +218,9 @@ class ModelRunner(Generic[RequestDataInput]):
         self.device = current_platform.get_device(tp_worker.gpu_id)
         self.model = tp_worker.model_runner.model
         self.execution_bridge: SGLangExecutionBridge | None = None
+        self.shared_prefix_decode = shared_prefix_decode.attach(
+            tp_worker.model_runner
+        )
 
         # Async decode (one-step lookahead). Inert unless ``_async_enabled`` is set.
         self.async_enabled: bool = False
@@ -708,6 +712,11 @@ class ModelRunner(Generic[RequestDataInput]):
                     requests,
                     is_lookahead=is_lookahead,
                 )
+                shared_prefix = getattr(self, "shared_prefix_decode", None)
+                if shared_prefix is not None:
+                    shared_prefix.before_decode(schedule_batch.reqs)
+                else:
+                    pass
                 batch_result = self.custom_decode_forward(
                     forward_batch, schedule_batch, requests
                 )
