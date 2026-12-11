@@ -9,7 +9,10 @@ same on an accelerator-less host.
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,7 +37,23 @@ from sglang_omni.utils.gpu_compat import (
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 
 DEFAULT_TORCHINDUCTOR_CACHE_DIRECTORY = str(
-    Path.home() / ".cache" / "sglang-omni" / "torchinductor"
+    Path.home() / ".cache" / "sglang" / "inductor"
+)
+STRIPPED_CACHE_ENV_KEYS = (
+    "XDG_CACHE_HOME",
+    "SGLANG_CACHE_DIR",
+    "SGLANG_JIT_CACHE_DIR",
+    "TRITON_CACHE_DIR",
+    "TORCHINDUCTOR_CACHE_DIR",
+    "FLASHINFER_WORKSPACE_BASE",
+    "CUDA_CACHE_PATH",
+    "TILELANG_CACHE_DIR",
+)
+CLI_COMPILE_CACHE_PROBE = (
+    "import json, os, sglang_omni.cli; "
+    "print(json.dumps({key: os.environ.get(key) for key in "
+    "('SGLANG_CACHE_DIR', 'SGLANG_JIT_CACHE_DIR', 'TRITON_CACHE_DIR', "
+    "'TORCHINDUCTOR_CACHE_DIR', 'FLASHINFER_WORKSPACE_BASE')}))"
 )
 
 
@@ -42,7 +61,11 @@ DEFAULT_TORCHINDUCTOR_CACHE_DIRECTORY = str(
 def isolate_torch_compile_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """CI exports the compile default, and the builder writes the cache directory."""
     monkeypatch.delenv("SGLANG_OMNI_TORCH_COMPILE_DEFAULT", raising=False)
+    monkeypatch.delenv("SGLANG_CACHE_DIR", raising=False)
+    monkeypatch.delenv("SGLANG_JIT_CACHE_DIR", raising=False)
+    monkeypatch.delenv("TRITON_CACHE_DIR", raising=False)
     monkeypatch.delenv("TORCHINDUCTOR_CACHE_DIR", raising=False)
+    monkeypatch.delenv("FLASHINFER_WORKSPACE_BASE", raising=False)
 
 
 def test_builder_record_is_resolved_with_the_cuda_graph_config_declared(
@@ -198,3 +221,90 @@ def test_gpu_compat_env_defaults_keep_set_flashinfer_arch(
     env = {"FLASHINFER_USE_CUDA_NORM": "0", "FLASHINFER_CUDA_ARCH_LIST": "12.0f"}
 
     assert get_gpu_compat_env_defaults(env) == {}
+
+
+def test_gpu_compat_env_defaults_derive_sibling_caches_from_sglang_cache_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "unused_home"))
+    mounted_root = str(tmp_path / "mounted_cache")
+    env = {
+        "FLASHINFER_USE_CUDA_NORM": "0",
+        "FLASHINFER_CUDA_ARCH_LIST": "9.0a",
+        "SGLANG_CACHE_DIR": mounted_root,
+    }
+
+    apply_gpu_compat_env_defaults(env)
+
+    assert env["SGLANG_CACHE_DIR"] == mounted_root
+    assert env["SGLANG_JIT_CACHE_DIR"] == str(Path(mounted_root) / "jit")
+    assert env["TRITON_CACHE_DIR"] == str(Path(mounted_root) / "triton")
+    assert env["TORCHINDUCTOR_CACHE_DIR"] == str(Path(mounted_root) / "inductor")
+    assert env["FLASHINFER_WORKSPACE_BASE"] == mounted_root
+
+
+def test_gpu_compat_env_defaults_preserve_explicit_compile_cache_overrides() -> None:
+    explicit_env = {
+        "FLASHINFER_USE_CUDA_NORM": "0",
+        "FLASHINFER_CUDA_ARCH_LIST": "9.0a",
+        "SGLANG_CACHE_DIR": "/custom/sglang",
+        "SGLANG_JIT_CACHE_DIR": "/explicit/jit",
+        "TRITON_CACHE_DIR": "/explicit/triton",
+        "TORCHINDUCTOR_CACHE_DIR": "/explicit/inductor",
+        "FLASHINFER_WORKSPACE_BASE": "/explicit/fi",
+    }
+
+    apply_gpu_compat_env_defaults(explicit_env)
+
+    assert explicit_env["SGLANG_CACHE_DIR"] == "/custom/sglang"
+    assert explicit_env["SGLANG_JIT_CACHE_DIR"] == "/explicit/jit"
+    assert explicit_env["TRITON_CACHE_DIR"] == "/explicit/triton"
+    assert explicit_env["TORCHINDUCTOR_CACHE_DIR"] == "/explicit/inductor"
+    assert explicit_env["FLASHINFER_WORKSPACE_BASE"] == "/explicit/fi"
+
+
+@pytest.mark.parametrize("use_mounted_root", [False, True])
+def test_cli_import_pins_compile_cache_env_defaults_before_sglang_redirect(
+    tmp_path: Path, use_mounted_root: bool
+) -> None:
+    child_env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in STRIPPED_CACHE_ENV_KEYS
+    }
+    home_directory = tmp_path / "home"
+    child_env["HOME"] = str(home_directory)
+    if use_mounted_root:
+        mounted_root = tmp_path / "mounted_cache"
+        child_env["SGLANG_CACHE_DIR"] = str(mounted_root)
+        expected_root = mounted_root
+        expected_sglang_cache_dir: str | None = str(mounted_root)
+    else:
+        expected_root = home_directory / ".cache" / "sglang"
+        expected_sglang_cache_dir = None
+
+    completed = subprocess.run(
+        [sys.executable, "-c", CLI_COMPILE_CACHE_PROBE],
+        env=child_env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    resolved = json.loads(completed.stdout)
+
+    assert (
+        resolved["SGLANG_CACHE_DIR"] == expected_sglang_cache_dir
+    ), f"unexpected SGLANG_CACHE_DIR: {resolved}"
+    assert resolved["SGLANG_JIT_CACHE_DIR"] == str(
+        expected_root / "jit"
+    ), f"unexpected SGLANG_JIT_CACHE_DIR: {resolved}"
+    assert resolved["TRITON_CACHE_DIR"] == str(
+        expected_root / "triton"
+    ), f"unexpected TRITON_CACHE_DIR: {resolved}"
+    assert resolved["TORCHINDUCTOR_CACHE_DIR"] == str(
+        expected_root / "inductor"
+    ), f"unexpected TORCHINDUCTOR_CACHE_DIR: {resolved}"
+    assert resolved["FLASHINFER_WORKSPACE_BASE"] == str(
+        expected_root
+    ), f"unexpected FLASHINFER_WORKSPACE_BASE: {resolved}"
