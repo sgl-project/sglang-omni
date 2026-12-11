@@ -161,6 +161,10 @@ type remoteState struct {
 	provDlg   providerDialog
 	chatgpt   *codexauth.Session // remote_chatgpt.go
 	chatLogin chatgptLogin
+	// modelDiscoveryGen numbers listModels calls across dialogs, so a
+	// completion queued by an earlier dialog can never match the open
+	// dialog's generation.
+	modelDiscoveryGen int
 	// Input-keyed display caches keep repeated build passes from cloning
 	// provider catalogs and reconstructing every DTO.
 	pageCache  remoteViewCacheEntry
