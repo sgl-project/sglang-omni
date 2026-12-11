@@ -28,6 +28,7 @@ from sglang_omni.models.nemotron_transcribe.fp8_linear import (
     Fp8Linear,
     attach_fp8_linears,
 )
+from sglang_omni.models.nemotron_transcribe.hf_config import NemotronTranscribeConfig
 from sglang_omni.models.nemotron_transcribe.mtp_draft import NemotronTranscribeMTPDraft
 from sglang_omni.models.nemotron_transcribe.speech_transformer import (
     SpeechTransformerEncoder,
@@ -77,6 +78,54 @@ def test_decoder_defaults_keep_cuda_graphs_and_disable_compilation() -> None:
     defaults = make_builder().generation_defaults(dtype="bfloat16")
     assert defaults["enable_torch_compile"] is False
     assert defaults["disable_radix_cache"] is True
+
+
+@pytest.mark.parametrize(
+    ("device", "requested", "checkpoint_quantization", "sidecar", "expected_backend"),
+    [
+        ("npu:0", {}, {}, None, "ascend"),
+        ("npu:0", {"moe_runner_backend": "auto"}, {}, None, "ascend"),
+        ("npu:0", {"moe_runner_backend": "triton"}, {}, None, "triton"),
+        ("npu:0", {"quantization": "modelslim"}, {}, None, None),
+        ("npu:0", {}, {"quantization_config": {"quant_method": "fp8"}}, None, None),
+        (
+            "npu:0",
+            {},
+            {"compression_config": {"quant_method": "compressed-tensors"}},
+            None,
+            None,
+        ),
+        ("npu:0", {}, {}, "hf_quant_config.json", None),
+        ("npu:0", {}, {}, "quant_model_description.json", None),
+        ("npu:0", {"dtype": "float16"}, {}, None, None),
+        ("npu:0", {"moe_a2a_backend": "ascend_ops"}, {}, None, None),
+        ("npu:0", {"speculative_algorithm": "NEXTN"}, {}, None, None),
+        ("cuda:0", {}, {}, None, None),
+        (None, {}, {}, None, None),
+    ],
+)
+def test_ascend_bf16_moe_default_is_scoped_to_unquantized_decoding(
+    tmp_path: Path,
+    device: str | None,
+    requested: dict[str, str],
+    checkpoint_quantization: dict[str, dict[str, str]],
+    sidecar: str | None,
+    expected_backend: str | None,
+) -> None:
+    builder = make_builder()
+    builder.device = device
+    builder.hf_config = NemotronTranscribeConfig(**checkpoint_quantization)
+    builder.checkpoint_dir = str(tmp_path)
+    if sidecar is not None:
+        (tmp_path / sidecar).write_text("{}")
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides=requested,
+    )
+
+    builder.adjust_overrides(overrides)
+
+    assert overrides.get("moe_runner_backend") == expected_backend
 
 
 def test_engine_revision_selects_the_checkpoint_snapshot(
