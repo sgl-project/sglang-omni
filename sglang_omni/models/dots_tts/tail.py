@@ -28,7 +28,7 @@ from dots_tts.modules.backbone.layers import RotaryEmbedding, rotate_half
 logger = logging.getLogger(__name__)
 
 _TAIL_SDPA_BACKENDS = [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
-_GRAPH_BATCH_BUCKETS = (8, 16)
+_GRAPH_BATCH_BUCKETS = (1, 2, 4, 8, 16)
 _GRAPH_CONTEXT_PATCH_BUCKETS = (16, 32, 64, 128)
 _TAIL_STEP_LOG_INTERVAL = 50
 
@@ -292,7 +292,6 @@ def estimate_acoustic_pool_bytes(
     nfe = int(spec.nfe)
     dit_tokens = int(spec.dit_cache_tokens) + int(spec.unit_len)
     dit_query = 2 * int(spec.unit_len)
-    dit_scratch_tokens = int(spec.dit_cache_tokens) + dit_query
     encoder_tokens = int(spec.patch_capacity) * int(encoder_block)
 
     dit_rows = slots * spec.branch_count
@@ -320,7 +319,7 @@ def estimate_acoustic_pool_bytes(
         * int(dit_layers)
         * dit_rows
         * int(dit_heads)
-        * dit_scratch_tokens
+        * dit_tokens
         * int(dit_head_dim)
         * elem
     )
@@ -329,16 +328,16 @@ def estimate_acoustic_pool_bytes(
         * int(encoder_layers)
         * slots
         * int(encoder_heads)
-        * (encoder_tokens + int(encoder_block))
+        * encoder_tokens
         * int(encoder_head_dim)
         * elem
     )
-    dit_mask = dit_rows * 1 * dit_query * dit_scratch_tokens * bool_elem
+    dit_mask = dit_rows * 1 * dit_query * dit_tokens * bool_elem
     encoder_mask = (
         slots
         * 1
         * int(encoder_block)
-        * (encoder_tokens + int(encoder_block))
+        * encoder_tokens
         * bool_elem
     )
     window = (
@@ -513,7 +512,7 @@ class DotsTtsAcousticTail:
         self.encoder_seq_len = [0] * spec.num_slots
         self.generators: list[torch.Generator | None] = [None] * spec.num_slots
         self.free_slots = list(reversed(range(spec.num_slots)))
-        self.meanflow_graphs: dict[tuple[int, int], CapturedTailGraph] = {}
+        self.dit_graphs: dict[tuple[int, int], CapturedTailGraph] = {}
         self.encoder_graphs: dict[tuple[int, int], CapturedTailGraph] = {}
         self.graph_pool: tuple[int, int] | None = None
         self.capture_stream: torch.cuda.Stream | None = None
@@ -631,12 +630,12 @@ class DotsTtsAcousticTail:
             self.dit_layers,
             dit_rows,
             self.dit_heads,
-            spec.dit_cache_tokens + dit_query,
+            spec.dit_cache_tokens + spec.unit_len,
             self.dit_head_dim,
         )
         self.dit_scratch_v = torch.zeros_like(self.dit_scratch_k)
         self.dit_mask = torch.zeros(
-            (dit_rows, 1, dit_query, spec.dit_cache_tokens + dit_query),
+            (dit_rows, 1, dit_query, spec.dit_cache_tokens + spec.unit_len),
             device=self.device,
             dtype=torch.bool,
         )
@@ -645,7 +644,7 @@ class DotsTtsAcousticTail:
             self.encoder_layers,
             spec.num_slots,
             self.encoder_heads,
-            encoder_tokens + self.encoder_block,
+            encoder_tokens,
             self.encoder_head_dim,
         )
         self.encoder_scratch_v = torch.zeros_like(self.encoder_scratch_k)
@@ -654,7 +653,7 @@ class DotsTtsAcousticTail:
                 spec.num_slots,
                 1,
                 self.encoder_block,
-                encoder_tokens + self.encoder_block,
+                encoder_tokens,
             ),
             device=self.device,
             dtype=torch.bool,
@@ -700,7 +699,7 @@ class DotsTtsAcousticTail:
 
     @property
     def has_captured_graphs(self) -> bool:
-        return bool(self.meanflow_graphs or self.encoder_graphs)
+        return bool(self.dit_graphs or self.encoder_graphs)
 
     def log_graph_counters(self) -> None:
         self._log_graph_counters(logging.INFO)
@@ -715,15 +714,21 @@ class DotsTtsAcousticTail:
             pass
         logger.log(
             level,
-            "dots.tts tail graph counters: steps=%d meanflow_replays=%d "
-            "meanflow_misses=%d semantic_encoder_replays=%d "
+            "dots.tts tail graph counters: steps=%d %s_replays=%d "
+            "%s_misses=%d semantic_encoder_replays=%d "
             "semantic_encoder_misses=%d",
             self.tail_steps,
-            self.graph_replays["meanflow"],
-            self.graph_misses["meanflow"],
+            self.spec.mode,
+            self.graph_replays[self.spec.mode],
+            self.spec.mode,
+            self.graph_misses[self.spec.mode],
             self.graph_replays["semantic_encoder"],
             self.graph_misses["semantic_encoder"],
         )
+
+    @property
+    def meanflow_graphs(self) -> dict[tuple[int, int], CapturedTailGraph]:
+        return self.dit_graphs
 
     def note_decode_cycle(self) -> None:
         # note (db-ol): one cycle is one batched sample and encode round, so
@@ -1031,7 +1036,7 @@ class DotsTtsAcousticTail:
             work_slots = slot_index
             work_persistent = persistent_index
             work_noise = noise
-        graph = self.select_graph(self.meanflow_graphs, len(slots), capacity)
+        graph = self.select_graph(self.dit_graphs, len(slots), capacity)
         if graph is None:
             self.graph_misses[spec.mode] += 1
             latent = self.sample_patches_core(
@@ -1046,11 +1051,18 @@ class DotsTtsAcousticTail:
             graph.inputs["slots"].copy_(work_slots)
             graph.inputs["starts"].copy_(work_persistent)
             graph.inputs["noise"].copy_(work_noise)
+            if "guidance_scales" in graph.inputs:
+                graph.inputs["guidance_scales"].copy_(guidance_scales)
+            else:
+                pass
             graph.graph.replay()
             latent = graph.output.clone()
-            self.graph_replays["meanflow"] += 1
-            if self.graph_replays["meanflow"] == 1:
-                logger.info("dots.tts batched MeanFlow CUDA graph replay is active")
+            self.graph_replays[spec.mode] += 1
+            if self.graph_replays[spec.mode] == 1:
+                logger.info(
+                    "dots.tts batched %s CUDA graph replay is active",
+                    spec.mode,
+                )
             else:
                 pass
         if direct_kv:
@@ -1356,12 +1368,26 @@ class DotsTtsAcousticTail:
         batch_buckets = tuple(
             batch for batch in _GRAPH_BATCH_BUCKETS if batch <= self.spec.num_slots
         )
-        context_buckets = tuple(
+        encoder_context_buckets = tuple(
             patches
             for patches in _GRAPH_CONTEXT_PATCH_BUCKETS
             if patches < self.spec.patch_capacity
         )
-        if not batch_buckets or not context_buckets:
+        max_cached_patches = self.spec.dit_cache_tokens // self.spec.unit_len - 1
+        dit_context_buckets = {
+            patches
+            for patches in encoder_context_buckets
+            if patches <= max_cached_patches
+        }
+        if (
+            self.spec.dit_patch_capacity is not None
+            and 0 < max_cached_patches < max(_GRAPH_CONTEXT_PATCH_BUCKETS)
+            and max_cached_patches < self.spec.patch_capacity
+        ):
+            dit_context_buckets.add(max_cached_patches)
+        else:
+            pass
+        if not batch_buckets or not (dit_context_buckets or encoder_context_buckets):
             return
         else:
             pass
@@ -1372,20 +1398,14 @@ class DotsTtsAcousticTail:
         self.graph_pool = torch.cuda.graph_pool_handle()
         with torch.cuda.stream(self.capture_stream):
             for batch_size in reversed(batch_buckets):
-                for patches in reversed(context_buckets):
-                    if (
-                        self.spec.mode == "meanflow"
-                        and (patches + 1) * self.spec.unit_len
-                        <= self.spec.dit_cache_tokens
-                    ):
-                        self.capture_graph(
-                            self.meanflow_graphs,
-                            batch_size,
-                            patches * self.spec.unit_len,
-                            kind="meanflow",
-                        )
-                    else:
-                        pass
+                for patches in sorted(dit_context_buckets, reverse=True):
+                    self.capture_graph(
+                        self.dit_graphs,
+                        batch_size,
+                        patches * self.spec.unit_len,
+                        kind="dit",
+                    )
+                for patches in reversed(encoder_context_buckets):
                     self.capture_graph(
                         self.encoder_graphs,
                         batch_size,
@@ -1395,12 +1415,15 @@ class DotsTtsAcousticTail:
         current_stream.wait_stream(self.capture_stream)
         torch.cuda.synchronize(self.device)
         logger.info(
-            "dots.tts acoustic-tail CUDA graphs: meanflow=%d semantic_encoder=%d "
-            "batch_buckets=%s context_patch_buckets=%s",
-            len(self.meanflow_graphs),
+            "dots.tts acoustic-tail CUDA graphs: %s=%d semantic_encoder=%d "
+            "batch_buckets=%s dit_context_patch_buckets=%s "
+            "encoder_context_patch_buckets=%s",
+            self.spec.mode,
+            len(self.dit_graphs),
             len(self.encoder_graphs),
             batch_buckets,
-            context_buckets,
+            sorted(dit_context_buckets),
+            encoder_context_buckets,
         )
 
     def capture_graph(
@@ -1409,45 +1432,46 @@ class DotsTtsAcousticTail:
         batch_size: int,
         capacity: int,
         *,
-        kind: str,
+        kind: Literal["dit", "semantic_encoder"],
     ) -> None:
         key = (batch_size, capacity)
-        slots = torch.arange(batch_size, device=self.device, dtype=torch.long)
-        starts = torch.full(
-            (batch_size,), capacity, device=self.device, dtype=torch.long
+        slots = (
+            self.branch_indices(list(range(batch_size)))
+            if kind == "dit"
+            else torch.arange(batch_size, device=self.device, dtype=torch.long)
         )
-        if kind == "meanflow":
-            inputs = {
-                "slots": slots,
-                "starts": starts,
-                "noise": torch.zeros(
-                    batch_size,
-                    self.spec.latent_patch_size,
-                    self.spec.latent_dim,
-                    device=self.device,
-                    dtype=self.dtype,
-                ),
-            }
-            run = lambda: self.sample_patches_core(
+        starts = torch.full(
+            (int(slots.numel()),), capacity, device=self.device, dtype=torch.long
+        )
+        latent = torch.zeros(
+            batch_size,
+            self.spec.latent_patch_size,
+            self.spec.latent_dim,
+            device=self.device,
+            dtype=self.dtype,
+        )
+        inputs: dict[str, torch.Tensor] = {"slots": slots, "starts": starts}
+        if kind == "dit":
+            inputs["noise"] = latent
+            if self.spec.mode == "flow_matching":
+                inputs["guidance_scales"] = torch.full(
+                    (batch_size,), self.spec.guidance_scale, device=self.device, dtype=self.dtype
+                )
+            else:
+                pass
+            run = partial(
+                self.sample_patches_core,
                 inputs["slots"],
                 inputs["starts"],
                 capacity,
                 inputs["noise"],
-                direct_kv=batch_size == self.spec.num_slots,
+                guidance_scales=inputs.get("guidance_scales"),
+                direct_kv=self.spec.mode == "meanflow" and batch_size == self.spec.num_slots,
             )
         else:
-            inputs = {
-                "slots": slots,
-                "starts": starts,
-                "latent": torch.zeros(
-                    batch_size,
-                    self.spec.latent_patch_size,
-                    self.spec.latent_dim,
-                    device=self.device,
-                    dtype=self.dtype,
-                ),
-            }
-            run = lambda: self.encode_feedback_core(
+            inputs["latent"] = latent
+            run = partial(
+                self.encode_feedback_core,
                 inputs["slots"],
                 inputs["starts"],
                 capacity,
@@ -1480,10 +1504,10 @@ class DotsTtsAcousticTail:
 
     @property
     def backend(self) -> str:
-        if self.meanflow_graphs and self.encoder_graphs:
+        if self.dit_graphs and self.encoder_graphs:
             return (
                 "CUDA graph batched tail with eager fallback "
-                f"(meanflow={len(self.meanflow_graphs)}, "
+                f"({self.spec.mode}={len(self.dit_graphs)}, "
                 f"semantic_encoder={len(self.encoder_graphs)})"
             )
         else:

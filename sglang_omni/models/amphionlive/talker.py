@@ -100,7 +100,7 @@ MIN_ENGINE_TOTAL_TOKENS = 4096
 STANDALONE_ENGINE_MEM_FRACTION = 0.30
 ENGINE_TOKENS_PER_PATCH = 2
 ENGINE_TOKEN_HEADROOM = 128
-VOCODER_CUDA_GRAPH_BATCH_SIZES = (1, 2, 4, 8)
+VOCODER_CUDA_GRAPH_BATCH_SIZES = (1, 2, 3, 4, 8)
 ENGINE_UNIT_TIMEOUT_SECONDS = 120.0
 ENGINE_IDLE_SLEEP_SECONDS = 0.001
 FLASH_CLAUSE_BOUNDARY = re.compile(r"[.!?,;:\u3002\uff01\uff1f\uff0c\uff1b\uff1a\n]")
@@ -1145,7 +1145,7 @@ class NativeDotsTalkerBackend:
                 step_output.micro_timings.get("vocoder_ms", 0.0) + vocoder_ms
             )
             if not plan.is_preroll and waveform.numel() > 0:
-                trimmed = turn.lead_trimmer.trim(waveform.reshape(-1))
+                trimmed = turn.lead_trimmer.trim(waveform.reshape(-1).cpu())
                 if trimmed is not None and trimmed.numel() > 0:
                     if turn.needs_reply_gap:
                         gap_wave = torch.zeros(
