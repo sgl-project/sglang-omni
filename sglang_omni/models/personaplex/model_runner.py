@@ -215,24 +215,30 @@ class PersonaPlexModelRunner(ModelRunner):
                 position - timeline.num_prompt_positions
             ]
 
-    def prefill_rows(self, data: SGLangARRequestData) -> torch.Tensor:
+    def prefill_rows(self, data: SGLangARRequestData, start: int = 0) -> torch.Tensor:
         timeline = self.request_timeline(data)
         model = self.model
-        tokens = timeline.prefill_tokens.to(self.model_device)
+        tokens = timeline.prefill_tokens[start:].to(self.model_device)
         dtype = model.fusion_buffer.dtype
-        if not timeline.prefill_embedding_positions:
+        stored_positions = [
+            position - start
+            for position in timeline.prefill_embedding_positions
+            if position >= start
+        ]
+        if not stored_positions:
             return model.embed_rows(tokens).to(dtype)
         else:
             pass
+        first_stored = len(timeline.prefill_embedding_positions) - len(stored_positions)
         stored = torch.as_tensor(
-            timeline.prefill_embeddings, device=self.model_device
+            timeline.prefill_embeddings[first_stored:], device=self.model_device
         ).to(dtype)
         known = torch.ones(tokens.shape[0], dtype=torch.bool, device=self.model_device)
-        known[timeline.prefill_embedding_positions] = False
+        known[stored_positions] = False
         rows = torch.empty(
             tokens.shape[0], stored.shape[1], dtype=dtype, device=self.model_device
         )
-        rows[timeline.prefill_embedding_positions] = stored
+        rows[stored_positions] = stored
         rows[known] = model.embed_rows(tokens[known]).to(dtype)
         return rows
 
@@ -416,7 +422,7 @@ class PersonaPlexModelRunner(ModelRunner):
         end = num_origin + len(req.output_ids)
         pieces = []
         if start < num_prompt:
-            pieces.append(self.prefill_rows(data)[start:])
+            pieces.append(self.prefill_rows(data, start))
         else:
             pass
         first = max(start, num_prompt)
@@ -515,16 +521,18 @@ class PersonaPlexModelRunner(ModelRunner):
             live_embeds = model.embed_rows(rows).to(model.fusion_buffer.dtype)
         else:
             live_embeds = None
-        if len(live_pieces) == len(pieces) and self.live_rows_as_decode:
-            model.fusion_buffer[: len(pieces)] = live_embeds
+        if len(live_pieces) == len(pieces):
+            input_embeds = live_embeds
+        else:
+            for row, index in enumerate(live_pieces):
+                pieces[index] = live_embeds[row : row + 1]
+            input_embeds = torch.cat(pieces, dim=0)
+        # Note (Junnan Li): A first unit whose prompt is cached up to its last row
+        # lacks one row, as a live row does, so it joins the decode step too.
+        if self.live_rows_as_decode and input_embeds.shape[0] == len(pieces):
+            model.fusion_buffer[: len(pieces)] = input_embeds
             forward_batch.forward_mode = ForwardMode.DECODE
         else:
-            if len(live_pieces) == len(pieces):
-                input_embeds = live_embeds
-            else:
-                for row, index in enumerate(live_pieces):
-                    pieces[index] = live_embeds[row : row + 1]
-                input_embeds = torch.cat(pieces, dim=0)
             attach_omni_prefill_inputs(
                 forward_batch,
                 OmniPrefillInputs(

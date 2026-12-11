@@ -291,7 +291,13 @@ class PersonaPlexSessionEngineBuilder(PersonaPlexEngineBuilder):
         return {
             **super().generation_defaults(dtype=dtype),
             "enable_streaming_session": True,
+            # Note (Junnan Li): A session's request is keyed by its prompt's digest, so
+            # the radix tree shares a prompt's KV only between identical prompts.
+            "disable_radix_cache": False,
         }
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        del server_args
 
     def extra_scheduler_kwargs(self) -> dict[str, PersonaPlexSessionAdapter | bool]:
         # Note (wilsonzheng0327): The shim config's vocabulary is TEXT_CARD.

@@ -140,6 +140,7 @@ def prompt_preparer(
             else:
                 pass
             state.voice_frames = prompt.frames
+            state.voice_key = prompt.key
             state.voice_embeddings = prompt.embeddings
             state.voice_tail_codes = prompt.tail_codes
             state.voice_waveform = prompt.waveform

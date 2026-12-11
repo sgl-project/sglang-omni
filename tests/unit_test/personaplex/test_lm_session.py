@@ -9,7 +9,11 @@ import torch
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.models.personaplex.architecture import TEXT_MARKER_IDS
-from sglang_omni.models.personaplex.lm_session import PersonaPlexSessionAdapter
+from sglang_omni.models.personaplex.lm_session import (
+    PROMPT_KEY_PREFIX,
+    PersonaPlexSessionAdapter,
+    prompt_key,
+)
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.request_builders import (
     apply_lm_result,
@@ -277,3 +281,33 @@ def test_interleaved_histories_and_reopened_call_own_their_storage():
     )
     assert new_history.model_inputs["decode_feedback"].launched_frames == 2
     assert adapter.states[other_call].history is second_history
+
+
+def test_identical_prompts_share_a_key_and_any_difference_splits_it():
+    base = PersonaPlexState(text_prompt_ids=PROMPT_IDS, voice_frames=3, voice_key="v")
+    same = PersonaPlexState(text_prompt_ids=PROMPT_IDS, voice_frames=3, voice_key="v")
+    assert prompt_key(base) == prompt_key(same)
+    assert prompt_key(base).startswith(PROMPT_KEY_PREFIX)
+    others = [
+        PersonaPlexState(text_prompt_ids=[11, 12], voice_frames=3, voice_key="v"),
+        PersonaPlexState(text_prompt_ids=PROMPT_IDS, voice_frames=4, voice_key="v"),
+        PersonaPlexState(text_prompt_ids=PROMPT_IDS, voice_frames=3, voice_key="w"),
+        PersonaPlexState(
+            text_prompt_ids=PROMPT_IDS,
+            voice_frames=3,
+            voice_key="v",
+            voice_codes=torch.zeros(3, 8, dtype=torch.long),
+        ),
+    ]
+    assert len({prompt_key(state) for state in [base, *others]}) == 5
+
+
+def test_a_session_request_offers_only_its_prompt_to_the_radix_tree():
+    req = CallDriver(open_adapter()).build(caller_codes(1)).data.req
+    assert req.extra_key == prompt_key(PersonaPlexState(text_prompt_ids=PROMPT_IDS))
+    assert (
+        req._omni_prompt_cache_key == req.extra_key
+    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    assert (
+        req._omni_prompt_only_radix is True
+    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
