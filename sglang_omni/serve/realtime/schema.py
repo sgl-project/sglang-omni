@@ -14,7 +14,7 @@ from pydantic import (
     TypeAdapter,
     field_validator,
 )
-from typing_extensions import Required, TypedDict
+from typing_extensions import NotRequired, Required, TypedDict
 
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
@@ -38,6 +38,8 @@ ToolChoice = Literal["auto", "none", "required"]
 class AudioFormat(TypedDict):
     type: str
     rate: int
+    # Note (Junnan Li): Interleaved channels; a format without it is mono.
+    channels: NotRequired[Annotated[int, Field(ge=1)]]
 
 
 class PluginPortDict(TypedDict):
@@ -211,6 +213,8 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_sampling_updates: bool
     skips_screen_blocks: bool
     voices: list[str]
+    input_audio_channels: list[int]
+    output_audio_channels: list[int]
     plugin_output_ports: list[PluginPortDict]
     limits: dict[str, int | float]
     rejections: list[Rejection]
