@@ -1817,8 +1817,8 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
     boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
-    graph.reply_admission_queue = asyncio.Queue()
-    admission_operations: list[tuple[str, int]] = []
+    queue = asyncio.Queue()
+    graph.reply_admission_queue = queue
     notifications: list[TimedChunk] = []
     runner.set_output_control_sink(graph.session_identity, notifications.append)
     bind_reply(runner, dialog, 1)
@@ -1838,10 +1838,7 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1)
     ]
-    queued_yield = graph.reply_admission_queue.get_nowait()
-    assert (control_type(queued_yield), queued_yield.turn) == (YIELD_OUTPUT, 1)
-    admission_operations.append((control_type(queued_yield), queued_yield.turn))
-    assert graph.reply_admission_queue.empty()
+    assert queue.qsize() == 1
     assert graph.held_turn == 1
 
     runner.emit_session_output(transcript, "final", 0, automatic_final([1, 2], ""))
@@ -1853,13 +1850,13 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1)
     ]
-    assert graph.reply_admission_queue.empty()
+    assert queue.qsize() == 1
     accepted_finals = len(transcript.outputs)
     runner.emit_session_output(
         transcript, "duplicate-final", 2, automatic_final([1, 2], "")
     )
     assert len(transcript.outputs) == accepted_finals
-    assert graph.reply_admission_queue.empty()
+    assert queue.qsize() == 1
 
     runner.emit_session_output(transcript, "final", 3, automatic_final([3], ""))
     assert transcript.outputs[-1][0].payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is True
@@ -1868,10 +1865,7 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
         (YIELD_OUTPUT, 1),
         (RESUME_OUTPUT, 1),
     ]
-    queued_resume = graph.reply_admission_queue.get_nowait()
-    assert (control_type(queued_resume), queued_resume.turn) == (RESUME_OUTPUT, 1)
-    admission_operations.append((control_type(queued_resume), queued_resume.turn))
-    assert graph.reply_admission_queue.empty()
+    assert queue.qsize() == 2
     assert graph.held_turn is None and graph.active_reply_turn == 1
 
     for seq, speech_id in enumerate((4, 5), start=4):
@@ -1883,10 +1877,7 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
         )
     confirmed_group = policy.current_group
     assert confirmed_group is not None and confirmed_group.pending_speech_ids == {4, 5}
-    queued_yield = graph.reply_admission_queue.get_nowait()
-    assert (control_type(queued_yield), queued_yield.turn) == (YIELD_OUTPUT, 1)
-    admission_operations.append((control_type(queued_yield), queued_yield.turn))
-    assert graph.reply_admission_queue.empty()
+    assert queue.qsize() == 3
     with pytest.raises(RuntimeError, match="does not match pending speech IDs"):
         runner.emit_session_output(
             transcript, "mixed-stale-final", 6, automatic_final([3, 4], "")
@@ -1898,17 +1889,15 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert policy.current_group is confirmed_group
     assert confirmed_group.pending_speech_ids == {4, 5}
     assert policy.latest_final_speech_id == 3
-    assert graph.reply_admission_queue.empty()
+    assert queue.qsize() == 3
     runner.emit_session_output(transcript, "final", 8, automatic_final([4], "yes"))
     assert confirmed_group.pending_speech_ids == {5}
-    queued_interrupt = graph.reply_admission_queue.get_nowait()
-    assert (control_type(queued_interrupt), queued_interrupt.turn) == (INTERRUPT, 1)
-    admission_operations.append((control_type(queued_interrupt), queued_interrupt.turn))
-    assert graph.reply_admission_queue.empty()
+    assert queue.qsize() == 4
     runner.emit_session_output(transcript, "final", 9, automatic_final([5], ""))
     assert policy.current_group is None
-    assert graph.reply_admission_queue.empty()
-    assert admission_operations == [
+    assert queue.qsize() == 4
+    admission_events = [queue.get_nowait() for _ in range(queue.qsize())]
+    assert [(control_type(event), event.turn) for event in admission_events] == [
         (YIELD_OUTPUT, 1),
         (RESUME_OUTPUT, 1),
         (YIELD_OUTPUT, 1),
@@ -2584,7 +2573,8 @@ async def test_eos_does_not_resume_a_reply_already_interrupted() -> None:
 async def test_reply_output_controls_reject_stale_and_interrupted_replies() -> None:
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
-    graph.reply_admission_queue = asyncio.Queue()
+    queue = asyncio.Queue()
+    graph.reply_admission_queue = queue
     client = Client(runner)
     notifications: list[TimedChunk] = []
     client.set_output_control_sink(graph.session_identity, notifications.append)
@@ -2610,14 +2600,6 @@ async def test_reply_output_controls_reject_stale_and_interrupted_replies() -> N
     )
     accepted_interrupt = control_chunk(INTERRUPT, turn=2, source="dialog")
     assert runner.apply_output_control(graph.session_identity, accepted_interrupt)
-    admission_commands = [graph.reply_admission_queue.get_nowait() for _ in range(3)]
-    assert [control_type(event) for event in admission_commands] == [
-        YIELD_OUTPUT,
-        RESUME_OUTPUT,
-        INTERRUPT,
-    ]
-    assert admission_commands[-1].payload == {"type": INTERRUPT}
-    assert admission_commands[-1].format == SESSION_CONTROL
     assert notifications[-1] == accepted_interrupt
     runner.emit_session_output(dialog, "prompt", 0, control_chunk(TURN_STARTED, turn=2))
     assert graph.active_reply_turn is None
@@ -2656,6 +2638,16 @@ async def test_reply_output_controls_reject_stale_and_interrupted_replies() -> N
         (YIELD_OUTPUT, 3),
         (INTERRUPT, 1),
     ]
+    admission_events = [queue.get_nowait() for _ in range(queue.qsize())]
+    assert [(control_type(event), event.turn) for event in admission_events] == [
+        (YIELD_OUTPUT, 2),
+        (RESUME_OUTPUT, 2),
+        (INTERRUPT, 2),
+        (YIELD_OUTPUT, 3),
+        (INTERRUPT, 1),
+    ]
+    assert admission_events[2].payload == {"type": INTERRUPT}
+    assert admission_events[2].format == SESSION_CONTROL
 
 
 @pytest.mark.parametrize(("turn", "active_turn"), [(None, None), (None, 1), (1, 1)])

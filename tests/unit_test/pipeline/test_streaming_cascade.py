@@ -427,7 +427,7 @@ async def release_first_request_and_wait_for_deferred_second(
     indirect=["backends"],
 )
 async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
-    backends, confirmed: bool, tentative_tts_gate
+    backends, confirmed: bool, tentative_tts_events
 ) -> None:
     config, _, _, messages = backends
     if not confirmed:
@@ -452,8 +452,13 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
             ]
         }
     )
-    started, released = tentative_tts_gate
-    async with conversation(config, tentative_barge_in=True) as session:
+    started = tentative_tts_events.first_started
+    released = tentative_tts_events.first_release
+    async with conversation(
+        config,
+        tentative_barge_in=True,
+        release_events=(released,),
+    ) as session:
         coordinator = session.coordinator
         graph = coordinator.graphs[session.identity.id]
         sources = graph.graph.tentative_barge_in_sources
