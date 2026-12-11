@@ -10,7 +10,7 @@ import re
 import threading
 import time
 import wave
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -56,6 +56,7 @@ from sglang_omni.models.streaming_cascade.dialog import (
 from sglang_omni.models.streaming_cascade.generators import ChatChoice, ChatDelta
 from sglang_omni.models.streaming_cascade.numerals import spoken_text
 from sglang_omni.models.streaming_cascade.recognizers import (
+    OpenAITranscriptionRecognizer,
     UtteranceRecognizer,
     probe_realtime_service,
 )
@@ -71,6 +72,7 @@ from sglang_omni.models.streaming_cascade.speaker_transcription import (
     parse_speaker_segments,
 )
 from sglang_omni.models.vad.node import vad_stage
+from sglang_omni.models.vad.session import boundary_chunk
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import GRAPH_INPUT, SessionIdentity, TimedChunk
@@ -78,6 +80,8 @@ from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
     CONFIGURE,
+    EARLY_TRANSCRIPT,
+    EARLY_TRANSCRIPT_WITHDRAWN,
     IMAGE,
     IMAGE_FRAME,
     INTERRUPT,
@@ -91,6 +95,8 @@ from sglang_omni.proto.streams import (
     SEGMENTATION_MODE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
+    SPEECH_PAUSED,
+    SPEECH_RESUMED,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TEXT_DELTA,
@@ -3607,6 +3613,163 @@ def test_speaker_segments_keep_the_words_after_a_missing_end_or_a_bracketed_numb
 ):
     """A segment without its closing time marker, or with a bracketed number in its words, ended at that number, and the words after it were dropped."""
     assert parse_speaker_segments(markup, 3000) == segments
+
+
+TRANSCRIBER = {
+    "kind": "openai_transcription",
+    **HTTP_SERVICE,
+    "response_format": "json",
+}
+
+
+def transcriber(
+    answer: Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]],
+) -> OpenAITranscriptionRecognizer:
+    asr = build(TRANSCRIBER)
+    asr.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    return asr
+
+
+def audio_unit(unit: int) -> TimedChunk:
+    return TimedChunk(AUDIO, unit * 100, 100, unit, QUIET, format=PCM16)
+
+
+def paused_utterance() -> list[TimedChunk]:
+    return [
+        boundary_chunk(SPEECH_STARTED, 0),
+        audio_unit(0),
+        boundary_chunk(SPEECH_PAUSED, 100),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_openai_transcription_sends_the_text_at_a_pause_and_keeps_it_unless_the_speech_resumed():
+    requests = []
+    entered = asyncio.Event()
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        index = len(requests)
+        if index == 2:
+            entered.set()
+            await asyncio.Event().wait()
+        else:
+            pass
+        return httpx.Response(200, json={"text": f"text {index}"})
+
+    first = [*paused_utterance(), audio_unit(1), boundary_chunk(SPEECH_STOPPED, 100)]
+    resumed = [
+        boundary_chunk(SPEECH_STARTED, 200),
+        audio_unit(2),
+        boundary_chunk(SPEECH_PAUSED, 300),
+        entered.wait,
+        boundary_chunk(SPEECH_RESUMED, 300),
+        audio_unit(3),
+        boundary_chunk(SPEECH_STOPPED, 400),
+    ]
+    outputs = await asyncio.wait_for(
+        drain(transcriber(answer), [*first, *resumed]), timeout=10
+    )
+    assert [(output.format, output.payload) for output in outputs] == [
+        (SESSION_CONTROL_INTERNAL, {"type": EARLY_TRANSCRIPT, "text": "text 1"}),
+        (TRANSCRIPT_FORMAT, {"text": "text 1", "is_final": True}),
+        (TRANSCRIPT_FORMAT, {"text": "text 3", "is_final": True}),
+    ]
+    assert len(requests) == 3
+
+
+@pytest.mark.asyncio
+async def test_speech_after_a_pause_withdraws_the_transcript_that_pause_sent():
+    """The speech went on after a pause whose transcript had gone out, and the completion prefetched from that transcript kept decoding while the user talked."""
+    asr = transcriber(lambda request: httpx.Response(200, json={"text": "hello"}))
+    outputs: list[TimedChunk] = []
+    sent = asyncio.Event()
+
+    def emit(chunk: TimedChunk) -> None:
+        outputs.append(chunk)
+        if control_type(chunk) == EARLY_TRANSCRIPT:
+            sent.set()
+        else:
+            pass
+
+    async def inputs() -> AsyncIterator[TimedChunk]:
+        for chunk in paused_utterance():
+            yield chunk
+        await sent.wait()
+        yield boundary_chunk(SPEECH_RESUMED, 200)
+        yield audio_unit(1)
+        yield boundary_chunk(SPEECH_STOPPED, 200)
+
+    try:
+        await asr.process(inputs(), emit)
+    finally:
+        await asr.close()
+    assert [control_type(output) or output.format for output in outputs] == [
+        EARLY_TRANSCRIPT,
+        EARLY_TRANSCRIPT_WITHDRAWN,
+        TRANSCRIPT_FORMAT,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_kept_from_a_pause_keeps_the_frame_of_that_pause():
+    """With the camera on, the final request carried a frame the early request did not, so the completion prefetched at the pause never served the turn."""
+    transcribed = asyncio.Event()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        transcribed.set()
+        return httpx.Response(200, json={"text": "what is this"})
+
+    outputs = await drain(
+        transcriber(answer),
+        [
+            boundary_chunk(SPEECH_STARTED, 0),
+            audio_unit(0),
+            camera_frame(50, b"mug"),
+            boundary_chunk(SPEECH_PAUSED, 100),
+            transcribed.wait,
+            camera_frame(350, b"after the pause"),
+            boundary_chunk(SPEECH_STOPPED, 100),
+        ],
+    )
+    assert [output.payload.get("image") for output in outputs] == [b"mug", b"mug"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_transcription_at_a_pause_leaves_the_utterance_to_its_own():
+    statuses = iter([503, 200])
+    asr = transcriber(
+        lambda request: httpx.Response(next(statuses), json={"text": "hello"})
+    )
+    outputs = await drain(
+        asr, [*paused_utterance(), boundary_chunk(SPEECH_STOPPED, 100)]
+    )
+    assert [(output.format, output.payload) for output in outputs] == [
+        (TRANSCRIPT_FORMAT, {"text": "hello", "is_final": True})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_after_a_pause_transcribes_the_whole_utterance():
+    """A commit comes with the client's audio, ahead of the VAD's speech.resumed for speech before it, and the utterance kept the text of its pause without the resumed words."""
+    requests = []
+    paused_request = asyncio.Event()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        paused_request.set()
+        return httpx.Response(200, json={"text": f"text {len(requests)}"})
+
+    inputs = [
+        *paused_utterance(),
+        paused_request.wait,
+        audio_unit(1),
+        control_chunk(COMMIT),
+    ]
+    outputs = await asyncio.wait_for(drain(transcriber(answer), inputs), timeout=10)
+    assert [o.payload for o in outputs if o.format == TRANSCRIPT_FORMAT] == [
+        {"text": "text 2", "is_final": True}
+    ]
 
 
 @pytest.mark.asyncio
