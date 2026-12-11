@@ -1116,6 +1116,7 @@ def build_sglang_talker_request(
     else:
         pass
     data.input_embeds_are_projected = bool(input_embeds_are_projected)
+    data.code_predictor_do_sample = float(temperature) > 0.0
     data.thinker_chunks_done = bool(thinker_chunks_done)
     data.pending_text_queue = coerce_pending_text_queue(pending_text_queue)
     data.tts_pad_embed = tts_pad_embed

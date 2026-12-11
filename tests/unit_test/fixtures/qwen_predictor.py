@@ -114,6 +114,21 @@ def build_real_step_predictor_graph_talker(
     talker.predictor_decode_graph_batch_sizes = (1, 2, 4)
     talker.predictor_decode_graphs = {}
     talker.predictor_decode_graph_disabled = set()
+    talker.predictor_top_ks = torch.ones(
+        max_batch_size, dtype=torch.long, device=device
+    )
+    talker.predictor_top_ps = torch.ones(
+        max_batch_size, dtype=torch.float32, device=device
+    )
+    talker.predictor_seeds = torch.zeros(
+        max_batch_size, dtype=torch.long, device=device
+    )
+    talker.predictor_step_positions = torch.zeros(
+        max_batch_size, dtype=torch.long, device=device
+    )
+    talker.predictor_layer_offsets = torch.arange(
+        max(num_code_groups - 1, 1), dtype=torch.long, device=device
+    )
 
     layer = SimpleNamespace(
         input_layernorm=nn.Identity(),

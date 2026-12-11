@@ -12,6 +12,7 @@ from sglang.kernels.fused_op import get_fused_op_backend
 from sglang.kernels.spec import KernelBackend
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.utils.common import add_prefix
+from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.model_executor.runner_utils.capture_mode import get_is_capture_mode
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.runtime_context import get_context, get_schedule
@@ -40,11 +41,14 @@ from sglang_omni.sampling.seed import (
     derive_sampling_seed,
     resolve_row_seed,
 )
+from sglang_omni.scheduling.types import SchedulerRequest
 from sglang_omni.utils.predictor_layers import (
     add_rmsnorm_rounded,
-    codebook_step,
+    codebook_sample_step,
     decode_attention,
     resolve_fused_predictor_layers,
+    sample_codebook_tokens,
+    supports_codebook_sample_step,
     supports_decode_attention,
     supports_exact_add_rmsnorm,
 )
@@ -64,6 +68,12 @@ from sglang_omni.vendor.sglang.models import FusedSetKVBufferArg, apply_qk_norm
 from sglang_omni.vendor.sglang.utils import make_layers
 
 logger = logging.getLogger(__name__)
+
+# Match HF Qwen3OmniMoeTalkerForConditionalGeneration.prepare_inputs_for_generation:
+# when the talker is sampling, code_predictor samples with top_k=50, top_p=0.8.
+CODE_PREDICTOR_TOP_K = 50
+CODE_PREDICTOR_TOP_P = 0.8
+CODE_PREDICTOR_SEED_NAMESPACE = "qwen3-omni-code-predictor"
 
 
 def bind_default_weight_loaders(module: nn.Module) -> None:
@@ -981,15 +991,40 @@ class Qwen3OmniTalker(nn.Module):
         # .view(torch.float64) so one copy covers both float and int params.
         # Note (akazaakane): device="cpu" is required — model init runs under
         # a cuda default-device context, and only CPU tensors can be pinned.
+        self.predictor_top_ks = torch.ones(
+            max_batch_size,
+            dtype=torch.long,
+            device=device,
+        )
+        self.predictor_top_ps = torch.ones(
+            max_batch_size,
+            dtype=torch.float32,
+            device=device,
+        )
+        self.predictor_seeds = torch.zeros(
+            max_batch_size,
+            dtype=torch.long,
+            device=device,
+        )
+        self.predictor_step_positions = torch.zeros(
+            max_batch_size,
+            dtype=torch.long,
+            device=device,
+        )
+        self.predictor_layer_offsets = torch.arange(
+            max(config.num_code_groups - 1, 1),
+            dtype=torch.long,
+            device=device,
+        )
         self.sampling_staging_cpu = torch.zeros(
-            6,
+            8,
             max_batch_size,
             dtype=torch.int64,
             device="cpu",
             pin_memory=device.type == "cuda",
         )
         self.sampling_staging_gpu = torch.zeros(
-            6,
+            8,
             max_batch_size,
             dtype=torch.int64,
             device=device,
@@ -1034,15 +1069,98 @@ class Qwen3OmniTalker(nn.Module):
         return self.model.codec_embedding.weight.dtype
 
     @staticmethod
-    def sample_code_predictor_token(logits: torch.Tensor) -> torch.Tensor:
-        # Match HF generate(do_sample=False, temperature=0.0) behavior for the
-        # residual code predictor by taking the highest-logit token directly.
-        next_code = torch.argmax(logits[:, -1, :], dim=-1)
+    def sample_code_predictor_token(
+        logits: torch.Tensor,
+        *,
+        top_ks: torch.Tensor | None = None,
+        top_ps: torch.Tensor | None = None,
+        seeds: torch.Tensor | None = None,
+        positions: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if top_ks is None:
+            next_code = torch.argmax(logits[:, -1, :], dim=-1)
+        else:
+            assert (
+                top_ps is not None and seeds is not None and positions is not None
+            ), "top_ps, seeds, and positions are required when top_ks is set"
+            next_code = sample_codebook_tokens(
+                logits[:, -1, :],
+                top_ks=top_ks,
+                top_ps=top_ps,
+                seeds=seeds,
+                positions=positions,
+                max_top_k=CODE_PREDICTOR_TOP_K,
+            )
         if next_code.ndim == 1:
             next_code = next_code.unsqueeze(-1)
         else:
             pass
         return next_code
+
+    @staticmethod
+    def resolve_request_sampling_seed(request: Req) -> int:
+        sampling_params = request.sampling_params
+        seed = sampling_params.sampling_seed
+        if seed is None:
+            seed = derive_sampling_seed("sglang-omni-unseeded-row", request.rid)
+        elif not (0 <= seed <= SAMPLING_SEED_MASK):
+            seed = resolve_row_seed(seed)
+            sampling_params.sampling_seed = seed
+        else:
+            pass
+        return seed
+
+    def prepare_prefill_predictor_buffers(
+        self,
+        requests: list[SchedulerRequest],
+        forward_batch: ForwardBatch | None,
+    ) -> None:
+        batch_size = len(requests)
+        if batch_size == 0:
+            return
+        else:
+            pass
+        device = self.predictor_top_ks.device
+        top_ks: list[int] = []
+        top_ps: list[float] = []
+        predictor_seeds: list[int] = []
+        step_positions: list[int] = []
+        prefix_lens = (
+            forward_batch.extend_prefix_lens_cpu if forward_batch is not None else None
+        )
+        seq_lens = (
+            forward_batch.extend_seq_lens_cpu if forward_batch is not None else None
+        )
+        for row_index, sched_req in enumerate(requests):
+            request = sched_req.data.req
+            is_sampled = bool(sched_req.data.code_predictor_do_sample)
+            top_ks.append(CODE_PREDICTOR_TOP_K if is_sampled else 1)
+            top_ps.append(CODE_PREDICTOR_TOP_P if is_sampled else 1.0)
+            seed = self.resolve_request_sampling_seed(request)
+            predictor_seeds.append(
+                derive_sampling_seed(CODE_PREDICTOR_SEED_NAMESPACE, seed)
+            )
+            if prefix_lens is not None and seq_lens is not None:
+                step_position = max(
+                    int(prefix_lens[row_index]) + int(seq_lens[row_index]) - 1,
+                    0,
+                )
+            else:
+                step_position = 0
+            step_positions.append(step_position)
+
+        self.predictor_top_ks[:batch_size].copy_(
+            async_h2d(top_ks, dtype=torch.long, device=device)
+        )
+        self.predictor_top_ps[:batch_size].copy_(
+            async_h2d(top_ps, dtype=torch.float32, device=device)
+        )
+        self.predictor_seeds[:batch_size].copy_(
+            async_h2d(predictor_seeds, dtype=torch.long, device=device)
+        )
+        self.predictor_step_positions[:batch_size].copy_(
+            async_h2d(step_positions, dtype=torch.long, device=device)
+        )
 
     def reuse_decode_buffers(self, requests: list) -> bool:
         # Note (akazaakane): sampling params/suppress mask are static per
@@ -1106,6 +1224,7 @@ class Qwen3OmniTalker(nn.Module):
         top_ks: list[int] = []
         min_ps: list[float] = []
         sampling_seeds: list[int] = []
+        predictor_top_ks: list[int] = []
         rep_rows: list[int] = []
         rep_toks: list[int] = []
         suppress_groups: dict[int, tuple[torch.Tensor, list[int]]] = {}
@@ -1126,15 +1245,11 @@ class Qwen3OmniTalker(nn.Module):
             min_ps.append(float(sp.min_p))
             # Unseeded: rank-shared seed from the request id (same on every TP
             # rank), not os.urandom, else the ranks desync.
-            seed = sp.sampling_seed
-            if seed is None:
-                seed = derive_sampling_seed("sglang-omni-unseeded-row", req.rid)
-            elif not (0 <= seed <= SAMPLING_SEED_MASK):
-                seed = resolve_row_seed(seed)
-                sp.sampling_seed = seed
-            else:
-                pass
+            seed = self.resolve_request_sampling_seed(req)
             sampling_seeds.append(seed)
+            predictor_top_ks.append(
+                CODE_PREDICTOR_TOP_K if data.code_predictor_do_sample else 1
+            )
 
             if penalty != 1.0 and req.output_ids:
                 unique = {
@@ -1208,8 +1323,14 @@ class Qwen3OmniTalker(nn.Module):
         )
         staging_cpu_f64[2, :batch_size] = torch.tensor(top_ps, dtype=torch.float64)
         staging_cpu_f64[3, :batch_size] = torch.tensor(min_ps, dtype=torch.float64)
+        predictor_seeds = [
+            derive_sampling_seed(CODE_PREDICTOR_SEED_NAMESPACE, seed)
+            for seed in sampling_seeds
+        ]
         staging_cpu[4, :batch_size] = torch.tensor(top_ks, dtype=torch.int64)
         staging_cpu[5, :batch_size] = torch.tensor(sampling_seeds, dtype=torch.int64)
+        staging_cpu[6, :batch_size] = torch.tensor(predictor_seeds, dtype=torch.int64)
+        staging_cpu[7, :batch_size] = torch.tensor(predictor_top_ks, dtype=torch.int64)
         staging_gpu = self.sampling_staging_gpu
         staging_gpu.copy_(staging_cpu, non_blocking=True)
         if self.sampling_staging_event is not None:
@@ -1225,6 +1346,13 @@ class Qwen3OmniTalker(nn.Module):
         self.sampling_min_ps[:batch_size].copy_(staging_gpu_f64[3, :batch_size])
         self.sampling_top_ks[:batch_size].copy_(staging_gpu[4, :batch_size])
         self.sampling_seeds[:batch_size].copy_(staging_gpu[5, :batch_size])
+        self.predictor_seeds[:batch_size].copy_(staging_gpu[6, :batch_size])
+        self.predictor_top_ks[:batch_size].copy_(staging_gpu[7, :batch_size])
+        self.predictor_top_ps[:batch_size].copy_(
+            torch.where(
+                self.predictor_top_ks[:batch_size] > 1, CODE_PREDICTOR_TOP_P, 1.0
+            )
+        )
 
         if rep_rows:
             rep_pairs = async_h2d(rep_rows + rep_toks, dtype=torch.long, device=device)
@@ -1379,6 +1507,9 @@ class Qwen3OmniTalker(nn.Module):
             )
             batch_size = sampled_token_ids.shape[0]
             self.sampled_token_ids[:batch_size].copy_(sampled_token_ids)
+            self.predictor_step_positions[:batch_size].copy_(
+                forward_batch.positions[:batch_size]
+            )
             self.code_predictor_forward(
                 sampled_token_ids.unsqueeze(1),
                 hidden_states.unsqueeze(1),
@@ -1720,6 +1851,13 @@ class Qwen3OmniTalker(nn.Module):
                 device=predictor_input.device,
             )
 
+        row_top_ks = self.predictor_top_ks[:batch_size]
+        row_top_ps = self.predictor_top_ps[:batch_size]
+        row_seeds = self.predictor_seeds[:batch_size]
+        base_positions = self.predictor_step_positions[:batch_size]
+        num_residual_groups = max(num_groups - 1, 1)
+        layer_offsets = self.predictor_layer_offsets[:num_residual_groups]
+
         for pos in range(seq_len):
             layer0_code = layer0_codes[:, pos : pos + 1]
             layer0_embed = self.get_input_embeddings()(layer0_code).to(
@@ -1743,23 +1881,45 @@ class Qwen3OmniTalker(nn.Module):
             last_hidden = pair_hidden[:, 1:2, :].contiguous()
             cache_len += 2
 
+            step_positions = torch.add(
+                layer_offsets.unsqueeze(1),
+                (
+                    base_positions.unsqueeze(0)
+                    if pos == 0
+                    else (base_positions + pos).unsqueeze(0)
+                ),
+                alpha=num_residual_groups,
+            )
             for layer_idx in range(num_groups - 1):
                 logits, _ = self.code_predictor.lm_head[layer_idx](last_hidden)
                 codebook_embedding = self.code_predictor.model.codec_embedding[
                     layer_idx
                 ]
-                # note (ratish): the codebook step runs where the fused layers do, on CUDA
-                # with Triton; the checkpoint's bf16 tables are 2048 by 1024, the
-                # power-of-two widths it needs.
-                if self.predictor_fused_layers is not None:
-                    new_embed = codebook_step(
+                layer_positions = step_positions[layer_idx]
+                if (
+                    self.predictor_fused_layers is not None
+                    and supports_codebook_sample_step(
+                        logits[:, -1, :], codebook_embedding.weight
+                    )
+                ):
+                    new_embed = codebook_sample_step(
                         logits[:, -1, :],
                         codebook_embedding.weight,
                         pos_codes[:, layer_idx + 1],
                         pos_summed,
+                        top_ks=row_top_ks,
+                        top_ps=row_top_ps,
+                        seeds=row_seeds,
+                        positions=layer_positions,
                     )
                 else:
-                    next_code = self.sample_code_predictor_token(logits)
+                    next_code = self.sample_code_predictor_token(
+                        logits,
+                        top_ks=row_top_ks,
+                        top_ps=row_top_ps,
+                        seeds=row_seeds,
+                        positions=layer_positions,
+                    )
                     pos_codes[:, layer_idx + 1].copy_(next_code[:, 0])
                     new_embed = codebook_embedding(next_code).to(
                         dtype=predictor_input.dtype
