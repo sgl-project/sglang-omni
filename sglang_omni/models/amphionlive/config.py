@@ -45,7 +45,10 @@ PERCEPTION_GPU_MEMORY_FRACTION = 0.10
 THINKER_GPU_MEMORY_FRACTION_9B = 0.55
 THINKER_GPU_MEMORY_FRACTION_4B = 0.35
 THINKER_GPU_MEMORY_FRACTION_1_7B = 0.25
-TALKER_GPU_MEMORY_FRACTION = 0.25
+TALKER_GPU_MEMORY_FRACTION_9B = 0.25
+TALKER_GPU_MEMORY_FRACTION_4B = 0.38
+TALKER_GPU_MEMORY_FRACTION_1_7B = 0.50
+TALKER_GPU_MEMORY_FRACTION = TALKER_GPU_MEMORY_FRACTION_9B
 FLASH_TTS_OUTPUT_SAMPLE_RATE_HZ = 24000
 
 TalkerBackendKind = Literal["native_dots", "flash_tts"]
@@ -123,6 +126,7 @@ class AmphionLiveDecodeConfig(BaseModel):
 def build_amphionlive_stages(
     *,
     thinker_gpu_memory_fraction: float,
+    talker_gpu_memory_fraction: float = TALKER_GPU_MEMORY_FRACTION_9B,
 ) -> list[StageConfig]:
     """Create the three-stage Perception -> Thinker -> Talker session pipeline."""
     return [
@@ -149,7 +153,7 @@ def build_amphionlive_stages(
             name=TALKER_STAGE,
             process=TALKER_STAGE,
             gpu=0,
-            gpu_memory_fraction=TALKER_GPU_MEMORY_FRACTION,
+            gpu_memory_fraction=talker_gpu_memory_fraction,
             factory_path=f"{AMPHIONLIVE_PACKAGE}.talker.create_talker_scheduler",
             factory=FactoryArgs(dtype="bfloat16"),
             terminal=True,
@@ -159,19 +163,22 @@ def build_amphionlive_stages(
 
 def amphionlive_9b_stages_factory() -> list[StageConfig]:
     return build_amphionlive_stages(
-        thinker_gpu_memory_fraction=THINKER_GPU_MEMORY_FRACTION_9B
+        thinker_gpu_memory_fraction=THINKER_GPU_MEMORY_FRACTION_9B,
+        talker_gpu_memory_fraction=TALKER_GPU_MEMORY_FRACTION_9B,
     )
 
 
 def amphionlive_4b_stages_factory() -> list[StageConfig]:
     return build_amphionlive_stages(
-        thinker_gpu_memory_fraction=THINKER_GPU_MEMORY_FRACTION_4B
+        thinker_gpu_memory_fraction=THINKER_GPU_MEMORY_FRACTION_4B,
+        talker_gpu_memory_fraction=TALKER_GPU_MEMORY_FRACTION_4B,
     )
 
 
 def amphionlive_1_7b_stages_factory() -> list[StageConfig]:
     return build_amphionlive_stages(
-        thinker_gpu_memory_fraction=THINKER_GPU_MEMORY_FRACTION_1_7B
+        thinker_gpu_memory_fraction=THINKER_GPU_MEMORY_FRACTION_1_7B,
+        talker_gpu_memory_fraction=TALKER_GPU_MEMORY_FRACTION_1_7B,
     )
 
 

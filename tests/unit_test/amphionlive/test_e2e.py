@@ -40,6 +40,7 @@ from sglang_omni.models.amphionlive.amphion_ws import (
 )
 from sglang_omni.models.amphionlive.config import (
     AMPHIONLIVE_ARCHITECTURE,
+    TALKER_STAGE,
     THINKER_STAGE,
     AmphionLive4BPipelineConfig,
     AmphionLive9BPipelineConfig,
@@ -496,6 +497,26 @@ def test_launch_yamls_load_via_config_manager(
     assert config.output_sample_rate_hz == OUTPUT_SAMPLE_RATE_HZ
     assert config.idle_pause is False
     assert config.talker_backend == "native_dots"
+
+
+@pytest.mark.parametrize(
+    ("config_cls", "expected_talker_fraction"),
+    [
+        (AmphionLive9BPipelineConfig, 0.25),
+        (AmphionLive4BPipelineConfig, 0.38),
+        (AmphionLive17BPipelineConfig, 0.50),
+    ],
+)
+def test_tiered_colocated_gpu_memory_fractions(
+    config_cls: type[AmphionLivePipelineConfig],
+    expected_talker_fraction: float,
+) -> None:
+    config = config_cls(model_path="AmphionLive/AmphionLive-1.0-9B")
+    fractions_by_stage = {
+        stage.name: float(stage.gpu_memory_fraction) for stage in config.stages
+    }
+    assert fractions_by_stage[TALKER_STAGE] == pytest.approx(expected_talker_fraction)
+    assert round(sum(fractions_by_stage.values()), 6) <= 0.90
 
 
 def test_library_files_contain_no_hardcoded_private_paths() -> None:
