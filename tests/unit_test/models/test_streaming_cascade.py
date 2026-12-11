@@ -3712,6 +3712,30 @@ async def test_speech_after_a_pause_withdraws_the_transcript_that_pause_sent():
 
 
 @pytest.mark.asyncio
+async def test_a_transcript_kept_from_a_pause_keeps_the_frame_of_that_pause():
+    """With the camera on, the final request carried a frame the early request did not, so the completion prefetched at the pause never served the turn."""
+    transcribed = asyncio.Event()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        transcribed.set()
+        return httpx.Response(200, json={"text": "what is this"})
+
+    outputs = await drain(
+        transcriber(answer),
+        [
+            boundary_chunk(SPEECH_STARTED, 0),
+            audio_unit(0),
+            camera_frame(50, b"mug"),
+            boundary_chunk(SPEECH_PAUSED, 100),
+            transcribed.wait,
+            camera_frame(350, b"after the pause"),
+            boundary_chunk(SPEECH_STOPPED, 100),
+        ],
+    )
+    assert [output.payload.get("image") for output in outputs] == [b"mug", b"mug"]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_transcription_at_a_pause_leaves_the_utterance_to_its_own():
     statuses = iter([503, 200])
     asr = transcriber(

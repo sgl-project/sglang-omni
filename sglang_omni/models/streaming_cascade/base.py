@@ -166,13 +166,16 @@ def transcript_chunk(
     )
 
 
-def early_transcript_chunk(text: str, language: str | None = None) -> TimedChunk:
+def early_transcript_chunk(
+    text: str, language: str | None = None, image: bytes | None = None
+) -> TimedChunk:
+    payload = with_language({"type": EARLY_TRANSCRIPT, "text": text}, language)
     return TimedChunk(
         CONTROL,
         0,
         0,
         0,
-        with_language({"type": EARLY_TRANSCRIPT, "text": text}, language),
+        payload if image is None else {**payload, "image": image},
         format=SESSION_CONTROL_INTERNAL,
     )
 

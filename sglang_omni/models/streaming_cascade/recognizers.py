@@ -70,7 +70,11 @@ class OpenUtterance:
         emit: ChunkEmitter,
     ) -> None:
         async for transcript in transcribe(iterate(self.audio)):
-            if transcript.payload["is_final"] and self.frame is not None:
+            if (
+                transcript.payload["is_final"]
+                and self.frame is not None
+                and "image" not in transcript.payload
+            ):
                 emit(
                     replace(
                         transcript,
@@ -92,15 +96,19 @@ class OpenUtterance:
             )
             self.audio.put_nowait(chunk)
 
-    async def finish(self, frame: TimedChunk | None) -> None:
+    def shown(self, frame: TimedChunk | None) -> TimedChunk | None:
+        """The frame if it was captured since the user's speech in this utterance began."""
         if (
             frame is not None
             and self.speech_start_ms is not None
             and frame.t_start_ms >= self.speech_start_ms
         ):
-            self.frame = frame
+            return frame
         else:
-            pass
+            return None
+
+    async def finish(self, frame: TimedChunk | None) -> None:
+        self.frame = self.shown(frame)
         self.audio.put_nowait(None)
         await self.task
 
@@ -117,7 +125,9 @@ class UtteranceRecognizer(StreamComponent):
     transcript, so the dialog answers it with turn.empty. The final transcript
     carries the newest camera frame captured since the user's speech in the
     utterance began, at its speech.started or else its first audio, as the
-    encoded image under "image".
+    encoded image under "image". A speech.paused passed to `utterance()`
+    carries the frame the utterance would get if it ended at that pause, so a
+    transcript taken at the pause can go out with the frame it was taken with.
     """
 
     hears_speech_events: ClassVar[bool] = False
@@ -186,6 +196,14 @@ class UtteranceRecognizer(StreamComponent):
             control_type(action) in (SPEECH_PAUSED, SPEECH_RESUMED, SPEECH_STOPPED)
             and not self.hears_speech_events
         ):
+            return current
+        elif control_type(action) == SPEECH_PAUSED:
+            frame = current.shown(self.frame)
+            current.feed(
+                action
+                if frame is None
+                else replace(action, payload={**action.payload, "image": frame.payload})
+            )
             return current
         else:
             current.feed(action)
@@ -303,13 +321,15 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
     ) -> AsyncIterator[TimedChunk]:
         pcm = bytearray()
         early: asyncio.Task[TranscriptionResult | None] | None = None
+        early_image: bytes | None = None
         stopped_by_vad = False
         try:
             async for chunk in audio:
                 if control_type(chunk) == SPEECH_PAUSED and pcm:
                     await discard(early)
+                    early_image = chunk.payload.get("image")
                     early = asyncio.ensure_future(
-                        self.send_early_transcript(bytes(pcm))
+                        self.send_early_transcript(bytes(pcm), early_image)
                     )
                 elif control_type(chunk) in (SPEECH_PAUSED, SPEECH_RESUMED):
                     if (
@@ -334,12 +354,18 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                 pass
             result = await early if early is not None and stopped_by_vad else None
             if result is None:
+                image = None
                 result = await self.transcribe(bytes(pcm))
             else:
-                pass
+                image = early_image
         finally:
             await discard(early)
-        yield transcript_chunk(result.text.strip(), True, result.language or None)
+        final = transcript_chunk(result.text.strip(), True, result.language or None)
+        yield (
+            final
+            if image is None
+            else replace(final, payload={**final.payload, "image": image})
+        )
 
     async def transcribe(self, pcm: bytes) -> TranscriptionResult:
         response = await request_transcription(
@@ -354,7 +380,9 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
         response.raise_for_status()
         return TranscriptionResult.model_validate(response.json())
 
-    async def send_early_transcript(self, pcm: bytes) -> TranscriptionResult | None:
+    async def send_early_transcript(
+        self, pcm: bytes, image: bytes | None
+    ) -> TranscriptionResult | None:
         assert self.emit is not None
         try:
             result = await self.transcribe(pcm)
@@ -363,7 +391,9 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
             return None
         else:
             self.emit(
-                early_transcript_chunk(result.text.strip(), result.language or None)
+                early_transcript_chunk(
+                    result.text.strip(), result.language or None, image
+                )
             )
             return result
 

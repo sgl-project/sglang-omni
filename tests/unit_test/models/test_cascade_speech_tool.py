@@ -495,6 +495,28 @@ async def test_a_prefetch_after_a_camera_turn_matches_the_prompt_without_its_fra
 
 
 @pytest.mark.asyncio
+async def test_a_prefetch_carries_the_frame_its_final_transcript_gets():
+    """The prefetch went out without the frame of the question it answered, so with the camera on it never matched the final request."""
+    dialog = speech_dialog()
+    early = early_transcript_chunk("what is this")
+    final = transcript_chunk("what is this", True)
+    outputs = await drain(
+        dialog,
+        [
+            replace(early, payload={**early.payload, "image": b"\xff\xd8 mug"}),
+            replace(final, payload={**final.payload, "image": b"\xff\xd8 mug"}),
+        ],
+    )
+    prefetch, messages = [
+        output
+        for output in outputs
+        if control_type(output) == PREFETCH or output.format == MESSAGES
+    ]
+    assert prefetch.payload == {**messages.payload, "type": PREFETCH}
+    assert messages_of(messages)[-1].image_url is not None
+
+
+@pytest.mark.asyncio
 async def test_a_model_whose_calls_keep_being_refused_stops_being_prompted_at_the_bound():
     dialog = speech_dialog(max_inferences_per_utterance=2)
     outputs = await drain(
