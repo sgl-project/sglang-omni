@@ -360,6 +360,13 @@ jobs:
           echo "${{ steps.sqlite.outputs.sha }}  $lib" | shasum -a 256 -c -
           echo "MYGO_SQLITE_LIBRARY=$lib" >> "$GITHUB_ENV"
 
+      # The app's package main: Voxt/, or Voxt/app/ once the Go files move
+      # there. This workflow runs from main over a PR's code
+      # (pull_request_target), so it must take either layout.
+      - name: The app's Go package
+        working-directory: Voxt
+        run: if [ -d app ]; then echo "VOXT_APP=./app" >> "$GITHUB_ENV"; else echo "VOXT_APP=." >> "$GITHUB_ENV"; fi
+
       # scripts/mac-e2e.sh's Go steps, without the script's limits for a
       # shared Mac: the real supervisor and helper, no window, key, tap,
       # clipboard or microphone. A skip must fail the step: a green log
@@ -368,7 +375,7 @@ jobs:
         working-directory: Voxt
         run: |
           set -o pipefail
-          go test -count=1 -run 'TestMacHelperReadOnly|TestMacHelperIcons|TestMacHelperCaptureFile' -v . | tee "$RUNNER_TEMP/mac-e2e-helper.txt"
+          go test -count=1 -run 'TestMacHelperReadOnly|TestMacHelperIcons|TestMacHelperCaptureFile' -v "$VOXT_APP" | tee "$RUNNER_TEMP/mac-e2e-helper.txt"
           ! grep -- '--- SKIP' "$RUNNER_TEMP/mac-e2e-helper.txt"
 
       - name: Text fit (Core Text)
@@ -378,12 +385,12 @@ jobs:
           VOXTNEW_TEXTFIT_AUDIT: strict
         run: |
           set -o pipefail
-          go test -count=1 -run 'TestTextFitsItsOwnWidth|TestTranslationsFit' -v . | tee "$RUNNER_TEMP/mac-e2e-textfit.txt"
+          go test -count=1 -run 'TestTextFitsItsOwnWidth|TestTranslationsFit' -v "$VOXT_APP" | tee "$RUNNER_TEMP/mac-e2e-textfit.txt"
           ! grep -- '--- SKIP' "$RUNNER_TEMP/mac-e2e-textfit.txt"
 
       - name: A session over the fake local models
         working-directory: Voxt
         run: |
           set -o pipefail
-          go test -count=1 -run 'TestMacE2ESessionLocal' -v . | tee "$RUNNER_TEMP/mac-e2e-session.txt"
+          go test -count=1 -run 'TestMacE2ESessionLocal' -v "$VOXT_APP" | tee "$RUNNER_TEMP/mac-e2e-session.txt"
           ! grep -- '--- SKIP' "$RUNNER_TEMP/mac-e2e-session.txt"
