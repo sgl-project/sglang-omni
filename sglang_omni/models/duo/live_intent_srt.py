@@ -293,7 +293,11 @@ class SRTFrameIntentPlanner(FrameIntentPlanner):
         else:
             pass
         body_ids = result.generated_ids[:-1]
-        state.bodies[block_index] = body_ids
+        if self.incremental_inputs:
+            state.visuals.clear()
+            state.record["canonical"]["text_tokens"].clear()
+        else:
+            state.bodies[block_index] = body_ids
         state.input_ids = torch.cat(
             (input_ids, torch.tensor([result.generated_ids])), dim=1
         )

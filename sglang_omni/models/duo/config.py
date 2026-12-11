@@ -18,8 +18,12 @@ class DuoPipelineConfig(PipelineConfig):
     stage_config_types: ClassVar = {"asr": Qwen3ASRStageConfig}
     name: str = "duo"
     entry_stage: str = "asr"
+    realization_first_gen_ref_chunks: int = Field(default=10, ge=0)
+    realization_kv_reset_chunks: int = Field(default=20, ge=0)
     realization_kv_reset_interval_blocks: int | None = Field(default=None, ge=1)
     realization_modelopt_checkpoint: str | None = None
+    realization_fp8_attention_calibration: str | None = None
+    realization_short_query_split_kv: bool = False
     stages: list[StageConfig] = [
         Qwen3ASRStageConfig(
             name="asr",

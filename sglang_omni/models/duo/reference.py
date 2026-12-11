@@ -52,12 +52,16 @@ class DCPRealizationSessionHooks(SessionHooks):
         tp_size: int = 1,
         kv_window_tokens: int | None = None,
         reference_window_chunks: int = 0,
+        first_gen_ref_chunks: int = 0,
+        kv_reset_chunks: int = 0,
         native_options: NativeDCPOptions | None = None,
     ) -> None:
         # This inferencer runs Realization only. Its Intent identity must describe
         # the checkpoint, independently of the separately loaded live planner.
         self.kv_window_tokens = kv_window_tokens
         self.reference_window_chunks = reference_window_chunks
+        self.first_gen_ref_chunks = first_gen_ref_chunks
+        self.kv_reset_chunks = kv_reset_chunks
         self.device = device
         self.args, self.engine = load_realization_engine(
             args,
@@ -146,13 +150,19 @@ class DCPRealizationSessionHooks(SessionHooks):
             ]
             args = copy(self.args)
             args.seed = state.settings.seed
-            if self.kv_window_tokens is None:
+            if (
+                self.kv_window_tokens is None
+                or self.first_gen_ref_chunks
+                or self.kv_reset_chunks
+            ):
                 state.session = NativeBudgetMediaSession(
                     self.engine.model,
                     features,
                     args,
                     self.device,
                     reference_window_chunks=self.reference_window_chunks,
+                    first_gen_ref_chunks=self.first_gen_ref_chunks,
+                    kv_reset_chunks=self.kv_reset_chunks,
                 )
             else:
                 state.session = TokenWindowMediaSession(
@@ -166,34 +176,47 @@ class DCPRealizationSessionHooks(SessionHooks):
             state.session.shared = shared_condition(features)
         else:
             pass
-        start = features["h50"].shape[0]
-        features["h50"] = torch.cat((features["h50"], plan.tokens.cpu()))
-        features["text_groups"].append(
-            dict(
-                start=start,
-                end=start + plan.tokens.shape[0],
-                role="assistant",
-                block=block,
-                phase=0,
-                section="assistant_plan",
-            )
+        block_clock = dict(
+            block_id=block,
+            start_ms=chunk.t_start_ms,
+            end_ms=chunk.t_start_ms + chunk.duration_ms,
+            frame_start=17 * block,
+            frame_stop=17 * (block + 1),
+            audio_start_sample=round(block * 17 / 24 * 32000),
+            audio_stop_sample=round((block + 1) * 17 / 24 * 32000),
         )
-        features["blocks"].append(
-            dict(
-                block_id=block,
-                start_ms=chunk.t_start_ms,
-                end_ms=chunk.t_start_ms + chunk.duration_ms,
-                frame_start=17 * block,
-                frame_stop=17 * (block + 1),
-                audio_start_sample=round(block * 17 / 24 * 32000),
-                audio_stop_sample=round((block + 1) * 17 / 24 * 32000),
-            )
-        )
-        state.session.index = budget_index(
-            features, self.args.height, self.args.width, "duo_5_17"
+        plan_tokens = plan.tokens.cpu()
+        plan_group = dict(
+            start=0,
+            end=len(plan_tokens),
+            role="assistant",
+            block=block,
+            phase=0,
+            section="assistant_plan",
         )
         state.session.pending_kv_reset = payload.data.get("reset_realization_kv", False)
-        latent, metrics, _ = state.session.generate(features, block)
+        if self.first_gen_ref_chunks or self.kv_reset_chunks:
+            # Position and sequence builders look up the current clock by absolute block ID.
+            features["blocks"] = {block: block_clock}
+            latent, metrics = state.session.generate_current(
+                dict(
+                    block=block,
+                    protocol=features["protocol"],
+                    h50=plan_tokens,
+                    text_groups=[plan_group],
+                )
+            )
+        else:
+            start = len(features["h50"])
+            features["h50"] = torch.cat((features["h50"], plan_tokens))
+            features["text_groups"].append(
+                dict(plan_group, start=start, end=start + len(plan_tokens))
+            )
+            features["blocks"].append(block_clock)
+            state.session.index = budget_index(
+                features, self.args.height, self.args.width, "duo_5_17"
+            )
+            latent, metrics, _ = state.session.generate(features, block)
         logger.info(
             "Realization DCP block: %s",
             dict(session=str(context.session_identity), block=block, **metrics),

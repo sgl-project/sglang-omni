@@ -71,11 +71,20 @@ def create_deployment(client: Client, config: DuoPipelineConfig):
         realization_device="cuda:0",
         realization_tp_size=8,
         realization_worker_devices=list(range(8)),
-        realization_reference_window_chunks=14,
+        realization_reference_window_chunks=(
+            21
+            if config.realization_first_gen_ref_chunks
+            or config.realization_kv_reset_chunks
+            else 14
+        ),
+        realization_first_gen_ref_chunks=config.realization_first_gen_ref_chunks,
+        realization_kv_reset_chunks=config.realization_kv_reset_chunks,
         realization_kv_workspace_capacity_tokens=131072,
         realization_optimize_copy_sync=True,
         realization_kv_reset_interval_blocks=config.realization_kv_reset_interval_blocks,
         realization_modelopt_checkpoint=config.realization_modelopt_checkpoint,
+        realization_fp8_attention_calibration=config.realization_fp8_attention_calibration,
+        realization_short_query_split_kv=config.realization_short_query_split_kv,
         realization_fp8_direct_kernels=config.realization_modelopt_checkpoint
         is not None,
         vae_device="cuda:4",

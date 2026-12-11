@@ -113,6 +113,11 @@ def parse_args() -> argparse.Namespace:
         dest="realization_fp8_attention_calibration",
     )
     parser.add_argument(
+        "--realization-short-query-split-kv",
+        action="store_true",
+        help="let FA3 split long KV for short calibrated FP8 queries",
+    )
+    parser.add_argument(
         "--realization-fp8-attention-library",
         dest="realization_fp8_attention_library",
         help="Optional SM90 FP8 full-API FA3 shared library",
@@ -215,6 +220,22 @@ def parse_args() -> argparse.Namespace:
         help="maximum current plus historical Realization blocks; zero uses only the token budget",
     )
     parser.add_argument(
+        "--first-gen-ref",
+        type=int,
+        nargs="?",
+        const=10,
+        default=0,
+        help="keep the first N generated blocks of clean audio/video KV (default when set: 10)",
+    )
+    parser.add_argument(
+        "--kv-reset",
+        type=int,
+        nargs="?",
+        const=20,
+        default=0,
+        help="trim ordinary clean KV to the last block every N blocks (default when set: 20)",
+    )
+    parser.add_argument(
         "--realization-kv-window-tokens",
         dest="realization_kv_window_tokens",
         type=int,
@@ -291,6 +312,8 @@ def main() -> None:
         intent_kv_window_tokens=args.intent_kv_window_tokens,
         realization_kv_window_tokens=args.realization_kv_window_tokens,
         realization_reference_window_chunks=args.realization_reference_window_chunks,
+        realization_first_gen_ref_chunks=args.first_gen_ref,
+        realization_kv_reset_chunks=args.kv_reset,
         realization_kv_reset_interval_blocks=args.realization_kv_reset_interval_blocks,
         realization_kv_workspace_capacity_tokens=args.realization_kv_workspace_capacity_tokens,
         realization_enable_cuda_graph=args.realization_enable_cuda_graph,
@@ -301,6 +324,7 @@ def main() -> None:
         realization_fp8_direct_kernels=args.realization_fp8_direct_kernels,
         realization_fp8_attention_calibration=args.realization_fp8_attention_calibration,
         realization_fp8_attention_library=args.realization_fp8_attention_library,
+        realization_short_query_split_kv=args.realization_short_query_split_kv,
         realization_cuda_graph_max_entries=args.realization_cuda_graph_max_entries,
         realization_cuda_graph_min_history_tokens=args.realization_cuda_graph_min_history_tokens,
         enable_cuda_graph=not args.no_cuda_graph,

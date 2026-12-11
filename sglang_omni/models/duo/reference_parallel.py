@@ -59,6 +59,8 @@ def run_realization_rank(
     tp_size: int,
     kv_window_tokens: int | None,
     reference_window_chunks: int,
+    first_gen_ref_chunks: int,
+    kv_reset_chunks: int,
     native_options: NativeDCPOptions | None,
 ) -> None:
     os.environ.update(
@@ -91,6 +93,8 @@ def run_realization_rank(
             tp_size=tp_size,
             kv_window_tokens=kv_window_tokens,
             reference_window_chunks=reference_window_chunks,
+            first_gen_ref_chunks=first_gen_ref_chunks,
+            kv_reset_chunks=kv_reset_chunks,
             native_options=native_options,
         )
         gc.collect()
@@ -181,6 +185,8 @@ class ParallelDCPRealizationSessionHooks(SessionHooks):
         tp_size: int = 1,
         kv_window_tokens: int | None = None,
         reference_window_chunks: int = 0,
+        first_gen_ref_chunks: int = 0,
+        kv_reset_chunks: int = 0,
         native_options: NativeDCPOptions | None = None,
     ) -> None:
         self.device = device
@@ -212,6 +218,8 @@ class ParallelDCPRealizationSessionHooks(SessionHooks):
                         tp_size,
                         kv_window_tokens,
                         reference_window_chunks,
+                        first_gen_ref_chunks,
+                        kv_reset_chunks,
                         native_options,
                     ),
                     daemon=True,

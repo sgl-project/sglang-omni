@@ -605,6 +605,8 @@ def load_duo_live_resources(
     intent_kv_window_tokens: int | None = None,
     realization_kv_window_tokens: int = 65536,
     realization_reference_window_chunks: int = 0,
+    realization_first_gen_ref_chunks: int = 0,
+    realization_kv_reset_chunks: int = 0,
     realization_kv_reset_interval_blocks: int | None = None,
     realization_kv_workspace_capacity_tokens: int | None = None,
     enable_cuda_graph: bool = True,
@@ -616,6 +618,7 @@ def load_duo_live_resources(
     realization_fp8_direct_kernels: bool = False,
     realization_fp8_attention_calibration: str | None = None,
     realization_fp8_attention_library: str | None = None,
+    realization_short_query_split_kv: bool = False,
     realization_cuda_graph_min_history_tokens: int = 0,
     realization_cuda_graph_max_entries: int = 8,
     realization_checkpoint: str | None = None,
@@ -639,7 +642,13 @@ def load_duo_live_resources(
         raise ValueError("Native backends require a DCP checkpoint")
     else:
         pass
-    if realization_fp8_attention_library is not None and (
+    if realization_short_query_split_kv and (
+        realization_backend != "native" or realization_fp8_attention_calibration is None
+    ):
+        raise ValueError(
+            "Short-query split-KV requires native calibrated FP8 attention"
+        )
+    elif realization_fp8_attention_library is not None and (
         realization_backend != "native" or realization_fp8_attention_calibration is None
     ):
         raise ValueError(
@@ -724,6 +733,18 @@ def load_duo_live_resources(
         and realization_checkpoint is None
     ):
         raise ValueError("Automatic KV reset requires a DCP checkpoint")
+    elif min(realization_first_gen_ref_chunks, realization_kv_reset_chunks) < 0:
+        raise ValueError("Anchor length and KV reset period must be nonnegative")
+    elif (realization_first_gen_ref_chunks or realization_kv_reset_chunks) and (
+        realization_checkpoint is None
+    ):
+        raise ValueError(
+            "Anchored history and periodic KV trimming require a DCP checkpoint"
+        )
+    elif realization_first_gen_ref_chunks and not (
+        realization_kv_reset_chunks or realization_reference_window_chunks
+    ):
+        raise ValueError("Generated anchors require a reset period or a chunk window")
     elif realization_reference_window_chunks < 0:
         raise ValueError("Realization reference window must be nonnegative")
     elif realization_reference_window_chunks and realization_checkpoint is None:
@@ -906,12 +927,15 @@ def load_duo_live_resources(
                 tp_size=realization_tp_size,
                 kv_window_tokens=realization_kv_window_tokens,
                 reference_window_chunks=realization_reference_window_chunks,
+                first_gen_ref_chunks=realization_first_gen_ref_chunks,
+                kv_reset_chunks=realization_kv_reset_chunks,
                 native_options=NativeDCPOptions(
                     modelopt_checkpoint=realization_modelopt_checkpoint,
                     fp8_direct_kernels=realization_fp8_direct_kernels,
                     merge_fixed_lora=realization_merge_fixed_lora,
                     fp8_block_linears=realization_fp8_block_linears,
                     fp8_attention_calibration=realization_fp8_attention_calibration,
+                    enable_short_query_split_kv=realization_short_query_split_kv,
                     fp8_attention_library=realization_fp8_attention_library,
                     batch_history_copies=realization_optimize_copy_sync,
                     reuse_adapter_input_cast=realization_optimize_copy_sync,
@@ -944,6 +968,8 @@ def load_duo_live_resources(
                     use_sglang_kernels=kernel_backend == "sglang",
                     kv_window_tokens=realization_kv_window_tokens,
                     reference_window_chunks=realization_reference_window_chunks,
+                    first_gen_ref_chunks=realization_first_gen_ref_chunks,
+                    kv_reset_chunks=realization_kv_reset_chunks,
                 )
     else:
         if not (intent_adapter_path and raven_lora_path and trainables_path):
