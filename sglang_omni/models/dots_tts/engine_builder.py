@@ -90,7 +90,6 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         self.max_total_tokens = (
             None if max_total_tokens is None else int(max_total_tokens)
         )
-        self.is_acoustic_tail_prepared: bool = False
         self.model_runner: DotsTTSModelRunner | None = None
         self.acoustic_tail: DotsTtsAcousticTail | None = None
 
@@ -156,38 +155,6 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         else:
             pass
 
-    def prepare_acoustic_tail(
-        self, model: DotsTTSSGLangModel, max_running_requests: int
-    ) -> None:
-        model.flow.optimize = self.optimize and max_running_requests == 1
-        model.eval()
-        if max_running_requests > 1:
-            model.flow.init_batched_tail(
-                num_slots=max_running_requests,
-                nfe=self.num_steps,
-                max_audio_patches=self.max_audio_patches,
-                optimize=self.optimize,
-                guidance_scale=self.guidance_scale,
-                dit_patch_capacity=self.dit_patch_capacity,
-            )
-            self.acoustic_tail = model.flow.batched_tail
-        else:
-            pass
-
-        self.is_acoustic_tail_prepared = True
-
-    def before_memory_pool(
-        self,
-        *,
-        model_worker: ModelWorker,
-        checkpoint_dir: str,
-        device: str,
-        gpu_id: int,
-        server_args: ServerArgs,
-    ) -> None:
-        model = model_worker.model_runner.model
-        self.prepare_acoustic_tail(model, int(get_schedule().max_running_requests))
-
     def setup_model(
         self,
         *,
@@ -213,8 +180,18 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
             )
         else:
             pass
-        if not self.is_acoustic_tail_prepared:
-            self.prepare_acoustic_tail(model, max_running_requests)
+        model.flow.optimize = self.optimize and max_running_requests == 1
+        model.eval()
+        if max_running_requests > 1:
+            model.flow.init_batched_tail(
+                num_slots=max_running_requests,
+                nfe=self.num_steps,
+                max_audio_patches=self.max_audio_patches,
+                optimize=self.optimize,
+                guidance_scale=self.guidance_scale,
+                dit_patch_capacity=self.dit_patch_capacity,
+            )
+            self.acoustic_tail = model.flow.batched_tail
         else:
             pass
         if self.acoustic_tail is None:
