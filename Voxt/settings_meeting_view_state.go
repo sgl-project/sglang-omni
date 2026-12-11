@@ -30,9 +30,7 @@ type settingsMeetingViewState struct {
 	NoLLM                        bool                        `json:"no_llm"`
 	CorrectionStyle              string                      `json:"correction_style"`
 	CorrectionStyleResetDisabled bool                        `json:"correction_style_reset_disabled"`
-	// Speakers is the choice of Speaker 1–4 labels (settings.Meeting.Speakers)
-	// and what each choice costs, drawn under it as the Transcribe page
-	// draws when to clean up.
+	// Speakers holds the speaker label choices and what each costs.
 	Speakers featureSelectViewState `json:"speakers"`
 }
 
@@ -126,9 +124,8 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 	return state
 }
 
-// meetingSpeakersChoice is the meeting page's choice of Speaker 1–4
-// labels, off first: the effects are the weekly-meeting benchmark's, one
-// 52-minute meeting replayed with each setting on a remote language model.
+// meetingSpeakersChoice shows the speaker label choices, off first.
+// The effects come from replaying one 52-minute meeting on a remote language model.
 // Without MTD installed the labels cannot be on: it shows off, and says why.
 func meetingSpeakersChoice(translator *i18n.Translator, on, mtd bool) featureSelectViewState {
 	state := featureSelectViewState{Options: []featureOptionViewState{
@@ -137,10 +134,10 @@ func meetingSpeakersChoice(translator *i18n.Translator, on, mtd bool) featureSel
 			Effects: []string{
 				translator.T("After it ends: the summary in about 20 s (19–27 s in the test)."),
 				translator.T("Fewer recognition errors than with labels in the test."),
-				translator.T("The system audio's lines have no Speaker 1–4 labels."),
+				translator.T("The transcript has no numbered speaker labels."),
 			}},
-		{Label: translator.T("On: Speaker 1–4 labels"), Short: translator.T("Speaker labels"), Value: "on",
-			Note: translator.T("MOSS-Transcribe-Diarize recognises the system audio only after the meeting ends, so the summary comes about a minute later."),
+		{Label: translator.T("On: label speakers"), Short: translator.T("Speaker labels"), Value: "on",
+			Note: translator.T("MOSS-Transcribe-Diarize adds numbered speaker labels after the meeting ends."),
 			Effects: []string{
 				translator.T("After it ends: about 85 s before the summary."),
 				translator.T("More recognition errors in the test, and fewer names and terms right."),

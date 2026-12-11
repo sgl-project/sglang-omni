@@ -266,23 +266,39 @@ func TestMeetingDetailOpensLanguageModels(t *testing.T) {
 }
 
 func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
-	const guidance = "Download MOSS-Transcribe-Diarize on the Speech models page to label the other side as Speaker 1–4."
+	const guidance = "Download MOSS-Transcribe-Diarize on the Speech models page to label speakers in meetings."
 	for _, tc := range []struct {
 		name      string
 		installed bool
+		speaker   string
 		want      bool
-	}{{"without MTD", false, true}, {"with MTD", true, false}} {
+	}{
+		{name: "without MTD", want: true},
+		{name: "with MTD", installed: true},
+		{name: "speaker 5 in the transcript", speaker: "s5"},
+		{name: "speaker 11 in the transcript", speaker: "s11"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _, tt := newTestApp(t)
 			a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
 			if tc.installed {
 				a.local = &meetingMTDLocal{provider: &meetingDiarizerFake{}}
 			}
-			if _, err := a.lib.store.Meetings().CreateMeeting(context.Background(), store.Meeting{
+			ctx := context.Background()
+			repo := a.lib.store.Meetings()
+			stored, err := repo.CreateMeeting(ctx, store.Meeting{
 				ID: "m-speaker-help", CreatedAt: time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC),
 				Status: store.MeetingDone, Mode: store.MeetingModeMeeting,
-			}); err != nil {
+			})
+			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.speaker != "" {
+				if err := repo.AppendSegments(ctx, stored.Seq, []store.MeetingSegment{
+					{Source: store.SegmentSystem, Speaker: tc.speaker, Text: "Hello", EndMS: 1000},
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			tt.SetSize(windowWidth, 900)
 			a.navigate("/meetings")
@@ -290,6 +306,11 @@ func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
 			frames(tt)
 			if _, ok := tt.Find(guidance); ok != tc.want {
 				t.Fatalf("guidance visible %v, want %v (%q)", ok, tc.want, firstTexts(tt))
+			}
+			if tc.speaker != "" {
+				if _, ok := tt.Find("Speaker " + tc.speaker[1:]); !ok {
+					t.Fatalf("no numbered speaker in transcript (%q)", firstTexts(tt))
+				}
 			}
 			if tc.want {
 				if err := tt.ClickControl("Open Speech models"); err != nil {
@@ -306,7 +327,7 @@ func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
 
 // Installing MTD while a finished meeting is open hides the hint at once.
 func TestMeetingDetailHidesSpeakerHintOnceMTDInstalled(t *testing.T) {
-	const guidance = "Download MOSS-Transcribe-Diarize on the Speech models page to label the other side as Speaker 1–4."
+	const guidance = "Download MOSS-Transcribe-Diarize on the Speech models page to label speakers in meetings."
 	a, _, tt := newTestApp(t)
 	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
 	if _, err := a.lib.store.Meetings().CreateMeeting(context.Background(), store.Meeting{

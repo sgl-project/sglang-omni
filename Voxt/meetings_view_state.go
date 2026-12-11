@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -135,7 +136,7 @@ type meetingDetailStateInput struct {
 	// FinishingSince: when this meeting began finishing, while it does.
 	FinishingSince time.Time
 	AudioReady     bool
-	MTDInstalled   bool // the diarizer that labels the other side as Speaker 1–4
+	MTDInstalled   bool // the diarizer that assigns numbered speaker labels
 	Playback       meetingPlaybackStateInput
 }
 
@@ -353,12 +354,13 @@ func meetingViewSpeakerText(translator *i18n.Translator, speaker string, names m
 	}
 }
 
-// meetingHasNumberedSpeaker reports whether a diarizer already labelled
-// the other side (speakers s1–s4).
 func meetingHasNumberedSpeaker(segments []store.MeetingSegment) bool {
-	for _, seg := range segments {
-		if len(seg.Speaker) == 2 && seg.Speaker[0] == 's' && seg.Speaker[1] >= '1' && seg.Speaker[1] <= '4' {
-			return true
+	for _, segment := range segments {
+		number, ok := strings.CutPrefix(segment.Speaker, "s")
+		if ok {
+			if speaker, err := strconv.Atoi(number); err == nil && speaker > 0 {
+				return true
+			}
 		}
 	}
 	return false
