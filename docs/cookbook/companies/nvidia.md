@@ -8,10 +8,10 @@ maxdepth: 1
 titlesonly: true
 ---
 
-../nemotron3_5_asr.md
-../nemotron_transcribe.md
-../nemotron_voicechat.md
-../personaplex.md
 ../cosmos3_nano.md
+../nemotron3_5_asr.md
 ../nemotron_diarization.md
+../nemotron_voicechat.md
+../nemotron_transcribe.md
+../personaplex.md
 ```
