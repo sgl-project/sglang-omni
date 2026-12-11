@@ -109,6 +109,20 @@ def typed_stage_kwarg_path(name: str) -> str:
     return f"factory.{name}"
 
 
+def merge_stage_factory_kwargs(
+    kwargs: Mapping[str, object], typed_kwargs: Mapping[str, object]
+) -> dict[str, object]:
+    """Overlay stage settings on author defaults, merging server overrides by key."""
+    merged = {**kwargs, **typed_kwargs}
+    defaults = kwargs.get("server_args_overrides")
+    overrides = typed_kwargs.get("server_args_overrides")
+    if isinstance(defaults, Mapping) and isinstance(overrides, Mapping):
+        merged["server_args_overrides"] = {**defaults, **overrides}
+    else:
+        pass
+    return merged
+
+
 def apply_typed_stage_kwargs(
     factory: Callable[..., object],
     kwargs: Mapping[str, object],
@@ -129,8 +143,7 @@ def apply_typed_stage_kwargs(
         for parameter in parameters.values()
     )
 
-    out = dict(kwargs)
-    for name, value in typed_kwargs.items():
+    for name in typed_kwargs:
         if name not in parameters and not accepts_any_kwarg:
             raise ValueError(
                 f"Stage {stage_name!r} sets {typed_stage_kwarg_path(name)} "
@@ -140,19 +153,7 @@ def apply_typed_stage_kwargs(
             )
         else:
             pass
-        if (
-            name == "server_args_overrides"
-            and isinstance(value, Mapping)
-            and isinstance(current := out.get(name), Mapping)
-        ):
-            merged = dict(current)
-            merged.update(value)
-            out[name] = merged
-            continue
-        else:
-            pass
-        out[name] = value
-    return out
+    return merge_stage_factory_kwargs(kwargs, typed_kwargs)
 
 
 def resolve_stage_factory_arg_defaults(
