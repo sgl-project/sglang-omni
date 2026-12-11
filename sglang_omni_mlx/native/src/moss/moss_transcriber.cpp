@@ -453,9 +453,7 @@ MossTranscriber::ChunkResult(const ChunkOutput &output, int sample_count,
                     offset_seconds);
   result.generated_token_count = static_cast<int>(output.output_ids.size());
   result.finish_reason = output.finish_reason;
-  result.verify_round_count = draft_statistics.verify_round_count;
-  result.proposed_draft_token_count = draft_statistics.proposed_token_count;
-  result.accepted_draft_token_count = draft_statistics.accepted_token_count;
+  result.draft_statistics = draft_statistics;
   return result;
 }
 
@@ -476,21 +474,8 @@ MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
                        kPrefillStepTokens, commit, cancel);
   } else {
     PrefilledSequence sequence = Prefill(embeddings, cancel);
-    mx::array next_token = sequence.first_token;
-    bool finished = false;
-    while (!finished) {
-      if (cancel.load()) {
-        throw GenerationCancelled();
-      } else {
-      }
-      const mx::array token = next_token;
-      next_token =
-          mx::argmax(model_.decoder().LastLogits(model_.decoder().Forward(
-              model_.decoder().EmbedTokens(mx::reshape(token, {1, 1})),
-              sequence.caches)));
-      mx::async_eval({next_token});
-      finished = commit(static_cast<int>(token.item<uint32_t>()));
-    }
+    model_.decoder().DecodePlain(sequence.first_token, sequence.caches, 1.0f,
+                                 commit, cancel);
   }
   return ChunkResult(output, static_cast<int>(samples.size()), offset_seconds,
                      draft_statistics);
@@ -526,9 +511,7 @@ MossTranscriber::Transcribe(const std::vector<float> &samples,
     combined.segments.insert(combined.segments.end(), result.segments.begin(),
                              result.segments.end());
     combined.generated_token_count += result.generated_token_count;
-    combined.verify_round_count += result.verify_round_count;
-    combined.proposed_draft_token_count += result.proposed_draft_token_count;
-    combined.accepted_draft_token_count += result.accepted_draft_token_count;
+    combined.draft_statistics += result.draft_statistics;
     // Note (Dayuxiaoshui): one truncated chunk cuts the whole transcript short.
     if (result.finish_reason == FinishReason::kLength) {
       combined.finish_reason = FinishReason::kLength;
