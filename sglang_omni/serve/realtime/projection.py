@@ -219,6 +219,14 @@ def project_output(
         )
         if isinstance(event, AudioDelta):
             server_event["delta"] = base64.b64encode(event.pcm).decode("ascii")
+            if event.t_start_ms is not None and event.duration_ms is not None:
+                server_event["sglang"] = dict(
+                    media_time=dict(
+                        t_start_ms=event.t_start_ms, duration_ms=event.duration_ms
+                    )
+                )
+            else:
+                pass
         elif isinstance(event, TextDelta):
             server_event["delta"] = event.text
         elif isinstance(event, TextFinished) and (

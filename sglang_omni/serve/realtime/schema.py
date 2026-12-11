@@ -6,6 +6,7 @@ import base64
 import binascii
 from typing import Annotated, Literal
 
+import pydantic
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -14,7 +15,7 @@ from pydantic import (
     TypeAdapter,
     field_validator,
 )
-from typing_extensions import Required, TypedDict
+from typing_extensions import NotRequired, Required, TypedDict
 
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
@@ -38,6 +39,7 @@ ToolChoice = Literal["auto", "none", "required"]
 class AudioFormat(TypedDict):
     type: str
     rate: int
+    channels: NotRequired[int]
 
 
 class PluginPortDict(TypedDict):
@@ -51,6 +53,11 @@ class ImageFormat(TypedDict):
     max_bytes: int
     max_frames_per_unit: int
     max_slice_nums: int
+
+
+class UnitSamples(TypedDict):
+    numerator: int
+    denominator: int
 
 
 class TurnDetectionConfig(TypedDict, total=False):
@@ -154,6 +161,7 @@ class SessionExtension(TypedDict, total=False):
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
+    model_options: dict[str, pydantic.JsonValue]
 
 
 class FunctionTool(TypedDict, total=False):
@@ -193,6 +201,7 @@ class GrantedCapabilities(TypedDict, total=False):
     input_audio_format: AudioFormat
     output_audio_format: AudioFormat
     native_unit_ms: int
+    native_unit_samples: UnitSamples
     first_unit_ms: int
     microturn_ms: str | float | None
     tail_policy: TailPolicy
@@ -209,6 +218,8 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_reference_audio: bool
     supports_instruction_updates: bool
     supports_sampling_updates: bool
+    model_options: list[str]
+    hot_model_options: list[str]
     skips_screen_blocks: bool
     voices: list[str]
     plugin_output_ports: list[PluginPortDict]

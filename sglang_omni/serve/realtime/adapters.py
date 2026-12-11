@@ -89,6 +89,7 @@ class CoordinatorAdapter(InteractionAdapter):
         self.session_identity: SessionIdentity | None = None
         self.output_reader_task: asyncio.Task[None] | None = None
         self.active_unit: Unit | None = None
+        self.succeeded_unit_index = -1
         self.unit_completion: asyncio.Future[int] | None = None
         self.unit_output_events: list[OutputEvent] = []
         self.unit_output_bytes = 0
@@ -122,6 +123,9 @@ class CoordinatorAdapter(InteractionAdapter):
         )
         self.output_reader_task = asyncio.create_task(self.read_session_outputs())
 
+    def unit_index_of(self, output: OutputChunk) -> int | None:
+        return None
+
     def reset_unit_outputs(self) -> None:
         self.unit_output_events.clear()
         self.unit_output_bytes = 0
@@ -130,6 +134,12 @@ class CoordinatorAdapter(InteractionAdapter):
         assert self.session_identity is not None and self.output_sink is not None
         try:
             async for output in self.client.session_outputs(self.session_identity):
+                own_unit_index = (
+                    self.unit_index_of(output) if output.kind == "data" else None
+                )
+                unit_index = (
+                    output.input_seq if own_unit_index is None else own_unit_index
+                )
                 if (
                     output.kind == "data"
                     and (output.modality, output.format) in self.plugin_outputs
@@ -140,14 +150,22 @@ class CoordinatorAdapter(InteractionAdapter):
                     else:
                         pass
                 elif (
+                    own_unit_index is not None
+                    and own_unit_index <= self.succeeded_unit_index
+                ):
+                    # Note (Junnan Li): The unit this output belongs to already succeeded, so a later unit's failure cannot take it back.
+                    for event in self.output_converter(output):
+                        await self.output_sink(event)
+                elif (
                     self.active_unit is None
-                    or output.input_seq != self.active_unit.pipeline_sequence
+                    or unit_index != self.active_unit.pipeline_sequence
                 ):
                     continue
                 elif output.kind == "input_done":
                     for event in self.unit_output_events:
                         await self.output_sink(event, self.active_unit)
                     self.reset_unit_outputs()
+                    self.succeeded_unit_index = unit_index
                     if (
                         self.unit_completion is not None
                         and not self.unit_completion.done()

@@ -29,12 +29,20 @@ export class VideoFrameView {
 
   takeDue() {
     const now = this.now();
-    while (this.queue.length && this.queue[0].atMs <= now) {
+    const voiceMs = this.voiceMs === null ? null : this.voiceMs + (this.voicePlaying ? now - this.voiceAtMs : 0);
+    while (this.queue.length && (voiceMs === null ? this.queue[0].atMs <= now : this.queue[0].startMs <= voiceMs)) {
       const entry = this.queue.shift();
       // Note (Junnan Li): An empty frame keeps the previous picture.
       if (entry.bytes.length) this.duePicture = entry;
       if (entry.responseId && !this.shown.has(entry.responseId)) this.dueReplies.add(entry.responseId);
     }
+  }
+
+  // Note (Junnan Li): Where the page reports where playback is, frames follow the voice's played position, so a stall in the audio stalls the picture instead of letting it run ahead.
+  voiceAt(mediaMs, playing) {
+    this.voiceMs = mediaMs;
+    this.voiceAtMs = this.now();
+    this.voicePlaying = playing;
   }
 
   voiceStarted(responseId) {
@@ -68,6 +76,7 @@ export class VideoFrameView {
     this.originMs = null;
     this.timed = new Set();
     this.voiceStartedAtMs = new Map();
+    this.voiceMs = null;
     this.shown = new Set();
     this.dropped = new Set();
     // Note (Junnan Li): The newest decode wins; an older one finishing later is not drawn.
