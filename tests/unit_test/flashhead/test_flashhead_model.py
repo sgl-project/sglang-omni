@@ -12,6 +12,7 @@ from diffusers.models.autoencoders.vae import (
 from diffusers.models.modeling_outputs import AutoencoderKLOutput
 from PIL import Image
 
+from sglang_omni.models.flashhead import renderer as flashhead_renderer
 from sglang_omni.models.flashhead.model import (
     SEED,
     TIMESTEPS,
@@ -28,6 +29,7 @@ from sglang_omni.models.flashhead.model import (
 from sglang_omni.models.flashhead.node import CHUNK_FRAMES, GENERATED_FRAMES
 from sglang_omni.models.flashhead.renderer import FlashHeadRenderer
 from sglang_omni.models.speech_video_common.session import ChunkGeometry
+from tests.unit_test.fixtures.accelerator import require_device_streams
 
 EXIF_ORIENTATION = 0x0112
 GEOMETRY = ChunkGeometry(
@@ -133,23 +135,27 @@ def test_color_matching_moves_each_frames_lab_statistics_to_the_reference():
 
 
 class StubModel:
-    device = torch.device("cpu")
     dtype = torch.float32
 
-    def __init__(self) -> None:
+    def __init__(self, device: torch.device = torch.device("cpu")) -> None:
+        self.device = device
         self.motion_in: list[torch.Tensor] = []
         self.noise: list[float] = []
         self.posterior: list[float] = []
         self.audio_shapes: list[tuple[int, ...]] = []
 
     def reference(self, picture, posterior_generator):
-        torch.rand(1, generator=posterior_generator)
-        portrait = (portrait_tensor(picture).float() / 255 - 0.5) * 2
-        return portrait, torch.zeros(128, 3, 16, 16)
+        torch.rand(1, device=self.device, generator=posterior_generator)
+        portrait = (
+            portrait_tensor(picture).to(self.device, dtype=self.dtype) / 255 - 0.5
+        ) * 2
+        return portrait, torch.zeros(128, 3, 16, 16, device=self.device)
 
     def audio_features(self, speech):
         frames = int(len(speech) * 25 / 16000)
-        return torch.full((frames, 12, 768), float(np.abs(speech).max()))
+        return torch.full(
+            (frames, 12, 768), float(np.abs(speech).max()), device=self.device
+        )
 
     def generate(
         self,
@@ -162,10 +168,16 @@ class StubModel:
     ):
         self.audio_shapes.append(tuple(audio.shape))
         self.motion_in.append(motion_latents)
-        self.noise.append(torch.rand(1, generator=noise_generator).item())
-        self.posterior.append(torch.rand(1, generator=posterior_generator).item())
+        self.noise.append(
+            torch.rand(1, device=self.device, generator=noise_generator).item()
+        )
+        self.posterior.append(
+            torch.rand(1, device=self.device, generator=posterior_generator).item()
+        )
         level = audio.max() * 2 - 1
-        video = torch.full((1, 3, GENERATED_FRAMES, 512, 512), float(level))
+        video = torch.full(
+            (1, 3, GENERATED_FRAMES, 512, 512), float(level), device=self.device
+        )
         return video, motion_latents + 1
 
 
@@ -191,6 +203,31 @@ def test_the_renderer_starts_a_session_from_the_portrait_and_carries_its_state()
     assert model.posterior == [drawn[1], drawn[2], drawn[1]]
     assert np.asarray(Image.open(io.BytesIO(first[0]))).mean() > 250
     assert torch.equal(again.motion_latents, state.motion_latents)
+
+
+@pytest.mark.accelerator
+def test_a_chunks_frames_reach_the_jpeg_encoder_on_a_device_it_can_encode_on(
+    monkeypatch,
+):
+    """A chunk rendered on an accelerator whose runtime has no JPEG encoder published nothing, because the frames were handed to the encoder on the device."""
+    device = require_device_streams()
+    picture = Image.fromarray(np.full((512, 512, 3), 200, dtype=np.uint8))
+    renderer = FlashHeadRenderer(StubModel(device), picture, GEOMETRY)
+    encoder_devices: list[str] = []
+    encode_jpeg = flashhead_renderer.encode_jpeg
+
+    def recording_encode_jpeg(images, quality):
+        encoder_devices.extend(image.device.type for image in images)
+        return encode_jpeg(images, quality)
+
+    monkeypatch.setattr(flashhead_renderer, "encode_jpeg", recording_encode_jpeg)
+    state, jpegs = renderer.render(
+        renderer.create_state(), np.ones(GEOMETRY.window_samples, dtype=np.float32)
+    )
+    assert set(encoder_devices) <= {"cpu", "cuda"}
+    assert len(jpegs) == GEOMETRY.chunk_frames
+    assert np.asarray(Image.open(io.BytesIO(jpegs[0]))).shape == (512, 512, 3)
+    assert state.motion_latents.device.type == device.type
 
 
 class StubPosterior:
