@@ -146,10 +146,8 @@ func runSmoke(dir string) int {
 			done <- result{err: fmt.Errorf("speech model %s: %v", asrs[0].ID, err)}
 			return
 		}
-		// The library opens its first installed model when the one asked
-		// for is not installed: that would test another model.
-		if m.ID != asrs[0].ID {
-			done <- result{err: fmt.Errorf("speech model %s is not installed in %s: the library opened %s", asrs[0].ID, a.models.Hub(), m.ID)}
+		if err := smokeOpenedTheModel(asrs[0].ID, m.ID, a.models.Hub()); err != nil {
+			done <- result{err: err}
 			return
 		}
 		if _, err := ft.Transcribe(ctx, asr.FileRequest{Audio: make([]byte, 2*asr.SampleRate), Format: "pcm"}); err != nil {
@@ -178,4 +176,14 @@ wait:
 	}
 	say("%s", r.what)
 	return quit(0)
+}
+
+// smokeOpenedTheModel fails when the library opened another speech model
+// than the one asked for: it opens its first installed model when that one
+// is not installed in hub, and the smoke run would test another model.
+func smokeOpenedTheModel(want, opened, hub string) error {
+	if opened != want {
+		return fmt.Errorf("speech model %s is not installed in %s: the library opened %s", want, hub, opened)
+	}
+	return nil
 }
