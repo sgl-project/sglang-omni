@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import functools
 import logging
+import os
 import queue
 import threading
 import time
@@ -63,6 +64,7 @@ from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import SchedulerRequest
+from sglang_omni.utils.port_claim import claim_tcp_port
 from sglang_omni.vendor.sglang.core import GenerationBatchResult, ScheduleBatch
 from tests.unit_test.fishaudio_drama3.mtp_fixtures import (
     EngineFacts,
@@ -803,6 +805,7 @@ def main() -> None:
     parser.add_argument("--spec", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    os.environ["MASTER_PORT"] = str(claim_tcp_port())
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
     )

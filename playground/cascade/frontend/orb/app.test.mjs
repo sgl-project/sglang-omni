@@ -13,13 +13,13 @@ const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").rep
 const settingsSource = readFileSync(new URL("../../../realtime/frontend/orb/settings.js", import.meta.url), "utf8");
 const pageSource = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 
-// The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock
-// and panelOptions what it constructed the panel with.
-function createApp(sessionOptions, capabilities = null) {
+// The page with a settings panel that answers the given session options; locks records what the page asked the panel to lock and panelOptions what it constructed the panel with; pageConfig adds the window.DEMO_* settings a deployment's config.js sets.
+function createApp(sessionOptions, capabilities = null, pageConfig = {}) {
   const sockets = [];
   const posted = [];
   const locks = [];
   const panelOptions = [];
+  const copied = [];
   const elements = new Map();
   const clock = { ms: 12345 };
   const documentListeners = {};
@@ -35,17 +35,20 @@ function createApp(sessionOptions, capabilities = null) {
     PLAYOUT_DELAY_MS,
     SMPLH_FLAME_MOTION,
     smplhFlameMotionRenderer,
-    window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
+    window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {}, ...pageConfig },
     location: { search: "" },
     URLSearchParams,
     performance: { now: () => clock.ms },
-    navigator: { mediaDevices: { getUserMedia: async () => { throw new Error("No microphone in playback test"); } } },
+    navigator: {
+      mediaDevices: { getUserMedia: async () => { throw new Error("No microphone in playback test"); } },
+      clipboard: { writeText: async (text) => { copied.push(text); } },
+    },
     document: {
       documentElement: { dataset: {} },
       hidden: false,
       addEventListener(name, listener) { documentListeners[name] = listener; },
       getElementById: (id) => {
-        if (!elements.has(id)) elements.set(id, { dataset: {}, addEventListener() {}, setAttribute() {} });
+        if (!elements.has(id)) elements.set(id, { dataset: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute() {} });
         return elements.get(id);
       },
     },
@@ -109,6 +112,7 @@ function createApp(sessionOptions, capabilities = null) {
     locks,
     panelOptions,
     posted,
+    copied,
     clock,
     run: (source) => vm.runInContext(source, context),
     hide: () => {
@@ -138,6 +142,14 @@ test("the page has every element and every session.js export the shared settings
   const session = await import("./session.js");
   assert.ok(importedNames.length > 0);
   assert.deepEqual(importedNames.filter((name) => typeof session[name] !== "function"), []);
+});
+
+test("the card's copy button copies the blocks alone, not the card's label or the button's own text", async () => {
+  const app = createApp({});
+  app.run('ui.screenText.textContent = "lsof -i :8080"; ui.screenCopy.textContent = "Copy"; ui.screenCopy.listeners.click();');
+  await Promise.resolve();
+  assert.deepEqual(app.copied, ["lsof -i :8080"]);
+  assert.equal(app.run("ui.screenCopy.textContent"), "Copied");
 });
 
 test("the page offers no text-only replies, since its captions and truncate follow audio playback", () => {
@@ -302,4 +314,23 @@ test("with a jpeg_frame port, frames that arrive after a reply's voice started s
   }
   await app.settled();
   assert.equal(Buffer.from(app.run("videoView.due()")).toString(), "talk2");
+});
+
+test("the status counts a call up when the deployment sets no cap, and down to an ended call when it sets one", async () => {
+  for (const { pageConfig, callMilliseconds, statusText, isCallOpen } of [
+    { pageConfig: {}, callMilliseconds: 660_000, statusText: "11:00", isCallOpen: true },
+    { pageConfig: { DEMO_SESSION_CAP_S: 240 }, callMilliseconds: 240_000, statusText: "0:00", isCallOpen: false },
+  ]) {
+    const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null }, null, pageConfig);
+    const { socket } = await firstSessionUpdate(app);
+    socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 } } } } });
+    await app.settled();
+    app.run("tick()");
+    app.clock.ms += callMilliseconds;
+    app.run("tick()");
+    assert.equal(app.run("ui.statusText.textContent"), statusText);
+    assert.equal(app.run("ui.warning.textContent") === "Session time limit reached. Start a new conversation to continue.", !isCallOpen);
+    await app.settled();
+    assert.equal(socket.sent.some((event) => event.type === "session.close"), !isCallOpen);
+  }
 });
