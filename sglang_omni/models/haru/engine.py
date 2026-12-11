@@ -245,7 +245,7 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
                     f"higher; got sm_{major}{minor}"
                 )
             elif config.moe_runner_backend == "auto" and major >= BLACKWELL_CUDA_MAJOR:
-                # note (YzXiao101): sglang==1.0.0 auto-routing for modelopt_mixed fails on Blackwell at startup or first forward.
+                # note (YzXiao101): modelopt_mixed auto routes Blackwell to flashinfer_trtllm without preparing g1_scale_c, failing on first forward.
                 raise ValueError(
                     "Haru NVFP4 checkpoints cannot use moe_runner_backend='auto' on "
                     f"Blackwell (sm_{major}{minor}); pass "

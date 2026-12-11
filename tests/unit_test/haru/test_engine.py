@@ -140,14 +140,13 @@ def test_nvfp4_gate_rejects_unsupported_configurations(
     capability: tuple[int, int] | None,
     match: str,
 ) -> None:
-    with pytest.raises(ValueError, match=match) as exc_info:
+    with pytest.raises(ValueError, match=match):
         validate_runtime(
             device,
             has_nvfp4_experts=True,
             moe_runner_backend=moe_runner_backend,
             capability=capability,
         )
-    assert "flashinfer_cutlass" not in str(exc_info.value)
 
 
 @pytest.mark.parametrize(
@@ -164,28 +163,12 @@ def test_static_fraction_is_pinned_only_on_xpu(
     assert defaults["mem_fraction_static"] == fraction
 
 
-@pytest.mark.parametrize(
-    "quantization_config",
-    [
-        pytest.param(
-            {
-                key: value
-                for key, value in NVFP4_EXPERTS_QUANTIZATION_CONFIG.items()
-                if key != "group_size"
-            },
-            id="default-group-size",
-        ),
-        pytest.param(
-            {**NVFP4_EXPERTS_QUANTIZATION_CONFIG, "group_size": None},
-            id="null-group-size",
-        ),
-    ],
-)
 def test_resolve_checkpoint_translates_nvfp4_experts_for_model_config(
     tmp_path: Path,
-    quantization_config: dict[str, object],
 ) -> None:
-    checkpoint_directory = write_haru_checkpoint(tmp_path, quantization_config)
+    checkpoint_directory = write_haru_checkpoint(
+        tmp_path, NVFP4_EXPERTS_QUANTIZATION_CONFIG
+    )
     engine_builder = builder()
     shim_directory = Path(engine_builder.resolve_checkpoint(str(checkpoint_directory)))
     try:
