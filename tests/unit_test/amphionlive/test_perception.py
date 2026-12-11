@@ -423,13 +423,12 @@ def resolve_test_model_dir() -> Path:
 def gpu_encoder_bundle() -> (
     tuple[AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor]
 ):
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA device required")
-    else:
-        pass
+    from tests.unit_test.fixtures.accelerator import require_cuda
+
+    require_cuda()
     model_dir = resolve_test_model_dir()
     spec = AmphionLiveSpec.from_model_dir(model_dir)
-    device = torch.device("cuda:0")
+    device = torch.device("cuda", torch.cuda.current_device())
     encoder = load_nemotron_encoder(
         spec.encoder_dir, device=device, dtype=torch.float32
     )
@@ -438,6 +437,8 @@ def gpu_encoder_bundle() -> (
 
 
 @pytest.mark.accelerator
+@pytest.mark.benchmark
+@pytest.mark.serial
 def test_streaming_matches_offline_encoder_with_silence_prime(
     gpu_encoder_bundle: tuple[
         AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor
@@ -538,6 +539,8 @@ def test_streaming_matches_offline_encoder_with_silence_prime(
 
 
 @pytest.mark.accelerator
+@pytest.mark.benchmark
+@pytest.mark.serial
 def test_silence_prime_matches_explicit_silence_prefix_and_differs_from_unprimed(
     gpu_encoder_bundle: tuple[
         AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor
@@ -652,6 +655,8 @@ def test_silence_prime_matches_explicit_silence_prefix_and_differs_from_unprimed
 
 
 @pytest.mark.accelerator
+@pytest.mark.benchmark
+@pytest.mark.serial
 def test_multi_session_isolation_interleaved_batched_and_reset(
     gpu_encoder_bundle: tuple[
         AmphionLiveSpec, torch.device, torch.nn.Module, StreamingMelExtractor
@@ -834,11 +839,12 @@ def test_multi_session_isolation_interleaved_batched_and_reset(
 
 
 @pytest.mark.accelerator
+@pytest.mark.benchmark
+@pytest.mark.serial
 def test_scheduler_factory_and_chunk_step_latency() -> None:
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA device required")
-    else:
-        pass
+    from tests.unit_test.fixtures.accelerator import require_cuda
+
+    require_cuda()
     model_dir = resolve_test_model_dir()
     scheduler = create_perception_scheduler(
         str(model_dir),

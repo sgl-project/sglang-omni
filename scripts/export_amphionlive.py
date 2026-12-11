@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import shutil
@@ -18,6 +17,8 @@ from safetensors import safe_open
 from safetensors.torch import load_file as load_safetensors
 from safetensors.torch import save_file as save_safetensors
 from transformers import AutoTokenizer
+
+from sglang_omni.models.amphionlive.spec import AmphionLiveSpec, FrontendContract
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,23 @@ def resolve_source_dir(
 
 
 def link_or_copy(source: Path, destination: Path, *, copy_assets: bool) -> None:
+    resolved_source = source.resolve()
+    resolved_destination = (
+        destination.resolve()
+        if destination.exists() or destination.is_symlink()
+        else destination.parent.resolve() / destination.name
+    )
+    if resolved_source == resolved_destination:
+        raise ValueError(
+            f"Refusing in-place overwrite: source {source} and destination "
+            f"{destination} resolve to the same path"
+        )
+    elif resolved_source.is_dir() and resolved_source in resolved_destination.parents:
+        raise ValueError(
+            f"Refusing nested overwrite: destination {destination} is inside source {source}"
+        )
+    else:
+        pass
     if destination.exists() or destination.is_symlink():
         if destination.is_dir() and not destination.is_symlink():
             shutil.rmtree(destination)
@@ -109,12 +127,14 @@ def link_or_copy(source: Path, destination: Path, *, copy_assets: bool) -> None:
         pass
     destination.parent.mkdir(parents=True, exist_ok=True)
     if copy_assets:
-        if source.is_dir():
-            shutil.copytree(source, destination)
+        if resolved_source.is_dir():
+            shutil.copytree(resolved_source, destination)
         else:
-            shutil.copy2(source, destination)
+            shutil.copy2(resolved_source, destination)
     else:
-        destination.symlink_to(source.resolve(), target_is_directory=source.is_dir())
+        destination.symlink_to(
+            resolved_source, target_is_directory=resolved_source.is_dir()
+        )
 
 
 def resolve_backbone_shards(thinker_dir: Path) -> tuple[list[Path], Path | None]:
@@ -280,12 +300,8 @@ def resolve_contract_path(
         raise FileNotFoundError(f"Frontend contract not found at {contract_path}")
     else:
         pass
-    raw_contract = read_json_object(contract_path)
-    declared_sha = raw_contract.get("sha256")
-    if isinstance(declared_sha, str) and declared_sha:
-        contract_sha = declared_sha
-    else:
-        contract_sha = hashlib.sha256(contract_path.read_bytes()).hexdigest()
+    contract = FrontendContract.from_file(contract_path)
+    contract_sha = contract.sha256
     if expected_sha256 and contract_sha != expected_sha256:
         raise ValueError(
             f"Frontend contract sha256 mismatch: {contract_sha} != {expected_sha256} "
@@ -366,6 +382,27 @@ def export_hf_bundle(
     )
 
     output_dir = output_dir.expanduser().resolve()
+    for label, source_dir in (
+        ("thinker", thinker_dir),
+        ("talker", talker_dir),
+        ("encoder", encoder_dir),
+    ):
+        if output_dir == source_dir:
+            raise ValueError(
+                f"Output directory {output_dir} must not match {label} source directory"
+            )
+        else:
+            pass
+    if voices_dir is not None:
+        resolved_voices_check = voices_dir.expanduser().resolve()
+        if output_dir == resolved_voices_check:
+            raise ValueError(
+                f"Output directory {output_dir} must not match voices source directory"
+            )
+        else:
+            pass
+    else:
+        pass
     output_dir.mkdir(parents=True, exist_ok=True)
 
     for shard_path in shard_paths:
@@ -481,22 +518,30 @@ def verify_export_directory(export_dir: Path) -> dict[str, JsonValue]:
     validate_talker_dir(export_dir / "talker" / "dots_base")
     validate_encoder_dir(export_dir / "encoder")
 
-    spec = read_json_object(export_dir / "amphionlive.json")
-    shard_paths = sorted(export_dir.glob("model*.safetensors"))
-    if not shard_paths:
-        raise FileNotFoundError(f"No model safetensors shards found in {export_dir}")
+    loaded_spec = AmphionLiveSpec.from_model_dir(export_dir)
+    contract = FrontendContract.from_file(export_dir / "frontend_contract.json")
+    if (
+        loaded_spec.frontend_contract_sha256
+        and loaded_spec.frontend_contract_sha256 != contract.sha256
+    ):
+        raise ValueError(
+            "Exported frontend_contract.json sha256 disagrees with amphionlive.json: "
+            f"{contract.sha256} != {loaded_spec.frontend_contract_sha256}"
+        )
     else:
         pass
+
+    shard_paths, _ = resolve_backbone_shards(export_dir)
 
     with safe_open(
         str(export_dir / "duplex_heads.safetensors"), framework="pt"
     ) as handle:
         heads_keys = list(handle.keys())
-        for sample_key in heads_keys[:5]:
-            sample_tensor = handle.get_tensor(sample_key)
-            if not torch.isfinite(sample_tensor).all():
+        for tensor_key in heads_keys:
+            tensor = handle.get_tensor(tensor_key)
+            if not torch.isfinite(tensor).all():
                 raise ValueError(
-                    f"Non-finite values in duplex_heads tensor {sample_key}"
+                    f"Non-finite values in duplex_heads tensor {tensor_key}"
                 )
             else:
                 pass
@@ -506,9 +551,9 @@ def verify_export_directory(export_dir: Path) -> dict[str, JsonValue]:
 
     return {
         "export_dir": str(export_dir),
-        "model_type": spec.get("model_type"),
-        "hidden_size": spec.get("hidden_size"),
-        "vocab_size": spec.get("vocab_size"),
+        "model_type": loaded_spec.model_type,
+        "hidden_size": loaded_spec.hidden_size,
+        "vocab_size": loaded_spec.vocab_size,
         "shard_count": len(shard_paths),
         "duplex_heads_tensor_count": len(heads_keys),
         "talker_ready": True,
@@ -584,6 +629,13 @@ def main() -> None:
     )
     parsed_arguments = parse_cli_arguments()
     if parsed_arguments.verify:
+        if parsed_arguments.thinker is not None:
+            raise ValueError(
+                "--verify is verify-only and cannot be combined with --thinker "
+                "(export already verifies the bundle automatically)"
+            )
+        else:
+            pass
         summary = verify_export_directory(parsed_arguments.output)
         print(json.dumps(summary, indent=2))
     else:

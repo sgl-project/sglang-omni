@@ -335,10 +335,10 @@ def strip_voice_suffix(stem: str) -> str:
 
 
 def discover_packaged_voices(model_path: str) -> tuple[str, ...]:
-    """Return canonical voice names from model_path/voices or the default voice set."""
+    """Return canonical voice names discovered under model_path/voices."""
     voices_directory = Path(model_path).expanduser() / "voices"
     if not voices_directory.is_dir():
-        return DEFAULT_PACKAGED_VOICES
+        return ()
     else:
         pass
     discovered = sorted(
@@ -348,10 +348,7 @@ def discover_packaged_voices(model_path: str) -> tuple[str, ...]:
             if voice_file.stem
         }
     )
-    if discovered:
-        return tuple(discovered)
-    else:
-        return DEFAULT_PACKAGED_VOICES
+    return tuple(discovered)
 
 
 def decode_reference_wav_to_pcm16(

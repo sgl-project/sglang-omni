@@ -1213,7 +1213,16 @@ class NativeDotsTalkerBackend:
     def warmup(self) -> None:
         """Pre-warm default speaker conditioning and all CUDA graphs before serving."""
         warmup_start = time.perf_counter()
-        self.voice_cache.get_voice_conditioning(self.default_voice)
+        warmed_voice: str = self.default_voice
+        try:
+            self.voice_cache.get_voice_conditioning(self.default_voice)
+        except FileNotFoundError:
+            warmed_voice = "none"
+            logger.warning(
+                f"Default voice {self.default_voice!r} not found in voices_dir; "
+                "skipping default speaker warmup (supply per-session reference_audio "
+                "or export with --voices-dir)"
+            )
         if not self.enable_cuda_graph or self.device.type != "cuda":
             return
         else:
@@ -1246,7 +1255,7 @@ class NativeDotsTalkerBackend:
         elapsed_s = time.perf_counter() - warmup_start
         logger.info(
             f"Warmed NativeDotsTalkerBackend in {elapsed_s:.2f}s "
-            f"(voice={self.default_voice}, llm_graphs={llm_graphs}, "
+            f"(voice={warmed_voice}, llm_graphs={llm_graphs}, "
             f"dit_graphs={dit_graphs}, enc_graphs={enc_graphs}, "
             f"vocoder_batches={vocoder_batch_sizes})"
         )

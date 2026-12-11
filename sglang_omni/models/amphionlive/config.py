@@ -264,21 +264,21 @@ class AmphionLivePipelineConfig(PipelineConfig):
 
 
 class AmphionLive9BPipelineConfig(AmphionLivePipelineConfig):
-    """Flagship V4.3 9B hybrid Qwen3.5 full-duplex configuration."""
+    """Flagship AmphionLive-1.0 9B hybrid Qwen3.5 full-duplex configuration."""
 
     max_sessions: int = Field(default=DEFAULT_MAX_SESSIONS_9B, ge=1)
     stages: list[StageConfig] = Field(default_factory=amphionlive_9b_stages_factory)
 
 
 class AmphionLive4BPipelineConfig(AmphionLivePipelineConfig):
-    """Edge-tier V4.3 4B Qwen3 full-duplex configuration."""
+    """Edge-tier AmphionLive-1.0 4B Qwen3 full-duplex configuration."""
 
     max_sessions: int = Field(default=DEFAULT_MAX_SESSIONS_4B, ge=1)
     stages: list[StageConfig] = Field(default_factory=amphionlive_4b_stages_factory)
 
 
 class AmphionLive17BPipelineConfig(AmphionLivePipelineConfig):
-    """Lightweight V4.3 1.7B Qwen3 full-duplex configuration."""
+    """Lightweight AmphionLive-1.0 1.7B Qwen3 full-duplex configuration."""
 
     max_sessions: int = Field(default=DEFAULT_MAX_SESSIONS_1_7B, ge=1)
     stages: list[StageConfig] = Field(default_factory=amphionlive_1_7b_stages_factory)
