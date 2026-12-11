@@ -1149,6 +1149,41 @@ def test_live_pipeline_dual_protocol_equivalence() -> None:
             realtime_yield_count = 0
             realtime_units_done = 0
 
+            def collect_realtime_event(
+                event: dict[str, JsonValue],
+                *,
+                count_unit_done: bool = True,
+            ) -> bool:
+                """Accumulate realtime audio/text/yield events; return whether a unit completed."""
+                nonlocal realtime_yield_count
+                nonlocal realtime_units_done
+                assert event["type"] != "error", event
+                event_type = event["type"]
+                if event_type == "response.output_audio.delta":
+                    realtime_audio.extend(base64.b64decode(str(event["delta"])))
+                elif event_type == "response.output_audio_transcript.delta":
+                    realtime_text_parts.append(str(event["delta"]))
+                elif event_type == "response.done":
+                    response_body = event["response"]
+                    if (
+                        isinstance(response_body, dict)
+                        and response_body.get("status") == "cancelled"
+                        and isinstance(response_body.get("status_details"), dict)
+                        and response_body["status_details"].get("reason") == "yield"
+                    ):
+                        realtime_yield_count += 1
+                    else:
+                        pass
+                elif event_type == "sglang.unit.done":
+                    if count_unit_done:
+                        realtime_units_done += 1
+                    else:
+                        pass
+                    return True
+                else:
+                    pass
+                return False
+
             async with websockets.connect(
                 f"ws://127.0.0.1:{port}/v1/realtime",
                 max_size=8 * 1024 * 1024,
@@ -1193,23 +1228,7 @@ def test_live_pipeline_dual_protocol_equivalence() -> None:
                     )
                     while True:
                         event = json.loads(await websocket.recv())
-                        assert event["type"] != "error", event
-                        event_type = event["type"]
-                        if event_type == "response.output_audio.delta":
-                            realtime_audio.extend(base64.b64decode(event["delta"]))
-                        elif event_type == "response.output_audio_transcript.delta":
-                            realtime_text_parts.append(event["delta"])
-                        elif event_type == "response.done":
-                            response_body = event["response"]
-                            if (
-                                response_body["status"] == "cancelled"
-                                and response_body["status_details"]["reason"] == "yield"
-                            ):
-                                realtime_yield_count += 1
-                            else:
-                                pass
-                        elif event_type == "sglang.unit.done":
-                            realtime_units_done += 1
+                        if collect_realtime_event(event):
                             break
                         else:
                             pass
@@ -1219,7 +1238,7 @@ def test_live_pipeline_dual_protocol_equivalence() -> None:
                 )
                 while True:
                     event = json.loads(await websocket.recv())
-                    assert event["type"] != "error", event
+                    collect_realtime_event(event, count_unit_done=False)
                     if event["type"] == "sglang.input_audio.drained":
                         break
                     else:
@@ -1229,6 +1248,7 @@ def test_live_pipeline_dual_protocol_equivalence() -> None:
                 )
                 while True:
                     event = json.loads(await websocket.recv())
+                    collect_realtime_event(event, count_unit_done=False)
                     if event["type"] == "session.closed":
                         break
                     else:
