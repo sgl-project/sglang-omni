@@ -224,6 +224,8 @@ def reference_meanflow(
         mask[:, :block_start, :block_start] = torch.ones(
             block_start, block_start, dtype=torch.bool
         ).tril()
+    else:
+        pass
     mask[:, block_start:fm_seq_len, :fm_seq_len] = True
     mask[:, block_start:fm_seq_len, fm_seq_len:] = True
     mask[:, fm_seq_len:, :] = True
@@ -499,6 +501,8 @@ def test_npu_eager_feedback_matches_full_encoder() -> None:
 def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order() -> None:
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required")
+    else:
+        pass
     torch.manual_seed(1234)
     device = torch.device("cuda")
     dtype = torch.bfloat16
@@ -535,9 +539,7 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order() -> None:
         eager_value.normal_(0, 0.05)
         getattr(graph, name).copy_(eager_value)
     for slot in range(8):
-        eager._fm_seq_len[slot] = graph._fm_seq_len[slot] = (
-            15  # noqa: leading-underscore  # production name
-        )
+        eager.fm_sequence_lengths[slot] = graph.fm_sequence_lengths[slot] = 15
         eager.encoder_seq_len[slot] = graph.encoder_seq_len[slot] = 4
         eager.initialize_slot_rng(slot, 100 + slot)
         graph.initialize_slot_rng(slot, 100 + slot)
@@ -601,3 +603,33 @@ def test_validate_acoustic_pool_memory_gates_xpu_through_xpu_memory_only(
     memory["free"] = 40 << 30
     tail.validate_acoustic_pool_memory(estimate, device=device)
     assert memory["released"] == 2
+
+
+@torch.inference_mode()
+def test_preroll_commit_drives_encoder_and_next_dit_sample() -> None:
+    torch.manual_seed(271)
+    model = TailModel().eval()
+    acoustic_tail = build_tail(model, slots=3)
+    slots = [acoustic_tail.acquire_slot() for _ in range(3)]
+    speaker = torch.randn(1, FM_HIDDEN)
+    modulations = acoustic_tail.build_slot_modulations(speaker)
+    for slot in slots:
+        acoustic_tail.seed_fm_history(
+            slot, fm_rows=torch.empty(0, FM_HIDDEN), all_mods=modulations
+        )
+        acoustic_tail.initialize_slot_rng(slot, 19)
+    hidden_rows = torch.randn(1, FM_HIDDEN).expand(3, -1)
+    raw = acoustic_tail.sample_patches(
+        slots,
+        fm_hidden_rows=hidden_rows,
+        noise_patches=torch.randn(3, PATCH_SIZE, LATENT_DIM),
+    )
+    accepted = raw.clone()
+    accepted[:2].zero_()
+    acoustic_tail.commit_patches(slots, accepted)
+    embeddings = acoustic_tail.encode_feedback(slots, accepted)
+    torch.testing.assert_close(embeddings[0], embeddings[1])
+    assert not torch.allclose(embeddings[0], embeddings[2])
+    following = acoustic_tail.sample_patches(slots, fm_hidden_rows=hidden_rows)
+    torch.testing.assert_close(following[0], following[1])
+    assert not torch.allclose(following[0], following[2])
