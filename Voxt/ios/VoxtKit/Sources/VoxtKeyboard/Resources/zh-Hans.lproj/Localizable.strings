@@ -19,4 +19,8 @@
 "space" = "空格";
 "Delete" = "删除";
 "Return" = "换行";
+"Retry" = "重试";
+"History" = "历史";
+"Your recording is saved." = "录音已保存。";
+"Saved in History" = "已存入历史";
 "Undo" = "撤销";

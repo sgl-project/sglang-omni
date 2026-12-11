@@ -14,6 +14,10 @@
 "Snippets" = "片段";
 "Your transcripts appear here." = "你的转录稿会显示在这里。";
 "History" = "历史";
+"Not sent" = "未发送";
+"Retry" = "重试";
+"Cancelled" = "已取消";
+"Interrupted" = "已中断";
 "Clear" = "清空";
 "Delete the whole history?" = "删除全部历史？";
 "Delete all" = "全部删除";

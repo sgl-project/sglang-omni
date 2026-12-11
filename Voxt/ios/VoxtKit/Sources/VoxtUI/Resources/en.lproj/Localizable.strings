@@ -14,6 +14,10 @@
 "Snippets" = "Snippets";
 "Your transcripts appear here." = "Your transcripts appear here.";
 "History" = "History";
+"Not sent" = "Not sent";
+"Retry" = "Retry";
+"Cancelled" = "Cancelled";
+"Interrupted" = "Interrupted";
 "Clear" = "Clear";
 "Delete the whole history?" = "Delete the whole history?";
 "Delete all" = "Delete all";

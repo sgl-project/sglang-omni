@@ -202,7 +202,32 @@ public struct KeyboardView: View {
     /// Idle and press-to-choose: large centered monochrome hero orb and caption.
     private var readyStage: some View {
         VStack(spacing: 10) {
-            heroOrb
+            HStack(spacing: 18) {
+                if model.saved != nil {
+                    if case .failed = model.status {
+                        roundControl(symbol: "clock", prominent: false, label: K("History")) {
+                            Haptics.key()
+                            model.openHistory()
+                        }
+                    } else {
+                        roundControl(symbol: "trash", prominent: false, label: K("Delete")) {
+                            Haptics.key()
+                            model.discardSaved()
+                        }
+                    }
+                }
+                heroOrb
+                if model.saved != nil {
+                    if case .failed = model.status {
+                        roundControl(symbol: "arrow.clockwise", prominent: true, label: K("Retry")) {
+                            Haptics.key()
+                            model.retry()
+                        }
+                    } else {
+                        Color.clear.frame(width: 48, height: 48).accessibilityHidden(true)
+                    }
+                }
+            }
             captionArea
         }
         .padding(.horizontal, 16)
@@ -297,7 +322,7 @@ public struct KeyboardView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 12))
-                    Text(alert)
+                    Text(withSavedNotice(alert))
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(2)
                         .multilineTextAlignment(.center)
@@ -317,7 +342,7 @@ public struct KeyboardView: View {
         case .undo:
             undoPill
         case .speak:
-            Text(K("Tap to speak"))
+            Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Color.secondary)
                 .frame(minHeight: 24)
@@ -633,6 +658,15 @@ public struct KeyboardView: View {
     /// A keyboard string resolved for the app's chosen UI language.
     private func K(_ key: String) -> String {
         Self.localized(key, language: model.language)
+    }
+
+    /// A failure that kept its take says so beside the app's words: the
+    /// recording is in History, ready to retry.
+    private func withSavedNotice(_ alert: String) -> String {
+        if case .failed = model.status, model.saved != nil {
+            return alert + " " + K("Your recording is saved.")
+        }
+        return alert
     }
 }
 

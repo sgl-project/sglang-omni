@@ -66,6 +66,82 @@ import VoxtBridge
         m.dictation?.end()
     }
 
+    @Test(arguments: [false, true]) func handlingAKeyboardTakeInHistoryClearsItFromTheChannel(retry: Bool) async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let recorder = FakeRecorder()
+        let core = FakeCore()
+        core.error = CoreError(code: CoreError.languageModel, message: "timeout")
+        let channel = testChannel()
+        let m = model(dir, core: core, recorder: recorder, channel: channel)
+        m.settings.speech.engine = .remote
+        let host = try #require(m.dictation)
+        await host.activate()
+        defer { host.end() }
+        try channel.send(DictationCommand(id: 1, action: .start))
+        host.handleCommand()
+        await waitUntil { recorder.started == 1 }
+        try channel.send(DictationCommand(id: 2, action: .stop))
+        host.handleCommand()
+        await waitUntil { channel.state()?.phase == .failed }
+        let id = try #require(channel.state()?.take)
+        m.reloadHistory()
+        let take = try #require(m.unsent.first { $0.id == id })
+        if retry {
+            core.error = nil
+            await m.retry(take)
+        } else {
+            m.takes.removeItem = { file in
+                if file.pathExtension == "json" { throw CocoaError(.fileWriteNoPermission) }
+                try FileManager.default.removeItem(at: file)
+            }
+            m.deleteUnsent([id])
+            let directory = dir.appendingPathComponent("Takes")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["\(id).json"])
+            TakeStore(directory: directory).recover()
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        }
+        #expect(channel.state()?.take == nil && m.unsent.isEmpty)
+    }
+
+    @Test func retryFromHistoryDeliversOnlyToHistory() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let audio = dir.appendingPathComponent("Takes")
+        let store = TakeStore(directory: audio)
+        let original = try store.begin(feature: .rewrite, source: "a draft")
+        try store.append(Array(repeating: 0.25, count: 8_000)[...], to: original.id)
+        let channel = testChannel()
+        try channel.publish(DictationState(phase: .done, resultID: 9))
+        let recorder = FakeRecorder()
+        let m = model(dir, recorder: recorder, channel: channel)
+        let take = try #require(m.unsent.first)
+        #expect(take.id == original.id && take.status == .interrupted)
+        m.settings.speech.engine = .remote
+        await m.dictation?.activate()
+        defer { m.dictation?.end() }
+        let before = try #require(channel.state())
+        await m.retry(take)
+        let entry = try #require(m.history.first)
+        #expect(entry.result == "done" && entry.feature == .rewrite && entry.source == "a draft" && entry.speech == "remote")
+        #expect(m.unsent.isEmpty && m.retryingID == nil && recorder.started == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: audio.path).isEmpty)
+        #expect(channel.state()?.resultID == before.resultID && channel.state()?.result == "")
+    }
+
+    @Test func launchDropsExpiredTakesFromTheUnsentList() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let audio = dir.appendingPathComponent("Takes")
+        let store = TakeStore(directory: audio)
+        let expired = try store.begin(feature: .transcribe, source: "")
+        try store.append(Array(repeating: 0.5, count: 4_000)[...], to: expired.id)
+        try ageTake(expired.id, in: audio, by: 8 * 24 * 60 * 60)
+        let m = model(dir)
+        #expect(m.unsent.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: audio.path).isEmpty)
+    }
+
     @Test func clearingHistoryRemovesLastKeyboardResultFromDisk() async throws {
         let recorder = FakeRecorder()
         let channel = testChannel()

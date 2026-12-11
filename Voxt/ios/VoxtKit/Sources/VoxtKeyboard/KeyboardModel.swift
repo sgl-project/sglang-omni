@@ -85,6 +85,8 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var status: Status = .off
     /// A warning beside the last answer typed (the app's words).
     @Published public private(set) var note = ""
+    /// The take saved for this failure, or for a cancel just now.
+    @Published public private(set) var saved: UUID?
     /// Recording for this keyboard, nil when not.
     @Published public private(set) var stage: Stage?
     /// The feature the recording is for (the view sets it as the finger slides).
@@ -122,6 +124,9 @@ public final class KeyboardModel: ObservableObject {
     }
 
     static let levelCount = 24
+    /// How long a saved take is shown after a cancel.
+    var keptNotice: TimeInterval = 4
+    private var cancelled: (command: Int, at: Date)?
 
     private let channel: DictationChannel?
     private let input: TextInput
@@ -178,7 +183,7 @@ public final class KeyboardModel: ObservableObject {
         }
     }
 
-    /// The keyboard left the screen: a recording for it is dropped.
+    /// The keyboard left the screen: cancel its recording.
     public func disappear() {
         onScreen = false
         observation = nil
@@ -215,6 +220,8 @@ public final class KeyboardModel: ObservableObject {
         default:
             guard let id = send(.start) else { return }
             insertion = nil
+            saved = nil
+            cancelled = nil
             started = id
             stage = .choosing
             choice = preferredChoice
@@ -252,13 +259,32 @@ public final class KeyboardModel: ObservableObject {
         awaitingStop = send(.stop, feature: choice)
     }
 
-    /// Drops an active recording.
+    /// Cancels an active recording with its chosen feature.
     public func cancel() {
         guard stage != nil else { return }
         stage = nil
-        send(.cancel)
+        cancelled = send(.cancel, feature: choice).map { ($0, Date()) }
         show(.ready)
     }
+
+    /// Asks the app to run the saved take again.
+    public func retry() {
+        guard let take = saved else { return }
+        saved = nil
+        show(.processing(translating: false))
+        awaitingStop = send(.retry, take: take)
+    }
+
+    /// Asks the app to delete the saved take.
+    public func discardSaved() {
+        guard let take = saved else { return }
+        saved = nil
+        cancelled = nil
+        send(.discard, take: take)
+    }
+
+    /// Opens History in the app.
+    public func openHistory() { openApp(DictationChannel.historyURL) }
 
     /// Cancels an in-flight stop or processing request without ever starting a
     /// new recording or opening the app if processing already finished.
@@ -348,10 +374,10 @@ public final class KeyboardModel: ObservableObject {
     }
 
     @discardableResult
-    private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil) -> Int? {
+    private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil, take: UUID? = nil) -> Int? {
         guard let channel else { return nil }
         let id = max(channel.command()?.id ?? 0, channel.state()?.command ?? 0) + 1
-        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature))) != nil else { return nil }
+        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take))) != nil else { return nil }
         return id
     }
 
@@ -380,6 +406,7 @@ public final class KeyboardModel: ObservableObject {
             language = preferredLanguage
         }
         guard let state = channel.state() else {
+            if saved != nil { saved = nil }
             show(.off)
             return
         }
@@ -396,6 +423,7 @@ public final class KeyboardModel: ObservableObject {
             note = state.message
         }
         guard state.isAlive(at: Date()) else {
+            if saved != nil { saved = nil }
             stage = nil
             awaitingStop = nil
             show(state.phase == .off && !state.message.isEmpty ? .failed(state.message) : .off)
@@ -421,6 +449,11 @@ public final class KeyboardModel: ObservableObject {
             }
             awaitingStop = nil
         }
+        let showTake = state.phase == .failed || (state.phase == .ready && cancelled.map {
+            state.command >= $0.command && Date().timeIntervalSince($0.at) < keptNotice
+        } == true)
+        let take = showTake ? state.take : nil
+        if saved != take { saved = take }
         switch state.phase {
         case .off: show(.off)
         case .ready, .done: show(.ready)
