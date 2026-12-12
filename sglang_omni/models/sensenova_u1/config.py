@@ -34,3 +34,8 @@ class SenseNovaU1PipelineConfig(NativeGenerationPipelineConfig):
 
 
 EntryClass = SenseNovaU1PipelineConfig
+
+Variants = {
+    # Imported only when selected, so the image pipeline loads none of its modules.
+    "interleave": "sglang_omni.models.sensenova_u1.interleave.config:SenseNovaU1InterleavePipelineConfig",
+}

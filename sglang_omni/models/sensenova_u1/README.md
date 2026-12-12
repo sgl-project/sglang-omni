@@ -116,3 +116,46 @@ With dynamic batching on (`--batching-max-size` above 1), text-to-image requests
 The bf16 checkpoint needs 32.7 GiB because the MoT backbone carries a second expert branch for image tokens. A device whose free memory covers the checkpoint loads it alone. Otherwise the loader walks the visible devices from the launch one upwards and places the backbone on as many of them as the weights need, skipping any whose free memory cannot hold a layer, so the devices it selects rise in index but need not be adjacent; the rest stay free. It sizes that placement from the dense backbone's uniform layers and refuses to split the MoE backbone, whose layers vary. On Intel XPU with 24 GiB Arc Pro B60 cards the checkpoint needs two cards, so the launcher needs at least two visible devices with that much free. Devices that draw on host memory keep single-device loading, because their free device memory omits page cache the kernel can reclaim. Spanning works only outside an Omni stage, such as under `sglang generate`, because a stage shares its visible devices with other stages and cannot tell a free device from one a later stage owns but has not loaded into yet. On Intel XPU a stage that does not use TP is never narrowed to its own devices, and this pipeline accepts only `num_gpus=1`, so serving a checkpoint larger than one card through `sglang_omni.cli serve` is refused rather than spanned.
 
 A span gives up Cache-DiT, because its one residual buffer would be added to hidden states another device holds. A request that sets `enable_cache_dit` to true is refused in the worker rather than with the 400 the section above describes, while the server switch alone runs uncached. Intel XPU supports text-to-image generation only.
+
+## Interleaved generation
+
+The interleave variant serves ordered text and image answers through the unified multimodal model (UMM) controller. The model reads each generated image back into its context before resuming text generation. Use a dense SenseNova-U1 8B checkpoint for CUDA graph decoding.
+
+Save as sensenova_interleave.yaml, with one replica per GPU:
+
+```yaml
+config_cls: SenseNovaU1InterleavePipelineConfig
+model_path: /path/to/SenseNova-U1-8B-MoT
+processes:
+  interleave:
+    num_replicas: 2
+    replica_devices: [0, 1]
+```
+
+```bash
+python -m sglang_omni.cli serve --config sensenova_interleave.yaml --host 127.0.0.1 --port 30000 --skip-server-warmup
+```
+
+A request with modalities text and image interleaves. Images go in as base64 data URLs; the answer comes back as ordered segments in choices[0].message.segments, each a text string or an inline PNG.
+
+```bash
+curl http://localhost:30000/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "messages": [{"role": "user", "content": "Explain how a rainbow forms, with a diagram."}],
+  "modalities": ["text", "image"], "max_tokens": 4096, "seed": 0,
+  "stage_params": {"interleave": {"image_size": [1536, 1536], "num_steps": 50}}}'
+```
+
+Without image in modalities the model answers in text, with the checkpoint's chat template and image budget, and never starts an image. The OpenAI fields temperature, top_p, top_k, repetition_penalty, max_tokens and seed apply to both kinds; temperature 0, the default, decodes greedily as interleave_gen does. min_p and stop sequences are rejected.
+
+| stage_params.interleave | Default | Meaning |
+|---|---|---|
+| `think_mode` | `true` | Reason inside a think block before the answer; false answers directly. |
+| `image_size` | first input image, else `[2048, 1152]` | Width and height in multiples of 32, at least 64 per side and at most 4,194,304 pixels total. |
+| `num_steps` | `50` | Euler steps per image. |
+| `cfg_scale`, `img_cfg_scale` | `4.0`, `1.0` | Text and image guidance scales. |
+| `cfg_norm`, `cfg_interval` | `none`, `[0, 1]` | Guidance normalization and the time interval it applies to. |
+| `timestep_shift`, `enable_timestep_shift` | `3.0`, `true` | Timestep schedule shift. |
+| `t_eps` | `0.02` | Lower bound of 1 - t in the velocity. |
+| `max_images` | `10` | Images per answer; the answer ends when the model starts one more. |
+
+A system message replaces the default interleave system prompt of the U1 interleave example; the unconditional caches keep the model's own. An answer ends at the end of turn, at max_tokens text tokens, or when the model starts an image beyond max_images. Each GPU replica answers one request at a time. Segments reach the client when the answer completes.
