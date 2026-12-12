@@ -8,11 +8,14 @@ Two kinds of labels combine: a stage label runs a part of the self-hosted CI, an
 
 ## PR approval
 
-`ci-approved` controls authorization for Omni CI, CPU CI, XPU CI, Mac CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver delegated in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator is rejected unless that account has delegated approval permission.
+`ci-approved` controls authorization for Omni CI, CPU CI, XPU CI, Mac CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver granted `can_approve_ci` in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator—including one delegated only `can_tag_run_ci_label` for test selection—is rejected unless that account also has `can_approve_ci`.
 
-Removing `ci-approved` revokes authorization and cancels the five protected workflows for that PR. `/rerun-failed-ci` refuses their reruns without authorization; authorized reruns restart the whole workflow so preflight checks the live label and current head again. Other workflows retain their existing failed-job rerun behavior. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
+Repository variable `CI_APPROVAL_MODE` selects how commits on a fork pull request are gated:
 
-Existing per-commit `ci/run-ci-approved` statuses do not grant PR approval. After this change, a fork PR using the previous approval mechanism needs one new `/approve-ci` command. No bot result is required by this interim per-PR policy. GitHub's own fork-workflow approval, when requested, is separate.
+- `pr` (default when `CI_APPROVAL_MODE` is unset): an authorized `ci-approved` label on the open PR's current head authorizes the PR and future pushes until the label is removed. Setting `SECBOT_SHADOW=true` runs `.github/workflows/_secbot-gate.yml` in non-blocking shadow mode for observation.
+- `commit` (also used as fail-closed fallback if `CI_APPROVAL_MODE` has an unknown non-empty value): requires both the authorized `ci-approved` label on the open PR (human per-PR grant) and a passing per-commit check from `.github/workflows/_secbot-gate.yml` bound to the live `(repo, PR, base_sha, head_sha)`. Ordinary `/approve-ci` only grants the `ci-approved` label and never bypasses the commit gate; only explicit `/approve-ci <sha> --force` posts a human override (`ci/run-ci-approved/pr-<num>/<base_sha>`) bound strictly to `(repo, PR, base_sha, head_sha)`. When the commit gate blocks a commit, `_secbot-gate.yml` posts one deduplicated override hint comment on the PR.
+
+Removing `ci-approved` revokes authorization and cancels the five protected workflows for that PR. `/rerun-failed-ci` refuses their reruns without authorization; authorized reruns restart the whole workflow so preflight checks approval again. Other workflows retain their existing failed-job rerun behavior. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
 
 ## Automatic CI labels
 
@@ -121,7 +124,7 @@ The two jobs share no data and run side by side. `run-asr-ci` runs both, and See
 | --- | --- |
 | SeedTTS voice cloning | Voice cloning on SeedTTS English at concurrency 16, behind a two-worker router. A non-streaming run checks speed, word error rate, speaker similarity and UTMOS; a streaming run then checks speed and word error rate. Last, a consistency check compares the two runs: both cover all 1088 SeedTTS English samples, every streaming request finished, and streaming and non-streaming audio durations agree. |
 | streaming first audio | Median time to first playable audio under Poisson arrivals, with one worker alone on the GPU. Runs only on the two Qwen3-TTS checkpoints. |
-| Higgs serving stress | A mixed production workload over the REST, streaming and WebSocket endpoints through a two-worker router, always on Higgs-TTS. |
+| Higgs serving stress | A mixed production workload over the REST, streaming and WebSocket endpoints through a two-worker router, always on Higgs-TTS. The streaming REST load arrives open-loop from the stream stress tool, gated on first audio, chunk gaps, playback underrun and WER. |
 
 The first two jobs, the model jobs, test the selected model. `run-tts-ci` runs all three jobs, and the model jobs draw their model at random unless a model label pins it. A TTS model label alone runs the model jobs on its model, and `run-higgs-tts-3-4b` also runs Higgs serving stress. A TTS model label never selects MPS (see [MPS](#mps)).
 

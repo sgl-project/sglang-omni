@@ -24,7 +24,11 @@ from sglang_omni.models.vad.session import (
     turn_detection_config,
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_METADATA_KEY,
+    SessionIdentity,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -132,6 +136,9 @@ class TurnDetectionHooks(SessionHooks):
         self.sessions[session_identity] = TurnSession(
             detector_session=DetectorSession(
                 detector=self.new_detector(detector_config),
+                tentative_barge_in=(
+                    request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY) is not None
+                ),
                 is_enabled=mode is not None,
             ),
             mode=mode,
@@ -425,7 +432,7 @@ class TurnDetectionHooks(SessionHooks):
                 session.is_open = True
                 session.turn_start_ms = t_ms
                 session.clear_pause()
-                return boundary_chunk(True, t_ms)
+                return session.detector_session.speech_started_chunk(t_ms)
             else:
                 session.clear_pause()
                 return None

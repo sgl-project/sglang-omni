@@ -1,186 +1,223 @@
 {
     "0xjeffro": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "0xtoward": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "AkazaAkane": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "Ccyest": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "CloudRipple": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "Dayuxiaoshui": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "FrankLeeeee": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "Hayden727": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "JD-ETH": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "JiaxinD": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "JingwenGu0829": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "JinyanSu1": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "JustinTong0323": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "MayDomine": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "PoTaTo-Mika": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "Ratish1": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "SandyLuXY": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "WilsonZheng0327": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "XXXXRT666": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "charliechenye": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "cosekii": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "db-ol": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "edwingao28": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "fcranzhou": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "fengxiaohu": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "gaoyang07": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "lijrjyan": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "luojiaxuan": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "renxinx": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "rwang5203": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "siju-samuel": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "stephenkgli": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "stevejake007": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "yl3469": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "yxs": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "zhaochenyang20": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
     "zhumengzhiren": {
         "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     }
