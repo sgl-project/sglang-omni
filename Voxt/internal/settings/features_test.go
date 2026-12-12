@@ -36,3 +36,32 @@ func TestStoredCardSizesKeepTheirMeaning(t *testing.T) {
 		}
 	}
 }
+
+// TestCleanWhen: each clean-up choice survives a save and a load, and
+// documents from before the choice keep their meaning: cleanAfterStop
+// true is After Stop, false or absent the default (with the head start).
+func TestCleanWhen(t *testing.T) {
+	for _, when := range []string{CleanAhead, CleanTurns, CleanAtStop} {
+		s := Defaults()
+		s.Features.Transcribe.SetCleanWhen(when)
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := Migrate(data)
+		if err != nil || m.Features.Transcribe.CleanWhen() != when {
+			t.Errorf("%s: read back %q, %v", when, m.Features.Transcribe.CleanWhen(), err)
+		}
+	}
+	for doc, want := range map[string]string{
+		`{"version":3}`: CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true}}}`:                        CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true,"cleanAfterStop":false}}}`: CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true,"cleanAfterStop":true}}}`:  CleanAtStop,
+	} {
+		s, err := Migrate([]byte(doc))
+		if err != nil || s.Features.Transcribe.CleanWhen() != want {
+			t.Errorf("%s: %q, want %q (%v)", doc, s.Features.Transcribe.CleanWhen(), want, err)
+		}
+	}
+}

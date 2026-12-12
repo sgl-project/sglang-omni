@@ -15,6 +15,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 func rateSamples(d time.Duration) int {
@@ -327,6 +328,10 @@ func TestManagerFinalizeReleasesRecordingHoldBeforeMTD(t *testing.T) {
 	if err := mgr.Finish(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+	// It ended at once with nothing heard: it asks, and the user keeps it.
+	if err := mgr.Save(ctx, id); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case <-called:
 	case <-time.After(10 * time.Second):
@@ -513,6 +518,10 @@ func TestFinalizeDeletesAudioWithoutKeep(t *testing.T) {
 		ASR: func(context.Context, meeting.Source) (meeting.TrackASR, error) {
 			return meeting.TrackASR{Caps: micASR.Caps(), File: micASR}, nil
 		},
+		Compress: func(context.Context, string, string) error {
+			t.Error("compressed a recording that is not kept")
+			return nil
+		},
 	}
 	if err := meeting.FinalizePass(ctx, cfg, mt, nil); err != nil {
 		t.Fatal(err)
@@ -592,5 +601,113 @@ func TestFinalizeDropsMicEcho(t *testing.T) {
 	}
 	if len(sys) != 2 || sys[0] != echo {
 		t.Fatalf("system segments %q", sys)
+	}
+}
+
+type emptySpeechModel struct{ calls int }
+
+func (m *emptySpeechModel) Speech(context.Context, []byte, int) ([]vad.Segment, error) {
+	m.calls++
+	return nil, nil
+}
+func (m *emptySpeechModel) Open(context.Context) (vad.ModelStream, error) { return nil, nil }
+
+// #4683: when Silero succeeds with zero speech regions on a noisy track, the
+// final pass trusts it instead of falling back to energy VAD and sending the
+// noise to ASR.
+func TestFinalizeTrustsEmptySileroOnNoiseTrack(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	db, err := sqlitestore.Open(ctx, filepath.Join(root, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	meetDir := filepath.Join(root, "meetings", "m-noise")
+	if err := os.MkdirAll(meetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Loud audio that energy VAD would classify as speech, but Silero rejects.
+	writeWAV(t, meetDir, "mic.wav", tonePCM(rateSamples(5*time.Second)))
+	mt, err := db.Meetings().CreateMeeting(ctx, store.Meeting{
+		ID: "m-noise", CreatedAt: time.Now(), Status: store.MeetingDone,
+		Mode: store.MeetingModeRecording, Audio: "m-noise", DurationMS: 5000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Meetings().AppendSegments(ctx, mt.Seq, []store.MeetingSegment{
+		{Source: store.SegmentMic, Text: "fabricated live gibberish", StartMS: 0, EndMS: 5000},
+	})
+	micASR := &seqFileASR{texts: []string{"Subtitles by the Amara.org community"}}
+	silero := &emptySpeechModel{}
+	cfg := meeting.Config{
+		Store:    db.Meetings(),
+		Dir:      filepath.Join(root, "meetings"),
+		Settings: func() settings.Meeting { return settings.Meeting{} },
+		Privacy:  func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+		VAD:      silero,
+		ASR: func(context.Context, meeting.Source) (meeting.TrackASR, error) {
+			return meeting.TrackASR{Caps: micASR.Caps(), File: micASR}, nil
+		},
+	}
+	if err := meeting.FinalizePass(ctx, cfg, mt, nil); err != nil {
+		t.Fatal(err)
+	}
+	if silero.calls != 1 || micASR.n != 0 {
+		t.Fatalf("silero calls=%d asr calls=%d, want 1 and 0", silero.calls, micASR.n)
+	}
+	_, segs, err := db.Meetings().Meeting(ctx, "m-noise")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(segs) != 0 {
+		t.Fatalf("noise track kept segments %+v, want empty", segs)
+	}
+}
+
+// TestFinalizeCutsAsDictation: a track's final pass is cut into the
+// model's pieces (TrackASR.Pieces), as dictation cuts a recording: 100 s
+// of a steady tone, with no pause and no quieter moment, is cut at the
+// first quietest window past Min (10 s) until the rest fits in Max (25 s),
+// 9 requests; the meeting's own 60 s chunks make 2.
+func TestFinalizeCutsAsDictation(t *testing.T) {
+	for _, c := range []struct {
+		pieces asr.Pieces
+		want   int
+	}{{asr.Pieces{}, 2}, {asr.Pieces{Min: 10 * time.Second, Max: 25 * time.Second, PauseMin: 300 * time.Millisecond}, 9}} {
+		ctx := context.Background()
+		root := t.TempDir()
+		db, err := sqlitestore.Open(ctx, filepath.Join(root, "db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		meetDir := filepath.Join(root, "meetings", "m1")
+		if err := os.MkdirAll(meetDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeWAV(t, meetDir, "mic.wav", tonePCM(rateSamples(100*time.Second)))
+		created, err := db.Meetings().CreateMeeting(ctx, store.Meeting{ID: "m1", CreatedAt: time.Now(), Status: store.MeetingDone,
+			Mode: store.MeetingModeRecording, Audio: "m1", DurationMS: 100000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := &seqFileASR{texts: []string{"a", "b", "c", "d", "e", "f"}}
+		cfg := meeting.Config{
+			Store:    db.Meetings(),
+			Dir:      filepath.Join(root, "meetings"),
+			Settings: func() settings.Meeting { return settings.Meeting{} },
+			Privacy:  func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+			ASR: func(context.Context, meeting.Source) (meeting.TrackASR, error) {
+				return meeting.TrackASR{Caps: file.Caps(), File: file, Pieces: c.pieces}, nil
+			},
+		}
+		if err := meeting.FinalizePass(ctx, cfg, created, nil); err != nil {
+			t.Fatal(err)
+		}
+		if file.n != c.want {
+			t.Errorf("pieces %+v: %d requests, want %d", c.pieces, file.n, c.want)
+		}
 	}
 }
