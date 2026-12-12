@@ -15,6 +15,7 @@ from sglang_omni.config.schema import (
     PlacementConfig,
     StageConfig,
 )
+from sglang_omni.platforms import current_platform
 
 PACKAGE = "sglang_omni.models.ming3_asr"
 
@@ -81,6 +82,13 @@ class Ming3ASRPipelineConfig(PipelineConfig):
         )
     )
     stages: list[StageConfig] = Field(default_factory=default_stages)
+
+    def resolved_env_defaults(self) -> dict[str, str]:
+        # Set before worker startup: torch_npu caches its Host queue settings.
+        if current_platform.is_npu():
+            return {"PER_STREAM_QUEUE": "1", **self.env_defaults}
+        else:
+            return dict(self.env_defaults)
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         environment = super().resolved_stage_env_defaults(stage_name)
