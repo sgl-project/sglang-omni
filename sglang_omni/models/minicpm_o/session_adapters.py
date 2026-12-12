@@ -56,7 +56,12 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
 )
-from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
+from sglang_omni.scheduling.sglang_backend.history_cut import (
+    HistoryCut,
+    KeyPositionShifter,
+    NeoxKeyPositionShifter,
+    shift_neox_key_positions,
+)
 from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.manager import (
@@ -418,20 +423,12 @@ class ThinkerAdapter(ARSessionAdapter):
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
-        cosine, sine = (
-            self.rotary_embedding.cos_sin_cache[distances]
-            .to(torch.float32)
-            .unsqueeze(1)
-            .chunk(2, dim=-1)
+        return shift_neox_key_positions(
+            keys, distances, self.rotary_embedding.cos_sin_cache
         )
-        first_half, second_half = keys.to(torch.float32).chunk(2, dim=-1)
-        return torch.cat(
-            (
-                first_half * cosine + second_half * sine,
-                second_half * cosine - first_half * sine,
-            ),
-            dim=-1,
-        ).to(keys.dtype)
+
+    def key_position_shifter(self) -> KeyPositionShifter:
+        return NeoxKeyPositionShifter(self.rotary_embedding.cos_sin_cache)
 
     def result(
         self, session_identity: SessionIdentity, data: DuplexUnitRequestData

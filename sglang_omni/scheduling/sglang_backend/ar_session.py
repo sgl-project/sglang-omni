@@ -39,12 +39,18 @@ from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend.history_cut import (
     DraftSessionKV,
     HistoryCut,
-    LayerKVCache,
+    KeyPositionShifter,
+    NeoxKeyPositionShifter,
     RetainedKV,
     SessionRows,
+    check_retained_kv_cut,
     cut_retained_kv,
     cut_token_ids,
     retained_history_length,
+)
+from sglang_omni.scheduling.sglang_backend.history_cut_kernels import (
+    LayerKVCache,
+    warmup_neox_kv_cut_kernel,
 )
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
@@ -243,6 +249,10 @@ class ARSessionAdapter:
     ) -> torch.Tensor:
         """Re-encode each cached key distances[i] positions earlier, in its dtype."""
         raise NotImplementedError
+
+    def key_position_shifter(self) -> KeyPositionShifter:
+        """The key shift a history cut applies; a NeoxKeyPositionShifter lets the cut take the fused kernel."""
+        return self.shift_key_positions
 
     def result(
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
@@ -605,27 +615,41 @@ class ARSessionBridge:
             pass
         self.adapter.bind_request(unit.session_identity, request_data, unit)
 
+    def warmup_history_cut(self) -> bool:
+        """Compile the fused history cut kernel for each pool a cut moves, so the first live cut does not JIT."""
+        shifter = self.adapter.key_position_shifter()
+        if isinstance(shifter, NeoxKeyPositionShifter):
+            is_warmed = warmup_neox_kv_cut_kernel(
+                self.bridge_scheduler.token_to_kv_pool_allocator.get_kvcache(),
+                shifter.cos_sin_cache,
+                rotary_dim=shifter.rotary_dim,
+            )
+            if self.draft_kv is not None:
+                draft_shifter = self.draft_kv.key_position_shifter()
+                is_draft_warmed = warmup_neox_kv_cut_kernel(
+                    self.draft_kv.cache,
+                    draft_shifter.cos_sin_cache,
+                    rotary_dim=draft_shifter.rotary_dim,
+                )
+                return is_warmed and is_draft_warmed
+            else:
+                return is_warmed
+        else:
+            return False
+
     def drop_history(
         self, session: BridgeSession, native_session: Session, cut: HistoryCut
     ) -> None:
         """Drop the cut from an idle session's ids, KV and embedding spans; later positions move down."""
-        cut_token_ids(native_session, cut)
         record = self.bridge_scheduler.tree_cache.session_records().get(
             native_session.session_id
         )
         # note (0xtoward): After an abort the session holds no KV, and the next unit re-prefills the shortened ids.
-        if record is not None and record.holds_kv:
-            cut_retained_kv(
-                self.bridge_scheduler.tree_cache,
-                self.bridge_scheduler.token_to_kv_pool_allocator.get_kvcache(),
-                record,
-                cut,
-                self.adapter.shift_key_positions,
-                draft_kv=self.draft_kv,
-            )
-        else:
-            pass
-        session.embedding_spans = [
+        retained_record = record if record is not None and record.holds_kv else None
+        kv_cache = self.bridge_scheduler.token_to_kv_pool_allocator.get_kvcache()
+        shift_key_positions = self.adapter.key_position_shifter()
+        # note (wangzihao): Every bound is checked on the host before the first edit, so a refused cut leaves the ids, KV and spans as they were.
+        kept_spans = [
             EmbeddingSpan(
                 start=cut.new_position(span.start),
                 end=cut.new_position(span.end),
@@ -634,6 +658,29 @@ class ARSessionBridge:
             for span in session.embedding_spans
             if not cut.drops(span.start, span.end)
         ]
+        if retained_record is not None:
+            check_retained_kv_cut(
+                retained_record,
+                cut,
+                kv_cache,
+                shift_key_positions,
+                draft_kv=self.draft_kv,
+            )
+        else:
+            pass
+        cut_token_ids(native_session, cut)
+        if retained_record is not None:
+            cut_retained_kv(
+                self.bridge_scheduler.tree_cache,
+                kv_cache,
+                retained_record,
+                cut,
+                shift_key_positions,
+                draft_kv=self.draft_kv,
+            )
+        else:
+            pass
+        session.embedding_spans = kept_spans
         logger.info(
             "Session %s: dropped %d history tokens in %d ranges, %d kept",
             native_session.session_id,
