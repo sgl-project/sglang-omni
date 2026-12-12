@@ -145,31 +145,31 @@ mx::array Qwen3Decoder::EmbedTokens(const mx::array &ids) const {
   return checkpoint_.Embed(ids, Name("embed_tokens"));
 }
 
-mx::array Qwen3Decoder::Layer(const mx::array &x, int layer,
-                              KVCache &cache) const {
-  const std::string prefix = Name("layers." + std::to_string(layer));
-  const float eps = config_.rms_norm_eps;
-  const int batch = x.shape(0);
-  const int length = x.shape(1);
-  const int head_count = config_.num_attention_heads;
-  const int head_dim = config_.head_dim;
-  const mx::array normed = ProjectionInput(x, prefix + ".input_layernorm");
-  mx::array queries = mx::reshape(Project(normed, prefix + ".self_attn.q_proj"),
-                                  {batch, length, head_count, head_dim});
+mx::array Qwen3Decoder::Queries(const mx::array &normed,
+                                const std::string &prefix) const {
+  mx::array queries =
+      mx::reshape(Project(normed, prefix + ".self_attn.q_proj"),
+                  {normed.shape(0), normed.shape(1),
+                   config_.num_attention_heads, config_.head_dim});
   if (config_.has_query_key_norm) {
-    queries = checkpoint_.RmsNorm(queries, prefix + ".self_attn.q_norm", eps);
+    queries = checkpoint_.RmsNorm(queries, prefix + ".self_attn.q_norm",
+                                  config_.rms_norm_eps);
   } else {
   }
-  queries = Rotated(mx::transpose(queries, {0, 2, 1, 3}), cache);
-  const auto [keys, values] = KeysValues(normed, prefix, cache);
-  auto [cached_keys, cached_values] = cache.UpdateAndFetch(keys, values);
-  const mx::array attended = mx::fast::scaled_dot_product_attention(
-      queries, cached_keys, cached_values,
-      static_cast<float>(std::pow(static_cast<double>(head_dim), -0.5)),
-      /*window_size=*/-1, length > 1 ? "causal" : "");
+  return mx::transpose(queries, {0, 2, 1, 3});
+}
+
+float Qwen3Decoder::AttentionScale() const {
+  return static_cast<float>(
+      std::pow(static_cast<double>(config_.head_dim), -0.5));
+}
+
+mx::array Qwen3Decoder::AttentionOutputAndMlp(const mx::array &x,
+                                              const mx::array &attended,
+                                              const std::string &prefix) const {
   const mx::array hidden =
       mx::add(x, Project(mx::reshape(mx::transpose(attended, {0, 2, 1, 3}),
-                                     {batch, length, -1}),
+                                     {x.shape(0), x.shape(1), -1}),
                          prefix + ".self_attn.o_proj"));
   const mx::array mlp_input =
       ProjectionInput(hidden, prefix + ".post_attention_layernorm");
@@ -178,6 +178,49 @@ mx::array Qwen3Decoder::Layer(const mx::array &x, int layer,
       Project(omni_common::Swiglu(Project(mlp_input, prefix + ".mlp.gate_proj"),
                                   Project(mlp_input, prefix + ".mlp.up_proj")),
               prefix + ".mlp.down_proj"));
+}
+
+mx::array Qwen3Decoder::Layer(const mx::array &x, int layer,
+                              KVCache &cache) const {
+  const std::string prefix = Name("layers." + std::to_string(layer));
+  const mx::array normed = ProjectionInput(x, prefix + ".input_layernorm");
+  const mx::array queries = Rotated(Queries(normed, prefix), cache);
+  const auto [keys, values] = KeysValues(normed, prefix, cache);
+  auto [cached_keys, cached_values] = cache.UpdateAndFetch(keys, values);
+  const mx::array attended = mx::fast::scaled_dot_product_attention(
+      queries, cached_keys, cached_values, AttentionScale(),
+      /*window_size=*/-1, x.shape(1) > 1 ? "causal" : "");
+  return AttentionOutputAndMlp(x, attended, prefix);
+}
+
+mx::array Qwen3Decoder::RowsLayer(
+    const mx::array &x, int layer, const std::vector<int> &row_lengths,
+    const std::vector<std::vector<KVCache> *> &row_caches) const {
+  const std::string prefix = Name("layers." + std::to_string(layer));
+  const mx::array normed = ProjectionInput(x, prefix + ".input_layernorm");
+  const mx::array queries = Queries(normed, prefix);
+  // Each row's queries rotate at its cache's positions before the row's keys
+  // extend it.
+  std::vector<mx::array> row_queries;
+  int start = 0;
+  for (size_t row = 0; row < row_lengths.size(); ++row) {
+    row_queries.push_back(
+        Rotated(mx::slice(queries, {0, 0, start, 0},
+                          {1, queries.shape(1), start + row_lengths[row],
+                           queries.shape(3)}),
+                (*row_caches[row])[layer]));
+    start += row_lengths[row];
+  }
+  const auto [keys, values] = UnrotatedKeysValues(normed, prefix);
+  const auto filled = AppendRows(keys, values, layer, row_lengths, row_caches);
+  std::vector<mx::array> attended;
+  for (size_t row = 0; row < row_lengths.size(); ++row) {
+    attended.push_back(mx::fast::scaled_dot_product_attention(
+        row_queries[row], filled[row].first, filled[row].second,
+        AttentionScale(), /*window_size=*/-1,
+        row_lengths[row] > 1 ? "causal" : ""));
+  }
+  return AttentionOutputAndMlp(x, mx::concatenate(attended, 2), prefix);
 }
 
 mx::array Qwen3Decoder::Forward(const mx::array &embeddings,
@@ -212,9 +255,26 @@ mx::array Qwen3Decoder::Forward(const mx::array &embeddings,
   return hidden;
 }
 
+mx::array
+Qwen3Decoder::ForwardRows(const mx::array &embeddings,
+                          const std::vector<int> &row_lengths,
+                          const std::vector<std::vector<KVCache> *> &row_caches,
+                          const std::vector<int> &capture_layers,
+                          std::vector<mx::array> *captured) const {
+  mx::array hidden = embeddings;
+  for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
+    if (std::count(capture_layers.begin(), capture_layers.end(), layer) > 0) {
+      captured->push_back(hidden);
+    } else {
+    }
+    hidden = RowsLayer(hidden, layer, row_lengths, row_caches);
+  }
+  return hidden;
+}
+
 std::pair<mx::array, mx::array>
-Qwen3Decoder::KeysValues(const mx::array &x, const std::string &prefix,
-                         const KVCache &cache) const {
+Qwen3Decoder::UnrotatedKeysValues(const mx::array &x,
+                                  const std::string &prefix) const {
   const int batch = x.shape(0);
   const int length = x.shape(1);
   const int kv_head_count = config_.num_key_value_heads;
@@ -226,19 +286,47 @@ Qwen3Decoder::KeysValues(const mx::array &x, const std::string &prefix,
                                config_.rms_norm_eps);
   } else {
   }
-  keys = Rotated(mx::transpose(keys, {0, 2, 1, 3}), cache);
   const mx::array values =
       mx::reshape(Project(x, prefix + ".self_attn.v_proj"),
                   {batch, length, kv_head_count, head_dim});
-  return {keys, mx::transpose(values, {0, 2, 1, 3})};
+  return {mx::transpose(keys, {0, 2, 1, 3}),
+          mx::transpose(values, {0, 2, 1, 3})};
 }
 
-void Qwen3Decoder::AppendKeysValues(const mx::array &hidden_states,
-                                    std::vector<KVCache> &caches) const {
+std::pair<mx::array, mx::array>
+Qwen3Decoder::KeysValues(const mx::array &x, const std::string &prefix,
+                         const KVCache &cache) const {
+  const auto [keys, values] = UnrotatedKeysValues(x, prefix);
+  return {Rotated(keys, cache), values};
+}
+
+std::vector<std::pair<mx::array, mx::array>> Qwen3Decoder::AppendRows(
+    const mx::array &keys, const mx::array &values, int layer,
+    const std::vector<int> &row_lengths,
+    const std::vector<std::vector<KVCache> *> &row_caches) const {
+  std::vector<std::pair<mx::array, mx::array>> filled;
+  int start = 0;
+  for (size_t row = 0; row < row_lengths.size(); ++row) {
+    const int stop = start + row_lengths[row];
+    const auto positions = [&](const mx::array &heads) {
+      return mx::slice(heads, {0, 0, start, 0},
+                       {1, heads.shape(1), stop, heads.shape(3)});
+    };
+    KVCache &cache = (*row_caches[row])[layer];
+    filled.push_back(cache.UpdateAndFetch(Rotated(positions(keys), cache),
+                                          positions(values)));
+    start = stop;
+  }
+  return filled;
+}
+
+void Qwen3Decoder::AppendKeysValuesRows(
+    const mx::array &hidden_states, const std::vector<int> &row_lengths,
+    const std::vector<std::vector<KVCache> *> &row_caches) const {
   for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
-    const auto [keys, values] = KeysValues(
-        hidden_states, Name("layers." + std::to_string(layer)), caches[layer]);
-    caches[layer].UpdateAndFetch(keys, values);
+    const auto [keys, values] = UnrotatedKeysValues(
+        hidden_states, Name("layers." + std::to_string(layer)));
+    AppendRows(keys, values, layer, row_lengths, row_caches);
   }
 }
 
@@ -298,8 +386,7 @@ mx::array Qwen3Decoder::BatchLayer(const mx::array &x, int layer,
   auto [cached_keys, cached_values] =
       cache.Append(keys, mx::transpose(values, {0, 2, 1, 3}));
   const mx::array attended = mx::fast::scaled_dot_product_attention(
-      queries, cached_keys, cached_values,
-      static_cast<float>(std::pow(static_cast<double>(head_dim), -0.5)),
+      queries, cached_keys, cached_values, AttentionScale(),
       /*window_size=*/-1, "array", mask);
   const mx::array hidden = mx::add(
       x, checkpoint_.Linear(

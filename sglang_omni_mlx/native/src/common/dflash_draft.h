@@ -44,6 +44,16 @@ struct DraftOptions {
 
 struct LoadedDraft;
 
+// A sequence prefilled alone, with the draft's context over its prompt, to
+// decode in a batch with others.
+struct DraftSequence {
+  std::vector<omni_common::KVCache> caches;
+  std::vector<omni_common::KVCache> draft_caches;
+  // The greedy token after the prompt, a single id of any shape.
+  mlx::core::array first_token;
+  int max_new_tokens = 0;
+};
+
 class DFlashDraft {
 public:
   // Loads the Speculators DFlash checkpoint in options.directory, trained for
@@ -81,11 +91,23 @@ public:
                          std::vector<omni_common::KVCache> &draft_caches,
                          int *accepted_guess_count = nullptr,
                          int *verified_guess_count = nullptr) const;
+  // Decodes the sequences together, each round proposing every unfinished
+  // sequence's block in one draft pass and verifying them in one target pass.
+  // commit(index, token_id) takes each sequence's tokens and returns true once
+  // that sequence is done; on_finished(index, statistics) follows its last
+  // round. Neither guesses nor the adaptive backoff apply.
+  void DecodeBatch(const Qwen3Decoder &target,
+                   std::vector<DraftSequence> &sequences,
+                   const std::function<bool(size_t, int)> &commit,
+                   const std::function<void(size_t, const DraftStatistics &)>
+                       &on_finished) const;
   // Extends caches the caller keeps, the target's and the draft's over the
-  // same positions, by embeddings [1, length, hidden] without decoding.
-  void Prefill(const Qwen3Decoder &target, const mlx::core::array &embeddings,
-               std::vector<omni_common::KVCache> &caches,
-               std::vector<omni_common::KVCache> &draft_caches) const;
+  // same positions, by embeddings [1, length, hidden] without decoding;
+  // returns the target's last hidden states.
+  mlx::core::array
+  Prefill(const Qwen3Decoder &target, const mlx::core::array &embeddings,
+          std::vector<omni_common::KVCache> &caches,
+          std::vector<omni_common::KVCache> &draft_caches) const;
   // Empty caches for the draft's context.
   std::vector<omni_common::KVCache> NewCaches() const {
     return decoder_.NewCaches();
@@ -99,12 +121,19 @@ private:
   void AppendContext(const std::vector<mlx::core::array> &aux_hidden_states,
                      int token_count,
                      std::vector<omni_common::KVCache> &caches) const;
-  // Proposes the target token ids after the anchor, [block_size - 1], from
-  // the block's embeddings [1, block_size, hidden]: the anchor, then mask
-  // tokens, at the positions after the context.
-  mlx::core::array
-  ProposeBlock(const mlx::core::array &block_embeddings,
-               std::vector<omni_common::KVCache> &caches) const;
+  // AppendContext for several rows: each row's context is the token_counts
+  // positions from its row_starts in hidden states laid out as ForwardRows
+  // lays them out.
+  void AppendContext(
+      const std::vector<mlx::core::array> &aux_hidden_states,
+      const std::vector<int> &row_starts, const std::vector<int> &token_counts,
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
+  // Proposes each row's target token ids after its anchor, int32 [rows,
+  // block_size - 1], in one draft pass: each row's block is its anchor, then
+  // mask tokens, at the positions after that row's context.
+  mlx::core::array ProposeBlocks(
+      const Qwen3Decoder &target, const std::vector<int> &anchor_ids,
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
 
   omni_common::Checkpoint checkpoint_;
   Qwen3Decoder decoder_;

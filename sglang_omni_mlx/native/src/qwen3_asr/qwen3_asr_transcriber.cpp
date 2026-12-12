@@ -692,7 +692,11 @@ struct Qwen3ASRTranscriber::BatchRow {
   size_t request_index;
   int max_new_tokens;
   omni_common::PrefilledSequence sequence;
+  // The draft's context over the prompt; empty without the draft.
+  std::vector<KVCache> draft_caches;
   std::vector<int> output_ids;
+  // Set once the row is done.
+  BatchOutcome outcome;
 };
 
 void Qwen3ASRTranscriber::TranscribeBatch(
@@ -721,13 +725,20 @@ Qwen3ASRTranscriber::PrefillRows(const std::vector<BatchRequest> &requests,
       const Prompt prompt =
           BuildPrompt(*requests[i].samples, *requests[i].options);
       std::vector<KVCache> caches = model_.NewCaches();
-      const mx::array first_token =
-          mx::argmax(model_.Decode(prompt.embeddings, caches));
+      std::vector<KVCache> draft_caches =
+          draft_.has_value() ? draft_->NewCaches() : std::vector<KVCache>();
+      const mx::array first_token = mx::argmax(
+          draft_.has_value()
+              ? model_.decoder().LastLogits(draft_->Prefill(
+                    model_.decoder(), prompt.embeddings, caches, draft_caches))
+              : model_.Decode(prompt.embeddings, caches));
       mx::async_eval({first_token});
       rows.push_back(
           {i,
            prompt.max_new_tokens,
            {std::move(caches), prompt.embeddings.shape(1), first_token},
+           std::move(draft_caches),
+           {},
            {}});
     } catch (...) {
       on_finished(i, {std::nullopt, std::current_exception()});
@@ -760,27 +771,49 @@ bool Qwen3ASRTranscriber::AcceptToken(BatchRow &row, int token_id,
 void Qwen3ASRTranscriber::DecodeRows(const std::vector<BatchRequest> &requests,
                                      std::vector<BatchRow> &rows,
                                      const BatchFinished &on_finished) const {
-  std::vector<omni_common::PrefilledSequence> sequences;
-  for (BatchRow &row : rows) {
-    sequences.push_back(std::move(row.sequence));
+  // Appends the token to its row; true once the row is done, its outcome set.
+  const auto accept = [&](size_t index, int token_id) {
+    BatchRow &row = rows[index];
+    const BatchRequest &request = requests[row.request_index];
+    if (request.cancel->load()) {
+      row.outcome.error = std::make_exception_ptr(GenerationCancelled());
+      return true;
+    } else {
+      return AcceptToken(row, token_id, *request.options, row.outcome);
+    }
+  };
+  if (draft_.has_value()) {
+    std::vector<omni_common::DraftSequence> sequences;
+    for (BatchRow &row : rows) {
+      sequences.push_back({std::move(row.sequence.caches),
+                           std::move(row.draft_caches),
+                           row.sequence.first_token, row.max_new_tokens});
+    }
+    draft_->DecodeBatch(model_.decoder(), sequences, accept,
+                        [&](size_t index, const DraftStatistics &statistics) {
+                          BatchRow &row = rows[index];
+                          if (row.outcome.result.has_value()) {
+                            row.outcome.result->draft_statistics = statistics;
+                          } else {
+                          }
+                          on_finished(row.request_index,
+                                      std::move(row.outcome));
+                        });
+  } else {
+    std::vector<omni_common::PrefilledSequence> sequences;
+    for (BatchRow &row : rows) {
+      sequences.push_back(std::move(row.sequence));
+    }
+    model_.decoder().DecodeGreedyBatch(sequences, [&](size_t index,
+                                                      int token_id) {
+      const bool is_done = accept(index, token_id);
+      if (is_done) {
+        on_finished(rows[index].request_index, std::move(rows[index].outcome));
+      } else {
+      }
+      return is_done;
+    });
   }
-  model_.decoder().DecodeGreedyBatch(
-      sequences, [&](size_t index, int token_id) {
-        BatchRow &row = rows[index];
-        const BatchRequest &request = requests[row.request_index];
-        BatchOutcome outcome;
-        bool is_done = true;
-        if (request.cancel->load()) {
-          outcome.error = std::make_exception_ptr(GenerationCancelled());
-        } else {
-          is_done = AcceptToken(row, token_id, *request.options, outcome);
-        }
-        if (is_done) {
-          on_finished(row.request_index, std::move(outcome));
-        } else {
-        }
-        return is_done;
-      });
 }
 
 std::pair<std::string, std::optional<std::string>>

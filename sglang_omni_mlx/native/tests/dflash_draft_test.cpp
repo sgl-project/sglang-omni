@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -871,6 +872,120 @@ void TestAdaptiveProbeResumes() {
                "adaptive probe");
 }
 
+// One sequence of a batched decode: its prompt, its token budget, and the
+// committed token count its commit stops at.
+struct BatchRowCase {
+  std::vector<int> prompt_ids;
+  int max_new_tokens;
+  int stop_token_count;
+};
+
+// Each row of DecodeBatch commits the tokens, reports the statistics and
+// leaves the caches that Decode gives the same sequence alone.
+void RequireBatchMatchesSerial(const TargetModel &model,
+                               const omni_common::DFlashDraft &draft,
+                               const std::vector<BatchRowCase> &cases,
+                               std::string_view label) {
+  const std::atomic<bool> cancel{false};
+  std::vector<mx::array> embeddings;
+  std::vector<std::vector<int>> serial_tokens(cases.size());
+  std::vector<omni_common::DraftStatistics> serial_statistics;
+  std::vector<int> serial_offsets;
+  std::vector<omni_common::DraftSequence> sequences;
+  for (size_t i = 0; i < cases.size(); ++i) {
+    embeddings.push_back(PromptEmbeddings(model.decoder, cases[i].prompt_ids));
+    auto caches = model.decoder.NewCaches();
+    auto draft_caches = draft.NewCaches();
+    serial_statistics.push_back(draft.Decode(
+        model.decoder, embeddings[i], {}, cases[i].max_new_tokens, 0,
+        [&](int token_id) {
+          serial_tokens[i].push_back(token_id);
+          return static_cast<int>(serial_tokens[i].size()) >=
+                 cases[i].stop_token_count;
+        },
+        cancel, caches, draft_caches));
+    serial_offsets.push_back(caches[0].offset());
+
+    auto batch_caches = model.decoder.NewCaches();
+    auto batch_draft_caches = draft.NewCaches();
+    const mx::array first_token =
+        mx::argmax(model.decoder.LastLogits(draft.Prefill(
+            model.decoder, embeddings[i], batch_caches, batch_draft_caches)));
+    sequences.push_back({std::move(batch_caches), std::move(batch_draft_caches),
+                         first_token, cases[i].max_new_tokens});
+  }
+
+  std::vector<std::vector<int>> batch_tokens(cases.size());
+  std::vector<std::optional<omni_common::DraftStatistics>> batch_statistics(
+      cases.size());
+  draft.DecodeBatch(
+      model.decoder, sequences,
+      [&](size_t i, int token_id) {
+        Require(!batch_statistics[i].has_value(),
+                std::string(label) + ": a finished row took another token");
+        batch_tokens[i].push_back(token_id);
+        return static_cast<int>(batch_tokens[i].size()) >=
+               cases[i].stop_token_count;
+      },
+      [&](size_t i, const omni_common::DraftStatistics &statistics) {
+        Require(!batch_statistics[i].has_value(),
+                std::string(label) + ": a row finished twice");
+        batch_statistics[i] = statistics;
+      });
+
+  for (size_t i = 0; i < cases.size(); ++i) {
+    const std::string row_label =
+        std::string(label) + " row " + std::to_string(i);
+    Require(batch_statistics[i].has_value(), row_label + ": never finished");
+    RequireTokensEqual(batch_tokens[i], serial_tokens[i], row_label);
+    Require(batch_statistics[i]->verify_round_count ==
+                    serial_statistics[i].verify_round_count &&
+                batch_statistics[i]->proposed_token_count ==
+                    serial_statistics[i].proposed_token_count &&
+                batch_statistics[i]->accepted_token_count ==
+                    serial_statistics[i].accepted_token_count,
+            row_label + ": statistics differ from Decode's");
+    VerifyCaches(model.decoder, draft, embeddings[i], batch_tokens[i],
+                 sequences[i].caches, sequences[i].draft_caches,
+                 serial_offsets[i], row_label);
+  }
+}
+
+void TestBatchedRows() {
+  {
+    const TargetModel model(106);
+    const std::vector<BatchRowCase> cases = {
+        {{1, 4, 9, 12, 7}, 11, 11},
+        {{3, 8, 14, 2, 19, 5, 11}, 6, 6},
+        {{2, 6}, 9, 4},
+    };
+    std::vector<int> plain_tokens;
+    for (const BatchRowCase &row_case : cases) {
+      const std::vector<int> plain = RunPlainDecode(
+          model.decoder, PromptEmbeddings(model.decoder, row_case.prompt_ids),
+          row_case.max_new_tokens, "batched rejected rounds");
+      plain_tokens.insert(plain_tokens.end(), plain.begin(), plain.end());
+    }
+    const omni_common::DFlashDraft draft = MakeConstantDraft(
+        model.decoder, PickAbsentToken(plain_tokens), kBlockSize, 208);
+    RequireBatchMatchesSerial(model, draft, cases, "batched rejected rounds");
+  }
+  {
+    constexpr int kRepeatToken = 5;
+    const TargetModel model(102, kRepeatToken);
+    const omni_common::DFlashDraft draft =
+        MakeConstantDraft(model.decoder, kRepeatToken, kBlockSize, 209);
+    // The last row's budget leaves its one round the anchor alone.
+    RequireBatchMatchesSerial(model, draft,
+                              {
+                                  {{2, 6, 11, 15, 3}, 11, 11},
+                                  {{4, 7, 1}, 16, 3},
+                                  {{9, 1, 13, 5, 2, 8}, 2, 2},
+                              },
+                              "batched accepted rounds");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -881,6 +996,7 @@ int main() {
     TestStopTokens();
     TestPrefillAndPromptGuesses();
     TestAdaptiveProbeResumes();
+    TestBatchedRows();
   } catch (const std::exception &error) {
     std::cerr << "dflash_draft_test failed: " << error.what() << "\n";
     return 1;
