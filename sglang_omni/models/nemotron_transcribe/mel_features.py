@@ -115,7 +115,11 @@ class LogMelFrontend(nn.Module):
         self.preemph = preemph
         self.mag_power = mag_power
         self.log_zero_guard = log_zero_guard
-        window = torch.hann_window(self.win_length, periodic=False)
+        # Ascend needs an explicit floating dtype for the Hann window kernel.
+        window_dtype = (
+            torch.float32 if torch.get_default_device().type == "npu" else None
+        )
+        window = torch.hann_window(self.win_length, periodic=False, dtype=window_dtype)
         self.register_buffer("window", window)
         banks = slaney_mel_filterbank(
             sample_rate, n_fft, features, 0.0, sample_rate / 2
