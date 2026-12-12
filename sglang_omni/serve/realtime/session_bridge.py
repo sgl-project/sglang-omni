@@ -147,9 +147,13 @@ def session_params(config: SessionConfiguration) -> dict[str, object]:
     """Realtime settings under their standard names; unset settings are absent, and an explicit null turn_detection selects manual turns."""
     audio_input = config.get("audio", {}).get("input", {})
     sampling = config.get("sglang", {}).get("sampling")
+    nodes = config.get("sglang", {}).get("nodes")
     settings = {
         "instructions": config.get("instructions"),
         "sampling": dict(sampling) if sampling is not None else None,
+        "nodes": (
+            {name: dict(options) for name, options in nodes.items()} if nodes else None
+        ),
     }
     params = {name: value for name, value in settings.items() if value is not None}
     if "turn_detection" in audio_input:
@@ -368,9 +372,14 @@ class SessionBridge(InteractionAdapter):
 
     async def update(self, config: SessionConfiguration) -> None:
         params = session_params(config)
+        names = set(self.ports.hot_settings)
+        if "nodes" in params or "nodes" in self.params:
+            names.add("nodes")
+        else:
+            pass
         changed = {
             name: params.get(name)
-            for name in sorted(self.ports.hot_settings)
+            for name in sorted(names)
             if (name in params, params.get(name))
             != (name in self.params, self.params.get(name))
         }
