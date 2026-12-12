@@ -82,6 +82,10 @@ async def accompany(args: argparse.Namespace, pcm: bytes) -> bytes:
         receiver = asyncio.create_task(receive())
         start_s = time.perf_counter()
         for frame, offset in enumerate(range(0, len(pcm), frame_bytes)):
+            if receiver.done():
+                receiver.result()
+            else:
+                pass
             await asyncio.sleep(
                 max(
                     0.0,
