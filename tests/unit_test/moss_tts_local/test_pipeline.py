@@ -35,7 +35,10 @@ from sglang_omni.models.moss_tts_local.config import (
     MossTTSLocalSplitPipelineConfig,
 )
 from sglang_omni.models.moss_tts_local.engine_builder import MossTtsLocalEngineBuilder
-from sglang_omni.models.moss_tts_local.local_transformer import MossTTSLocalTransformer
+from sglang_omni.models.moss_tts_local.local_transformer import (
+    MossTTSLocalTransformer,
+    linear_in_weight_dtype,
+)
 from sglang_omni.models.moss_tts_local.model_runner import MossTTSLocalModelRunner
 from sglang_omni.models.moss_tts_local.payload_types import (
     moss_tts_local_special_token_defaults,
@@ -320,6 +323,14 @@ def test_local_transformer_fused_rotary_graph_replay(monkeypatch):
             )
             for position, output in enumerate(outputs):
                 assert torch.equal(output, reference.step(inputs[position], position))
+
+
+def test_local_transformer_linear_normalizes_promoted_input_dtype():
+    linear = torch.nn.Linear(8, 4).to(dtype=torch.bfloat16)
+
+    output = linear_in_weight_dtype(linear, torch.randn(2, 8, dtype=torch.float32))
+
+    assert output.dtype is torch.bfloat16
 
 
 # Shared MOSS-Audio-Tokenizer encoder
@@ -835,7 +846,13 @@ def test_moss_local_engine_uses_text_backbone_context(
 
 
 @pytest.mark.parametrize("disable_prefill", [False, True])
-def test_moss_tts_local_generation_defaults(disable_prefill: bool) -> None:
+def test_moss_tts_local_generation_defaults(
+    disable_prefill: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "sglang_omni.models.moss_tts_local.engine_builder.current_platform",
+        types.SimpleNamespace(is_xpu=lambda: False),
+    )
     builder = MossTtsLocalEngineBuilder(
         enable_async_decode=True,
         async_decode_min_batch_size=1,
