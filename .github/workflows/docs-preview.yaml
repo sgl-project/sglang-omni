@@ -121,13 +121,19 @@ jobs:
                 return decide('none');
               }
               // The payload lists no pull request when the head is in a fork,
-              // so find the open pull request by its head commit.
+              // and the commit lookup returns nothing for a fork commit, so
+              // list the open pull requests whose head is the run's branch.
+              const headOwner = run.head_repository?.owner?.login;
               const { data: pulls } =
-                await github.rest.repos.listPullRequestsAssociatedWithCommit({
-                  owner,
-                  repo,
-                  commit_sha: run.head_sha,
-                });
+                headOwner && run.head_branch
+                  ? await github.rest.pulls.list({
+                      owner,
+                      repo,
+                      state: 'open',
+                      head: `${headOwner}:${run.head_branch}`,
+                      per_page: 100,
+                    })
+                  : { data: [] };
               const pull = pulls.find(
                 (p) =>
                   p.state === 'open' &&
