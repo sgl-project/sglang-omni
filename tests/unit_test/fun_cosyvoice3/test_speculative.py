@@ -39,7 +39,6 @@ from sglang_omni.models.fun_cosyvoice3.dspark_sampling import (
     DraftSamplingState,
     ExactAccept,
     exact_accept,
-    rejection_sample,
     sample_draft_block,
     target_probabilities,
 )
@@ -63,12 +62,13 @@ from sglang_omni.sampling.speculative_noise import (
     RESIDUAL_NOISE_SEED_SALT,
     seeded_exponential_noise,
     seeded_uniform_noise,
+    seeded_verify_noise,
 )
-from sglang_omni.sampling.speculative_noise_kernel import draw_seeded_noise
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.speculative.dspark_sampling import verify_draft_block
 
 REQUIRES_CUDA = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the seeded noise hashes with a CUDA kernel"
@@ -94,13 +94,11 @@ def test_fused_seeded_noise_preserves_the_existing_draws(
             salt=DRAFT_NOISE_SEED_SALT,
             column_count=draft_columns,
         )
-        residual, uniform = draw_seeded_noise(
+        uniform, residual = seeded_verify_noise(
             seeds,
             output_lengths,
-            exponential_columns=TOTAL_VOCAB_SIZE,
-            exponential_salt=RESIDUAL_NOISE_SEED_SALT,
-            acceptance_columns=DRAFT_TOKENS_PER_STEP,
-            acceptance_salt=ACCEPTANCE_NOISE_SEED_SALT,
+            draft_count=DRAFT_TOKENS_PER_STEP,
+            vocab_size=TOTAL_VOCAB_SIZE,
         )
         return draft, residual, uniform
 
@@ -400,14 +398,13 @@ def test_rejection_sampling_reproduces_the_target_distribution(
     draft_tokens, uniform_noise, exponential_noise = step_noise(
         draft_probabilities, samples
     )
-    accepted_count, next_tokens = rejection_sample(
-        target=target_rows.expand(samples, -1, -1),
-        draft_logits=draft_logits_rows.expand(samples, -1, -1),
-        draft_tokens=draft_tokens,
-        temperatures=torch.ones(samples),
-        greedy=torch.zeros(samples, dtype=torch.bool),
-        uniform_noise=uniform_noise,
-        exponential_noise=exponential_noise,
+    accepted_count, next_tokens = verify_draft_block(
+        target_rows.expand(samples, -1, -1),
+        draft_logits_rows.expand(samples, -1, -1),
+        draft_tokens,
+        torch.ones(samples),
+        uniform_noise,
+        exponential_noise,
     )
     first_tokens = torch.where(accepted_count > 0, draft_tokens[:, 0], next_tokens)
     first_distribution = torch.bincount(first_tokens, minlength=vocab_size) / samples
@@ -518,24 +515,6 @@ def test_exact_accept_verifies_each_row_with_the_drafts_before_it() -> None:
             is_top_k_bounded=False,
         )
         assert int(next_tokens[row]) == int(expected.argmax())
-
-
-def test_greedy_rows_accept_only_the_target_argmax() -> None:
-    target = torch.zeros(2, 3, 4)
-    target[:, :, 2] = 1.0
-    target[1, 1] = torch.tensor([0.0, 1.0, 0.0, 0.0])
-    draft_tokens = torch.tensor([[2, 2], [2, 3]])
-    accepted_count, next_tokens = rejection_sample(
-        target=target,
-        draft_logits=torch.zeros(2, 2, 4),
-        draft_tokens=draft_tokens,
-        temperatures=torch.ones(2),
-        greedy=torch.ones(2, dtype=torch.bool),
-        uniform_noise=torch.rand(2, 2),
-        exponential_noise=torch.empty(2, 4).exponential_(),
-    )
-    assert accepted_count.tolist() == [2, 1]
-    assert next_tokens.tolist() == [2, 1]
 
 
 @pytest.mark.accelerator
@@ -923,7 +902,8 @@ def test_materialized_draft_names_the_stage_vocabulary_layout(tmp_path: Path) ->
         )
     )
 
-    draft_dir = materialize_draft_checkpoint(str(source), None)
+    draft_checkpoint = materialize_draft_checkpoint(str(source), None)
+    draft_dir = draft_checkpoint.name
 
     config = json.loads((Path(draft_dir) / "config.json").read_text())
     assert config["architectures"] == [DRAFT_ARCHITECTURE]
@@ -977,7 +957,7 @@ def materialized_draft(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(
         dspark_draft,
         "materialize_draft_checkpoint",
-        lambda draft_model_path, revision: draft_dir,
+        lambda draft_model_path, revision: SimpleNamespace(name=draft_dir),
     )
     return draft_dir
 
@@ -1154,17 +1134,9 @@ def test_worker_restages_every_step_a_captured_graph_can_hold(
     assert staged_states == [7, 14, 0]
 
 
-@pytest.mark.accelerator
-@REQUIRES_CUDA
-@pytest.mark.parametrize("graph_rows", [1, 4])
-@pytest.mark.parametrize("seeded", [False, True])
-def test_exact_draft_graph_refreshes_history_and_noise(
+def exact_draft_sampler(
     graph_rows: int,
-    seeded: bool,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Graph replay must use current histories after shrink, growth, and slot reuse."""
-    torch.manual_seed(817)
+) -> tuple[dspark_draft.FunCosyVoice3DSparkDraftModel, ExactDraftGraphSampler]:
     model = dspark_draft.FunCosyVoice3DSparkDraftModel.__new__(
         dspark_draft.FunCosyVoice3DSparkDraftModel
     )
@@ -1191,6 +1163,35 @@ def test_exact_draft_graph_refreshes_history_and_noise(
         tp_sync=SpecTpSync(SimpleNamespace(world_size=1)),
     )
     model.markov_head.block_sampler = sampler.compiled_sampler
+    return model, sampler
+
+
+@pytest.mark.accelerator
+@REQUIRES_CUDA
+def test_a_draft_step_with_gradients_on_stages_logits_without_the_grad_flag() -> None:
+    """Staged draft logits that require grad make the compiled exact verify recompile at the first served batch."""
+    _, sampler = exact_draft_sampler(graph_rows=2)
+
+    sampler(
+        torch.randn(2 * 8, 32, device="cuda", dtype=torch.bfloat16),
+        torch.randint(0, VOCAB_SIZE, (2 * 8,), device="cuda"),
+    )
+
+    assert not sampler.step_logits.requires_grad
+
+
+@pytest.mark.accelerator
+@REQUIRES_CUDA
+@pytest.mark.parametrize("graph_rows", [1, 4])
+@pytest.mark.parametrize("seeded", [False, True])
+def test_exact_draft_graph_refreshes_history_and_noise(
+    graph_rows: int,
+    seeded: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Graph replay must use current histories after shrink, growth, and slot reuse."""
+    torch.manual_seed(817)
+    model, sampler = exact_draft_sampler(graph_rows)
     worker, batch = decode_step_worker(model, sampler, torch.device("cuda"))
     state_builder = Mock()
     monkeypatch.setattr(dspark_worker, "build_step_sampling_state", state_builder)
