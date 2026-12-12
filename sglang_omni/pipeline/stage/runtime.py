@@ -14,6 +14,7 @@ import gc
 import inspect
 import logging
 import os
+import pickle
 import queue as _queue_mod
 import threading
 from collections.abc import Iterable, Mapping
@@ -69,7 +70,7 @@ from sglang_omni.proto import (
     StreamMessage,
     SubmitMessage,
 )
-from sglang_omni.proto.messages import StreamChunkBatchMessage
+from sglang_omni.proto.messages import PayloadBatchMessage, StreamChunkBatchMessage
 from sglang_omni.proto.request import RoutedPayloads
 from sglang_omni.proto.session import SessionOperation, find_session_operation
 from sglang_omni.relay.base import Relay
@@ -94,6 +95,8 @@ logger = logging.getLogger(__name__)
 _SCHEDULER_THREAD_JOIN_TIMEOUT_S = 5.0
 _OUTBOX_DRAIN_BATCH_SIZE = 64
 BATCHED_STREAM_CHUNK_BYTES_LIMIT = 16 * 1024
+# Note (Junnan Li): A batch goes out as one control message, so a payload large enough to delay the rest of it takes the relay instead.
+BATCHED_PAYLOAD_BYTES_LIMIT = 64 * 1024
 
 
 GetNextFn = Callable[[str, object], str | list[str] | None]
@@ -599,6 +602,7 @@ class Stage:
             | DataAckMessage
             | DataReadyMessage
             | StreamChunkBatchMessage
+            | PayloadBatchMessage
             | FreezeGCMessage
             | ProfilerStartMessage
             | ProfilerStopMessage
@@ -613,6 +617,8 @@ class Stage:
             self.schedule_receive_task(msg)
         elif isinstance(msg, StreamChunkBatchMessage):
             self.schedule_stream_chunk_batch(msg)
+        elif isinstance(msg, PayloadBatchMessage):
+            self.schedule_payload_batch(msg)
         elif isinstance(msg, FreezeGCMessage):
             gc.freeze()
         elif isinstance(msg, ProfilerStartMessage):
@@ -702,6 +708,47 @@ class Stage:
                     f"stream chunk {request_id}:{msg.from_stage}:{chunk.chunk_id}",
                     partial(self.route_batched_stream_chunk, msg.from_stage, chunk),
                 )
+
+    def schedule_payload_batch(self, msg: PayloadBatchMessage) -> None:
+        """Receive each payload behind its own request's unfinished receive work."""
+        for request_id, pickled_payload in zip(
+            msg.request_ids, msg.payloads, strict=True
+        ):
+            self.record_replica_bindings(
+                request_id, msg.replica_bindings.get(request_id)
+            )
+            self.schedule_lane_task(
+                (request_id, msg.from_stage),
+                f"data {request_id}:{msg.from_stage}",
+                partial(
+                    self.receive_batched_payload,
+                    request_id,
+                    msg.from_stage,
+                    pickled_payload,
+                ),
+            )
+
+    async def receive_batched_payload(
+        self,
+        request_id: str,
+        from_stage: str,
+        pickled_payload: bytes,
+        predecessor: asyncio.Future[None] | None,
+    ) -> None:
+        await self.wait_for_receive_predecessor(predecessor)
+        try:
+            payload = pickle.loads(pickled_payload)
+        except Exception as exc:
+            logger.exception(
+                "Stage %s: batched payload unpickle failed for %s",
+                self.name,
+                request_id,
+            )
+            await self.send_failure(
+                request_id, f"batched payload unpickle failed: {exc}"
+            )
+            return
+        await self.receive_payload_from_stage(request_id, from_stage, payload)
 
     async def route_batched_stream_chunk(
         self,
@@ -1575,6 +1622,7 @@ class Stage:
         outbox = self.scheduler.outbox
         while True:
             out = await self.wait_outbox_message()
+            self.control_plane.hold_messages()
 
             stream_run: list[OutgoingMessage] = []
             for batch_index in range(_OUTBOX_DRAIN_BATCH_SIZE):
@@ -1584,6 +1632,14 @@ class Stage:
                     if stream_run:
                         await self.route_stream_run(stream_run)
                         stream_run = []
+                    else:
+                        pass
+                    if out.type == "wakeup":
+                        await self.control_plane.flush_messages()
+                    elif out.type != "result":
+                        # Note (Junnan Li): A KV transfer does not pass the control plane, so what is held goes before it.
+                        await self.control_plane.flush_messages()
+                        self.control_plane.hold_messages()
                     else:
                         pass
                     if out.type == "admitted":
@@ -1642,6 +1698,7 @@ class Stage:
                         await self.route_stream_run(stream_run)
                     else:
                         pass
+                    await self.control_plane.flush_messages()
                     await asyncio.sleep(0)
                     break
                 else:
@@ -1654,6 +1711,7 @@ class Stage:
                         await self.route_stream_run(stream_run)
                     else:
                         pass
+                    await self.control_plane.flush_messages()
                     break
 
     async def route_stream_run(self, messages: list[OutgoingMessage]) -> None:
@@ -2080,6 +2138,7 @@ class Stage:
                 event_name="stage_hop_sent",
                 metadata={"to_stage": target, "transport": "local_object"},
             )
+            await self.control_plane.send_held_messages()
             await self.local_dispatcher.send_payload(
                 from_stage=self.name,
                 to_stage=target,
@@ -2128,6 +2187,53 @@ class Stage:
         else:
             pass
 
+        pickled_payload: bytes | None = None
+        if (
+            self.control_plane.payload_batches is not None
+            and target not in self.same_process_targets
+            and target not in self.comm.router.remote_stage_names
+        ):
+            _, tensors = stage_io.extract_tensors(projected_payload.data)
+            # Note (Junnan Li): The tensor bytes rule out a large payload before pickling it, and the pickle's length decides, as it also counts the request and a view's whole storage.
+            if (
+                all(tensor.device.type == "cpu" for tensor in tensors.values())
+                and sum(tensor.nbytes for tensor in tensors.values())
+                <= BATCHED_PAYLOAD_BYTES_LIMIT
+            ):
+                pickled_payload = pickle.dumps(
+                    projected_payload, protocol=pickle.HIGHEST_PROTOCOL
+                )
+            else:
+                pass
+        else:
+            pass
+        if (
+            pickled_payload is not None
+            and len(pickled_payload) <= BATCHED_PAYLOAD_BYTES_LIMIT
+        ):
+            replica_bindings = self.replica_bindings.get(request_id)
+            self.control_plane.hold_payloads(
+                endpoint,
+                PayloadBatchMessage(
+                    from_stage=self.name,
+                    to_stage=target,
+                    request_ids=[request_id],
+                    payloads=[pickled_payload],
+                    replica_bindings=(
+                        {request_id: replica_bindings} if replica_bindings else {}
+                    ),
+                ),
+            )
+            self.comm.router.note_transport_choice("payload", target, "inline")
+            _emit_event(
+                request_id=request_id,
+                stage=self.name,
+                event_name="stage_hop_sent",
+                metadata={"to_stage": target, "transport": "inline"},
+            )
+            return
+        else:
+            pass
         transport_kind, relay = self.comm.router.relay_for_payload(
             target, projected_payload
         )
