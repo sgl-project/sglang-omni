@@ -183,7 +183,20 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
             overrides["cuda_graph_bs"] = [1, 2, 4, 8, 16]
             overrides["cuda_graph_max_bs"] = 16
         else:
-            pass
+            from sglang_omni.models.fishaudio_s2_pro.sglang_model import (
+                SLOW_PREFILL_GRAPH_TOKENS,
+                slow_prefill_graph_enabled,
+            )
+
+            if slow_prefill_graph_enabled():
+                overrides.setdefault(
+                    "cuda_graph_bs_prefill", SLOW_PREFILL_GRAPH_TOKENS.copy()
+                )
+                overrides.setdefault(
+                    "cuda_graph_max_bs_prefill", max(SLOW_PREFILL_GRAPH_TOKENS)
+                )
+            else:
+                pass
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         updates: dict[str, bool] = {"disable_overlap_schedule": True}
@@ -249,6 +262,24 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
                 "sglang_omni.fishaudio_s2_pro.compile_complete",
                 enable_torch_compile=False,
             )
+        else:
+            pass
+
+    def setup_model_resources(
+        self,
+        model: S2ProSGLangTextModel,
+        server_args: ServerArgs,
+        *,
+        generation_cuda_graph_enabled: bool,
+    ) -> None:
+        del server_args
+        from sglang_omni.models.fishaudio_s2_pro.prefill_codebook_graph import (
+            capture_prefill_codebooks,
+            prefill_graph_enabled,
+        )
+
+        if generation_cuda_graph_enabled and prefill_graph_enabled():
+            capture_prefill_codebooks(model)
         else:
             pass
 
