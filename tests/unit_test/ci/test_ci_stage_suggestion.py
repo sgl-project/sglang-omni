@@ -9,6 +9,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MODELS = "sglang_omni/models"
@@ -23,7 +24,8 @@ CONTRIBUTOR_LOGIN = "contributor"
 TRIAGE_LOGIN = "triage-user"
 WHISPER_PATH = f"{MODELS}/whisper_asr/sglang_model.py"
 SHARED_CODE_PATH = "sglang_omni/serve/launcher.py"
-TEST_ONLY_PATH = "tests/unit_test/cpu/test_example.py"
+TEST_ONLY_PATH = "tests/unit_test/ci/test_pr_labeler.py"
+INTEL_CPU_TEST_PATH = "tests/unit_test/cpu/test_example.py"
 DOCS_ONLY_PATH = "docs/developer_reference/ci_labels.md"
 MLX_PATH = "sglang_omni_mlx/native/server.py"
 MLX_DOCS_PATH = "sglang_omni_mlx/native/README.md"
@@ -71,9 +73,9 @@ class RecordingGithub:
     ) -> None:
         self.comments = comments
         self.labels = labels if labels is not None else []
-        self.changed_paths = (
-            changed_paths if changed_paths is not None else [MINICPM_PATH]
-        )
+        paths = changed_paths if changed_paths is not None else [MINICPM_PATH]
+        self.changed_files = [[path] for path in paths]
+        self.file_count = len(self.changed_files)
         self.head_repository_full_name = head_repository_full_name
         self.author_login = author_login
         self.state = state
@@ -90,7 +92,12 @@ class RecordingGithub:
     def pull_request_payload(
         self,
     ) -> dict[
-        str, str | bool | list[dict[str, str]] | dict[str, str | dict[str, str] | None]
+        str,
+        str
+        | int
+        | bool
+        | list[dict[str, str]]
+        | dict[str, str | dict[str, str] | None],
     ]:
         head_repository_payload = (
             {"full_name": self.head_repository_full_name}
@@ -99,6 +106,7 @@ class RecordingGithub:
         )
         return {
             "state": self.state,
+            "changed_files": self.file_count,
             "draft": self.draft,
             "labels": [{"name": label} for label in self.labels],
             "user": {"login": self.author_login},
@@ -117,7 +125,7 @@ class RecordingGithub:
         else:
             self.reads.append(endpoint)
         if endpoint.endswith("/files"):
-            return "".join(f"{path}\n" for path in self.changed_paths)
+            return "".join(f"{json.dumps(paths)}\n" for paths in self.changed_files)
         elif endpoint.endswith("/comments"):
             return "".join(f"{json.dumps(comment)}\n" for comment in self.comments)
         else:
@@ -132,7 +140,11 @@ class RecordingGithub:
     ) -> (
         dict[
             str,
-            str | bool | list[dict[str, str]] | dict[str, str | dict[str, str] | None],
+            str
+            | int
+            | bool
+            | list[dict[str, str]]
+            | dict[str, str | dict[str, str] | None],
         ]
         | list[dict[str, str | dict[str, str]]]
     ):
@@ -285,8 +297,9 @@ def test_the_bot_rewrites_its_own_comment_and_leaves_one_a_person_wrote(
 ) -> None:
     recording_github = RecordingGithub(
         [
-            {"id": 1, "body": f"{MARKER}\npasted by hand", "user_type": "User"},
-            {"id": 2, "body": f"{MARKER}\nstale", "user_type": "Bot"},
+            {"id": 1, "body": f"{MARKER}\npasted by hand", "login": "contributor"},
+            {"id": 3, "body": f"{MARKER}\nquoted", "login": "other[bot]"},
+            {"id": 2, "body": f"{MARKER}\nstale", "login": "github-actions[bot]"},
         ]
     )
     patch_github(monkeypatch, suggester, approval_module, recording_github)
@@ -307,12 +320,16 @@ def test_an_unchanged_suggestion_is_not_written_again(
     patch_github(monkeypatch, suggester, approval_module, first_run)
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
     written_body = first_run.writes[0][2]
-    second_run = RecordingGithub([{"id": 2, "body": written_body, "user_type": "Bot"}])
+    second_run = RecordingGithub(
+        [{"id": 2, "body": written_body, "login": "github-actions[bot]"}]
+    )
     patch_github(monkeypatch, suggester, approval_module, second_run)
 
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
-    assert "/tag-and-rerun-ci minicpmo full-duplex" in written_body
+    assert "`run-minicpm-o-4.5`" in written_body
+    assert "`run-native-duplex`" in written_body
+    assert "/tag-and-rerun-ci" not in written_body
     assert second_run.writes == []
 
 
@@ -346,7 +363,9 @@ def test_unauthorized_ci_approved_label_on_fork_prompts_for_authorized_approval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
-        comments=[{"id": 5, "body": f"{MARKER}\nstale", "user_type": "Bot"}],
+        comments=[
+            {"id": 5, "body": f"{MARKER}\nstale", "login": "github-actions[bot]"}
+        ],
         labels=["ci-approved", "run-whisper-large-v3"],
         changed_paths=[WHISPER_PATH],
         head_repository_full_name=FORK_REPOSITORY,
@@ -369,7 +388,9 @@ def test_same_repository_pull_request_by_unprivileged_author_still_prompts_for_a
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
-        comments=[{"id": 6, "body": f"{MARKER}\nstale", "user_type": "Bot"}],
+        comments=[
+            {"id": 6, "body": f"{MARKER}\nstale", "login": "github-actions[bot]"}
+        ],
         labels=["run-whisper-large-v3"],
         changed_paths=[WHISPER_PATH],
         head_repository_full_name=REPOSITORY,
@@ -391,7 +412,9 @@ def test_same_repository_pull_request_by_authorized_maintainer_reports_all_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
-        comments=[{"id": 7, "body": f"{MARKER}\nstale", "user_type": "Bot"}],
+        comments=[
+            {"id": 7, "body": f"{MARKER}\nstale", "login": "github-actions[bot]"}
+        ],
         labels=["run-whisper-large-v3"],
         changed_paths=[WHISPER_PATH],
         head_repository_full_name=REPOSITORY,
@@ -415,7 +438,13 @@ def test_fork_pull_request_with_authorized_ci_approved_and_stage_label_reports_a
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
-        comments=[{"id": 9, "body": f"{MARKER}\nneeds approval", "user_type": "Bot"}],
+        comments=[
+            {
+                "id": 9,
+                "body": f"{MARKER}\nneeds approval",
+                "login": "github-actions[bot]",
+            }
+        ],
         labels=["ci-approved", "run-whisper-large-v3"],
         changed_paths=[WHISPER_PATH],
         head_repository_full_name=FORK_REPOSITORY,
@@ -495,7 +524,7 @@ def test_fork_pull_request_with_mac_label_on_matching_path_prompts_for_approve_c
     assert "/approve-ci" in recording_github.writes[0][2]
 
 
-def test_approved_pull_request_without_target_label_prompts_for_target_and_manual_lint(
+def test_approved_pull_request_without_target_label_warns_about_started_jobs(
     suggester: ModuleType,
     approval_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -513,9 +542,9 @@ def test_approved_pull_request_without_target_label_prompts_for_target_and_manua
 
     assert len(recording_github.writes) == 1
     written_body = recording_github.writes[0][2]
-    assert "/tag-and-rerun-ci unit-test" in written_body
-    assert "add `run-lint-only` manually" in written_body
-    assert "/tag-and-rerun-ci lint" not in written_body
+    assert "`run-unit-test-ci-only`" in written_body
+    assert "Adding a target may start CI" in written_body
+    assert "run-lint-only" not in written_body
     assert "All set." not in written_body
 
 
@@ -538,7 +567,10 @@ def test_voxt_docs_only_pull_request_with_ci_approved_does_not_prompt_for_target
     assert recording_github.writes == []
 
 
-def test_closed_pull_request_skips_before_reading_files_or_comments(
+@pytest.mark.parametrize(("state", "draft"), [("closed", False), ("open", True)])
+def test_inactive_pull_request_skips_before_reading_files_or_comments(
+    state: str,
+    draft: bool,
     suggester: ModuleType,
     approval_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -547,7 +579,8 @@ def test_closed_pull_request_skips_before_reading_files_or_comments(
         comments=[],
         labels=["run-whisper-large-v3"],
         changed_paths=[WHISPER_PATH],
-        state="closed",
+        state=state,
+        draft=draft,
     )
     patch_github(monkeypatch, suggester, approval_module, recording_github)
 
@@ -593,7 +626,7 @@ def test_shared_code_fork_with_unit_test_label_separates_approval_paragraph(
 
     assert len(recording_github.writes) == 1
     written_body = recording_github.writes[0][2]
-    assert "\n\nThis pull request also needs `ci-approved`." in written_body
+    assert "\n\n**Approval pending.**" in written_body
     assert "for the currently selected CI labels" in written_body
 
 
@@ -614,7 +647,7 @@ def test_uppercase_voxt_markdown_with_ci_approved_still_prompts_for_mac_target(
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
     assert len(recording_github.writes) == 1
-    assert "/tag-and-rerun-ci mac" in recording_github.writes[0][2]
+    assert "`run-mac-ci`" in recording_github.writes[0][2]
 
 
 def test_removing_last_target_label_on_unapproved_fork_does_not_report_all_set(
@@ -623,7 +656,13 @@ def test_removing_last_target_label_on_unapproved_fork_does_not_report_all_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
-        comments=[{"id": 12, "body": f"{MARKER}\nneeds approval", "user_type": "Bot"}],
+        comments=[
+            {
+                "id": 12,
+                "body": f"{MARKER}\nneeds approval",
+                "login": "github-actions[bot]",
+            }
+        ],
         labels=[],
         changed_paths=[TEST_ONLY_PATH],
         head_repository_full_name=FORK_REPOSITORY,
@@ -634,19 +673,27 @@ def test_removing_last_target_label_on_unapproved_fork_does_not_report_all_set(
 
     assert len(recording_github.writes) == 1
     written_body = recording_github.writes[0][2]
-    assert "No CI target label is selected yet." in written_body
+    assert "`run-unit-test-ci-only`" in written_body
     assert "All set." not in written_body
 
 
-def test_conflicting_model_labels_on_approved_fork_report_conflict_instead_of_all_set(
+@pytest.mark.parametrize("approval_labels", [[], ["ci-approved"]])
+def test_conflicting_model_labels_on_fork_report_conflict_instead_of_all_set(
+    approval_labels: list[str],
     suggester: ModuleType,
     approval_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     recording_github = RecordingGithub(
-        comments=[{"id": 13, "body": f"{MARKER}\nneeds approval", "user_type": "Bot"}],
+        comments=[
+            {
+                "id": 13,
+                "body": f"{MARKER}\nneeds approval",
+                "login": "github-actions[bot]",
+            }
+        ],
         labels=[
-            "ci-approved",
+            *approval_labels,
             "run-higgs-tts-3-4b",
             "run-moss-tts-local-transformer-v1.5",
         ],
@@ -660,6 +707,175 @@ def test_conflicting_model_labels_on_approved_fork_report_conflict_instead_of_al
 
     assert len(recording_github.writes) == 1
     written_body = recording_github.writes[0][2]
+    assert "/approve-ci" not in written_body
     assert "CI labels conflict:" in written_body
     assert "Keep only one tts model label" in written_body
     assert "All set." not in written_body
+
+
+@pytest.mark.parametrize(
+    ("paths", "expected_labels"),
+    [
+        ([DOCS_ONLY_PATH], {"run-lint-only"}),
+        (["playground/README.md"], {"run-unit-test-ci-only"}),
+        (
+            ["tests/unit_test/qwen3_asr/test_encoder_cuda_graph.py"],
+            {"run-unit-test-ci-only"},
+        ),
+        (["docs/notes\nsglang_omni/models/qwen3_asr/config.py"], {"run-lint-only"}),
+        (["sglang_omni/platforms/cpu.py"], {"run-intel-cpu-ci"}),
+        ([INTEL_CPU_TEST_PATH], {"run-intel-cpu-ci"}),
+        ([TEST_ONLY_PATH], {"run-unit-test-ci-only"}),
+        ([MLX_PATH], {"run-mac-ci", "run-mac-metal-ci"}),
+        ([".github/workflows/mac-metal-ci.yaml"], {"run-mac-metal-ci"}),
+        (["Voxt/main.go"], {"run-mac-ci"}),
+        (["tests/unit_test/xpu/test_device.py"], {"run-intel-xpu-ci"}),
+        (
+            [WHISPER_PATH, INTEL_CPU_TEST_PATH],
+            {"run-whisper-large-v3", "run-intel-cpu-ci"},
+        ),
+        ([SHARED_CODE_PATH], {"run-asr-ci", "run-tts-ci", "run-omni-ci"}),
+        ([f"{MODELS}/nemotron3_5_asr/config.py"], {"run-unit-test-ci-only"}),
+        ([DOCS_ONLY_PATH, WHISPER_PATH], {"run-whisper-large-v3"}),
+    ],
+)
+def test_unapproved_fork_gets_only_a_comment_with_manual_label_choices(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    paths: list[str],
+    expected_labels: set[str],
+) -> None:
+    github = RecordingGithub([], changed_paths=paths)
+    patch_github(monkeypatch, suggester, approval_module, github)
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    [(method, endpoint, body)] = github.writes
+    assert (method, endpoint) == (
+        "POST",
+        f"repos/{REPOSITORY}/issues/{PULL_REQUEST_NUMBER}/comments",
+    )
+    assert {
+        word for word in body.split("`") if word.startswith("run-")
+    } == expected_labels
+    assert "/tag-" not in body and "/approve-ci" not in body
+    assert ("ci-approved" in body) == ("run-lint-only" not in expected_labels)
+    assert ("H100" in body) == bool(
+        expected_labels - {"run-lint-only", "run-mac-ci", "run-mac-metal-ci"}
+    )
+
+
+@pytest.mark.parametrize("platform", ["cpu", "xpu"])
+def test_intel_recommendations_cover_dedicated_workflow_paths(
+    suggester: ModuleType, platform: str
+) -> None:
+    workflow_path = f".github/workflows/omni-{platform}-ci.yaml"
+    workflow = yaml.safe_load((REPO_ROOT / workflow_path).read_text())
+    steps = workflow["jobs"]["check-changes"]["steps"]
+    path_filter = next(step for step in steps if step.get("id") == "filter")
+    patterns = yaml.safe_load(path_filter["with"]["filters"])[platform]
+    dedicated_paths = {
+        f"tests/unit_test/{platform}/**",
+        f"scripts/{platform}/**",
+        f"pyproject_{platform}.toml",
+        f"docker/{platform}.Dockerfile",
+        workflow_path,
+    }
+    assert dedicated_paths.issubset(patterns)
+    for pattern in dedicated_paths:
+        path = pattern.replace("**", "example.py")
+        body = suggester.build_comment_body(
+            [path], frozenset(), PULL_REQUEST_NUMBER, False
+        )
+        assert body and f"`run-intel-{platform}-ci`" in body, path
+
+
+@pytest.mark.parametrize("platform", ["cpu", "xpu"])
+def test_intel_approval_prompt_is_independent_of_pr_test(
+    suggester: ModuleType,
+    resolver: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+) -> None:
+    monkeypatch.setattr(resolver, "should_run_pr_test", lambda stages: False)
+    body = suggester.build_comment_body(
+        [f"scripts/{platform}/build.sh"],
+        frozenset({f"run-intel-{platform}-ci"}),
+        PULL_REQUEST_NUMBER,
+        False,
+    )
+    assert body and "/approve-ci" in body
+
+
+@pytest.mark.parametrize(
+    ("filename", "previous_filename"),
+    [(WHISPER_PATH, DOCS_ONLY_PATH), (DOCS_ONLY_PATH, WHISPER_PATH)],
+)
+def test_rename_counts_as_one_file_and_keeps_model_coverage(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    previous_filename: str,
+) -> None:
+    github = RecordingGithub([], changed_paths=[filename])
+    github.changed_files[0].append(previous_filename)
+    patch_github(monkeypatch, suggester, approval_module, github)
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    [(_, _, body)] = github.writes
+    assert "`run-whisper-large-v3`" in body
+    assert "run-lint-only" not in body
+
+
+def test_empty_diff_only_clears_stale_suggestions(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    github = RecordingGithub([], changed_paths=[])
+    patch_github(monkeypatch, suggester, approval_module, github)
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+    assert github.writes == []
+
+    github.comments.append(
+        {"id": 1, "body": f"{MARKER}\nstale", "login": "github-actions[bot]"}
+    )
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+    [(method, endpoint, body)] = github.writes
+    assert (method, endpoint) == ("PATCH", f"repos/{REPOSITORY}/issues/comments/1")
+    assert "All set." in body
+
+
+def test_incomplete_file_list_cannot_recommend_skipping_hardware(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    github = RecordingGithub([], changed_paths=[DOCS_ONLY_PATH])
+    github.file_count = 2
+    patch_github(monkeypatch, suggester, approval_module, github)
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    [(_, _, body)] = github.writes
+    assert "incomplete" in body
+    assert "run-lint-only" not in body
+    assert "/approve-ci" not in body
+
+
+def test_changed_asr_models_need_separate_runs_and_a_label_swap(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    github = RecordingGithub(
+        [],
+        changed_paths=[WHISPER_PATH, f"{MODELS}/qwen3_asr/config.py"],
+        labels=["run-qwen3-asr-1.7b"],
+    )
+    patch_github(monkeypatch, suggester, approval_module, github)
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    [(_, _, body)] = github.writes
+    assert "Separate run" in body
+    assert "Replace `run-qwen3-asr-1.7b` with `run-whisper-large-v3`" in body
