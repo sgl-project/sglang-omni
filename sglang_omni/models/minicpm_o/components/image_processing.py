@@ -121,22 +121,35 @@ def slice_output_layout(
     return output_layout
 
 
-def slice_target_sizes(
-    geometry: SliceGeometry,
-    image_size: tuple[int, int],
-    slice_limit: int,
-) -> list[tuple[int, int]]:
-    """Return the (rows, columns) patch grid of every slice of one image."""
-    patch_size = geometry.patch_size
-    target_sizes: list[tuple[int, int]] = []
-    for (width, height), grid in slice_output_layout(geometry, image_size, slice_limit):
-        if grid is None:
-            target_sizes.append((height // patch_size, width // patch_size))
-        else:
-            tile_width, tile_height = width // grid[0], height // grid[1]
-            tile_size = (tile_height // patch_size, tile_width // patch_size)
-            target_sizes.extend([tile_size] * (grid[0] * grid[1]))
-    return target_sizes
+def slice_tile_boxes(
+    width: int, height: int, grid: list[int] | None
+) -> list[tuple[int, int, int, int]]:
+    """Return (top, bottom, left, right) pixel bounds for each tile of one output."""
+    if grid is None:
+        return [(0, height, 0, width)]
+    else:
+        tile_columns, tile_rows = grid
+        assert tile_columns > 0 and tile_rows > 0, f"Invalid slice grid: {grid}"
+        assert width % tile_columns == 0 and height % tile_rows == 0, (
+            f"Refined image size {(width, height)} is not divisible by grid {grid}"
+        )
+        tile_width = width // tile_columns
+        tile_height = height // tile_rows
+        return [
+            (top, top + tile_height, left, left + tile_width)
+            for top in range(0, height, tile_height)
+            for left in range(0, width, tile_width)
+        ]
+
+
+def slice_patch_grid(
+    slice_height: int, slice_width: int, patch_size: int
+) -> tuple[int, int]:
+    """Return (patch_rows, patch_columns) for one slice, asserting exact divisibility."""
+    assert slice_height % patch_size == 0 and slice_width % patch_size == 0, (
+        f"Slice size {(slice_height, slice_width)} is not divisible by patch_size {patch_size}"
+    )
+    return slice_height // patch_size, slice_width // patch_size
 
 
 class MetadataOnlyImageProcessor:
@@ -167,9 +180,17 @@ class MetadataOnlyImageProcessor:
             target_sizes: list[tuple[int, int]] = []
             for image in image_batch:
                 original_sizes.append(image.size)
-                target_sizes.extend(
-                    slice_target_sizes(geometry, image.size, slice_limit)
-                )
+                for (width, height), grid in slice_output_layout(
+                    geometry, image.size, slice_limit
+                ):
+                    for top, bottom, left, right in slice_tile_boxes(
+                        width, height, grid
+                    ):
+                        target_sizes.append(
+                            slice_patch_grid(
+                                bottom - top, right - left, geometry.patch_size
+                            )
+                        )
             size_batches.append(original_sizes)
             target_batches.append(
                 torch.tensor(target_sizes, dtype=torch.int64).reshape(-1, 2)
@@ -336,20 +357,15 @@ class CUDAImageProcessor:
                     normalized = self.normalized_pixels[
                         torch.arange(3, device=device)[:, None, None], resized.long()
                     ]
-                    if grid is None:
-                        slices = [normalized]
-                    else:
-                        tile_width, tile_height = width // grid[0], height // grid[1]
-                        slices = [
-                            normalized[:, y : y + tile_height, x : x + tile_width]
-                            for y in range(0, height, tile_height)
-                            for x in range(0, width, tile_width)
-                        ]
-                    for image_slice in slices:
+                    for top, bottom, left, right in slice_tile_boxes(
+                        width, height, grid
+                    ):
+                        image_slice = normalized[:, top:bottom, left:right]
                         channels, slice_height, slice_width = image_slice.shape
                         patch_size = geometry.patch_size
-                        patch_rows = slice_height // patch_size
-                        patch_columns = slice_width // patch_size
+                        patch_rows, patch_columns = slice_patch_grid(
+                            slice_height, slice_width, patch_size
+                        )
                         packed = (
                             image_slice.reshape(
                                 channels,

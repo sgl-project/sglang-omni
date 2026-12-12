@@ -27,7 +27,10 @@ from sglang_omni.models.minicpm_o.components import preprocessor as preprocessor
 from sglang_omni.models.minicpm_o.components.audio_encoder import (
     feature_lens_after_pooling,
 )
-from sglang_omni.models.minicpm_o.components.image_processing import CUDAImageProcessor
+from sglang_omni.models.minicpm_o.components.image_processing import (
+    CUDAImageProcessor,
+    MetadataOnlyImageProcessor,
+)
 from sglang_omni.models.minicpm_o.components.preprocessor import MiniCPMOPreprocessor
 from sglang_omni.models.minicpm_o.prompt_frontend import (
     FrameSize,
@@ -1276,6 +1279,106 @@ def test_metadata_only_processor_matches_the_pixel_processor(
     torch.testing.assert_close(
         warm["tgt_sizes"][0], cold["tgt_sizes"][0], rtol=0, atol=0
     )
+
+
+class FakeSliceGeometry:
+    def __init__(
+        self,
+        *,
+        overview_size: tuple[int, int],
+        grid: list[int] | None,
+        refined_size: tuple[int, int],
+        patch_size: int = 14,
+    ) -> None:
+        self.max_slice_nums = 4
+        self.scale_resolution = 448
+        self.patch_size = patch_size
+        self.slice_mode = True
+        self.mean = np.zeros(3, dtype=np.float64)
+        self.std = np.ones(3, dtype=np.float64)
+        self.overview_size = overview_size
+        self.grid = grid
+        self.refined_size = refined_size
+
+    def get_sliced_grid(
+        self, image_size: tuple[int, int], max_slice_nums: int
+    ) -> list[int] | None:
+        return self.grid
+
+    def find_best_resize(
+        self,
+        original_size: tuple[int, int],
+        scale_resolution: int,
+        patch_size: int,
+        allow_upscale: bool = False,
+    ) -> tuple[int, int]:
+        return self.overview_size
+
+    def get_refine_size(
+        self,
+        original_size: tuple[int, int],
+        grid: list[int],
+        scale_resolution: int,
+        patch_size: int,
+        allow_upscale: bool = False,
+    ) -> tuple[int, int]:
+        return self.refined_size
+
+
+@pytest.mark.parametrize(
+    ("grid", "expected_target_sizes"),
+    [
+        (None, [[16, 32]]),
+        ([2, 1], [[16, 32], [32, 32], [32, 32]]),
+    ],
+    ids=["overview-only", "overview-and-tiles"],
+)
+def test_metadata_only_processor_computes_target_sizes(
+    grid: list[int] | None, expected_target_sizes: list[list[int]]
+) -> None:
+    """MetadataOnlyImageProcessor must derive overview and tiled patch grids on CPU."""
+    geometry = FakeSliceGeometry(
+        overview_size=(448, 224),
+        grid=grid,
+        refined_size=(896, 448),
+    )
+    processor = MetadataOnlyImageProcessor(geometry)
+
+    features = processor([[FrameSize(width=1200, height=600)]], max_slice_nums=4)
+
+    assert features["pixel_values"] == [[]]
+    assert features["image_sizes"] == [[(1200, 600)]]
+    torch.testing.assert_close(
+        features["tgt_sizes"][0],
+        torch.tensor(expected_target_sizes, dtype=torch.int64),
+        rtol=0,
+        atol=0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("overview_size", "grid", "refined_size"),
+    [
+        ((448, 224), [2, 2], (896, 449)),
+        ((450, 224), None, (448, 224)),
+    ],
+    ids=["indivisible-by-grid", "indivisible-by-patch-size"],
+)
+def test_metadata_only_processor_rejects_indivisible_geometry(
+    overview_size: tuple[int, int],
+    grid: list[int] | None,
+    refined_size: tuple[int, int],
+) -> None:
+    """Indivisible slice geometry must fail fast rather than diverge from cached embeds."""
+    geometry = FakeSliceGeometry(
+        overview_size=overview_size,
+        grid=grid,
+        refined_size=refined_size,
+    )
+    processor = MetadataOnlyImageProcessor(geometry)
+
+    with pytest.raises(AssertionError):
+        processor([[FrameSize(width=1200, height=600)]], max_slice_nums=4)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

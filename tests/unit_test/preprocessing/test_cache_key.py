@@ -164,6 +164,8 @@ def test_hash_media_item_skips_frame_lists_it_cannot_key() -> None:
         )
         is None
     )
+    nested = [[torch.zeros(2, 3, 4, 5)], [torch.ones(2, 3, 4, 5)]]
+    assert cache_key.hash_media_item(nested) is None
 
 
 @pytest.mark.parametrize(
