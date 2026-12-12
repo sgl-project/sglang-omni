@@ -24,16 +24,18 @@ class Qwen3ASRModel : public asr_service::ServedModel {
 public:
   Qwen3ASRModel(const std::filesystem::path &model_directory,
                 qwen3_asr::RealtimeSettings realtime,
-                const omni_common::DraftOptions &draft,
-                omni_common::DraftPolicy draft_policy)
-      : transcriber_(model_directory, draft, draft_policy),
-        realtime_(realtime) {
+                const omni_common::DraftOptions &draft)
+      : transcriber_(model_directory, draft), realtime_(realtime) {
     mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
   }
 
   asr_service::Transcription
   Prepare(std::vector<float> samples,
           const asr_service::FormFields &form) const override {
+    // note (XXXXRT666): a request does not wait behind a session's shadow
+    // Final, which is only background work.
+    qwen3_asr::NoteForegroundRequest();
+    CancelShadowFinals();
     TranscriptionOptions options;
     const auto language = asr_service::TextField(form, "language");
     options.language = language.has_value()
@@ -90,13 +92,20 @@ public:
         !omni_common::FormFlag(asr_service::TextField(form, "preview"));
     // note (XXXXRT666): a session holds one prompt's windows, and longer audio
     // is decoded in chunks.
+    // A piece of a live session's recording, from the Final's start to this
+    // sample: the session's Final then starts there.
+    const std::optional<int> piece_end_sample =
+        asr_service::IntegerField(form, "realtime_piece_end");
     const qwen3_asr::FinalReuse final_reuse =
         samples.size() <= qwen3_asr::kMaxChunkSamples
             ? TakeFinalReuse(
                   asr_service::TextField(form, "realtime_session").value_or(""),
-                  options.context, guess_auto_language)
+                  options.context, guess_auto_language,
+                  piece_end_sample.has_value()
+                      ? std::optional<long>(*piece_end_sample)
+                      : std::nullopt)
             : qwen3_asr::FinalReuse();
-    if (final_reuse.reuse != nullptr) {
+    if (final_reuse.reuse != nullptr || final_reuse.piece.has_value()) {
       // note (chenye): auto-language decoding generates a language header
       // before the transcript. Propose both from the session's preview and
       // verify them through the existing guessed-token path. Leave
@@ -106,14 +115,39 @@ public:
         options.guessed_token_ids =
             transcriber_.AutoLanguageGuesses(guess.language, guess.text);
       }
+      // note (XXXXRT666): the session's shadow Final decided the early text on
+      // more audio than the preview did.
+      if (final_reuse.shadow_guess.has_value() &&
+          options.repetition_penalty == 1.0f) {
+        const auto guesses = [&](const qwen3_asr::FinalPreviewGuess &guess) {
+          return options.language.has_value()
+                     ? transcriber_.RetainedPrefix(guess.text, 0).prefix_ids
+                     : transcriber_.AutoLanguageGuesses(guess.language,
+                                                        guess.text);
+        };
+        const bool preview_starts_before =
+            final_reuse.recording_preview.has_value();
+        options.guessed_token_ids = qwen3_asr::MergedGuesses(
+            guesses(*final_reuse.shadow_guess),
+            preview_starts_before ? guesses(*final_reuse.recording_preview)
+                                  : options.guessed_token_ids,
+            preview_starts_before);
+      } else {
+      }
       return [this, final_reuse, samples = std::move(samples),
               options = std::move(options)](const std::atomic<bool> &cancel) {
         // note (XXXXRT666): a copy the refreshes keep using shares the
         // buffers, so the decode copies them; one taken for the Final does
         // not.
-        qwen3_asr::RefreshReuse reuse = final_reuse.is_taken
-                                            ? std::move(*final_reuse.reuse)
-                                            : *final_reuse.reuse;
+        qwen3_asr::RefreshReuse reuse;
+        if (!final_reuse.piece.has_value()) {
+          reuse = final_reuse.is_taken ? std::move(*final_reuse.reuse)
+                                       : *final_reuse.reuse;
+        } else if (const auto session = final_reuse.piece->session.lock()) {
+          reuse = session->TakePieceReuse(final_reuse.piece->context,
+                                          final_reuse.piece->end_sample);
+        } else {
+        }
         return transcriber_.Transcribe(samples, options, cancel, &reuse);
       };
     } else if (transcriber_.CanBatch(samples.size(), options)) {
@@ -143,18 +177,28 @@ public:
   }
 
 private:
+  void CancelShadowFinals() const {
+    std::lock_guard<std::mutex> lock(live_sessions_mutex_);
+    for (const auto &[session_id, session] : live_sessions_) {
+      if (const auto live = session.lock()) {
+        live->CancelShadowFinal();
+      } else {
+      }
+    }
+  }
+
   // What the live session of this id holds for a Final with this prompt, null
   // when it is not open.
-  qwen3_asr::FinalReuse
-  TakeFinalReuse(const std::string &session_id,
-                 const std::optional<std::string> &context,
-                 bool guess_auto_language) const {
+  qwen3_asr::FinalReuse TakeFinalReuse(
+      const std::string &session_id, const std::optional<std::string> &context,
+      bool guess_auto_language, std::optional<long> piece_end_sample) const {
     std::lock_guard<std::mutex> lock(live_sessions_mutex_);
     const auto entry = live_sessions_.find(session_id);
     const std::shared_ptr<qwen3_asr::RealtimeSession> session =
         entry != live_sessions_.end() ? entry->second.lock() : nullptr;
     return session != nullptr
-               ? session->TakeFinalReuse(context, guess_auto_language)
+               ? session->TakeFinalReuse(context, guess_auto_language,
+                                         piece_end_sample)
                : qwen3_asr::FinalReuse();
   }
 
@@ -227,7 +271,7 @@ int main(int argc, char **argv) {
   long long cache_limit_mb = -1;
   int max_batch = 1;
   omni_common::DraftOptions draft;
-  omni_common::DraftPolicy draft_policy = omni_common::DraftPolicy::kAdaptive;
+  draft.policy = omni_common::DraftPolicy::kAdaptive;
   asr_service::ServedKind qwen3_asr;
   qwen3_asr.model_kind = "qwen3_asr";
   qwen3_asr.flags = draft.Flags();
@@ -246,10 +290,6 @@ int main(int argc, char **argv) {
        [&](const std::string &value) { cache_limit_mb = std::stoll(value); }},
       {"--max-batch",
        [&](const std::string &value) { max_batch = std::stoi(value); }},
-      {"--draft-policy",
-       [&](const std::string &value) {
-         draft_policy = omni_common::ParseDraftPolicy(value);
-       }},
   });
   qwen3_asr.check_flags = [&]() {
     const double max_segment_samples =
@@ -278,7 +318,7 @@ int main(int argc, char **argv) {
         model_directory,
         qwen3_asr::MakeRealtimeSettings(decode_interval_ms, first_decode_ms,
                                         max_segment_seconds),
-        draft, draft_policy);
+        draft);
     // Note (hehehai): within one long Final MLX keeps every freed buffer
     // for reuse (the growing KV cache, the encoder's activations), several
     // GB beside the weights; a client can bound it. Decoding reuses buffers

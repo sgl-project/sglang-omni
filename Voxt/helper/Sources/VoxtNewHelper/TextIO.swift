@@ -26,13 +26,21 @@ final class TextIO: @unchecked Sendable {
         guard AXIsProcessTrusted() else { throw RPCError.denied(PermissionName.accessibility, "VoxtNew may not use Accessibility") }
     }
 
-    private func focusedElement(pid: pid_t?) -> AXUIElement? {
+    /// skipOwn: when Voxt's own window has the keyboard focus while
+    /// another app is in front, read that app's focused element instead
+    /// (SelectionRead.readsFrontApp).
+    private func focusedElement(pid: pid_t?, skipOwn: Bool = false) -> AXUIElement? {
         let sys = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(sys, 0.25)
         var ref: CFTypeRef?
         if AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &ref) == .success, let ref,
            CFGetTypeID(ref) == AXUIElementGetTypeID() {
-            return (ref as! AXUIElement)
+            let e = ref as! AXUIElement
+            var owner: pid_t = 0
+            AXUIElementGetPid(e, &owner)
+            if !(skipOwn && SelectionRead.readsFrontApp(focusOwner: owner, front: pid ?? 0, own: [getpid(), getppid()])) {
+                return e
+            }
         }
         guard let pid, pid > 0 else { return nil }
         let app = AXUIElementCreateApplication(pid)
@@ -91,7 +99,7 @@ final class TextIO: @unchecked Sendable {
 
     func selection(_ p: SelectionParams) async throws -> SelectionResult {
         try requireTrust()
-        let pid = await front.current().pid
+        let pid = SelectionRead.app(asked: p.pid, front: await front.current().pid)
         let world = SelectionWorld(
             read: { await self.readSelectionOnce(pid: pid) },
             now: { monotonicMs() },
@@ -178,7 +186,7 @@ final class TextIO: @unchecked Sendable {
     /// The focused element's facts for one selection reading; nil when
     /// nothing is focused.
     private func readSelectionOnce(pid: Int) async -> SelectionReading? {
-        guard let e = focusedElement(pid: pid_t(pid)) else { return nil }
+        guard let e = focusedElement(pid: pid_t(pid), skipOwn: true) else { return nil }
         var r = SelectionReading(role: string(e, kAXRoleAttribute), selected: string(e, kAXSelectedTextAttribute),
                                  range: range(e), ranged: nil, marker: nil, editable: false)
         if let cr = r.range, cr.length > 0 {

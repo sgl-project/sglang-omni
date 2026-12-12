@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 import torch
 
@@ -28,10 +28,6 @@ if TYPE_CHECKING:
     from sglang_omni.model_runner.model_worker import ModelWorker
 else:
     pass
-
-
-class SpeculativeAlgorithm(Protocol):
-    def is_none(self) -> bool: ...
 
 
 def attn_forward_context(
@@ -65,17 +61,10 @@ class SGLangExecutionBridge:
         *,
         device: torch.device,
         worker: "ModelWorker",
-        spec_algorithm: SpeculativeAlgorithm,
         future_map: "FutureMap",
     ) -> None:
         from sglang.srt.managers.overlap_utils import RelayPayload
 
-        if not spec_algorithm.is_none():
-            raise NotImplementedError(
-                "Omni's SGLang execution bridge does not support speculative decoding"
-            )
-        else:
-            pass
         self.device = device
         self.worker = worker
         self.runner = worker.model_runner
@@ -129,6 +118,11 @@ class SGLangExecutionBridge:
         else:
             pass
         indices = batch.req_pool_indices
+        if batch.beam_tail is not None:
+            # Sampling covered one row per request; the beam coordinator relays the member rows.
+            indices = indices[: batch.beam_tail.num_base_rows]
+        else:
+            pass
         self.future_map.stash(
             indices,
             self.relay_payload_type(bonus_tokens=next_token_ids),
