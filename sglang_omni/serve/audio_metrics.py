@@ -177,10 +177,10 @@ class OmniMetrics:
     registry: CollectorRegistry
     audio: AudioMetrics
     audio_registry: CollectorRegistry
-    worker_collector: multiprocess.MultiProcessCollector
 
     def collect(self) -> Iterator[Metric]:
-        worker_families = list(self.worker_collector.collect())
+        worker_collector = multiprocess.MultiProcessCollector(None)
+        worker_families = list(worker_collector.collect())
         worker_names = {metric.name for metric in worker_families}
         yield from worker_families
         # note (Xin Gao): use shared aggregates when available, otherwise export the host's local audio samples.
@@ -198,14 +198,13 @@ class OmniMetrics:
 
 
 def create_omni_metrics() -> OmniMetrics:
-    """Build the scrape after PROMETHEUS_MULTIPROC_DIR is set."""
+    """Build audio collectors; resolve worker storage when scraped."""
     registry = CollectorRegistry()
     audio_registry = CollectorRegistry()
     metrics = OmniMetrics(
         registry=registry,
         audio=AudioMetrics(audio_registry),
         audio_registry=audio_registry,
-        worker_collector=multiprocess.MultiProcessCollector(None),
     )
     registry.register(metrics)
     return metrics

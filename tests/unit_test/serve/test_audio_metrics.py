@@ -250,9 +250,10 @@ def test_middleware_measures_speech_responses(
 @pytest.mark.parametrize("failed_payload", [0, 2])
 @pytest.mark.parametrize("is_sse", [False, True])
 def test_client_disconnect_is_not_a_completed_response(
-    failed_payload: int, is_sse: bool
+    failed_payload: int, is_sse: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A failed first send recorded TTFP, although no audio had left the server."""
+    caplog.set_level(logging.INFO, logger="sglang_omni.serve.speech_metrics")
     registry = CollectorRegistry()
     payload_count = 0
 
@@ -306,6 +307,8 @@ def test_client_disconnect_is_not_a_completed_response(
             )
         )
 
+    assert "status=aborted" in caplog.text
+    assert "status=completed" not in caplog.text
     assert registry.get_sample_value("sglang_omni:audio_duration_seconds_count") == 0
     assert registry.get_sample_value("sglang_omni:audio_ttfp_seconds_count") == (
         1 if failed_payload else 0
@@ -443,8 +446,8 @@ def test_continuity_requires_multiple_audio_chunks(chunk_count: int) -> None:
 def test_scrape_preserves_negotiation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, openmetrics: bool
 ) -> None:
-    """The replacement scrape lost slash, gzip and OpenMetrics support for stage metrics."""
-    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path))
+    """Collectors needed a worker directory during construction, and scrapes lost protocol negotiation."""
+    monkeypatch.delenv("PROMETHEUS_MULTIPROC_DIR", raising=False)
     omni_metrics = create_omni_metrics()
     app = FastAPI()
     omni_metrics.mount(app)
@@ -457,6 +460,7 @@ def test_scrape_preserves_negotiation(
         if openmetrics
         else "text/plain; version=0.0.4"
     )
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path))
     response = TestClient(app).get(
         path,
         headers={"Accept": accept, "Accept-Encoding": "gzip"},
@@ -515,6 +519,7 @@ def test_metrics_parse_failure_does_not_interrupt_response(
     headers: list[tuple[bytes, bytes]], body: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Malformed metrics metadata used to kill a response after its first successful send."""
+    caplog.set_level(logging.INFO, logger="sglang_omni.serve.speech_metrics")
     registry = CollectorRegistry()
     delivered: list[Message] = []
     messages = [
@@ -551,6 +556,8 @@ def test_metrics_parse_failure_does_not_interrupt_response(
     )
     assert delivered == messages
     assert caplog.text.count("Skipping speech metrics") == 1
+    assert "status=completed" in caplog.text
+    assert "status=aborted" not in caplog.text
     assert (
         registry.get_sample_value("sglang_omni:audio_rtf_count", {"stream": "true"})
         == 0

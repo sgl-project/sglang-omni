@@ -40,6 +40,7 @@ class SpeechMetricsMiddleware:
         is_audio_response = False
         is_sse_response = False
         is_wav_stream = False
+        is_response_completed = False
         metrics_failed = False
         sse_completed = False
         finished_at_nanoseconds: int | None = None
@@ -68,9 +69,15 @@ class SpeechMetricsMiddleware:
         async def send_audio(message: Message) -> None:
             nonlocal bytes_per_second, is_audio_response, is_sse_response
             nonlocal is_wav_stream, sse_completed, finished_at_nanoseconds
-            nonlocal response_request_id, metrics_failed
+            nonlocal response_request_id, metrics_failed, is_response_completed
             await send(message)
             sent_at_nanoseconds = time.perf_counter_ns()
+            if message["type"] == "http.response.body" and not message.get(
+                "more_body", False
+            ):
+                is_response_completed = True
+            else:
+                pass
             if metrics_failed:
                 return
             else:
@@ -117,6 +124,7 @@ class SpeechMetricsMiddleware:
                                         )
                                     else:
                                         pass
+                                    # note (Xin Gao): speech_streaming emits padded base64 through b64encode.
                                     measure_payload(
                                         len(encoded_audio) // 4 * 3
                                         - encoded_audio[-2:].count("="),
@@ -166,7 +174,10 @@ class SpeechMetricsMiddleware:
                     else "NA"
                 )
                 status = (
-                    "completed" if finished_at_nanoseconds is not None else "aborted"
+                    "completed"
+                    if is_response_completed
+                    and (metrics_failed or finished_at_nanoseconds is not None)
+                    else "aborted"
                 )
                 logger.info(
                     f"Speech request_id={response_request_id} stream=true status={status} first_chunk_ms={first_chunk_milliseconds}"
