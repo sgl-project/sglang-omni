@@ -4,7 +4,7 @@
 
 ## Launch
 
-The server runs on one NVIDIA GPU and needs FFmpeg for compressed audio. It downloads only `config.json` and the `.nemo` archive from the repository and computes in FP32.
+The server runs on one NVIDIA GPU, or on one Intel GPU with the [Nemotron 3 Diarization XPU recipe](../other_platforms/installation_xpu.md#nemotron-3-diarization-speaker-diarization-single-xpu), and needs FFmpeg for compressed audio. It downloads only `config.json` and the `.nemo` archive from the repository and computes in FP32.
 
 ```bash
 sgl-omni serve --model-path nvidia/Nemotron-3-Diarization --port 8000

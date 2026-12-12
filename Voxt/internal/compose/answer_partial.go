@@ -6,9 +6,9 @@ import (
 	"unicode/utf8"
 )
 
-// partialField is the string value of key in a JSON object that may be
+// PartialField is the string value of key in a JSON object that may be
 // cut short, decoded as far as it goes ("" when the key has not come).
-func partialField(obj, key string) string {
+func PartialField(obj, key string) string {
 	k := `"` + key + `"`
 	i := strings.Index(obj, k)
 	for i >= 0 {

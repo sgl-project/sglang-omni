@@ -13,7 +13,7 @@ else
 	echo "gofmt: clean"
 fi
 
-go tool mygo vet .
+go tool mygo vet ./app
 echo "mygo vet: clean"
 
 CGO_ENABLED=0 go test -count=1 ./internal/archtest

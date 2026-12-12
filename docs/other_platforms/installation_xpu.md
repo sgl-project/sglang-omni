@@ -52,8 +52,10 @@ PYTHON=$(which python) scripts/xpu/install_xpu.sh
 
 Pick extras with `--extras` (comma-separated). `[eval]` adds SeedTTS/WER tools
 and tests; `[all]` is an alias. See [Fun-CosyVoice3](#fun-cosyvoice3-text-to-speech-single-xpu),
-[Zonos2](#zonos2-moe-tts-single-xpu), and [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu)
-for their optional dependencies.
+[Zonos2](#zonos2-moe-tts-single-xpu), [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu),
+and [Haru](#haru-full-duplex-speech-to-speech-single-xpu) for their optional dependencies,
+and [Fish Audio Drama 3](#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel) for
+packages that install outside the manifest.
 
 ```bash
 scripts/xpu/install_xpu.sh --extras eval           # core + SeedTTS/WER eval + tests
@@ -79,9 +81,9 @@ It cannot be pinned even as a range: every published wheel requires `flashinfer_
 
 ```bash
 git clone https://github.com/sgl-project/sglang && cd sglang
-git checkout v0.5.23   # the pinned release
+git checkout v1.0.0   # the pinned release
 cd python && cp pyproject_xpu.toml pyproject.toml
-pip install -e . --no-build-isolation --extra-index-url https://download.pytorch.org/whl/xpu
+pip install -e . --no-build-isolation --extra-index-url https://download.pytorch.org/whl/xpu --extra-index-url https://docs.sglang.io/whl/xpu/
 pip install --no-deps xgrammar==0.1.33
 ```
 
@@ -240,6 +242,49 @@ See the [Ming-3.0-ASR cookbook](../cookbook/ming3_asr.md) for request parameters
 
 **Expected result:** The JSON response contains `how many cars are there in the picture` under `text`.
 
+**DSpark draft (opt-in)**
+
+The DSpark draft that CUDA serves by default is opt-in on XPU, because it is faster than plain decoding only at low concurrency; see [speculative decoding on XPU](#speculative-decoding-dflash-and-dspark-drafts). At the stage's stock settings it stops the server at startup with no memory left for the KV cache, so serve it through the B60 config:
+
+```bash
+sgl-omni serve \
+  --config examples/configs/ming3_asr_dspark_xpu_b60.yaml \
+  --host 0.0.0.0 --port 8000
+```
+
+Each of the config's three engine settings is what a 24 GB card needs beside the model:
+
+- `enable_linear_replayssm_spec: true` replaces the recurrent verify's per-draft Kimi delta attention state snapshots with a per-slot ring of the draft tokens' raw inputs. The ring's default length of 16 already holds DSpark's 9-token verify window, so `linear_replayssm_cache_len` stays untouched.
+- `max_running_requests: 32` halves the request slots the verify reserves that recurrent state for. At 32 slots the KV pool is 24,357 tokens, against 170,496 for plain decoding; at the stock 64 slots even ReplaySSM starts with only the 1,708-token floor. The decode graph buckets follow this cap on their own, so `cuda_graph_max_bs` stays untouched too.
+- `max_prefill_tokens: 4096` keeps a burst of 64 concurrent 30-second clips, the longest this stage receives, inside the card: three such rounds each completed 64 of 64 and peaked at 22.76 GiB of the card's 23.91 GiB, and the highest peak measured on the card was 23.10 GiB, on a server that was also paying the first-time Triton tuning above. The stock 16,384 is reported to fill the card under that burst at these 32 slots; this change did not re-run it.
+
+First start takes about 3.5 minutes on B60, most of it the target and draft verify graph captures, and the first request of each new audio length still pays the Triton tuning cost above; both caches are on disk, so a restart captures in seconds. Sampling and `repetition_penalty` are served under this draft, as on CUDA.
+
+### ARK-ASR-3B (speech-to-text, single XPU)
+
+Serves on the stock defaults. The audio encoder captures its graphs at startup on XPU as on CUDA; pass `--asr.factory.enable_encoder_cuda_graph false` to run it eager.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path AutoArk-AI/ARK-ASR-3B \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
+  -F "file=@tests/data/query_to_cars.wav" \
+  -F "model=AutoArk-AI/ARK-ASR-3B" \
+  -F "language=en" -F "response_format=json"
+```
+
+See the [ARK-ASR cookbook](../cookbook/arkasr.md) for request parameters.
+
+**Expected result:** The JSON response contains the transcription in `text`.
+
 ### Hy-SimulMT (speech translation, multi-XPU tensor parallel)
 
 The 57 GiB of bf16 weights do not fit one 24 GB card, so the single-card configuration in the [cookbook](../cookbook/hy_simulmt.md) needs tensor parallelism here. Four cards are the minimum: each rank then holds 14.37 GiB of weights and `--mem-fraction-static 0.75` leaves room for a 3.56 GiB KV cache (155321 tokens), measured on Arc Pro B60.
@@ -266,13 +311,28 @@ curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
   -F "file=@english.wav" -F "language=en" -F "response_format=json"
 ```
 
-Decode graphs capture on XPU for this model and stay on by default, as on CUDA. On the four-rank layout above the tensor-parallel all-reduce is recorded in that capture, checked by replaying a captured all-reduce against its eager result on every rank. That measurement does not carry to wider layouts: the oneCCL 2022.1.1 which `torch==2.14.0+xpu` pins has been seen elsewhere to drop a captured collective without raising, which a decode graph then replays as a no-op, so re-check that before raising `--asr.tp_size` and pass `--asr.engine.disable_cuda_graph true` if it does not hold.
+Decode graphs capture on XPU for this model and stay on by default, as on CUDA. The oneCCL 2022.1.1 which `torch==2.14.0+xpu` pins drops the tensor-parallel all-reduce from that capture, which a decode graph then replays as a no-op, so install oneCCL 2022.1.2 as in the [Nemotron Transcribe section](#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel) below, or pass `--asr.engine.disable_cuda_graph true`. On 2022.1.2 the four-rank all-reduce is recorded, checked by replaying a captured all-reduce against its eager result on every rank.
 
 **Expected result:** The JSON response contains the translated text in `text`.
 
 ### Nemotron Transcribe (speech-to-text, multi-XPU tensor parallel)
 
 The 62.9 GiB bf16 checkpoint does not fit one 24 GB card, so the single-GPU configuration in the [cookbook](../cookbook/nemotron_transcribe.md) needs tensor parallelism here. Four cards are the minimum: each rank then holds 16.11 GiB of weights, which includes its own copy of the audio perception encoder, and `--mem-fraction-static 0.75` leaves room for the 0.74 GiB mamba cache and a 1.08 GiB KV cache (378101 tokens), measured on Arc Pro B60. Without that fraction the stage refuses to start with "Loaded weights leave no GPU memory for the KV cache".
+
+Install oneCCL 2022.1.2 first:
+
+```bash
+pip install --no-deps oneccl==2022.1.2 oneccl-devel==2022.1.2
+```
+
+Outside a conda environment, as in the Docker image's `/opt/venv`, also point oneCCL at the environment. Without these two lines the first collective dies with SIGFPE after oneCCL logs "Could not load any plugin", or, where a system oneAPI is on the library path as in that image, the all-reduce is still dropped:
+
+```bash
+export CCL_ROOT="$(python -c 'import sys; print(sys.prefix)')"
+export LD_LIBRARY_PATH="$CCL_ROOT/lib:$LD_LIBRARY_PATH"
+```
+
+`torch==2.14.0+xpu` pins oneCCL 2022.1.1, which drops the tensor-parallel all-reduce from a decode graph and only logs `[onecclAllReduce] caught std::exception: ext_oneapi_get_graph() can only be called on recording queues`. Every graph decode step then runs without its all-reduce, and the launch below answers with one correct token from the eager prefill followed by `<unk>` tokens. To stay on the pinned 2022.1.1, add `--asr.engine.disable_cuda_graph true`. Transcripts are then correct, but decoding is eager: 0.79-0.81 requests/s at 1 concurrent request, against 3.28-3.32 with graphs on 2022.1.2.
 
 **Launch**
 
@@ -293,11 +353,59 @@ curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
   -F "response_format=json"
 ```
 
-Decode graphs capture on XPU for this model and stay on by default, as on CUDA; the four ranks capture batch sizes 1 to 64 in 14 seconds. The pre-LM audio encoder stays off above one rank, because admission waits on each rank's own encode and the ranks would otherwise admit a request in different steps; each rank encodes inside the forward instead, so a four-rank server encodes the same waveform four times. The audio embedding cache then holds 512 MiB per rank, enough for the longest accepted upload, because the forward would otherwise re-encode the whole upload on every prefill chunk; `--asr.factory.mm_embedding_cache_size_bytes` sets another budget and 0 turns the cache off.
+Decode graphs capture on XPU for this model and stay on by default, as on CUDA; the four ranks capture batch sizes 1 to 64 in 14 seconds. They are correct only with oneCCL 2022.1.2, as above. The pre-LM audio encoder stays off above one rank, because admission waits on each rank's own encode and the ranks would otherwise admit a request in different steps; each rank encodes inside the forward instead, so a four-rank server encodes the same waveform four times. The audio embedding cache then holds 512 MiB per rank, enough for the longest accepted upload, because the forward would otherwise re-encode the whole upload on every prefill chunk; `--asr.factory.mm_embedding_cache_size_bytes` sets another budget and 0 turns the cache off.
 
 Triton compiles and tunes the decoder's mamba kernels on the first requests, which costs 108 to 232 seconds on an idle host and is not a hang. Those results live in `~/.cache/sglang/triton`, so once it is populated a server reaches its steady-state latency within a few requests. Exclude the first requests of a fresh cache from any measurement.
 
 **Expected result:** The JSON response contains `How many cars are there in the picture?` under `text`.
+
+**MTP draft (opt-in)**
+
+The checkpoint's own MTP layer serves as a NEXTN draft on the same four cards; see [MTP decoding](../cookbook/nemotron_transcribe.md#mtp-decoding) for what it is. CUDA adds it by default only on a GPU with at least 128 GiB, so on XPU it is served on request, by the Hugging Face id at the revision the draft registry pins:
+
+```bash
+sgl-omni serve \
+  --model-path nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B \
+  --asr.tp_size 4 --asr.gpu "[0, 1, 2, 3]" \
+  --mem-fraction-static 0.78 \
+  --asr.engine.max_running_requests 16 \
+  --asr.engine.revision c17667641642c4265ff2b7037dd101b7d4567634 \
+  --asr.engine.speculative_algorithm NEXTN \
+  --host 0.0.0.0 --port 8000
+```
+
+Two of those settings are what a 24 GB card needs beside its rank's weights:
+
+- `--asr.engine.max_running_requests 16` bounds the verify state. To roll the Mamba layers back after a verify, SGLang keeps an fp32 SSM state per draft token for every request slot: 0.76 GB per rank at 16 slots, beside the 0.19 GB mamba cache and the draft's 0.95 GB of weights. At the stock 64 slots and the 0.75 above, the launch stops with "Loaded weights leave no GPU memory for the KV cache".
+- `--mem-fraction-static 0.78` pays for that state. At 0.75 the 16-slot launch stops with the same message; at 0.78 the KV pool is 185,540 tokens, 11,596 per slot against 5,908 per slot for the launch above.
+
+With 16 slots the draft still serves more requests per second than the 64-slot launch above at every load from 1 to 64 concurrent requests, where the requests beyond 16 wait for a slot; see [speculative decoding on XPU](#speculative-decoding-dflash-and-dspark-drafts). A burst of 64 concurrent 25-second clips peaked at 23.01 GiB of the fullest card's 23.91 GiB, against 23.03 GiB for the launch above. The server starts in 77 to 79 seconds with warm kernel caches, against 75 to 76 without the draft; the verify graphs capture batch sizes 1 to 16 in 9 to 12 seconds.
+
+The draft needs oneCCL 2022.1.2 for the same reason as the launch above. On the pinned 2022.1.1 its verify graph loses the all-reduce too: every draft token is rejected, and a 5-second clip was still decoding after 280 seconds. With `--asr.engine.disable_cuda_graph true` on 2022.1.1 the draft is correct and 2.4x eager plain decoding at 1 concurrent request (1.88-1.90 requests/s against 0.79-0.81), 2.2x at 16 and 1.07x at 64.
+
+The draft verifies greedily on XPU, so a request that samples more than one token returns HTTP 400.
+
+### Nemotron 3 Diarization (speaker diarization, single XPU)
+
+The Sortformer model serves on the stock defaults, in FP32 as on CUDA.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path nvidia/Nemotron-3-Diarization \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s http://localhost:8000/v1/audio/diarizations -F "file=@conversation.wav"
+```
+
+See the [Nemotron 3 Diarization cookbook](../cookbook/nemotron_diarization.md) for the inference profiles and the live WebSocket route.
+
+**Expected result:** The JSON response contains `duration` and the speaker intervals in `segments`.
 
 ### Qwen3-TTS (text-to-speech, single XPU)
 
@@ -411,6 +519,57 @@ stages:
 
 An explicit stage value wins over the pipeline default. See the platform-neutral
 defaults in [docs/cookbook/qwen3_tts.md](../cookbook/qwen3_tts.md).
+
+### Higgs Audio v3 (text-to-speech, single XPU)
+
+Serves on the stock defaults. The codec decodes eagerly on XPU, where graph replay barely beats eager decode.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --allowed-local-media-path docs/_static/audio \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"bosonai/higgs-audio-v3-tts-4b","voice":"default","input":"Hello from Intel XPU."}' \
+  -o out.wav
+```
+
+See the [Higgs cookbook](../cookbook/higgs_tts.md) for voice cloning, streaming and inline control tokens.
+
+**Expected result:** Play `out.wav` to hear the input.
+
+### Ming-3.0-TTS (text-to-speech, single XPU)
+
+Both checkpoints serve on the stock defaults, one card each. Replace the model path with `inclusionAI/Ming-3.0-tts-0.5B` for the dense checkpoint.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path inclusionAI/Ming-3.0-tts-tiny \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"inclusionAI/Ming-3.0-tts-tiny","input":"Get the trust fund to the bank early.",
+       "response_format":"wav","seed":123}' -o out.wav
+```
+
+See the [Ming-3.0-TTS cookbook](../cookbook/ming3_tts.md) for voice cloning and streaming.
+
+**Expected result:** Play `out.wav` to hear the input.
 
 ### AuK (speech generation and editing, single XPU)
 
@@ -594,6 +753,115 @@ graphs stay on by default. All three are applied automatically.
 
 **Expected result:** Play `out.wav` to hear the input in the reference voice.
 
+### Zonos3 (text-to-speech, single XPU)
+
+Zonos3 needs no model-specific dependencies. `params.json` auto-selects the
+architecture, so `--model-path` is all that is needed.
+
+**Launch**
+
+```bash
+sgl-omni serve --model-path Zyphra/ZONOS3-Mini --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"input":"Hello from Intel XPU."}' \
+  -o out.wav
+```
+
+Reference audio is optional and needs no transcript; add `references` as in
+[Zonos2](#zonos2-moe-tts-single-xpu) to clone a voice. The codec's trunk graphs
+are captured before serving, which adds about 20 s to startup on one Arc Pro B60
+and is applied automatically.
+
+**Expected result:** Play `out.wav` to hear the generated 44.1 kHz mono audio.
+
+### Haru (full-duplex speech-to-speech, single XPU)
+
+Haru needs the `[haru]` extra (`haru-speech==0.1.1`). Install it through the helper above, not
+with `pip install -e ".[haru]"`, which would resolve the CUDA project file. Only Haru-4B is
+validated on XPU; Haru-122B-A10B-Preview needs about 247 GB of weights. On XPU the stage pins
+`mem_fraction_static` to 0.85, because a 24 GB card cannot hold SGLang's automatic activation
+reserve. Leave `--codec_backend` at `auto`, which picks the torch codec here: `triton` replays
+CUDA graphs, so off CUDA the stage fails at startup. A long character card is bounded by the
+session-open deadline rather than by memory — an 8k-character card prefills in about 6 s, while
+a 28k-character card overruns the fixed 30 s session-open deadline, which no flag raises, and
+the session closes with `session_open_timeout`.
+
+```bash
+scripts/xpu/install_xpu.sh --extras haru
+```
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path higurashi-ai/Haru-4B \
+  --enable-realtime \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+Haru serves `/v1/realtime` only, so check readiness and then drive the session over the
+WebSocket as in the [Haru cookbook](../cookbook/haru.md#connect-over-v1realtime).
+
+```bash
+curl -fS http://localhost:8000/v1/realtime/capabilities
+curl -fS http://localhost:8000/health
+```
+
+**Expected result:** `capabilities` reports `"native_full_duplex":true`, and `/health` turns
+`healthy` once warmup finishes. A session then answers each 3,200-sample 24 kHz PCM16 caller
+frame with one frame of its own, about 60 ms per frame on one Arc Pro B60 against the 133 ms
+budget. Two concurrent sessions fit on one Arc Pro B60 when launched with `--max_sessions 2`; a third is then refused with HTTP 503. The default limit is one session.
+
+### Fish Audio Drama 3 (MoE TTS, multi-XPU tensor parallel)
+
+The codec loader needs the Descript packages and Hydra, which are not part of the XPU manifest: `descript-audiotools` caps `protobuf<3.20`, and the manifest's `onnx` needs `protobuf>=4.25.1`, so naming them as an extra would leave the whole XPU install unresolvable. That cap is stale — the only protobuf use in `descript-audiotools` is a function-local import inside its optional ViSQOL metric, and the `tensorboard` it depends on itself requires `protobuf>=6.31.1` — so install the two packages without their dependency metadata and name their real runtime dependencies instead:
+
+```bash
+pip install --no-deps descript-audio-codec==1.0.0 descript-audiotools==0.7.2
+pip install argbind einops ffmpy flatten-dict hydra-core importlib-resources \
+  julius markdown2 pyloudnorm pystoi randomname rich tensorboard torch-stoi
+hf download fishaudio/drama-3
+```
+
+The second command covers what the codec loader imports and lets pip keep the protobuf the rest of the XPU stack already uses. `descript-audiotools` also declares `ipython` and `matplotlib`, which only its notebook and plotting helpers import, so they are left out.
+
+The 37.0 GiB of engine weights do not fit one 24 GB card, so the single-GPU configuration in the cookbook needs tensor parallelism here. Four ranks hold 9.69 GiB of weights each, measured on Arc Pro B60, which leaves room for the KV cache at the stock `tts_engine` memory fraction. The vocoder needs a larger share than its 0.15 default: 0.15 of a 24 GB card is 3.59 GiB, and after 2.90 GiB of weights and graphs that leaves 371 padded frames per decode, fewer than one `max_new_tokens=2048` request, so the stage refuses to start. The `drama-3-int4` checkpoint is CUDA-only because GPTQ-Marlin has no XPU kernel.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path fishaudio/drama-3 \
+  --tts_engine.tp_size 4 --tts_engine.gpu "[0, 1, 2, 3]" \
+  --preprocessing.gpu 4 \
+  --vocoder.gpu 5 \
+  --vocoder.gpu_memory_fraction 0.45 \
+  --host 0.0.0.0 --port 8000
+```
+
+A tensor-parallel stage needs an explicit card list, so `--tts_engine.gpu` is required alongside `tp_size`.
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"input":"Hello, how are you?"}' \
+  -o out.wav
+```
+
+Voice cloning through `references` and streaming with `"stream": true` and `"response_format": "pcm"` both work as documented in the cookbook. The GDN prefill graphs stay off on XPU: Level Zero loses the device in the captured extend's `chunk_gated_delta_rule_fwd_h` kernel at the 512-token bucket, and the startup log reports that they are off. Prefill, first-frame and vocoder window graphs all capture normally. The codebook samplers, the fused tower layers and the codec transformer run their PyTorch paths, as on any non-CUDA platform, and each logs that at startup.
+
+**Expected result:** `out.wav` holds 44.1 kHz mono speech of the requested text.
+
 ### PersonaPlex (speech-to-speech, single XPU)
 
 Follow the [PersonaPlex prerequisites](../cookbook/personaplex.md#prerequisites)
@@ -614,6 +882,113 @@ ZE_AFFINITY_MASK=0 python examples/run_personaplex.py \
 ```
 
 **Expected result:** Play `reply.wav` to hear the model’s spoken reply.
+
+### MIBURI (speech-to-speech with body motion, single XPU)
+
+Follow the [MIBURI prerequisites](../cookbook/miburi.md#prerequisites) to accept the checkpoint licenses and download `m-hamza-mughal/miburi-release-checkpoints` and the `kyutai/moshiko-pytorch-bf16` speech backbone. MIBURI needs no XPU-specific configuration beyond the speech stage's memory budget, and its gesture frame captures an XPU graph on the stock defaults. Speech and gesture share one card, as on CUDA.
+
+The speech backbone's weights took 14.57 GiB of a 23.91 GiB Arc Pro B60, so the budget the stage shares with a PersonaPlex session, `mem_fraction_static` 0.3, leaves nothing for the KV cache and the stage refuses to start with "Loaded weights leave no GPU memory for the KV cache ... Raise --mem-fraction-static above 0.610". Raise it on the command line, as the PersonaPlex launch above does; 0.70 is the value this card was validated with, not an XPU-wide default, and a card of another size needs its own.
+
+**Launch**
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path m-hamza-mughal/miburi-release-checkpoints \
+  --enable-realtime --port 8000 \
+  --lm.engine.mem_fraction_static 0.70
+```
+
+The option is a stage path, so it is spelled with dots and underscores. The dash form `--lm.engine.mem-fraction-static` becomes a free-form `mem-fraction-static` engine key, rides into the stage's `server_args_overrides`, and SGLang's `ServerArgs` refuses it with `TypeError: Unexpected keyword argument 'mem-fraction-static'` before any weights load.
+
+**Request**
+
+```bash
+curl -fS http://127.0.0.1:8000/v1/realtime/capabilities
+```
+
+**Expected result:** The response contains `"plugin_output_ports":[{"modality":"motion","format":"smplx_motion","params":{"fps":25}}]`, and the realtime playground in the [cookbook](../cookbook/miburi.md#talk-to-miburi) draws the body. At 0.70 the card held the 14.57 GiB of weights and a 4437-token KV cache (K and V 1.08 GB each), and the gesture stage added 0.86 GiB of weights, 0.91 GiB reserved once its frame graph is captured; the server was ready 37 to 45 s after launch over three starts.
+
+Streaming a 10 s recording through `benchmarks/eval/miburi_gesture_session.py` returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. The conversation does not yet keep up with its own clock on this card: the speech LM decodes eagerly, because PersonaPlex captures its decode graph on CUDA only, and the longest gap between consecutive reply frames was 382 to 408 ms over those starts against the 80 ms the frame clock allows, so the client's units were refused and resent until the session caught up. Treat MIBURI on XPU as usable for offline motion generation rather than live conversation until that decode graph lands.
+
+### ELLSA 2 (body and face motion stage, single XPU)
+
+Follow the [ELLSA 2 prerequisites](../cookbook/ellsa2.md#prerequisites) to download `tsinghua-ee/ELLSA2` and the style clip from `tsinghua-ee/ELLSA2_data`. The `ellsa2_motion` stage needs no XPU-specific configuration: the generator loads in bfloat16 and runs under bfloat16 autocast as on CUDA, the motion tokenizers stay in float32, and the filterbank and the conversion of decoded rotations to SMPL-H pose run on the CPU as on CUDA. `--ellsa2_motion.gpu` selects the stage's card.
+
+The bundled profile `qwen3-asr-qwen3-tts-base-clone-motion` puts every model on one H100, and its own commands start the three services on one card with `--mem-fraction-static` 0.30, 0.15 and 0.15. A fraction is a share of one card, so on a 23.91 GiB Arc Pro B60 the profile's 0.30 leaves the chat service 7.2 GiB, under Qwen3-4B's 7.5 GiB of weights, and it refuses to start with `Loaded weights leave no GPU memory for the KV cache under --mem-fraction-static=0.3. Raise --mem-fraction-static above 0.321`. Give each service a card of its own instead, with the launcher's own placement flag and 0.60 of that card, and start all four on the profile's ports before the cascade, which reuses a service already answering on its port. `--model-name` and `--served-model-name` keep the Hub names the profile's nodes ask for while the weights come from a local copy.
+
+```bash
+python -m sglang.launch_server \
+  --model-path /path/to/Qwen3-4B-Instruct-2507 \
+  --served-model-name Qwen/Qwen3-4B-Instruct-2507 \
+  --base-gpu-id 4 --mem-fraction-static 0.60 --port 8000
+
+sgl-omni serve \
+  --model-path /path/to/Qwen3-ASR-1.7B --model-name Qwen/Qwen3-ASR-1.7B \
+  --asr.gpu 5 --mem-fraction-static 0.60 --port 8002
+
+sgl-omni serve \
+  --model-path /path/to/Qwen3-TTS-12Hz-1.7B-Base --model-name Qwen/Qwen3-TTS-12Hz-1.7B-Base \
+  --config examples/configs/qwen3_tts_1_7b.yaml \
+  --tts_engine.gpu 6 --vocoder.gpu 6 --mem-fraction-static 0.60 --port 8005
+
+PYTHONPATH=. aligner-venv/bin/python examples/streaming_cascade/alignment_worker.py \
+  --model /path/to/Qwen3-ForcedAligner-0.6B --device cpu --language English --port 8010
+```
+
+At 0.60 the three services held 17.2, 15.7 and 16.7 GiB of their cards. The forced-alignment worker has no XPU path of its own and ran on the CPU, from the venv the [cookbook](../cookbook/ellsa2.md#prerequisites) creates for it.
+
+**Launch**
+
+```bash
+export ONEDNN_PRIMITIVE_CACHE_CAPACITY=4096
+python -m sglang_omni.cli serve \
+  --config examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone-motion/launch.yaml \
+  --enable-realtime --port 8765 \
+  --ellsa2_motion.factory.model_path /path/to/ELLSA2 \
+  --ellsa2_motion.factory.data_path /path/to/ELLSA2_data \
+  --ellsa2_motion.factory.max_open_sessions 3 \
+  --ellsa2_motion.gpu 2
+```
+
+The motion decoders are convolutions whose input grows over a Session's first 13 blocks, and oneDNN keeps 1024 compiled primitives by default, fewer than those shapes need. Left at the default, one Session's blocks took 806 to 1160 ms at p95 right after the stage started, against 302 to 330 ms with 4096.
+
+**Request**
+
+```bash
+curl -fS http://127.0.0.1:8765/v1/realtime/capabilities
+```
+
+**Expected result:** The response contains `"plugin_output_ports":[{"modality":"motion","format":"smplh_flame_motion","params":{"fps":30,"follows_replies":true,"reply_media_wait_ms":1000}}]`. With the services already answering, the server was ready 60 s after launch, 12 s of it the stage's warm-up, and the stage held 2.74 GiB of weights, 3.49 GiB reserved.
+
+On one Arc Pro B60 with the stage alone, `benchmarks/eval/ellsa2_streaming.py --device xpu:0` took 216 to 237 ms per block at p50 and 302 to 330 ms at p95 for one Session, and three Sessions kept every block inside its 0.8 s (p95 585 to 659 ms) while four fell behind by 1.2 to 1.6 s, so the launch above sets `max_open_sessions` to 3; the profile's 6 was measured on an H100. A block spends 57 percent of its time in the backbone, which runs the whole sequence once per generated step, and 21 percent in the audio encoder, which re-reads the whole history; both follow the reference and are not XPU-specific. Generating a block under inference mode rather than no-grad took those p50s from 231 and 227 ms to 212 and 208 ms in interleaved pairs, about 9 percent, with the codes and rows unchanged bit for bit. With those four services and the launch above, `benchmarks/eval/ellsa2_motion_e2e.py` passed 5 of 8 spoken questions and 3 of 3 barge-ins over `/v1/realtime`, and one question over `/v1/session`. Every block carried 24 frames with contiguous stamps, no run reported an error, a reply's first motion trailed its audio by 619 to 787 ms at the median, inside the port's 1000 ms, and the closing motion came 0.64 to 0.65 s after a barge-in. The three questions that failed failed only the benchmark's reply-coverage check, because motion is published for every 0.8 s block a reply touches and so ran 0.88 to 1.60 s past replies of 4.6 to 4.8 s; whether a reply crosses that one-block tolerance depends on where its length falls against the block boundaries.
+
+Precision, measured over 12 of the 138 test clips covering every duplex and semantic category, 25 blocks each. Given the same code history, XPU float32 reproduces the CPU's logits to 7e-4 and picks the same code at every one of the 32400 decisions, and XPU bfloat16 picks the same code at 94.5 percent of them. All 1778 disagreements sit where the reference's own top-1 to top-2 margin, 0.042 at the median and 0.79 at its largest, is smaller than the largest logit difference bfloat16 produced, 1.03; where the two agree that margin is 0.484 at the median. Because each block conditions on the codes before it, those flips compound: letting each configuration feed back its own choices leaves bfloat16 agreeing with float32 on about 6 percent of codes and with itself across processes on about 24 percent, while two bfloat16 runs given the same reference history still agree on 98.7 percent.
+
+What that divergence costs in motion is not settled by these measurements. Over those clips the decoded rows keep the root and legs at rest and stay finite, and bfloat16's mean pose amplitude (35.9 degrees against 34.5 in float32), median joint velocity, 99th-percentile acceleration, block-boundary velocity step and expression scale all fall inside the spread of the float32 runs, as does the median rotation distance to the clip's recorded motion (10.9 degrees at the upper body against 11.9). Pairwise, though, a bfloat16 run sits further from float32 than two bfloat16 runs sit from each other: pooled over every frame and moving joint, p50 11.4 to 11.8 degrees against 8.2 to 9.2, p90 34.0 to 35.1 against 29.6 to 33.4, p95 46.8 to 47.2 against 41.3 to 46.0, and that ordering holds on 10 of the 12 clips, while two float32 runs are bit-identical on 10 of 12. So bfloat16's distance from float32 is the same order as its own run-to-run spread but consistently larger, and float32's is not. No one has watched these clips rendered, and nothing here was compared against the reference implementation's own outputs, so treat the distribution figures as evidence that bfloat16 does not degrade these statistics, not as evidence that the difference is imperceptible.
+
+Neither precision is bit-reproducible on this card by default: oneDNN picks GEMM reduction orders that vary run to run once the sequence passes about five blocks. Across fresh processes, float32 free-running reproduced its own codes on 10 of the 12 clips and bfloat16 on none, at 24 percent code agreement. `torch.use_deterministic_algorithms(True, warn_only=True)` made bfloat16 reproduce bit for bit on all 12 clips across fresh processes, at 358 ms per block at p50 instead of 234, so reach for it when a run must be repeatable rather than leaving it on in serving.
+
+One difference is not a precision choice. The style clip is encoded at load by the motion tokenizers, in float32 on either device, and each code is the argmin of a distance the codebook computes as the sum of two squared norms and a matrix product; the encoder's convolutions differ between CPU and XPU by up to 1.2e-3, which flips 15 of the 32400 style codes those 12 clips carry, on 4 of the 12, all of them in the FLAME codebooks and none in the body or hands. Those codes head every block's history, so a flip changes the whole conversation: holding device, precision and audio fixed and swapping only the style codes left generated codes agreeing on 12 to 82 percent, with the pose tracking for a while and then diverging (rotation distance p95 10.9 to 53.4 degrees). It accounts for 4 of the 5 clips where free-running float32 differs between CPU and XPU; the fifth is a clip float32 does not reproduce against itself. `benchmarks/eval/ellsa2_parity.py --style-codes reference` holds the style fixed, but it reads a `<group_id>_style.npy` the harness only writes by running the reference implementation on `cuda:0`, and every mode compares against that run's `<group_id>.npz`, so it takes a CUDA run's outputs and will not run on this card alone.
+
+Every figure above is from one Arc Pro B60 and torch 2.14.0+xpu; there was no CUDA card here to measure against.
+
+### FlashHead (avatar rendering stage, single XPU)
+
+The `flashhead` stage animates a talking head from one portrait and the agent's reply audio, publishing one 512x512 JPEG per frame at 25 fps on the `jpeg_frame` port. It needs `Soul-AILab/SoulX-FlashHead-1_3B` at revision `74d81686a7bd750b276ec1ade295bc4077c5868a`, of which only `Model_Lite/` (5.7 GiB) and `VAE_LTX/` (1.6 GiB) are read, and `facebook/wav2vec2-base-960h` at revision `22aad52d435eb6dbaf354bdad9b0da84ce7d6156`; they download on first start. See [docs/cookbook/flashhead.md](../cookbook/flashhead.md).
+
+The stage needs no XPU-specific configuration. `--flashhead.gpu` selects its card, the transformer and the LTX-Video VAE load in bfloat16 and the wav2vec2 encoder in float32 as on CUDA, the rotary tables are float64 on the device, and the portrait is decoded, scaled and cropped on the CPU by Pillow. Two things differ from CUDA. The chunk's frames are encoded to JPEG on the host, because torchvision encodes on the device through nvjpeg alone; before that the stage raised `encode_jpeg ... Input tensor should be on CPU` and published nothing. And `torch.compile(mode="reduce-overhead")` compiles, but Inductor declines to record the graph (`skipping cudagraphs due to multiple devices: device(type='xpu', index=N)`), so the compiled kernels carry the speed-up on their own. Over two interleaved rounds of the three, a chunk took p50 547 and 684 ms under `reduce-overhead`, 575 and 651 ms under `mode="default"`, and 900 and 948 ms eager, so compiling is worth about 1.6x and the two compile modes do not separate.
+
+Measured on one Arc Pro B60 23.91 GiB with torch 2.14.0+xpu and the stage alone on the card, driving `create_scheduler` and its Session hooks directly. The stage was ready 24.5 s after start with a warm Inductor cache, 12.0 s of it the two warm-up chunks, and 197 s cold, 143 s of it the warm-up. It held 3.99 GiB allocated and 10.93 GiB reserved, peaking at 9.67 GiB allocated while a chunk renders, and reserved memory did not move over 8 further chunks. A 960 ms chunk of 24 frames took p50 561 to 571 ms and p95 569 to 592 ms over three runs of 20 chunks, so RTF 0.58 to 0.60, and a reply's first chunk costs the same as the rest because nothing is captured. Two of the bundled profile's stage options need overriding here. Its `render_lead_ms: 350` is below that p50, so a reply's first chunk misses its lead; pass `--flashhead.factory.render_lead_ms 960`, the stage's own default. Its `max_open_sessions: 2` cannot keep time either, because one thread renders every Session: two overlapping replies need about 1.12 s of rendering per 960 ms chunk, so pass `--flashhead.factory.max_open_sessions 1` on this card. A 5.4 s reply published 145 frames carrying its turn, every one a 512x512 JPEG, 40.0 ms apart, the first at the reply's start plus the render lead; an interrupt mid-reply published one further frame of that turn and then held the picture; and a second Session rendered 73 frames of its own reply while the first kept serving, with no error in either.
+
+A chunk re-rendered from the same state and the same speech is not bit-identical on this card. The transformer, the VAE and the whole of `generate` reproduce bit for bit given the same audio; the wav2vec2 encoder does not, because the feature projection and each encoder layer vary by about 5e-7 in float32 run to run, and the four diffusion steps carry that into the pixels: over three renders of one chunk, the published frames differed by 1.4/255 on average and at most 36/255, on 65 percent of pixels. The frames stay valid and the drift is invisible at that scale, but do not expect a repeated render to match byte for byte.
+
+**Verified**
+
+```bash
+pytest tests/unit_test/flashhead/test_flashhead_model.py -v
+```
+
+**Unverified on XPU.** The cookbook's bundled profile was not run here: Inkling-2-Mini holds 64.4 GB on its own card in that profile, against 23.91 GiB on a B60, so only the stage was validated. Qwen3-ASR and Qwen3-TTS have XPU sections of their own above; the profile's forced-alignment worker has no XPU path and runs on the CPU, as the ELLSA 2 section notes. Nothing here was compared against a CUDA card, because this host has none.
 
 ### Nemotron VoiceChat (speech-to-speech, two XPUs)
 
@@ -680,6 +1055,42 @@ curl -s -X POST http://localhost:8000/v1/audio/speech \
 ```
 
 **Expected result:** Play `out.wav` to hear the synthesized Arabic speech.
+
+### FireRedTTS3 (continuous-latent TTS with voice cloning, single XPU)
+
+FireRedTTS3 needs no extra packages on XPU. The Base checkpoint's talker holds 4.72 GB of bf16 weights, so the `mem_fraction_static: 0.20` in [`examples/configs/firered_tts3_base.yaml`](../../examples/configs/firered_tts3_base.yaml) leaves nothing for the KV cache on a 24 GB card and the stage refuses to start with "Loaded weights leave no GPU memory for the KV cache". `--talker.engine.mem_fraction_static 0.45` gives a 51843-token KV cache and still leaves 11.96 GB for the RedAE decoder, CAM++ and the flow graphs, measured on Arc Pro B60.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path FireRedTeam/FireRedTTS3-Base-HF \
+  --model-name FireRedTTS3-Base \
+  --config examples/configs/firered_tts3_base.yaml \
+  --talker.engine.mem_fraction_static 0.45 \
+  --allowed-local-media-path docs/_static/audio \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"FireRedTTS3-Base",
+       "input":"欢迎使用点点语音合成系统，这是一段零样本音色克隆测试。",
+       "language":"Chinese",
+       "references":[{"audio_path":"docs/_static/audio/ref_voice.wav",
+                      "text":"It was the night before my birthday. Hooray! It’s almost here! It may not be a holiday, but it’s the best day of the year."}],
+       "seed":42}' \
+  -o out.wav
+```
+
+The Euler flow loop is captured through the XPU graph backend, which is what makes the model usable here: without it the DiT runs eager and one fixed request measures RTF 1.49-1.77, against 0.36-0.38 with the graphs. Startup captures the five batch buckets in 33-43 s on a warm torch-inductor cache and 96 s on a cold one. The two compiled-flow caches behind `FIRERED_TTS3_PRECOMPUTE_TIME` and `FIREREDTTS3_CONV_LAYOUT` are CUDA-specific and stay off here, so their environment variables have no effect on XPU.
+
+Unlike the CUDA path, a fixed `seed` is not bit-exact on XPU. The fp32 GEMMs whose K or N is 3072 — the DiT's feed-forward shapes — are not bit-reproducible run to run on this stack (up to 3.8e-5), and the stop head amplifies that into a different patch count, so two identical requests produce different audio of slightly different length. Only the Base checkpoint has been served here; the Instruct and Speaker variants are untested on XPU.
+
+**Expected result:** Play `out.wav` to hear the input text in the reference voice.
 
 ### Qwen3-Omni (30B-A3B MoE, multi-XPU tensor parallel)
 
@@ -856,7 +1267,7 @@ so concurrent requests raise throughput almost linearly.
 The bf16 AR backbone does not fit one 24 GB card, so `tts_engine` runs with TP=2. Its joint
 RoPE is sgl-kernel's SYCL JIT kernel, which needs `icpx` on `PATH`; add the compiler directory
 alone rather than sourcing `setvars.sh`. Its fp32 MoE routing needs the `sglang-kernel-xpu`
-wheel that SGLang v0.5.23 pins (0.5.0); sgl-kernel builds older than 0.3.0 fail with
+wheel that SGLang v1.0.0 pins (0.6.0); sgl-kernel builds older than 0.3.0 fail with
 `"fused_topk_softmax_kernel" not implemented for 'Float'`.
 **Launch**
 
@@ -883,14 +1294,81 @@ in a graph.
 
 **Expected result:** Play `out.wav` to hear the synthesized sentence.
 
+### Ming-3.0-audio-tiny (transcription, audio chat and speech, two XPUs)
+
+The two-device layout of the [Ming-3.0-audio cookbook](../cookbook/ming3_audio.md) resolves unchanged: audio encoder on GPU 0, thinker tensor-parallel across both cards, speech decoder on GPU 1. Lower the thinker's memory fraction to 0.80, because at the default the first request runs out of device memory on a 24 GB card.
+
+Ming-3.0-audio-flash is untested on XPU: its 238.8 GiB thinker needs more device memory than the cards this was measured on hold.
+
+Download the checkpoint into a local directory first, and serve from the same working directory, because the stages read the model path as a directory:
+
+```bash
+hf download inclusionAI/Ming-3.0-audio-tiny --local-dir inclusionAI/Ming-3.0-audio-tiny
+```
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path inclusionAI/Ming-3.0-audio-tiny \
+  --thinker.tp_size 2 \
+  --thinker.engine.mem_fraction_static 0.80 \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
+  -F "file=@tests/data/query_to_cars.wav" \
+  -F "model=inclusionAI/Ming-3.0-audio-tiny"
+```
+
+**Expected result:** The JSON response contains the transcription in `text`.
+
 Health check for any of the above: `curl http://localhost:8000/v1/models`.
 
 > **Expected on XPU:** `Failed to import mooncake` / `Failed to import nixl` warnings are harmless
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
-> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, Qwen3-TTS, Fun-CosyVoice3, Zonos2,
-> Audar-TTS, Qwen3-Omni, MiniMax Music 3, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
-> Zonos2 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS and Nemotron VoiceChat need two cards;
+> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
+> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU**
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
+> Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
+> Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > Ming-Omni chat single-card and speech two-card, with the thinker offloaded to host memory;
-> Qwen3-Omni thinker across 8 cards with tensor parallelism).
+> Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker across 8 cards with tensor parallelism).
+
+### Speculative decoding (DFlash and DSpark drafts)
+
+On Intel XPU, `sgl-omni serve` adds a model's published draft by default only where the draft was faster than plain decoding on Arc Pro B60 at low concurrency and never more than 4% slower up to the stage's default concurrency cap (64 for Qwen3-ASR-1.7B, 32 for Fun-CosyVoice3): Qwen3-ASR-1.7B (DFlash) and Fun-CosyVoice3 (DSpark). The default applies when the model is served by its Hugging Face id, such as `Qwen/Qwen3-ASR-1.7B`, or a Hugging Face cache snapshot of it. A checkpoint in a local directory, as in the Qwen3-ASR launch above, serves plain decoding unless the draft is named, as in the opt-in example below. To serve either model without its draft, add `--asr.engine.disable_speculative_decoding true` or `--tts_engine.engine.disable_speculative_decoding true`. On a 24 GB card the Qwen3-ASR-1.7B draft takes 21% of the KV pool (79,997 tokens against 101,272) plus a 1.5 GB draft pool; Fun-CosyVoice3 sizes its pool by its 32-request cap, so its draft costs no KV capacity.
+
+| Model | Draft | On XPU | Draft over plain decoding, Arc Pro B60 |
+|---|---|---|---|
+| Qwen3-ASR-1.7B | DFlash | default | 1.45-1.53x requests/s at 1 concurrent, 1.14-1.33x at 8, 1.01-1.08x at 32, 0.97x at 64; WER unchanged |
+| Fun-CosyVoice3 | DSpark | default | 13-21% lower latency at 1 concurrent, 0.98-1.13x requests/s at 8, 1.09-1.12x at 16, 1.03-1.04x at 32; WER unchanged |
+| Qwen3-ASR-0.6B | DFlash | opt-in | 0.89-1.02x requests/s at 1 concurrent, 0.97-1.00x at 8, 0.65-0.75x at 32 and 64 |
+| Fun-ASR-Nano | DFlash | opt-in | 1.34-1.36x requests/s at 1 concurrent, 0.99-1.05x at 8, 0.65-0.80x at 32 and 64 |
+| MOSS-Transcribe-Diarize | DFlash | opt-in | 1.49-1.51x requests/s at 1 concurrent, 0.74-0.75x at 8, 0.43-0.51x at 32 and 64 |
+| MOSS-Transcribe-Diarize, `-dflash2` draft | DFlash | opt-in | 1.39-1.50x requests/s at 1 concurrent, 0.76-0.77x at 8, 0.53-0.55x at 32; WER unchanged |
+| ARK-ASR-3B | DFlash | opt-in | 1.96-1.99x requests/s at 1 concurrent, 1.23-1.26x at 8, 0.92-0.94x at 32, 0.84-0.89x at 64; WER unchanged |
+| Ming-3.0-ASR-Tiny | DSpark | opt-in, [B60 config](#ming-30-asr-tiny-speech-to-text-single-xpu) | 1.30-1.32x requests/s at 1 concurrent, 1.13-1.16x at 8, 0.91-0.95x at 32, 0.93x at 64; WER unchanged |
+| MiniCPM-o 4.5 thinker | DSpark | opt-in | 1.60-1.67x tokens/s at 1 concurrent, 1.08x at 4, 0.45-0.47x at 16 |
+| Nemotron Transcribe, four cards | NEXTN (bundled MTP layer) | opt-in, [16-slot launch](#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel) | 1.29-1.40x requests/s at 1 concurrent, 1.57-1.62x at 8, 1.83-1.89x at 16, 1.51x at 32, 1.16-1.20x at 64, against plain decoding at its stock 64 slots, both on oneCCL 2022.1.2; WER unchanged |
+
+Except for Nemotron Transcribe's, the opt-in drafts lose under load because the B60 becomes compute-bound: every request verifies a whole block, and the rejected tokens cost more than plain decoding's one token. Opt in when a stage serves few concurrent requests, for example:
+
+```bash
+sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
+  --asr.engine.speculative_algorithm DFLASH \
+  --asr.engine.speculative_draft_model_path wilsonzheng0327/Fun-ASR-Nano-dflash \
+  --host 0.0.0.0 --port 8000
+```
+
+Under a draft on XPU:
+
+- Every draft stage decodes synchronously. The server logs a line only when it overrides a stage that asked for async decode. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B 12% slower at 32 concurrent requests on B60.
+- DFlash drafts without a candidate selector, and EAGLE-family (Nemotron Transcribe's NEXTN draft among them), STANDALONE and NGRAM drafts, verify greedily on XPU. A request that samples (`temperature` above 0 with `top_k` other than 1) and asks for more than one token, so its tokens go through a draft verify, returns HTTP 400 naming `temperature` and Intel XPU rather than decoding greedily. A one-token request samples its token in the target prefill and is served. Serve without the draft to sample longer outputs. DSpark drafts, and DFlash drafts with a candidate selector such as MOSS-Transcribe-Diarize's `-dflash2`, sample as on CUDA.
+- For Qwen3-ASR, Fun-ASR-Nano and MOSS-Transcribe-Diarize, `repetition_penalty` is applied in the DFlash verify, as on CUDA. The MiniCPM-o thinker's DSpark draft refuses it on XPU with HTTP 400.
+
+The table lists every draft run on XPU. One draft is refused there: Whisper's STANDALONE draft. The other registered drafts have not been run on XPU: the Qwen3-Omni thinker's DFlash and EAGLE3 drafts, the MiniCPM-o talker's DSpark draft, Ming-3.0-audio-flash's DFlash draft, the older `yuekai/cosyvoice3_llm_dspark` Fun-CosyVoice3 draft, and the NEXTN drafts of Ming-3.0-asr-tiny and Ming-3.0-audio-flash.

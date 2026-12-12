@@ -1,7 +1,9 @@
 package session
 
 import (
+	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
@@ -38,6 +40,80 @@ func (r *run) expandSnippets(text, result string) string {
 		r.logf("info", "snippets replaced their triggers: %s", r.logText(expanded))
 	}
 	return expanded
+}
+
+// fitSnippets puts the snippets into a Transcribe's clean-up (output, of
+// text) and, when one came in, cleans it up once more (wall 162): the
+// first clean-up saw only their triggers, so the layout around a snippet
+// (a line break before an address, the punctuation after it) never
+// fitted its text. The second request, with request's settings, gets the
+// snippets' text unmarked, so a trigger inside one stays as written. Its
+// answer is kept only when every snippet's text is in it (snippetPattern);
+// otherwise, or when it fails, the first stays, which is also what a
+// deadline during it delivers.
+func (r *run) fitSnippets(text string, output cleanupOutput, request cleanupRequest) cleanupOutput {
+	expanded := r.expandSnippets(text, output.text)
+	first := output.text
+	output.text, output.snippetsIn = expanded, true
+	if expanded == first {
+		return output
+	}
+	r.m.offerCleanupFallback(r, output, request.generation)
+	in := r.transcribeInput("")
+	in.Text = expanded
+	parts, err := compose.BuildParts(in)
+	fitted := ""
+	if err == nil {
+		fitted, _, err = r.cleanParts(expanded, parts, nil, request)
+	}
+	if err != nil || strings.TrimSpace(fitted) == "" {
+		r.logf("warning", "snippets stay as placed: %v", err)
+		return output
+	}
+	for _, s := range r.snippets {
+		if p := snippetPattern(s.Text); p.MatchString(expanded) && !p.MatchString(fitted) {
+			r.logf("warning", "snippets stay as placed: the second clean-up changed one: %s", r.logText(fitted))
+			return output
+		}
+	}
+	r.logf("info", "snippets fitted to their sentence: %s", r.logText(fitted))
+	output.text = fitted
+	return output
+}
+
+// snippetPattern matches a snippet's text as saved, apart from a line
+// break that became a space, comma or semicolon, and spaces beside Chinese
+// characters (added or dropped): "1,000" and "New York" must stay.
+func snippetPattern(text string) *regexp.Regexp {
+	han := func(c rune) bool { return unicode.Is(unicode.Han, c) }
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		var b strings.Builder
+		rs := []rune(strings.TrimSpace(line))
+		for i, c := range rs {
+			switch {
+			case unicode.IsSpace(c):
+				if unicode.IsSpace(rs[i-1]) {
+					continue
+				}
+				j := i
+				for unicode.IsSpace(rs[j]) {
+					j++
+				}
+				if han(rs[i-1]) || han(rs[j]) {
+					b.WriteString(`\s*`)
+				} else {
+					b.WriteString(`\s+`)
+				}
+				continue
+			case i > 0 && !unicode.IsSpace(rs[i-1]) && han(c) != han(rs[i-1]):
+				b.WriteString(`\s*`)
+			}
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+		lines = append(lines, b.String())
+	}
+	return regexp.MustCompile(strings.Join(lines, `\s*[,，;；]?\s*`))
 }
 
 // draftSnippets is a clean-up streaming in with its marked triggers as

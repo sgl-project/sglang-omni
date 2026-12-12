@@ -534,7 +534,8 @@ func TestSceneReadinessStartsLLMWhileSnippetsArePendingAfterASRFinal(t *testing.
 	}
 	releaseSnippets()
 	end := h.rec.wait(t)
-	if end.State != Done || end.Result != "Send ruiling@example.com, please." || llmCalls.Load() != 1 || len(model.requests()) != 1 {
+	// Two requests: the clean-up, and the one that fits the snippet to its sentence (wall 162).
+	if end.State != Done || end.Result != "Send ruiling@example.com, please." || llmCalls.Load() != 1 || len(model.requests()) != 2 {
 		t.Fatalf("end=%+v, resolver calls=%d, Chat requests=%d", end, llmCalls.Load(), len(model.requests()))
 	}
 	request := model.requests()[0]
