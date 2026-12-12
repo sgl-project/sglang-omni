@@ -21,12 +21,18 @@ def tiny_config() -> WhisperConfig:
     )
 
 
-def load_reference_weights(encoder: WhisperEncoder, reference: ReferenceWhisperEncoder) -> None:
+def load_reference_weights(
+    encoder: WhisperEncoder, reference: ReferenceWhisperEncoder
+) -> None:
     """Copy the Transformers encoder into ours, fusing Q/K/V the way the checkpoint loader does."""
     ours = encoder.state_dict()
     with torch.no_grad():
         for name, tensor in reference.state_dict().items():
-            if ".self_attn." in name and name.rsplit(".", 2)[-2] in ("q_proj", "k_proj", "v_proj"):
+            if ".self_attn." in name and name.rsplit(".", 2)[-2] in (
+                "q_proj",
+                "k_proj",
+                "v_proj",
+            ):
                 continue
             else:
                 ours[name].copy_(tensor)
@@ -35,7 +41,13 @@ def load_reference_weights(encoder: WhisperEncoder, reference: ReferenceWhisperE
             fused = encoder.layers[index].self_attn.qkv_proj
             attention = layer.self_attn
             fused.weight.copy_(
-                torch.cat([attention.q_proj.weight, attention.k_proj.weight, attention.v_proj.weight])
+                torch.cat(
+                    [
+                        attention.q_proj.weight,
+                        attention.k_proj.weight,
+                        attention.v_proj.weight,
+                    ]
+                )
             )
             fused.bias.zero_()
             fused.bias[:width].copy_(attention.q_proj.bias)
