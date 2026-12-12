@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Generation budgets and streamed output."""
 
 import pytest
 import torch
@@ -9,7 +10,7 @@ from sglang_omni.models.dots_tts.request_builders import (
     build_sglang_dots_tts_request,
     build_stream_output,
 )
-from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto.request import OmniRequest, StagePayload
 
 
 def make_payload(state: DotsTTSState) -> StagePayload:
@@ -66,7 +67,7 @@ def test_prompt_schedule_requires_a_patch_after_regeneration() -> None:
         build_sglang_dots_tts_request(make_payload(state))
 
 
-def test_result_and_stream_use_pipeline_state(monkeypatch) -> None:
+def test_result_and_stream_use_pipeline_state(monkeypatch: pytest.MonkeyPatch) -> None:
     state = DotsTTSState(
         stream=True,
         generation_schedule=torch.tensor([[1, 99]]),
