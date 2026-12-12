@@ -636,11 +636,15 @@
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#transcribe-audio">Transcribe Audio</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#request-parameters">Request Parameters</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-streaming">Native Streaming</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-streaming">Native Streaming</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#tuning">Tuning</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#batching-across-sessions">Batching across sessions</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#session-budgets">Session budgets</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#persistent-encoder-state-pool">Persistent encoder state pool</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-encoder-cuda-graphs">Streaming encoder CUDA graphs</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#known-limitations">Known Limitations</a></li>
 </ul>
             </nav>
         </div>
@@ -656,14 +660,17 @@
 <span id="nemotron-35-asr"></span><h1>Nemotron 3.5 ASR<a class="headerlink" href="#nemotron-3-5-asr" title="Link to this heading">#</a></h1>
 <p><a class="reference external" href="https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b">Nemotron 3.5 ASR Streaming 0.6B</a>
 is a multilingual speech-recognition model with a FastConformer encoder and
-an RNN-T decoder. SGLang-Omni supports complete-file transcription through
-<code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> and native cache-aware PCM streaming through the shared
-WebSocket session API.</p>
+an RNN-T decoder. SGLang-Omni transcribes complete files through the
+OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> endpoint and transcribes live PCM
+through the native, cache-aware <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> WebSocket session. Shared request fields,
+response formats, SSE streaming, and the Python client are covered in
+<a class="reference internal" href="../basic_usage/asr.html"><span class="std std-doc">ASR Model Usage</span></a>. This page keeps the Nemotron launch
+recipe, its native streaming path, its tuning options, and its limits.</p>
 <section id="prerequisites">
 <h2>Prerequisites<a class="headerlink" href="#prerequisites" title="Link to this heading">#</a></h2>
-<p>Follow <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">Installation</span></a>, then run the examples
-from the repository root. Use the repository’s pinned Transformers version;
-the Nemotron compatibility implementation is included.</p>
+<p>Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> by following <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">Installation</span></a>,
+then run the examples from the repository root. Use the repository’s pinned
+Transformers version; the Nemotron compatibility implementation is included.</p>
 <p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#nemotron-3-5-asr-speech-to-text-single-xpu"><span class="std std-ref">Nemotron 3.5 ASR XPU recipe</span></a>.</p>
 </section>
 <section id="server-configuration">
@@ -674,6 +681,207 @@ the Nemotron compatibility implementation is included.</p>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
+<p>Add <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code> when the server should also accept live audio; see
+<a class="reference internal" href="#native-streaming"><span class="std std-ref">Native Streaming</span></a>. Startup captures the streaming encoder
+CUDA graphs, so wait in another terminal until <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns HTTP 200:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/health
+</pre></div>
+</div>
+<p>The stage options, from the encoder right context to the session budgets, are
+listed under <a class="reference internal" href="#tuning"><span class="std std-ref">Tuning</span></a>; the defaults serve one GPU as they are.</p>
+<p>Within each scheduler batch, complete-file requests with the same
+<code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> value share one model <code class="docutils literal notranslate"><span class="pre">generate()</span></code> call. Different token limits
+are processed in separate batches to preserve each request’s output limit.</p>
+<section id="ascend-npu">
+<h3>Ascend NPU<a class="headerlink" href="#ascend-npu" title="Link to this heading">#</a></h3>
+<p>Follow the <a class="reference internal" href="../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a>,
+then start the single-stage pipeline with the BF16 example:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/nemotron3_5_asr_npu.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>The example keeps <code class="docutils literal notranslate"><span class="pre">enable_encoder_cuda_graph:</span> <span class="pre">false</span></code> because NPU is not yet in
+the streaming encoder’s graph-capture device set, so the encoder runs eager.
+The first request compiles CANN kernels and can take tens of seconds; later
+windows reuse them for the lifetime of the process. On hosts with a small
+system-memory cgroup, serialize TBE compilation with <code class="docutils literal notranslate"><span class="pre">TBE_PARALLEL_COMPILER=0</span></code>
+and <code class="docutils literal notranslate"><span class="pre">MAX_COMPILE_CORE_NUMBER=1</span></code> to avoid compile-process OOM.</p>
+<p>Offline transcription and native <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> use the same eager model path;
+add <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code> to mount the WebSocket endpoint. Results recorded for
+this model used a single Ascend 910B4 (A2, 32 GB HBM), and every performance
+claim should name the tested SKU.</p>
+</section>
+</section>
+<section id="transcribe-audio">
+<h2>Transcribe Audio<a class="headerlink" href="#transcribe-audio" title="Link to this heading">#</a></h2>
+<p>Upload a complete audio file; the server converts it to mono 16 kHz audio:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>nvidia/nemotron-3.5-asr-streaming-0.6b<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">language</span><span class="o">=</span>auto<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>verbose_json
+</pre></div>
+</div>
+<p>The response has the OpenAI verbose shape. <code class="docutils literal notranslate"><span class="pre">text</span></code> is the transcript with its
+locale tags removed. <code class="docutils literal notranslate"><span class="pre">language</span></code> is the detected locale, or the requested
+language when the model tagged none and the request did not use <code class="docutils literal notranslate"><span class="pre">auto</span></code>. The
+single segment spans the whole file rather than carrying a model-derived
+timestamp:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"task"</span><span class="p">:</span><span class="w"> </span><span class="s2">"transcribe"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"language"</span><span class="p">:</span><span class="w"> </span><span class="s2">"en-US"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"duration"</span><span class="p">:</span><span class="w"> </span><span class="mf">4.62</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"segments"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">"start"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span><span class="w"> </span><span class="nt">"end"</span><span class="p">:</span><span class="w"> </span><span class="mf">4.62</span><span class="p">,</span><span class="w"> </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">}],</span>
+<span class="w">  </span><span class="nt">"usage"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"duration"</span><span class="p">,</span><span class="w"> </span><span class="nt">"seconds"</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p>With <code class="docutils literal notranslate"><span class="pre">language=auto</span></code>, <code class="docutils literal notranslate"><span class="pre">language</span></code> is present only when the model emits one
+unambiguous locale tag. <code class="docutils literal notranslate"><span class="pre">response_format=text</span></code> returns the transcript alone,
+and <code class="docutils literal notranslate"><span class="pre">json</span></code> returns <code class="docutils literal notranslate"><span class="pre">text</span></code> and <code class="docutils literal notranslate"><span class="pre">usage</span></code>.</p>
+<p>The Python client and the SSE delta stream in
+<a class="reference internal" href="../basic_usage/asr.html#use-python"><span class="std std-ref">ASR Model Usage</span></a> work as written after one
+substitution: replace the <code class="docutils literal notranslate"><span class="pre">model</span></code> value <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-ASR-1.7B</span></code> with
+<code class="docutils literal notranslate"><span class="pre">nvidia/nemotron-3.5-asr-streaming-0.6b</span></code>. Setting <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> streams the
+response to a complete uploaded file and accepts only the <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">text</span></code>
+formats. It does not select native PCM input; for live audio, use
+<a class="reference internal" href="#native-streaming"><span class="std std-ref">Native Streaming</span></a>.</p>
+</section>
+<section id="request-parameters">
+<h2>Request Parameters<a class="headerlink" href="#request-parameters" title="Link to this heading">#</a></h2>
+<p>The table lists only Nemotron-specific behavior. For the shared fields <code class="docutils literal notranslate"><span class="pre">file</span></code>,
+<code class="docutils literal notranslate"><span class="pre">model</span></code>, and <code class="docutils literal notranslate"><span class="pre">stream</span></code>, see
+<a class="reference internal" href="../basic_usage/asr.html#request-parameters"><span class="std std-ref">ASR Model Usage</span></a>.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">auto</span></code></p></td>
+<td><p>Checkpoint-defined locale or language code, matched case-insensitively; <code class="docutils literal notranslate"><span class="pre">auto</span></code> enables language detection</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code>, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code>, or <code class="docutils literal notranslate"><span class="pre">text</span></code>; streaming responses accept only <code class="docutils literal notranslate"><span class="pre">json</span></code> or <code class="docutils literal notranslate"><span class="pre">text</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code></p></td>
+<td><p>Greedy RNN-T decoding only; non-zero values are rejected</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
+<td><p>model default</p></td>
+<td><p>Optional positive output-token limit</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">prompt</span></code></p></td>
+<td><p>unset</p></td>
+<td><p>Text prompts are unsupported; non-empty values are rejected</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Supported language values come from the checkpoint’s prompt dictionary, and
+unsupported values fail before model inference.</p>
+</section>
+<section id="native-streaming">
+<h2>Native Streaming<a class="headerlink" href="#native-streaming" title="Link to this heading">#</a></h2>
+<p>Start the server with <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code>, then connect to
+<code class="docutils literal notranslate"><span class="pre">/v1/realtime?model=nvidia/nemotron-3.5-asr-streaming-0.6b</span></code>. This uses the
+shared native path (default <code class="docutils literal notranslate"><span class="pre">intent=conversation</span></code>) for ASR text. It does not
+add support for <code class="docutils literal notranslate"><span class="pre">intent=transcription</span></code>, VAD, manual commit, or conversation
+generation.</p>
+<p>A session accepts 16 kHz mono PCM16 and returns text. Language is <code class="docutils literal notranslate"><span class="pre">auto</span></code> and
+decoding uses the model default: the shared session schema has no <code class="docutils literal notranslate"><span class="pre">language</span></code>
+or <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> fields, and <code class="docutils literal notranslate"><span class="pre">instructions</span></code> are rejected. The file
+transcription parameters above do not apply to a session.</p>
+<p>Run this example with a mono 16 kHz PCM16 WAV file:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">base64</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">wave</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">websockets</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">transcribe</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">with</span> <span class="n">wave</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">audio</span><span class="p">:</span>
+        <span class="k">assert</span> <span class="p">(</span><span class="n">audio</span><span class="o">.</span><span class="n">getnchannels</span><span class="p">(),</span> <span class="n">audio</span><span class="o">.</span><span class="n">getsampwidth</span><span class="p">(),</span> <span class="n">audio</span><span class="o">.</span><span class="n">getframerate</span><span class="p">())</span> <span class="o">==</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">16000</span><span class="p">)</span>
+        <span class="n">pcm</span> <span class="o">=</span> <span class="n">audio</span><span class="o">.</span><span class="n">readframes</span><span class="p">(</span><span class="n">audio</span><span class="o">.</span><span class="n">getnframes</span><span class="p">())</span>
+    <span class="n">url</span> <span class="o">=</span> <span class="s2">"ws://localhost:8000/v1/realtime?model=nvidia/nemotron-3.5-asr-streaming-0.6b"</span>
+    <span class="k">async</span> <span class="k">with</span> <span class="n">websockets</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">url</span><span class="p">)</span> <span class="k">as</span> <span class="n">websocket</span><span class="p">:</span>
+        <span class="k">assert</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">recv</span><span class="p">())[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"session.created"</span>
+        <span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+            <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"configure"</span><span class="p">,</span> <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"session.update"</span><span class="p">,</span>
+            <span class="s2">"session"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"output_modalities"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"text"</span><span class="p">]},</span>
+        <span class="p">}))</span>
+        <span class="k">assert</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">recv</span><span class="p">())[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"session.updated"</span>
+
+        <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">receive</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+                <span class="n">event</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">recv</span><span class="p">())</span>
+                <span class="k">if</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"error"</span><span class="p">:</span>
+                    <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="n">event</span><span class="p">)</span>
+                <span class="k">elif</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"response.output_text.delta"</span><span class="p">:</span>
+                    <span class="nb">print</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"delta"</span><span class="p">],</span> <span class="n">end</span><span class="o">=</span><span class="s2">""</span><span class="p">,</span> <span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+                <span class="k">elif</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"response.output_text.done"</span><span class="p">:</span>
+                    <span class="nb">print</span><span class="p">(</span><span class="s2">"</span><span class="se">\n</span><span class="s2">Final:"</span><span class="p">,</span> <span class="n">event</span><span class="p">[</span><span class="s2">"text"</span><span class="p">])</span>
+                <span class="k">elif</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"sglang.input_audio.drained"</span><span class="p">:</span>
+                    <span class="k">return</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="k">pass</span>
+
+        <span class="n">reader</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">receive</span><span class="p">())</span>
+        <span class="k">for</span> <span class="n">sequence</span><span class="p">,</span> <span class="n">offset</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">pcm</span><span class="p">),</span> <span class="mi">640</span><span class="p">)):</span>
+            <span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+                <span class="s2">"event_id"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"audio-</span><span class="si">{</span><span class="n">sequence</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"input_audio_buffer.append"</span><span class="p">,</span>
+                <span class="s2">"audio"</span><span class="p">:</span> <span class="n">base64</span><span class="o">.</span><span class="n">b64encode</span><span class="p">(</span><span class="n">pcm</span><span class="p">[</span><span class="n">offset</span><span class="p">:</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">640</span><span class="p">])</span><span class="o">.</span><span class="n">decode</span><span class="p">(),</span>
+                <span class="s2">"sglang"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"seq"</span><span class="p">:</span> <span class="n">sequence</span><span class="p">},</span>
+            <span class="p">}))</span>
+            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.02</span><span class="p">)</span>
+        <span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+            <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"end"</span><span class="p">,</span> <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"sglang.input_audio.end"</span><span class="p">,</span>
+        <span class="p">}))</span>
+        <span class="k">await</span> <span class="n">reader</span>
+        <span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+            <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"close"</span><span class="p">,</span> <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"session.close"</span><span class="p">,</span>
+        <span class="p">}))</span>
+        <span class="k">while</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">recv</span><span class="p">())[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">!=</span> <span class="s2">"session.closed"</span><span class="p">:</span>
+            <span class="k">pass</span>
+
+
+<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">transcribe</span><span class="p">(</span><span class="s2">"tests/data/query_to_draw.wav"</span><span class="p">))</span>
+</pre></div>
+</div>
+<p>The client follows the native event sequence from the
+<a class="reference internal" href="../developer_reference/full_duplex_guide.html#native-full-duplex-protocol"><span class="std std-ref">Full-Duplex Guide</span></a>.
+It configures the session after <code class="docutils literal notranslate"><span class="pre">session.created</span></code> and appends audio as it is
+captured. It then sends <code class="docutils literal notranslate"><span class="pre">sglang.input_audio.end</span></code>, waits for
+<code class="docutils literal notranslate"><span class="pre">sglang.input_audio.drained</span></code>, and closes. The session rules specific to
+Nemotron are:</p>
+<ul class="simple">
+<li><p>One session is one recognition stream. Open a new session for another
+recognition stream.</p></li>
+<li><p>The end of input flushes a residual window and emits exactly one final
+transcript, including an empty final for an empty stream. Audio sent after
+the end is rejected.</p></li>
+<li><p>Closing or disconnecting cancels the stream and releases its state; it does
+not flush.</p></li>
+<li><p>Clearing the input buffer discards only the PCM still pending in the realtime
+runtime. An active unit and the model caches already submitted to the stage
+are preserved.</p></li>
+<li><p>The 20 ms native unit is an input operation, not a model window or a first
+text latency guarantee. Short units complete without waiting for a future
+window; long appends drain all currently runnable windows. Deployment callers
+can configure <code class="docutils literal notranslate"><span class="pre">native_unit_ms</span></code> on <code class="docutils literal notranslate"><span class="pre">create_realtime_deployment</span></code>.</p></li>
+</ul>
+</section>
+<section id="tuning">
+<h2>Tuning<a class="headerlink" href="#tuning" title="Link to this heading">#</a></h2>
 <p>Tune the ASR stage with <code class="docutils literal notranslate"><span class="pre">--asr.factory.*</span></code> flags:</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
@@ -743,190 +951,33 @@ the Nemotron compatibility implementation is included.</p>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p>Within each scheduler batch, complete-file requests with the same
-<code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> value share one model <code class="docutils literal notranslate"><span class="pre">generate()</span></code> call. Different token limits
-are processed in separate batches to preserve each request’s output limit.</p>
-<section id="ascend-npu">
-<h3>Ascend NPU<a class="headerlink" href="#ascend-npu" title="Link to this heading">#</a></h3>
-<p>Follow the <a class="reference internal" href="../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a>,
-then start the single-stage pipeline with the BF16 example:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--config<span class="w"> </span>examples/configs/nemotron3_5_asr_npu.yaml<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
-</pre></div>
-</div>
-<p>The example keeps <code class="docutils literal notranslate"><span class="pre">enable_encoder_cuda_graph:</span> <span class="pre">false</span></code> because NPU is not yet in
-the streaming encoder’s graph-capture device set, so the encoder runs eager.
-The first request compiles CANN kernels and can take tens of seconds; later
-windows reuse them for the lifetime of the process. On hosts with a small
-system-memory cgroup, serialize TBE compilation with <code class="docutils literal notranslate"><span class="pre">TBE_PARALLEL_COMPILER=0</span></code>
-and <code class="docutils literal notranslate"><span class="pre">MAX_COMPILE_CORE_NUMBER=1</span></code> to avoid compile-process OOM.</p>
-<p>Offline transcription and native <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> use the same eager model path;
-add <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code> to mount the WebSocket endpoint. Results recorded for
-this model used a single Ascend 910B4 (A2, 32 GB HBM), and every performance
-claim should name the tested SKU.</p>
+<section id="batching-across-sessions">
+<h3>Batching across sessions<a class="headerlink" href="#batching-across-sessions" title="Link to this heading">#</a></h3>
+<p>Each ASR replica owns one engine and one model thread. Different sessions
+share model batches while retaining separate attention, convolution and RNN-T
+caches. <code class="docutils literal notranslate"><span class="pre">session_max_concurrency</span></code> hook threads plus one inbox bridge thread
+feed that engine; when the concurrency is smaller than <code class="docutils literal notranslate"><span class="pre">max_batch_size</span></code>, the
+public path cannot submit a full batch. Replicas do not share batches.</p>
+<p>Offline and streaming work alternate at batch boundaries when both are ready;
+a long offline forward cannot be preempted. <code class="docutils literal notranslate"><span class="pre">max_batch_wait_ms</span></code> is a
+collection deadline, not an end-to-end latency bound.</p>
 </section>
-</section>
-<section id="transcribe-audio">
-<h2>Transcribe Audio<a class="headerlink" href="#transcribe-audio" title="Link to this heading">#</a></h2>
-<p>Upload a complete audio file; the server converts it to mono 16 kHz audio:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>nvidia/nemotron-3.5-asr-streaming-0.6b<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-F<span class="w"> </span><span class="nv">language</span><span class="o">=</span>auto<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>verbose_json
-</pre></div>
-</div>
-<p>Use <code class="docutils literal notranslate"><span class="pre">response_format=text</span></code> for the transcript alone, or <code class="docutils literal notranslate"><span class="pre">json</span></code> for a JSON
-response. <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> also includes duration and language information.
-Locale tags are removed from the transcript. With <code class="docutils literal notranslate"><span class="pre">language=auto</span></code>, the
-response reports a language when the model emits one unambiguous locale tag.</p>
-</section>
-<section id="request-parameters">
-<h2>Request Parameters<a class="headerlink" href="#request-parameters" title="Link to this heading">#</a></h2>
-<div class="pst-scrollable-table-container"><table class="table">
-<thead>
-<tr class="row-odd"><th class="head"><p>Parameter</p></th>
-<th class="head"><p>Default</p></th>
-<th class="head"><p>Description</p></th>
-</tr>
-</thead>
-<tbody>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">file</span></code></p></td>
-<td><p>required</p></td>
-<td><p>Audio file uploaded as multipart form data</p></td>
-</tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">model</span></code></p></td>
-<td><p>server default</p></td>
-<td><p>Model identifier</p></td>
-</tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">auto</span></code></p></td>
-<td><p>Checkpoint-defined locale or language code, matched case-insensitively; <code class="docutils literal notranslate"><span class="pre">auto</span></code> enables language detection</p></td>
-</tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code>, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code>, or <code class="docutils literal notranslate"><span class="pre">text</span></code>; streaming responses accept only <code class="docutils literal notranslate"><span class="pre">json</span></code> or <code class="docutils literal notranslate"><span class="pre">text</span></code></p></td>
-</tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code></p></td>
-<td><p>Greedy RNN-T decoding only; non-zero values are rejected</p></td>
-</tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
-<td><p>model default</p></td>
-<td><p>Optional positive output-token limit</p></td>
-</tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">prompt</span></code></p></td>
-<td><p>unset</p></td>
-<td><p>Text prompts are unsupported; non-empty values are rejected</p></td>
-</tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">stream</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
-<td><p>Stream the HTTP response after a complete file upload; see below</p></td>
-</tr>
-</tbody>
-</table>
-</div>
-<p>Supported language values come from the checkpoint’s prompt dictionary.
-Unsupported values fail before model inference. Nemotron supports transcription
-only; <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code> returns HTTP 400. Segment timestamps, SRT/VTT
-output, and speaker diarization are not supported.</p>
-</section>
-<section id="native-streaming">
-<h2>Native Streaming<a class="headerlink" href="#native-streaming" title="Link to this heading">#</a></h2>
-<p>Enable realtime on the server with <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code>, then connect to
-<code class="docutils literal notranslate"><span class="pre">/v1/realtime?model=nvidia/nemotron-3.5-asr-streaming-0.6b</span></code>.
-This uses the shared native path (default <code class="docutils literal notranslate"><span class="pre">intent=conversation</span></code>) for ASR text.
-It does not add support for <code class="docutils literal notranslate"><span class="pre">intent=transcription</span></code>, VAD, manual commit, or
-conversation generation.</p>
-<p>The public configuration accepts 16 kHz mono PCM16 and text output. Language
-is auto and decoding uses the model default; the shared schema has no language
-or max_new_tokens fields. Instructions are unsupported. Ordinary file
-transcription parameters above are unchanged.</p>
-<p>Run this example with a mono 16 kHz PCM16 WAV file:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">base64</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">wave</span>
-
-<span class="kn">import</span><span class="w"> </span><span class="nn">websockets</span>
-
-
-<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">transcribe</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="k">with</span> <span class="n">wave</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">audio</span><span class="p">:</span>
-        <span class="k">assert</span> <span class="p">(</span><span class="n">audio</span><span class="o">.</span><span class="n">getnchannels</span><span class="p">(),</span> <span class="n">audio</span><span class="o">.</span><span class="n">getsampwidth</span><span class="p">(),</span> <span class="n">audio</span><span class="o">.</span><span class="n">getframerate</span><span class="p">())</span> <span class="o">==</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">16000</span><span class="p">)</span>
-        <span class="n">pcm</span> <span class="o">=</span> <span class="n">audio</span><span class="o">.</span><span class="n">readframes</span><span class="p">(</span><span class="n">audio</span><span class="o">.</span><span class="n">getnframes</span><span class="p">())</span>
-    <span class="n">url</span> <span class="o">=</span> <span class="s2">"ws://localhost:8000/v1/realtime?model=nvidia/nemotron-3.5-asr-streaming-0.6b"</span>
-    <span class="k">async</span> <span class="k">with</span> <span class="n">websockets</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">url</span><span class="p">)</span> <span class="k">as</span> <span class="n">websocket</span><span class="p">:</span>
-        <span class="k">assert</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">recv</span><span class="p">())[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"session.created"</span>
-        <span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
-            <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"configure"</span><span class="p">,</span> <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"session.update"</span><span class="p">,</span>
-            <span class="s2">"session"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"output_modalities"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"text"</span><span class="p">]},</span>
-        <span class="p">}))</span>
-        <span class="k">assert</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">recv</span><span class="p">())[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"session.updated"</span>
-
-        <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">receive</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
-                <span class="n">event</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">recv</span><span class="p">())</span>
-                <span class="k">if</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"error"</span><span class="p">:</span>
-                    <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="n">event</span><span class="p">)</span>
-                <span class="k">elif</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"response.output_text.delta"</span><span class="p">:</span>
-                    <span class="nb">print</span><span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"delta"</span><span class="p">],</span> <span class="n">end</span><span class="o">=</span><span class="s2">""</span><span class="p">,</span> <span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-                <span class="k">elif</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"response.output_text.done"</span><span class="p">:</span>
-                    <span class="nb">print</span><span class="p">(</span><span class="s2">"</span><span class="se">\n</span><span class="s2">Final:"</span><span class="p">,</span> <span class="n">event</span><span class="p">[</span><span class="s2">"text"</span><span class="p">])</span>
-                <span class="k">elif</span> <span class="n">event</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"sglang.input_audio.drained"</span><span class="p">:</span>
-                    <span class="k">return</span>
-                <span class="k">else</span><span class="p">:</span>
-                    <span class="k">pass</span>
-
-        <span class="n">reader</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">receive</span><span class="p">())</span>
-        <span class="k">for</span> <span class="n">sequence</span><span class="p">,</span> <span class="n">offset</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">pcm</span><span class="p">),</span> <span class="mi">640</span><span class="p">)):</span>
-            <span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
-                <span class="s2">"event_id"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"audio-</span><span class="si">{</span><span class="n">sequence</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"input_audio_buffer.append"</span><span class="p">,</span>
-                <span class="s2">"audio"</span><span class="p">:</span> <span class="n">base64</span><span class="o">.</span><span class="n">b64encode</span><span class="p">(</span><span class="n">pcm</span><span class="p">[</span><span class="n">offset</span><span class="p">:</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">640</span><span class="p">])</span><span class="o">.</span><span class="n">decode</span><span class="p">(),</span>
-                <span class="s2">"sglang"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"seq"</span><span class="p">:</span> <span class="n">sequence</span><span class="p">},</span>
-            <span class="p">}))</span>
-            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.02</span><span class="p">)</span>
-        <span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
-            <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"end"</span><span class="p">,</span> <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"sglang.input_audio.end"</span><span class="p">,</span>
-        <span class="p">}))</span>
-        <span class="k">await</span> <span class="n">reader</span>
-        <span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
-            <span class="s2">"event_id"</span><span class="p">:</span> <span class="s2">"close"</span><span class="p">,</span> <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"session.close"</span><span class="p">,</span>
-        <span class="p">}))</span>
-        <span class="k">while</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="k">await</span> <span class="n">websocket</span><span class="o">.</span><span class="n">recv</span><span class="p">())[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">!=</span> <span class="s2">"session.closed"</span><span class="p">:</span>
-            <span class="k">pass</span>
-
-
-<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">transcribe</span><span class="p">(</span><span class="s2">"tests/data/query_to_draw.wav"</span><span class="p">))</span>
-</pre></div>
-</div>
-<p>One session is one recognition stream. EOS flushes a residual window and
-emits exactly one final, including an empty final for an empty stream.
-Audio after EOS is rejected. Close/disconnect cancels and releases state;
-it does not flush. Clear only discards PCM still pending in the realtime
-runtime, preserving an active unit and model caches already submitted to
-the stage. Open a new session for another recognition stream.</p>
-<p>The 20 ms native unit is an input operation, not a model window or a first
-text latency guarantee. Deployment callers can configure native_unit_ms
-on create_realtime_deployment. Short units complete without waiting for a
-future window; long appends drain all currently runnable windows.</p>
-<p>Each ASR replica owns one engine and model thread. Different sessions share
-model batches while retaining separate attention, convolution and RNN-T
-caches. H concurrent hook threads plus one inbox bridge thread feed that
-engine; if H is smaller than max_batch_size, the public path cannot submit a
-full batch. Replicas do not share batches. Offline and streaming work
-alternate at batch boundaries when both are ready; a long offline forward
-cannot be preempted. max_batch_wait_ms is a collection deadline, not an
-end-to-end latency bound.</p>
+<section id="session-budgets">
+<h3>Session budgets<a class="headerlink" href="#session-budgets" title="Link to this heading">#</a></h3>
 <p>Model task, PCM, cache reservation, token history and text budgets are
-bounded. Usage reports actual persistent cache/history/PCM bytes; batch
-temporaries and shared weights are measured separately at process level.
-When an explicit internal-session token limit is reached, later PCM is
-validated and counted toward duration without further inference or buffering.
-Budget errors after stage acceptance terminate the stream; they are not a
-promise that retrying the same seq is safe. Public admission rejection follows
-the shared runtime’s sequence/retry contract.</p>
+bounded by the options above. Usage reports the actual persistent cache,
+history and PCM bytes; batch temporaries and shared weights are measured
+separately at process level.</p>
+<ul class="simple">
+<li><p>When an explicit internal-session token limit is reached, later PCM is
+validated and counted toward duration without further inference or
+buffering.</p></li>
+<li><p>Budget errors after stage acceptance terminate the stream; they are not a
+promise that retrying the same <code class="docutils literal notranslate"><span class="pre">seq</span></code> is safe.</p></li>
+<li><p>Public admission rejection follows the shared runtime’s sequence/retry
+contract.</p></li>
+</ul>
+</section>
 <section id="persistent-encoder-state-pool">
 <h3>Persistent encoder state pool<a class="headerlink" href="#persistent-encoder-state-pool" title="Link to this heading">#</a></h3>
 <p>Streaming preallocates a bounded pool for attention and convolution history.
@@ -950,9 +1001,25 @@ capture is measured.</p>
 <p>Graphs update persistent attention, convolution and frame-count state by slot ID.
 History length therefore needs no additional buckets or Python cache packing.
 Graph workspaces and static inputs and outputs are outside <code class="docutils literal notranslate"><span class="pre">max_state_bytes</span></code>.</p>
-<p>Setting stream=true on /v1/audio/transcriptions streams the response to a
-complete uploaded file. It does not select native PCM input.</p>
 </section>
+</section>
+<section id="known-limitations">
+<h2>Known Limitations<a class="headerlink" href="#known-limitations" title="Link to this heading">#</a></h2>
+<ul class="simple">
+<li><p>Nemotron supports transcription only; <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code> returns
+HTTP 400. See <a class="reference internal" href="../basic_usage/audio_translations.html#model-support"><span class="std std-ref">Audio Translations</span></a>.</p></li>
+<li><p>Decoding is greedy RNN-T. Non-zero <code class="docutils literal notranslate"><span class="pre">temperature</span></code> values and non-empty
+<code class="docutils literal notranslate"><span class="pre">prompt</span></code> values are rejected.</p></li>
+<li><p>Segment timestamps, SRT/VTT output, and speaker diarization are not
+supported.</p></li>
+<li><p>The native session has no <code class="docutils literal notranslate"><span class="pre">intent=transcription</span></code>, VAD, manual commit,
+conversation generation, <code class="docutils literal notranslate"><span class="pre">language</span></code>, or <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code>; <code class="docutils literal notranslate"><span class="pre">instructions</span></code> are
+rejected.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">stream=true</span></code> on <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> streams a complete upload and
+does not select native PCM input.</p></li>
+<li><p>Streaming encoder graphs are captured on CUDA and Intel XPU only; other
+devices run the encoder eager.</p></li>
+</ul>
 </section>
 </section>
 
@@ -1010,11 +1077,15 @@ complete uploaded file. It does not select native PCM input.</p>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#transcribe-audio">Transcribe Audio</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#request-parameters">Request Parameters</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-streaming">Native Streaming</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#native-streaming">Native Streaming</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#tuning">Tuning</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#batching-across-sessions">Batching across sessions</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#session-budgets">Session budgets</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#persistent-encoder-state-pool">Persistent encoder state pool</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-encoder-cuda-graphs">Streaming encoder CUDA graphs</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#known-limitations">Known Limitations</a></li>
 </ul>
   </nav></div>
 
