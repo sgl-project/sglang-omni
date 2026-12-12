@@ -6,8 +6,11 @@ from __future__ import annotations
 import pytest
 import torch
 
-from sglang_omni.models.minicpm_o import stages as stages_mod
-from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
+from sglang_omni.models.minicpm_o import stages
+from sglang_omni.models.minicpm_o.payload_types import (
+    ImageEncoderInputs,
+    MiniCPMOPipelineState,
+)
 from sglang_omni.models.minicpm_o.request_builders import build_encoder_request
 from sglang_omni.models.minicpm_o.routing import (
     IMAGE_STAGE,
@@ -16,8 +19,8 @@ from sglang_omni.models.minicpm_o.routing import (
     resolve_thinker_wait_sources,
 )
 from sglang_omni.models.minicpm_o.stages import create_encoder_executor
-from sglang_omni.proto import StagePayload
-from sglang_omni.proto.request import OmniRequest
+from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.scheduling.stage_cache import StageOutputCache
 
 STAGE_NAME = "cached_image_encoder"
 
@@ -28,13 +31,15 @@ class CountingEncoder(torch.nn.Module):
         self.device = torch.device("cpu")
         self.forward_calls: int = 0
 
-    def forward(self, **model_inputs: object) -> dict[str, torch.Tensor]:
+    def forward(
+        self, *, pixel_values: list[torch.Tensor], tgt_sizes: torch.Tensor
+    ) -> dict[str, torch.Tensor]:
         self.forward_calls += 1
         return {"image_embeds": torch.zeros(2, 3)}
 
 
 def build_payload(
-    stage_inputs: dict[str, object], stage_name: str = STAGE_NAME
+    stage_inputs: ImageEncoderInputs, stage_name: str = STAGE_NAME
 ) -> StagePayload:
     return StagePayload(
         request_id="cached-image",
@@ -87,25 +92,37 @@ def test_build_encoder_request_keeps_cached_result_out_of_model_inputs() -> None
     assert request.skip_result is not None
 
 
-def test_preprocessing_executor_uses_the_encoder_cache(monkeypatch) -> None:
+def test_preprocessing_executor_uses_the_encoder_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Preprocessing can only hit the cache the encoder stage writes."""
-    created: dict[str, object] = {}
+    created_image_caches: list[StageOutputCache[dict[str, torch.Tensor]] | None] = []
 
     class RecordingPreprocessor:
-        def __init__(self, model_path: str, **kwargs: object) -> None:
-            created.update(kwargs)
+        def __init__(
+            self,
+            model_path: str,
+            *,
+            speech_enabled: bool = False,
+            device: torch.device = torch.device("cpu"),
+            video_decode_threads: int,
+            image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None,
+        ) -> None:
+            created_image_caches.append(image_cache)
 
-    monkeypatch.setattr(stages_mod, "MiniCPMOPreprocessor", RecordingPreprocessor)
-    monkeypatch.setattr(stages_mod, "register_minicpm_o_hf_config", lambda: None)
-    monkeypatch.setattr(
-        stages_mod,
-        "resolve_concrete_device",
-        lambda *args, **kwargs: torch.device("cpu"),
-    )
+    def resolve_cpu_device(
+        device: str | None = None, gpu_id: int | None = None
+    ) -> torch.device:
+        return torch.device("cpu")
 
-    stages_mod.create_preprocessing_executor("checkpoint", max_concurrency=1)
+    monkeypatch.setattr(stages, "MiniCPMOPreprocessor", RecordingPreprocessor)
+    monkeypatch.setattr(stages, "register_minicpm_o_hf_config", lambda: None)
+    monkeypatch.setattr(stages, "resolve_concrete_device", resolve_cpu_device)
 
-    assert created["image_cache"] is stages_mod.encoder_output_cache(IMAGE_STAGE)
+    stages.create_preprocessing_executor("checkpoint", max_concurrency=1)
+
+    assert len(created_image_caches) == 1
+    assert created_image_caches[0] is stages.encoder_output_cache(IMAGE_STAGE)
 
 
 def test_projection_copies_the_cached_result_container() -> None:
@@ -129,12 +146,20 @@ def test_projection_copies_the_cached_result_container() -> None:
     "stage_inputs,expected_dispatch,expected_wait",
     [
         (
-            {"_active": True, "cached_result": {"image_embeds": torch.zeros(2, 3)}},
+            {
+                "_active": True,
+                "cache_key": "image-key",
+                "cached_result": {"image_embeds": torch.zeros(2, 3)},
+            },
             ["image_encoder", "thinker"],
             ["preprocessing", "image_encoder"],
         ),
         (
-            {"pixel_values": [torch.zeros(3, 4, 4)], "tgt_sizes": torch.zeros(1, 2)},
+            {
+                "cache_key": "image-key",
+                "pixel_values": [torch.zeros(3, 4, 4)],
+                "tgt_sizes": torch.zeros(1, 2),
+            },
             ["image_encoder", "thinker"],
             ["preprocessing", "image_encoder"],
         ),
@@ -147,7 +172,7 @@ def test_projection_copies_the_cached_result_container() -> None:
     ids=["cache-hit", "cache-miss", "no-image"],
 )
 def test_image_branch_is_dispatched_without_pixel_values(
-    stage_inputs: dict[str, object],
+    stage_inputs: ImageEncoderInputs,
     expected_dispatch: list[str],
     expected_wait: list[str],
 ) -> None:

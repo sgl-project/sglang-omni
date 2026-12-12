@@ -262,8 +262,7 @@ def hash_media_item(item: object) -> str | None:
     # Sequence of media items, such as video frames given as a Python list.
     if isinstance(item, (list, tuple)):
         if any(isinstance(entry, (list, tuple)) for entry in item):
-            # No loader yields a sequence of sequences, and following one
-            # would recurse without a bound.
+            # No loader yields a sequence of sequences, and following one would recurse without a bound.
             return None
         else:
             pass

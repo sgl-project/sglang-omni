@@ -50,7 +50,8 @@ class SliceGeometry(Protocol):
 class SizedImage(Protocol):
     """Anything that reports a frame size, such as a PIL image or a placeholder."""
 
-    size: tuple[int, int]
+    @property
+    def size(self) -> tuple[int, int]: ...
 
 
 def normalize_image_batches(
@@ -63,8 +64,7 @@ def normalize_image_batches(
         if images and isinstance(images[0], (list, tuple)):
             return [list(image_batch) for image_batch in images]
         else:
-            pass
-        return [list(images)]
+            return [list(images)]
     else:
         return [[images]]
 

@@ -457,10 +457,15 @@ class MiniCPMOPreprocessor:
             max_pixels=video_options.video_max_pixels,
             total_pixels=video_options.video_total_pixels,
         )
-        cache_keys = [
-            cache_key for cache_key in (image_cache_key, video_cache_key) if cache_key
-        ]
-        image_cache_key = "|".join(cache_keys) if cache_keys else None
+        if (images and image_cache_key is None) or (videos and video_cache_key is None):
+            image_cache_key = None
+        else:
+            cache_keys = [
+                cache_key
+                for cache_key in (image_cache_key, video_cache_key)
+                if cache_key
+            ]
+            image_cache_key = "|".join(cache_keys) if cache_keys else None
         # note (Yuhao Chen): slicing policy changes cached embeddings for identical pixels.
         processor_video_options = (
             {"max_slice_nums": 1, "use_image_id": False}

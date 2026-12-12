@@ -695,7 +695,7 @@ def test_malformed_video_error_is_classified_as_bad_request() -> None:
     with pytest.raises(ValueError) as raised:
         video_frame_sizes(torch.zeros(3, 64, 64))
 
-    assert is_bad_request_error(str(raised.value))
+    assert is_bad_request_error(raised.value)
 
 
 def test_warm_image_cache_skips_pixel_construction(
@@ -761,6 +761,78 @@ def test_warm_image_cache_skips_pixel_construction(
     for warm_bound, cold_bound in zip(warm_bounds, cold_bounds, strict=True):
         torch.testing.assert_close(warm_bound, cold_bound, rtol=0, atol=0)
     assert not hasattr(video_processor, "process_image")
+
+
+def test_warm_image_cache_uses_frame_sizes_for_top_level_videos(
+    video_preprocessor: MiniCPMOPreprocessor,
+    video_processor: VideoRecordingProcessor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Top-level videos on a warm hit must pass FrameSize placeholders without decoding pixels."""
+    video_preprocessor.image_cache = StageOutputCache(max_size=8, max_bytes=1 << 20)
+    video_processor.image_processor = object()
+    frames = torch.zeros((2, 3, 64, 64), dtype=torch.uint8)
+    recorded_images: list[list[list[Image.Image | FrameSize]] | None] = []
+    original_call = VideoRecordingProcessor.__call__
+
+    def record_call(
+        self: VideoRecordingProcessor,
+        prompt_text: str,
+        *,
+        images: list[list[Image.Image]] | None,
+        audios: list[list[npt.NDArray[np.float32]]] | None,
+        return_tensors: Literal["pt"],
+        audio_parts: list[list[int]] | None = None,
+        max_slice_nums: int | None = None,
+        use_image_id: bool | None = None,
+    ) -> ProcessorOutput:
+        recorded_images.append(images)
+        return original_call(
+            self,
+            prompt_text,
+            images=images,
+            audios=audios,
+            return_tensors=return_tensors,
+            audio_parts=audio_parts,
+            max_slice_nums=max_slice_nums,
+            use_image_id=use_image_id,
+        )
+
+    monkeypatch.setattr(VideoRecordingProcessor, "__call__", record_call)
+
+    def preprocess() -> StagePayload:
+        return asyncio.run(
+            video_preprocessor(
+                StagePayload(
+                    request_id="warm-top-level-video",
+                    request=OmniRequest(
+                        inputs={
+                            "messages": [{"role": "user", "content": "Describe."}],
+                            "videos": [frames],
+                        }
+                    ),
+                    data=None,
+                )
+            )
+        )
+
+    cold = preprocess()
+    cold_inputs = cold.data["encoder_inputs"]["image_encoder"]
+    assert cold_inputs["cache_key"] is not None
+    cached_result = {"image_embeds": torch.zeros(2, 3)}
+    video_preprocessor.image_cache.put(cold_inputs["cache_key"], cached_result)
+
+    def fail_video_to_images(
+        video: torch.Tensor | npt.NDArray[np.uint8] | list[Image.Image],
+    ) -> list[Image.Image]:
+        raise AssertionError("warm video hit must not convert frames to PIL images")
+
+    monkeypatch.setattr(preprocessor_mod, "video_to_images", fail_video_to_images)
+    warm = preprocess()
+    warm_inputs = warm.data["encoder_inputs"]["image_encoder"]
+    assert "pixel_values" not in warm_inputs
+    assert warm_inputs["_active"] is True
+    assert recorded_images[-1] == [[FrameSize(width=64, height=64)] * 2]
 
 
 @pytest.mark.asyncio
@@ -1249,6 +1321,9 @@ def test_metadata_only_processor_matches_the_pixel_processor(
         preprocessor_mod.AutoProcessor,
         "from_pretrained",
         lambda *args, **kwargs: checkpoint_processor,
+    )
+    monkeypatch.setattr(
+        checkpoint_processor, "process_image", checkpoint_processor.process_image
     )
 
     warm_frames = (
