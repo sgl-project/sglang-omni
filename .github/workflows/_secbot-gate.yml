@@ -1,0 +1,260 @@
+name: CI Commit Gate
+
+# Synchronous zero-checkout PR commit gate on GitHub-hosted ubuntu-latest:
+#   1. precheck: read-only label / 4-tuple --force check (zero secrets)
+#   2. gate:     main-only env ci-gate (zero public artifacts, pinned private engine)
+#   3. finalize: strict 4-tuple freshness check; posts one generic hint only on block
+
+on:
+  workflow_call:
+    secrets:
+      CI_GATE_REPO:
+        required: false
+      CI_GATE_TOKEN:
+        required: false
+      CI_GATE_KEY_1:
+        required: false
+      CI_GATE_KEY_2:
+        required: false
+    outputs:
+      approved:
+        description: "true when CI is authorized to proceed"
+        value: ${{ jobs.finalize.outputs.approved }}
+      verdict_state:
+        description: "Authoritative synchronous commit gate verdict (success, failure, or empty)"
+        value: ${{ jobs.finalize.outputs.verdict_state }}
+      head_sha:
+        description: "PR head SHA bound to this gate evaluation"
+        value: ${{ jobs.finalize.outputs.head_sha }}
+      base_sha:
+        description: "PR base SHA bound to this gate evaluation"
+        value: ${{ jobs.finalize.outputs.base_sha }}
+      reason:
+        description: "Single-line neutral gate status"
+        value: ${{ jobs.finalize.outputs.reason }}
+
+permissions: {}
+
+jobs:
+  precheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      approved: ${{ steps.approval.outputs.approved }}
+      needs_secbot: ${{ steps.approval.outputs.needs_secbot }}
+      pr_number: ${{ steps.approval.outputs.pr_number }}
+      base_sha: ${{ steps.approval.outputs.base_sha }}
+      head_sha: ${{ steps.approval.outputs.head_sha }}
+      approval_mode: ${{ steps.approval.outputs.approval_mode }}
+      reason: ${{ steps.approval.outputs.reason }}
+    steps:
+      - name: Checkout trusted gate scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Evaluate PR label and 4-tuple force override
+        id: approval
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_APPROVAL_MODE: ${{ vars.CI_APPROVAL_MODE }}
+          SECBOT_SHADOW: ${{ vars.SECBOT_SHADOW }}
+        run: python .github/scripts/pr_ci_approval.py check-approval --github-output "${GITHUB_OUTPUT}"
+
+  gate:
+    needs: precheck
+    if: needs.precheck.outputs.needs_secbot == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    environment:
+      name: ci-gate
+      deployment: false
+    outputs:
+      publish_status_state: ${{ steps.run.outputs.publish_status_state }}
+      audited_base_sha: ${{ steps.run.outputs.audited_base_sha }}
+      audited_head_sha: ${{ steps.run.outputs.audited_head_sha }}
+    steps:
+      - name: Fetch pinned gate engine
+        env:
+          GATE_REF_RESOLVED: ${{ vars.CI_GATE_REF || '431e13f630f50730f0621e154e6385090ca2f958' }}
+          CI_GATE_REPO: ${{ secrets.CI_GATE_REPO }}
+          CI_GATE_TOKEN: ${{ secrets.CI_GATE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${GATE_REF_RESOLVED}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::CI_GATE_REF must be a 40-character lowercase commit SHA."
+            exit 1
+          fi
+          if [ -z "${CI_GATE_REPO}" ] || [ -z "${CI_GATE_TOKEN}" ]; then
+            echo "::error::CI gate environment credentials are not configured."
+            exit 1
+          fi
+          if ! [[ "${CI_GATE_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid CI gate repository format."
+            exit 1
+          fi
+          umask 077
+          rm -rf .ci-gate
+          mkdir -p .ci-gate
+          curl -fsSL \
+            -H "Authorization: Bearer ${CI_GATE_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${CI_GATE_REPO}/tarball/${GATE_REF_RESOLVED}" \
+            | tar -xz --strip-components=1 -C .ci-gate
+
+      - name: Run commit gate
+        id: run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.precheck.outputs.pr_number }}
+          BASE_SHA: ${{ needs.precheck.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.precheck.outputs.head_sha }}
+          CI_GATE_KEY_1: ${{ secrets.CI_GATE_KEY_1 }}
+          CI_GATE_KEY_2: ${{ secrets.CI_GATE_KEY_2 }}
+        run: bash .ci-gate/secbot/ci_gate.sh
+
+  finalize:
+    needs: [precheck, gate]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    outputs:
+      approved: ${{ steps.decide.outputs.approved }}
+      verdict_state: ${{ steps.decide.outputs.verdict_state }}
+      head_sha: ${{ steps.decide.outputs.head_sha }}
+      base_sha: ${{ steps.decide.outputs.base_sha }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - name: Compute final gate outcome
+        id: decide
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        env:
+          PRECHECK_RESULT: ${{ needs.precheck.result }}
+          PRECHECK_APPROVED: ${{ needs.precheck.outputs.approved }}
+          NEEDS_SECBOT: ${{ needs.precheck.outputs.needs_secbot }}
+          APPROVAL_MODE: ${{ needs.precheck.outputs.approval_mode }}
+          PRECHECK_REASON: ${{ needs.precheck.outputs.reason }}
+          PR_NUMBER: ${{ needs.precheck.outputs.pr_number }}
+          BASE_SHA: ${{ needs.precheck.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.precheck.outputs.head_sha }}
+          GATE_RESULT: ${{ needs.gate.result }}
+          AUDIT_STATE: ${{ needs.gate.outputs.publish_status_state }}
+          AUDITED_BASE_SHA: ${{ needs.gate.outputs.audited_base_sha }}
+          AUDITED_HEAD_SHA: ${{ needs.gate.outputs.audited_head_sha }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const prNumber = Number(process.env.PR_NUMBER || "0");
+            const baseSha = (process.env.BASE_SHA || "").toLowerCase();
+            const headSha = (process.env.HEAD_SHA || "").toLowerCase();
+            const auditedBase = (process.env.AUDITED_BASE_SHA || "").toLowerCase();
+            const auditedHead = (process.env.AUDITED_HEAD_SHA || "").toLowerCase();
+            const mode = process.env.APPROVAL_MODE || "pr";
+            let approved = "false";
+            let verdictState = "";
+            let outBaseSha = baseSha;
+            let reason = process.env.PRECHECK_REASON || "precheck failed";
+
+            if (process.env.PRECHECK_RESULT !== "success") {
+              approved = "false";
+              verdictState = "error";
+              reason = "commit gate precheck failed";
+            } else if (process.env.NEEDS_SECBOT !== "true") {
+              approved = process.env.PRECHECK_APPROVED === "true" ? "true" : "false";
+              verdictState = "";
+              reason = process.env.PRECHECK_REASON || "";
+            } else {
+              const shaBound =
+                baseSha.length === 40 &&
+                headSha.length === 40 &&
+                auditedBase === baseSha &&
+                auditedHead === headSha;
+              let clean =
+                process.env.GATE_RESULT === "success" &&
+                process.env.AUDIT_STATE === "success" &&
+                shaBound;
+
+              let liveMatches = false;
+              let liveOpen = false;
+              if (prNumber > 0 && headSha.length === 40) {
+                const livePr = await github.rest.pulls.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: prNumber,
+                });
+                liveOpen = livePr.data.state === "open";
+                const liveHead = String(livePr.data.head.sha || "").toLowerCase();
+                const liveBase = String(livePr.data.base.sha || "").toLowerCase();
+                liveMatches = liveOpen && liveHead === headSha && liveBase === baseSha;
+                if (clean && !liveMatches) {
+                  clean = false;
+                }
+              }
+
+              verdictState = clean ? "success" : "failure";
+              outBaseSha = shaBound ? auditedBase : "";
+
+              if (mode === "pr") {
+                approved = "true";
+                reason = "mode=pr(shadow): gate observed";
+              } else if (clean) {
+                approved = "true";
+                reason = "mode=commit: ci-approved + commit gate passed";
+              } else {
+                approved = "false";
+                reason = `mode=commit: commit gate blocked; requires /approve-ci ${headSha} --force`;
+                if (liveMatches) {
+                  const marker = "<!-- secbot-gate-hint -->";
+                  const body = [
+                    marker,
+                    `Automated CI security check did not pass for commit \`${headSha}\`.`,
+                    `If a maintainer confirms this change is safe, comment \`/approve-ci ${headSha} --force\` to override and run CI.`,
+                  ].join("\n\n");
+                  const comments = await github.paginate(github.rest.issues.listComments, {
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: prNumber,
+                    per_page: 100,
+                  });
+                  const existing = comments.find(
+                    (c) => c.user && c.user.login === "github-actions[bot]" && (c.body || "").includes(marker)
+                  );
+                  if (existing) {
+                    if ((existing.body || "") !== body) {
+                      await github.rest.issues.updateComment({
+                        owner: context.repo.owner,
+                        repo: context.repo.repo,
+                        comment_id: existing.id,
+                        body,
+                      });
+                    }
+                  } else {
+                    await github.rest.issues.createComment({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: prNumber,
+                      body,
+                    });
+                  }
+                }
+              }
+            }
+
+            core.setOutput("approved", approved);
+            core.setOutput("verdict_state", verdictState);
+            core.setOutput("head_sha", headSha);
+            core.setOutput("base_sha", outBaseSha);
+            core.setOutput("reason", reason);
+            core.info(`CI commit gate: approved=${approved} verdict_state=${verdictState}`);
