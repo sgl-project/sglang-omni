@@ -230,6 +230,11 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
             ras_window=self.ras_window,
         )
         model.async_decode_state_enabled = self.enable_async_decode
+        from sglang_omni.models.fishaudio_s2_pro.strided_fa2_decode import (
+            install as install_strided_fa2_decode,
+        )
+
+        install_strided_fa2_decode(model_worker.model_runner)
 
     def get_model_buffer_bs(self, model: S2ProSGLangTextModel) -> int:
         return fish_stages.resolve_s2pro_model_buffer_bs(model)
