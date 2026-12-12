@@ -9,12 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from sglang_omni.config.runtime import resolve_stage_factory_args
-from sglang_omni.config.schema import (
-    EngineArgs,
-    FactoryArgs,
-    ProcessConfig,
-    stage_process_name,
-)
+from sglang_omni.config.schema import EngineArgs, FactoryArgs, ProcessConfig
 from sglang_omni.config.topology import (
     compile_logical_processes,
     resolve_coordinator_max_in_flight,
@@ -44,17 +39,23 @@ def test_vocoder_platform_default_keeps_npu_opt_in(
 
 
 @pytest.mark.parametrize(
-    "platform", [ROCMOmniPlatform(), CUDAOmniPlatform(), NPUOmniPlatform()]
+    ("platform", "arch", "expected"),
+    [
+        (ROCMOmniPlatform(), "gfx942:sramecc+:xnack-", "1"),
+        (ROCMOmniPlatform(), "gfx950:sramecc+:xnack-", None),
+        (CUDAOmniPlatform(), None, None),
+        (NPUOmniPlatform(), None, None),
+    ],
 )
-def test_rocm_stages_start_with_a_small_hipblaslt_workspace(
-    monkeypatch: pytest.MonkeyPatch, platform
+def test_gfx942_stages_start_with_a_small_hipblaslt_workspace(
+    monkeypatch: pytest.MonkeyPatch, platform, arch, expected
 ) -> None:
-    """On ROCm every stage process starts with a 1 KiB hipBLASLt workspace, so
+    """On gfx942 every stage process starts with a 1 KiB hipBLASLt workspace, so
     hipBLASLt cannot pick the split-K kernels that hang on a shared handle; other
-    platforms get nothing, and a written value wins."""
+    devices get nothing, and a written value wins."""
     monkeypatch.setattr(qwen3_tts_config, "current_platform", platform)
+    monkeypatch.setattr(qwen3_tts_config, "rocm_gcn_arch_name", lambda: arch)
     config = Qwen3TTSPipelineConfig(model_path="model")
-    expected = "1" if platform.is_rocm() else None
     for stage in config.stages:
         env = config.resolved_stage_env_defaults(stage.name)
         assert env.get("HIPBLASLT_WORKSPACE_SIZE") == expected
@@ -66,30 +67,15 @@ def test_rocm_stages_start_with_a_small_hipblaslt_workspace(
         env = written.resolved_stage_env_defaults(stage.name)
         assert env["HIPBLASLT_WORKSPACE_SIZE"] == "4096"
 
-    if platform.is_rocm():
-        stage_written = Qwen3TTSPipelineConfig(model_path="model")
-        stage_written.stage_named("tts_engine").env["HIPBLASLT_WORKSPACE_SIZE"] = "4096"
-        values_by_process: dict[str, set[str]] = {}
-        for stage in stage_written.stages:
-            env = stage_written.resolved_stage_env_defaults(stage.name)
-            value = env.get("HIPBLASLT_WORKSPACE_SIZE")
-            if value is not None:
-                values_by_process.setdefault(stage_process_name(stage), set()).add(
-                    value
-                )
-            else:
-                pass
-        # patched_spawn_env raises when two stages of one process disagree, so each
-        # process must see exactly one value: the written one where it was written.
-        engine_process = stage_process_name(stage_written.stage_named("tts_engine"))
-        assert values_by_process[engine_process] == {"4096"}
-        assert all(
-            values == {"1"}
-            for process, values in values_by_process.items()
-            if process != engine_process
-        )
-    else:
-        pass
+    split = Qwen3TTSPipelineConfig(model_path="model")
+    split.stage_named("vocoder").process = "vocoder"
+    split.stage_named("tts_engine").env["HIPBLASLT_WORKSPACE_SIZE"] = "4096"
+    engine = split.resolved_stage_env_defaults("tts_engine")
+    preprocessing = split.resolved_stage_env_defaults("preprocessing")
+    vocoder = split.resolved_stage_env_defaults("vocoder")
+    assert engine["HIPBLASLT_WORKSPACE_SIZE"] == "4096"
+    assert "HIPBLASLT_WORKSPACE_SIZE" not in preprocessing
+    assert vocoder.get("HIPBLASLT_WORKSPACE_SIZE") == expected
 
 
 @pytest.mark.parametrize(

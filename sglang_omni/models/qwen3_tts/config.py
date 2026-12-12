@@ -43,6 +43,15 @@ QWEN3_TTS_MAX_RUNNING_REQUESTS = 64
 QWEN3_TTS_MAX_QUEUED_REQUESTS = 64
 # note (ericligit05): KiB, the unit torch reads HIPBLASLT_WORKSPACE_SIZE in.
 ROCM_HIPBLASLT_WORKSPACE_KIB = "1"
+# note (ericligit05): the hang is measured on gfx942 (MI300X) only. gfx950 on
+# SGLang 1.0 serves C8 without it, where it would only add C1 latency.
+ROCM_HIPBLASLT_WORKSPACE_ARCHS = ("gfx942",)
+
+
+def rocm_gcn_arch_name() -> str:
+    import torch
+
+    return torch.cuda.get_device_properties(0).gcnArchName
 
 
 class Qwen3TTSStageFactoryKwargs(TypedDict, total=False):
@@ -126,7 +135,11 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             for stage in self.stages
             if stage_process_name(stage) == process
         )
-        if current_platform.is_rocm() and not written:
+        if (
+            current_platform.is_rocm()
+            and not written
+            and rocm_gcn_arch_name().startswith(ROCM_HIPBLASLT_WORKSPACE_ARCHS)
+        ):
             # note (ericligit05): hipBLASLt's one-kernel split-K GEMMs share a
             # flag buffer per handle and hang captured graphs on MI300X
             # (ROCm/rocm-libraries#13316). A 1 KiB workspace leaves them no
