@@ -8,11 +8,11 @@ import pytest
 
 from benchmarks.benchmarker.data import RequestResult
 from benchmarks.dataset.seedtts import SampleInput
-from benchmarks.eval import benchmark_tts_seedtts as tts
 from benchmarks.eval import speculative_tts
 from benchmarks.eval.speculative_workloads import WORKLOADS, LoadSettings, TtsWorkload
 from benchmarks.metrics.speculative import Leg, Side, compare, read_server_log
 from benchmarks.metrics.wer import SampleOutput, calculate_wer_metrics
+from benchmarks.tasks import tts_seedtts as tts
 from benchmarks.tasks.tts import save_wer_results
 
 
@@ -38,17 +38,18 @@ async def test_k_uses_generation_wall_time_and_peak_uses_only_tts_repeats(
     monkeypatch.setattr(tts, "ResourceMonitor", lambda: monitor)
 
     def transcribe(command: list[str], log_path: Path, *, check: bool) -> None:
-        assert "--transcribe-only" in command
+        assert command[:3] == ["benchmarks", "score", str(log_path.parent)]
         assert monitor.start.call_count == monitor.stop.call_count
         sample_score = SampleOutput(
             sample_id="sample", is_success=True, is_transcribed=True, hits=1
         )
-        save_wer_results(
-            [sample_score],
-            calculate_wer_metrics([sample_score], "en"),
-            {},
-            str(log_path.parent),
-        )
+        for repeat in (1, 2):
+            save_wer_results(
+                [sample_score],
+                calculate_wer_metrics([sample_score], "en"),
+                {},
+                str(log_path.parent / f"c1_r{repeat}"),
+            )
 
     monkeypatch.setattr(speculative_tts, "run_client", transcribe)
     settings = LoadSettings(

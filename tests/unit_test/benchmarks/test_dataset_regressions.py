@@ -1092,7 +1092,7 @@ def test_run_rejects_an_empty_dataset(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize(
     "extra_arguments",
-    [["--concurrency", ""], ["--concurrency", "0"], ["--repeats", "0"]],
+    [["--concurrency", ""], ["--concurrency", "-1"], ["--repeats", "0"]],
 )
 def test_run_arguments_reject_empty_work(extra_arguments: list[str]) -> None:
     parser = argparse.ArgumentParser()

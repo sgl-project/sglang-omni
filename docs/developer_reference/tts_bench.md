@@ -2,7 +2,7 @@
 
 This page runs the SeedTTS EN benchmark against four TTS models served by SGLang-Omni. It measures throughput, latency, RTF and WER. WER comes from transcribing the generated speech with Qwen3-ASR-1.7B.
 
-Every run uses `python -m benchmarks.eval.benchmark_tts_seedtts`. The client is `benchmarks/eval/benchmark_tts_seedtts.py`, and the scoring code is in `benchmarks/tasks/tts.py` and `benchmarks/metrics/`.
+Every run uses `python -m benchmarks run tts/seedtts-en` to generate and `python -m benchmarks score` to score. The client is `benchmarks/tasks/tts_seedtts.py`, and the scoring code is in `benchmarks/tasks/tts.py` and `benchmarks/metrics/`.
 
 ## Speculative TTS sweep
 
@@ -26,7 +26,7 @@ Server options cannot be passed after `--`: put `quantization`, `max_running_req
 
 The example names `wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark` and omits `speculative_draft_model_revision`. When the server builds the draft stage's engine arguments, it fills in the revision for that draft repository from `sglang_omni/speculative/draft_registry.py`. The Fun-CosyVoice3 target and the default Qwen3-ASR evaluator use model IDs without explicit revisions. For a published comparison, pin those two checkpoints separately and record all three resolved revisions along with the code and environment versions. On CUDA and Intel XPU the default Qwen3-ASR-1.7B evaluator serves with its DFlash draft, so an offline host needs that draft cached too. Pinning the evaluator as `Qwen/Qwen3-ASR-1.7B@<revision>` keeps the draft, and a local copy outside the Hugging Face cache serves without it.
 
-Keep sampling and vocoder settings identical between sides. The TTS client preserves Fun-CosyVoice3's server-derived output budget unless `--max-new-tokens` is explicitly passed.
+Keep sampling and vocoder settings identical between sides. The TTS client preserves Fun-CosyVoice3's server-derived output budget unless `--max-tokens` is explicitly passed.
 
 The root `summary.md` and `sweep.json` compare throughput, completion latency p95, first-audio latency p95 when streaming, error rate and generation failures. The shared evaluator retains `asr_server.log` in the output root. Each leg retains `server.log`, `generate.log` and a directory per load: `c1` with one repeat, or `c1_r1`, `c1_r2`, etc. with multiple repeats. Each load keeps `speed_results.json`, `generated.json`, `audio/`, `wer_results.json` and `transcribe.log`. RTF, audio seconds per second, output duration, finish reasons, filtered error rates and severe-error counts remain in these client artifacts. Each synthesis repeat samples total memory used on the dedicated GPU during generation, including warmup. The report shows the largest observed peak in MiB across repeats and loads. If no samples are available the peak is missing. ASR transcription is outside the sampling window.
 
@@ -43,19 +43,19 @@ All four commands use the SeedTTS EN set (`zhaochenyang20/seed-tts-eval-arrow`, 
 | `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` | Named voice, no reference audio | `--no-ref-audio --voice Ryan` | `qwen3_tts_customvoice_en` |
 | `FunAudioLLM/Fun-CosyVoice3-0.5B-2512` | Voice clone | none | `fun_cosyvoice3_en` |
 
-Each command does the whole cycle by itself:
+The run script below does the whole cycle for each model:
 
-1. Starts the TTS server on port 8000.
+1. Starts the TTS server on port 8000 with `sgl-omni serve`.
 2. Sends 16 warmup requests (the default warmup equals the concurrency). They are not scored.
 3. Sends the 1088 scored requests, at most 16 in flight.
 4. Stops the TTS server.
-5. Starts Qwen3-ASR-1.7B on the same port, transcribes the saved audio, computes WER and stops it.
+5. Runs `score`, which starts Qwen3-ASR-1.7B on a free port, transcribes the saved audio, computes WER and stops it.
 
 One GPU is enough. The TTS server and Qwen3-ASR run one after the other on it.
 
-The server uses the benchmark's engine settings (`--max-running-requests 64` and `--cuda-graph-max-bs 64`), not the model's own serve defaults. `server_logs/tts_server.log` in each output directory shows the exact server command. Qwen3-TTS and Fun-CosyVoice3 profiles omit `max_new_tokens`, so the server applies their model-specific length rules. Other model profiles send 2048.
+The server uses the model's own serve defaults; engine settings such as `max_running_requests` and `cuda_graph_max_bs` are set in the server's config YAML or its `sgl-omni serve` flags. `<name>_server.log` beside each output directory holds the server log. Qwen3-TTS and Fun-CosyVoice3 profiles omit `max_new_tokens`, so the server applies their model-specific length rules. Other model profiles send 2048.
 
-Every metric is in a JSON file in the model's output directory, under `summary`:
+Every metric is in a JSON file in the `c16` directory of the model's output directory, under `summary`:
 
 | Metric | File | Field | Unit |
 |---|---|---|---|
@@ -137,7 +137,7 @@ source /work/env.sh
 Run `source /work/env.sh` in every new shell.
 
 - `SGLANG_OMNI_STRICT_PORT=1` makes the server fail instead of moving to another port, so the client never talks to a leftover server.
-- `CUDA_VISIBLE_DEVICES=0` is required. After each server stops, the benchmark waits for the GPU memory to be released, and it refuses to run without this variable. Inside the container the GPU is index 0.
+- `CUDA_VISIBLE_DEVICES=0` keeps the TTS and ASR servers on the one GPU. Inside the container the GPU is index 0.
 - Do not set `SGLANG_OMNI_TORCH_COMPILE_DEFAULT`. Torch compile then stays on, as in a normal deployment (CI turns it off).
 
 ### Install sox and the CosyVoice sources
@@ -228,7 +228,7 @@ echo 'export HF_HUB_OFFLINE=1' >> /work/env.sh
 source /work/env.sh
 ```
 
-`HF_HUB_OFFLINE` does not cover ModelScope. Each Fun-CosyVoice3 server builds the upstream `CosyVoice3` object to load Flow and HiFT, and its constructor also loads the wetext normalizer from ModelScope. That request runs on every start, even with the files cached. If ModelScope is unreachable or rate limited, `tts_server.log` shows `no frontend is avaliable`. SGLang-Omni never uses that normalizer. It encodes the raw text with its own tokenizer (`sglang_omni/models/fun_cosyvoice3/utils.py`), so the outputs are the same either way and the run stays valid.
+`HF_HUB_OFFLINE` does not cover ModelScope. Each Fun-CosyVoice3 server builds the upstream `CosyVoice3` object to load Flow and HiFT, and its constructor also loads the wetext normalizer from ModelScope. That request runs on every start, even with the files cached. If ModelScope is unreachable or rate limited, the server log shows `no frontend is avaliable`. SGLang-Omni never uses that normalizer. It encodes the raw text with its own tokenizer (`sglang_omni/models/fun_cosyvoice3/utils.py`), so the outputs are the same either way and the run stays valid.
 
 ### Write the summary script
 
@@ -255,7 +255,7 @@ root = Path(sys.argv[1])
 
 
 def summary(run, model, file):
-    path = root / f"run{run}" / model / file
+    path = root / f"run{run}" / model / "c16" / file
     return json.loads(path.read_text())["summary"] if path.exists() else None
 
 
@@ -293,13 +293,19 @@ Run one model on 32 samples first. It catches setup problems (offline loading, G
 source /work/env.sh
 cd /work/sglang-omni
 source .venv/bin/activate
-python -m benchmarks.eval.benchmark_tts_seedtts --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 --port 8000 \
-    --output-dir /work/results/smoke/fun_cosyvoice3_en --lang en --max-concurrency 16 --max-samples 32
+mkdir -p /work/results/smoke
+sgl-omni serve --model-path FunAudioLLM/Fun-CosyVoice3-0.5B-2512 --port 8000 \
+    > /work/results/smoke/server.log 2>&1 &
+until curl -sf http://127.0.0.1:8000/health > /dev/null; do sleep 5; done
+python -m benchmarks run tts/seedtts-en \
+    --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
+    --output-dir /work/results/smoke/fun_cosyvoice3_en --concurrency 16 --max-samples 32
+kill %1; wait
+python -m benchmarks score /work/results/smoke/fun_cosyvoice3_en --metrics wer
 deactivate
 ```
 
-It passes when `/work/results/smoke/fun_cosyvoice3_en` holds both `speed_results.json` and `wer_results.json`.
+It passes when `/work/results/smoke/fun_cosyvoice3_en/c16` holds both `speed_results.json` and `wer_results.json`.
 
 ### Write the run script
 
@@ -316,22 +322,32 @@ source /work/env.sh
 cd $CHECKOUT
 source .venv/bin/activate
 git rev-parse HEAD > $OUT/commit.txt
-python -m benchmarks.eval.benchmark_tts_seedtts --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model Qwen/Qwen3-TTS-12Hz-1.7B-Base --port 8000 --ref-format references \
-    --output-dir $OUT/qwen3_tts_base_en --lang en --max-concurrency 16
-python -m benchmarks.eval.benchmark_tts_seedtts --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model OpenMOSS-Team/MOSS-TTS-v1.5 --port 8000 --ref-format references --token-count auto \
-    --output-dir $OUT/moss_tts_en --lang en --max-concurrency 16
-python -m benchmarks.eval.benchmark_tts_seedtts --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice --port 8000 --no-ref-audio --voice Ryan \
-    --output-dir $OUT/qwen3_tts_customvoice_en --lang en --max-concurrency 16
-python -m benchmarks.eval.benchmark_tts_seedtts --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 --port 8000 \
-    --output-dir $OUT/fun_cosyvoice3_en --lang en --max-concurrency 16
+trap 'kill $SERVER 2>/dev/null || true' EXIT
+bench() {
+    NAME=$1
+    MODEL=$2
+    shift 2
+    sgl-omni serve --model-path $MODEL --port 8000 > $OUT/${NAME}_server.log 2>&1 &
+    SERVER=$!
+    until curl -sf http://127.0.0.1:8000/health > /dev/null; do
+        kill -0 $SERVER
+        sleep 5
+    done
+    python -m benchmarks run tts/seedtts-en \
+        --model $MODEL "$@" \
+        --output-dir $OUT/$NAME --concurrency 16
+    kill $SERVER
+    wait $SERVER || true
+    python -m benchmarks score $OUT/$NAME --metrics wer
+}
+bench qwen3_tts_base_en Qwen/Qwen3-TTS-12Hz-1.7B-Base --ref-format references
+bench moss_tts_en OpenMOSS-Team/MOSS-TTS-v1.5 --ref-format references --token-count auto
+bench qwen3_tts_customvoice_en Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice --no-ref-audio --voice Ryan
+bench fun_cosyvoice3_en FunAudioLLM/Fun-CosyVoice3-0.5B-2512
 EOF
 ```
 
-Each command starts and stops its own servers, so every run starts from a fresh server. To measure fewer models, delete the other commands from the script. Keep the order of the rest.
+Each `bench` line starts and stops its own TTS server, and `score` its own ASR server, so every run starts from a fresh server. `run` exits 1 when a request failed or was rejected, which stops the script. To measure fewer models, delete the other `bench` lines from the script. Keep the order of the rest.
 
 ### Run one measurement
 
@@ -354,13 +370,13 @@ A run is complete only when the summary prints `complete` for it. That means, fo
 
 Also check that `finish_reason_observed` equals `completed_requests`. If it is lower, `max_token_hits` undercounts.
 
-If a command exits with an error, or a run is `INCOMPLETE`, do not use that measurement. Start it again under a new `NAME`. Do not swap in a single rerun. Read `server_logs/tts_server.log` and `server_logs/asr_server.log` in the model's output directory for the cause.
+If a command exits with an error, or a run is `INCOMPLETE`, do not use that measurement. Start it again under a new `NAME`. Do not swap in a single rerun. Read `<name>_server.log` in the run directory and `asr_server.log` in the model's output directory for the cause.
 
 ## Measuring Accurately
 
 **Fixed GPU and CPUs.** Use the same GPU, CPU set, image and model revisions for every number you compare. The container pins the CPUs with `--cpuset-cpus` and the memory node with `--cpuset-mems`. Run `nvidia-smi` on the host, not in the container, to check that no other process uses the GPU. A container sees only its own processes.
 
-**Fresh server per run.** Each command starts its own TTS server and Qwen3-ASR server, so no state carries over between runs. `--repeats` with `--generate-only` measures several passes on one server. Those passes share a warm server, so they are not independent runs.
+**Fresh server per run.** Each `bench` line starts its own TTS server and `score` its own Qwen3-ASR server, so no state carries over between runs. `--repeats` measures several passes on one server. Those passes share a warm server, so they are not independent runs.
 
 **Warmup.** The 16 warmup requests run at full concurrency before timing starts. Cold work on the first batches then does not land in the scored window. Keep the default. `--warmup 0` moves that work into the scored numbers.
 
@@ -383,32 +399,33 @@ Real traffic mixes streaming and non streaming requests, and some scheduler prob
 Each load runs this timeline:
 
 1. Warmup. Every client sends one request with the first sample of its class. It stays out of the results and `generated.json`, its audio is saved under the plain row id and not scored, and a failed warmup request stops the run. `--warmup 0` skips it.
-2. Settle. All clients start together and run for `--mixture-settle-s` seconds (default 10). Requests that finish in this time are recorded but not counted.
-3. Window. The next `--mixture-duration-s` seconds (default 120) are measured.
+2. Settle. All clients start together and run for `--mixture-settle` seconds (default 10). Requests that finish in this time are recorded but not counted.
+3. Window. The next `--duration` seconds (default 120) are measured.
 4. Drain. Clients stop sending when the window ends and the requests in flight finish. They are recorded but not counted.
 
 A summary counts the requests whose response completed inside the window, and every throughput divides by the window length. Both classes walk the sample pool that `--max-samples` and `--sample-offset` select, in dataset order, non streaming from the first row and streaming from the middle row, and start over at the end. Request ids get a `#n<k>` or `#s<k>` suffix, so every saved WAV and `generated.json` entry is unique.
 
-One load writes to `--output-dir` and then scores WER on every request in `generated.json`, as a normal run does:
+With the TTS server running on port 8000, started as in the smoke test, one load writes to `ns48_s16` under `--output-dir`, and `score` then rates WER on every request in its `generated.json`, as for a normal run:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 --port 8000 --lang en \
+python -m benchmarks run tts/seedtts-en \
+    --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
     --mixture 48+16 --output-dir /work/results/mix/cosyvoice3_48_16
+python -m benchmarks score /work/results/mix/cosyvoice3_48_16 --metrics wer
 ```
 
-Several loads, or `--repeats` above 1, need `--generate-only`. The loads run in the given order on one server. Each point goes to `ns<NS>_s<S>`, or `ns<NS>_s<S>_r<k>` with repeats, and `mixture_sweep.json` holds the mean, min, max and count of the main fields of each class across repeats, and every repeat's full summaries under `per_repeat`:
+Several loads, and `--repeats` above 1, run the same way. The loads run in the given order on one server. Each point goes to `ns<NS>_s<S>`, or `ns<NS>_s<S>_r<k>` with repeats, and `mixture_sweep.json` holds the mean, min, max and count of the main fields of each class across repeats, and every repeat's full summaries under `per_repeat`:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 --port 8000 --lang en \
-    --mixture 48+16,16+16,48+0,0+16,0+48 --generate-only --fingerprint --seed 1234 \
+python -m benchmarks run tts/seedtts-en \
+    --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
+    --mixture 48+16,16+16,48+0,0+16,0+48 --fingerprint --seed 1234 \
     --output-dir /work/results/mix/cosyvoice3_sweep
 ```
 
-For a smoke test, add `--mixture-duration-s 20 --mixture-settle-s 2 --max-samples 32`. Its numbers are not comparable with full runs.
+For a smoke test, add `--duration 20 --mixture-settle 2 --max-samples 32`. Its numbers are not comparable with full runs.
 
-`--mixture` cannot be combined with `--concurrency` or `--max-concurrency`, `--concurrencies`, `--stream`, `--request-rate`, `--arrival-seed`, `--sustained-overshoot`, `--subtalker-dosample-ratio`, `--inline-ref-audio`, `--server-pid`, a `--warmup` other than 0, or the `--transcribe-only`, `--similarity-only` and `--utmos-only` phases. Run those phases later without `--mixture` on the output directory of one load, or on each point directory of a sweep. `wer_results.json` then still records the run as a mixture, and speaker similarity scores each repeated row against the reference audio of its dataset row. `--response-format` applies to the non streaming class, and the streaming class always reads raw PCM. A load above `--max-running-requests` plus `--max-queued-requests` needs `--warmup 0`, because the warmup sends one request per client at once and the server rejects the excess. Such a load still fails if the server rejects a request during the run. The AuK profile sets a concurrency and a warmup, so AuK cannot run `--mixture`.
+`--mixture` cannot be combined with `--concurrency`, `--stream`, `--request-rate`, `--arrival-seed`, `--subtalker-dosample-ratio`, `--inline-ref-audio`, `--server-pid`, or a `--warmup` other than 0. Score afterwards with `python -m benchmarks score` on the run's output directory, which rates every load in it. `wer_results.json` then still records the run as a mixture, and speaker similarity scores each repeated row against the reference audio of its dataset row. `--response-format` applies to the non streaming class, and the streaming class always reads raw PCM. A load above `--max-running-requests` plus `--max-queued-requests` needs `--warmup 0`, because the warmup sends one request per client at once and the server rejects the excess. Such a load still fails if the server rejects a request during the run. The AuK profile sets a concurrency and a warmup, so AuK cannot run `--mixture`.
 
 ### Mixture Fields
 
@@ -428,7 +445,7 @@ For a smoke test, add `--mixture-duration-s 20 --mixture-settle-s 2 --max-sample
 
 Each class summary has the fields of a normal `summary`, computed over that class only. A class that completes nothing inside the window reports `throughput_qps` and `audio_throughput_s_per_s` of 0, so starved streams read as the worst value and not as a missing one. The latency fields of the combined `summary` mix both classes, and its first audio fields come from the streams only, so read them per class. A class with no clients has no entry in `summary_by_class`. `per_request` lists every request after warmup with `request_class`, plus `sent_at_s` and `finished_at_s` in seconds from the window start, so a request is in the window when `0 <= finished_at_s <= mixture.duration_s`. A failed request stops its client for the rest of the load. Failures outside the window are in `mixture.outside_window_failed_requests`, and the `failed_requests` of a `mixture_sweep.json` row counts both.
 
-A load is complete when `summary.failed_requests` and every `mixture.outside_window_failed_requests` entry are 0. Otherwise the command saves the results, skips WER and exits with an error, so a class whose clients all failed cannot pass for starved streams. `--transcribe-only` on that output directory still scores it. Also check that `finish_reason_observed` equals `completed_requests` in each class. If it is lower, `max_token_hits` undercounts, which is always the case for streams with `--no-collect-stream-outcomes`.
+A load is complete when `summary.failed_requests` and every `mixture.outside_window_failed_requests` entry are 0. Otherwise the command saves the results and exits with an error, so a class whose clients all failed cannot pass for starved streams. `python -m benchmarks score` on that output directory still scores it. Also check that `finish_reason_observed` equals `completed_requests` in each class. If it is lower, `max_token_hits` undercounts, which is always the case for streams with `--no-collect-stream-outcomes`.
 
 In `mixture_sweep.json`, `config` describes the whole sweep: `mixture` lists the loads, the settle and the window, and `concurrency` and `warmup` are null (`warmup` is 0 with `--warmup 0`) because they change with the load. Each point's `speed_results.json` records its own. A mixture row gets `normalized_work` when the sweep also ran an `N+0` and a `0+M` load that completed work. It is the non streaming audio throughput divided by the highest `N+0` audio throughput, plus the streaming audio throughput divided by the highest `0+M` one. Streaming audio costs more vocoder time per second, so a change that moves work to the streams can lower total audio while normalized work stays the same (#3668).
 
