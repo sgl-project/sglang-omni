@@ -414,6 +414,7 @@ async def test_mp_runner_stop_cleans_runtime_dir(
             session_graph=None,
             max_output_lead_ms=None,
             tentative_barge_in_sources_resolver=None,
+            replica_binding="round_robin",
         ) -> None:
             del (
                 abort_endpoint,
@@ -427,6 +428,7 @@ async def test_mp_runner_stop_cleans_runtime_dir(
                 session_graph,
                 max_output_lead_ms,
                 tentative_barge_in_sources_resolver,
+                replica_binding,
             )
             self.max_total_backlog_bytes = max_total_backlog_bytes
             self.control_plane = SimpleNamespace(
