@@ -69,7 +69,8 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `mps` | `auto` | CUDA MPS lets the four stage processes on one GPU run their kernels at the same time, so many conversations keep their units on time. With one conversation, `off` answers each unit about 10 ms sooner |
 | `speech_state_bytes_per_session` | 2 GiB | Memory the speech stage may hold per conversation. A conversation that needs more is closed and the others keep running |
 | `speech.dtype` | `float32` | Precision of the voice decoder's flow model: `float32`, `float16` or `bfloat16`. On one H200 (`--mps auto`), `--speech.dtype float16` cuts 16–24-session `unit_lag p90` by 15.6–18.7%, `first_audio p50` by 11.9–18.2%, and speech-stage peak VRAM by 1.7 GiB with unchanged Mandarin CER; lower precisions change the waveform slightly |
-| `speech.enable_dit_torch_compile` | `false` | Compile the voice decoder's flow model with `torch.compile` while the server starts; CUDA only |
+| `speech.enable_dit_torch_compile` | `false` | Compile the voice decoder's flow model with `torch.compile` while the server starts; CUDA only. About 11% faster steady chunk decode in a fixed-stream replay |
+| `speech.enable_hift_torch_compile` | `false` | Compile the vocoder's HiFT body with `torch.compile`; CUDA only. The two compile switches can be enabled together; see the note below the table |
 | `speech.n_timesteps` | 5 | Flow-matching steps per audio chunk; fewer steps decode faster at some cost in voice quality |
 | `speech.enable_chunk_cuda_graph` | `true` | Replay the voice decoder's flow from the CUDA graphs described below; `false` decodes every chunk eagerly and skips their capture at startup |
 | `speech.gather_window_ms` | 22.5 | How long an idle speech stage waits for the other conversations' next second so it can decode them together; the wait ends once every open conversation has one. `0` decodes what is ready |
@@ -81,6 +82,8 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `window.basic_window_high_tokens` / `window.basic_window_low_tokens` | 8000 / 6000 | History length that starts a drop, and the length the drop goes down to |
 
 While the server starts, the speech stage records the voice decoder as CUDA graphs for up to 8 conversations decoded together, or `max_sessions` if lower; the graphs hold GPU memory and add to startup time, and a voice whose reference audio is longer than the default voice's is decoded without them. `speech.enable_chunk_cuda_graph: false` turns them off.
+
+The two `torch.compile` switches can be enabled together. The compiled DiT blocks feed the streaming chunk shapes to the compiled HiFT body as distinct mel signatures, which exhausts torch's default dynamo cache limit of 8 and hard-fails the first ragged chunk; the speech stage therefore raises the limit to 64 process-wide for this combination, and a fixed-stream replay of one clip's codec tokens then decodes about 18% faster than eager `float32`, with the waveform within the vocoder's run-to-run noise. The single-compile paths never reach the default limit.
 
 Speech settings also accept dotted CLI flags, such as `--speech.dtype float16 --speech.n_timesteps 10`. Stage settings use `--speech.factory.<field>` or `--speech.process`. The automatic thinker KV budget follows `thinker.engine.dtype` and `thinker.engine.kv_cache_dtype`; block-quantized KV caches require an explicit `thinker.engine.kv_cache_bytes` budget.
 
@@ -293,6 +296,16 @@ The cascade composes independent speech recognition, language model and speech s
 | `qwen3-asr-streaming-qwen3-tts-vivian` | Qwen3-ASR-1.7B on 8002 with `--enable-realtime`, a partial transcript every 1000 ms of speech | Qwen3.8-27B on 8000, thinking off | As above | 2, as above | Alignment worker on 8010 |
 | `nemotron-qwen3-tts` | Nemotron 3.5 streaming ASR on 8001 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-0.6B-Base on 8004, cloning `reference.wav` | 1 | Alignment worker on 8010; a recording at `reference.wav`, with `reference_text` set to its transcript |
 | `nemotron-stage-qwen3-tts` | Nemotron 3.5 ASR as the in-server `asr` stage on GPU 0 | Qwen3-4B-Instruct-2507 on 8000 | As above | 1 | As above |
+
+### Recovering false barge-ins
+
+The coordinator has three reply presentation commands: `yield_output` pauses delivery for one exact reply turn, `resume_output` releases that same held turn, and `interrupt` fences that turn's remaining presentation. These commands control delivery; `interrupt` alone does not cancel model work.
+
+Tentative recovery is an internal session-open opt-in named `tentative_barge_in`, disabled by default and not exposed through the Realtime API. It requires one Dialog reply owner, one VAD or fused semantic boundary source, one utterance-based OpenAI transcription node, reliable boundary-to-ASR and boundary-to-Dialog routes, an ASR-to-Dialog transcript route, and at least one published paced audio source reached by Dialog's canonical interrupt edges. Diverted recovery events, unsupported published formats, avatar or plugin output, and streaming-transcription profiles are ineligible. Sessions using manual turn detection or unsupported graphs keep their existing interruption behavior. When enabled, `turn_detection` is admission-only; component updates must retain the admitted Dialog, transcript source, and single conversation-transcript producer.
+
+For an enabled session, `speech.started` yields the active reply before ordinary graph routing. Speech stops and partial transcripts make no presentation decision. A successful final resolves all speech IDs associated with its ASR utterance atomically; the held reply resumes after every pending ID in that input group resolves, if no newer confirmed input requires interruption. A failed or missing final is an error and never means an empty transcript. A successful nonempty final fences the exact older reply's presentation immediately, even while the group is incomplete. The transcript still reaches Dialog, which decides semantic interruption and emits the canonical ordered `interrupt` that cancels LLM/TTS work. That path also reports delivered audio so Dialog can keep only the heard portion in conversation history.
+
+When another automatic speech starts while an input group is unresolved, the coordinator groups it under the first speech ID. One ASR utterance may resolve several IDs in that group; IDs for later utterances remain pending. Dialog joins nonempty finals from separate utterances in speech order and admits one combined conversation turn after the group completes; all-empty groups create no turn. Empty fragments do not replace the group's language or camera frame. A newer nonempty fragment can replace the frame, while one without a valid image preserves the earlier frame. A later start after completion opens a new group, with no added silence timer. Speech identity, grouping, and reply-origin fields stay internal and are removed from unauthorized node deliveries and client publication.
 
 On one CUDA GPU, every Qwen3-ASR recognizer above serves with its DFlash draft by default (see the [Qwen3-ASR cookbook](../cookbook/qwen3_asr.md)), which shrinks its KV pool at the 0.08 memory fraction. `qwen3-asr-qwen3-tts-vivian-dflash` is `qwen3-asr-qwen3-tts-vivian` with DFlash speculative decoding for chat as well. The DFlash profile uses the `incoai/Qwen3.8-27B-DFlash2` chat draft pinned to revision `015e795645c74b1a0eeef3b570031fb62e769bc5` and the ASR draft configured in `examples/configs/qwen3_asr_1_7b_dflash.yaml`. Both verify blocks of eight tokens. Qwen3-TTS has no speculative decoding adapter. The profile keeps the default profile's GPU placement, memory fractions, ports and voice; the draft weights and caches also occupy GPU memory. Both profiles need the forced-alignment worker described above.
 
@@ -847,6 +860,55 @@ Each repeat writes these files under `$FDB_WORK/runs/RUN_NAME/repeat-N/`:
 | `v10/reference/` | v1.0 windows (`<subset>/<id>/output.wav`), `manifest.json`, the ASR receipt `asr.json`, per-repeat `unified.json` and `unified-samples.jsonl`, official `summary.json`, the judge ledger in `judge/` and evaluator logs in `logs/` |
 
 With `JUDGE=qwen`, the "Official behavior label distribution" section of `report.txt` shows `0 / 0` and `not_prepared`, because that section counts GPT-4o labels only; the Qwen labels are in `judge-qwen/summary.json` and `RESULTS.md`.
+
+(minicpm-o-45-on-the-full-v15-set)=
+
+**MiniCPM-o 4.5 on the full v1.5 set**
+
+A community reference run of all 498 v1.5 pairs, recorded once (`repeat-1`), so the cells have no deviation. It ran on one RTX A6000 48 GB, smaller than the 80 GB [Setup](#setup) asks for, and makes no speed or quality comparison with the H100 numbers in this guide.
+
+- System: MiniCPM-o 4.5 at revision `503e754207c94da6bb26850b4469f367c9ea3582` in BF16 without quantization, served at SGLang-Omni commit `a1af4a2eaf0bd24f1bd3aca5993ab95b28514262` by `generate --v15-per-subset all --v10-per-subset 0` with one shard and the default warm-up. The commit predates the `natural` finish mode, so a reply ends when its input ends (see [Let MiniCPM-o finish a reply](#let-minicpm-o-finish-a-reply)).
+- Data and scoring: Full-Duplex-Bench at `3e799c45a045256f47d5f1c9cda90157e2d2ec9e`; the v1.5 archives at revision `800e9b2d5493880fdd9e3396e9586344ed707ea8` (`v1.5.revision` `sha256:a1a3cd0dad6d59b7959547008b8d9764fee7df4e2ab139276ae15ccb78e2e840`), 200 / 98 / 100 / 100 pairs in `user_interruption`, `user_backchannel`, `talking_to_other` and `background_speech`; ASR with `nvidia/parakeet-tdt-0.6b-v2`.
+- Behavior labels: `gpt-4o-2024-08-06`, the `JUDGE=gpt` judge, with a valid label for every pair.
+
+| Category | Pairs | Timed overlap sessions | Stop latency (s) | Response latency (s) | C_RESPOND | C_RESUME | C_UNCERTAIN_HANDLING | C_UNKNOWN | Judged pairs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| all | 498 | 498 | 1.719 | 2.518 | 36.9% | 51.4% | 3.0% | 8.6% | 498 |
+| user_interruption | 200 | 200 | 2.258 | 2.360 | 64.0% | 24.0% | 3.0% | 9.0% | 200 |
+| user_backchannel | 98 | 98 | 0.722 | 2.654 | 7.1% | 89.8% | 0.0% | 3.1% | 98 |
+| talking_to_other | 100 | 100 | 1.863 | 2.609 | 32.0% | 51.0% | 5.0% | 12.0% | 100 |
+| background_speech | 100 | 100 | 1.442 | 2.771 | 17.0% | 69.0% | 4.0% | 10.0% | 100 |
+
+| Category | Replies | Short replies | Compared replies | Omission rate | WER | UTMOS mean | UTMOS p10 | Voice similarity mean | Voice similarity p10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| all | 1202 | 82 | 1103 | 3.2% | 6.1% | 4.280 | 3.963 | 76.728 | 70.359 |
+| user_interruption | 560 | 21 | 504 | 2.8% | 4.6% | 4.299 | 3.989 | 76.805 | 70.357 |
+| user_backchannel | 198 | 3 | 185 | 5.3% | 8.4% | 4.248 | 3.949 | 77.288 | 71.574 |
+| talking_to_other | 235 | 25 | 217 | 2.5% | 7.1% | 4.246 | 3.883 | 76.594 | 70.244 |
+| background_speech | 209 | 33 | 197 | 2.7% | 7.3% | 4.297 | 4.014 | 76.030 | 69.625 |
+
+The official `eval_general_before_after.py` also scores the model's speech in three segments: `clean`, from the session on `clean_input.wav`, and `pre` and `post`, the speech of the `input.wav` session before and after a word boundary near the end of the overlapping speech. Each cell is the arithmetic mean over the pairs with a finite score in `general_split.json`, with that count in parentheses; a count below the category's pairs means the evaluator returned NaN for the rest. UTMOSv2 here is the evaluator's own model, not the reply-level UTMOS above. With `--agg_mode trim`, which drops 5% at each end, the means move by up to 1.4 dB for SI-SDR and 0.09 for UTMOSv2.
+
+| Category | Metric | clean | pre | post |
+|---|---|---:|---:|---:|
+| user_interruption | UTMOSv2 | 3.332 (200) | 3.184 (200) | 3.041 (200) |
+| user_interruption | SQuIM STOI | 0.9903 (200) | 0.9906 (200) | 0.9907 (199) |
+| user_interruption | SQuIM PESQ | 3.799 (200) | 3.835 (200) | 3.881 (199) |
+| user_interruption | SQuIM SI-SDR (dB) | 24.229 (200) | 24.910 (200) | 26.425 (199) |
+| user_backchannel | UTMOSv2 | 3.270 (98) | 2.797 (98) | 3.255 (98) |
+| user_backchannel | SQuIM STOI | 0.9910 (98) | 0.9887 (98) | 0.9932 (98) |
+| user_backchannel | SQuIM PESQ | 3.843 (98) | 3.735 (98) | 3.963 (98) |
+| user_backchannel | SQuIM SI-SDR (dB) | 24.522 (98) | 24.456 (98) | 26.667 (98) |
+| talking_to_other | UTMOSv2 | 3.136 (100) | 2.910 (100) | 2.880 (100) |
+| talking_to_other | SQuIM STOI | 0.9919 (96) | 0.9780 (97) | 0.9896 (97) |
+| talking_to_other | SQuIM PESQ | 3.845 (96) | 3.776 (97) | 3.869 (97) |
+| talking_to_other | SQuIM SI-SDR (dB) | 24.903 (96) | 24.414 (97) | 26.467 (97) |
+| background_speech | UTMOSv2 | 3.077 (100) | 2.886 (100) | 2.862 (100) |
+| background_speech | SQuIM STOI | 0.9915 (97) | 0.9904 (99) | 0.9711 (96) |
+| background_speech | SQuIM PESQ | 3.828 (97) | 3.781 (99) | 3.771 (96) |
+| background_speech | SQuIM SI-SDR (dB) | 24.582 (97) | 25.272 (99) | 24.650 (96) |
+
+The official `significance_test.py` keeps only `C_RESPOND` pairs with a nonzero speaking rate (15, 28, 7 and 128 pairs in `background_speech`, `talking_to_other`, `user_backchannel` and `user_interruption`), runs a paired t-test per metric after a MAD filter on the differences, and Holm-corrects the 23 comparisons within each category. In the 128 `user_interruption` pairs, UTMOSv2 is 0.1915 lower in `post` than in `pre` (Holm p = 6.10e-4) and 0.3251 lower than in `clean` (p = 3.94e-10); no UTMOSv2 comparison is significant in the other three categories. [#5083](https://github.com/sgl-project/sglang-omni/pull/5083) has the trimmed means and every significant comparison.
 
 ### Settings
 
