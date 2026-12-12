@@ -142,7 +142,7 @@ func (r *run) hearPiece(stable string) {
 	}
 	r.head.hearFinal(stable)
 	e := r.earlyCleanup()
-	if r.head.enabled.Load() && asr.Duration(r.pcm.bytes(), asr.SampleRate) < r.clean().turnsAfter {
+	if r.head.enabled.Load() && pcmDuration(r.pcm.size()) < r.clean().turnsAfter {
 		// Not yet long: the whole text goes in one request, which knows
 		// what is said later, unless the recording goes on long enough.
 		e.hold(stable)
