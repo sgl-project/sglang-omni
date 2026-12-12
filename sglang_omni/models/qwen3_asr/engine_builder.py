@@ -592,6 +592,8 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             # NPU DFlash verification uses argmax and cannot preserve sampling.
             greedy_only=self.uses_torch_mps()
             or (current_platform.is_npu() and self.draft_checkpoint is not None),
+            # The Torch MPS runner takes one audio item per request.
+            split_refresh_windows=not self.uses_torch_mps(),
         )
 
     def make_abort_callback(self) -> Callable[[str], None] | None:
