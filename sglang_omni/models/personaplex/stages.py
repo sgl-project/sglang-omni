@@ -234,17 +234,14 @@ def create_session_mimi_encode_executor(
     model_path: str,
     *,
     max_open_sessions: int,
-    max_concurrency: int = 1,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
-    """Each session encodes on its own streaming state; max_concurrency sessions'
-    units encode at once."""
+    """Every open session holds an encode slot, and one step encodes every ready session whose unit has as many samples."""
     codec, device = load_codec(model_path, device=device, gpu_id=gpu_id, mode="encode")
     return SessionScheduler(
-        MimiEncodeHooks(codec, device),
+        MimiEncodeHooks(codec, device, num_slots=max_open_sessions),
         max_open_sessions=max_open_sessions,
-        max_concurrency=max_concurrency,
     )
 
 

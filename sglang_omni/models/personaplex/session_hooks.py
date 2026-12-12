@@ -16,7 +16,7 @@ from sglang_omni.models.personaplex.architecture import (
     SAMPLES_PER_FRAME,
     SILENCE_CODES,
 )
-from sglang_omni.models.personaplex.components.mimi import MimiCodec, MimiEncodeState
+from sglang_omni.models.personaplex.components.mimi import MimiCodec
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.timeline import no_codes
@@ -105,54 +105,81 @@ class PreprocessingHooks(SessionHooks):
         self.states.pop(session_identity, None)
 
 
-class MimiEncodeHooks(SessionHooks):
-    """Encodes each unit with the session's streaming encoder state."""
+class MimiEncodeHooks(BatchedSessionHooks):
+    """Encodes the ready sessions' units together, one batch per unit width, each session on its own row of one streaming encoder state."""
 
-    def __init__(self, codec: MimiCodec, device: torch.device) -> None:
+    def __init__(
+        self, codec: MimiCodec, device: torch.device, *, num_slots: int
+    ) -> None:
         self.codec = codec
         self.device = device
-        self.states: dict[SessionIdentity, MimiEncodeState] = {}
+        self.num_slots = num_slots
+        self.encode_state = codec.init_encode_state(batch_size=num_slots)
+        self.free_slots = list(reversed(range(num_slots)))
+        self.slots: dict[SessionIdentity, int] = {}
 
     @torch.inference_mode()
     def warm_up_serving_thread(self) -> None:
-        """Encode a unit of silence on a throwaway state, so the codec's first use
-        on the serving thread happens before the first session."""
-        self.codec.encode_step(
-            torch.zeros(1, 1, SAMPLES_PER_FRAME, device=self.device),
-            self.codec.init_encode_state(batch_size=1),
-        )
+        """Encode a unit of silence at every batch size, so each convolution shape first runs on the serving thread before the first session."""
+        # Note (0xjeffro): cuDNN plans are per thread and per shape, and each batch size is a new shape; open zeroes a row before a session uses it. Largest batch first, so each smaller batch fits in the memory the larger ones left cached instead of caching a new block per size.
+        for batch_size in range(self.num_slots, 0, -1):
+            self.encode_rows(
+                torch.zeros(batch_size, 1, SAMPLES_PER_FRAME, device=self.device),
+                list(range(batch_size)),
+            )
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        self.states[session_identity] = self.codec.init_encode_state(batch_size=1)
+        # Note (0xjeffro): The stage opens at most as many sessions as it has slots.
+        slot_index = self.free_slots.pop()
+        self.encode_state.reset_row(slot_index)
+        self.slots[session_identity] = slot_index
 
     @torch.inference_mode()
-    def append(
-        self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
-    ) -> StagePayload:
-        state = PersonaPlexState.from_dict(payload.data)
-        if state.voice_waveform is not None:
-            state.voice_codes = encode_waveform(
-                self.codec, self.device, state.voice_waveform
-            )
-            state.voice_waveform = None
-        else:
-            pass
-        if is_empty_end_of_input(chunk):
-            state.user_codes = no_codes()
-        else:
-            codes = self.codec.encode_step(
-                state.waveform.to(device=self.device, dtype=torch.float32).view(
-                    1, 1, -1
-                ),
-                self.states[context.session_identity],
-            )
-            state.user_codes = codes[0].T.cpu()
-        state.waveform = None
-        payload.data = state.to_dict()
-        return payload
+    def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
+        states = [PersonaPlexState.from_dict(append.payload.data) for append in appends]
+        rows_by_width: dict[int, list[int]] = defaultdict(list)
+        for index, (append, state) in enumerate(zip(appends, states, strict=True)):
+            if state.voice_waveform is not None:
+                state.voice_codes = encode_waveform(
+                    self.codec, self.device, state.voice_waveform
+                )
+                state.voice_waveform = None
+            else:
+                pass
+            if is_empty_end_of_input(append.chunk):
+                state.user_codes = no_codes()
+            else:
+                rows_by_width[state.waveform.shape[-1]].append(index)
+        for indices in rows_by_width.values():
+            waveform_B1T = torch.stack(
+                [states[index].waveform for index in indices]
+            ).unsqueeze(1)
+            codes_BKF = self.encode_rows(
+                waveform_B1T.to(device=self.device, dtype=torch.float32),
+                [
+                    self.slots[appends[index].context.session_identity]
+                    for index in indices
+                ],
+            ).cpu()
+            for row, index in enumerate(indices):
+                states[index].user_codes = codes_BKF[row].T
+        for append, state in zip(appends, states, strict=True):
+            state.waveform = None
+            append.payload.data = state.to_dict()
+        return [append.payload for append in appends]
+
+    def encode_rows(
+        self, waveform_B1T: torch.Tensor, slot_indices: list[int]
+    ) -> torch.Tensor:
+        """Waveform [B, 1, T] for B distinct slots → codes [B, 8, T / 1920]; row i continues slot_indices[i]'s stream."""
+        rows = torch.tensor(slot_indices, dtype=torch.long, device=self.device)
+        selected = self.encode_state.select_rows(rows)
+        codes_BKF = self.codec.encode_step(waveform_B1T, selected)
+        self.encode_state.store_rows(rows, selected)
+        return codes_BKF
 
     def close(self, session_identity: SessionIdentity) -> None:
-        self.states.pop(session_identity)
+        self.free_slots.append(self.slots.pop(session_identity))
 
 
 @dataclass(kw_only=True)
