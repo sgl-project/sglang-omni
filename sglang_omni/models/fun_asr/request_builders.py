@@ -412,6 +412,18 @@ def make_fun_asr_scheduler_adapters(
         request_max_new_tokens = request_token_budget(
             params, audio_duration_s, max_new_tokens
         )
+        # The retained prefix is already transcribed, so a refresh only needs the rest of the context.
+        if (
+            streaming_prefix_token_ids
+            and context_length is not None
+            and params.get("max_new_tokens") is None
+            and context_length - len(input_ids) >= _MIN_GENERATION_TOKENS
+        ):
+            request_max_new_tokens = min(
+                request_max_new_tokens, context_length - len(input_ids)
+            )
+        else:
+            pass
         if (
             context_length is not None
             and len(input_ids) + request_max_new_tokens > context_length
