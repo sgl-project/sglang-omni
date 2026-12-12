@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Checkpoint-backed DIT/DAV and the non-streaming acoustic scheduler."""
+"""Checkpoint-backed DIT/DAV and the acoustic scheduler that streams the song."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from sglang_omni.models.minimax_music3.serial_offload import (
     get_coordinator,
     torch_memory_saver,
 )
+from sglang_omni.models.minimax_music3.streaming_resampler import StreamingResampler
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
@@ -34,7 +35,6 @@ from .constants import (
     AR_CHUNK_FRAMES,
     AR_CHUNK_HOP_FRAMES,
     AR_HIDDEN_SIZE,
-    DAV_SAMPLE_RATE,
     DEFAULT_DIT_CFG_SCALE,
     DEFAULT_DIT_STEPS,
     OUTPUT_SAMPLE_RATE,
@@ -56,12 +56,6 @@ def derive_seed(seed: int, *parts: object) -> int:
         digest.update(len(raw).to_bytes(4, "little"))
         digest.update(raw)
     return int.from_bytes(digest.digest(), "little") & ((1 << 63) - 1)
-
-
-def resample_waveform(waveform: Tensor) -> Tensor:
-    import torchaudio.functional as AF
-
-    return AF.resample(waveform.float(), DAV_SAMPLE_RATE, OUTPUT_SAMPLE_RATE)
 
 
 def positive_int(name: str, value: object) -> int:
@@ -438,7 +432,9 @@ class MiniMaxMusic3AcousticDecoder:
 @dataclass
 class AcousticStreamState:
     final_state: MiniMaxMusic3State | None = None
-    wave_chunks: list[Tensor] = field(default_factory=list)
+    resampler: StreamingResampler = field(default_factory=StreamingResampler)
+    audio_pieces: list[Tensor] = field(default_factory=list)
+    stream_audio: bool = False
     hidden_frames: int = 0
     last_latent: Tensor | None = None
     last_condition: Tensor | None = None
@@ -449,7 +445,7 @@ class AcousticStreamState:
 
 
 class MiniMaxMusic3AcousticScheduler(StreamingSimpleScheduler):
-    """Consumes internal hidden chunks while HTTP remains non-streaming."""
+    """Decode hidden chunks into song audio, streaming each settled piece on request."""
 
     def __init__(
         self,
@@ -512,6 +508,12 @@ class MiniMaxMusic3AcousticScheduler(StreamingSimpleScheduler):
         end_frame = int(metadata["end_frame"])
         seed = int(metadata["seed"])
         is_last = bool(metadata["is_final"])
+        stream_audio = metadata.get("stream_audio", False)
+        if not isinstance(stream_audio, bool):
+            raise ValueError("MiniMax Music 3 acoustic stream_audio must be a bool")
+        else:
+            pass
+        state.stream_audio = stream_audio
         if chunk_idx != state.next_chunk_idx or start_frame != state.next_start_frame:
             raise ValueError(
                 "MiniMax Music 3 acoustic chunks must be ordered: "
@@ -550,11 +552,36 @@ class MiniMaxMusic3AcousticScheduler(StreamingSimpleScheduler):
             ChunkWindow(chunk_idx, 0, int(hidden.shape[0]), chunk_idx == 0, is_last),
         )
         end = wave.shape[-1] - right_trim if right_trim else wave.shape[-1]
-        state.wave_chunks.append(wave[:, left_trim:end])
+        piece = state.resampler.push(wave[:, left_trim:end], final=is_last)
         state.hidden_frames += int(hidden.shape[0])
         state.next_chunk_idx += 1
         state.next_start_frame += AR_CHUNK_HOP_FRAMES
-        return []
+        if piece is None:
+            return []
+        else:
+            state.audio_pieces.append(piece)
+        if not state.stream_audio:
+            return []
+        else:
+            pass
+        data: dict[str, bytes | list[int] | str | int | bool] = dict(
+            audio_waveform_payload(
+                piece,
+                sample_rate=OUTPUT_SAMPLE_RATE,
+                modality="audio",
+                source_hint="MiniMax Music 3",
+                keep_channels=True,
+            )
+        )
+        data["keep_audio_channels"] = True
+        return [
+            OutgoingMessage(
+                request_id=request_id,
+                type="stream",
+                data=data,
+                metadata={"modality": "audio"},
+            )
+        ]
 
     def on_stream_done(self, request_id: str) -> list[OutgoingMessage]:
         state = self.stream_states.get(request_id)
@@ -562,26 +589,28 @@ class MiniMaxMusic3AcousticScheduler(StreamingSimpleScheduler):
             raise ValueError("MiniMax Music 3 stream completed without final payload")
         else:
             pass
-        if not state.wave_chunks:
+        if not state.audio_pieces:
             raise ValueError(
                 "MiniMax Music 3 stream completed without decoded audio chunks"
             )
         else:
             pass
-        waveform_44k = torch.cat(state.wave_chunks, dim=1)
-        waveform_32k = resample_waveform(waveform_44k)
+        output_samples = state.resampler.output_samples
         final_state = state.final_state
-        payload_data: dict[
-            str, bytes | list[int] | str | int | dict[str, int | float]
-        ] = dict(
-            audio_waveform_payload(
-                waveform_32k,
-                sample_rate=OUTPUT_SAMPLE_RATE,
-                modality="audio",
-                source_hint="MiniMax Music 3",
-                keep_channels=True,
+        payload_data: dict[str, bytes | list[int] | str | int | dict[str, int | float]]
+        if state.stream_audio:
+            # note (ruiling): the client already holds every piece; the result only closes the stream.
+            payload_data = {"modality": "audio", "sample_rate": OUTPUT_SAMPLE_RATE}
+        else:
+            payload_data = dict(
+                audio_waveform_payload(
+                    torch.cat(state.audio_pieces, dim=1),
+                    sample_rate=OUTPUT_SAMPLE_RATE,
+                    modality="audio",
+                    source_hint="MiniMax Music 3",
+                    keep_channels=True,
+                )
             )
-        )
         usage = build_usage(final_state)
         if usage is not None:
             payload_data["usage"] = usage
@@ -589,7 +618,7 @@ class MiniMaxMusic3AcousticScheduler(StreamingSimpleScheduler):
             pass
         payload_data["finish_reason"] = final_state.finish_reason or "stop"
         logger.info(
-            f"MiniMax Music 3 acoustic done request={request_id} hidden_frames={state.hidden_frames} samples={waveform_44k.shape[-1]}->{waveform_32k.shape[-1]} duration={waveform_32k.shape[-1] / OUTPUT_SAMPLE_RATE:.2f}s sample_rate={OUTPUT_SAMPLE_RATE} finish_reason={payload_data['finish_reason']} elapsed={time.perf_counter() - state.started_at:.1f}s"
+            f"MiniMax Music 3 acoustic done request={request_id} hidden_frames={state.hidden_frames} samples={state.resampler.input_samples}->{output_samples} duration={output_samples / OUTPUT_SAMPLE_RATE:.2f}s sample_rate={OUTPUT_SAMPLE_RATE} streamed={state.stream_audio} pieces={len(state.audio_pieces)} finish_reason={payload_data['finish_reason']} elapsed={time.perf_counter() - state.started_at:.1f}s"
         )
         return [
             OutgoingMessage(
@@ -615,7 +644,8 @@ class MiniMaxMusic3AcousticScheduler(StreamingSimpleScheduler):
         state = self.stream_states.pop(request_id, None)
         if state is not None:
             state.abort_event.set()
-            state.wave_chunks.clear()
+            state.audio_pieces.clear()
+            state.resampler = StreamingResampler()
             state.final_state = None
             state.last_latent = None
             state.last_condition = None
@@ -632,6 +662,6 @@ class MiniMaxMusic3AcousticScheduler(StreamingSimpleScheduler):
 __all__ = [
     "MiniMaxMusic3AcousticDecoder",
     "MiniMaxMusic3AcousticScheduler",
-    "resample_waveform",
+    "StreamingResampler",
     "resolve_acoustic_dtype",
 ]

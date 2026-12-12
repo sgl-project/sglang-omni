@@ -1,0 +1,695 @@
+{
+  "cases": [
+    {
+      "name": "full_wav_40_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 40,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_40_250"
+    },
+    {
+      "name": "full_wav_41_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 41,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_41_250"
+    },
+    {
+      "name": "stream_wav_40_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 40,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": true
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_40_250"
+    },
+    {
+      "name": "stream_wav_41_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 41,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": true
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_41_250"
+    },
+    {
+      "name": "full_pcm_40_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 40,
+        "max_new_tokens": 250,
+        "response_format": "pcm",
+        "stream": false
+      },
+      "audio_format": "pcm",
+      "sample_rate_hz": 32000,
+      "channels": 1,
+      "max_duration_seconds": 10,
+      "parity_group": "pcm_40_250"
+    },
+    {
+      "name": "full_pcm_41_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 41,
+        "max_new_tokens": 250,
+        "response_format": "pcm",
+        "stream": false
+      },
+      "audio_format": "pcm",
+      "sample_rate_hz": 32000,
+      "channels": 1,
+      "max_duration_seconds": 10,
+      "parity_group": "pcm_41_250"
+    },
+    {
+      "name": "stream_pcm_40_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 40,
+        "max_new_tokens": 250,
+        "response_format": "pcm",
+        "stream": true
+      },
+      "audio_format": "pcm",
+      "sample_rate_hz": 32000,
+      "channels": 1,
+      "max_duration_seconds": 10,
+      "parity_group": "pcm_40_250"
+    },
+    {
+      "name": "stream_pcm_41_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 41,
+        "max_new_tokens": 250,
+        "response_format": "pcm",
+        "stream": true
+      },
+      "audio_format": "pcm",
+      "sample_rate_hz": 32000,
+      "channels": 1,
+      "max_duration_seconds": 10,
+      "parity_group": "pcm_41_250"
+    },
+    {
+      "name": "full_wav_40_750",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 40,
+        "max_new_tokens": 750,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 30,
+      "parity_group": "wav_40_750"
+    },
+    {
+      "name": "full_wav_41_750",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 41,
+        "max_new_tokens": 750,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 30,
+      "parity_group": "wav_41_750"
+    },
+    {
+      "name": "stream_wav_40_750",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 40,
+        "max_new_tokens": 750,
+        "response_format": "wav",
+        "stream": true
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 30,
+      "parity_group": "wav_40_750"
+    },
+    {
+      "name": "stream_wav_41_750",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 41,
+        "max_new_tokens": 750,
+        "response_format": "wav",
+        "stream": true
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 30,
+      "parity_group": "wav_41_750"
+    },
+    {
+      "name": "full_pcm_40_750",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 40,
+        "max_new_tokens": 750,
+        "response_format": "pcm",
+        "stream": false
+      },
+      "audio_format": "pcm",
+      "sample_rate_hz": 32000,
+      "channels": 1,
+      "max_duration_seconds": 30,
+      "parity_group": "pcm_40_750"
+    },
+    {
+      "name": "full_pcm_41_750",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 41,
+        "max_new_tokens": 750,
+        "response_format": "pcm",
+        "stream": false
+      },
+      "audio_format": "pcm",
+      "sample_rate_hz": 32000,
+      "channels": 1,
+      "max_duration_seconds": 30,
+      "parity_group": "pcm_41_750"
+    },
+    {
+      "name": "stream_pcm_40_750",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 40,
+        "max_new_tokens": 750,
+        "response_format": "pcm",
+        "stream": true
+      },
+      "audio_format": "pcm",
+      "sample_rate_hz": 32000,
+      "channels": 1,
+      "max_duration_seconds": 30,
+      "parity_group": "pcm_40_750"
+    },
+    {
+      "name": "stream_pcm_41_750",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 41,
+        "max_new_tokens": 750,
+        "response_format": "pcm",
+        "stream": true
+      },
+      "audio_format": "pcm",
+      "sample_rate_hz": 32000,
+      "channels": 1,
+      "max_duration_seconds": 30,
+      "parity_group": "pcm_41_750"
+    },
+    {
+      "name": "full_wav_100_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 100,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_100_250"
+    },
+    {
+      "name": "full_wav_101_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 101,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_101_250"
+    },
+    {
+      "name": "full_wav_102_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 102,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_102_250"
+    },
+    {
+      "name": "full_wav_103_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 103,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_103_250"
+    },
+    {
+      "name": "full_wav_104_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 104,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_104_250"
+    },
+    {
+      "name": "full_wav_105_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 105,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_105_250"
+    },
+    {
+      "name": "full_wav_106_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 106,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_106_250"
+    },
+    {
+      "name": "full_wav_107_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 107,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_107_250"
+    },
+    {
+      "name": "full_wav_60_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 60,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_60_250"
+    },
+    {
+      "name": "full_wav_61_750",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 61,
+        "max_new_tokens": 750,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 30,
+      "parity_group": "wav_61_750"
+    },
+    {
+      "name": "full_wav_62_1500",
+      "payload": {
+        "input": "[Verse]\nOne small light\n[Chorus]\nGoodnight",
+        "instructions": "A short gentle lullaby on solo piano",
+        "seed": 62,
+        "max_new_tokens": 1500,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 60,
+      "parity_group": "wav_62_1500"
+    },
+    {
+      "name": "full_wav_63_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 63,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_63_250"
+    },
+    {
+      "name": "stream_wav_60_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 60,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": true
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_60_250"
+    },
+    {
+      "name": "stream_wav_61_750",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 61,
+        "max_new_tokens": 750,
+        "response_format": "wav",
+        "stream": true
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 30,
+      "parity_group": "wav_61_750"
+    },
+    {
+      "name": "stream_wav_62_1500",
+      "payload": {
+        "input": "[Verse]\nOne small light\n[Chorus]\nGoodnight",
+        "instructions": "A short gentle lullaby on solo piano",
+        "seed": 62,
+        "max_new_tokens": 1500,
+        "response_format": "wav",
+        "stream": true
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 60,
+      "parity_group": "wav_62_1500"
+    },
+    {
+      "name": "stream_wav_63_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 63,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": true
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_63_250"
+    },
+    {
+      "name": "cancel_after_audio",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 70,
+        "max_new_tokens": 750,
+        "response_format": "pcm",
+        "stream": true
+      },
+      "audio_format": "pcm",
+      "sample_rate_hz": 32000,
+      "channels": 1,
+      "cancel_after_first_audio": true
+    },
+    {
+      "name": "full_wav_71_250",
+      "payload": {
+        "input": "[Verse]\nCity lights are fading slow\nOld guitar and the radio\nEvery mile I leave behind\nSings a song inside my mind\n[Chorus]\nCarry me home, carry me home\nThrough the night I'm not alone\n[Verse]\nMorning comes on silver wings\nHear the hope that sunrise brings\n[Chorus]\nCarry me home, carry me home",
+        "instructions": "A dreamy synthwave track with analog pads and a bassline at 110 BPM",
+        "seed": 71,
+        "max_new_tokens": 250,
+        "response_format": "wav",
+        "stream": false
+      },
+      "audio_format": "wav",
+      "sample_rate_hz": 32000,
+      "channels": 2,
+      "max_duration_seconds": 10,
+      "parity_group": "wav_71_250"
+    }
+  ],
+  "phases": [
+    {
+      "name": "full_wav_250",
+      "cases": [
+        "full_wav_40_250",
+        "full_wav_41_250"
+      ],
+      "concurrency": 1,
+      "repeats": 2,
+      "warmup": 1
+    },
+    {
+      "name": "stream_wav_250",
+      "cases": [
+        "stream_wav_40_250",
+        "stream_wav_41_250"
+      ],
+      "concurrency": 1,
+      "repeats": 2,
+      "warmup": 1
+    },
+    {
+      "name": "full_pcm_250",
+      "cases": [
+        "full_pcm_40_250",
+        "full_pcm_41_250"
+      ],
+      "concurrency": 1,
+      "repeats": 2,
+      "warmup": 1
+    },
+    {
+      "name": "stream_pcm_250",
+      "cases": [
+        "stream_pcm_40_250",
+        "stream_pcm_41_250"
+      ],
+      "concurrency": 1,
+      "repeats": 2,
+      "warmup": 1
+    },
+    {
+      "name": "full_wav_750",
+      "cases": [
+        "full_wav_40_750",
+        "full_wav_41_750"
+      ],
+      "concurrency": 1,
+      "repeats": 2,
+      "warmup": 1
+    },
+    {
+      "name": "stream_wav_750",
+      "cases": [
+        "stream_wav_40_750",
+        "stream_wav_41_750"
+      ],
+      "concurrency": 1,
+      "repeats": 2,
+      "warmup": 1
+    },
+    {
+      "name": "full_pcm_750",
+      "cases": [
+        "full_pcm_40_750",
+        "full_pcm_41_750"
+      ],
+      "concurrency": 1,
+      "repeats": 2,
+      "warmup": 1
+    },
+    {
+      "name": "stream_pcm_750",
+      "cases": [
+        "stream_pcm_40_750",
+        "stream_pcm_41_750"
+      ],
+      "concurrency": 1,
+      "repeats": 2,
+      "warmup": 1
+    },
+    {
+      "name": "batch8_reference",
+      "cases": [
+        "full_wav_100_250",
+        "full_wav_101_250",
+        "full_wav_102_250",
+        "full_wav_103_250",
+        "full_wav_104_250",
+        "full_wav_105_250",
+        "full_wav_106_250",
+        "full_wav_107_250"
+      ],
+      "concurrency": 1,
+      "repeats": 1,
+      "warmup": 1
+    },
+    {
+      "name": "batch8_full",
+      "cases": [
+        "full_wav_100_250",
+        "full_wav_101_250",
+        "full_wav_102_250",
+        "full_wav_103_250",
+        "full_wav_104_250",
+        "full_wav_105_250",
+        "full_wav_106_250",
+        "full_wav_107_250"
+      ],
+      "concurrency": 8,
+      "repeats": 2,
+      "warmup": 1
+    },
+    {
+      "name": "mixed_reference",
+      "cases": [
+        "full_wav_60_250",
+        "full_wav_61_750",
+        "full_wav_62_1500",
+        "full_wav_63_250"
+      ],
+      "concurrency": 1,
+      "repeats": 1,
+      "warmup": 1
+    },
+    {
+      "name": "mixed_stream4",
+      "cases": [
+        "stream_wav_60_250",
+        "stream_wav_61_750",
+        "stream_wav_62_1500",
+        "stream_wav_63_250"
+      ],
+      "concurrency": 4,
+      "repeats": 2,
+      "warmup": 1
+    },
+    {
+      "name": "cancel_and_recover",
+      "cases": [
+        "cancel_after_audio",
+        "full_wav_71_250"
+      ],
+      "concurrency": 1,
+      "repeats": 1,
+      "warmup": 0
+    }
+  ]
+}
