@@ -11,8 +11,8 @@ import pytest
 from transformers import AutoConfig
 
 from sglang_omni.model_runner.model_worker import _ARCH_CONFIG_MAP
-from sglang_omni.models.dots_tts import hf_config
-from sglang_omni.models.dots_tts.hf_config import (
+from sglang_omni.scheduling.dots_tts import hf_config
+from sglang_omni.scheduling.dots_tts.hf_config import (
     DotsTTSConfig,
     register_dots_tts_hf_config,
     resolve_dots_tts_checkpoint_paths,

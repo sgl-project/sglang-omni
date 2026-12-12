@@ -12,8 +12,8 @@ import torch
 from einops import rearrange
 from torch import nn
 
-from sglang_omni.models.dots_tts.compat import import_dots_tts
-from sglang_omni.models.dots_tts.tail import (
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.tail import (
     DotsTtsAcousticTail,
     DotsTtsTailSpec,
     fuse_dit_for_inference,

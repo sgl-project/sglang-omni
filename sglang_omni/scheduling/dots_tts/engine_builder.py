@@ -5,32 +5,34 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Protocol
 
+import torch
 from safetensors import safe_open
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.runtime_context import get_exec, get_schedule
 from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.models.dots_tts.hf_config import (
+from sglang_omni.platforms import current_platform
+from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.hf_config import (
     DOTS_TTS_MODEL_ARCH_OVERRIDE,
     DotsTTSCheckpointPaths,
     register_dots_tts_hf_config,
     resolve_dots_tts_checkpoint_paths,
 )
-from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
-from sglang_omni.models.dots_tts.request_builders import (
+from sglang_omni.scheduling.dots_tts.model_runner import DotsTTSModelRunner
+from sglang_omni.scheduling.dots_tts.request_builders import (
     DotsTTSSGLangRequestData,
     apply_latent_result,
     build_sglang_dots_tts_request,
     build_stream_output,
 )
-from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
-from sglang_omni.models.dots_tts.stages import configure_optimized_kernels
-from sglang_omni.models.dots_tts.tail import DotsTtsAcousticTail
-from sglang_omni.platforms import current_platform
-from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling.dots_tts.sglang_model import DotsTTSSGLangModel
+from sglang_omni.scheduling.dots_tts.tail import DotsTtsAcousticTail
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
     SchedulerExtras,
@@ -42,6 +44,40 @@ from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputP
 from sglang_omni.scheduling.step_scheduler import ShutdownCallback
 
 logger = logging.getLogger(__name__)
+
+
+def configure_optimized_kernels() -> None:
+    """Configure the process-global dots DiT compile hook.
+
+    This temporary upstream monkey patch is restored once dots.tts supports
+    shared-module FX for its one-shot prefill and recurrent decode modules.
+    """
+    import_dots_tts()
+    from dots_tts.modules.backbone import dit_inference, inference_utils
+    from sglang.srt.compilation.torch_compile_decoration import set_torch_compile_config
+
+    set_torch_compile_config()
+    inference_utils._COMPILE_OPTIONS["mode"] = (
+        os.environ.get(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+            "SGLANG_TORCH_COMPILE_MODE", "max-autotune-no-cudagraphs"
+        )
+    )
+    os.environ.setdefault("DOTS_TTS_DELAYED_DIT_BACKEND", "sdpa")
+    compile_module_forward = dit_inference.compile_module_forward
+
+    def compile_dit_step(module: torch.nn.Module):
+        # ponytail: compile only the recurrent hot step; restore one-shot
+        # prefill/first-patch compile after upstream supports shared-module FX.
+        if isinstance(
+            module,
+            (dit_inference.FirstPatchStep, dit_inference.KvPrefillStep),
+        ):
+            return module
+        else:
+            pass
+        return compile_module_forward(module)
+
+    dit_inference.compile_module_forward = compile_dit_step
 
 
 class DotsTTSSessionAdapterFactory(Protocol):

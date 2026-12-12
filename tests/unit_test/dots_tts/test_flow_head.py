@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from sglang_omni.models.dots_tts.flow_head import DotsFlowStep, DotsTTSFlowHead
 from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.dots_tts.flow_head import DotsFlowStep, DotsTTSFlowHead
 from tests.unit_test.fixtures.accelerator import require_device_streams
 
 LLM_HIDDEN = 48

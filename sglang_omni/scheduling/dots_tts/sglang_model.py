@@ -14,12 +14,12 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTe
 from sglang.srt.models.qwen2 import Qwen2ForCausalLM
 from torch import nn
 
-from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
-from sglang_omni.models.dots_tts.hf_config import (
+from sglang_omni.models.weight_loader import default_weight_loader
+from sglang_omni.scheduling.dots_tts.flow_head import DotsTTSFlowHead
+from sglang_omni.scheduling.dots_tts.hf_config import (
     EMBED_TOKENS_WEIGHT_NAME,
     DotsTTSConfig,
 )
-from sglang_omni.models.weight_loader import default_weight_loader
 
 
 class DotsTTSSGLangModel(nn.Module):

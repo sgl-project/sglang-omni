@@ -13,22 +13,22 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-import sglang_omni.models.dots_tts.engine_builder as engine_builder
 import sglang_omni.models.dots_tts.stages as stages
+import sglang_omni.scheduling.dots_tts.engine_builder as engine_builder
 from sglang_omni.config import EngineStageConfig
 from sglang_omni.config.runtime import resolve_stage_typed_kwargs
-from sglang_omni.models.dots_tts.engine_builder import (
-    DotsSchedulerExtras,
-    DotsTTSEngineBuilder,
-)
-from sglang_omni.models.dots_tts.hf_config import resolve_dots_tts_checkpoint_paths
-from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
-from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
 from sglang_omni.models.dots_tts.stages import (
     create_sglang_latent_engine_executor,
     create_vocoder_executor,
 )
 from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.scheduling.dots_tts.engine_builder import (
+    DotsSchedulerExtras,
+    DotsTTSEngineBuilder,
+)
+from sglang_omni.scheduling.dots_tts.hf_config import resolve_dots_tts_checkpoint_paths
+from sglang_omni.scheduling.dots_tts.model_runner import DotsTTSModelRunner
+from sglang_omni.scheduling.dots_tts.sglang_model import DotsTTSSGLangModel
 from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
 from sglang_omni.scheduling.step_scheduler import ShutdownCallback

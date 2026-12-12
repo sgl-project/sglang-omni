@@ -21,7 +21,7 @@ from sglang_omni.models.amphionlive.spec import (
     DecodePresetSpec,
     JsonObject,
 )
-from sglang_omni.models.dots_tts.hf_config import (
+from sglang_omni.scheduling.dots_tts.hf_config import (
     DotsTTSCheckpointPaths,
     resolve_dots_tts_checkpoint_paths,
 )

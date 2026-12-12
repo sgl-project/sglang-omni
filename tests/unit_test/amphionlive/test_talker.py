@@ -34,9 +34,7 @@ from sglang_omni.models.amphionlive.flash_talker import (
 )
 from sglang_omni.models.amphionlive.spec import AMPHIONLIVE_OUTPUT_FORMAT, JsonObject
 from sglang_omni.models.amphionlive.talker import (
-    AmphionLiveDotsSessionAdapter,
     AmphionLiveVoiceCache,
-    DotsUnitResult,
     NativeDotsTalkerBackend,
     TalkerHooks,
     TalkerSessionScheduler,
@@ -53,11 +51,6 @@ from sglang_omni.models.amphionlive.talker_utils import (
     spoken_number_words,
     stable_text_length,
 )
-from sglang_omni.models.dots_tts.codec import DotsAudioCodec, DotsReferenceEncoder
-from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
-from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
-from sglang_omni.models.dots_tts.request_builders import DotsTTSSGLangRequestData
-from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     SESSION_METADATA_KEY,
@@ -66,6 +59,12 @@ from sglang_omni.proto.session import (
     TimedChunk,
 )
 from sglang_omni.proto.streams import CONTROL, INTERRUPT
+from sglang_omni.scheduling.dots_tts.codec import DotsAudioCodec, DotsReferenceEncoder
+from sglang_omni.scheduling.dots_tts.engine_builder import DotsTTSEngineBuilder
+from sglang_omni.scheduling.dots_tts.flow_head import DotsTTSFlowHead
+from sglang_omni.scheduling.dots_tts.request_builders import DotsTTSSGLangRequestData
+from sglang_omni.scheduling.dots_tts.streaming import DotsSessionAdapter, DotsUnitResult
+from sglang_omni.scheduling.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import (
     _FAILED_BATCH_RESULT as FAILED_BATCH_RESULT,
@@ -1602,12 +1601,9 @@ def test_chinese_spoken_numbers(text: str, expected: str) -> None:
 
 
 def test_failed_engine_batch_skips_result_processing() -> None:
-    backend = NativeDotsTalkerBackend.__new__(NativeDotsTalkerBackend)
     scheduler = Mock()
-    backend.scheduler = scheduler
     scheduler.run_batch.return_value = FAILED_BATCH_RESULT
-    scheduler.outbox.empty.return_value = True
-    assert backend.tick_engine()
+    assert OmniScheduler.run_normal_batch(scheduler)
     scheduler.run_batch.assert_called_once_with(
         scheduler.get_next_batch_to_run.return_value
     )
@@ -1615,16 +1611,30 @@ def test_failed_engine_batch_skips_result_processing() -> None:
 
 
 def test_engine_must_be_idle_after_unit_completion() -> None:
-    backend = NativeDotsTalkerBackend.__new__(NativeDotsTalkerBackend)
-    backend.session_adapter = AmphionLiveDotsSessionAdapter(Mock())
-    backend.scheduler = Mock()
+    adapter = DotsSessionAdapter(Mock())
+    scheduler = Mock()
+    scheduler.outbox.empty.return_value = True
+    scheduler.run_normal_batch.return_value = True
     payload = StagePayload("completed", OmniRequest(None), {})
-    backend.session_adapter.completed_results[payload.request_id] = DotsUnitResult(
+    adapter.completed_results[payload.request_id] = DotsUnitResult(
         latent_patches=[], is_preroll=False, eos_reached=True
     )
-    with patch.object(backend, "tick_engine", return_value=True):
-        with pytest.raises(RuntimeError, match="not idle"):
-            backend.run_engine_units([payload])
+    with pytest.raises(RuntimeError, match="not idle"):
+        adapter.run_units(scheduler, [payload])
+    assert not adapter.completed_results
+
+
+def test_unit_error_releases_unfinished_appends() -> None:
+    adapter = DotsSessionAdapter(Mock())
+    scheduler = Mock()
+    scheduler.outbox.empty.side_effect = [False, True]
+    scheduler.outbox.get_nowait.return_value = SimpleNamespace(
+        type="error", request_id="failed", data="bad input"
+    )
+    payload = StagePayload("failed", OmniRequest(None), {})
+    with pytest.raises(RuntimeError, match="failed: bad input"):
+        adapter.run_units(scheduler, [payload])
+    scheduler.abort.assert_called_once_with("failed")
 
 
 def test_scheduler_stop_closes_open_sessions_and_shuts_down_worker() -> None:
@@ -1854,7 +1864,10 @@ def test_native_talker_request_threshold_and_patch_limit(
     identity = SessionIdentity("limited-reply")
     requests: list[DotsTTSSGLangRequestData] = []
 
-    def synthesize_units(payloads: list[StagePayload]) -> dict[str, DotsUnitResult]:
+    def synthesize_units(
+        engine_scheduler: OmniScheduler[DotsTTSSGLangRequestData],
+        payloads: list[StagePayload],
+    ) -> dict[str, DotsUnitResult]:
         [payload] = payloads
         operation = SessionOperation.from_dict(
             payload.request.metadata[SESSION_METADATA_KEY]
@@ -1878,7 +1891,7 @@ def test_native_talker_request_threshold_and_patch_limit(
             backend.voice_cache, "get_speaker_embedding", return_value=torch.ones(1, 8)
         ):
             scheduler.open_session(identity, OmniRequest(None))
-        with patch.object(backend, "run_engine_units", synthesize_units):
+        with patch.object(backend.session_adapter, "run_units", synthesize_units):
             start_chunk, start_payload, start_context, start_emissions = (
                 make_talker_append(
                     identity,

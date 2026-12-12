@@ -25,7 +25,7 @@ This integration brings AmphionLive-1.0 into SGLang-Omni as a self-contained 3-s
 | `perception.py` | Streaming Nemotron FastConformer encoder with per-session cache management |
 | `fusion.py` | Batched audio-text fusion projection and sliding-window barge-in yield head |
 | `thinker.py` | SGLang-backed Thinker runner, custom `AmphionLiveQwen35ForCausalLM` (9B hybrid) and `AmphionLiveQwen3ForCausalLM` (4B/1.7B dense), full CUDA Graph replay |
-| `talker.py` & `talker_utils.py` | Asynchronous Dots.TTS stage that runs each reply as a streaming session of the shared `sglang_omni/models/dots_tts/` engine (SGLang backbone, batched flow tail, slot-pooled streaming vocoder) |
+| `talker.py` & `talker_utils.py` | Asynchronous Dots.TTS stage that runs each reply as a streaming session of the shared `sglang_omni/scheduling/dots_tts/` engine (SGLang backbone, batched flow tail, slot-pooled streaming vocoder) |
 | `amphion_ws.py` & `realtime.py` | Drop-in `/ws/amphionlive` (`livecode.pcm.v1`) and Realtime WebSocket adapters |
 
 ### 2. 9B Hybrid 1-Token Full CUDA Graph (`thinker.py`)
@@ -48,7 +48,7 @@ For `AmphionLive-1.0-4B` and `AmphionLive-1.0-1.7B` (`Qwen3` full-attention), SG
 
 - `audio_proj`, `fusion_window`, and `audio_yield_head` execute in a single batched pass across all active sessions per step, removing linear per-session head scaling (`83.84 -> 49.82 ms` at 9B `N=8` eager; `111.64 -> 38.79 ms` at 4B `N=16` eager).
 - Talker synthesis runs asynchronously on a dedicated stage process with `ode_steps=10` (recommended default; lower ODE step counts degrade UTMOS and perceptual quality).
-- The Talker reuses `sglang_omni/models/dots_tts/`: `DotsTTSEngineBuilder` serves the dots LLM on SGLang with streaming sessions and decode CUDA graphs, each reply turn is one session whose patch steps are incremental appends batched across replies, the shared acoustic tail samples every patch through one batched DiT call, and `DotsVocoderSlotPool` decodes all due patches in one vocoder step with optional CUDA graphs. Speaker embeddings come from the bounded `DotsReferenceEncoder` cache (256 items, 64 MiB).
+- The Talker reuses `sglang_omni/scheduling/dots_tts/`: `DotsTTSEngineBuilder` serves the dots LLM on SGLang with streaming sessions and decode CUDA graphs, each reply turn is one session whose patch steps are incremental appends batched across replies, the shared acoustic tail samples every patch through one batched DiT call, and `DotsVocoderSlotPool` decodes all due patches in one vocoder step with optional CUDA graphs. Speaker embeddings come from the bounded `DotsReferenceEncoder` cache (256 items, 64 MiB).
 
 ## Export and Serving
 

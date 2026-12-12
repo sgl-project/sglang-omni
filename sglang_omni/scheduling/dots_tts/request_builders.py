@@ -11,13 +11,13 @@ import torch
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
-from sglang_omni.models.dots_tts.flow_head import DotsFlowState
-from sglang_omni.models.dots_tts.payload_types import (
+from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling.dots_tts.flow_head import DotsFlowState
+from sglang_omni.scheduling.dots_tts.payload_types import (
     DotsTTSState,
     load_dots_tts_state,
     store_dots_tts_state,
 )
-from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import RequestOutput

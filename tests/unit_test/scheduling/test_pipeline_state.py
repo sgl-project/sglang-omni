@@ -146,7 +146,6 @@ def assert_restored_fields(
 
 def test_tts_pipeline_state_round_trips_preserve_payload_fields() -> None:
     from sglang_omni.models.audar_tts.payload_types import AudarTTSState
-    from sglang_omni.models.dots_tts.payload_types import DotsTTSState
     from sglang_omni.models.fishaudio_s2_pro.payload_types import S2ProState
     from sglang_omni.models.higgs_tts.payload_types import HiggsTtsState
     from sglang_omni.models.ming_tts.payload_types import MingTTSState
@@ -155,6 +154,7 @@ def test_tts_pipeline_state_round_trips_preserve_payload_fields() -> None:
     from sglang_omni.models.qwen3_tts.payload_types import Qwen3TTSState
     from sglang_omni.models.voxtral_tts.io import VoxtralTTSState
     from sglang_omni.models.zonos2.payload_types import Zonos2State
+    from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState
 
     # Each (state, overrides) pair is checked two ways: the
     # to_dict()-vs-to_dict() comparison (wire-format stability across a

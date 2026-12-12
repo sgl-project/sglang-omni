@@ -21,7 +21,7 @@ from scripts.export_amphionlive import verify_export_directory
 from sglang_omni.models.amphionlive.fusion import DuplexHeads
 from sglang_omni.models.amphionlive.spec import AmphionLiveSpec, YieldAudioSpec
 from sglang_omni.models.amphionlive.talker_utils import resolve_amphionlive_talker_dir
-from sglang_omni.models.dots_tts.hf_config import resolve_dots_tts_checkpoint_paths
+from sglang_omni.scheduling.dots_tts.hf_config import resolve_dots_tts_checkpoint_paths
 
 
 def write_synthetic_tokenizer(target_dir: Path) -> None:

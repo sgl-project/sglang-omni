@@ -12,8 +12,8 @@ import pytest
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from sglang_omni.models.dots_tts.compat import import_dots_tts
 from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
 
 import_dots_tts()
 
@@ -21,8 +21,8 @@ from dots_tts.models.dots_tts.config import _DiTConfig, _EncoderConfig
 from dots_tts.modules.backbone.dit import DiT
 from dots_tts.modules.backbone.encoder import VAESemanticEncoder
 
-from sglang_omni.models.dots_tts import tail
-from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
+from sglang_omni.scheduling.dots_tts import tail
+from sglang_omni.scheduling.dots_tts.flow_head import DotsTTSFlowHead
 
 FM_HIDDEN = 32
 LATENT_DIM = 6

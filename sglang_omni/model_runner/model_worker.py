@@ -172,7 +172,7 @@ class ModelWorker:
         else:
             pass
         if self.model_arch_override == "DotsTTSForConditionalGeneration":
-            from sglang_omni.models.dots_tts.hf_config import (
+            from sglang_omni.scheduling.dots_tts.hf_config import (
                 register_dots_tts_hf_config,
             )
 

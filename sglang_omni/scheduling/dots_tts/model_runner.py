@@ -16,12 +16,12 @@ from sglang.srt.model_executor.forward_batch_info import (
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.models.dots_tts.flow_head import DotsFlowState, DotsFlowStep
-from sglang_omni.models.dots_tts.request_builders import (
+from sglang_omni.scheduling.dots_tts.flow_head import DotsFlowState, DotsFlowStep
+from sglang_omni.scheduling.dots_tts.request_builders import (
     DotsFlowResume,
     DotsTTSSGLangRequestData,
 )
-from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
+from sglang_omni.scheduling.dots_tts.sglang_model import DotsTTSSGLangModel
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import splice_embedding_spans
 from sglang_omni.scheduling.types import SchedulerRequest

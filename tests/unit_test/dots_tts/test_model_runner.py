@@ -13,13 +13,13 @@ import torch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from torch import nn
 
-from sglang_omni.models.dots_tts.flow_head import DotsFlowStep, DotsTTSFlowHead
-from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
-from sglang_omni.models.dots_tts.payload_types import DotsTTSState
-from sglang_omni.models.dots_tts.request_builders import (
+from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.scheduling.dots_tts.flow_head import DotsFlowStep, DotsTTSFlowHead
+from sglang_omni.scheduling.dots_tts.model_runner import DotsTTSModelRunner
+from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState
+from sglang_omni.scheduling.dots_tts.request_builders import (
     build_incremental_dots_tts_request,
 )
-from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
 from tests.unit_test.fixtures.accelerator import require_cuda
 
@@ -336,7 +336,7 @@ def test_dots_post_decode_resolve_applies_batched_eos_finish() -> None:
 
     with pytest.MonkeyPatch.context() as patcher:
         patcher.setattr(
-            "sglang_omni.models.dots_tts.model_runner.FINISH_MATCHED_TOKEN",
+            "sglang_omni.scheduling.dots_tts.model_runner.FINISH_MATCHED_TOKEN",
             lambda token_id: (finished_token, token_id),
         )
         runner.post_decode(result, object(), object(), requests)
@@ -396,7 +396,7 @@ def test_dots_post_decode_resolve_uses_step_finished_for_single_request() -> Non
 
     with pytest.MonkeyPatch.context() as patcher:
         patcher.setattr(
-            "sglang_omni.models.dots_tts.model_runner.FINISH_MATCHED_TOKEN",
+            "sglang_omni.scheduling.dots_tts.model_runner.FINISH_MATCHED_TOKEN",
             lambda token_id: (finished_token, token_id),
         )
         runner.post_decode(result, object(), object(), [request])

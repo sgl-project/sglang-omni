@@ -11,9 +11,9 @@ from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from torch import nn
 
-from sglang_omni.models.dots_tts import sglang_model
-from sglang_omni.models.dots_tts.hf_config import DotsTTSConfig
-from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
+from sglang_omni.scheduling.dots_tts import sglang_model
+from sglang_omni.scheduling.dots_tts.hf_config import DotsTTSConfig
+from sglang_omni.scheduling.dots_tts.sglang_model import DotsTTSSGLangModel
 
 
 class RecordingBackbone(nn.Module):

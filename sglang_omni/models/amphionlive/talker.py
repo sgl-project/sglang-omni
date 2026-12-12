@@ -67,20 +67,6 @@ from sglang_omni.models.amphionlive.talker_utils import (
     stable_text_length,
     waveform_to_pcm16_bytes,
 )
-from sglang_omni.models.dots_tts.codec import (
-    DotsReferenceEncoder,
-    load_dots_audio_codec,
-)
-from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
-from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
-from sglang_omni.models.dots_tts.payload_types import DotsTTSState
-from sglang_omni.models.dots_tts.request_builders import (
-    DotsTTSSGLangRequestData,
-    build_incremental_dots_tts_request,
-)
-from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
-from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
-from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 from sglang_omni.models.weight_loader import resolve_dtype
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
@@ -91,9 +77,19 @@ from sglang_omni.proto.session import (
     TimedChunk,
 )
 from sglang_omni.proto.streams import INTERRUPT, control_type
-from sglang_omni.scheduling.omni_scheduler import (  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-    _FAILED_BATCH_RESULT,
+from sglang_omni.scheduling.dots_tts.codec import (
+    DotsReferenceEncoder,
+    load_dots_audio_codec,
 )
+from sglang_omni.scheduling.dots_tts.engine_builder import DotsTTSEngineBuilder
+from sglang_omni.scheduling.dots_tts.model_runner import DotsTTSModelRunner
+from sglang_omni.scheduling.dots_tts.sglang_model import DotsTTSSGLangModel
+from sglang_omni.scheduling.dots_tts.streaming import (
+    DotsSessionAdapter,
+    DotsUnitRequest,
+)
+from sglang_omni.scheduling.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
+from sglang_omni.scheduling.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 from sglang_omni.scheduling.session import (
     BatchedSessionHooks,
     SessionAppend,
@@ -101,12 +97,9 @@ from sglang_omni.scheduling.session import (
     SessionHooks,
     SessionScheduler,
 )
-from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
-from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.utils.device import resolve_concrete_device
 
 __all__ = [
-    "AmphionLiveDotsSessionAdapter",
     "AmphionLiveVoiceCache",
     "AsyncControlCommand",
     "AsyncSessionMailbox",
@@ -115,8 +108,6 @@ __all__ = [
     "BatchedTalkerHooks",
     "DotsReplyTurn",
     "DotsSessionState",
-    "DotsUnitRequest",
-    "DotsUnitResult",
     "FlashSessionState",
     "FlashTtsSynthesizer",
     "HttpFlashTtsSynthesizer",
@@ -158,8 +149,6 @@ STANDALONE_ENGINE_MEM_FRACTION = 0.30
 ENGINE_TOKENS_PER_PATCH = 2
 ENGINE_TOKEN_HEADROOM = 128
 VOCODER_CUDA_GRAPH_BATCH_SIZES = (1, 2, 3, 4, 8)
-ENGINE_UNIT_TIMEOUT_SECONDS = 120.0
-ENGINE_IDLE_SLEEP_SECONDS = 0.001
 
 
 def is_cjk_char(char: str) -> bool:
@@ -211,86 +200,6 @@ class TalkerBackend(Protocol):
     def usage_bytes(self, session_key: str) -> int: ...
 
     def shutdown(self) -> None: ...
-
-
-@dataclass(kw_only=True)
-class DotsUnitRequest:
-    """One Talker patch step that the shared dots.tts engine runs as a session append."""
-
-    input_ids: list[int]
-    speaker_embedding: torch.Tensor
-    speaker_scale: float
-    num_steps: int
-    guidance_scale: float
-    eos_threshold: float
-    seed: int | None
-    control_token_id: int
-    vocab_size: int
-    max_audio_patches: int
-    check_eos: bool
-    preroll_patches: tuple[torch.Tensor, ...]
-
-
-@dataclass(kw_only=True)
-class DotsUnitResult:
-    """Denormalized latent patches and EOS status of one finished session append."""
-
-    latent_patches: list[torch.Tensor]
-    is_preroll: bool
-    eos_reached: bool
-
-
-class AmphionLiveDotsSessionAdapter(ARSessionAdapter):
-    """Maps Talker patch steps onto incremental dots.tts session units and keeps their results."""
-
-    def __init__(self, model_runner: DotsTTSModelRunner) -> None:
-        self.model_runner = model_runner
-        self.completed_results: dict[str, DotsUnitResult] = {}
-
-    def build(
-        self,
-        session_identity: SessionIdentity,
-        chunk: TimedChunk,
-        payload: StagePayload,
-    ) -> DotsTTSSGLangRequestData:
-        unit_request = payload.data
-        assert isinstance(
-            unit_request, DotsUnitRequest
-        ), f"Talker unit {payload.request_id} carries no DotsUnitRequest"
-        return build_incremental_dots_tts_request(
-            payload,
-            session_id=session_identity.id,
-            input_ids=unit_request.input_ids,
-            vocab_size=unit_request.vocab_size,
-            control_token_id=unit_request.control_token_id,
-            max_new_tokens=1,
-            state=DotsTTSState(
-                speaker_embedding=unit_request.speaker_embedding,
-                speaker_scale=unit_request.speaker_scale,
-                num_steps=unit_request.num_steps,
-                guidance_scale=unit_request.guidance_scale,
-                eos_threshold=unit_request.eos_threshold,
-                seed=unit_request.seed,
-            ),
-            max_audio_patches=unit_request.max_audio_patches,
-            check_eos=unit_request.check_eos,
-            preroll_patches=unit_request.preroll_patches,
-        )
-
-    def result(
-        self, session_identity: SessionIdentity, request_data: SGLangARRequestData
-    ) -> StagePayload:
-        assert isinstance(request_data, DotsTTSSGLangRequestData)
-        self.completed_results[request_data.stage_payload.request_id] = DotsUnitResult(
-            latent_patches=[patch.detach() for patch in request_data.latent_patches],
-            is_preroll=not request_data.check_eos
-            and request_data.session_patch_index <= len(request_data.preroll_patches),
-            eos_reached=bool(request_data.eos_reached),
-        )
-        return request_data.stage_payload
-
-    def close(self, session_identity: SessionIdentity) -> None:
-        self.model_runner.release_session(session_identity.id)
 
 
 class AmphionLiveVoiceCache:
@@ -507,7 +416,7 @@ class NativeDotsTalkerBackend:
             server_args_overrides["attention_backend"] = "triton"
         else:
             pass
-        self.session_adapter: AmphionLiveDotsSessionAdapter | None = None
+        self.session_adapter: DotsSessionAdapter
         builder = DotsTTSEngineBuilder(
             optimize=use_engine_cuda_graph,
             num_steps=self.ode_steps,
@@ -558,9 +467,9 @@ class NativeDotsTalkerBackend:
 
     def create_session_adapter(
         self, model: DotsTTSSGLangModel, model_runner: DotsTTSModelRunner
-    ) -> AmphionLiveDotsSessionAdapter:
+    ) -> DotsSessionAdapter:
         self.engine_model = model
-        self.session_adapter = AmphionLiveDotsSessionAdapter(model_runner)
+        self.session_adapter = DotsSessionAdapter(model_runner)
         return self.session_adapter
 
     def open_session(
@@ -905,58 +814,6 @@ class NativeDotsTalkerBackend:
                 pass
             return None
 
-    def tick_engine(self) -> bool:
-        """Run one engine batch if one is ready; returns whether a batch ran."""
-        scheduler = self.scheduler
-        scheduler.process_input_requests([])
-        batch = scheduler.get_next_batch_to_run()
-        scheduler.cur_batch = batch
-        if batch is not None:
-            batch_result = scheduler.run_batch(batch)
-            if batch_result is not _FAILED_BATCH_RESULT:
-                scheduler.process_batch_result(batch, batch_result)
-            else:
-                pass
-        else:
-            pass
-        scheduler.last_batch = batch
-        while not scheduler.outbox.empty():
-            message = scheduler.outbox.get_nowait()
-            if message.type == "error":
-                raise RuntimeError(
-                    f"Talker engine unit {message.request_id} failed: {message.data}"
-                )
-            else:
-                pass
-        return batch is not None
-
-    def run_engine_units(
-        self, payloads: list[StagePayload]
-    ) -> dict[str, DotsUnitResult]:
-        """Submit session appends together and tick the engine until each one finished."""
-        assert self.session_adapter is not None
-        completed_results = self.session_adapter.completed_results
-        self.scheduler.process_input_requests(payloads)
-        deadline = time.monotonic() + ENGINE_UNIT_TIMEOUT_SECONDS
-        while any(payload.request_id not in completed_results for payload in payloads):
-            if time.monotonic() > deadline:
-                raise RuntimeError(
-                    f"Talker engine units did not finish within "
-                    f"{ENGINE_UNIT_TIMEOUT_SECONDS}s"
-                )
-            elif not self.tick_engine():
-                time.sleep(ENGINE_IDLE_SLEEP_SECONDS)
-            else:
-                pass
-        if self.tick_engine():
-            raise RuntimeError("Talker engine is not idle after its units")
-        else:
-            pass
-        return {
-            payload.request_id: completed_results.pop(payload.request_id)
-            for payload in payloads
-        }
-
     def build_unit_payload(self, plan: PlannedDotsStep) -> StagePayload:
         turn = plan.turn
         if not turn.engine_session_open:
@@ -1024,7 +881,7 @@ class NativeDotsTalkerBackend:
 
         engine_start = time.perf_counter()
         payloads = [self.build_unit_payload(plan) for plan in plans]
-        unit_results = self.run_engine_units(payloads)
+        unit_results = self.session_adapter.run_units(self.scheduler, payloads)
         dots_engine_ms = (time.perf_counter() - engine_start) * 1000.0
 
         vocoder_start = time.perf_counter()

@@ -5111,25 +5111,32 @@ class OmniScheduler(Generic[RequestDataT]):
             else:
                 pass
 
-            batch = self.get_next_batch_to_run()
-            self.cur_batch = batch
-
-            if batch:
-                result = self.run_batch(batch)
-                if result is not _FAILED_BATCH_RESULT:
-                    self.process_batch_result(batch, result)
-                else:
-                    pass
+            if self.run_normal_batch():
+                pass
             else:
                 self._sched_idled = True  # noqa: leading-underscore
                 self.self_check_during_idle()
                 self.sleep_during_idle()
 
-            self.last_batch = batch
             if envs.SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_BUSY.get():
                 self.self_check_during_busy()
             else:
                 pass
+
+    def run_normal_batch(self) -> bool:
+        """Advance the synchronous scheduler by one batch without sleeping when idle."""
+        batch = self.get_next_batch_to_run()
+        self.cur_batch = batch
+        if batch:
+            result = self.run_batch(batch)
+            if result is not _FAILED_BATCH_RESULT:
+                self.process_batch_result(batch, result)
+            else:
+                pass
+        else:
+            pass
+        self.last_batch = batch
+        return bool(batch)
 
     def event_loop_overlap(self) -> None:
         # note (YzXiao): deleting this guard would let __getattr__ expose a loop without Omni's chunk boundary handling.
