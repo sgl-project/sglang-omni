@@ -85,7 +85,7 @@ To talk to the server in a browser, start the realtime playground:
 python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
 ```
 
-Open <http://localhost:8080> and click **Start talking**. Open the page through `localhost`, or the browser will not grant microphone access. Pass `--preset-root playground/realtime/assets/haru/presets` to load the bundled Chinese character-card preset, or build a character card using `render_card` in the [official Haru repository](https://github.com/higurashi-ai/Haru).
+Open <http://localhost:8080> and click **Start talking**. Open the page through `localhost`, or the browser will not grant microphone access. Pass `--preset-root playground/realtime/assets/haru/presets` to load the bundled Chinese preset: the official Chinese character card, with MiniCPM-o's Chinese reference clip as the voice. To write another card, use `render_card` in the [official Haru repository](https://github.com/higurashi-ai/Haru). Pair a card with a voice reference in the same language: on Haru-122B, 2 of 32 calls with a short Chinese card and an English reference returned text without audio, and none with the official card and a Chinese reference.
 
 ## Common options
 
