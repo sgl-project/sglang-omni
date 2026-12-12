@@ -2811,11 +2811,6 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             defaults["cuda_graph_bs_prefill"] = build_prefill_token_buckets(
                 self.max_open_sessions
             )
-        elif use_hybrid_decode_graph:
-            defaults["cuda_graph_backend_prefill"] = CudaGraphBackend.DISABLED
-            defaults["cuda_graph_bs"] = build_hybrid_decode_cuda_graph_bs(
-                max_running_requests
-            )
         else:
             defaults["cuda_graph_backend_prefill"] = CudaGraphBackend.DISABLED
         if self.quantization is not None:
@@ -2828,20 +2823,11 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         if (
             self.spec.is_hybrid_backbone
             and not bool(overrides.get("disable_cuda_graph"))
-            and "cuda_graph_max_bs" in overrides
+            and "cuda_graph_bs" not in self.server_args_overrides
         ):
-            target_max_bs = int(overrides["cuda_graph_max_bs"])
-            raw_buckets = overrides.get("cuda_graph_bs")
-            if (
-                not isinstance(raw_buckets, list)
-                or not raw_buckets
-                or max(int(bucket) for bucket in raw_buckets) != target_max_bs
-            ):
-                overrides["cuda_graph_bs"] = build_hybrid_decode_cuda_graph_bs(
-                    target_max_bs
-                )
-            else:
-                pass
+            overrides["cuda_graph_bs"] = build_hybrid_decode_cuda_graph_bs(
+                int(overrides["cuda_graph_max_bs"])
+            )
         else:
             pass
 

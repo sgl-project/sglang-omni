@@ -79,6 +79,9 @@ from sglang_omni.proto.session import (
     SessionOperation,
     TimedChunk,
 )
+from sglang_omni.scheduling.generation_batch_policy import (
+    build_generation_batch_overrides,
+)
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import (
@@ -1140,20 +1143,21 @@ def test_engine_builder_prefill_cuda_graph_policy() -> None:
     assert hybrid_on["disable_cuda_graph"] is False
     assert hybrid_on["cuda_graph_backend_prefill"] == "disabled"
     assert hybrid_on["max_running_requests"] == 12
-    assert hybrid_on["cuda_graph_bs"] == [1, 2, 3, 4, 6, 8, 12]
     assert "cuda_graph_bs_prefill" not in hybrid_on
 
-    # An explicit larger capture size needs a matching final graph bucket.
-    capture_buckets = hybrid_on["cuda_graph_bs"]
-    assert isinstance(capture_buckets, list)
-    adjusted_overrides: dict[str, bool | int | list[int]] = {
-        "disable_cuda_graph": False,
-        "max_running_requests": 14,
-        "cuda_graph_max_bs": 14,
-        "cuda_graph_bs": capture_buckets,
-    }
-    hybrid_builder.adjust_overrides(adjusted_overrides)
-    assert adjusted_overrides["cuda_graph_bs"] == [1, 2, 3, 4, 6, 8, 12, 14]
+    for operator_overrides, expected_buckets in (
+        ({}, [1, 2, 3, 4, 6, 8, 12]),
+        ({"cuda_graph_max_bs": 14}, [1, 2, 3, 4, 6, 8, 12, 14]),
+        ({"cuda_graph_bs": [1, 5, 12]}, [1, 5, 12]),
+        ({"cuda_graph_bs": [1, 5]}, [1, 5]),
+    ):
+        hybrid_builder.server_args_overrides = operator_overrides
+        merged = build_generation_batch_overrides(
+            server_args_overrides=operator_overrides,
+            **hybrid_builder.generation_defaults(dtype="bfloat16"),
+        )
+        hybrid_builder.adjust_overrides(merged)
+        assert merged["cuda_graph_bs"] == expected_buckets
 
     # High-concurrency (>64 slots) bucket generation and dynamic buffer sizing.
     large_buckets = build_hybrid_decode_cuda_graph_bs(68)
