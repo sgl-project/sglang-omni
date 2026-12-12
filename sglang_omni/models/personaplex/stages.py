@@ -35,6 +35,7 @@ from sglang_omni.models.personaplex.engine_builder import (
     PersonaPlexSessionEngineBuilder,
 )
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
+from sglang_omni.models.personaplex.mimi_encode_graph import MimiEncodeSlots
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.prompts import (
     DEFAULT_TEXT_PROMPT,
@@ -51,9 +52,9 @@ from sglang_omni.models.personaplex.request_builders import stage_request_params
 from sglang_omni.models.personaplex.sampling import AudioSampling
 from sglang_omni.models.personaplex.session_hooks import (
     FRAMES_PER_UNIT,
+    BatchedMimiEncodeHooks,
+    BatchedPreprocessingHooks,
     Code2WavHooks,
-    MimiEncodeHooks,
-    PreprocessingHooks,
     PromptPreparer,
     encode_waveform,
 )
@@ -191,7 +192,7 @@ def create_session_preprocessing_executor(
         voice_prompt_cache_bytes=voice_prompt_cache_bytes,
     )
     return SessionScheduler(
-        PreprocessingHooks(prepare_prompt), max_open_sessions=max_open_sessions
+        BatchedPreprocessingHooks(prepare_prompt), max_open_sessions=max_open_sessions
     )
 
 
@@ -234,17 +235,15 @@ def create_session_mimi_encode_executor(
     model_path: str,
     *,
     max_open_sessions: int,
-    max_concurrency: int = 1,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
-    """Each session encodes on its own streaming state; max_concurrency sessions'
-    units encode at once."""
-    codec, device = load_codec(model_path, device=device, gpu_id=gpu_id, mode="encode")
+    """Every open session holds an encode slot, and one step encodes a frame of
+    every ready session."""
+    codec, _ = load_codec(model_path, device=device, gpu_id=gpu_id, mode="encode")
     return SessionScheduler(
-        MimiEncodeHooks(codec, device),
+        BatchedMimiEncodeHooks(MimiEncodeSlots(codec, num_slots=max_open_sessions)),
         max_open_sessions=max_open_sessions,
-        max_concurrency=max_concurrency,
     )
 
 
