@@ -30,6 +30,7 @@ ENTRY_WORKFLOWS = (
     ".github/workflows/omni-ci.yaml",
     ".github/workflows/omni-cpu-ci.yaml",
     ".github/workflows/omni-xpu-ci.yaml",
+    ".github/workflows/omni-npu-ci.yaml",
     ".github/workflows/mac-ci.yaml",
     ".github/workflows/mac-metal-ci.yaml",
 )
@@ -869,6 +870,7 @@ def test_approve_ci_replaces_only_unauthorized_existing_labels(
     [
         ("Omni CI", ".github/workflows/omni-ci.yaml", True, (1, 0)),
         ("Omni CI", ".github/workflows/omni-ci.yaml", False, (0, 0)),
+        ("NPU CI", ".github/workflows/omni-npu-ci.yaml", False, (0, 0)),
         ("Mac CI", ".github/workflows/mac-ci.yaml", True, (1, 0)),
         ("Mac CI", ".github/workflows/mac-ci.yaml", False, (0, 0)),
         ("Voxt CI", ".github/workflows/voxtnew-ci.yaml", False, (0, 1)),
@@ -990,6 +992,7 @@ const allRuns = [
   makeRun(1005, "XPU CI", ".github/workflows/omni-xpu-ci.yaml", "XPU CI (PR #42 @ {"b" * 40})"),
   makeRun(1006, "Mac Metal CI", ".github/workflows/mac-metal-ci.yaml", "Mac Metal CI (PR #42 @ {"b" * 40})"),
   makeRun(1007, "Mac CI", ".github/workflows/mac-ci.yaml", "Mac CI (PR #42 @ {"b" * 40})"),
+  makeRun(1008, "NPU CI", ".github/workflows/omni-npu-ci.yaml", "NPU CI (PR #42 @ {"b" * 40})"),
   makeRun(1002, "Omni CI (PR #99 @ {stale_sha})", ".github/workflows/omni-ci.yaml@refs/heads/main", "Omni CI (PR #99 @ {stale_sha})"),
   makeRun(1003, "CPU CI (PR #99 @ {stale_sha})", ".github/workflows/omni-cpu-ci.yaml", "No title", [{{ number: 99 }}]),
 ];
@@ -1008,7 +1011,7 @@ process.env.WORKFLOWS_TO_CANCEL = JSON.stringify({json.dumps(workflows)});
         for line in result.stdout.splitlines()
         if line.startswith("RESULT:")
     ]
-    assert json.loads(lines[-1]) == [1001, 1004, 1005, 1006, 1007]
+    assert json.loads(lines[-1]) == [1001, 1004, 1005, 1006, 1007, 1008]
 
 
 def test_mark_omni_env_complete_records_checked_out_head_sha_over_github_sha(

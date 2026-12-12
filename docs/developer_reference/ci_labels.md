@@ -1,6 +1,6 @@
 # CI Workflows and Labels
 
-SGLang-Omni CI has two parts. A few fast checks run on GitHub-hosted runners for every pull request, though one that changes only the MLX path runs just Lint among them. Everything else runs on self-hosted runners (H100 machines for the GPU stages, an Intel Xeon host and an Intel GPU host), except Mac CI, which runs on GitHub's macOS runners but also needs its label.
+SGLang-Omni CI has two parts. A few fast checks run on GitHub-hosted runners for every pull request, though one that changes only the MLX path runs just Lint among them. Everything else runs on self-hosted runners (H100 machines for the GPU stages, an Intel Xeon host, an Intel GPU host and an Ascend A2 host), except Mac CI, which runs on GitHub's macOS runners but also needs its label.
 
 **A fork pull request needs both stage selection and maintainer CI approval before self-hosted tests run.** A maintainer uses `/approve-ci` once for the PR, or `/tag-and-rerun-ci unit-test` to approve it and select tests together. These commands add `ci-approved`, which authorizes the PR and its future commits until removed. `/approve-ci <sha>` also checks that the current head matches the supplied SHA prefix; the resulting approval still covers future commits. Draft pull requests remain blocked.
 
@@ -34,6 +34,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Full duplex or realtime sessions | `run-native-duplex`, `run-turn-based-duplex` or `run-cascaded-duplex` | PR Test and that Full-Duplex-Bench job |
 | Code that only the unit tests cover | `run-unit-test-ci-only` | CPU unit tests on GitHub-hosted VMs and H100 accelerator unit tests. Not `intel-cpu-ci (unit_test/cpu)`. |
 | The Intel CPU or Intel GPU path | `run-intel-cpu-ci` or `run-intel-xpu-ci` | PR Test and that workflow's tests, when its paths match |
+| The Ascend NPU path | `run-npu-ci` | PR Test and the Qwen3-TTS and Qwen3-ASR jobs when the NPU paths match |
 | The MLX path or the Voxt app | `run-mac-ci` | Mac CI. Not PR Test. |
 | Nothing that needs self-hosted CI | `run-lint-only` | No self-hosted job. The gates succeed. |
 
@@ -55,6 +56,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Omni CI: Duplex | H100 | Full-Duplex-Bench v1.0 and v1.5 on three interaction strategies: native full duplex (MiniCPM-o 4.5), turn based (Qwen3-Omni with server VAD) and cascaded (Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS Base cloning one Vivian recording). Each gates turn taking, overlap behavior, latency and listening quality against its own baseline | `run-native-duplex`, `run-turn-based-duplex` or `run-cascaded-duplex` |
 | CPU CI | Intel Xeon (`intel-omni-spr`) | Job `intel-cpu-ci (unit_test/cpu)`: `pytest tests/unit_test/cpu/` | `run-intel-cpu-ci` |
 | XPU CI | Intel GPU (`intel-omni-bmg`) | Intel GPU device layer tests | `run-intel-xpu-ci` |
+| NPU CI | Ascend A2 (`linux-aarch64-a2-sglang-omni-fed-2`) | Qwen3-TTS CustomVoice and Qwen3-ASR serving tests | `run-npu-ci` |
 | Mac CI | GitHub macOS | MLX native runtime build and protocol, the Voxt helper's Swift tests and headless end-to-end tests | `run-mac-ci` |
 
 The Omni CI stages are the core of the project's CI: they serve the main ASR, TTS and omni models end to end on H100 and gate their accuracy and speed.
@@ -201,6 +203,12 @@ The stage label is `run-intel-xpu-ci`.
 
 With `run-intel-xpu-ci`, a model label also runs that model's tests on the Intel GPU when `XPU_TEST_PATH_BY_MODEL_LABEL` in `.github/scripts/resolve_ci_labels.py` lists it. `run-qwen3-asr-1.7b` runs `tests/unit_test/qwen3_asr/`, so `/tag-and-rerun-ci intel-xpu qwen3-asr` tests Qwen3-ASR on H100 with SeedTTS ASR and on the Intel GPU with its unit tests. A model label without `run-intel-xpu-ci` runs only its H100 jobs. A new entry also belongs in the workflow's `xpu` filter, or a pull request that changes only that model's tests skips XPU CI.
 
+### NPU CI
+
+On Ascend A2, Qwen3-TTS CustomVoice generates the full English SeedTTS split in both streaming and non-streaming modes. Qwen3-ASR transcribes the full English and Chinese splits and checks the error rates.
+
+The stage label is `run-npu-ci`. It selects both jobs for PRs that touch NPU CI paths. Both jobs also run nightly.
+
 ### Mac CI
 
 Mac CI has two jobs on GitHub's macOS runners. The native runtime job builds the MLX runtime and a stub server, then tests the protocol every native server shares on the stub server, each server's startup checks, and that the installed runtime links only the system and itself. The Voxt helper tests job builds the helper once, runs its Swift tests, and runs six headless end-to-end tests: the helper's read-only, icon and file-input checks, both text-fit checks, and a session over fake local models. Model outputs are checked by hand per model PR with the tools in `sglang_omni_mlx/native/ci`. The workflow starts when the pull request touches `sglang_omni_mlx/`, `Voxt/`, `.github/workflows/mac-ci.yaml` or `.github/workflows/voxt*.yaml`; otherwise it does not appear on the pull request at all. Unlike the other hardware gates, its gate fails without a CI label, because Omni CI does not start on an MLX-only pull request. On a pull request, the native runtime job runs only when `sglang_omni_mlx/` changes, while the Voxt helper tests job runs for any non-Markdown change under `Voxt/`; a change to the workflow itself runs both, and Voxt Nightly always runs both. A pull request that changes only Voxt documentation runs neither job and passes the gate without a label.
@@ -210,7 +218,7 @@ The stage label is `run-mac-ci`. Use it for any change on the MLX path: the SGLa
 ## Label rules
 
 1. A stage runs only when its stage label is on the pull request. The ASR, TTS and Omni jobs also run with a label for the model they test.
-2. No label selects every stage. For a change that really needs all of CI, add `run-asr-ci`, `run-tts-ci`, `run-mps-ci`, `run-omni-ci`, `run-native-duplex`, `run-turn-based-duplex`, `run-cascaded-duplex`, `run-intel-cpu-ci`, `run-intel-xpu-ci` and `run-mac-ci`, or comment `/tag-and-rerun-ci asr tts mps omni full-duplex turn-based cascaded intel-cpu intel-xpu mac`.
+2. No label selects every stage. For a change that really needs all of CI, add `run-asr-ci`, `run-tts-ci`, `run-mps-ci`, `run-omni-ci`, `run-native-duplex`, `run-turn-based-duplex`, `run-cascaded-duplex`, `run-intel-cpu-ci`, `run-intel-xpu-ci`, `run-npu-ci` and `run-mac-ci`, or comment `/tag-and-rerun-ci asr tts mps omni full-duplex turn-based cascaded intel-cpu intel-xpu npu mac`.
 3. Self-hosted CI needs a stage label, a model label or `run-lint-only`. Without one, the Omni CI gate fails with `No CI label found`, and so does the Mac CI gate when Mac CI starts; CPU CI and XPU CI skip their tests without failing. An MLX-only pull request does not start Omni CI, so only the Mac CI gate fails.
 4. `run-lint-only` satisfies the gates and runs no self-hosted job. It does not turn off a stage label that is also present.
 5. Any stage label except `run-mac-ci`, and any model label, also runs PR Test.
@@ -240,6 +248,7 @@ The table is for a pull request that is not MLX-only and lists only the self-hos
 | `run-tts-ci`, `run-mps-ci` | PR Test, TTS and MPS, each drawing its own model. |
 | `run-tts-ci`, `run-mps-ci`, `run-higgs-tts-3-4b` | PR Test, then TTS and MPS, both on Higgs-TTS. |
 | `run-tts-ci`, `run-mac-ci` | PR Test and TTS on H100, and Mac CI. |
+| `run-npu-ci` | PR Test and both NPU model suites when the NPU paths match. |
 | `run-mac-ci` | Mac CI only, once lint passes. Omni CI passes its gate and skips setup and PR Test. |
 | `run-omni-ci` | PR Test, then Omni on a random model from its pool. |
 | `run-minicpm-o-4.5` | PR Test, then Omni on MiniCPM-o 4.5. Duplex does not run. |
@@ -248,7 +257,7 @@ The table is for a pull request that is not MLX-only and lists only the self-hos
 
 ## Label changes, re-runs and manual runs
 
-Adding a label manually, CI or not, starts a new run of Omni CI (unless the pull request is MLX-only), CPU CI, XPU CI and Mac CI (when its paths match) and cancels the run of the same workflow in progress, so the new label set takes effect at once. Models that no label pins are drawn again in the new run.
+Adding a label manually, CI or not, starts a new run of Omni CI (unless the pull request is MLX-only), CPU CI, XPU CI, NPU CI and Mac CI (when its paths match) and cancels the run of the same workflow in progress, so the new label set takes effect at once. Models that no label pins are drawn again in the new run.
 
 Removing a label cancels only the workflows that the remaining labels no longer select. Removing `run-mac-ci` while `run-tts-ci` stays cancels Mac CI and leaves Omni CI running. Removing `run-tts-ci` while `run-mac-ci` stays cancels Omni CI and leaves Mac CI running. Removing the last stage label cancels Omni CI, CPU CI, XPU CI and Mac CI, unless a model label remains: it still selects the jobs that test its model, so Omni CI keeps running. `run-lint-only` does not keep any of them. A run that is still selected keeps the stages and models it resolved when it started; push again or re-run all jobs to pick up the change.
 
@@ -261,7 +270,7 @@ gh workflow run omni-ci.yaml --ref <branch> \
   -f ci_labels="run-tts-ci run-moss-tts-local-transformer-v1.5"
 ```
 
-Manual runs of CPU CI, XPU CI and Mac CI ignore labels and always run their tests, and so does the run of Mac CI that Voxt Nightly starts each night.
+Manual runs of CPU CI, XPU CI, NPU CI and Mac CI ignore labels and always run their tests, and so does the run of Mac CI that Voxt Nightly starts each night.
 
 Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more short targets. The command adds each target's labels, then re-runs the selected workflows:
 
@@ -275,7 +284,7 @@ Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more
 | Target | Labels it adds |
 | --- | --- |
 | `lint` | `run-lint-only` |
-| `unit-test`, `asr`, `tts`, `mps`, `omni`, `full-duplex`, `turn-based`, `cascaded`, `intel-cpu`, `intel-xpu`, `mac` | That stage's label |
+| `unit-test`, `asr`, `tts`, `mps`, `omni`, `full-duplex`, `turn-based`, `cascaded`, `intel-cpu`, `intel-xpu`, `npu`, `mac` | That stage's label |
 | `moss-td-asr`, `ark-asr`, `fun-asr`, `qwen3-asr`, `whisper-asr` | That ASR model's label |
 | `higgs`, `moss`, `qwen3-tts`, `qwen3-tts-custom-voice`, `cosyvoice3` | That TTS model's label |
 | `qwen3-omni`, `minicpmo` | That Omni model's label |

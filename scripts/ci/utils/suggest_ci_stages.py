@@ -25,7 +25,7 @@ from resolve_ci_labels import (
 
 COMMENT_MARKER = "<!-- ci-stage-suggestion -->"
 APPROVAL_GATED_WORKFLOWS = frozenset(
-    {"Omni CI", "CPU CI", "XPU CI", "Mac CI", "Mac Metal CI"}
+    {"Omni CI", "CPU CI", "XPU CI", "NPU CI", "Mac CI", "Mac Metal CI"}
 )
 MLX_PATH_PREFIX = "sglang_omni_mlx/"
 VOXT_PATH_PREFIX = "Voxt/"
@@ -243,7 +243,10 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     selected_workflows = select_workflows(labels)
     active_approval_workflows: set[str] = set()
     for workflow_name in selected_workflows & APPROVAL_GATED_WORKFLOWS:
-        if workflow_name in {"Omni CI", "CPU CI", "XPU CI"} and not runs_omni_ci:
+        if (
+            workflow_name in {"Omni CI", "CPU CI", "XPU CI", "NPU CI"}
+            and not runs_omni_ci
+        ):
             continue
         elif workflow_name == "Mac CI" and not runs_mac_ci_jobs:
             continue
