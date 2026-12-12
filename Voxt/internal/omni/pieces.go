@@ -154,7 +154,7 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 		// The text so far is final: the session can start its clean-up of
 		// it instead of waiting for Stop (the Final repeats it as its prefix).
 		// Duration is the audio it covers, from the stream's start.
-		s.emit(asr.Event{Kind: asr.EventPiece, Text: joinParts(pc.texts), Result: asr.Result{Duration: asr.Duration(audio[:pc.done], sampleRate)}})
+		s.emit(asr.Event{Kind: asr.EventPiece, Text: joinParts(pc.texts), Result: asr.Result{Duration: time.Duration(pc.done/2) * time.Second / sampleRate}})
 		s.mu.Unlock()
 		looked = 0
 		select { // the rest may hold another piece already
