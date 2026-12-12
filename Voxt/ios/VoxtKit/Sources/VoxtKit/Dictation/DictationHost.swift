@@ -64,6 +64,7 @@ public final class DictationHost: ObservableObject {
         state = DictationState(phase: .off, resultID: channel.state()?.resultID ?? 0, command: lastCommand)
         session.$state.sink { [weak self] in self?.sessionChanged($0) }.store(in: &watching)
         session.$level.sink { [weak self] in self?.levelChanged($0) }.store(in: &watching)
+        session.$liveTranscript.sink { [weak self] in self?.partialChanged($0) }.store(in: &watching)
         publish()
     }
 
@@ -145,6 +146,7 @@ public final class DictationHost: ObservableObject {
         microphone.release()
         state.phase = .off
         state.level = 0
+        state.partial = nil
         state.result = ""
         resultPublishedAt = nil
         state.message = "" // a last failure is not why it is off
@@ -257,18 +259,21 @@ public final class DictationHost: ObservableObject {
         case .idle:
             state.phase = .ready
             state.take = session.kept
+            state.partial = nil
         case .starting, .recording:
             state.phase = .recording
             state.take = nil
         case .recognizing, .composing:
             state.phase = .processing
             state.take = nil
+            state.partial = nil
             state.result = ""
             resultPublishedAt = nil
             state.feature = session.feature == .translate ? .translate : .transcribe
             state.level = 0
         case .done:
             state.take = nil
+            state.partial = nil
             // The session sets its result before its state.
             state.result = session.result
             state.resultID += 1
@@ -277,12 +282,22 @@ public final class DictationHost: ObservableObject {
             state.phase = .done
         case .failed(let problem):
             state.take = session.kept
+            state.partial = nil
             state.message = describe(problem)
             state.phase = .failed
         }
         if state.phase != .done && state.phase != .failed {
             state.message = ""
         }
+        publish()
+    }
+
+    /// Passes the live streaming partial transcript on while recording.
+    private func partialChanged(_ text: String) {
+        guard active, state.phase == .recording else { return }
+        let next = text.isEmpty ? nil : text
+        guard state.partial != next else { return }
+        state.partial = next
         publish()
     }
 

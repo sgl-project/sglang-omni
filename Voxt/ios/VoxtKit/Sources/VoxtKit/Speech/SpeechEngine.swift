@@ -21,6 +21,25 @@ public protocol SpeechEngine: Sendable {
     func transcribe(_ input: SpeechInput) async throws -> String
 }
 
+/// An active live speech recognition stream fed 16 kHz mono Float PCM chunks
+/// while the user speaks, eliminating upload/decode wait after Stop.
+public protocol StreamingSpeechSession: Sendable {
+    func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void)
+    func append(_ samples: ArraySlice<Float>) async throws
+    func finish() async throws -> String
+    func cancel() async
+}
+
+public extension StreamingSpeechSession {
+    func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {}
+}
+
+/// A speech engine that optionally supports live streaming while recording.
+/// Returning `nil` from `startStreaming` falls back seamlessly to batch `transcribe(_:)`.
+public protocol StreamingSpeechEngine: SpeechEngine {
+    func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)?
+}
+
 public enum SpeechError: Error, Equatable {
     case notAuthorized
     case unavailable(String)
@@ -31,7 +50,7 @@ public enum SpeechError: Error, Equatable {
 /// Apple's speech recognition. With requireOffline it runs on the device
 /// only, and refuses a language the device cannot recognise offline,
 /// rather than sending the audio to Apple.
-public struct AppleSpeechEngine: SpeechEngine {
+public struct AppleSpeechEngine: StreamingSpeechEngine {
     public var requireOffline: Bool
     public var scratch: URL
 
@@ -267,11 +286,310 @@ public struct AppleSpeechEngine: SpeechEngine {
             return code
         }
     }
+
+    /// Starts a live `SFSpeechAudioBufferRecognitionRequest` session so Apple
+    /// Speech decodes audio while the user speaks instead of waiting until Stop.
+    /// Returns `nil` when permission hasn't been granted yet (falling back to batch, which prompts).
+    public func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            return nil
+        }
+        let locale = Self.resolveLocale(language)
+        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
+            return nil
+        }
+        if requireOffline && !recognizer.supportsOnDeviceRecognition {
+            return nil
+        }
+        // Only roll over at 45 s when server recognition is allowed; on-device stays uncut.
+        let rollover = requireOffline ? Int.max : Int(Self.maxChunkSeconds * Double(Recording.sampleRate))
+        return LiveAppleSpeechSession(
+            recognizer: recognizer,
+            requireOffline: requireOffline,
+            language: language,
+            terms: terms,
+            maxSegmentSamples: rollover
+        )
+    }
+}
+
+/// Streams 16 kHz mono Float samples into `SFSpeechAudioBufferRecognitionRequest`.
+private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked Sendable {
+    private let recognizer: SFSpeechRecognizer
+    private let requireOffline: Bool
+    private let language: String?
+    private let contextualStrings: [String]
+    private let maxSegmentSamples: Int
+    private let format: AVAudioFormat
+
+    private let lock = NSLock()
+    private var completedParts: [String] = []
+    private var currentRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var currentTask: SFSpeechRecognitionTask?
+    private var currentPartial = ""
+    private var currentFinal: String?
+    private var currentError: Error?
+    private var currentDone = false
+    private var waiters: [CheckedContinuation<String, Error>] = []
+    private var samplesInSegment = 0
+    private var cancelled = false
+    private var onPartial: (@Sendable (String) -> Void)?
+
+    func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {
+        lock.withLock { self.onPartial = onPartial }
+    }
+
+    init?(
+        recognizer: SFSpeechRecognizer,
+        requireOffline: Bool,
+        language: String?,
+        terms: [Term],
+        maxSegmentSamples: Int
+    ) {
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: Double(Recording.sampleRate),
+            channels: 1,
+            interleaved: false
+        ) else {
+            return nil
+        }
+        self.recognizer = recognizer
+        self.requireOffline = requireOffline
+        self.language = language
+        self.contextualStrings = Array(terms.map(\.term).prefix(100))
+        self.maxSegmentSamples = max(Recording.sampleRate, maxSegmentSamples)
+        self.format = format
+        openSegmentLocked()
+    }
+
+    func append(_ samples: ArraySlice<Float>) async throws {
+        guard !samples.isEmpty else { return }
+        var remaining = samples
+        while !remaining.isEmpty {
+            let needRollover: Bool = lock.withLock {
+                if cancelled { return false }
+                return samplesInSegment >= maxSegmentSamples
+            }
+            if needRollover {
+                if let piece = try? await finishCurrentSegment(timeout: .seconds(6)), !piece.isEmpty {
+                    lock.withLock { completedParts.append(piece) }
+                }
+                let ok: Bool = lock.withLock {
+                    guard !cancelled else { return false }
+                    openSegmentLocked()
+                    return true
+                }
+                guard ok else { throw CancellationError() }
+            }
+
+            let capacity: Int = lock.withLock { max(1, maxSegmentSamples - samplesInSegment) }
+            let takeCount = min(remaining.count, capacity)
+            let chunk = remaining.prefix(takeCount)
+            remaining = remaining.dropFirst(takeCount)
+
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunk.count)) else {
+                continue
+            }
+            buffer.frameLength = AVAudioFrameCount(chunk.count)
+            if let dst = buffer.floatChannelData?[0] {
+                chunk.withUnsafeBufferPointer { src in
+                    if let base = src.baseAddress {
+                        dst.update(from: base, count: chunk.count)
+                    }
+                }
+            }
+            let req: SFSpeechAudioBufferRecognitionRequest? = lock.withLock {
+                guard !cancelled else { return nil }
+                samplesInSegment += chunk.count
+                return currentRequest
+            }
+            guard let req else { throw CancellationError() }
+            req.append(buffer)
+        }
+    }
+
+    func finish() async throws -> String {
+        let lastPiece = try await finishCurrentSegment(timeout: .seconds(8))
+        let parts: [String] = lock.withLock {
+            var all = completedParts
+            let trimmed = lastPiece.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                all.append(trimmed)
+            }
+            return all
+        }
+        let joined = AppleSpeechEngine.joinTranscriptParts(parts, language: language)
+        guard !joined.isEmpty else {
+            throw SpeechError.noSpeech
+        }
+        return joined
+    }
+
+    func cancel() async {
+        let (req, task, pending): (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?, [CheckedContinuation<String, Error>]) = lock.withLock {
+            cancelled = true
+            let r = currentRequest
+            let t = currentTask
+            let w = waiters
+            currentRequest = nil
+            currentTask = nil
+            waiters = []
+            currentDone = true
+            return (r, t, w)
+        }
+        req?.endAudio()
+        task?.cancel()
+        for waiter in pending {
+            waiter.resume(throwing: CancellationError())
+        }
+    }
+
+    private func openSegmentLocked() {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = requireOffline
+        request.shouldReportPartialResults = true
+        request.addsPunctuation = true
+        request.taskHint = .dictation
+        request.contextualStrings = contextualStrings
+
+        currentRequest = request
+        currentPartial = ""
+        currentFinal = nil
+        currentError = nil
+        currentDone = false
+        samplesInSegment = 0
+
+        let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            self?.handleCallback(result: result, error: error)
+        }
+        currentTask = task
+    }
+
+    private func handleCallback(result: SFSpeechRecognitionResult?, error: Error?) {
+        let pending: [CheckedContinuation<String, Error>]
+        let outcome: Result<String, Error>?
+        var partialSnapshot: String?
+        var partialCallback: (@Sendable (String) -> Void)?
+        lock.lock()
+        if let result {
+            let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+            let changed = !text.isEmpty && text != currentPartial
+            if !text.isEmpty {
+                currentPartial = text
+            }
+            if changed, let cb = onPartial {
+                var combined = completedParts
+                combined.append(text)
+                partialSnapshot = AppleSpeechEngine.joinTranscriptParts(combined, language: language)
+                partialCallback = cb
+            }
+            if result.isFinal {
+                currentFinal = text
+                currentDone = true
+                pending = waiters
+                waiters = []
+                outcome = text.isEmpty ? .failure(SpeechError.noSpeech) : .success(text)
+            } else {
+                pending = []
+                outcome = nil
+            }
+        } else if let error {
+            currentDone = true
+            let salvaged = currentPartial
+            pending = waiters
+            waiters = []
+            if !salvaged.isEmpty {
+                currentFinal = salvaged
+                outcome = .success(salvaged)
+            } else {
+                let nsError = error as NSError
+                let noSpeech = nsError.domain == "kAFAssistantErrorDomain" && [203, 1110].contains(nsError.code)
+                let mapped: Error = noSpeech ? SpeechError.noSpeech : error
+                currentError = mapped
+                outcome = .failure(mapped)
+            }
+        } else {
+            currentDone = true
+            let salvaged = currentPartial
+            pending = waiters
+            waiters = []
+            outcome = salvaged.isEmpty ? .failure(SpeechError.noSpeech) : .success(salvaged)
+        }
+        lock.unlock()
+
+        if let partialSnapshot, let partialCallback {
+            partialCallback(partialSnapshot)
+        }
+        if let outcome {
+            for waiter in pending {
+                waiter.resume(with: outcome)
+            }
+        }
+    }
+
+    private func finishCurrentSegment(timeout: Duration) async throws -> String {
+        let (req, hasSamples): (SFSpeechAudioBufferRecognitionRequest?, Bool) = lock.withLock {
+            (currentRequest, samplesInSegment > 0)
+        }
+        req?.endAudio()
+        guard hasSamples else {
+            return ""
+        }
+
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            self?.resolveOnTimeout()
+        }
+        defer { timeoutTask.cancel() }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            let immediate: Result<String, Error>? = lock.withLock {
+                if cancelled {
+                    return .failure(CancellationError())
+                }
+                if currentDone {
+                    if let text = currentFinal, !text.isEmpty {
+                        return .success(text)
+                    }
+                    if !currentPartial.isEmpty {
+                        return .success(currentPartial)
+                    }
+                    return .failure(currentError ?? SpeechError.noSpeech)
+                }
+                waiters.append(continuation)
+                return nil
+            }
+            if let immediate {
+                continuation.resume(with: immediate)
+            }
+        }
+    }
+
+    private func resolveOnTimeout() {
+        let (task, pending, outcome): (SFSpeechRecognitionTask?, [CheckedContinuation<String, Error>], Result<String, Error>) = lock.withLock {
+            let t = currentTask
+            let w = waiters
+            waiters = []
+            currentDone = true
+            let salvaged = currentPartial
+            if !salvaged.isEmpty {
+                currentFinal = salvaged
+                return (t, w, .success(salvaged))
+            }
+            return (t, w, .failure(SpeechError.noSpeech))
+        }
+        task?.cancel()
+        for waiter in pending {
+            waiter.resume(with: outcome)
+        }
+    }
 }
 
 /// A remote speech service, through the Go core (internal/providers.NewASR:
 /// OpenAI-compatible uploads and WebSocket streams such as Aliyun Qwen3-ASR).
-public struct RemoteSpeechEngine: SpeechEngine {
+public struct RemoteSpeechEngine: StreamingSpeechEngine {
     public var core: CoreService
     public var preset: String
     public var endpoint: String
@@ -310,6 +628,71 @@ public struct RemoteSpeechEngine: SpeechEngine {
             throw SpeechError.noSpeech
         }
         return text
+    }
+
+    public func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
+        let res = try await core.streamStart(StreamStartRequest(
+            preset: preset.isEmpty ? nil : preset,
+            endpoint: endpoint.isEmpty ? nil : endpoint,
+            model: model.isEmpty ? nil : model,
+            key: key,
+            appID: appID.isEmpty ? nil : appID,
+            language: language,
+            prompt: nil,
+            terms: terms
+        ))
+        guard res.streaming, let streamID = res.streamID, !streamID.isEmpty else {
+            return nil
+        }
+        return LiveRemoteSpeechSession(core: core, streamID: streamID)
+    }
+}
+
+private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked Sendable {
+    private let core: CoreService
+    private let streamID: String
+    private let lock = NSLock()
+    private var onPartial: (@Sendable (String) -> Void)?
+    private var lastPartial = ""
+
+    init(core: CoreService, streamID: String) {
+        self.core = core
+        self.streamID = streamID
+    }
+
+    func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {
+        lock.withLock { self.onPartial = onPartial }
+    }
+
+    func append(_ samples: ArraySlice<Float>) async throws {
+        guard !samples.isEmpty else { return }
+        let pcm = WAV.encodePCM16(samples)
+        let res = try await core.streamPush(StreamPushRequest(
+            streamID: streamID,
+            pcmBase64: pcm.base64EncodedString()
+        ))
+        let partial = (res.partial ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !partial.isEmpty {
+            let callback: (@Sendable (String) -> Void)? = lock.withLock {
+                guard partial != lastPartial else { return nil }
+                lastPartial = partial
+                return onPartial
+            }
+            callback?(partial)
+        }
+    }
+
+    func finish() async throws -> String {
+        let res = try await core.streamFinish(StreamFinishRequest(streamID: streamID))
+        let text = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            throw SpeechError.noSpeech
+        }
+        return text
+    }
+
+    func cancel() async {
+        _ = try? await core.streamCancel(StreamCancelRequest(streamID: streamID))
     }
 }
 
