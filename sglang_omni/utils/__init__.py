@@ -46,6 +46,14 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "sglang_omni.utils.hf",
         "try_resolve_arch_from_zonos3_layout",
     ),
+    "try_resolve_arch_from_miburi_layout": (
+        "sglang_omni.utils.hf",
+        "try_resolve_arch_from_miburi_layout",
+    ),
+    "try_resolve_arch_from_magenta_rt3_layout": (
+        "sglang_omni.utils.hf",
+        "try_resolve_arch_from_magenta_rt3_layout",
+    ),
     "import_string": ("sglang_omni.utils.imports", "import_string"),
     "get_layer_id": ("sglang_omni.utils.misc", "get_layer_id"),
     "add_prefix": ("sglang_omni.utils.misc", "add_prefix"),

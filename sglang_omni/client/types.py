@@ -47,12 +47,14 @@ class DiarizationResult:
 
 @dataclass(frozen=True, kw_only=True)
 class TranscriptHypothesis:
-    """One beam search hypothesis, with its raw cumulative log-prob and length-normalized score."""
+    """One beam search hypothesis, with its token IDs, per-token and cumulative log-probs, and length-normalized score."""
 
     text: str
     cum_logprob: float
     score: float
     finish_reason: str
+    token_ids: list[int] = field(default_factory=list)
+    token_logprobs: list[float] = field(default_factory=list)
 
 
 DiarizationOperation = Literal["open", "append", "finish", "close", "reset"]
@@ -130,6 +132,8 @@ class SamplingParams:
     stop_token_ids: list[int] = field(default_factory=list)
     seed: int | None = None
     max_new_tokens: int | None = None
+    # note (zheyuan-lin): last, so a positional caller keeps the slots it already had.
+    presence_penalty: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         # note (ratish): a field the caller left unset stays out, so the stage
@@ -143,6 +147,7 @@ class SamplingParams:
             "repetition_penalty": self.repetition_penalty,
             "seed": self.seed,
             "max_new_tokens": self.max_new_tokens,
+            "presence_penalty": self.presence_penalty,
         }
         return {
             **{name: value for name, value in values.items() if value is not None},
@@ -223,6 +228,8 @@ class GenerateChunk:
     diarization: DiarizationResult | None = None
     image: str | None = None  # base64-encoded PNG from the terminal result
     n_best: list[TranscriptHypothesis] | None = None
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
 
     @property
     def reported_finish_reason(self) -> str:
@@ -378,6 +385,8 @@ class CompletionResult:
     diarization: DiarizationResult | None = None
     image: str | None = None  # base64-encoded PNG
     n_best: list[TranscriptHypothesis] | None = None
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
 
 
 @dataclass

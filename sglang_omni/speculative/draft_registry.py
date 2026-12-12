@@ -26,10 +26,13 @@ class PinnedDraft:
     # note (Haoling Pu): None means the model card states no license, so the draft stays off by default.
     license: str | None
     is_default_on: bool = False
+    is_default_on_xpu: bool = False
     # Largest stage tp_size that gets the draft by default; a draft measured only on one GPU stays at 1.
     max_default_on_tp_size: int = 1
     # Largest stage max_running_requests that gets the draft by default; None leaves it unbounded.
     max_default_on_running_requests: int | None = None
+    # Smallest total memory of every GPU the stage runs on that gets the draft by default; None leaves it unbounded.
+    min_default_on_gpu_memory_gib: int | None = None
 
     def engine_overrides(self) -> dict[str, str | int]:
         if self.draft_model_path == self.model_path:
@@ -73,6 +76,7 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         draft_model_revision="fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45",
         engine_settings={"speculative_num_draft_tokens": 8},
         license="apache-2.0",
+        is_default_on=True,
     ),
     PinnedDraft(
         model_path="Qwen/Qwen3-ASR-1.7B",
@@ -83,6 +87,7 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         engine_settings={"speculative_num_draft_tokens": 8},
         license="apache-2.0",
         is_default_on=True,
+        is_default_on_xpu=True,
     ),
     PinnedDraft(
         model_path="OpenMOSS-Team/MOSS-Transcribe-Diarize",
@@ -138,6 +143,7 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         draft_model_revision="695fbc9d88a99389cbe70a26b81c5fc404dcc83a",
         license="apache-2.0",
         is_default_on=True,
+        is_default_on_xpu=True,
     ),
     # note (wilsonzheng0327): configs written before the Apache-2.0 draft name only this path, so it keeps the revision they were measured on.
     PinnedDraft(
@@ -160,6 +166,15 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
     PinnedDraft(
         model_path="Qwen/Qwen3-Omni-30B-A3B-Instruct",
         stage="thinker",
+        algorithm="DFLASH",
+        draft_model_path="wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash",
+        draft_model_revision="50fb6430c038def7429123838971978ce05aa544",
+        engine_settings={"speculative_num_draft_tokens": 8},
+        license="apache-2.0",
+    ),
+    PinnedDraft(
+        model_path="Qwen/Qwen3-Omni-30B-A3B-Instruct",
+        stage="thinker",
         algorithm="EAGLE3",
         draft_model_path="yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio",
         draft_model_revision="4c197a033a9ffec3f4fe693edc4e5e65a9d7fe89",
@@ -175,16 +190,17 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         stage="thinker",
         algorithm="DSPARK",
         draft_model_path="Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm",
-        draft_model_revision="c4c310aca2c768343165261cb22c21b90c1f79e0",
-        license=None,
+        draft_model_revision="88fb37bbc8f1e8e150119e87b7d4e1016a03d03a",
+        license="apache-2.0",
+        is_default_on=True,
     ),
     PinnedDraft(
         model_path="openbmb/MiniCPM-o-4_5",
         stage="talker",
         algorithm="DSPARK",
         draft_model_path="Qun1023/MiniCPM-o-4_5-talker-DSpark",
-        draft_model_revision="0457ffd6980c2d1f19ebd3f1775f49764fa821af",
-        license=None,
+        draft_model_revision="1d326f960fa604f78f97f9bf739a80a22bcb82cb",
+        license="apache-2.0",
     ),
     PinnedDraft(
         model_path="inclusionAI/Ming-3.0-audio-flash",
@@ -215,5 +231,8 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         draft_model_path="nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B",
         draft_model_revision="c17667641642c4265ff2b7037dd101b7d4567634",
         license="openmdw-1.1",
+        is_default_on=True,
+        # note (wilsonzheng0327): verify keeps an fp32 SSM state per draft token for every slot, 11.7 GB at the default 64 slots, which leaves an 80 GB GPU no room to start; measured on H200 (141 GB).
+        min_default_on_gpu_memory_gib=128,
     ),
 )

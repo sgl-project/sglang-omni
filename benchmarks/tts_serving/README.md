@@ -257,16 +257,19 @@ headers or placeholder bytes cannot pass as generated audio.
 
 | Stage | Purpose |
 |-------|---------|
-| `mixed-production` | Deterministic mixed REST, streaming REST, WebSocket, batch-32, and long-prefill traffic over 300 seconds. |
+| `mixed-production` | Deterministic mixed REST, WebSocket, batch-32, and long-prefill traffic over 300 seconds. |
 | `voice-cache-pressure` | Uploaded-voice cache pressure below the speaker cap. |
 | `voice-speaker-cap` | State-aware speaker-cap validation. |
 
-The mixed stage schedules 50 normal speech requests, 50 streaming REST
-requests, 50 normal WebSocket requests, 40 audio-streaming WebSocket requests,
-20 batch-32 requests, and 20 long-prefill requests. Every 15 seconds, one
-request from each workload starts as an atomic six-way cohort. Background
-arrivals and 102 required API-coverage requests run between those cohorts, so
-the measured workloads contend with valid and expected-error serving traffic.
+The mixed stage schedules 50 normal speech requests, 50 normal WebSocket
+requests, 40 audio-streaming WebSocket requests, 20 batch-32 requests, and 20
+long-prefill requests. Every 15 seconds, one request from each workload starts
+as an atomic five-way cohort. Background arrivals and 103 required API-coverage
+requests run between those cohorts, so the measured workloads contend with
+valid and expected-error serving traffic. Streaming REST appears only as
+coverage requests: `stream_stress/` sends the streaming load, and the TTS
+serving CI runs the two together (see
+[Stream Stress With a Quality Score](#stream-stress-with-a-quality-score)).
 Coverage traffic is counted explicitly but excluded from per-workload
 percentiles. Corpus-backed requests consume globally distinct target texts;
 each batch item also receives its own text, avoiding exact-prompt cache replay.
@@ -279,6 +282,39 @@ Cache-pressure stages require observable counters for entries, memory usage,
 hits, misses, delete invalidation, and eviction behavior when the cache reaches
 capacity. Missing counters or counters that do not match the generated traffic
 fail the serving contract.
+
+## Stream Stress With a Quality Score
+
+`stream_stress/` drives `/v1/audio/speech` at a target QPM and reports TTFA,
+chunk gaps and broken streams. With `--save-audio-dir` it also keeps each
+request's audio, which `score_wer` transcribes and scores (WER for English,
+CER for Chinese). The TTS serving CI runs it against the two-worker router
+while `examples/stress.json`'s mixed stage is in flight, then scores the audio.
+Run the three commands from the repository root.
+
+```bash
+# 1. Write SeedTTS samples as corpus.jsonl, with each line's reference wav in refs/.
+python -m benchmarks.tts_serving.stream_stress.export_seedtts_corpus \
+    --split en --max-samples 200 --output-dir stress_corpus
+
+# 2. Run the load against a TTS server and save the audio.
+python -m benchmarks.tts_serving.stream_stress.run_stress \
+    --port 8000 --text-jsonl stress_corpus/corpus.jsonl --ref-format references \
+    --qpm 300 --total-requests 200 --save-audio-dir stress_audio
+
+# 3. Score the saved audio. Stop the TTS server first when both share a GPU.
+python -m benchmarks.tts_serving.stream_stress.score_wer \
+    --audio-dir stress_audio --lang en
+```
+
+Any jsonl file with a `text` field works as the corpus. A line may carry its
+own `language`, `ref_audio` and `ref_text`, which replace the run's. A relative
+`ref_audio` is read relative to the corpus and sent inline. `language` is sent
+as written, so it must be a value the served model accepts (Qwen3-TTS takes
+`English`, not `en`). `--ref-format references` is for the models that take a
+`references` entry; the default sends the flat `ref_audio` and `ref_text`
+fields. `score_wer` starts its own ASR server unless `--use-existing-server`
+is given, and writes one `wer_<lang>` directory per language.
 
 ## Results
 

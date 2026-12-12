@@ -17,7 +17,7 @@ out="$(cd "$1" && pwd)"
 } >"$out/machine.txt"
 
 export CGO_ENABLED=0
-go test -list '.*' . >"$out/tests/main.txt"
+go test -list '.*' ./app >"$out/tests/main.txt"
 for pkg in $(go list ./internal/...); do
 	name="${pkg#github.com/sgl-project/sglang-omni/Voxt/internal/}"
 	go test -list '.*' "$pkg" >"$out/tests/${name//\//_}.txt"
@@ -25,7 +25,7 @@ done
 
 tmp="${TMPDIR:-$out/tmp}"
 mkdir -p "$tmp"
-TMPDIR="$tmp" go test -count=1 -coverprofile="$out/coverage-main.out" . >"$out/coverage-main.txt"
+TMPDIR="$tmp" go test -count=1 -coverprofile="$out/coverage-main.out" ./app >"$out/coverage-main.txt"
 TMPDIR="$tmp" go test -count=1 -coverprofile="$out/coverage-internal.out" ./internal/... ./scripts/... >"$out/coverage-internal.txt"
 python3 -c 'import pathlib, sys
 out = pathlib.Path(sys.argv[1])

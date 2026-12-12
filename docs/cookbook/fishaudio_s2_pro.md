@@ -66,6 +66,20 @@ This is opt-in. A decode batch enters the lookahead path only after its request 
 
 One decode step may already be in flight when the host observes a request completion. The effective CUDA Graph batch size can therefore shrink one step later than in synchronous decoding. Different batch sizes can produce different floating-point results and generated codes, even with the same seed.
 
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and install the [DAC dependencies](#prerequisites). Run the server from the repository root. The `--allowed-local-media-path .` option lets the server read reference audio from the current directory and its subdirectories.
+
+```bash
+sgl-omni serve \
+  --model-path fishaudio/s2-pro \
+  --config examples/configs/s2pro_tts.yaml \
+  --port 8000 \
+  --allowed-local-media-path .
+```
+
+S2-Pro selects the `ascend` attention backend and enables NPU graph replay for decoding. Single-token Fast-AR decoding requires `torch.ops.npu.npu_fused_infer_attention_score`.
+
 ## Synthesize Speech
 
 Plain TTS:
