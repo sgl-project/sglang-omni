@@ -181,16 +181,17 @@ def generate_batch(
         )
         for frame_count in frame_counts
     ]
-    rows = [
-        engine.open_row(MagentaRT3Controls.from_dict(payload.data["controls"]))
-        for payload in payloads
-    ]
+    rows: list[int] = []
     try:
         for frame in range(max(frame_counts)):
             positions = [
                 position
                 for position, frame_count in enumerate(frame_counts)
                 if frame_count > frame
+        for payload in payloads:
+            rows.append(
+                engine.open_row(MagentaRT3Controls.from_dict(payload.data["controls"]))
+            )
             ]
             frame_input = torch.stack(
                 [waveforms[position][frame] for position in positions]

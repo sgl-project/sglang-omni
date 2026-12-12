@@ -156,16 +156,15 @@ def parse_controls(
     seed = int(sampling.get("seed", defaults.seed))
     if temperature < 0:
         raise ValueError(f"temperature must be at least 0, got {temperature}")
-    elif top_k == -1:
-        top_k = MRT3_BASE.codebook_size
-    elif not 1 <= top_k <= MRT3_BASE.codebook_size:
+    elif top_k != -1 and not 1 <= top_k <= MRT3_BASE.codebook_size:
         raise ValueError(
             f"top_k must be -1 or in [1, {MRT3_BASE.codebook_size}], got {top_k}"
         )
-    elif seed < 0:
-        raise ValueError(f"seed must be at least 0, got {seed}")
+    elif not 0 <= seed < 2**63:
+        raise ValueError(f"seed must be in [0, 2**63), got {seed}")
     else:
         pass
+    top_k = MRT3_BASE.codebook_size if top_k == -1 else top_k
     style_prompts = tuple(
         StylePrompt(text=prompt["text"], weight=prompt.get("weight", 1.0))
         for prompt in controls.get("style_prompts", [])

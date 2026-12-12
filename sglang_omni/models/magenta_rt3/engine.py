@@ -99,7 +99,11 @@ class MagentaRT3StreamEngine:
         assert row is not None, "every row is taken"
         self.model.reset_streams(self.state, torch.tensor([row], device=self.device))
         self.rows[row] = StreamRow(controls=controls)
-        self.configure({row: controls})
+        try:
+            self.configure({row: controls})
+        except Exception:
+            self.close_row(row)
+            raise
         return row
 
     def close_row(self, row: int) -> None:
