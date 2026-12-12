@@ -9,6 +9,7 @@ import base64
 import hashlib
 import io
 import json
+import logging
 import os
 import tempfile
 from dataclasses import dataclass
@@ -55,6 +56,7 @@ from benchmarks.tasks.socialomni_protocol import (
 C3_JUDGE_DEFAULT_MAX_TOKENS = 4096
 C3_EMPTY_MODEL_TEXT_ATTEMPTS = 3
 ModelFinishReason = Literal["stop", "eos", "length"]
+logger = logging.getLogger(__name__)
 
 
 class C3RunManifestRecord(BaseModel):
@@ -594,10 +596,12 @@ async def run_c3_generate_phase(
         pass
 
     instances_by_id = {instance.instance_id: instance for instance in instances}
+    predictions_path = resolved_output / "predictions.json"
+    failure_path = resolved_output / "inference_failures.json"
+    is_resumed_generation = predictions_path.is_file() or failure_path.is_file()
     saved_predictions = load_cached_predictions(
         resolved_output, instances_by_id, require_audio_export=require_audio
     )
-    failure_path = resolved_output / "inference_failures.json"
     failed_instances = {
         instance_id: reason
         for instance_id, reason in load_failure_map(failure_path).items()
@@ -609,7 +613,7 @@ async def run_c3_generate_phase(
         if instance.instance_id not in saved_predictions
     ]
     write_json_atomic(
-        resolved_output / "predictions.json",
+        predictions_path,
         {
             instance_id: record.model_dump(mode="json")
             for instance_id, record in sorted(saved_predictions.items())
@@ -749,12 +753,11 @@ async def run_c3_generate_phase(
             else:
                 pass
 
-            normalized_turn_text = turn_result.text.strip()
-            assistant_turns.append(normalized_turn_text)
+            assistant_turns.append(turn_result.text)
             finish_reasons.append(
                 "length" if turn_result.finish_reason == FinishReason.LENGTH else "stop"
             )
-            messages.append({"role": "assistant", "content": normalized_turn_text})
+            messages.append({"role": "assistant", "content": turn_result.text})
             if wav_target is not None:
                 saved_audio_rel = rel_wav
             else:
@@ -814,8 +817,7 @@ async def run_c3_generate_phase(
         trust_env=trust_env,
     ) as client_session:
         if warmup_requests > 0:
-            warmup_semaphore = asyncio.Semaphore(max_concurrency)
-            warmup_seed_instance = next(
+            cached_warmup_seed = next(
                 (
                     candidate
                     for candidate in instances
@@ -823,27 +825,38 @@ async def run_c3_generate_phase(
                     and saved_predictions[candidate.instance_id].empty_assistant_turns
                     == 0
                 ),
-                instances[0],
+                None,
             )
-            warmup_item = C3DialogueWorkItem(
-                instance=warmup_seed_instance, is_warmup=True
+            warmup_seed_instance = (
+                cached_warmup_seed
+                if cached_warmup_seed is not None or is_resumed_generation
+                else instances[0]
             )
+            if warmup_seed_instance is None:
+                logger.info(
+                    "Skipping C3 resume warmup because no cached prediction with non-empty assistant turns is available."
+                )
+            else:
+                warmup_semaphore = asyncio.Semaphore(max_concurrency)
+                warmup_item = C3DialogueWorkItem(
+                    instance=warmup_seed_instance, is_warmup=True
+                )
 
-            async def run_warmup_slot() -> RequestResult:
-                async with warmup_semaphore:
-                    return await send_instance_dialogue(client_session, warmup_item)
+                async def run_warmup_slot() -> RequestResult:
+                    async with warmup_semaphore:
+                        return await send_instance_dialogue(client_session, warmup_item)
 
-            warmup_results = await asyncio.gather(
-                *(run_warmup_slot() for _ in range(warmup_requests))
-            )
-            for warmup_result in warmup_results:
-                if not warmup_result.is_success:
-                    raise ValueError(
-                        "Warmup failed - Please make sure benchmark arguments are "
-                        f"correctly specified. Error: {warmup_result.error}"
-                    )
-                else:
-                    pass
+                warmup_results = await asyncio.gather(
+                    *(run_warmup_slot() for _ in range(warmup_requests))
+                )
+                for warmup_result in warmup_results:
+                    if not warmup_result.is_success:
+                        raise ValueError(
+                            "Warmup failed - Please make sure benchmark arguments are "
+                            f"correctly specified. Error: {warmup_result.error}"
+                        )
+                    else:
+                        pass
         else:
             pass
 

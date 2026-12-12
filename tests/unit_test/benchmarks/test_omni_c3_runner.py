@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 from pathlib import Path
 from types import TracebackType
 
@@ -965,3 +966,57 @@ def test_c3_unparseable_judge_verdict_counted_as_wrong_after_retries(
     assert summary["unparseable_judgments"] == 1
     assert summary["unparseable_judgments_by_judge"] == {"primary_judge": 1}
     assert summary["results"]["en"]["phenomena"]["phonological"]["mean_accuracy"] == 0.0
+
+
+def test_c3_resume_skips_warmup_when_all_cached_predictions_are_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Skip warmup with an info log on resume when every cached prediction has empty assistant turns."""
+    dataset_root = build_synthetic_c3_dataset(
+        tmp_path / "c3_all_empty_resume", instances_with_audio_per_subtask=2
+    )
+    empty_path = dataset_root / "english/speech/ambiguity/phonological/pause/0.mp3"
+    soundfile.write(
+        str(empty_path),
+        np.full(2400, 0.30, dtype=np.float32),
+        24000,
+        format="MP3",
+    )
+    empty_b64 = encode_audio_file_to_wav_base64(empty_path)
+
+    state: dict[str, JsonValue] = {
+        "model_payloads": [],
+        "model_call_count": 0,
+        "empty_audio_b64": empty_b64,
+        "fail_turn_3": True,
+    }
+    install_fake_session(monkeypatch, state)
+    output_dir = tmp_path / "all_empty_resume_out"
+    gen_args = [
+        f"--dataset-root={dataset_root}",
+        f"--output-dir={output_dir}",
+        "--allow-unverified-dataset",
+        "--phase=generate",
+        "--subtasks=en/phonological_pause,zh/multiturn",
+        "--max-samples-per-subtask=1",
+        "--model=m1",
+        "--base-url=http://127.0.0.1:8000",
+        "--max-concurrency=1",
+        "--disable-tqdm",
+    ]
+    assert run_c3_cli([*gen_args, "--warmup=0"]) == 1
+    assert set(
+        json.loads((output_dir / "predictions.json").read_text(encoding="utf-8"))
+    ) == {"en/phonological_pause/0"}
+
+    state["model_call_count"] = 0
+    caplog.set_level(logging.INFO, logger="benchmarks.tasks.c3")
+    assert run_c3_cli([*gen_args, "--warmup=1"]) == 0
+    assert "Skipping C3 resume warmup" in caplog.text
+    assert int(state["model_call_count"]) == 3
+    predictions_after = json.loads(
+        (output_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert set(predictions_after) == {"en/phonological_pause/0", "zh/multiturn/0"}
