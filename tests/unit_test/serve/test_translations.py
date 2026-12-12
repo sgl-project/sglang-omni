@@ -205,10 +205,11 @@ def test_translation_response_format_matrix(
 def test_omitted_language_detects_the_source() -> None:
     client, backend = translation_client()
 
-    response = post_translation(client, language=None)
+    response = post_translation(client, language=None, response_format="verbose_json")
 
     assert response.status_code == 200
     assert response.json()["text"] == "hello world"
+    assert response.json()["language"] == "chinese"
     assert backend.requests[-1].extra_params["language"] == "zh"
 
 

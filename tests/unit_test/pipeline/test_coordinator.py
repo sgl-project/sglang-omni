@@ -9,6 +9,7 @@ from collections.abc import AsyncGenerator
 import pytest
 
 from sglang_omni.admission import AdminDroppedRequestError, QueueFullError
+from sglang_omni.client import Client, GenerateRequest
 from sglang_omni.config import PipelineConfig, ProcessConfig
 from sglang_omni.config.topology import compile_logical_processes
 from sglang_omni.pipeline.coordinator import Coordinator
@@ -1271,6 +1272,40 @@ def multi_terminal_replica_runtime():
         ],
         audio=2,
     )
+
+
+def test_requests_sharing_replica_bindings_run_on_one_replica() -> None:
+    """A language detection and its transcription were bound round robin, so they ran on different replicas."""
+
+    async def run() -> None:
+        logical_plan, replica_topology = linear_replica_runtime(front=2)
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="normalize",
+            replica_topology=replica_topology,
+            logical_process_plan=logical_plan,
+        )
+        control_plane = RecordingCoordinatorControlPlane()
+        coordinator.control_plane = control_plane
+        for instance in replica_topology.replicas["normalize"]:
+            coordinator.register_stage(instance, f"inproc://{instance}")
+        replica_bindings = Client(coordinator).assign_replica_bindings("req")
+
+        for request_id in ("req-lang", "req"):
+            await coordinator.submit_request(
+                request_id,
+                Client.build_omni_request(
+                    GenerateRequest(prompt="hello", replica_bindings=replica_bindings)
+                ),
+            )
+
+        assert [instance for instance, _ep, _msg in control_plane.submitted] == [
+            "normalize@r0",
+            "normalize@r0",
+        ]
+
+    asyncio.run(run())
 
 
 def test_coordinator_projects_one_process_choice_onto_member_stages(

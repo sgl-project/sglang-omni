@@ -595,7 +595,6 @@ def test_request_builder_pre_lm_cache_hit_skips_mel(monkeypatch) -> None:
             {"repetition_penalty": "high"},
             r"repetition_penalty must be in \(0, 2\], got 'high'",
         ),
-        ({"beam_width": 5, "detect_language": True}, "detect_language"),
         ({"beam_width": 5, "stream": True}, "final transcripts only"),
     ],
 )
@@ -606,6 +605,14 @@ def test_request_builder_rejects_beam_options_it_cannot_honor(
         build(monkeypatch, params)
 
     assert generation_error_status_code(raised.value) == 400
+
+
+def test_a_beam_request_detects_the_language_in_one_greedy_step(monkeypatch) -> None:
+    """A detection request that named a beam width returned HTTP 400."""
+    data = build(monkeypatch, {"beam_width": 5, "detect_language": True})
+
+    assert data.beam_search is None
+    assert data.max_new_tokens == 1
 
 
 @pytest.mark.parametrize(

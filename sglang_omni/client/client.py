@@ -41,6 +41,7 @@ from sglang_omni.client.types import (
     UsageInfo,
 )
 from sglang_omni.pipeline.coordinator import Coordinator, CoordinatorHealth
+from sglang_omni.pipeline.replicas import assign_replica_bindings
 from sglang_omni.pipeline.sessions import OutputControlSink
 from sglang_omni.proto import OmniRequest, RequestState, StreamMessage
 from sglang_omni.proto.admin import AdminResponse
@@ -589,6 +590,14 @@ class Client:
     def health(self) -> CoordinatorHealth:
         return self.coordinator.health()
 
+    def assign_replica_bindings(self, request_id: str) -> dict[str, int] | None:
+        """Choose replicas once for requests that must share them; None without replicas."""
+        return assign_replica_bindings(
+            self.coordinator.logical_process_plan,
+            self.coordinator.binding_policy,
+            request_id,
+        )
+
     async def admin(
         self,
         action: str,
@@ -787,7 +796,12 @@ class Client:
             metadata["output_modalities"] = request.output_modalities
         else:
             pass
-        return OmniRequest(inputs=inputs, params=params, metadata=metadata)
+        return OmniRequest(
+            inputs=inputs,
+            params=params,
+            metadata=metadata,
+            replica_bindings=request.replica_bindings,
+        )
 
     @staticmethod
     def default_result_builder(request_id: str, result: object) -> GenerateChunk:
