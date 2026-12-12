@@ -32,11 +32,6 @@
         "english": "Audio microphone input device sounds silence"
       },
       {
-        "id": "overlay",
-        "title": "Overlay style",
-        "english": "Overlay style position opacity corners recording pill"
-      },
-      {
         "id": "shortcuts",
         "title": "Shortcuts",
         "english": "Shortcuts hotkeys keys fn"
@@ -44,7 +39,7 @@
       {
         "id": "appearance",
         "title": "Appearance",
-        "english": "Appearance theme color palette transparency size sidebar"
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
       },
       {
         "id": "privacy",
@@ -90,12 +85,11 @@
       "system_audio": {
         "permission_id": "systemAudio",
         "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
-        "status": "Unknown",
+        "status": "Not asked yet",
         "allowed": false,
-        "known": false,
-        "tip": "macOS does not let apps read this permission. Check it in System Settings.",
+        "known": true,
         "ask": true,
-        "open": true
+        "open": false
       },
       "speech_recognition": {
         "permission_id": "speechRecognition",

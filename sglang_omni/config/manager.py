@@ -12,6 +12,8 @@ from sglang_omni.utils import (
     architecture_from_hf_config,
     try_resolve_arch_from_auk_layout,
     try_resolve_arch_from_cosyvoice3_layout,
+    try_resolve_arch_from_magenta_rt3_layout,
+    try_resolve_arch_from_miburi_layout,
     try_resolve_arch_from_mistral_config,
     try_resolve_arch_from_nemo_config,
     try_resolve_arch_from_personaplex_layout,
@@ -74,6 +76,14 @@ def resolve_config_cls_for_model_path(model_path: str):
         pass
     if arch is None:
         arch = try_resolve_arch_from_zonos3_layout(repo_id, revision=revision)
+    else:
+        pass
+    if arch is None:
+        arch = try_resolve_arch_from_miburi_layout(repo_id, revision=revision)
+    else:
+        pass
+    if arch is None:
+        arch = try_resolve_arch_from_magenta_rt3_layout(repo_id, revision=revision)
     else:
         pass
     if arch is None:

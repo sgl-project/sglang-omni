@@ -100,7 +100,7 @@ cp helper/Support/Info.plist "$WORK/orig/helper/Support/"
 step "Go modules and the tools (before SSL_CERT_FILE, which trusts the test certificate only)"
 nice -n 10 go mod download
 nice -n 10 go build -o "$WORK/update-server" ./scripts/update-server
-nice -n 10 go build -tags updatecheck -o /dev/null .
+nice -n 10 go build -tags updatecheck -o /dev/null ./app
 
 step "a test key and the feed"
 go tool mygo keygen -o "$WORK/keys" >/dev/null
@@ -221,7 +221,8 @@ expect() {
   if [[ "$how" == delta ]]; then
     check "the feed served the delta, not the archive" bash -c "grep -q '\.delta' <<<\"\$1\" && ! grep -q '\.tar\.gz' <<<\"\$1\"" _ "$served"
   fi
-  check "nothing left next to the app" test -z "$(find "$WORK/inst" -maxdepth 1 -name '.Voxt.app.*' -print)"
+  # The old app's bundle stays until its next launch (MyGo patch 0024).
+  check "nothing left next to the app but its old bundle" test -z "$(find "$WORK/inst" -maxdepth 1 -name '.Voxt.app.*' ! -name '.Voxt.app.old-*' -print)"
 }
 
 step "build $B1, the first beta: nothing published yet"

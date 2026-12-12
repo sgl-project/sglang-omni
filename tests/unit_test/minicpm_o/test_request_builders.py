@@ -52,6 +52,26 @@ def thinker_params(length_penalty: object) -> dict:
     return {"stage_params": {"thinker": {"length_penalty": length_penalty}}}
 
 
+def test_chat_request_carries_presence_penalty_to_the_thinker() -> None:
+    """The field reaches the thinker's sampling params, so a draft server can apply it exactly."""
+    gen_req = build_chat_generate_request(
+        ChatCompletionRequest(
+            model="minicpmo",
+            messages=[{"role": "user", "content": "hello"}],
+            presence_penalty=0.5,
+        )
+    )
+
+    sampling = build_sglang_thinker_request(
+        MiniCPMOPipelineState(prompt={"input_ids": torch.tensor([1, 2, 3])}),
+        params=Client.build_omni_request(gen_req).params,
+        tokenizer=None,
+        vocab_size=32000,
+    ).req.sampling_params
+
+    assert sampling.presence_penalty == 0.5
+
+
 @pytest.mark.parametrize(
     "params",
     [{}, {"stage_params": {"thinker": None}}, thinker_params(1.3)],
