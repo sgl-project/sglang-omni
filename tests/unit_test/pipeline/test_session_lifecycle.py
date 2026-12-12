@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Literal
 
@@ -13,7 +14,11 @@ from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest
 from sglang_omni.proto.messages import CompleteMessage
-from sglang_omni.proto.session import SessionLimits, TimedChunk
+from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_METADATA_KEY,
+    SessionLimits,
+    TimedChunk,
+)
 from tests.unit_test.fixtures.session_pipeline import (
     PipelineResources,
     block_request_abort,
@@ -333,9 +338,21 @@ async def test_shutdown_rejects_input_before_cleanup(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_public_submit_rejects_session_metadata(linear_pair):
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"omni_session": {}},
+        {
+            TENTATIVE_BARGE_IN_METADATA_KEY: {
+                "reply_owner": "dialog",
+                "transcript_source": "asr",
+            }
+        },
+    ],
+)
+async def test_public_submit_rejects_reserved_session_metadata(linear_pair, metadata):
     coordinator, _, _ = linear_pair
-    request = OmniRequest(None, metadata={"omni_session": {}})
+    request = OmniRequest(None, metadata=metadata)
     with pytest.raises(ValueError, match="reserved"):
         await coordinator.submit("rogue", request)
     with pytest.raises(ValueError, match="reserved"):
@@ -364,6 +381,32 @@ async def test_close_fences_queued_outputs(linear_pair):
     assert not session.outputs and session.output_bytes == 0
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(anext(output), 5)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_clean_close_logs_no_warning(
+    linear_pair: PipelineResources, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Closing a session logs no warning; every clean close used to log the session's read as failed."""
+    coordinator, _, _ = linear_pair
+    session_identity = await coordinator.open_session(
+        OmniRequest(None), stages=["source", "sink"]
+    )
+    output = coordinator.session_outputs(session_identity)
+    await coordinator.append_session(session_identity, chunk(0))
+    assert (await asyncio.wait_for(anext(output), 5)).kind == "data"
+
+    with caplog.at_level(logging.WARNING, logger="sglang_omni.pipeline.sessions"):
+        caplog.clear()
+        await coordinator.close_session(session_identity)
+
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+        and session_identity.id in record.getMessage()
+    ]
+    assert warnings == [], f"clean close logged warnings: {warnings}"
 
 
 @pytest.mark.asyncio(loop_scope="session")

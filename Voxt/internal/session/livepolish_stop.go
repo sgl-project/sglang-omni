@@ -216,20 +216,20 @@ func (lp *livePolish) chains(text string, thinkOff bool) (cs []chain, open strin
 }
 
 // note (luojiaxuan): liveContext is what a request reads of the cleaned text before its
-// stretch: its end, from a sentence's start, at most compose.PieceChars
-// characters (a block's size), however long the dictation, which keeps the
-// whole text to insert.
-func liveContext(cleaned string) string {
-	if utf8.RuneCountInString(cleaned) <= compose.PieceChars {
+// stretch: its end, from a sentence's start, at most most characters
+// (contextChars), however long the dictation, which keeps the whole text to
+// insert.
+func liveContext(cleaned string, most int) string {
+	if utf8.RuneCountInString(cleaned) <= most {
 		return cleaned
 	}
 	for _, end := range compose.SentenceEnds(cleaned) {
-		if rest := strings.TrimLeftFunc(cleaned[end:], unicode.IsSpace); rest != "" && utf8.RuneCountInString(rest) <= compose.PieceChars {
+		if rest := strings.TrimLeftFunc(cleaned[end:], unicode.IsSpace); rest != "" && utf8.RuneCountInString(rest) <= most {
 			return rest
 		}
 	}
 	runes := []rune(cleaned)
-	return string(runes[len(runes)-compose.PieceChars:])
+	return string(runes[len(runes)-most:])
 }
 
 // note (luojiaxuan): chainIn is how many of blocks start text, in order, each at one of its

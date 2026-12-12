@@ -187,23 +187,28 @@ Community & Resources
    :maxdepth: 2
    :caption: Cookbook
 
-   cookbook/companies/qwen.md
-   cookbook/companies/openmoss.md
-   cookbook/companies/openai.md
-   cookbook/companies/nvidia.md
-   cookbook/companies/fish_audio.md
-   cookbook/companies/fun_audio_llm.md
-   cookbook/companies/openbmb.md
-   cookbook/companies/boson_ai.md
-   cookbook/companies/minimax.md
-   cookbook/companies/map.md
-   cookbook/companies/inclusionai.md
-   cookbook/companies/tencent.md
-   cookbook/companies/zyphra.md
    cookbook/companies/autoark_ai.md
-   cookbook/companies/mistral_ai.md
+   cookbook/companies/boson_ai.md
+   cookbook/companies/cohere.md
    cookbook/companies/dots_studio.md
    cookbook/companies/fireredteam.md
+   cookbook/companies/fish_audio.md
+   cookbook/companies/fun_audio_llm.md
+   cookbook/companies/google_deepmind.md
+   cookbook/companies/higurashi_ai.md
+   cookbook/companies/inclusionai.md
+   cookbook/companies/map.md
+   cookbook/companies/minimax.md
+   cookbook/companies/mistral_ai.md
+   cookbook/companies/nvidia.md
+   cookbook/companies/openai.md
+   cookbook/companies/openbmb.md
+   cookbook/companies/openmoss.md
+   cookbook/companies/qwen.md
+   cookbook/companies/soul_ai_lab.md
+   cookbook/companies/tencent.md
+   cookbook/companies/zyphra.md
+   cookbook/companies/other.md
 
 .. toctree::
    :hidden:
@@ -245,6 +250,7 @@ Community & Resources
    developer_reference/tts_model_integration.md
    developer_reference/asr_bench.md
    developer_reference/omni_offline_bench.md
+   developer_reference/omni_reference_results.md
    developer_reference/rl_admin_control.md
    developer_reference/ci_labels.md
    developer_reference/bump_version.md

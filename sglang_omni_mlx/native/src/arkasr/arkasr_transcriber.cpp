@@ -13,7 +13,6 @@
 namespace arkasr {
 
 namespace mx = mlx::core;
-using omni_common::DraftStatistics;
 using omni_common::FinishReason;
 using omni_common::GenerationCancelled;
 using omni_common::KVCache;
@@ -96,9 +95,9 @@ ArkTranscriber::TranscribeWindow(const std::vector<float> &samples,
       return static_cast<int>(output_ids.size()) >= max_new_tokens;
     }
   };
-  DraftStatistics draft_statistics;
+  TranscriptionResult result;
   if (draft_.has_value()) {
-    draft_statistics =
+    result.draft_statistics =
         draft_->Decode(model_.decoder(), embeddings, max_new_tokens,
                        /*prefill_step_tokens=*/0, commit, cancel);
   } else {
@@ -112,14 +111,10 @@ ArkTranscriber::TranscribeWindow(const std::vector<float> &samples,
   std::copy_if(output_ids.begin(), output_ids.end(),
                std::back_inserter(text_ids),
                [&](int id) { return marker_token_ids_.count(id) == 0; });
-  TranscriptionResult result;
   result.text =
       omni_common::StripUnicodeWhitespace(tokenizer_.Decode(text_ids, true));
   result.generated_token_count = static_cast<int>(output_ids.size());
   result.finish_reason = finish_reason;
-  result.verify_round_count = draft_statistics.verify_round_count;
-  result.proposed_draft_token_count = draft_statistics.proposed_token_count;
-  result.accepted_draft_token_count = draft_statistics.accepted_token_count;
   return result;
 }
 
