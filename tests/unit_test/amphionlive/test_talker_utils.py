@@ -37,6 +37,14 @@ def test_english_number_spellings_and_offsets(
     )
 
 
+def test_decimal_with_ordinal_suffix() -> None:
+    """An ordinal suffix on a decimal raised ValueError during speech normalization."""
+    assert (
+        spoken_number_words("The 1.5th percentile")[0]
+        == "The one point five percentile"
+    )
+
+
 def test_chinese_number_groups_in_mixed_text() -> None:
     text = "A组10010.02件"
     assert spoken_number_words(text) == (

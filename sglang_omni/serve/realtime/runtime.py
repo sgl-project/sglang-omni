@@ -8,9 +8,10 @@ import logging
 import math
 import time
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from sglang_omni.admission import (
     ContextExhaustedError,
@@ -79,6 +80,22 @@ MAX_FAILURE_MESSAGE_CHARS = 512
 MEDIA_TIME_TOLERANCE_MS = 1e-7
 
 
+@dataclass(kw_only=True)
+class PendingCallOutput:
+    before_unit_index: int
+    call_id: str
+    output: str
+    completion: asyncio.Future[None]
+
+    def finish(self, error: ProtocolError | None = None) -> None:
+        if self.completion.cancelled():
+            return
+        elif error is not None:
+            self.completion.set_exception(error)
+        else:
+            self.completion.set_result(None)
+
+
 class SessionRuntime:
     def __init__(
         self,
@@ -106,6 +123,7 @@ class SessionRuntime:
         self.padding_samples = 0
         self.pending_pcm = bytearray()
         self.pending_commits = 0
+        self.pending_call_outputs: deque[PendingCallOutput] = deque()
         self.pending_frames: dict[int, list[tuple[float, bytes]]] = {}
         self.ready_observations: dict[int, SessionUnitReadyObservation] | None = None
         self.next_unit_index = 0
@@ -486,6 +504,8 @@ class SessionRuntime:
                     )
             else:
                 pass
+            for pending_output in self.pending_call_outputs:
+                pending_output.before_unit_index = self.next_unit_index
             self.ready_observations = None
             self.discarded_samples += cleared_samples
             self.notify(
@@ -514,8 +534,26 @@ class SessionRuntime:
         async with self.command_lock:
             self.require_open()
             assert self.adapter is not None
-            await self.adapter.answer_call(call_id, output)
-            self.mark_activity()
+            if self.is_input_ended:
+                raise ProtocolError("invalid_state", "audio input has ended")
+            elif not self.capabilities.separate_audio_eos:
+                await self.adapter.answer_call(call_id, output)
+                self.mark_activity()
+                return
+            else:
+                # A separate EOS leaves room for inserts after the last complete audio unit.
+                queued_units = (
+                    len(self.pending_pcm) // self.capabilities.native_unit_bytes
+                )
+                pending_output = PendingCallOutput(
+                    before_unit_index=self.next_unit_index + queued_units,
+                    call_id=call_id,
+                    output=output,
+                    completion=asyncio.get_running_loop().create_future(),
+                )
+                self.pending_call_outputs.append(pending_output)
+                self.input_ready.set()
+        await pending_output.completion
 
     async def commit(self) -> None:
         """End the user's turn where the client says it ends, after the audio appended before it."""
@@ -726,8 +764,16 @@ class SessionRuntime:
                 await self.input_ready.wait()
                 async with self.command_lock:
                     self.input_ready.clear()
+                    pending_output = None
                     if self.state != "OPEN":
                         return
+                    elif (
+                        self.pending_call_outputs
+                        and self.pending_call_outputs[0].before_unit_index
+                        == self.next_unit_index
+                    ):
+                        pending_output = self.pending_call_outputs[0]
+                        unit = None
                     elif (
                         not self.is_input_ended
                         and not self.pending_commits
@@ -752,7 +798,19 @@ class SessionRuntime:
                     self.is_unit_in_flight = True
                 if unit is None:
                     try:
-                        await self.adapter.commit()
+                        if pending_output is None:
+                            await self.adapter.commit()
+                        else:
+                            self.processing_unit.set(None)
+                            try:
+                                await self.adapter.answer_call(
+                                    pending_output.call_id, pending_output.output
+                                )
+                            except ProtocolError as exc:
+                                pending_output.finish(exc)
+                            else:
+                                pending_output.finish()
+                            self.pending_call_outputs.popleft()
                     finally:
                         self.is_unit_in_flight = False
                     self.mark_activity()
@@ -861,6 +919,11 @@ class SessionRuntime:
                 exc_info=code == CLOSE_REASON_INTERNAL,
             )
             self.fail(str(exc), code)
+        finally:
+            while self.pending_call_outputs:
+                self.pending_call_outputs.popleft().finish(
+                    ProtocolError("invalid_state", "session is closing")
+                )
 
     async def watch_activity(self) -> None:
         # note (Haiyang Luo): OPEN has no wake-up event; cap waits at the idle timeout.

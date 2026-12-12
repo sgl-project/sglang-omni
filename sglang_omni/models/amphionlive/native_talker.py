@@ -230,11 +230,9 @@ class NativeDotsTalkerBackend:
         talker_dir, voices_dir, manifest_path, paths = (
             resolve_amphionlive_talker_assets(model_path)
         )
-        (
-            self.use_number_words,
-            self.default_speech_delay_frames,
-            self.yield_token_text,
-        ) = load_talker_manifest_flags(manifest_path)
+        self.use_number_words, _, self.yield_token_text = load_talker_manifest_flags(
+            manifest_path
+        )
 
         self.codec = load_dots_audio_codec(str(paths.base_dir), device=str(self.device))
         self.reference_encoder = DotsReferenceEncoder(

@@ -449,7 +449,7 @@ def format_matched_number(
                 return f"{hour_words} oh {ENGLISH.cardinal(minutes)}"
             else:
                 return f"{hour_words} {ENGLISH.cardinal(minutes)}"
-        elif match.group("ord"):
+        elif match.group("ord") and "." not in raw_number:
             return ENGLISH.ordinal(int(raw_number.replace(",", "")))
         else:
             pass

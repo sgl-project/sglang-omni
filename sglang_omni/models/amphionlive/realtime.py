@@ -65,13 +65,6 @@ from sglang_omni.serve.realtime.types import (
     samples_to_ms,
 )
 
-DEFAULT_PACKAGED_VOICES: tuple[str, ...] = (
-    "ono_anna",
-    "ryan",
-    "serena",
-    "sohee",
-    "vivian",
-)
 TALKER_SPEAKING_CONTROL_TYPE = "amphionlive.talker_speaking"
 AMPHIONLIVE_MAX_OUTPUT_CHUNKS = 1024
 AMPHIONLIVE_MAX_OUTPUT_BYTES = 32 * 1024 * 1024
@@ -813,10 +806,10 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
             atomic_consumption=True,
             limits=limits,
         )
-        self.input_lock = asyncio.Lock()
-        self.next_input_sequence = 0
-        self.audio_end_ms = 0.0
-        self.input_ended = False
+        self.input_lock: asyncio.Lock = asyncio.Lock()
+        self.next_input_sequence: int = 0
+        self.audio_end_ms: float = 0.0
+        self.input_ended: bool = False
 
     async def process(self, unit: Unit) -> int:
         async with self.input_lock:

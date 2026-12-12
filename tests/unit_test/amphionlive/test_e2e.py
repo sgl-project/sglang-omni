@@ -47,6 +47,7 @@ from sglang_omni.models.amphionlive.realtime import (
     AmphionLiveControlProxyClient,
     AmphionLiveFrameOutput,
     AmphionLiveOutputConverter,
+    AmphionLiveRealtimeAdapter,
     TalkerSpeakingFeedbackState,
     build_session_request,
     create_realtime_deployment,
@@ -95,6 +96,7 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import AudioReference, JsonObject
+from sglang_omni.serve.realtime.types import ProtocolError
 from tests.unit_test.fixtures.amphionlive_tokenizer import MinimalChatTokenizer
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -748,6 +750,86 @@ def test_realtime_function_output_reaches_thinker_once() -> None:
         tokenizer(f"<|im_start|>tool\n{output}<|im_end|>").input_ids
     ]
     assert not state.is_idle_paused and state.result_wait_frames == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end_first", [False, True], ids=["queued-audio", "after-end"])
+async def test_realtime_call_output_during_first_frame(end_first: bool) -> None:
+    """A tool result could overtake queued audio or be accepted after input ended."""
+    first_frame_started = asyncio.Event()
+    release_first_frame = asyncio.Event()
+
+    class GatedClient(ScriptedAmphionLiveClient):
+        async def session_outputs(
+            self, session_identity: SessionIdentity
+        ) -> AsyncIterator[OutputChunk]:
+            async for chunk in super().session_outputs(session_identity):
+                if chunk.kind != "input_done":
+                    continue
+                elif chunk.input_seq == 0:
+                    first_frame_started.set()
+                    await release_first_frame.wait()
+                else:
+                    pass
+                yield chunk
+
+    client = GatedClient()
+    deployment = create_realtime_deployment(
+        client, AmphionLive9BPipelineConfig(model_path="amphionlive")
+    )
+    runtime = SessionRuntime(
+        "amphionlive",
+        deployment.capabilities,
+        deployment.adapter_factory,
+        deployment.limits,
+    )
+    await runtime.update({"output_modalities": ["audio"]}, "open")
+    try:
+        assert isinstance(runtime.adapter, AmphionLiveRealtimeAdapter)
+        unanswered = runtime.adapter.output_converter.unanswered_call_ids
+        unanswered.add("call")
+        await runtime.append(
+            bytes(FRAME_BYTES * (1 if end_first else 2)), 0, None, "first"
+        )
+        await asyncio.wait_for(first_frame_started.wait(), 2)
+        if end_first:
+            await runtime.end("end")
+            with pytest.raises(ProtocolError, match="input has ended") as error:
+                await asyncio.wait_for(runtime.answer_call("call", "result"), 2)
+            assert error.value.code == "invalid_state"
+            assert "call" in unanswered
+        else:
+            answer = asyncio.create_task(runtime.answer_call("call", "result"))
+            await asyncio.sleep(0)
+            await asyncio.wait_for(
+                runtime.append(bytes(FRAME_BYTES), 1, None, "later"), 2
+            )
+            release_first_frame.set()
+            await asyncio.wait_for(answer, 2)
+            await runtime.end("end")
+        release_first_frame.set()
+        assert runtime.pump_task is not None
+        await asyncio.wait_for(runtime.pump_task, 2)
+        if end_first:
+            assert "call" in unanswered
+            assert [
+                (chunk.modality, chunk.eos) for chunk in client.appended_chunks
+            ] == [("audio", False), ("audio", True)]
+        else:
+            assert "call" not in unanswered
+            assert [
+                (chunk.seq, chunk.modality, chunk.t_start_ms, chunk.eos)
+                for chunk in client.appended_chunks
+            ] == [
+                (0, "audio", 0, False),
+                (1, "audio", 80, False),
+                (2, "text", 160, False),
+                (3, "audio", 160, False),
+                (4, "audio", 240, True),
+            ]
+    finally:
+        release_first_frame.set()
+        await runtime.close("client_closed")
 
 
 def test_dual_protocol_equivalence_over_shared_client() -> None:
