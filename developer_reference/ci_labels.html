@@ -966,7 +966,7 @@
 <td><p>Median time to first playable audio under Poisson arrivals, with one worker alone on the GPU. Runs only on the two Qwen3-TTS checkpoints.</p></td>
 </tr>
 <tr class="row-even"><td><p>Higgs serving stress</p></td>
-<td><p>A mixed production workload over the REST, streaming and WebSocket endpoints through a two-worker router, always on Higgs-TTS.</p></td>
+<td><p>A mixed production workload over the REST, streaming and WebSocket endpoints through a two-worker router, always on Higgs-TTS. The streaming REST load arrives open-loop from the stream stress tool, gated on first audio, chunk gaps, playback underrun and WER.</p></td>
 </tr>
 </tbody>
 </table>
