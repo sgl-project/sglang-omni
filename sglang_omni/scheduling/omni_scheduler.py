@@ -1617,67 +1617,52 @@ class OmniScheduler(Generic[RequestDataT]):
                             data=session_payload,
                         )
                     )
-            return False
+            return (
+                operation.operation == "open"
+                and payload.request_id in bridge.units_by_request_id
+            )
         else:
             unit = bridge.accept(payload, operation)
             chunk = unit.chunk
-            try:
-                bypass_generation = bridge.prepare_unit(unit, payload)
-            except Exception:
-                bridge.complete(payload.request_id)
-                raise
             is_empty_eos = (
                 chunk.eos
                 and chunk.duration_ms == 0
                 and isinstance(chunk.payload, bytes)
                 and not chunk.payload
             )
-            if bypass_generation:
-                emit_session_stage_bypassed(
-                    request_id=payload.request_id,
-                    session_identity=unit.session_identity,
-                    input_chunk=unit.chunk,
-                    reason="generation_bypassed",
-                    stage=_get_active_stage(),
+            try:
+                bypass_generation = bridge.prepare_unit(unit, payload)
+                result = (
+                    bridge.adapter.finish_input(unit.session_identity, payload)
+                    if is_empty_eos
+                    else None
                 )
-                bridge.complete(payload.request_id)
-                self.outbox.put(
-                    OutgoingMessage(
-                        request_id=payload.request_id,
-                        type="result",
-                        data=payload,
+                if result is not None:
+                    reason = "finish_input"
+                elif bypass_generation:
+                    reason = "generation_bypassed"
+                    result = bridge.adapter.complete_without_generation(
+                        unit.session_identity, chunk, payload
                     )
-                )
-                return False
-            elif not is_empty_eos:
-                return True
-            else:
-                try:
-                    eos_payload = bridge.adapter.finish_input(
-                        unit.session_identity, payload
-                    )
-                except Exception:
-                    bridge.complete(payload.request_id)
-                    raise
-                if eos_payload is None:
-                    return True
                 else:
-                    emit_session_stage_bypassed(
-                        request_id=payload.request_id,
-                        session_identity=unit.session_identity,
-                        input_chunk=unit.chunk,
-                        reason="finish_input",
-                        stage=_get_active_stage(),
-                    )
-                    bridge.complete(payload.request_id)
-                    self.outbox.put(
-                        OutgoingMessage(
-                            request_id=payload.request_id,
-                            type="result",
-                            data=eos_payload,
-                        )
-                    )
-                    return False
+                    return True
+            except Exception:
+                bridge.complete(payload.request_id)
+                raise
+            emit_session_stage_bypassed(
+                request_id=payload.request_id,
+                session_identity=unit.session_identity,
+                input_chunk=chunk,
+                reason=reason,
+                stage=_get_active_stage(),
+            )
+            bridge.complete(payload.request_id)
+            self.outbox.put(
+                OutgoingMessage(
+                    request_id=payload.request_id, type="result", data=result
+                )
+            )
+            return False
 
     def process_input_requests(self, recv_reqs: list[StagePayload]) -> None:
         """Convert incoming payloads to SGLang Reqs and enqueue."""
@@ -5126,25 +5111,32 @@ class OmniScheduler(Generic[RequestDataT]):
             else:
                 pass
 
-            batch = self.get_next_batch_to_run()
-            self.cur_batch = batch
-
-            if batch:
-                result = self.run_batch(batch)
-                if result is not _FAILED_BATCH_RESULT:
-                    self.process_batch_result(batch, result)
-                else:
-                    pass
+            if self.run_normal_batch():
+                pass
             else:
                 self._sched_idled = True  # noqa: leading-underscore
                 self.self_check_during_idle()
                 self.sleep_during_idle()
 
-            self.last_batch = batch
             if envs.SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_BUSY.get():
                 self.self_check_during_busy()
             else:
                 pass
+
+    def run_normal_batch(self) -> bool:
+        """Advance the synchronous scheduler by one batch without sleeping when idle."""
+        batch = self.get_next_batch_to_run()
+        self.cur_batch = batch
+        if batch:
+            result = self.run_batch(batch)
+            if result is not _FAILED_BATCH_RESULT:
+                self.process_batch_result(batch, result)
+            else:
+                pass
+        else:
+            pass
+        self.last_batch = batch
+        return bool(batch)
 
     def event_loop_overlap(self) -> None:
         # note (YzXiao): deleting this guard would let __getattr__ expose a loop without Omni's chunk boundary handling.
