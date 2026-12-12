@@ -206,6 +206,7 @@ Community & Resources
    cookbook/companies/fireredteam.md
    cookbook/companies/higurashi_ai.md
    cookbook/companies/soul_ai_lab.md
+   cookbook/companies/amphion.md
    cookbook/companies/other.md
 
 .. toctree::
