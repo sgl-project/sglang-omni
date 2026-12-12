@@ -77,7 +77,7 @@ class MagentaRT3StreamEngine:
         self.slots = SpectroStreamSlots(
             codec,
             num_slots=max_rows + STEP_ROWS,
-            max_batch_size=STEP_ROWS,
+            graph_batch_size=STEP_ROWS,
             encode_codebook_count=MRT3_BASE.input_audio_codebooks,
             decode_codebook_count=MRT3_BASE.output_codebooks,
         )

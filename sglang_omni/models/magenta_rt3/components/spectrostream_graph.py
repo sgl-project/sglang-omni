@@ -5,9 +5,9 @@
 Each stream owns a slot: one row of an encode and a decode state stacked over
 every slot, kept at fixed addresses and zeroed when the next stream takes it. A
 step gathers the rows of the slots it serves, steps them as one batch, and writes
-them back. Steps of up to max_batch_size slots replay the device graph captured
-for that batch size; larger batches, and platforms without codec graphs, run the
-same step eagerly.
+them back. Steps of graph_batch_size slots replay the device graph captured for
+that size; other sizes, and platforms without codec graphs, run the same step
+eagerly.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ class SpectroStreamSlots:
         codec: SpectroStreamCodec,
         *,
         num_slots: int,
-        max_batch_size: int,
+        graph_batch_size: int,
         encode_codebook_count: int,
         decode_codebook_count: int,
     ) -> None:
@@ -76,12 +76,10 @@ class SpectroStreamSlots:
         if graph_backend is None:
             logger.info(f"SpectroStream streaming steps run eager on {codec.device}")
         else:
-            self.capture_graphs(
-                graph_backend, max_batch_size=min(max_batch_size, num_slots)
-            )
+            self.capture_graphs(graph_backend, batch_size=graph_batch_size)
 
     def capture_graphs(
-        self, graph_backend: DeviceGraphBackend, *, max_batch_size: int
+        self, graph_backend: DeviceGraphBackend, *, batch_size: int
     ) -> None:
         device = self.codec.device
         device_module = torch.get_device_module(device)
@@ -91,41 +89,39 @@ class SpectroStreamSlots:
         allocated_bytes_before = device_module.memory_allocated(device)
         with torch.inference_mode(), device_module.device(device):
             capture_stream.wait_stream(device_module.current_stream(device))
-            # Note (Junnan Li): Largest batch first, so smaller graphs reuse its blocks from the shared pool.
-            for batch_size in range(max_batch_size, 0, -1):
-                for kind in ("encode", "decode"):
-                    with device_module.stream(capture_stream):
-                        slot_indices = torch.arange(batch_size, device=device)
-                        if kind == "encode":
-                            step_input = torch.zeros(
-                                (batch_size, SAMPLES_PER_FRAME, AUDIO_CHANNELS),
-                                device=device,
-                            )
-                        else:
-                            step_input = torch.zeros(
-                                (batch_size, self.decode_codebook_count),
-                                dtype=torch.long,
-                                device=device,
-                            )
-                        for _ in range(GRAPH_WARMUP_STEPS):
-                            self.step_rows(kind, step_input, slot_indices)
-                    with graph_backend.capture(
-                        pool=graph_pool, stream=capture_stream, thread_local_errors=True
-                    ) as graph:
-                        step_output = self.step_rows(kind, step_input, slot_indices)
-                    self.graphs[(kind, batch_size)] = CapturedStep(
-                        graph=graph,
-                        slot_indices=slot_indices,
-                        step_input=step_input,
-                        step_output=step_output,
-                    )
+            for kind in ("encode", "decode"):
+                with device_module.stream(capture_stream):
+                    slot_indices = torch.arange(batch_size, device=device)
+                    if kind == "encode":
+                        step_input = torch.zeros(
+                            (batch_size, SAMPLES_PER_FRAME, AUDIO_CHANNELS),
+                            device=device,
+                        )
+                    else:
+                        step_input = torch.zeros(
+                            (batch_size, self.decode_codebook_count),
+                            dtype=torch.long,
+                            device=device,
+                        )
+                    for _ in range(GRAPH_WARMUP_STEPS):
+                        self.step_rows(kind, step_input, slot_indices)
+                with graph_backend.capture(
+                    pool=graph_pool, stream=capture_stream, thread_local_errors=True
+                ) as graph:
+                    step_output = self.step_rows(kind, step_input, slot_indices)
+                self.graphs[(kind, batch_size)] = CapturedStep(
+                    graph=graph,
+                    slot_indices=slot_indices,
+                    step_input=step_input,
+                    step_output=step_output,
+                )
             device_module.current_stream(device).wait_stream(capture_stream)
             self.encode_state.reset()
             self.decode_state.reset()
             device_module.synchronize(device)
         graph_bytes = device_module.memory_allocated(device) - allocated_bytes_before
         logger.info(
-            f"SpectroStream encode and decode graphs: batches of 1-{max_batch_size} over "
+            f"SpectroStream encode and decode graphs: batches of {batch_size} over "
             f"{self.num_slots} slots in {time.perf_counter() - capture_started:.1f}s, "
             f"{graph_bytes / 2**20:.0f}MiB"
         )
