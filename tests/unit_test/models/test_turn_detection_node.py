@@ -72,6 +72,7 @@ from sglang_omni.scheduling.session import (
     SessionHooks,
     SessionScheduler,
 )
+from sglang_omni.serve.realtime.schema import SessionUpdateRequest
 from sglang_omni.serve.realtime.session_bridge import capabilities_of
 from tests.unit_test.fixtures.cascade_fakes import build, drain
 from tests.unit_test.fixtures.session_outputs import control_chunk
@@ -242,11 +243,22 @@ def replay_partitioned_audio(pcm: bytes, partition_samples: Sequence[int]) -> No
     return node
 
 
+@pytest.mark.parametrize("min_speech_duration_ms", [0, 96])
 @pytest.mark.parametrize("resume_in_deadline_frame", [False, True])
 def test_resumption_before_or_in_the_deadline_frame_keeps_the_turn_open(
-    resume_in_deadline_frame: bool,
+    resume_in_deadline_frame: bool, min_speech_duration_ms: int
 ) -> None:
-    node = Node([0.85], eagerness="high")
+    """One frame of speech resumes a held turn even when a turn needs more speech to start."""
+    node = Node(
+        [0.85],
+        eagerness="high",
+        vad_config=VADConfig(
+            prefix_padding_ms=0,
+            silence_duration_ms=160,
+            background_margin_db=None,
+            min_speech_duration_ms=min_speech_duration_ms,
+        ),
+    )
     node.frames(0, [True] * 29)
     node.frames(928, [False] * 8)
     assert node.session.pause_start_ms == 928
@@ -256,7 +268,7 @@ def test_resumption_before_or_in_the_deadline_frame_keeps_the_turn_open(
         node.frames(1184, [False])
         node.frames(1216, [True])
     else:
-        node.frames(1184, [True])
+        node.frames(1184, [True, False])
     assert node.boundaries() == [(SPEECH_STARTED, 0)]
     assert node.session.is_open
 
@@ -484,12 +496,18 @@ def test_candidate_scoring_slices_audio_before_the_reported_turn_start() -> None
 
 
 @pytest.mark.parametrize(
-    ("factory_overrides", "expected_margin_db", "expected_silence_ms"),
+    (
+        "factory_overrides",
+        "expected_margin_db",
+        "expected_silence_ms",
+        "expected_min_speech_ms",
+    ),
     [
-        ({}, 6.0, 800),
-        ({"background_margin_db": 3.0}, 3.0, 800),
-        ({"background_margin_db": None}, None, 800),
-        ({"silence_duration_ms": None}, 6.0, 500),
+        ({}, 6.0, 800, 0),
+        ({"background_margin_db": 3.0}, 3.0, 800, 0),
+        ({"background_margin_db": None}, None, 800, 0),
+        ({"silence_duration_ms": None}, 6.0, 500, 0),
+        ({"min_speech_duration_ms": 96}, 6.0, 800, 96),
     ],
 )
 def test_factory_resolution_preserves_omitted_and_null_defaults(
@@ -497,6 +515,7 @@ def test_factory_resolution_preserves_omitted_and_null_defaults(
     factory_overrides: dict[str, object],
     expected_margin_db: float | None,
     expected_silence_ms: int,
+    expected_min_speech_ms: int,
 ) -> None:
     def load_model(cls: type[SmartTurnEOU], model_path: str) -> FakeEndOfTurn:
         assert model_path == SMART_TURN_MODEL_REPO
@@ -523,6 +542,10 @@ def test_factory_resolution_preserves_omitted_and_null_defaults(
     scheduler = create_turn_scheduler(**arguments)
     assert scheduler.session_hooks.vad_config.background_margin_db == expected_margin_db
     assert scheduler.session_hooks.vad_config.silence_duration_ms == expected_silence_ms
+    assert (
+        scheduler.session_hooks.vad_config.min_speech_duration_ms
+        == expected_min_speech_ms
+    )
 
 
 def test_server_vad_matches_standalone_vad_across_append_partitions() -> None:
@@ -594,6 +617,7 @@ def test_server_vad_matches_standalone_vad_across_append_partitions() -> None:
 def test_client_vad_overrides_apply_without_changing_semantic_candidate_silence() -> (
     None
 ):
+    """Every detector setting a session.update accepts reaches the detector, and under semantic_vad all but the silence."""
     node = Node(
         mode=SERVER_VAD,
         vad_config=VADConfig(
@@ -603,35 +627,39 @@ def test_client_vad_overrides_apply_without_changing_semantic_candidate_silence(
             background_margin_db=None,
         ),
     )
-    node.control(
-        CONFIGURE,
-        turn_detection={
-            "type": SERVER_VAD,
-            "threshold": 0.7,
-            "prefix_padding_ms": 80,
-            "silence_duration_ms": 800,
-        },
-    )
+    server_settings = {
+        "type": SERVER_VAD,
+        "threshold": 0.7,
+        "prefix_padding_ms": 80,
+        "silence_duration_ms": 800,
+        "min_speech_duration_ms": 96,
+    }
+    semantic_settings = {
+        "type": SEMANTIC_VAD,
+        "eagerness": "high",
+        "silence_duration_ms": 900,
+        "min_speech_duration_ms": 0,
+    }
+    for settings in (server_settings, semantic_settings):
+        SessionUpdateRequest.model_validate(
+            {"session": {"audio": {"input": {"turn_detection": settings}}}}
+        )
+    node.control(CONFIGURE, turn_detection=server_settings)
     config = node.session.detector_session.detector.config
-    assert (config.threshold, config.prefix_padding_ms, config.silence_duration_ms) == (
-        0.7,
-        80,
-        800,
-    )
-    node.control(
-        CONFIGURE,
-        turn_detection={
-            "type": SEMANTIC_VAD,
-            "eagerness": "high",
-            "silence_duration_ms": 900,
-        },
-    )
+    assert (
+        config.threshold,
+        config.prefix_padding_ms,
+        config.silence_duration_ms,
+        config.min_speech_duration_ms,
+    ) == (0.7, 80, 800, 96)
+    node.control(CONFIGURE, turn_detection=semantic_settings)
     semantic_config = node.session.detector_session.detector.config
     assert (
         semantic_config.threshold,
         semantic_config.prefix_padding_ms,
         semantic_config.silence_duration_ms,
-    ) == (0.7, 80, 160)
+        semantic_config.min_speech_duration_ms,
+    ) == (0.7, 80, 160, 0)
 
     node.control(
         CONFIGURE,

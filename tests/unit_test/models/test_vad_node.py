@@ -8,7 +8,13 @@ import types
 import numpy as np
 import pytest
 
-from sglang_omni.audio.vad import StreamingVAD, VADConfig
+from sglang_omni.audio.vad import (
+    VAD_FRAME_SAMPLES,
+    Emit,
+    StreamingVAD,
+    VADConfig,
+    VADEvent,
+)
 from sglang_omni.config.runtime import resolve_stage_typed_kwargs
 from sglang_omni.models.vad.node import (
     SESSION_PORTS,
@@ -64,7 +70,7 @@ class ScriptedDetector:
         self.resets = 0
         self.samples_consumed = 0
 
-    def boundaries(self, pcm: bytes) -> list[tuple[bool, int]]:
+    def boundaries(self, pcm: bytes, *, is_turn_open: bool) -> list[tuple[bool, int]]:
         found = self.script.pop(0)
         for started, offset in found:
             self.is_speech = started
@@ -294,6 +300,67 @@ def test_a_voice_much_quieter_than_the_last_utterance_starts_no_speech(
         )
     )
     assert [(kind, t_ms) for kind, t_ms, _ in node.boundaries()] == boundaries
+
+
+def frame(amplitude: int) -> bytes:
+    return np.full(VAD_FRAME_SAMPLES, amplitude, dtype="<i2").tobytes()
+
+
+@pytest.mark.parametrize("min_speech_duration_ms, frames_needed", [(96, 3), (100, 4)])
+def test_speech_opens_a_turn_on_the_frame_that_completes_the_minimum_and_reports_its_first_frame(
+    min_speech_duration_ms, frames_needed
+):
+    """A sound one frame short of the minimum opens no turn; longer speech opens one on the frame that completes the minimum, timed at its first frame."""
+    detector = AnySoundIsSpeech(
+        VADConfig(prefix_padding_ms=0, min_speech_duration_ms=min_speech_duration_ms)
+    )
+    short_sound = [
+        detector.process(frame(amplitude))
+        for amplitude in [8000] * (frames_needed - 1) + [0]
+    ]
+    speech = [detector.process(frame(8000)) for _ in range(frames_needed + 1)]
+    assert short_sound == [[]] * frames_needed
+    assert speech == [[]] * (frames_needed - 1) + [
+        [Emit(VADEvent.SPEECH_STARTED, frames_needed * VAD_FRAME_SAMPLES)],
+        [],
+    ]
+
+
+@pytest.mark.parametrize(
+    "min_speech_duration_ms, background_events",
+    [(0, [VADEvent.SPEECH_STARTED, VADEvent.SPEECH_STOPPED]), (96, [])],
+)
+def test_one_louder_frame_of_a_background_voice_opens_no_turn_once_a_minimum_is_set(
+    min_speech_duration_ms, background_events
+):
+    """The user speaks at 8000, then a background voice at 2000 (-12 dB) has one frame at 5000 (-4 dB): that frame alone clears the 6 dB margin, the 96 ms around it do not."""
+    detector = AnySoundIsSpeech(
+        VADConfig(
+            silence_duration_ms=64,
+            background_margin_db=6.0,
+            min_speech_duration_ms=min_speech_duration_ms,
+        )
+    )
+    user = [detector.process(frame(amplitude)) for amplitude in [8000] * 4 + [0] * 2]
+    background = [
+        detector.process(frame(amplitude))
+        for amplitude in [2000] * 4 + [5000] + [2000] * 4 + [0] * 2
+    ]
+    assert [emit.event_type for emits in user for emit in emits] == [
+        VADEvent.SPEECH_STARTED,
+        VADEvent.SPEECH_STOPPED,
+    ]
+    assert [
+        emit.event_type for emits in background for emit in emits
+    ] == background_events
+
+
+def test_the_vad_stage_factory_sets_the_minimum_speech_of_its_sessions():
+    stage = VADStageConfig.model_validate(
+        {**vad_stage().model_dump(), "factory": {"min_speech_duration_ms": 96}}
+    )
+    hooks = create_scheduler(**resolve_stage_typed_kwargs(stage)).session_hooks
+    assert hooks.config.min_speech_duration_ms == 96
 
 
 def test_the_vad_stage_ignores_background_voices_unless_its_factory_sets_null():
