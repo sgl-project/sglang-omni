@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,11 +11,12 @@ from typing import Literal
 
 import pytest
 
+from benchmarks.benchmarker import ab as speculative_sweep
+from benchmarks.benchmarker import ab_tts as speculative_tts
+from benchmarks.benchmarker.ab import parse_args
+from benchmarks.benchmarker.ab_loads import LoadSettings, TtsWorkload, workload_for
 from benchmarks.benchmarker.data import RequestResult
 from benchmarks.benchmarker.results import InputCounts, Results, write_results
-from benchmarks.eval import speculative_sweep, speculative_tts
-from benchmarks.eval.speculative_sweep import parse_args
-from benchmarks.eval.speculative_workloads import WORKLOADS, LoadSettings, TtsWorkload
 from benchmarks.metrics.performance import compute_speed_metrics
 from benchmarks.metrics.speculative import Leg, compare, read_server_log, render
 from benchmarks.metrics.wer import SampleOutput, calculate_wer_metrics
@@ -94,10 +94,10 @@ def write_point(
 @pytest.mark.parametrize(
     ("workload_name", "language", "error_rate", "expected_rate", "stream", "repeats"),
     [
-        ("tts-seedtts-en", "en", "WER", 0.5, False, 1),
-        ("tts-seedtts-en", "en", "WER", 0.5, True, 3),
-        ("tts-seedtts-zh", "zh", "CER", 0.25, False, 3),
-        ("tts-seedtts-zh", "zh", "CER", 0.25, True, 1),
+        ("tts/seedtts-en", "en", "WER", 0.5, False, 1),
+        ("tts/seedtts-en", "en", "WER", 0.5, True, 3),
+        ("tts/seedtts-zh", "zh", "CER", 0.25, False, 3),
+        ("tts/seedtts-zh", "zh", "CER", 0.25, True, 1),
     ],
 )
 def test_tts_loads_read_every_repeat_and_keep_generation_timings(
@@ -138,7 +138,7 @@ def test_tts_loads_read_every_repeat_and_keep_generation_timings(
                 stream=stream,
                 language=language,
             )
-    workload = WORKLOADS[workload_name]
+    workload = workload_for(workload_name)
     assert isinstance(workload, TtsWorkload)
     loads = speculative_tts.measure_tts(
         workload,
@@ -192,7 +192,7 @@ def test_incomplete_repeat_cannot_hide_behind_valid_repeat(
     monkeypatch.setattr(
         speculative_tts, "run_client", lambda *arguments, **keywords: None
     )
-    workload = WORKLOADS["tts-seedtts-en"]
+    workload = workload_for("tts/seedtts-en")
     assert isinstance(workload, TtsWorkload)
     loads = speculative_tts.measure_tts(
         workload,
@@ -236,7 +236,7 @@ def test_mismatched_quality_samples_fail_instead_of_scoring_another_run(
     monkeypatch.setattr(
         speculative_tts, "run_client", lambda *arguments, **keywords: None
     )
-    workload = WORKLOADS["tts-seedtts-en"]
+    workload = workload_for("tts/seedtts-en")
     assert isinstance(workload, TtsWorkload)
     with pytest.raises(ValueError, match="inconsistent TTS result coverage"):
         speculative_tts.measure_tts(
@@ -376,48 +376,42 @@ def test_sweep_scores_all_legs_on_one_separate_asr_server_and_cleans_up(
     monkeypatch.setattr(speculative_sweep, "managed_omni_server", server)
     monkeypatch.setattr(speculative_tts, "run_client", client)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "speculative_sweep",
-            "--draft-config",
-            "examples/configs/fun_cosyvoice3_dspark.yaml",
-            "--model-path",
-            "test-tts",
-            "--workload",
-            "tts-seedtts-en",
-            "--output-dir",
-            str(output_dir),
-            "--order",
-            order,
-            "--port",
-            "9100",
-            "--concurrencies",
-            "1,2",
-            "--repeats",
-            "2",
-            "--asr-model-path",
-            "test-asr",
-            "--asr-concurrency",
-            "3",
-            *([] if warmup else ["--no-warmup"]),
-            *(["--skip-gpu-cleanup"] if skip_gpu_cleanup else []),
-            "--",
-            "--stream",
-        ],
-    )
+    argv = [
+        "tts/seedtts-en",
+        "--draft-config",
+        "examples/configs/fun_cosyvoice3_dspark.yaml",
+        "--model-path",
+        "test-tts",
+        "--output-dir",
+        str(output_dir),
+        "--order",
+        order,
+        "--port",
+        "9100",
+        "--concurrency",
+        "1,2",
+        "--repeats",
+        "2",
+        "--asr-model-path",
+        "test-asr",
+        "--asr-concurrency",
+        "3",
+        *([] if warmup else ["--no-warmup"]),
+        *(["--skip-gpu-cleanup"] if skip_gpu_cleanup else []),
+        "--",
+        "--stream",
+    ]
     failure_messages = {
         "generation": "stopped before every load finished",
         "transcription": "transcription failed",
     }
     if failing_phase is not None:
         with pytest.raises(RuntimeError, match=failure_messages[failing_phase]):
-            speculative_sweep.main()
+            speculative_sweep.main(argv)
         assert not (output_dir / "summary.md").exists()
         assert not (output_dir / "sweep.json").exists()
     else:
-        speculative_sweep.main()
+        speculative_sweep.main(argv)
         sweep = json.loads((output_dir / "sweep.json").read_text())
         assert [leg["name"] for leg in sweep["legs"]] == leg_names
         assert all(leg["kv_pool_tokens"] == 100 for leg in sweep["legs"])
@@ -475,10 +469,9 @@ def test_tts_passthrough_cannot_override_driver_owned_settings(
     with pytest.raises(SystemExit):
         parse_args(
             [
+                "tts/seedtts-en",
                 "--draft-config",
                 "draft.yaml",
-                "--workload",
-                "tts-seedtts-en",
                 "--output-dir",
                 "results",
                 "--",
@@ -507,10 +500,9 @@ def test_tts_ignored_server_options_are_rejected_with_yaml_guidance(
     with pytest.raises(SystemExit) as failure:
         parse_args(
             [
+                "tts/seedtts-en",
                 "--draft-config",
                 "draft.yaml",
-                "--workload",
-                "tts-seedtts-en",
                 "--output-dir",
                 "results",
                 "--",
@@ -521,4 +513,4 @@ def test_tts_ignored_server_options_are_rejected_with_yaml_guidance(
     message = capsys.readouterr().err
     assert "--draft-config YAML" in message
     assert "stages.<stage>.engine" in message
-    assert "timeout and GPU cleanup are controlled by the sweep" in message
+    assert "timeout and GPU cleanup are controlled by the comparison" in message
