@@ -49,6 +49,15 @@ stages:
       enable_output_overlap: false
 ```
 
+Incremental codec state slots default to the talker capacity (`max_running_requests * num_replicas`). Setting finite `max_running_requests` and `max_queued_requests` on the thinker yields a finite coordinator in-flight cap and grows Code2Wav's codec state pool toward that cap (about 2.8 MiB per slot at the default chunk size, capped at half of the post-model stage memory budget and stepping back if graph capture runs short). To pin a fixed slot count and bypass automatic sizing, set `codec_state_slots` under `stages.code2wav.factory` (use `0` to disable slot pooling):
+
+```yaml
+stages:
+  code2wav:
+    factory:
+      codec_state_slots: 32
+```
+
 ## Speech Stage Placement
 
 At concurrency 8, the talker is the heaviest speech stage: it holds its GPU at about 86% median utilization. Give it a GPU of its own. The code2wav vocoder is light by comparison (9–13% median utilization) and shares the thinker's GPU by default. That default holds only when the thinker stays on its own default GPU — a `--thinker.gpu` override moves the thinker alone, not code2wav, so pass `--code2wav.gpu` explicitly too if you relocate the thinker.
