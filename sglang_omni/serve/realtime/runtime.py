@@ -643,8 +643,7 @@ class SessionRuntime:
             ),
             ready_observation=ready_observation,
         )
-        if self.capabilities.separate_audio_eos and is_eos and self.padding_samples:
-            # The padded final unit already has its receipt.
+        if self.capabilities.separate_audio_eos and is_eos:
             receipt = None
         elif ends_unit:
             self.next_unit_index += 1

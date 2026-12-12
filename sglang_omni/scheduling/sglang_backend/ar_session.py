@@ -282,6 +282,7 @@ class SessionUnit:
     # Note (Junnan Li): A deferred payload passes through routing again; the unit is prepared once.
     is_prepared: bool = False
     is_enqueued: bool = False
+    is_opening: bool = False
     # note (Junnan Li): Only completed units commit their spans to retained history.
     embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     native_offset: int = 0
@@ -339,17 +340,21 @@ class ARSessionBridge:
             elif len(self.sessions) >= self.bridge_scheduler.max_running_requests:
                 raise QueueFullError()
             elif self.open_streaming_session(session_identity.id):
-                self.sessions[session_identity.id] = BridgeSession(
-                    session_identity=session_identity
-                )
-                opening_chunk = self.adapter.open(session_identity, payload.request)
+                session = BridgeSession(session_identity=session_identity)
+                self.sessions[session_identity.id] = session
+                try:
+                    opening_chunk = self.adapter.open(session_identity, payload.request)
+                except Exception:
+                    self.close_session(session)
+                    raise
                 if isinstance(opening_chunk, TimedChunk):
-                    self.accept(
+                    unit = self.accept(
                         payload,
                         SessionOperation(
                             "append", session_identity, operation.stages, opening_chunk
                         ),
                     )
+                    unit.is_opening = True
                     return []
                 else:
                     pass
@@ -666,7 +671,12 @@ class ARSessionBridge:
                 streaming_session.abort_req()
             else:
                 pass
-            self.sessions[unit.session_identity.id].unit = None
+            session = self.sessions[unit.session_identity.id]
+            session.unit = None
+            if unit.is_opening:
+                self.close_session(session)
+            else:
+                pass
         else:
             pass
 
@@ -916,6 +926,8 @@ class ARSessionBridge:
 
     def close_streaming_session(self, session: BridgeSession) -> None:
         if session.unit is not None:
+            # The explicit close owns cleanup even if it interrupts opening prefill.
+            session.unit.is_opening = False
             self.bridge_scheduler.abort(session.unit.request_id)
         else:
             pass
