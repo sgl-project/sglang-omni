@@ -399,17 +399,20 @@ def build_c3_evaluation_summary_and_report(
     selected_instances_count: int,
     completed_instances_count: int,
     truncated_instances_count: int,
+    empty_model_instances_count: int,
     failed_instances: dict[str, str],
     automated_instances_present: bool,
     judge_names: tuple[str, ...],
     required_automated_judgments: int,
     resolved_automated_judgments: int,
+    unparseable_judgments_by_judge: dict[str, int],
     failed_judgments_by_judge: dict[str, dict[str, str]],
     required_human_annotations: int,
     manual_annotations: dict[str, dict[str, JsonValue]],
     language_results: dict[C3Language, C3LanguageMetricSummary],
 ) -> tuple[dict[str, JsonValue], str]:
     dataset_matches_pinned = dataset_identity.dataset_matches_expected_revision
+    total_unparseable_judgments = sum(unparseable_judgments_by_judge.values())
     total_failed_judgments = sum(
         len(failure_reasons_by_instance)
         for failure_reasons_by_instance in failed_judgments_by_judge.values()
@@ -496,9 +499,9 @@ def build_c3_evaluation_summary_and_report(
         "",
         f"**Scoring attempt ID**: `{scoring_attempt_id}`",
         "",
-        f"**Inference coverage**: selected `{selected_instances_count}`; completed `{completed_instances_count}` (length-truncated `{truncated_instances_count}`); missing `{missing_instances}`; failed `{failed_instances_count}`.",
+        f"**Inference coverage**: selected `{selected_instances_count}`; completed `{completed_instances_count}` (length-truncated `{truncated_instances_count}`, empty-text `{empty_model_instances_count}`); missing `{missing_instances}`; failed `{failed_instances_count}`.",
         "",
-        f"**LLM judge coverage** (`{judge_label}`): required `{required_automated_judgments}`; resolved `{resolved_automated_judgments}`; missing/pending `{missing_judgments}`; failed `{total_failed_judgments}`.",
+        f"**LLM judge coverage** (`{judge_label}`): required `{required_automated_judgments}`; resolved `{resolved_automated_judgments}` (unparseable-as-wrong `{total_unparseable_judgments}`); missing/pending `{missing_judgments}`; failed `{total_failed_judgments}`.",
         "",
         f"**Human generation coverage**: required `{required_human_annotations}`; resolved `{resolved_human_annotations}`; missing/pending `{missing_human_annotations}`.",
         "",
@@ -581,9 +584,15 @@ def build_c3_evaluation_summary_and_report(
         "selected_instances": selected_instances_count,
         "completed_instances": completed_instances_count,
         "truncated_instances": truncated_instances_count,
+        "empty_model_instances": empty_model_instances_count,
         "failed_instances": failed_instances,
         "required_judgments": required_automated_judgments,
         "resolved_judgments": resolved_automated_judgments,
+        "unparseable_judgments": total_unparseable_judgments,
+        "unparseable_judgments_by_judge": {
+            judge_name: unparseable_judgments_by_judge.get(judge_name, 0)
+            for judge_name in effective_judge_names
+        },
         "failed_judgments": failed_judgments_by_judge,
         "required_human_annotations": required_human_annotations,
         "resolved_human_annotations": resolved_human_annotations,
