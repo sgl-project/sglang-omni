@@ -585,6 +585,8 @@ Suppose a client streams a recording that asks “Name three planets.” The rec
 3. The server supplies silence one unit at a time so the model can finish speaking. In this example it processes up to 12 one-second units and stops early if the reply finishes. The client can omit padding entirely.
 4. For an active reply, read `response.status` and `response.status_details.reason` in its `response.done` event. A natural stop reports `completed` / `stop`. Reaching the tail cap or output token budget reports `incomplete` / `max_output_tokens`. Once input has drained and the reply has ended, send `session.close`.
 
+MiniCPM-o also reports the runtime trigger in the optional top-level `sglang.ended_by` field on `response.done`. Its values are `model_turn_end`, `input_end`, `tail_cap`, `talker_budget`, and `client_cancel`. A model can end a turn mid-sentence. If new user speech or another reply interrupts the talker's drain, the field is omitted. Other unit metadata can still appear in `sglang`.
+
 ## Full-Duplex-Bench runbook
 
 This page runs [Full-Duplex-Bench](https://github.com/DanielLin94144/Full-Duplex-Bench) (FDB) v1.0 and v1.5 against any of the three strategies served by SGLang-Omni: MiniCPM-o 4.5 by default, or Qwen3-Omni or the cascade with `ENGINE` (see {ref}`Choosing the system under test <choosing-the-system-under-test>`). Every step is a subcommand of `python -m benchmarks.duplex.fdb`; the code is in `benchmarks/duplex/fdb/`.

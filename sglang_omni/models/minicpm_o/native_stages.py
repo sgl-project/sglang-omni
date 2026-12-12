@@ -318,6 +318,7 @@ class SpeechHooks(BatchedSessionHooks):
         end_of_turn: bool,
         is_speech_cut: bool,
         eos: bool,
+        is_talker_budget_exhausted: bool = False,
     ) -> None:
         chunk, context = append.chunk, append.context
         state = self.states[context.session_identity]
@@ -347,6 +348,7 @@ class SpeechHooks(BatchedSessionHooks):
                     ),
                     model_end_of_turn=end_of_turn,
                     is_speech_cut=is_speech_cut,
+                    is_talker_budget_exhausted=is_talker_budget_exhausted,
                     delegates=delegates,
                 ),
                 eos=eos,
@@ -404,6 +406,10 @@ class SpeechHooks(BatchedSessionHooks):
                 end_of_turn=is_turn_end[index],
                 is_speech_cut=talker_result["is_speech_cut"],
                 eos=appends[index].chunk.eos,
+                is_talker_budget_exhausted=talker_result.get(
+                    "is_talker_budget_exhausted"
+                )
+                is True,
             )
             appends[index].payload.data = None
 

@@ -358,7 +358,13 @@ async def test_cancel_during_natural_tail_stops_after_the_current_unit() -> None
     ]
     assert [event for event in events if isinstance(event, ResponseFinished)] == [
         ResponseFinished(
-            FIRST_RESPONSE, FIRST_ITEM, "", True, "cancelled", "interrupted"
+            FIRST_RESPONSE,
+            FIRST_ITEM,
+            "",
+            True,
+            "cancelled",
+            "interrupted",
+            ended_by="client_cancel",
         )
     ]
 
@@ -403,8 +409,24 @@ async def test_natural_tail_waits_for_reply_to_latest_input_after_listening_unit
         True,
     ]
     assert [event for event in events if isinstance(event, ResponseFinished)] == [
-        ResponseFinished(FIRST_RESPONSE, FIRST_ITEM, "", True, "completed", "stop"),
-        ResponseFinished(SECOND_RESPONSE, SECOND_ITEM, "", True, "completed", "stop"),
+        ResponseFinished(
+            FIRST_RESPONSE,
+            FIRST_ITEM,
+            "",
+            True,
+            "completed",
+            "stop",
+            ended_by="model_turn_end",
+        ),
+        ResponseFinished(
+            SECOND_RESPONSE,
+            SECOND_ITEM,
+            "",
+            True,
+            "completed",
+            "stop",
+            ended_by="model_turn_end",
+        ),
     ]
 
 
@@ -436,6 +458,7 @@ async def test_natural_tail_cap_marks_a_late_reply_incomplete() -> None:
             True,
             "incomplete",
             "max_output_tokens",
+            ended_by="tail_cap",
         )
     )
 
@@ -458,7 +481,15 @@ async def test_empty_input_end_after_a_completed_reply_skips_tail_silence() -> N
         (1, True),
     ]
     assert [event for event in events if isinstance(event, ResponseFinished)] == [
-        ResponseFinished(FIRST_RESPONSE, FIRST_ITEM, "", True, "completed", "stop")
+        ResponseFinished(
+            FIRST_RESPONSE,
+            FIRST_ITEM,
+            "",
+            True,
+            "completed",
+            "stop",
+            ended_by="model_turn_end",
+        )
     ]
 
 
@@ -485,9 +516,23 @@ async def test_cancelled_previous_reply_does_not_skip_the_next_reply_tail() -> N
     ]
     assert [event for event in events if isinstance(event, ResponseFinished)] == [
         ResponseFinished(
-            FIRST_RESPONSE, FIRST_ITEM, "", True, "cancelled", "interrupted"
+            FIRST_RESPONSE,
+            FIRST_ITEM,
+            "",
+            True,
+            "cancelled",
+            "interrupted",
+            ended_by="client_cancel",
         ),
-        ResponseFinished(SECOND_RESPONSE, SECOND_ITEM, "", True, "completed", "stop"),
+        ResponseFinished(
+            SECOND_RESPONSE,
+            SECOND_ITEM,
+            "",
+            True,
+            "completed",
+            "stop",
+            ended_by="model_turn_end",
+        ),
     ]
 
 
@@ -524,13 +569,27 @@ async def test_cancel_stops_the_open_reply_and_names_the_last_unit_the_client_re
         TextFinished(FIRST_RESPONSE, FIRST_ITEM, ""),
         AudioFinished(FIRST_RESPONSE, FIRST_ITEM),
         ResponseFinished(
-            FIRST_RESPONSE, FIRST_ITEM, "", True, "cancelled", "interrupted"
+            FIRST_RESPONSE,
+            FIRST_ITEM,
+            "",
+            True,
+            "cancelled",
+            "interrupted",
+            ended_by="client_cancel",
         ),
         ResponseStarted(SECOND_RESPONSE),
         AudioDelta(SECOND_RESPONSE, SECOND_ITEM, NEXT_REPLY_PCM),
         TextFinished(SECOND_RESPONSE, SECOND_ITEM, ""),
         AudioFinished(SECOND_RESPONSE, SECOND_ITEM),
-        ResponseFinished(SECOND_RESPONSE, SECOND_ITEM, "", True, "completed", "stop"),
+        ResponseFinished(
+            SECOND_RESPONSE,
+            SECOND_ITEM,
+            "",
+            True,
+            "completed",
+            "stop",
+            ended_by="model_turn_end",
+        ),
     ]
 
 
@@ -601,7 +660,13 @@ async def test_a_truncate_after_the_stop_keeps_the_reply_through_the_last_unit_t
 
     assert coordinator.controlled == [interrupt_of_turn_1(2), *truncate_controls]
     assert events[-1] == ResponseFinished(
-        FIRST_RESPONSE, FIRST_ITEM, "", True, "cancelled", "interrupted"
+        FIRST_RESPONSE,
+        FIRST_ITEM,
+        "",
+        True,
+        "cancelled",
+        "interrupted",
+        ended_by="client_cancel",
     )
 
 
@@ -698,7 +763,15 @@ async def test_a_truncate_cuts_a_reply_the_model_ended_until_the_next_reply_star
         AudioDelta(FIRST_RESPONSE, FIRST_ITEM, RUNNING_UNIT_PCM),
         TextFinished(FIRST_RESPONSE, FIRST_ITEM, ""),
         AudioFinished(FIRST_RESPONSE, FIRST_ITEM),
-        ResponseFinished(FIRST_RESPONSE, FIRST_ITEM, "", True, "completed", "stop"),
+        ResponseFinished(
+            FIRST_RESPONSE,
+            FIRST_ITEM,
+            "",
+            True,
+            "completed",
+            "stop",
+            ended_by="model_turn_end",
+        ),
         ResponseStarted(SECOND_RESPONSE),
         AudioDelta(SECOND_RESPONSE, SECOND_ITEM, NEXT_REPLY_PCM),
     ]
@@ -764,7 +837,13 @@ async def test_a_truncate_cuts_the_stopped_reply_until_the_next_reply_starts() -
         TextFinished(FIRST_RESPONSE, FIRST_ITEM, ""),
         AudioFinished(FIRST_RESPONSE, FIRST_ITEM),
         ResponseFinished(
-            FIRST_RESPONSE, FIRST_ITEM, "", True, "cancelled", "interrupted"
+            FIRST_RESPONSE,
+            FIRST_ITEM,
+            "",
+            True,
+            "cancelled",
+            "interrupted",
+            ended_by="client_cancel",
         ),
         ResponseStarted(SECOND_RESPONSE),
         AudioDelta(SECOND_RESPONSE, SECOND_ITEM, NEXT_REPLY_PCM),
@@ -819,7 +898,15 @@ async def test_a_reply_without_a_turn_plays_when_nothing_was_cancelled() -> None
         AudioDelta(FIRST_RESPONSE, FIRST_ITEM, HEARD_PCM),
         TextFinished(FIRST_RESPONSE, FIRST_ITEM, ""),
         AudioFinished(FIRST_RESPONSE, FIRST_ITEM),
-        ResponseFinished(FIRST_RESPONSE, FIRST_ITEM, "", True, "completed", "stop"),
+        ResponseFinished(
+            FIRST_RESPONSE,
+            FIRST_ITEM,
+            "",
+            True,
+            "completed",
+            "stop",
+            ended_by="model_turn_end",
+        ),
     ]
 
 
