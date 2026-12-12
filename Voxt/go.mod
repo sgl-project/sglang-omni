@@ -2,7 +2,7 @@ module github.com/sgl-project/sglang-omni/Voxt
 
 go 1.27.1
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 tool github.com/egoist/mygo/cmd/mygo
 
