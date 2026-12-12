@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import heapq
 import logging
 from collections import Counter
 from contextlib import AbstractContextManager, nullcontext
@@ -21,7 +22,7 @@ from sglang_omni.platforms import current_platform
 
 import_dots_tts()
 
-from dots_tts.modules.backbone.dit_inference import FusedAdaLNDiT, apply_cfg
+from dots_tts.modules.backbone.dit_inference import FusedAdaLNDiT
 from dots_tts.modules.backbone.inference_utils import fuse_qkv_projection
 from dots_tts.modules.backbone.layers import RotaryEmbedding, rotate_half
 
@@ -31,6 +32,14 @@ TAIL_SDPA_BACKENDS = [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
 GRAPH_BATCH_BUCKETS = (1, 2, 4, 8, 16)
 GRAPH_CONTEXT_PATCH_BUCKETS = (16, 32, 64, 128)
 TAIL_STEP_LOG_INTERVAL = 50
+
+
+def contiguous_slot_start(slots: list[int]) -> int | None:
+    return (
+        slots[0]
+        if slots and slots == list(range(slots[0], slots[0] + len(slots)))
+        else None
+    )
 
 
 def attention_context(device: torch.device) -> AbstractContextManager[None]:
@@ -57,6 +66,7 @@ def project_attention(
     rotary_sin: torch.Tensor | None = None,
     kv_buffer: tuple[torch.Tensor, torch.Tensor] | None = None,
     kv_prefix_len: int = 0,
+    promote_positions: torch.Tensor | None = None,
     attn_mask: torch.Tensor | None = None,
     is_causal: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -96,6 +106,14 @@ def project_attention(
         dropout_p=0.0,
         is_causal=is_causal,
     )
+    if promote_positions is not None:
+        # Padded batches append at capacity, then commit only the accepted prefix per row.
+        count = promote_positions.size(1)
+        indices = promote_positions[:, None, :, None].expand_as(key[:, :, :count])
+        keys.scatter_(2, indices, key[:, :, :count])
+        values.scatter_(2, indices, item[:, :, :count])
+    else:
+        pass
     output = output.permute(0, 2, 1, 3).reshape(batch, seq_len, -1)
     return attn.o_dropout(attn.o_proj(output)), key, item
 
@@ -150,6 +168,7 @@ class SemanticEncoderDecodeStep(nn.Module):
         attn_mask: torch.Tensor,
         rotary_cos: torch.Tensor,
         rotary_sin: torch.Tensor,
+        promote_positions: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         encoder = self.encoder
         raw = latent_patch.transpose(1, 2)
@@ -174,6 +193,7 @@ class SemanticEncoderDecodeStep(nn.Module):
                 rotary_sin=rotary_sin if layer.attn.rotary_bias else None,
                 kv_buffer=(keys[layer_index], values[layer_index]),
                 kv_prefix_len=kv_prefix_len,
+                promote_positions=promote_positions,
                 attn_mask=attn_mask,
             )
             value = value + output
@@ -493,15 +513,17 @@ class DotsTtsAcousticTail:
         self.fm_sequence_lengths = [0] * spec.num_slots
         self.encoder_seq_len = [0] * spec.num_slots
         self.generators: list[torch.Generator | None] = [None] * spec.num_slots
-        self.free_slots = list(reversed(range(spec.num_slots)))
-        self.dit_graphs: dict[tuple[int, int], CapturedTailGraph] = {}
-        self.encoder_graphs: dict[tuple[int, int], CapturedTailGraph] = {}
+        self.free_slots = list(range(spec.num_slots))
+        self.dit_graphs: dict[tuple[int, int, bool], CapturedTailGraph] = {}
+        self.encoder_graphs: dict[tuple[int, int, bool], CapturedTailGraph] = {}
         self.graph_pool: tuple[int, int] | None = None
         self.capture_stream: torch.cuda.Stream | None = None
         self.graph_replays: Counter[str] = Counter()
         self.graph_misses: Counter[str] = Counter()
-        self.tail_steps = 0
+        self.misses_by_shape: Counter[tuple[str, int, int]] = Counter()
+        self.direct_by_shape: Counter[tuple[str, int, int]] = Counter()
         self.dit_contiguous_view_steps = 0
+        self.tail_steps = 0
         if optimize and device.type == "cuda":
             self.capture_cuda_graphs()
         else:
@@ -654,12 +676,13 @@ class DotsTtsAcousticTail:
             )
         else:
             pass
-        slot = self.free_slots.pop()
+        slot = heapq.heappop(self.free_slots)
         self.fm_sequence_lengths[slot] = 0
         self.encoder_seq_len[slot] = 0
         self.generators[slot] = None
         self.encoder_conv_tail[slot].zero_()
-        self.window[slot :: self.spec.num_slots].zero_()
+        branches = self.spec.branch_count
+        self.window[slot * branches : (slot + 1) * branches].zero_()
         return slot
 
     @property
@@ -670,7 +693,7 @@ class DotsTtsAcousticTail:
         # note (Dayuxiaoshui): the counters answer whether serving shapes hit
         # the captured buckets. Without captured graphs every step is a miss
         # by construction, so the line would only restate the eager backend.
-        if not self.has_captured_graphs:
+        if not self.has_captured_graphs or not logger.isEnabledFor(level):
             return
         else:
             pass
@@ -680,7 +703,9 @@ class DotsTtsAcousticTail:
             f"{self.spec.mode}_replays={self.graph_replays[self.spec.mode]} "
             f"{self.spec.mode}_misses={self.graph_misses[self.spec.mode]} "
             f"semantic_encoder_replays={self.graph_replays['semantic_encoder']} "
-            f"semantic_encoder_misses={self.graph_misses['semantic_encoder']}",
+            f"semantic_encoder_misses={self.graph_misses['semantic_encoder']} "
+            f"top_misses(stage,batch,tokens)={self.misses_by_shape.most_common(5)} "
+            f"top_direct(stage,batch,tokens)={self.direct_by_shape.most_common(5)}",
         )
 
     def note_decode_cycle(self) -> None:
@@ -703,7 +728,7 @@ class DotsTtsAcousticTail:
         self.fm_sequence_lengths[slot] = 0
         self.encoder_seq_len[slot] = 0
         self.generators[slot] = None
-        self.free_slots.append(slot)
+        heapq.heappush(self.free_slots, slot)
 
     def initialize_slot_rng(self, slot: int, rng: int | torch.Tensor | None) -> None:
         if rng is None:
@@ -735,16 +760,16 @@ class DotsTtsAcousticTail:
 
     def expand_solver_branches(self, projected: torch.Tensor) -> torch.Tensor:
         if self.spec.mode == "flow_matching":
-            return projected.repeat(self.spec.branch_count, 1, 1)
+            return projected.repeat_interleave(self.spec.branch_count, dim=0)
         else:
             return projected
 
     def branch_indices(self, slots: list[int]) -> torch.Tensor:
-        indices = torch.tensor(slots, device=self.device, dtype=torch.long)
         if self.spec.branch_count == 2:
-            return torch.cat((indices, indices + self.spec.num_slots))
+            slots = [row for slot in slots for row in (2 * slot, 2 * slot + 1)]
         else:
-            return indices
+            pass
+        return torch.tensor(slots, device=self.device, dtype=torch.long)
 
     @torch.no_grad()
     def encode_prompt_patches(
@@ -901,9 +926,9 @@ class DotsTtsAcousticTail:
             assert self.null_hidden_row is not None
             assert guidance_scales is not None
             guidance_scales = guidance_scales.to(noise)
-            branch_hidden = torch.cat(
-                (fm_hidden_rows, self.null_hidden_row.expand_as(fm_hidden_rows))
-            )
+            branch_hidden = torch.stack(
+                (fm_hidden_rows, self.null_hidden_row.expand_as(fm_hidden_rows)), dim=1
+            ).flatten(0, 1)
         else:
             branch_hidden = fm_hidden_rows
         self.window[branch_rows, spec.unit_len :] = branch_hidden.unsqueeze(1).to(
@@ -973,39 +998,42 @@ class DotsTtsAcousticTail:
         capacity = max(persistent)
         persistent_index = torch.tensor(
             persistent, device=self.device, dtype=torch.long
-        ).repeat(spec.branch_count)
-        direct_kv = (
-            spec.mode == "meanflow"
+        ).repeat_interleave(spec.branch_count)
+        start_slot = contiguous_slot_start(slots)
+        reorder = (
+            start_slot is None
+            and spec.mode == "meanflow"
             and len(slots) == spec.num_slots
             and sorted(slots) == list(range(spec.num_slots))
         )
-        if direct_kv:
+        if reorder:
+            start_slot = 0
             order = torch.argsort(slot_index)
             work_slots = torch.arange(spec.num_slots, device=self.device)
             work_persistent = persistent_index.index_select(0, order)
             work_noise = noise.index_select(0, order)
-            self.dit_contiguous_view_steps += spec.nfe
-            if self.dit_contiguous_view_steps == spec.nfe:
-                logger.info("dots.tts contiguous DiT KV view is active")
-            else:
-                pass
         else:
             work_slots = slot_index
             work_persistent = persistent_index
             work_noise = noise
-        graph = self.select_graph(self.dit_graphs, len(slots), capacity)
+        graph = self.select_graph(
+            spec.mode, self.dit_graphs, len(slots), capacity, start_slot
+        )
         if graph is None:
-            self.graph_misses[spec.mode] += 1
             latent = self.sample_patches_core(
                 work_slots,
                 work_persistent,
                 capacity,
                 work_noise,
                 guidance_scales=guidance_scales,
-                direct_kv=direct_kv,
+                start_slot=start_slot,
+                aligned=min(persistent) == capacity,
             )
         else:
-            graph.inputs["slots"].copy_(work_slots)
+            if start_slot != 0:
+                graph.inputs["slots"].copy_(work_slots)
+            else:
+                pass
             graph.inputs["starts"].copy_(work_persistent)
             graph.inputs["noise"].copy_(work_noise)
             if "guidance_scales" in graph.inputs:
@@ -1020,7 +1048,7 @@ class DotsTtsAcousticTail:
                 logger.info(f"dots.tts batched {spec.mode} CUDA graph replay is active")
             else:
                 pass
-        if direct_kv:
+        if reorder:
             latent = latent.index_select(0, slot_index)
         else:
             pass
@@ -1041,7 +1069,7 @@ class DotsTtsAcousticTail:
         if spec.history_tokens:
             starts = torch.tensor(
                 [self.fm_sequence_lengths[slot] for slot in slots], device=self.device
-            ).repeat(spec.branch_count)
+            ).repeat_interleave(spec.branch_count)
             positions = starts[:, None] + torch.arange(
                 spec.unit_len, device=self.device
             )
@@ -1060,10 +1088,9 @@ class DotsTtsAcousticTail:
     ) -> torch.Tensor:
         if self.spec.mode == "flow_matching":
             assert guidance_scales is not None
-            velocity = apply_cfg(
-                velocity,
-                batch_size=latent.shape[0],
-                guidance=guidance_scales.reshape(-1, 1, 1),
+            conditional, unconditional = velocity[0::2], velocity[1::2]
+            velocity = conditional + guidance_scales.to(velocity).reshape(-1, 1, 1) * (
+                conditional - unconditional
             )
         else:
             pass
@@ -1077,16 +1104,19 @@ class DotsTtsAcousticTail:
         latent: torch.Tensor,
         *,
         guidance_scales: torch.Tensor | None = None,
-        direct_kv: bool = False,
+        start_slot: int | None = None,
+        aligned: bool = False,
     ) -> torch.Tensor:
         spec = self.spec
         rows = int(slot_index.numel())
         unit = spec.unit_len
         query_len = 2 * unit
-        if direct_kv:
-            previous = self.window[:rows, :unit]
-            hidden = self.window[:rows, unit:]
-            mods = self.all_mods[:, :rows]
+        if start_slot is not None:
+            first_row = start_slot * spec.branch_count
+            active = slice(first_row, first_row + rows)
+            previous = self.window[active, :unit]
+            hidden = self.window[active, unit:]
+            mods = self.all_mods[:, active]
         else:
             previous = self.window[slot_index, :unit]
             hidden = self.window[slot_index, unit:]
@@ -1103,12 +1133,15 @@ class DotsTtsAcousticTail:
         ).reshape(1, 1, unit)
         layer_index = self.dit_layer_index.reshape(self.dit_layers, 1, 1)
         batch_index = slot_index.reshape(1, rows, 1)
+        promote_positions = (
+            token_index[0] if start_slot is not None and not aligned else None
+        )
         promote = slice(capacity, capacity + unit)
         with attention_context(self.device):
             for ode_index in range(spec.nfe):
-                if direct_kv:
-                    keys = self.dit_k[ode_index, :, :rows, :, : capacity + query_len]
-                    values = self.dit_v[ode_index, :, :rows, :, : capacity + query_len]
+                if start_slot is not None:
+                    keys = self.dit_k[ode_index, :, active, :, : capacity + query_len]
+                    values = self.dit_v[ode_index, :, active, :, : capacity + query_len]
                 else:
                     keys = self.dit_scratch_k[:, :rows, :, : capacity + query_len]
                     values = self.dit_scratch_v[:, :rows, :, : capacity + query_len]
@@ -1137,6 +1170,7 @@ class DotsTtsAcousticTail:
                         rotary_sin=sin,
                         kv_buffer=(keys[layer], values[layer]),
                         kv_prefix_len=capacity,
+                        promote_positions=promote_positions,
                         attn_mask=mask,
                     )
                     return output
@@ -1154,12 +1188,15 @@ class DotsTtsAcousticTail:
                 latent = self.advance_latent(
                     latent, velocity, ode_index, guidance_scales
                 )
-                self.dit_k[ode_index][layer_index, batch_index, :, token_index] = keys[
-                    :, :, :, promote
-                ].permute(0, 1, 3, 2, 4)
-                self.dit_v[ode_index][layer_index, batch_index, :, token_index] = (
-                    values[:, :, :, promote].permute(0, 1, 3, 2, 4)
-                )
+                if start_slot is None:
+                    self.dit_k[ode_index][layer_index, batch_index, :, token_index] = (
+                        keys[:, :, :, promote].permute(0, 1, 3, 2, 4)
+                    )
+                    self.dit_v[ode_index][layer_index, batch_index, :, token_index] = (
+                        values[:, :, :, promote].permute(0, 1, 3, 2, 4)
+                    )
+                else:
+                    pass
         return latent
 
     @staticmethod
@@ -1214,17 +1251,24 @@ class DotsTtsAcousticTail:
         else:
             pass
         start_index = torch.tensor(starts, device=self.device, dtype=torch.long)
-        graph = self.select_graph(self.encoder_graphs, rows, capacity)
+        start_slot = contiguous_slot_start(slots)
+        graph = self.select_graph(
+            "semantic_encoder", self.encoder_graphs, rows, capacity, start_slot
+        )
         if graph is None:
-            self.graph_misses["semantic_encoder"] += 1
             embeddings = self.encode_feedback_core(
                 slot_index,
                 start_index,
                 capacity,
                 latent_patches,
+                start_slot=start_slot,
+                aligned=min(starts) == capacity,
             )
         else:
-            graph.inputs["slots"].copy_(slot_index)
+            if start_slot != 0:
+                graph.inputs["slots"].copy_(slot_index)
+            else:
+                pass
             graph.inputs["starts"].copy_(start_index)
             graph.inputs["latent"].copy_(latent_patches)
             graph.graph.replay()
@@ -1246,6 +1290,9 @@ class DotsTtsAcousticTail:
         start_index: torch.Tensor,
         capacity: int,
         latent_patches: torch.Tensor,
+        *,
+        start_slot: int | None = None,
+        aligned: bool = False,
     ) -> torch.Tensor:
         rows = int(slot_index.numel())
         block = self.encoder_block
@@ -1255,60 +1302,88 @@ class DotsTtsAcousticTail:
             cos = sin = torch.empty(0, device=self.device)
         else:
             cos, sin = rotary_cos_sin(self.encoder_rotary, start_index, block)
-        keys = self.encoder_scratch_k[:, :rows, :, : capacity + block]
-        values = self.encoder_scratch_v[:, :rows, :, : capacity + block]
-        torch.index_select(
-            self.encoder_k[:, :, :, :capacity],
-            1,
-            slot_index,
-            out=keys[:, :, :, :capacity],
-        )
-        torch.index_select(
-            self.encoder_v[:, :, :, :capacity],
-            1,
-            slot_index,
-            out=values[:, :, :, :capacity],
-        )
+        token_index = start_index[:, None] + torch.arange(block, device=self.device)
+        if start_slot is not None:
+            active = slice(start_slot, start_slot + rows)
+            keys = self.encoder_k[:, active, :, : capacity + block]
+            values = self.encoder_v[:, active, :, : capacity + block]
+            conv_tail = self.encoder_conv_tail[active]
+        else:
+            conv_tail = self.encoder_conv_tail.index_select(0, slot_index)
+            keys = self.encoder_scratch_k[:, :rows, :, : capacity + block]
+            values = self.encoder_scratch_v[:, :rows, :, : capacity + block]
+            torch.index_select(
+                self.encoder_k[:, :, :, :capacity],
+                1,
+                slot_index,
+                out=keys[:, :, :, :capacity],
+            )
+            torch.index_select(
+                self.encoder_v[:, :, :, :capacity],
+                1,
+                slot_index,
+                out=values[:, :, :, :capacity],
+            )
         with attention_context(self.device):
             embeddings, conv_tail = self.encoder_step(
                 latent_patches.to(self.dtype),
-                self.encoder_conv_tail.index_select(0, slot_index),
+                conv_tail,
                 (keys, values),
                 capacity,
                 mask,
                 cos,
                 sin,
+                token_index if start_slot is not None and not aligned else None,
             )
-        token_index = start_index.reshape(1, rows, 1) + torch.arange(
-            block, device=self.device
-        ).reshape(1, 1, block)
-        layer_index = self.encoder_layer_index.reshape(self.encoder_layers, 1, 1)
-        batch_index = slot_index.reshape(1, rows, 1)
-        promote = slice(capacity, capacity + block)
-        self.encoder_k[layer_index, batch_index, :, token_index] = keys[
-            :, :, :, promote
-        ].permute(0, 1, 3, 2, 4)
-        self.encoder_v[layer_index, batch_index, :, token_index] = values[
-            :, :, :, promote
-        ].permute(0, 1, 3, 2, 4)
-        self.encoder_conv_tail[slot_index] = conv_tail
+        if start_slot is None:
+            layer_index = self.encoder_layer_index.reshape(self.encoder_layers, 1, 1)
+            batch_index = slot_index.reshape(1, rows, 1)
+            promote = slice(capacity, capacity + block)
+            self.encoder_k[layer_index, batch_index, :, token_index] = keys[
+                :, :, :, promote
+            ].permute(0, 1, 3, 2, 4)
+            self.encoder_v[layer_index, batch_index, :, token_index] = values[
+                :, :, :, promote
+            ].permute(0, 1, 3, 2, 4)
+            self.encoder_conv_tail[slot_index] = conv_tail
+        else:
+            self.encoder_conv_tail[active].copy_(conv_tail)
         return embeddings.reshape(rows, -1)
 
-    @staticmethod
     def select_graph(
-        graphs: dict[tuple[int, int], CapturedTailGraph],
+        self,
+        stage: str,
+        graphs: dict[tuple[int, int, bool], CapturedTailGraph],
         rows: int,
         capacity: int,
+        start_slot: int | None,
     ) -> CapturedTailGraph | None:
+        direct = start_slot == 0
         bucket = min(
             (
                 bucket_capacity
-                for batch_size, bucket_capacity in graphs
-                if batch_size == rows and bucket_capacity >= capacity
+                for batch_size, bucket_capacity, uses_view in graphs
+                if batch_size == rows
+                and bucket_capacity >= capacity
+                and uses_view == direct
             ),
             default=None,
         )
-        return None if bucket is None else graphs[(rows, bucket)]
+        shape = (stage, rows, capacity)
+        if bucket is None:
+            self.graph_misses[stage] += 1
+            self.misses_by_shape[shape] += 1
+        else:
+            pass
+        if direct or (bucket is None and start_slot is not None):
+            self.direct_by_shape[shape] += 1
+            if stage == self.spec.mode:
+                self.dit_contiguous_view_steps += self.spec.nfe
+            else:
+                pass
+        else:
+            pass
+        return None if bucket is None else graphs[(rows, bucket, direct)]
 
     @torch.no_grad()
     def capture_cuda_graphs(self) -> None:
@@ -1345,20 +1420,23 @@ class DotsTtsAcousticTail:
         self.graph_pool = torch.cuda.graph_pool_handle()
         with torch.cuda.stream(self.capture_stream):
             for batch_size in reversed(batch_buckets):
-                for patches in sorted(dit_context_buckets, reverse=True):
-                    self.capture_graph(
-                        self.dit_graphs,
-                        batch_size,
-                        patches * self.spec.unit_len,
-                        kind="dit",
-                    )
-                for patches in reversed(encoder_context_buckets):
-                    self.capture_graph(
-                        self.encoder_graphs,
-                        batch_size,
-                        patches * self.encoder_block,
-                        kind="semantic_encoder",
-                    )
+                for direct in (True,) if self.spec.num_slots == 1 else (True, False):
+                    for patches in sorted(dit_context_buckets, reverse=True):
+                        self.capture_graph(
+                            self.dit_graphs,
+                            batch_size,
+                            patches * self.spec.unit_len,
+                            kind="dit",
+                            direct=direct,
+                        )
+                    for patches in reversed(encoder_context_buckets):
+                        self.capture_graph(
+                            self.encoder_graphs,
+                            batch_size,
+                            patches * self.encoder_block,
+                            kind="semantic_encoder",
+                            direct=direct,
+                        )
         current_stream.wait_stream(self.capture_stream)
         torch.cuda.synchronize(self.device)
         logger.info(
@@ -1369,13 +1447,14 @@ class DotsTtsAcousticTail:
 
     def capture_graph(
         self,
-        destination: dict[tuple[int, int], CapturedTailGraph],
+        destination: dict[tuple[int, int, bool], CapturedTailGraph],
         batch_size: int,
         capacity: int,
         *,
         kind: Literal["dit", "semantic_encoder"],
+        direct: bool,
     ) -> None:
-        key = (batch_size, capacity)
+        key = (batch_size, capacity, direct)
         slots = (
             self.branch_indices(list(range(batch_size)))
             if kind == "dit"
@@ -1409,8 +1488,7 @@ class DotsTtsAcousticTail:
                 capacity,
                 inputs["noise"],
                 guidance_scales=inputs.get("guidance_scales"),
-                direct_kv=self.spec.mode == "meanflow"
-                and batch_size == self.spec.num_slots,
+                start_slot=0 if direct else None,
             )
         else:
             inputs["latent"] = latent
@@ -1420,6 +1498,7 @@ class DotsTtsAcousticTail:
                 inputs["starts"],
                 capacity,
                 inputs["latent"],
+                start_slot=0 if direct else None,
             )
 
         graph = torch.cuda.CUDAGraph()
@@ -1439,7 +1518,7 @@ class DotsTtsAcousticTail:
             graph.reset()
             logger.warning(
                 f"dots.tts {kind} CUDA graph capture failed for batch={batch_size} "
-                f"capacity={capacity}: {exc}; using eager fallback"
+                f"capacity={capacity} direct={direct}: {exc}; using eager fallback"
             )
 
     @property

@@ -293,13 +293,13 @@ def test_kv_cached_tail_matches_full_recompute(slots: int) -> None:
     actual = acoustic_tail.sample_patches([slot], fm_hidden_rows=hidden)
 
     torch.testing.assert_close(actual, expected, rtol=2e-4, atol=2e-4)
-    assert acoustic_tail.dit_contiguous_view_steps == (NFE if slots == 1 else 0)
+    assert acoustic_tail.dit_contiguous_view_steps == NFE
 
 
 def test_tail_slots_are_bounded_and_reusable() -> None:
     acoustic_tail = build_tail(TailModel().eval(), slots=2)
     first = acoustic_tail.acquire_slot()
-    acoustic_tail.acquire_slot()
+    second = acoustic_tail.acquire_slot()
     try:
         acoustic_tail.acquire_slot()
     except RuntimeError as error:
@@ -311,7 +311,9 @@ def test_tail_slots_are_bounded_and_reusable() -> None:
     else:
         raise AssertionError("slot exhaustion must fail")
     acoustic_tail.release_slot(first)
+    acoustic_tail.release_slot(second)
     assert acoustic_tail.acquire_slot() == first
+    assert acoustic_tail.acquire_slot() == second
 
 
 def test_estimate_acoustic_pool_bytes_matches_allocated_tensors() -> None:
@@ -754,7 +756,10 @@ def test_flow_matching_tail_cuda_graph_matches_eager_and_varies_guidance() -> No
     graph_slots: list[int] = []
     for slot_index in range(4):
         history = torch.randn(
-            17 * graph.spec.unit_len, FM_HIDDEN, device=device, dtype=dtype
+            (17 - 2 * slot_index) * graph.spec.unit_len,
+            FM_HIDDEN,
+            device=device,
+            dtype=dtype,
         )
         speaker = torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
         for acoustic_tail, active_slots in ((eager, eager_slots), (graph, graph_slots)):
@@ -768,8 +773,13 @@ def test_flow_matching_tail_cuda_graph_matches_eager_and_varies_guidance() -> No
             acoustic_tail.initialize_slot_rng(slot, 200 + slot_index)
 
     for indices, scales in (
+        ([0, 1], torch.tensor([0.5, 2.5], device=device, dtype=dtype)),
+        ([0, 1], torch.tensor([1.5, 0.5], device=device, dtype=dtype)),
+        ([1, 2], torch.tensor([0.0, 2.0], device=device, dtype=dtype)),
         ([2], torch.tensor([2.5], device=device, dtype=dtype)),
         ([3, 1], torch.tensor([1.5, 3.0], device=device, dtype=dtype)),
+        ([0, 1], torch.tensor([1.0, 0.5], device=device, dtype=dtype)),
+        ([0, 1], torch.tensor([2.0, 1.0], device=device, dtype=dtype)),
     ):
         hidden = torch.randn(len(indices), FM_HIDDEN, device=device, dtype=dtype)
         eager_latent = eager.sample_patches(
@@ -787,6 +797,8 @@ def test_flow_matching_tail_cuda_graph_matches_eager_and_varies_guidance() -> No
         latent = torch.randn(
             len(indices), PATCH_SIZE, LATENT_DIM, device=device, dtype=dtype
         )
+        eager.commit_patches([eager_slots[i] for i in indices], latent)
+        graph.commit_patches([graph_slots[i] for i in indices], latent)
         eager_feedback = eager.encode_feedback(
             [eager_slots[i] for i in indices], latent
         )
@@ -795,5 +807,56 @@ def test_flow_matching_tail_cuda_graph_matches_eager_and_varies_guidance() -> No
         )
         torch.testing.assert_close(graph_feedback, eager_feedback, rtol=2e-2, atol=2e-2)
 
-    assert graph.graph_replays == {"flow_matching": 2, "semantic_encoder": 2}
+    assert graph.graph_replays == {"flow_matching": 7, "semantic_encoder": 7}
+    assert graph.dit_contiguous_view_steps == 4 * NFE
+    assert graph.direct_by_shape.total() == 8
     assert not graph.graph_misses
+
+
+@pytest.mark.parametrize("mode", ["meanflow", "flow_matching"])
+@pytest.mark.parametrize("view_slots,indexed_slots", [([1], [2]), ([1, 2], [2, 0])])
+@torch.inference_mode()
+def test_direct_view_matches_indexed_decode(
+    mode: Literal["meanflow", "flow_matching"],
+    view_slots: list[int],
+    indexed_slots: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch = len(view_slots)
+    torch.manual_seed(83)
+    hidden = torch.randn(2, batch, FM_HIDDEN)
+    noise = torch.randn(2, batch, PATCH_SIZE, LATENT_DIM)
+    scales = torch.arange(batch) + 0.5 if mode == "flow_matching" else None
+
+    def decode(slots: list[int]) -> list[torch.Tensor]:
+        torch.manual_seed(17)
+        acoustic = build_tail(TailModel(mode).eval(), slots=3, mode=mode)
+        for row, slot in enumerate(slots):
+            mods = acoustic.build_slot_modulations(torch.randn(1, FM_HIDDEN))
+            history = torch.randn((row + 1) * acoustic.spec.unit_len, FM_HIDDEN)
+            acoustic.seed_fm_history(slot, fm_rows=history, all_mods=mods)
+            acoustic.encode_prompt_patches(
+                slot, torch.randn(1, (row + 1) * PATCH_SIZE, LATENT_DIM)
+            )
+        outputs = []
+        for conditioning, patch in zip(hidden, noise):
+            latent = acoustic.sample_patches(
+                slots,
+                fm_hidden_rows=conditioning,
+                noise_patches=patch,
+                guidance_scales=scales,
+            )
+            acoustic.commit_patches(slots, latent)
+            outputs.extend((latent, acoustic.encode_feedback(slots, latent)))
+        assert acoustic.misses_by_shape.total() == 4
+        assert acoustic.direct_by_shape.total() == (4 if slots == view_slots else 0)
+        return outputs
+
+    actual = decode(view_slots)
+    if batch == 1:
+        # A singleton cannot fragment naturally.
+        monkeypatch.setattr(tail, "contiguous_slot_start", lambda slots: None)
+    else:
+        pass
+    expected = decode(indexed_slots)
+    torch.testing.assert_close(actual, expected)
