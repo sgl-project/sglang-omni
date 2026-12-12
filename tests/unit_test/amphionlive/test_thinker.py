@@ -88,7 +88,12 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionBridge,
     BridgeSession,
 )
-from sglang_omni.scheduling.types import SchedulerRequest
+from sglang_omni.scheduling.types import (
+    ModelRunnerOutput,
+    RequestOutput,
+    SchedulerOutput,
+    SchedulerRequest,
+)
 from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fixtures.amphionlive_tokenizer import MinimalChatTokenizer
 
@@ -1413,6 +1418,222 @@ def test_frame_logits_do_not_skip_header_or_duplicate_tool_open() -> None:
     assert header_ids.tolist() == [runner.header_tail[1]]
 
 
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.accelerator)]
+)
+@torch.inference_mode()
+def test_header_fusion_matches_token_decode_exactly(device: str) -> None:
+    if device == "cuda":
+        require_cuda()
+    else:
+        pass
+    torch.manual_seed(37)
+    adapter = make_session_adapter()
+    identity = SessionIdentity("header")
+    adapter.open(identity, OmniRequest(None, params={"system_ids": [1]}))
+    state = adapter.states[identity]
+    runner = AmphionLiveThinkerRunner.__new__(AmphionLiveThinkerRunner)
+    runner.spec = adapter.spec
+    runner.header_tail = [20, 21, 22, 23]
+    runner.decision_with_word = True
+    runner.fusion_history_len = 36
+    runner.heads = Mock()
+    fusion = UserChannelFusion(128, dim=64, window_frames=37).eval().to(device)
+    fusion.residual_scale.fill_(0.3)
+    runner.heads.fusion = fusion
+    dtype = torch.bfloat16 if device == "cuda" else torch.float32
+    embeddings = torch.nn.Embedding(32, 128, device=device, dtype=dtype)
+    runner.embedding_layer = Mock(return_value=embeddings)
+    runner.backbone_model = Mock()
+    runner.capture_header_fusion()
+    for length in (3, 36):
+        history = torch.randn(1, length, fusion.dim, device=device, dtype=dtype)
+        state.fusion_history = history
+        unit = AmphionLiveUnitRequestData(session_state=state)
+        runner.step_frame_phase(unit, state, adapter.spec.im_start_token_id, 0.0)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
+            for token in [adapter.spec.im_start_token_id, *runner.header_tail]:
+                text = embeddings(torch.tensor([[token]], device=device))
+                projected = fusion.carrier_proj(text)
+                window = torch.cat([history, projected], dim=1)
+                residual = fusion.run_window(
+                    window,
+                    output_tokens=1,
+                    left_pad_frames=fusion.window_frames - window.shape[1],
+                )
+                expected = text + fusion.residual_scale * fusion.up_proj(
+                    fusion.norm(residual)
+                )
+                history = window[:, -runner.fusion_history_len :]
+                runner.before_decode(
+                    Mock(), Mock(), [SchedulerRequest("header", data=unit)]
+                )
+                actual = runner.backbone_model().set_decode_input_embeds.call_args.args[
+                    0
+                ]
+                assert torch.equal(actual, expected[0])
+                if unit.phase == "header_burst":
+                    runner.step_header_burst_phase(unit, state)
+                else:
+                    pass
+        assert torch.equal(state.fusion_history, history)
+        assert unit.phase == "decision_word"
+    assert state.position_count == 10
+
+
+@pytest.mark.parametrize(
+    "ending",
+    ["word", "yield", "empty", "tool", "eos", "abort", "close", "last", "zero_delay"],
+)
+def test_opening_continuation_orders_next_append(ending: str) -> None:
+    adapter = make_session_adapter()
+    if ending == "zero_delay":
+        adapter.spec = replace(adapter.spec, speech_delay_frames=0)
+    else:
+        pass
+    identity = SessionIdentity("opening")
+    adapter.open(identity, OmniRequest(None, params={"system_ids": [1]}))
+    state = adapter.states[identity]
+    runner = AmphionLiveThinkerRunner.__new__(AmphionLiveThinkerRunner)
+    runner.spec = adapter.spec
+    runner.tokenizer = adapter.tokenizer
+    runner.layout = adapter.layout
+    runner.header_tail = [20, 21, 22, 23]
+    runner.decision_with_word = True
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.outbox = queue.Queue()
+    scheduler.stream_output_builder = None
+    scheduler.aborted_request_ids = set()
+    scheduler.deferred_request_payloads = {}
+    scheduler.dirty_deferred_request_ids = set()
+    scheduler.session_controller = Mock()
+    scheduler.session_controller.get.return_value = None
+    scheduler.tree_cache = Mock()
+    scheduler.tree_cache.session_records.return_value = {}
+    scheduler.synchronize_launched_decode = Mock()
+    scheduler.resolve_pending_async = Mock()
+    bridge = ARSessionBridge(scheduler, adapter)
+    scheduler.session_bridge = bridge
+    bridge.sessions[identity.id] = BridgeSession(session_identity=identity)
+
+    def frame_payload(index: int, eos: bool) -> StagePayload:
+        empty = index == 1 and eos
+        chunk = TimedChunk("audio", index * 80, 0 if empty else 80, index, b"", eos=eos)
+        operation = SessionOperation("append", identity, ("thinker", "talker"), chunk)
+        request = OmniRequest(
+            None, metadata={SESSION_METADATA_KEY: operation.to_dict()}
+        )
+        return StagePayload(
+            str(index),
+            request,
+            {
+                "encoder_frame": (
+                    None if empty else torch.zeros(adapter.spec.encoder_dim)
+                ),
+                "eos": eos,
+                "frame_index": -1 if empty else index,
+            },
+        )
+
+    first = frame_payload(0, ending == "last")
+    assert scheduler.route_session_input(first)
+    unit = adapter.build(identity, bridge.sessions[identity.id].unit.chunk, first)
+    runner.step_frame_phase(unit, state, adapter.spec.im_start_token_id, 0.0)
+    batch = Mock(spec=ScheduleBatch, forward_mode=ForwardMode.DECODE)
+    scheduled = SchedulerOutput([SchedulerRequest("0", data=unit)], batch)
+    outputs = ModelRunnerOutput(outputs={"0": RequestOutput("0")})
+    scheduler.emit_stream_output(scheduled, outputs)
+    synchronous = ending in ("last", "zero_delay")
+    if synchronous:
+        assert scheduler.outbox.empty()
+    else:
+        message = scheduler.outbox.get_nowait()
+        assert message.type == "result" and not message.data.data["reply_started"]
+        second = frame_payload(1, ending == "eos")
+        assert not scheduler.route_session_input(second)
+        assert not scheduler.take_deferred_request_payloads()
+        if ending in ("abort", "close"):
+            scheduler.abort = Mock(side_effect=bridge.release_append_unit)
+            if ending == "close":
+                bridge.close_session(bridge.sessions[identity.id])
+                assert identity not in adapter.states
+            else:
+                bridge.cancel("0")
+                assert state.deferred_opening is None
+            scheduler.abort.assert_any_call("1")
+            assert not scheduler.take_deferred_request_payloads()
+            assert not bridge.units_by_request_id and scheduler.outbox.empty()
+            return
+        else:
+            pass
+    for token in runner.header_tail:
+        assert runner.step_header_burst_phase(unit, state) == token
+        scheduler.emit_stream_output(scheduled, outputs)
+    assert scheduler.outbox.empty()
+    token_id = {
+        "empty": adapter.spec.im_end_token_id,
+        "tool": adapter.spec.tool_open_token_id,
+    }.get(ending, 31)
+    logits = torch.zeros(adapter.spec.vocab_size)
+    logits[token_id] = 1.0
+    runner.step_decision_word_phase(unit, state, logits)
+    if ending == "tool":
+        runner.tokenizer = Mock()
+        runner.tokenizer.decode.return_value = (
+            "<tool_call><function=delegate></function></tool_call>"
+        )
+        logits[adapter.spec.tool_close_token_id] = 2.0
+        runner.step_tool_burst_phase(unit, state, logits)
+        runner.finalize_frame_transition(unit, state, adapter.spec.im_end_token_id)
+    else:
+        assert state.prev_token_id == token_id
+    if synchronous:
+        frame = adapter.result(identity, unit).data
+        assert frame["reply_started"] and frame["reply_text_delta"] == "t31"
+        assert frame["reply_finished"] == (ending == "last")
+        return
+    else:
+        adapter.finish_continuation(unit)
+        bridge.complete("0", unit)
+    assert scheduler.take_deferred_request_payloads() == [second]
+    if ending == "eos":
+        assert not scheduler.route_session_input(second)
+        frame = scheduler.outbox.get_nowait().data.data
+        assert frame["eos"] and frame["reply_started"] and frame["reply_finished"]
+        assert frame["frame_index"] == 1
+        assert frame["reply_text_delta"] == "t31"
+        return
+    else:
+        assert scheduler.route_session_input(second)
+    following = adapter.build(identity, bridge.sessions[identity.id].unit.chunk, second)
+    if ending == "yield":
+        state.force_yield_blocks = 1
+        state.block_talking_over[0] = True
+    else:
+        pass
+    runner.step_frame_phase(
+        following, state, 32 if ending == "word" else adapter.spec.pad_token_id, 0.0
+    )
+    frame = adapter.result(identity, following).data
+    assert state.deferred_opening is None and frame["frame_index"] == 1
+    if ending == "tool":
+        assert (
+            not frame["reply_started"] and frame["tool_calls"][0]["name"] == "delegate"
+        )
+    else:
+        assert frame["reply_started"] and frame["reply_id"] == 1
+        assert (
+            frame["frame_index"] + frame["speech_delay_frames"]
+            == adapter.spec.speech_delay_frames
+        )
+        if ending == "empty":
+            assert frame["reply_finished"] and not frame["reply_text_delta"]
+        elif ending == "yield":
+            assert frame["yield_fired"] and frame["reply_done_reason"] == "yield"
+        else:
+            assert frame["reply_text_delta"] == frame["reply_text"] == "t31 t32"
+
+
 def test_post_im_end_talker_speaking_keeps_yield_window_open() -> None:
     """Yield evaluation stays active past im_end while Stage 2 Talker is still speaking."""
     spec = make_test_spec(hidden_size=32, encoder_dim=16)
@@ -2186,7 +2407,9 @@ def test_gpu_thinker_parity_and_session_isolation(
 def test_create_thinker_scheduler_forwards_device_to_builder(
     monkeypatch: pytest.MonkeyPatch, device: str, gpu_id: int | None
 ) -> None:
-    monkeypatch.setattr("sglang_omni.platforms.current_platform", Mock(device_type="cuda"))
+    monkeypatch.setattr(
+        "sglang_omni.platforms.current_platform", Mock(device_type="cuda")
+    )
     load_spec = Mock(return_value=make_test_spec())
     build_scheduler = Mock(return_value=Mock(spec=OmniScheduler))
     monkeypatch.setattr(AmphionLiveSpec, "from_model_dir", load_spec)

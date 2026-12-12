@@ -309,6 +309,24 @@ class UserChannelFusion(nn.Module):
         )
         return fused_embeds, projected_frames
 
+    def fuse_open_text(
+        self, text_embeds: torch.Tensor, history: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Fuse a known text burst with no user input, retaining single-token BF16 rounding."""
+        fused_rows: list[torch.Tensor] = []
+        projected_rows: list[torch.Tensor] = []
+        # Changing the GEMM and attention shapes changes BF16 rounding even with a causal mask.
+        for text_row in text_embeds.split(1, dim=1):
+            projected = self.carrier_proj(text_row.contiguous())
+            projected_rows.append(projected)
+            window = torch.cat([history, projected], dim=1)
+            residual = self.run_window(window, output_tokens=1, left_pad_frames=0)
+            fused_rows.append(
+                text_row + self.residual_scale * self.up_proj(self.norm(residual))
+            )
+            history = window[:, 1:]
+        return torch.cat(fused_rows, dim=1), torch.cat(projected_rows, dim=1)
+
     def forward_batched_histories(
         self,
         text_embeds: torch.Tensor,

@@ -104,6 +104,7 @@ class BridgeScheduler(Protocol):
     token_to_kv_pool_allocator: TokenToKVPoolAllocator
     model_config: ModelVocabulary
     waiting_queue: IndexedReqList
+    dirty_deferred_request_ids: set[str]
     max_running_requests: int
     max_req_len: int
 
@@ -247,6 +248,16 @@ class ARSessionAdapter:
         """Re-encode each cached key distances[i] positions earlier, in its dtype."""
         raise NotImplementedError
 
+    def early_result(
+        self, session_identity: SessionIdentity, request_data: SGLangARRequestData
+    ) -> StagePayload | None:
+        """Optionally answer a nonterminal stage while its request continues decoding."""
+        return None
+
+    def finish_continuation(self, request_data: SGLangARRequestData) -> None:
+        """Commit internal decode output for the next append without sending a second result."""
+        raise NotImplementedError
+
     def result(
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
     ) -> StagePayload:
@@ -283,6 +294,8 @@ class SessionUnit:
     is_prepared: bool = False
     is_enqueued: bool = False
     is_opening: bool = False
+    is_continuation: bool = False
+    waiting_request_id: str | None = None
     # note (Junnan Li): Only completed units commit their spans to retained history.
     embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     native_offset: int = 0
@@ -673,6 +686,10 @@ class ARSessionBridge:
                 pass
             session = self.sessions[unit.session_identity.id]
             session.unit = None
+            if unit.waiting_request_id is not None:
+                self.bridge_scheduler.abort(unit.waiting_request_id)
+            else:
+                pass
             if unit.is_opening:
                 self.close_session(session)
             else:
@@ -890,6 +907,12 @@ class ARSessionBridge:
                 pass
             session = self.sessions[unit.session_identity.id]
             session.unit = None
+            if unit.waiting_request_id is not None:
+                self.bridge_scheduler.dirty_deferred_request_ids.add(
+                    unit.waiting_request_id
+                )
+            else:
+                pass
             request = unit.session_request
             if self.draft_kv is not None and request is not None and request.output_ids:
                 record = self.bridge_scheduler.tree_cache.session_records().get(

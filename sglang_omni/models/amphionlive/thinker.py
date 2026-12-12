@@ -461,6 +461,18 @@ class ActiveReplyState:
 
 
 @dataclass(kw_only=True)
+class DeferredOpening:
+    reply_id: int | None
+    forced: bool
+    first_token_id: int | None
+    text: str
+    text_delta: str
+    finished: bool
+    tool_calls: list[ParsedToolCall]
+    tool_call_error: str | None
+
+
+@dataclass(kw_only=True)
 class AmphionLiveSessionState:
     """Per-session 80 ms full-duplex state retained across streaming units."""
 
@@ -490,6 +502,7 @@ class AmphionLiveSessionState:
     in_header: bool = False
     reply_counter: int = 0
     active_reply: ActiveReplyState | None = None
+    deferred_opening: DeferredOpening | None = None
     pending_inserts: list[list[int]] = field(default_factory=list)
     block_listening: list[bool] = field(default_factory=list)
     block_talking_over: list[bool] = field(default_factory=list)
@@ -822,6 +835,7 @@ class AmphionLiveUnitRequestData(SGLangARRequestData):
     unit_eos: bool = False
     phase: UnitPhase = "frame_step"
     header_step_index: int = 0
+    header_embeds: torch.Tensor | None = None
     next_decode_input_token_id: int = 0
     force_start: bool = False
     is_unit_done: bool = False
@@ -1166,8 +1180,19 @@ def advance_reply_text(
         return "", full_text
 
 
+@dataclass(kw_only=True)
+class HeaderFusionGraph:
+    graph: torch.cuda.CUDAGraph
+    history: torch.Tensor
+    text_embeds: torch.Tensor
+    fused_rows: torch.Tensor
+    projected_rows: torch.Tensor
+
+
 class AmphionLiveThinkerRunner(ModelRunner):
     """SGLang ModelRunner executing fusion, yield readout, and burst state transitions."""
+
+    header_graph: HeaderFusionGraph | None = None
 
     def __init__(
         self,
@@ -1376,6 +1401,100 @@ class AmphionLiveThinkerRunner(ModelRunner):
                 pass
             return batch_result
 
+    @torch.inference_mode()
+    def capture_header_fusion(self) -> None:
+        embed_layer = self.embedding_layer()
+        device = embed_layer.weight.device
+        if not self.header_tail or not self.decision_with_word or device.type != "cuda":
+            return
+        else:
+            pass
+        fusion = self.heads.fusion
+        text_embeds = embed_layer(
+            torch.tensor(
+                [[self.spec.im_start_token_id, *self.header_tail]], device=device
+            )
+        )
+        history = torch.zeros(
+            (1, self.fusion_history_len, fusion.dim),
+            device=device,
+            dtype=torch.bfloat16,
+        )
+        graph = torch.cuda.CUDAGraph()
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            fusion.fuse_open_text(text_embeds, history)
+            with torch.cuda.graph(graph):
+                fused_rows, projected_rows = fusion.fuse_open_text(text_embeds, history)
+        self.header_graph = HeaderFusionGraph(
+            graph=graph,
+            history=history,
+            text_embeds=text_embeds,
+            fused_rows=fused_rows,
+            projected_rows=projected_rows,
+        )
+
+    @torch.inference_mode()
+    def prepare_decode_rows(
+        self, units: list[AmphionLiveUnitRequestData], *, header: bool
+    ) -> None:
+        embed_layer = self.embedding_layer()
+        device = embed_layer.weight.device
+        fusion = self.heads.fusion
+        start = time.perf_counter()
+        histories: list[torch.Tensor] = []
+        for unit in units:
+            state = unit.session_state
+            assert state is not None
+            history = state.fusion_history
+            missing = self.fusion_history_len - (
+                0 if history is None else history.shape[1]
+            )
+            if history is None or missing:
+                dtype = (
+                    torch.bfloat16
+                    if device.type == "cuda"
+                    else embed_layer.weight.dtype
+                )
+                padding = fusion.window_pad.to(dtype).expand(1, missing, -1)
+                history = (
+                    padding if history is None else torch.cat([padding, history], dim=1)
+                )
+            else:
+                pass
+            histories.append(history)
+        captured = self.header_graph if header and len(units) == 1 else None
+        if captured is not None:
+            captured.history.copy_(histories[0])
+            captured.graph.replay()
+            fused_rows, projected_rows = captured.fused_rows, captured.projected_rows
+        else:
+            token_ids = [[unit.next_decode_input_token_id] for unit in units]
+            if header:
+                for row in token_ids:
+                    row.extend(self.header_tail)
+            else:
+                pass
+            with torch.autocast(
+                device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
+            ):
+                text_embeds = embed_layer(torch.tensor(token_ids, device=device))
+                fused_rows, projected_rows = fusion.fuse_open_text(
+                    text_embeds, torch.cat(histories)
+                )
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        for index, unit in enumerate(units):
+            state = unit.session_state
+            assert state is not None
+            append_fusion_history(
+                state,
+                projected_rows[index : index + 1].clone(),
+                self.fusion_history_len,
+            )
+            unit.header_embeds = fused_rows[index].to(
+                embed_layer.weight.dtype, copy=True
+            )
+            unit.fusion_window_ms += elapsed_ms
+
     def before_decode(
         self,
         forward_batch: ForwardBatch,
@@ -1388,70 +1507,41 @@ class AmphionLiveThinkerRunner(ModelRunner):
             raise RuntimeError("AmphionLive Thinker does not support lookahead decode")
         else:
             pass
-        embed_layer = self.embedding_layer()
-        device = embed_layer.weight.device
-        embed_dtype = embed_layer.weight.dtype
-        units = [
-            extract_unit_request_data(scheduler_request)
-            for scheduler_request in requests
-        ]
-        fusion_start = time.perf_counter()
-        with (
-            torch.inference_mode(),
-            torch.autocast(
-                device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
-            ),
-        ):
-            token_tensor = torch.tensor(
-                [[unit_data.next_decode_input_token_id] for unit_data in units],
-                dtype=torch.long,
-                device="cpu",
-            ).to(device=device, non_blocking=True)
-            text_embeds = embed_layer(token_tensor)
-            histories: list[torch.Tensor | None] = []
-            for unit_data in units:
-                assert unit_data.session_state is not None
-                histories.append(unit_data.session_state.fusion_history)
-            fusion = self.heads.fusion
-            if len(units) == 1:
-                # Open text-only slots have a zero user channel and a bias-free user projection.
-                projected_steps = fusion.carrier_proj(text_embeds)
-                history = histories[0]
-                window = (
-                    projected_steps
-                    if history is None
-                    else torch.cat([history, projected_steps], dim=1)
-                )
-                residual = fusion.run_window(
-                    window,
-                    output_tokens=1,
-                    left_pad_frames=fusion.window_frames - window.shape[1],
-                )
-                fused_rows = text_embeds + fusion.residual_scale * fusion.up_proj(
-                    fusion.norm(residual)
-                )
+        units = [extract_unit_request_data(request) for request in requests]
+        headers: list[AmphionLiveUnitRequestData] = []
+        singles: list[AmphionLiveUnitRequestData] = []
+        for unit in units:
+            if unit.header_embeds is not None:
+                continue
+            elif (
+                unit.phase == "header_burst"
+                and unit.header_step_index == 0
+                and self.decision_with_word
+            ):
+                headers.append(unit)
             else:
-                fused_rows, projected_steps = fusion.forward_batched_histories(
-                    text_embeds,
-                    torch.zeros_like(text_embeds),
-                    torch.zeros((len(units), 1), dtype=torch.bool, device=device),
-                    histories,
-                )
-            fused_rows_embed = fused_rows.to(dtype=embed_dtype).detach()
-            projected_steps_detached = projected_steps.detach()
-        batch_fusion_ms = (time.perf_counter() - fusion_start) * 1000.0
-        for unit_index, unit_data in enumerate(units):
-            state = unit_data.session_state
-            assert state is not None
-            append_fusion_history(
-                state,
-                projected_steps_detached[unit_index : unit_index + 1].clone(),
-                self.fusion_history_len,
-            )
-            state.fusion_rows.append(fused_rows_embed[unit_index].clone())
+                singles.append(unit)
+        for group, header in ((headers, True), (singles, False)):
+            if group:
+                self.prepare_decode_rows(group, header=header)
+            else:
+                pass
+        rows: list[torch.Tensor] = []
+        for unit in units:
+            state = unit.session_state
+            assert state is not None and unit.header_embeds is not None
+            index = unit.header_step_index if unit.header_embeds.shape[0] > 1 else 0
+            row = unit.header_embeds[index : index + 1]
+            if index + 1 == unit.header_embeds.shape[0]:
+                unit.header_embeds = None
+            else:
+                pass
+            state.fusion_rows.append(row)
             state.position_count += 1
-            unit_data.fusion_window_ms += batch_fusion_ms
-        self.backbone_model().set_decode_input_embeds(fused_rows_embed.squeeze(1))
+            rows.append(row)
+        self.backbone_model().set_decode_input_embeds(
+            rows[0] if len(rows) == 1 else torch.cat(rows)
+        )
         self.forward_start_time = time.perf_counter()
 
     def finalize_frame_transition(
@@ -2323,6 +2413,82 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             "micro_timings": micro_timings,
         }
 
+    def early_result(
+        self, session_identity: SessionIdentity, request_data: SGLangARRequestData
+    ) -> StagePayload | None:
+        assert isinstance(request_data, AmphionLiveUnitRequestData)
+        if request_data.phase != "header_burst" or request_data.header_step_index != 0:
+            return None
+        else:
+            state = request_data.session_state
+            assert state is not None
+        # An existing turn can still emit audio or be cut on this frame.
+        if (
+            request_data.unit_eos
+            or request_data.yield_fired
+            or state.active_reply is not None
+            or state.talker_speaking
+            or self.spec.speech_delay_frames < 1
+            or self.spec.header_frames != 0
+        ):
+            return None
+        else:
+            return self.result(session_identity, request_data)
+
+    def finish_continuation(self, request_data: SGLangARRequestData) -> None:
+        assert isinstance(request_data, AmphionLiveUnitRequestData)
+        state = request_data.session_state
+        assert state is not None and state.deferred_opening is None
+        state.deferred_opening = DeferredOpening(
+            reply_id=request_data.reply_id,
+            forced=request_data.reply_forced,
+            first_token_id=request_data.reply_token_id,
+            text=request_data.reply_text,
+            text_delta=request_data.reply_text_delta,
+            finished=request_data.reply_finished,
+            tool_calls=request_data.tool_calls,
+            tool_call_error=request_data.tool_call_error,
+        )
+
+    def include_deferred_opening(
+        self, state: AmphionLiveSessionState, frame: ThinkerFramePayload
+    ) -> ThinkerFramePayload:
+        opening = state.deferred_opening
+        if opening is None:
+            return frame
+        else:
+            state.deferred_opening = None
+        if opening.tool_call_error is not None:
+            raise ValueError(opening.tool_call_error)
+        else:
+            pass
+        if opening.reply_id is not None:
+            frame["reply_started"] = True
+            frame["reply_id"] = opening.reply_id
+            frame["reply_forced"] = opening.forced
+            frame["speech_delay_frames"] = self.spec.speech_delay_frames - 1
+            frame["reply_token_id"] = opening.first_token_id
+            delta = frame["reply_text_delta"]
+            assert isinstance(delta, str)
+            frame["reply_text_delta"] = opening.text_delta + delta
+            frame["reply_text"] = frame["reply_text"] or opening.text
+            if opening.finished:
+                frame["reply_finished"] = True
+                frame["reply_done_reason"] = "eos"
+            else:
+                pass
+        else:
+            pass
+        if opening.tool_calls:
+            calls = frame["tool_calls"]
+            assert isinstance(calls, list)
+            frame["tool_calls"] = [
+                call.to_payload_dict() for call in opening.tool_calls
+            ] + calls
+        else:
+            pass
+        return frame
+
     def prepare_unit(
         self,
         session_identity: SessionIdentity,
@@ -2387,13 +2553,15 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         payload_mapping = self.extract_payload_mapping(payload)
         micro_timings = self.extract_micro_timings(payload_mapping)
         eos = parse_optional_bool(payload_mapping, "eos", bool(chunk.eos))
-        frame_index = parse_optional_int(
-            payload_mapping, "frame_index", state.frame_index
+        frame_index = (
+            state.frame_index
+            if eos and payload_mapping.get("encoder_frame") is None
+            else parse_optional_int(payload_mapping, "frame_index", state.frame_index)
         )
         if eos and state.active_reply is not None:
             closed_reply = state.active_reply
             state.active_reply = None
-            payload.data = self.empty_frame_output(
+            frame = self.empty_frame_output(
                 state,
                 frame_index=frame_index,
                 eos=True,
@@ -2403,7 +2571,6 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
                 reply_text=decode_tokens_text(self.tokenizer, closed_reply.token_ids),
                 reply_done_reason="session_end",
             )
-            return payload
         else:
             has_audio_block = payload_mapping.get("insert") is None and not (
                 eos and payload_mapping.get("encoder_frame") is None
@@ -2426,49 +2593,14 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
                 state.block_talking_over.append(is_talking_over)
             else:
                 pass
-            payload.data = self.empty_frame_output(
+            frame = self.empty_frame_output(
                 state,
                 frame_index=frame_index,
                 eos=eos,
                 micro_timings=micro_timings,
             )
-            return payload
-
-    def finish_input(
-        self, session_identity: SessionIdentity, payload: StagePayload
-    ) -> StagePayload | None:
-        payload_mapping = self.extract_payload_mapping(payload)
-        if (
-            parse_optional_bool(payload_mapping, "eos", False)
-            and payload_mapping.get("encoder_frame") is None
-        ):
-            state = self.states[session_identity]
-            micro_timings = self.extract_micro_timings(payload_mapping)
-            if state.active_reply is not None:
-                closed_reply = state.active_reply
-                state.active_reply = None
-                payload.data = self.empty_frame_output(
-                    state,
-                    frame_index=state.frame_index,
-                    eos=True,
-                    micro_timings=micro_timings,
-                    reply_finished=True,
-                    reply_id=closed_reply.reply_id,
-                    reply_text=decode_tokens_text(
-                        self.tokenizer, closed_reply.token_ids
-                    ),
-                    reply_done_reason="session_end",
-                )
-            else:
-                payload.data = self.empty_frame_output(
-                    state,
-                    frame_index=state.frame_index,
-                    eos=True,
-                    micro_timings=micro_timings,
-                )
-            return payload
-        else:
-            return None
+        payload.data = self.include_deferred_opening(state, frame) if eos else frame
+        return payload
 
     @torch.inference_mode()
     def make_request(
@@ -2680,7 +2812,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             ),
             "thinker_forward_steps": float(request_data.generation_steps),
         }
-        payload.data = {
+        frame: ThinkerFramePayload = {
             "frame_index": request_data.frame_index,
             "eos": request_data.unit_eos,
             "reply_id": request_data.reply_id,
@@ -2703,6 +2835,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             ],
             "micro_timings": merged_timings,
         }
+        payload.data = self.include_deferred_opening(state, frame)
         return payload
 
 
@@ -2939,6 +3072,10 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         if scheduler.server_args.skip_server_warmup:
             return
         else:
+            if not resolved_view(scheduler.server_args).disable_cuda_graph:
+                self.runner.capture_header_fusion()
+            else:
+                pass
             self.warm_up_sessions(scheduler)
 
     @torch.inference_mode()

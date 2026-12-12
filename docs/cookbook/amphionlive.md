@@ -74,6 +74,8 @@ Over `ws://127.0.0.1:8080/v1/realtime`, clients speak the shared [Native Full-Du
 4. Receive **48 kHz mono PCM16** speech in `response.output_audio.delta`, text in `response.output_text.delta`, and per-unit receipts in `sglang.unit.done`.
 5. End the stream with `sglang.input_audio.end`, wait for `sglang.input_audio.drained`, then close the session.
 
+With a one-frame speech delay, Thinker can acknowledge a listening unit and decode the reply header before processing the next unit. The next unit carries `response.created` and the first text delta. Talker counts the elapsed frame toward the speech delay.
+
 To talk to the server in a browser, launch the realtime playground:
 
 ```bash
