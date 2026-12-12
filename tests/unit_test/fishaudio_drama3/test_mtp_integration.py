@@ -70,7 +70,10 @@ from sglang_omni.models.fishaudio_drama3.sampling import (
     EMPTY_RAS_SLOT,
     RAS_WINDOW_FRAMES,
 )
-from sglang_omni.models.fishaudio_drama3.sampling_kernels import PHILOX_SEED_MODULUS
+from sglang_omni.models.fishaudio_drama3.sampling_kernels import (
+    INVALID_SAMPLED_CODE,
+    PHILOX_SEED_MODULUS,
+)
 from sglang_omni.models.fishaudio_drama3.sglang_model import (
     Drama3DecodeBuffers,
     Drama3ForCausalLM,
@@ -1596,6 +1599,60 @@ def test_a_forward_that_overwrites_its_ras_windows_keeps_the_history_windows(
         ]
         decode_step(decode.runner, requests, is_lookahead=is_lookahead)
         assert decode.forward.reads[-1] == expected
+
+
+@pytest.mark.parametrize("is_lookahead", [False, True], ids=["sync", "lookahead"])
+def test_invalid_frame_fails_only_its_own_request(is_lookahead: bool) -> None:
+    decode = decode_runner(row_count=2)
+    invalid_request, healthy_request = requests = decoding_scheduler_requests(
+        decode, [3, 4]
+    )
+    invalid_data = request_data_of(invalid_request)
+    healthy_data = request_data_of(healthy_request)
+    invalid_history = list(invalid_data.frame_rows)
+    healthy_history = list(healthy_data.frame_rows)
+    invalid_frame = [81, 1, INVALID_SAMPLED_CODE, 3, 4]
+    healthy_frame = [82, 2, 3, 4, 5]
+    decode.forward.next_frames = [invalid_frame, healthy_frame]
+
+    decode_step(decode.runner, requests, is_lookahead=is_lookahead)
+
+    assert invalid_data.frame_rows == invalid_history + [invalid_frame]
+    assert healthy_data.frame_rows == healthy_history + [healthy_frame]
+    assert invalid_data.req is not None and invalid_data.req.skip_radix_cache_insert
+    assert healthy_data.req is not None and not healthy_data.req.skip_radix_cache_insert
+    frame_streamer = window_frame_streamer()
+    with pytest.raises(FloatingPointError, match="could not sample valid logits"):
+        frame_streamer(
+            invalid_request.request_id,
+            invalid_data,
+            RequestOutput(request_id=invalid_request.request_id),
+        )
+    assert (
+        frame_streamer(
+            healthy_request.request_id,
+            healthy_data,
+            RequestOutput(request_id=healthy_request.request_id),
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize("is_lookahead", [False, True], ids=["sync", "lookahead"])
+def test_a_retracted_request_with_an_invalid_frame_rebuilds_its_prefill_rows(
+    is_lookahead: bool,
+) -> None:
+    decode = decode_runner(row_count=1)
+    requests = decoding_scheduler_requests(decode, [3])
+    request_data = request_data_of(requests[0])
+    history = list(request_data.frame_rows)
+    invalid_frame = [81, 1, INVALID_SAMPLED_CODE, 3, 4]
+    decode.forward.next_frames = [invalid_frame]
+    decode_step(decode.runner, requests, is_lookahead=is_lookahead)
+
+    admitted_for_prefill(request_data, 0, len(history) + 1)
+
+    assert extend_frame_rows(request_data) == history + [invalid_frame]
 
 
 def test_next_token_ids_from_post_decode_outlive_later_steps() -> None:

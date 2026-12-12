@@ -22,6 +22,7 @@ from sglang_omni.models.fishaudio_drama3.sampling_kernels import (
     FIRST_CODEBOOK_HEAD_STREAM,
     FIRST_DRAW_STREAM,
     HAS_TRITON,
+    INVALID_SAMPLED_CODE,
     RAS_DRAW_STREAM,
     SCORE_KEY_BITS,
     SELECTED_CANDIDATES,
@@ -644,7 +645,7 @@ def test_tied_and_signed_zero_scores_split_by_column() -> None:
 
 @pytest.mark.accelerator
 @pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
-def test_non_finite_rows_stay_in_range_and_leave_other_rows_alone(
+def test_invalid_head_rows_are_flagged_and_leave_other_rows_alone(
     bad_value: float,
 ) -> None:
     require_validated_gpu()
@@ -662,10 +663,52 @@ def test_non_finite_rows_stay_in_range_and_leave_other_rows_alone(
         bad_logits, temperature, top_k, top_p, codebook_sampler, 2
     )
 
-    assert bool(((sampled >= 0) & (sampled < width)).all())
+    assert sampled[11].item() == INVALID_SAMPLED_CODE
+    if bad_value == float("-inf"):
+        sampled_column = sampled[3].item()
+        assert 0 <= sampled_column < width
+        assert torch.isfinite(bad_logits[3, sampled_column])
+    else:
+        assert sampled[3].item() == INVALID_SAMPLED_CODE
     other_rows = torch.ones(rows, dtype=torch.bool, device="cuda")
     other_rows[[3, 11]] = False
     assert torch.equal(sampled[other_rows], clean[other_rows])
+
+
+@pytest.mark.accelerator
+def test_invalid_semantic_candidates_agree_with_the_pytorch_sampler() -> None:
+    require_validated_gpu()
+    row_count, codebook_size = 4, 4096
+    generator = torch.Generator().manual_seed(1)
+    _, candidates = semantic_inputs(row_count, codebook_size, generator)
+    logits = torch.full((row_count, candidates.numel()), float("-inf"), device="cuda")
+    logits[:, 1] = 1.0
+    logits[0, -1] = float("nan")
+    logits[1, 0] = float("inf")
+    logits[2, 1] = float("-inf")
+    previous_main_tokens = torch.full(
+        (row_count, RAS_WINDOW_FRAMES), EMPTY_RAS_SLOT, dtype=torch.int64, device="cuda"
+    )
+    parameters = (
+        torch.ones(row_count, device="cuda"),
+        torch.ones(row_count, dtype=torch.int64, device="cuda"),
+        torch.ones(row_count, device="cuda"),
+    )
+
+    for codebook_sampler in (None, sampler(3)):
+        main_tokens, codebook_zero = sample_semantic_with_ras(
+            logits,
+            candidates,
+            previous_main_tokens,
+            *parameters,
+            SYNTHETIC_SEMANTIC_BEGIN_ID,
+            codebook_size,
+            codebook_sampler,
+        )
+
+        assert codebook_zero.tolist() == [INVALID_SAMPLED_CODE] * 3 + [0]
+        assert torch.equal(main_tokens[:3], candidates[:1].expand(3))
+        assert main_tokens[3].item() == candidates[1].item()
 
 
 @pytest.mark.accelerator
@@ -845,6 +888,16 @@ def test_rows_of_32_columns_keep_the_pytorch_path(
 
     assert reason is not None and "tied logits" in reason
     assert triton_sampling_unsupported_reason(cuda, 33, 33) is None
+
+
+def test_zero_main_token_candidates_keep_the_pytorch_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_cuda_platform(monkeypatch, (9, 0))
+
+    reason = triton_sampling_unsupported_reason(torch.device("cuda"), 4096, 0)
+
+    assert reason is not None and "0 main-token candidates" in reason
 
 
 @pytest.mark.parametrize("compute_capability", [(9, 0), (12, 0)])
