@@ -21,16 +21,19 @@ def estimate_it2i_prefix_memory_bytes(
         + torch.float32.itemsize
         + (element_bytes if embedding.dtype != torch.float32 else 0)
     )
-    attention_heads = model.config.llm_config.num_attention_heads
     attention = model.language_model.model.layers[0].self_attn
+    query_width = attention.q_proj.weight.shape[0]
+    key_width = attention.k_proj.weight.shape[0]
+    attention_heads = query_width // attention.head_dim
     # note (Richard Wang): Hidden states, rotated and repeated query and key copies stay live at the attention peak.
     activation_bytes_per_token = (
-        4 * embedding.shape[1]
-        + 9 * attention.q_proj.out_features // 2
-        + 3 * attention.k_proj.out_features // 2
+        4 * embedding.shape[1] + 9 * query_width // 2 + 3 * key_width // 2
     ) * element_bytes
     layer_cache_bytes_per_token = [
-        (layer.self_attn.k_proj.out_features + layer.self_attn.v_proj.out_features)
+        (
+            layer.self_attn.k_proj.weight.shape[0]
+            + layer.self_attn.v_proj.weight.shape[0]
+        )
         * element_bytes
         for layer in model.language_model.model.layers
     ]

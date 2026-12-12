@@ -24,6 +24,7 @@ from sglang.multimodal_gen.runtime.cache.cache_dit_integration import (
 )
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from torch import nn
+from torch.distributed import ProcessGroup
 from transformers import AutoConfig
 from transformers.cache_utils import Cache
 from transformers.processing_utils import Unpack
@@ -322,7 +323,8 @@ def resolve_cache_dit_switch(
 class SenseNovaCacheDit:
     """Keep the Cache-DiT mount matched to each request, as native denoising stages do."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, tp_group: ProcessGroup | None = None) -> None:
+        self.tp_group: ProcessGroup | None = tp_group
         self.view: SenseNovaGenerationBlocks | None = None
         self.active_key: CacheDitMountKey | None = None
 
@@ -402,6 +404,7 @@ class SenseNovaCacheDit:
             config,
             model_name="sensenova_u1",
             has_separate_cfg=key.separate_cfg,
+            tp_group=self.tp_group,
         )
         decoder.set_generation_blocks(self.view)
         self.active_key = key
