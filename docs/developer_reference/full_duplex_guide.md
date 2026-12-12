@@ -285,6 +285,7 @@ The cascade composes independent speech recognition, language model and speech s
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` | As above | As above | As above, with a `speech_video` node running the [`flashhead` stage](#stage-flashhead), FlashHead Lite in process, and publishing `jpeg_frame` | 2, as above, the `flashhead` stage on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool` | Qwen3-ASR-1.7B on 8002 | As `qwen3-asr-inkling-2-mini-vivian-tts-tool` | Fish Audio Drama 3 on 8005, cloning `voices/vivian.wav` with its transcript ({ref}`Drama 3 as the speech model <fish-audio-drama-3-as-the-speech-model>`) | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool-musetalk` | As above | As above | As above, with the `speech_video` node of `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` | As above | As above | As above, with a `speech_video` node running the [`liveact` stage](#stage-liveact), SoulX-LiveAct in process, and publishing `jpeg_frame` | 4: as above, the `liveact` stage on GPUs 2 and 3 | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-tts-tool` (rollback) | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1; one H200 with {ref}`other memory fractions <a-live-demo-of-the-reference-profile>` | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-screen` | As above | Qwen3.8-27B on 8003, thinking off, writing what the user should read between `<screen>` and `</screen>` | As above | 2, as above | Alignment worker on 8010 |
 | `qwen3-asr-qwen3.8-27b-vivian-styles` | Qwen3-ASR-1.7B on 8002 | Qwen3.8-27B on 8003, thinking off, starting every reply with a style tag such as `[calm]`, held to the styles by a `regex` | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav`, or the Vivian recording of the reply's style, with its transcript ([speaking styles](#speaking-styles)) | 2, as above | Alignment worker on 8010 |
@@ -2015,6 +2016,33 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --flashhead.factory.portrait /path/to/portrait.png --enable-realtime
 ```
 
+(stage-liveact)=
+
+**Stage `liveact`**
+
+Declared as `speech_video: {stages: [liveact], inputs: ["input:pcm16", "tts:pcm_f32le", "tts:session", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {speech_video: [jpeg_frame]}`; a GPU stage that publishes the same `jpeg_frame` port as the [`speech_video` stage](#stage-speech_video), at 20 fps in chunks of 1.6 s, and places, renders ahead, interrupts and publishes as that stage does. A chunk starts rendering `render_lead_ms` before its first frame is due, so the node renders up to `chunk_ms + render_lead_ms` ahead of the user's audio where the Session's `max_output_lead_ms` is less. A chunk takes most of its length to render, so a reply's first chunk starts on the reply's first frame, and the held frames before it go out at once; a chunk started earlier would hold silence and leave the reply's second chunk late.
+
+The stage runs SoulX-LiveAct (`Soul-AILab/LiveAct`, Apache-2.0) in its own process on the GPU of `stages.liveact.gpu` (default 0), with its weights from the Hugging Face repositories `Soul-AILab/LiveAct` and `TencentGameMate/chinese-wav2vec2-base`. Each chunk takes one block of the authors' streaming inference (`generate.py --steam_audio`): the wav2vec2 features of the chunk's window (1.05 s before the chunk, the chunk and the 100 ms after it), sped up by SoX's `tempo` 1.25 as the authors do, three denoising steps of eight latent frames against the KV cache and its compressed memory, and the VAE decoder over the block, its causal cache carried on from the block before, as the whole video would decode (the authors decode the last three latents of the block before again). With `fp8` on H100, the transformer blocks' linear layers run in FP8 e4m3, with a scale per token and per output channel. The frames are JPEG-encoded on the GPU. With `prime`, the block that reads the portrait runs on silence when a Session opens, so its first chunk runs one block; without it, a Session's first chunk also runs that block, on its speech, and shows none of its frames, as `generate.py` does. A Session's noise starts from the `seed` in the `params` of its `/v1/session` open frame, 42 by default; a `/v1/realtime` Session starts from 42. An interrupt renders the cut chunk again from its noise generator, and from the memory and the decoder's causal cache the model holds now, as the authors' model never goes back. The prompt (T5, on the CPU) and the portrait (CLIP and the VAE encoder, turned upright by its EXIF orientation) are encoded once at start. The stage holds one Session, as the caches hold one. With `allow_child_processes: true` and two `runtime_gpu_ids`, the stage starts a process on the second GPU and the transformer splits its attention heads over the two; each GPU keeps its heads' KV cache, decodes a band of the frames' rows, and the first GPU gathers the frames. The memory then follows the authors' two-GPU code, which compresses each GPU's frames apart. [SoulX-LiveAct](../cookbook/liveact.md) covers launching the profile.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `image` | string | required | The portrait, scaled to cover the frame and cropped around its center. |
+| `speech_sample_rate_hz` | integer > 0 | required | The rate of the speech node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `prompt` | string | `一个人在说话` | The text prompt. |
+| `render_lead_ms` | number ≥ 0 | `1600` | How far past the frame the node has reached a reply starts. |
+| `width`, `height` | integers | 416, 720 | The frame size, multiples of 16. |
+| `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply. |
+| `runtime_gpu_ids` | list of one or two integers | the stage GPU | The GPUs the stage runs on, starting with `gpu`; two need `allow_child_processes: true`. |
+| `fp8` | boolean | `true` | On H100, the transformer blocks' linear layers run in FP8. |
+| `prime` | boolean | `true` | The block that reads the portrait runs on silence when a Session opens, not on its first chunk. |
+
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` is the bundled profile; it runs the stage on GPUs 2 and 3 with `render_lead_ms: 1200`, above a chunk's render time, so a reply's first frame is rendered when it is due:
+
+```bash
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact/launch.yaml \
+  --liveact.factory.image /path/to/portrait.png --enable-realtime
+```
+
 (compatibility-and-constraints)=
 
 ### Compatibility and Constraints
@@ -2075,6 +2103,8 @@ Each rule is followed by the error it raises.
 - A `speech_video` stage without `factory.avatar_dir` — `stage speech_video needs factory.avatar_dir, a directory prepared with python -m sglang_omni.models.musetalk.prepare`.
 - An `avatar_dir` that does not exist or has no PNG frames in `full_imgs/` — `<avatar_dir> is not a complete prepared MuseTalk avatar`.
 - An avatar whose frame height at `width` does not round to `height` — `the avatar at <avatar_dir> is <width>x<scaled height> at width <width>, not <width>x<height>`.
+- A `liveact` stage without `factory.image` — `stage liveact needs factory.image, the path of the portrait to animate`; an `image` that is not a picture, or one cut short, fails as PIL fails to decode it.
+- A `liveact` stage without `factory.speech_sample_rate_hz` — `stage liveact needs factory.speech_sample_rate_hz, the sample rate of the speech it renders`.
 - A service that exits or does not answer `/v1/models` on its port — the service errors under {ref}`Services and Launch Modes <services-and-launch-modes>`.
 - A service whose `CUDA_VISIBLE_DEVICES` index reaches past the server's list — the service error under {ref}`Several GPUs <several-gpus>`.
 - A node whose service does not answer its probe: `openai_transcription`, `openai_chat` and `openai_speech` request `<base_url>/models`, `openai_chat` then streams one token sampled with the node's settings, `realtime_transcription` requests `/v1/models` on the `http` form of its `base_url`, a forced `alignment` requests `<alignment_url>/health` and then aligns one second of silence, and an `alignment` with `heard_asr_url` requests `<heard_asr_url>/models` — `cannot reach <url>: ...` or `<url> answered <status>`, or the error of the chat token's completion, and the server stops.
