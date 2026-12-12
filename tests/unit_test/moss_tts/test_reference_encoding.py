@@ -294,15 +294,19 @@ def test_reference_duration_limit(
     assert encoder.stats()["entries"] == 0
 
 
+@pytest.mark.parametrize("batch_size", [1, 8])
 def test_close_is_idempotent_and_rejects_new_work(
-    request: pytest.FixtureRequest, tmp_path: Path
+    request: pytest.FixtureRequest, tmp_path: Path, batch_size: int
 ) -> None:
     path = tmp_path / "reference.wav"
     audio_source(path)
-    encoder = make_encoder(request, RecordingEncoder())
+    encoder = make_encoder(request, RecordingEncoder(), batch_size=batch_size)
+    worker = encoder.batch_thread
+    assert worker is not None and worker.is_alive()
     encoder.encode(path)
     encoder.close()
     encoder.close()
+    assert not worker.is_alive()
     with pytest.raises(RuntimeError, match="closed"):
         encoder.encode(path)
 

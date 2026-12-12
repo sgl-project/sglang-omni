@@ -7,7 +7,7 @@ import queue as _queue_mod
 import threading
 import time
 from dataclasses import asdict, dataclass
-from typing import Generic, cast
+from typing import Generic, Literal, cast
 
 import torch
 from typing_extensions import TypeVar
@@ -169,6 +169,9 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         self.timeout_s = float(timeout_s)
         self.log_prefix = log_prefix
         self.lock = threading.Lock()
+        self.shutdown_state: Literal["open", "closing", "cleanup_failed", "closed"] = (
+            "open"
+        )
         self.inflight: dict[str, concurrent.futures.Future[StoredT]] = {}
         self.hits = 0
         self.misses = 0
@@ -204,29 +207,52 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         return self.batching
 
     def close(self) -> None:
-        if self.batch_queue is not None:
-            self.batch_queue.put(None)
+        with self.lock:
+            if self.shutdown_state in ("closing", "closed"):
+                return
+            else:
+                pass
+            start_shutdown = self.shutdown_state == "open"
+            self.shutdown_state = "closing"
+            if start_shutdown and self.batch_queue is not None:
+                self.batch_queue.put(None)
+            else:
+                pass
+        try:
+            thread = self.batch_thread
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=5.0)
+            else:
+                pass
+            close = getattr(self._hook, "close", None)  # noqa: leading-underscore
+            if callable(close):
+                close()
+            else:
+                pass
+        except BaseException:
+            with self.lock:
+                self.shutdown_state = "cleanup_failed"
+            raise
         else:
-            pass
-        thread = self.batch_thread
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=5.0)
-        else:
-            pass
-        close = getattr(self._hook, "close", None)  # noqa: leading-underscore
-        if callable(close):
-            close()
-        else:
-            pass
+            with self.lock:
+                self.shutdown_state = "closed"
 
     def encode_leader(self, item: InputT) -> ArtifactT:
-        if self.batch_queue is None:
+        future: concurrent.futures.Future[ArtifactT] | None = None
+        with self.lock:
+            if self.shutdown_state != "open":
+                raise RuntimeError("reference encode service is shutting down")
+            else:
+                pass
+            if self.batch_queue is not None:
+                future = concurrent.futures.Future()
+                self.batch_queue.put((item, future))
+            else:
+                pass
+        if future is None:
             return self._hook.encode_one(item)  # noqa: leading-underscore
         else:
-            pass
-        future: concurrent.futures.Future[ArtifactT] = concurrent.futures.Future()
-        self.batch_queue.put((item, future))
-        return future.result(timeout=self.timeout_s)
+            return future.result(timeout=self.timeout_s)
 
     def drain_batch(
         self,
@@ -363,6 +389,10 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         follower_fut: concurrent.futures.Future[StoredT] | None = None
         stored: StoredT | None = None
         with self.lock:
+            if self.shutdown_state != "open":
+                raise RuntimeError("reference encode service is shutting down")
+            else:
+                pass
             stored = self.cache.get(cache_key)
             if stored is not None:
                 self.hits += 1
