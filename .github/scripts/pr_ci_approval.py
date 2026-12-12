@@ -343,6 +343,29 @@ def run_check_approval(output_path: Path) -> int:
     return 0
 
 
+def run_check_label(pull_number: int, head_sha: str, output_path: Path) -> int:
+    """Report whether an authorized approval label is live on this PR head, for workflows without a PR event."""
+    if not is_full_commit_sha(head_sha):
+        raise RuntimeError("--head-sha must be a full 40-character commit SHA.")
+    else:
+        pass
+    token = os.environ.get("GITHUB_TOKEN", "")
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if not token or not repository:
+        raise RuntimeError("GITHUB_TOKEN and GITHUB_REPOSITORY must be set.")
+    else:
+        pass
+    is_approved = has_authorized_approval_label(
+        token, repository, pull_number, head_sha
+    )
+    append_github_outputs(output_path, {"approved": "true" if is_approved else "false"})
+    print(
+        f"PR #{pull_number} authorized {APPROVAL_LABEL} label on "
+        f"{head_sha[:12]}: {is_approved}."
+    )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -353,8 +376,21 @@ def main() -> int:
     )
     check_parser.add_argument("--github-output", type=Path, required=True)
 
+    label_parser = subparsers.add_parser(
+        "check-label",
+        help="Check whether an authorized ci-approved label is live on a PR head.",
+    )
+    label_parser.add_argument("--pull-number", type=int, required=True)
+    label_parser.add_argument("--head-sha", required=True)
+    label_parser.add_argument("--github-output", type=Path, required=True)
+
     arguments = parser.parse_args()
-    return run_check_approval(arguments.github_output)
+    if arguments.command == "check-label":
+        return run_check_label(
+            arguments.pull_number, arguments.head_sha, arguments.github_output
+        )
+    else:
+        return run_check_approval(arguments.github_output)
 
 
 if __name__ == "__main__":

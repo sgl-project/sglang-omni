@@ -26,7 +26,7 @@ bash serve.sh
 PORT=8080 make serve
 ```
 
-- Preview on GitHub: the Docs Preview workflow deploys each Docs Check build of a qualifying PR to `https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/` and posts a comment on the PR with the link and, for every page whose rendered text changed, a side-by-side diff against the base under `_diff/`. A PR qualifies when a maintainer adds the `docs-preview` label, or when it carries `documentation` (the labeler adds it to docs-only PRs) and its author is a repository owner, member or collaborator. The preview is refreshed on every push and removed when the PR stops qualifying or closes.
+- Preview on GitHub: the Docs Preview workflow deploys each Docs Check build of a qualifying PR to `https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/` and posts a comment on the PR with the link and, for every page whose rendered text changed, a side-by-side diff against the base under `_diff/`. A PR qualifies when it carries `documentation` (the labeler adds it to docs-only PRs) and its author is a repository owner, member or collaborator, when it carries an authorized `ci-approved` label, or when a maintainer runs `/preview-docs`. A PR that leaves `docs/` unchanged builds no preview. The preview is refreshed on every push and removed when the PR closes or stops qualifying.
 
 ## Style
 
