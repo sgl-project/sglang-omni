@@ -30,7 +30,6 @@ from dots_tts.modules.backbone.layers import RotaryEmbedding, rotate_half
 logger = logging.getLogger(__name__)
 
 TAIL_SDPA_BACKENDS = [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
-GRAPH_BATCH_BUCKETS = (1, 2, 4, 8, 16)
 GRAPH_CONTEXT_PATCH_BUCKETS = (16, 32, 64, 128)
 TAIL_STEP_LOG_INTERVAL = 50
 
@@ -224,6 +223,15 @@ class DotsTtsTailSpec:
                 pass
 
     @property
+    def capture_batch_buckets(self) -> tuple[int, ...]:
+        buckets = []
+        batch_size = 1
+        while batch_size < self.num_slots:
+            buckets.append(batch_size)
+            batch_size *= 2
+        return (*buckets, self.num_slots)
+
+    @property
     def branch_count(self) -> int:
         return 2 if self.mode == "flow_matching" else 1
 
@@ -283,10 +291,11 @@ def pool_tensor_specs(
     encoder_conv_padding: int,
     mods_width: int,
     dtype: torch.dtype,
+    has_padding_slot: bool,
 ) -> PoolTensorSpecs:
     """Reserve a padding slot for persistent state, not for batch workspaces."""
     slots = spec.num_slots
-    state_slots = slots + int(slots > 1)
+    state_slots = slots + int(has_padding_slot)
     rows = slots * spec.branch_count
     state_rows = state_slots * spec.branch_count
     dit_tokens = spec.dit_cache_tokens + spec.unit_len
@@ -334,6 +343,7 @@ def estimate_acoustic_pool_bytes(
     encoder_conv_padding: int,
     mods_width: int,
     dtype: torch.dtype,
+    has_padding_slot: bool = False,
 ) -> AcousticPoolMemoryEstimate:
     """Sum pool tensor bytes; excludes weights, backbone KV, and graph workspace."""
     tensors = pool_tensor_specs(
@@ -349,6 +359,7 @@ def estimate_acoustic_pool_bytes(
         encoder_conv_padding=encoder_conv_padding,
         mods_width=mods_width,
         dtype=dtype,
+        has_padding_slot=has_padding_slot,
     )
     sizes = {
         name: math.prod(shape) * dtype_nbytes(tensor_dtype)
@@ -422,6 +433,10 @@ class CapturedTailGraph:
     graph: torch.cuda.CUDAGraph
     inputs: dict[str, torch.Tensor]
     output: torch.Tensor
+    direct: bool
+
+
+TailGraphs = dict[tuple[int, int, bool], CapturedTailGraph]
 
 
 def batched_causal_update_mask(
@@ -474,7 +489,18 @@ class DotsTtsAcousticTail:
         else:
             pass
         self.null_hidden_row = null_hidden_row
-        self.scratch_slot_id = spec.num_slots if spec.num_slots > 1 else None
+        context_buckets = tuple(
+            patches
+            for patches in GRAPH_CONTEXT_PATCH_BUCKETS
+            if patches < spec.patch_capacity
+        )
+        capture_graphs = optimize and device.type == "cuda" and bool(context_buckets)
+        batch_buckets = spec.capture_batch_buckets
+        self.scratch_slot_id = (
+            spec.num_slots
+            if capture_graphs and len(batch_buckets) < spec.num_slots
+            else None
+        )
         self.spec = spec
         self.device = device
         self.dtype = dtype
@@ -521,8 +547,8 @@ class DotsTtsAcousticTail:
         self.encoder_seq_len = [0] * spec.num_slots
         self.generators: list[torch.Generator | None] = [None] * spec.num_slots
         self.free_slots = list(range(spec.num_slots))
-        self.dit_graphs: dict[tuple[int, int], CapturedTailGraph] = {}
-        self.encoder_graphs: dict[tuple[int, int], CapturedTailGraph] = {}
+        self.dit_graphs: TailGraphs = {}
+        self.encoder_graphs: TailGraphs = {}
         self.graph_pool: tuple[int, int] | None = None
         self.capture_stream: torch.cuda.Stream | None = None
         self.graph_replays: Counter[str] = Counter()
@@ -531,8 +557,8 @@ class DotsTtsAcousticTail:
         self.direct_by_shape: Counter[tuple[str, int, int]] = Counter()
         self.dit_contiguous_view_steps = 0
         self.tail_steps = 0
-        if optimize and device.type == "cuda":
-            self.capture_cuda_graphs()
+        if capture_graphs:
+            self.capture_cuda_graphs(batch_buckets, context_buckets)
         else:
             pass
 
@@ -550,6 +576,7 @@ class DotsTtsAcousticTail:
             encoder_conv_padding=int(self.encoder.ds_proj.left_padding),
             mods_width=int(mods_width),
             dtype=self.dtype,
+            has_padding_slot=self.scratch_slot_id is not None,
         )
 
     def allocated_pool_bytes(self) -> int:
@@ -859,7 +886,7 @@ class DotsTtsAcousticTail:
                 aligned=min(persistent) == capacity,
             )
         else:
-            if self.spec.num_slots > 1:
+            if not graph.direct:
                 graph.inputs["slots"].copy_(self.branch_indices(input_slots))
             else:
                 pass
@@ -1064,7 +1091,7 @@ class DotsTtsAcousticTail:
                 aligned=min(starts) == capacity,
             )
         else:
-            if self.spec.num_slots > 1:
+            if not graph.direct:
                 graph.inputs["slots"].copy_(
                     torch.tensor(input_slots, device=self.device, dtype=torch.long)
                 )
@@ -1164,13 +1191,21 @@ class DotsTtsAcousticTail:
     def select_graph(
         self,
         stage: str,
-        graphs: dict[tuple[int, int], CapturedTailGraph],
+        graphs: TailGraphs,
         rows: int,
         capacity: int,
         start_slot: int | None,
     ) -> CapturedTailGraph | None:
+        direct = rows == self.spec.num_slots and start_slot == 0
+        max_rows = self.spec.num_slots if self.scratch_slot_id is not None else rows
         bucket = min(
-            (key for key in graphs if key[0] >= rows and key[1] >= capacity),
+            (
+                key
+                for key in graphs
+                if key[2] == direct
+                and rows <= key[0] <= max_rows
+                and key[1] >= capacity
+            ),
             default=None,
         )
         shape = (stage, rows, capacity)
@@ -1179,7 +1214,7 @@ class DotsTtsAcousticTail:
             self.misses_by_shape[shape] += 1
         else:
             pass
-        if self.spec.num_slots == 1 or (bucket is None and start_slot is not None):
+        if direct or (bucket is None and start_slot is not None):
             self.direct_by_shape[shape] += 1
             if stage == self.spec.mode:
                 self.dit_contiguous_view_steps += self.spec.nfe
@@ -1190,17 +1225,12 @@ class DotsTtsAcousticTail:
         return None if bucket is None else graphs[bucket]
 
     @torch.no_grad()
-    def capture_cuda_graphs(self) -> None:
-        batch_buckets = tuple(
-            batch for batch in GRAPH_BATCH_BUCKETS if batch <= self.spec.num_slots
-        )
-        context_buckets = tuple(
-            patches
-            for patches in GRAPH_CONTEXT_PATCH_BUCKETS
-            if patches < self.spec.patch_capacity
-        )
-        if not batch_buckets or not context_buckets:
-            return
+    def capture_cuda_graphs(
+        self, batch_buckets: tuple[int, ...], context_buckets: tuple[int, ...]
+    ) -> None:
+        capture_shapes = [(self.spec.num_slots, True)]
+        if self.spec.num_slots > 1:
+            capture_shapes.extend((batch, False) for batch in reversed(batch_buckets))
         else:
             pass
 
@@ -1209,19 +1239,21 @@ class DotsTtsAcousticTail:
         self.capture_stream.wait_stream(current_stream)
         self.graph_pool = torch.cuda.graph_pool_handle()
         with torch.cuda.stream(self.capture_stream):
-            for batch_size in reversed(batch_buckets):
+            for batch_size, direct in capture_shapes:
                 for patches in reversed(context_buckets):
                     self.capture_graph(
                         self.dit_graphs,
                         batch_size,
                         patches * self.spec.unit_len,
                         kind="dit",
+                        direct=direct,
                     )
                     self.capture_graph(
                         self.encoder_graphs,
                         batch_size,
                         patches * self.encoder_block,
                         kind="semantic_encoder",
+                        direct=direct,
                     )
         current_stream.wait_stream(self.capture_stream)
         torch.cuda.synchronize(self.device)
@@ -1233,14 +1265,14 @@ class DotsTtsAcousticTail:
 
     def capture_graph(
         self,
-        destination: dict[tuple[int, int], CapturedTailGraph],
+        destination: TailGraphs,
         batch_size: int,
         capacity: int,
         *,
         kind: Literal["dit", "semantic_encoder"],
+        direct: bool,
     ) -> None:
-        direct = self.spec.num_slots == 1
-        key = (batch_size, capacity)
+        key = (batch_size, capacity, direct)
         slots = (
             self.branch_indices(list(range(batch_size)))
             if kind == "dit"
@@ -1301,7 +1333,7 @@ class DotsTtsAcousticTail:
                 capture_error_mode="thread_local",
             ):
                 output = run()
-            destination[key] = CapturedTailGraph(graph, inputs, output)
+            destination[key] = CapturedTailGraph(graph, inputs, output, direct)
         except Exception as exc:
             graph.reset()
             logger.warning(
