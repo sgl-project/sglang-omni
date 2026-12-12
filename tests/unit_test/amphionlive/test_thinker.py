@@ -1401,6 +1401,17 @@ def test_frame_logits_do_not_skip_header_or_duplicate_tool_open() -> None:
     assert tool.tool_call_tokens == [spec.tool_open_token_id]
     assert tool.next_decode_input_token_id == spec.tool_open_token_id
 
+    # Forced header IDs must be reportable without reading device logits.
+    header_ids = runner.sample_next_token_ids(
+        LogitsProcessorOutput(
+            next_token_logits=torch.empty(1, spec.vocab_size, device="meta")
+        ),
+        Mock(spec=ForwardBatch),
+        None,
+        [requests[1]],
+    )
+    assert header_ids.tolist() == [runner.header_tail[1]]
+
 
 def test_post_im_end_talker_speaking_keeps_yield_window_open() -> None:
     """Yield evaluation stays active past im_end while Stage 2 Talker is still speaking."""

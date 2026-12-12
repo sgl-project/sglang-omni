@@ -1673,7 +1673,7 @@ class AmphionLiveThinkerRunner(ModelRunner):
     ) -> int:
         spec = self.spec
         masked_logits = logits.clone()
-        masked_logits[spec.pad_token_id] = float("-inf")
+        masked_logits[spec.pad_token_id].fill_(float("-inf"))
         first_token_id = int(masked_logits.argmax().item())
         state.in_header = False
         is_tool_only = (
@@ -1854,8 +1854,8 @@ class AmphionLiveThinkerRunner(ModelRunner):
             is_text_mask = torch.tensor(
                 [not unit_data.is_closed_slot for unit_data in frame_units],
                 dtype=torch.bool,
-                device=device,
-            )
+                device="cpu",
+            ).to(device=device, non_blocking=True)
             audio_histories: list[torch.Tensor | None] = []
             readouts: list[YieldReadoutMode] = []
             null_penalties: list[float] = []
@@ -1919,9 +1919,8 @@ class AmphionLiveThinkerRunner(ModelRunner):
                 )
                 next_token = self.spec.im_end_token_id
             sampled_token_ids[row_index] = next_token
-        sampled_ids = torch.tensor(
-            sampled_token_ids, dtype=torch.long, device="cpu"
-        ).to(device=logits_matrix.device, non_blocking=True)
+        # The execution bridge copies IDs to the device; reporting can use the original host values.
+        sampled_ids = torch.tensor(sampled_token_ids, dtype=torch.long, device="cpu")
         sample_end = time.perf_counter()
         for unit_data in units:
             unit_data.last_sample_time = sample_end
@@ -2970,7 +2969,10 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
                         StagePayload(identity.id, request, None),
                         SessionOperation("open", identity, ("thinker",)),
                     )
-                for sequence in range(-1 if self.spec.is_hybrid_backbone else 0, 2):
+                warm_replay = self.spec.is_hybrid_backbone and batch_size == 1
+                for sequence in range(
+                    -1 if self.spec.is_hybrid_backbone else 0, 4 if warm_replay else 2
+                ):
                     chunk = TimedChunk(
                         "audio",
                         sequence * FRAME_DURATION_MS,
@@ -3000,6 +3002,14 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
                             SessionOperation("append", identity, ("thinker",), chunk),
                         )
                         bridge.prepare_unit(unit, payload)
+                        if sequence >= 2:
+                            # Two short replays exercise both cache alignments of the hybrid prefill kernels.
+                            state = self.adapter.states[identity]
+                            state.pending_replay_users = [
+                                embedding for _, embedding, _ in state.recent_users
+                            ]
+                        else:
+                            pass
                         data = self.adapter.build(identity, chunk, payload)
                         # Limit synthetic units to one sample regardless of the model's reply decision.
                         data.req.sampling_params.max_new_tokens = 1
