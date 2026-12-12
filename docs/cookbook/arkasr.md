@@ -3,14 +3,15 @@
 [ARK-ASR-3B](https://huggingface.co/AutoArk-AI/ARK-ASR-3B) (AutoArk-AI, Apache-2.0)
 is a multilingual open ASR model served through the OpenAI-compatible
 `/v1/audio/transcriptions` endpoint. It accepts one uploaded audio file per
-request and returns text. Architecturally it is a Whisper-style audio tower
-(RoPE self-attention) plus an MLP frame-merge adapter feeding a dense Qwen2 LM,
-so it runs on the same single-stage batched ASR pipeline as Qwen3-ASR and reuses
-SGLang's native Qwen2 decoder. The checkpoint's tokenizer and config are loaded
-with `trust_remote_code=True` (the served `ServerArgs` also sets it), so the
-first launch will prompt to execute the checkpoint's bundled code.
+request and returns text. Shared request fields, SSE streaming, and the Python
+client are covered in [ASR Model Usage](../basic_usage/asr.md). This page keeps
+the ARK-ASR launch recipe, its request behavior, its tuning options, and its
+limits.
 
-ARK-ASR does not support `/v1/audio/translations`; that endpoint returns HTTP 400. Use `/v1/audio/transcriptions`.
+Architecturally it is a Whisper-style audio tower (RoPE self-attention) plus an
+MLP frame-merge adapter feeding a dense Qwen2 LM, so it runs on the same
+single-stage batched ASR pipeline as Qwen3-ASR and reuses SGLang's native Qwen2
+decoder.
 
 ## Prerequisites
 
@@ -20,93 +21,65 @@ Install `sglang-omni` by following [Installation](../get_started/installation.md
 hf download AutoArk-AI/ARK-ASR-3B
 ```
 
+The checkpoint's tokenizer and config are loaded with `trust_remote_code=True`
+(the served `ServerArgs` also sets it), so the first launch will prompt to
+execute the checkpoint's bundled code.
+
 ## Server Configuration
 
 ARK-ASR runs a single ASR stage on one GPU, in `bfloat16` by default. On CUDA with TP=1, serving `AutoArk-AI/ARK-ASR-3B`, a pinned `AutoArk-AI/ARK-ASR-3B@<revision>` specification, or its Hugging Face cache snapshot enables synchronous DFlash with the registry-pinned draft. Other devices, TP sizes and unregistered checkpoints keep plain decoding unless a draft is explicitly configured.
 
-DFlash decodes synchronously by default. Without a draft, async decode overlaps host-side result processing with the next GPU decode forward for batches of at least two requests; disable it with `--asr.factory.enable_async_decode false` or tune the threshold with `--async-lookahead-min-batch-size`.
-
-Request concurrency and audio-encoder batching are controlled separately:
-
-- `max_running_requests` defaults to `64` and limits requests admitted by the ASR scheduler. With a cap of 32, a full cap admitted queued requests one or two per prefill: on one H200 the server without a draft served 141 SeedTTS English clips/s at 64 concurrent requests, against 263 with a cap of 64, and the two caps match from 1 to 32 requests.
-- `encoder_max_batch_size` defaults to `8` and limits the number of uncached
-  audio items processed by one encoder forward. Larger cache-miss batches are
-  processed as sequential encoder microbatches, so request concurrency does
-  not directly create an unbounded encoder batch.
-
 ```bash
 sgl-omni serve \
   --model-path AutoArk-AI/ARK-ASR-3B \
   --port 8000
 ```
 
-The encoder activation memory is in addition to the model weights and KV
-cache. For long clips or high concurrency, leave additional runtime headroom
-by lowering SGLang's static memory fraction, for example:
+Wait in another terminal until `/health` returns HTTP 200; it returns HTTP 503
+while the server is starting:
+
+```bash
+curl -fS http://localhost:8000/health
+```
+
+The default launch needs no further flags. Request concurrency, memory
+headroom, the decoding modes, and the audio encoder options are covered under
+[Tuning](#tuning).
+
+### Apple Silicon
+
+On macOS arm64, ARK-ASR-3B runs through the existing Torch/MPS compatibility
+path without a converted checkpoint or model-specific code changes:
+
+```bash
+export DYLD_LIBRARY_PATH="$(brew --prefix ffmpeg@7)/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+sgl-omni serve \
+  --model-path AutoArk-AI/ARK-ASR-3B \
+  --model-name AutoArk-AI/ARK-ASR-3B \
+  --asr.engine.max_running_requests 1 \
+  --port 8000
+```
+
+This path was validated on a MacBook Air with an M4 and 16 GB of unified
+memory using the official checkpoint and `tests/data/query_to_cars.wav`. The
+server returned the expected transcript through `/v1/audio/transcriptions`.
+
+### Ascend NPU
+
+ARK-ASR-3B runs on Ascend 910 with the provided NPU configuration:
 
 ```bash
 sgl-omni serve \
   --model-path AutoArk-AI/ARK-ASR-3B \
-  --mem-fraction-static 0.75 \
+  --config examples/configs/arkasr_npu.yaml \
   --port 8000
 ```
 
-`mem_fraction_static` controls the SGLang memory budget for model weights and
-the KV-cache pool; it does not replace `encoder_max_batch_size`. The two
-settings protect different parts of the serving path. ARK does not override
-SGLang's default static memory fraction; use `0.75` when long clips or high
-concurrency still need additional encoder headroom and the reduced KV-cache
-capacity is acceptable.
-
-### Speculative Decoding
-
-The default decoder verifies tokens proposed by the 19-language DFlash draft [`wilsonzheng0327/ARK-ASR-3B-dflash`](https://huggingface.co/wilsonzheng0327/ARK-ASR-3B-dflash) on one CUDA GPU. Its revision is pinned in the draft registry. Use the stage's disable switch to serve without a draft:
-
-```bash
-sgl-omni serve \
-  --model-path AutoArk-AI/ARK-ASR-3B \
-  --asr.engine.disable_speculative_decoding true \
-  --port 8000
-```
-
-On one Intel XPU card the draft is opt-in: serve it with the explicit form below. On Arc Pro B60 it is about twice as fast as plain decoding at one concurrent request and slower from 32. On that 24 GB card it takes 23% of the KV pool (173,139 tokens against 224,562) plus a 0.82 GB draft pool, more than the 13% measured on an H200 below. On XPU the draft decodes synchronously and verifies greedily, so a request with `temperature` above 0 and `max_new_tokens` above 1 returns HTTP 400 while the draft is on; a one-token request samples its token in the target prefill and is served. See [speculative decoding on XPU](../other_platforms/installation_xpu.md#speculative-decoding-dflash-and-dspark-drafts).
-
-The explicit form is below; use the same draft flags when serving a local checkpoint outside the Hugging Face cache:
-
-```bash
-sgl-omni serve \
-  --model-path AutoArk-AI/ARK-ASR-3B \
-  --asr.engine.speculative_algorithm DFLASH \
-  --asr.engine.speculative_draft_model_path wilsonzheng0327/ARK-ASR-3B-dflash \
-  --port 8000
-```
-
-To overlap verification with host work, add `--asr.factory.enable_async_decode true`; this delays streamed first text. The draft turns torch.compile off for the stage: on SGLang 0.5.23 the compiled path makes each verify step several times slower, and a draft that accepted 6.8 tokens per round gained nothing at one request at a time. Results for the default are under [Prefill Coalescing](#prefill-coalescing), and the first-text comparison command is in [#4165](https://github.com/sgl-project/sglang-omni/pull/4165).
-
-The draft reserves 13% of the KV pool. The draft checkpoint sets the default block size; `--asr.engine.speculative_num_draft_tokens` overrides it. The default context budget includes speculative KV reserve; an explicit `--context-length` must leave room for that reserve as well as the prompt and output.
-
-### Prefill Coalescing
-
-Without the draft, ARK-ASR holds newly built requests briefly so the scheduler can admit a larger prefill batch: two request-build workers, a 32 ms deadline and a threshold of 16 requests. Opt-in speculative overlap keeps these defaults. Synchronous DFlash instead uses four workers, starts each request's build when the request arrives, and does not hold prefills. These defaults are resolved after selecting the decoding mode; explicit `request_build_max_workers`, `prefill_coalesce_wait_ms` and `early_request_builds` settings take precedence, and an explicit `prefill_coalesce_wait_ms` brings the hold back under DFlash.
-
-With these defaults, the draft against no draft on two H100s run at the same time (SeedTTS, streamed, prefix cache off, EN c1–c16 and ZH c4–c16) gave 1.4–2.2x throughput, lower E2E p95 at every load, and first-text p95 at most 0.8 ms later. With the earlier 0.5 ms hold and builds started by the scheduler loop, the same runs put c8 first text 17–22 ms later.
-
-For example, to use the 32 ms no-draft deadline with DFlash:
-
-```bash
-sgl-omni serve \
-  --model-path AutoArk-AI/ARK-ASR-3B \
-  --asr.factory.prefill_coalesce_requests 16 \
-  --asr.factory.prefill_coalesce_wait_ms 32 \
-  --port 8000
-```
-
-Admission is released after either the request threshold or wait deadline is
-reached; it can release earlier when pending request-build work drains. Set
-`--asr.factory.prefill_coalesce_requests 0` to disable coalescing. Tune these values for the
-target request distribution and latency requirements.
+See the [NPU installation guide](../other_platforms/installation_npu.md) for environment setup.
 
 ## Transcribe Audio
+
+Upload a complete audio file:
 
 ```bash
 curl -X POST http://localhost:8000/v1/audio/transcriptions \
@@ -116,43 +89,20 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
   -F response_format=json
 ```
 
-```python
-import requests
+The `json` response carries the transcript in `text`;
+[Response Formats](#response-formats) shows each shape. The Python client in
+[ASR Model Usage](../basic_usage/asr.md#use-python) works as written after one
+substitution: replace the `model` value `Qwen/Qwen3-ASR-1.7B` with
+`AutoArk-AI/ARK-ASR-3B`.
 
-with open("tests/data/query_to_cars.wav", "rb") as f:
-    resp = requests.post(
-        "http://localhost:8000/v1/audio/transcriptions",
-        data={
-            "model": "AutoArk-AI/ARK-ASR-3B",
-            "language": "en",
-            "response_format": "json",
-        },
-        files={"file": ("query_to_cars.wav", f, "audio/wav")},
-        timeout=300,
-    )
-
-resp.raise_for_status()
-print(resp.json()["text"])
-```
-
-## Stream Transcription
+### Stream Transcription
 
 Set the multipart `stream` field to `true` and keep `response_format` as
-`json` or `text` to receive Server-Sent Events (SSE):
-
-```bash
-curl -N -X POST http://localhost:8000/v1/audio/transcriptions \
-  -F model=AutoArk-AI/ARK-ASR-3B \
-  -F file=@tests/data/query_to_cars.wav \
-  -F language=en \
-  -F response_format=json \
-  -F stream=true
-```
-
-The response contains zero or more `transcript.text.delta` events, followed
-by one `transcript.text.done` event with the complete post-processed
-transcript, then `data: [DONE]`. Streaming primarily reduces time to first
-text; it does not change the final transcript.
+`json` or `text` to receive Server-Sent Events (SSE). The curl command, the
+event sequence, and the Python delta consumer in
+[ASR Model Usage](../basic_usage/asr.md#stream-transcription) work with the same
+`model` substitution. Streaming primarily reduces time to first text; it does
+not change the final transcript.
 
 Treat `transcript.text.done` as the authoritative transcript: it is the same
 post-processed string as the non-stream `text` field. Incremental
@@ -162,14 +112,17 @@ differ from `done` by leading or trailing whitespace (the final adapter
 
 ## Request Parameters
 
+The table lists only ARK-ASR-specific behavior. For the shared fields `file`,
+`model`, and `stream`, see
+[ASR Model Usage](../basic_usage/asr.md#request-parameters).
+
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `file` | file | required | Audio file uploaded as multipart form data |
-| `model` | string | server default | Model identifier |
 | `language` | string | `en` | Language hint recorded on the request. The transcription instruction is a fixed English prompt (`Please transcribe this audio.`); ARK-ASR auto-detects the spoken language, so this field does not switch prompt templates. |
 | `response_format` | string | `json` | `json`, `verbose_json`, or `text` |
-| `stream` | boolean | `false` | Emit SSE text deltas. Streaming accepts only `json` or `text` response formats |
 | `temperature` | float | `0` (greedy) | Sampling temperature. When unset or `0`, SGLang's sampling normalization selects greedy decoding (`top_k=1`); no non-zero temperature is substituted. A negative value returns HTTP 422. |
+| `max_new_tokens` | integer | `256` | Output-token limit for the request; must be at least `1`. |
+| `prompt` | string | unset | Accepted for OpenAI compatibility and ignored; the transcription instruction is fixed. |
 
 ### Response Formats
 
@@ -213,37 +166,6 @@ audio's duration cannot be probed, `duration` and the segment end time are `0.0`
   activations under fp16 (matching the reference `modeling_audio.py`) so large
   activations stay finite; this clamp is a no-op under `bfloat16`.
 
-## Apple Silicon
-
-On macOS arm64, ARK-ASR-3B runs through the existing Torch/MPS compatibility
-path without a converted checkpoint or model-specific code changes:
-
-```bash
-export DYLD_LIBRARY_PATH="$(brew --prefix ffmpeg@7)/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
-sgl-omni serve \
-  --model-path AutoArk-AI/ARK-ASR-3B \
-  --model-name AutoArk-AI/ARK-ASR-3B \
-  --asr.engine.max_running_requests 1 \
-  --port 8000
-```
-
-This path was validated on a MacBook Air with an M4 and 16 GB of unified
-memory using the official checkpoint and `tests/data/query_to_cars.wav`. The
-server returned the expected transcript through `/v1/audio/transcriptions`.
-
-## Ascend NPU
-
-ARK-ASR-3B runs on Ascend 910 with the provided NPU configuration:
-
-```bash
-sgl-omni serve \
-  --model-path AutoArk-AI/ARK-ASR-3B \
-  --config examples/configs/arkasr_npu.yaml \
-  --port 8000
-```
-
-See the [NPU installation guide](../other_platforms/installation_npu.md) for environment setup.
-
 ## Marker-Token Suppression
 
 The stock checkpoint ships no `bad_words_ids`, so plain `skip_special_tokens=True`
@@ -252,7 +174,90 @@ adversarial / OOD audio. The request builder defensively suppresses every reserv
 marker (all special + `<...>`-added ids except EOS) at sampling via `logit_bias`
 and strips them on decode. This is a verified no-op on clean speech.
 
-## Pre-LM Audio Encoder
+## Tuning
+
+The sections below cover request concurrency and memory headroom, the
+decoding modes, and the audio encoder.
+
+### Concurrency and Memory
+
+Request concurrency and audio-encoder batching are controlled separately:
+
+- `max_running_requests` defaults to `64` and limits requests admitted by the ASR scheduler. With a cap of 32, a full cap admitted queued requests one or two per prefill: on one H200 the server without a draft served 141 SeedTTS English clips/s at 64 concurrent requests, against 263 with a cap of 64, and the two caps match from 1 to 32 requests.
+- `encoder_max_batch_size` defaults to `8` and limits the number of uncached
+  audio items processed by one encoder forward. Larger cache-miss batches are
+  processed as sequential encoder microbatches, so request concurrency does
+  not directly create an unbounded encoder batch.
+
+The encoder activation memory is in addition to the model weights and KV
+cache. For long clips or high concurrency, leave additional runtime headroom
+by lowering SGLang's static memory fraction, for example:
+
+```bash
+sgl-omni serve \
+  --model-path AutoArk-AI/ARK-ASR-3B \
+  --mem-fraction-static 0.75 \
+  --port 8000
+```
+
+`mem_fraction_static` controls the SGLang memory budget for model weights and
+the KV-cache pool; it does not replace `encoder_max_batch_size`. The two
+settings protect different parts of the serving path. ARK does not override
+SGLang's default static memory fraction; use `0.75` when long clips or high
+concurrency still need additional encoder headroom and the reduced KV-cache
+capacity is acceptable.
+
+### Speculative Decoding
+
+The default decoder verifies tokens proposed by the 19-language DFlash draft [`wilsonzheng0327/ARK-ASR-3B-dflash`](https://huggingface.co/wilsonzheng0327/ARK-ASR-3B-dflash) on one CUDA GPU. Its revision is pinned in the draft registry. Use the stage's disable switch to serve without a draft:
+
+```bash
+sgl-omni serve \
+  --model-path AutoArk-AI/ARK-ASR-3B \
+  --asr.engine.disable_speculative_decoding true \
+  --port 8000
+```
+
+On one Intel XPU card the draft is opt-in: serve it with the explicit form below. On Arc Pro B60 it is about twice as fast as plain decoding at one concurrent request and slower from 32. On that 24 GB card it takes 23% of the KV pool (173,139 tokens against 224,562) plus a 0.82 GB draft pool, more than the 13% measured on an H200 below. On XPU the draft decodes synchronously and verifies greedily, so a request with `temperature` above 0 and `max_new_tokens` above 1 returns HTTP 400 while the draft is on; a one-token request samples its token in the target prefill and is served. See [speculative decoding on XPU](../other_platforms/installation_xpu.md#speculative-decoding-dflash-and-dspark-drafts).
+
+The explicit form is below; use the same draft flags when serving a local checkpoint outside the Hugging Face cache:
+
+```bash
+sgl-omni serve \
+  --model-path AutoArk-AI/ARK-ASR-3B \
+  --asr.engine.speculative_algorithm DFLASH \
+  --asr.engine.speculative_draft_model_path wilsonzheng0327/ARK-ASR-3B-dflash \
+  --port 8000
+```
+
+DFlash decodes synchronously by default. Without a draft, async decode overlaps host-side result processing with the next GPU decode forward for batches of at least two requests; disable it with `--asr.factory.enable_async_decode false` or tune the threshold with `--async-lookahead-min-batch-size`.
+
+To overlap verification with host work, add `--asr.factory.enable_async_decode true`; this delays streamed first text. The draft turns torch.compile off for the stage: on SGLang 0.5.23 the compiled path makes each verify step several times slower, and a draft that accepted 6.8 tokens per round gained nothing at one request at a time. Results for the default are under [Prefill Coalescing](#prefill-coalescing), and the first-text comparison command is in [#4165](https://github.com/sgl-project/sglang-omni/pull/4165).
+
+The draft reserves 13% of the KV pool. The draft checkpoint sets the default block size; `--asr.engine.speculative_num_draft_tokens` overrides it. The default context budget includes speculative KV reserve; an explicit `--context-length` must leave room for that reserve as well as the prompt and output.
+
+### Prefill Coalescing
+
+Without the draft, ARK-ASR holds newly built requests briefly so the scheduler can admit a larger prefill batch: two request-build workers, a 32 ms deadline and a threshold of 16 requests. Opt-in speculative overlap keeps these defaults. Synchronous DFlash instead uses four workers, starts each request's build when the request arrives, and does not hold prefills. These defaults are resolved after selecting the decoding mode; explicit `request_build_max_workers`, `prefill_coalesce_wait_ms` and `early_request_builds` settings take precedence, and an explicit `prefill_coalesce_wait_ms` brings the hold back under DFlash.
+
+With these defaults, the draft against no draft on two H100s run at the same time (SeedTTS, streamed, prefix cache off, EN c1–c16 and ZH c4–c16) gave 1.4–2.2x throughput, lower E2E p95 at every load, and first-text p95 at most 0.8 ms later. With the earlier 0.5 ms hold and builds started by the scheduler loop, the same runs put c8 first text 17–22 ms later.
+
+For example, to use the 32 ms no-draft deadline with DFlash:
+
+```bash
+sgl-omni serve \
+  --model-path AutoArk-AI/ARK-ASR-3B \
+  --asr.factory.prefill_coalesce_requests 16 \
+  --asr.factory.prefill_coalesce_wait_ms 32 \
+  --port 8000
+```
+
+Admission is released after either the request threshold or wait deadline is
+reached; it can release earlier when pending request-build work drains. Set
+`--asr.factory.prefill_coalesce_requests 0` to disable coalescing. Tune these values for the
+target request distribution and latency requirements.
+
+### Pre-LM Audio Encoder
 
 Audio encoding runs **before LM admission**, not inside the LM forward. The
 audio encoder executes at request-build time on a dedicated worker thread and
@@ -300,7 +305,7 @@ not change peak encoder activation memory.
 
 `request_build_max_workers` defaults to **4** for synchronous DFlash and **2** otherwise; `request_build_max_pending` defaults to **16**. These workers only perform CPU request construction; encoder concurrency and backpressure are owned by the separate pre-LM queue.
 
-## Encoder CUDA Graph
+### Encoder CUDA Graph
 
 The audio encoder CUDA Graph is enabled by default. At startup it captures
 batch buckets derived from `encoder_max_batch_size` (powers of two, plus the
@@ -360,9 +365,17 @@ The command reports corpus WER, throughput, and latency per concurrency level.
 Transcription accuracy tracks the official `transformers` checkpoint on the same
 audio.
 
+The report fields are described in
+[ASR Model Usage](../basic_usage/asr.md#benchmarking), and the full flag set is
+in the [ASR benchmark runbook](../developer_reference/asr_bench.md).
+
 ## Known Limitations
 
 - The endpoint accepts one uploaded file per request.
+- ARK-ASR supports transcription only; `/v1/audio/translations` returns
+  HTTP 400. See [Audio Translations](../basic_usage/audio_translations.md#model-support).
 - `prompt` is accepted by the HTTP endpoint for OpenAI compatibility, but
   ARK-ASR currently ignores it (the transcription instruction is fixed).
 - Audio is resampled to 16 kHz and truncated at 30 s before transcription.
+- The model produces no segment timestamps: `verbose_json` returns the whole
+  transcript as one segment, and `srt` and `vtt` return HTTP 400.
