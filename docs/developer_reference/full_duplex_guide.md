@@ -222,7 +222,7 @@ sgl-omni serve --model-path higurashi-ai/Haru-4B --enable-realtime --port 8000
 sgl-omni serve --config examples/haru/session_122b_h100.yaml --model-path higurashi-ai/Haru-122B-A10B-Preview --enable-realtime --port 8000
 ```
 
-The server warms up `max_sessions` sessions before reporting ready. The WebSocket at `/v1/realtime` accepts 24 kHz mono PCM16 and streams 24 kHz speech with text. Haru processes each 3,200-sample frame as it arrives. `sglang.unit.done` acknowledges each 400 ms of input. Ending input pads the last unit with silence.
+The server warms up `max_sessions` sessions before reporting ready. The WebSocket at `/v1/realtime` accepts 24 kHz mono PCM16 and streams 24 kHz speech with text. Haru processes each 3,200-sample frame as it arrives. `sglang.unit.done` acknowledges each 400 ms of input. A response ends with status `completed` and reason `pause` once Haru's audio has been quiet for 2 s after it spoke, and the next frame starts a new one. Haru's audio goes on across that boundary, so a client keeps playing what it has buffered. Ending input pads the last unit with silence.
 
 Set a character prompt in `session.instructions` and upload a reference voice as a base64 PCM16 WAV in `session.sglang.reference_audio`. `session.sglang.sampling` accepts `temperature`, `top_k`, `top_p`, `guidance_scale`, `seed`, `speak_first`, `eop_bias`, and `dry`. With `speak_first` enabled, the server sends the initial audio frame after `session.updated`.
 

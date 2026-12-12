@@ -354,12 +354,13 @@ export class DuplexSession {
         break;
       case "response.done": {
         const status = event.response && event.response.status;
+        const reason = event.response && event.response.status_details && event.response.status_details.reason;
         const stopConfirmed = this.stopPending && status === "cancelled";
         this.stopPending = false;
         this.responseOpen = false;
         this.responseId = null;
         if (this.transcript && !this.transcript.endsWith("\n")) this.transcript += "\n";
-        this.emit("response", { open: false, id: event.response && event.response.id, status, stopConfirmed });
+        this.emit("response", { open: false, id: event.response && event.response.id, status, reason, stopConfirmed });
         break;
       }
       case "sglang.output_chunk": {
