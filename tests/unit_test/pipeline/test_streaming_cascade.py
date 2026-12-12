@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+import threading
+import time
 import wave
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
+from typing import Literal
 
+import numpy as np
 import pytest
 import yaml
 
@@ -12,11 +17,12 @@ from sglang_omni.audio.vad import VADConfig
 from sglang_omni.client.client import Client
 from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
+from sglang_omni.models.streaming_cascade.session import create_scheduler
 from sglang_omni.models.vad.session import VADHooks
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
-from sglang_omni.pipeline.sessions import SessionGraphRuntime
-from sglang_omni.proto import OmniRequest
-from sglang_omni.proto.session import SessionLimits, TimedChunk
+from sglang_omni.pipeline.sessions import Session, SessionGraphRuntime
+from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto.session import SessionLimits, SessionOperationKind, TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -26,6 +32,8 @@ from sglang_omni.proto.streams import (
     INTERRUPT,
     PCM16,
     PCM_F32,
+    REPLY_PROGRESS,
+    REPLY_SENTENCE,
     RESUME_OUTPUT,
     SPEECH_ERROR,
     SPEECH_ID,
@@ -46,6 +54,7 @@ from sglang_omni.proto.streams import (
 from sglang_omni.scheduling.session import (
     DEFAULT_MAX_CONCURRENCY,
     NODE_STAGE_MAX_OPEN_SESSIONS,
+    SessionContext,
     SessionScheduler,
 )
 from tests.unit_test.fixtures.session_pipeline import LoudnessDetector, wait_until
@@ -70,6 +79,79 @@ def make_loudness_vad_scheduler(
         max_open_sessions=max_open_sessions,
         max_concurrency=max_concurrency,
     )
+
+
+def make_blocked_tts_scheduler(
+    name: str,
+    settings: dict[str, object],
+    timeout_s: float,
+    max_open_sessions: int,
+    append_started_path: str,
+    append_release_path: str,
+) -> SessionScheduler:
+    scheduler = create_scheduler(name, settings, timeout_s, max_open_sessions)
+    append = scheduler.session_hooks.append
+    append_started_marker_path = Path(append_started_path)
+    append_release_marker_path = Path(append_release_path)
+
+    def hold_first_reply_append(
+        chunk: TimedChunk, payload: StagePayload, context: SessionContext
+    ) -> StagePayload:
+        result = append(chunk, payload, context)
+        if (
+            chunk.turn == 1
+            and chunk.format == TEXT_DELTA
+            and not append_started_marker_path.exists()
+        ):
+            append_started_marker_path.touch()
+            deadline = time.monotonic() + 60
+            while (
+                not append_release_marker_path.exists() and time.monotonic() < deadline
+            ):
+                time.sleep(0.01)
+            if not append_release_marker_path.exists():
+                raise TimeoutError("test TTS append was not released")
+            else:
+                pass
+        else:
+            pass
+        return result
+
+    scheduler.session_hooks.append = hold_first_reply_append
+    return scheduler
+
+
+def admission_test_config(
+    config: StreamingCascadePipelineConfig,
+    *,
+    blocked_append_paths: tuple[Path, Path] | None = None,
+) -> StreamingCascadePipelineConfig:
+    stages = []
+
+    for stage in config.stages:
+        if stage.name == "vad":
+            stage = stage.model_copy(
+                update={"factory_path": f"{__name__}.make_loudness_vad_scheduler"}
+            )
+        elif stage.name == "tts" and blocked_append_paths is not None:
+            started, released = blocked_append_paths
+            stage = stage.model_copy(
+                update={
+                    "factory_path": f"{__name__}.make_blocked_tts_scheduler",
+                    "factory": stage.factory.model_copy(
+                        update={
+                            "append_started_path": str(started),
+                            "append_release_path": str(released),
+                        }
+                    ),
+                }
+            )
+        else:
+            pass
+
+        stages.append(stage)
+
+    return config.model_copy(update={"stages": stages})
 
 
 @pytest.mark.asyncio
@@ -188,7 +270,14 @@ class Conversation:
 
 
 @asynccontextmanager
-async def conversation(config, *, tentative_barge_in: bool = False):
+async def conversation(
+    config,
+    *,
+    tentative_barge_in: bool = False,
+    operation_timeout_s: float = 10,
+    release_events: tuple[threading.Event, ...] = (),
+    release_paths: tuple[Path, ...] = (),
+):
     runner = MultiProcessPipelineRunner(config)
     await runner.start()
     session = None
@@ -196,17 +285,136 @@ async def conversation(config, *, tentative_barge_in: bool = False):
         client = Client(runner.coordinator)
         identity = await client.open_session(
             OmniRequest(None),
-            limits=SessionLimits(operation_timeout_s=10),
+            limits=SessionLimits(operation_timeout_s=operation_timeout_s),
             tentative_barge_in=tentative_barge_in,
         )
         session = Conversation(runner.coordinator, identity)
         yield session
     finally:
+        for event in release_events:
+            event.set()
+        for release_path in release_paths:
+            release_path.touch()
         if session is not None:
             await session.close()
         else:
             pass
         await runner.stop()
+
+
+def observe_tts_admission(
+    session: Conversation,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[
+    asyncio.Queue[TimedChunk],
+    asyncio.Queue[None],
+    asyncio.Queue[TimedChunk],
+    asyncio.Event,
+]:
+    coordinator = session.coordinator
+    graph = coordinator.graphs[session.identity.id]
+    target = graph.reply_admission_target
+    assert target is not None
+    target_identity = graph.nodes[target]
+    output_controls: asyncio.Queue[TimedChunk] = asyncio.Queue()
+    coordinator.set_output_control_sink(session.identity, output_controls.put_nowait)
+    admission_acknowledgements: asyncio.Queue[None] = asyncio.Queue()
+    sentence_events: asyncio.Queue[TimedChunk] = asyncio.Queue()
+    first_sentence_finished = asyncio.Event()
+    original_finish_operation = coordinator.finish_session_operation
+    original_emit_output = coordinator.emit_session_output
+
+    async def finish_operation(
+        session_owner: Session,
+        operation: SessionOperationKind,
+        request_id: str,
+        *,
+        deadline: float | None = None,
+    ) -> None:
+        await original_finish_operation(
+            session_owner, operation, request_id, deadline=deadline
+        )
+        if (
+            session_owner.session_identity == target_identity
+            and operation == "reply_admission"
+        ):
+            admission_acknowledgements.put_nowait(None)
+        else:
+            pass
+
+    def emit_output(
+        session_owner: Session,
+        request_id: str,
+        input_seq: int,
+        chunk: TimedChunk,
+        *,
+        kind: Literal["data", "input_done"] = "data",
+    ) -> None:
+        output_count = len(session_owner.outputs)
+        original_emit_output(session_owner, request_id, input_seq, chunk, kind=kind)
+        if (
+            session_owner.session_identity == target_identity
+            and kind == "data"
+            and len(session_owner.outputs) > output_count
+        ):
+            emitted = session_owner.outputs[-1][0]
+            if control_type(emitted) == REPLY_SENTENCE and emitted.turn == 1:
+                sentence_events.put_nowait(chunk)
+            elif (
+                control_type(emitted) == REPLY_PROGRESS
+                and emitted.turn == 1
+                and emitted.payload["text_end"] >= len("First.")
+            ):
+                first_sentence_finished.set()
+            else:
+                pass
+        else:
+            pass
+
+    monkeypatch.setattr(coordinator, "finish_session_operation", finish_operation)
+    monkeypatch.setattr(coordinator, "emit_session_output", emit_output)
+    return (
+        output_controls,
+        admission_acknowledgements,
+        sentence_events,
+        first_sentence_finished,
+    )
+
+
+async def wait_for_turn_output(session: Conversation, kind: str, turn: int) -> None:
+    await session.until(
+        lambda: any(
+            control_type(output) == kind and output.turn == turn
+            for output in session.outputs
+        )
+    )
+
+
+def reply_pcm(session: Conversation, turn: int) -> list[float]:
+    return np.concatenate(
+        [
+            np.frombuffer(output.payload, dtype="<f4")
+            for output in session.outputs
+            if output.kind == "data"
+            and output.turn == turn
+            and output.format == PCM_F32
+        ]
+    ).tolist()
+
+
+async def release_first_request_and_wait_for_deferred_second(
+    released: threading.Event,
+    sentence_events: asyncio.Queue[TimedChunk],
+    first_sentence_finished: asyncio.Event,
+    received_words: list[str],
+    second_started: threading.Event,
+) -> None:
+    released.set()
+    await asyncio.wait_for(sentence_events.get(), 10)
+    await asyncio.wait_for(first_sentence_finished.wait(), 10)
+    await asyncio.wait_for(sentence_events.get(), 10)
+    assert not second_started.is_set()
+    assert received_words == ["First."]
 
 
 @pytest.mark.asyncio
@@ -219,7 +427,7 @@ async def conversation(config, *, tentative_barge_in: bool = False):
     indirect=["backends"],
 )
 async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
-    backends, confirmed: bool, tentative_tts_gate
+    backends, confirmed: bool, tentative_tts_events
 ) -> None:
     config, _, _, messages = backends
     if not confirmed:
@@ -244,8 +452,13 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
             ]
         }
     )
-    started, released = tentative_tts_gate
-    async with conversation(config, tentative_barge_in=True) as session:
+    started = tentative_tts_events.first_started
+    released = tentative_tts_events.first_release
+    async with conversation(
+        config,
+        tentative_barge_in=True,
+        release_events=(released,),
+    ) as session:
         coordinator = session.coordinator
         graph = coordinator.graphs[session.identity.id]
         sources = graph.graph.tentative_barge_in_sources
@@ -416,6 +629,195 @@ async def test_tentative_ingress_holds_then_resumes_or_cancels_in_dialog(
                 )
                 > audio_before_resume
             )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("backends", "confirmed"),
+    [
+        pytest.param(
+            "tentative_backlog",
+            False,
+            id="false-bypasses-blocked-append",
+        ),
+        pytest.param(
+            "tentative_confirmed",
+            True,
+            id="true-cancels-deferred-sentence",
+        ),
+    ],
+    indirect=["backends"],
+)
+async def test_tentative_tts_admission_recovers_or_cancels_deferred_sentence(
+    backends,
+    confirmed: bool,
+    tentative_tts_events,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config, _, received_words, messages = backends
+    append_started_path = tmp_path / "append-started"
+    append_release_path = tmp_path / "append-release"
+    if not confirmed:
+        config = admission_test_config(
+            config,
+            blocked_append_paths=(append_started_path, append_release_path),
+        )
+    else:
+        config = admission_test_config(config)
+    started = tentative_tts_events.first_started
+    released = tentative_tts_events.first_release
+    second_started = tentative_tts_events.second_started
+    blocked_append_release_paths: tuple[Path, ...] = (
+        (append_release_path,) if not confirmed else ()
+    )
+    async with conversation(
+        config,
+        tentative_barge_in=True,
+        operation_timeout_s=60,
+        release_events=(released,),
+        release_paths=blocked_append_release_paths,
+    ) as session:
+        graph = session.coordinator.graphs[session.identity.id]
+        assert graph.graph.tentative_barge_in_sources is not None
+        target = graph.reply_admission_target
+        assert target is not None
+        (
+            output_controls,
+            admission_acknowledgements,
+            sentence_events,
+            first_sentence_finished,
+        ) = observe_tts_admission(session, monkeypatch)
+
+        await session.audio(payload=b"\x01" * 640)
+        await session.audio()
+        await wait_for_turn_output(session, TURN_STARTED, 1)
+        assert await asyncio.to_thread(started.wait, 10)
+
+        if not confirmed:
+
+            async def wait_for_append_started() -> None:
+                while not append_started_path.exists():
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_for_append_started(), 10)
+            assert not append_release_path.exists()
+        else:
+            pass
+        await session.audio(payload=b"\x01" * 640)
+        assert (
+            control_type(await asyncio.wait_for(output_controls.get(), 10))
+            == YIELD_OUTPUT
+        )
+        await asyncio.wait_for(admission_acknowledgements.get(), 10)
+        assert graph.held_turn == 1
+        await release_first_request_and_wait_for_deferred_second(
+            released,
+            sentence_events,
+            first_sentence_finished,
+            received_words,
+            second_started,
+        )
+        assert not any(
+            output.modality == AUDIO and output.turn == 1 for output in session.outputs
+        )
+
+        if confirmed:
+            await session.audio()
+            presentation_control = await asyncio.wait_for(output_controls.get(), 10)
+            assert control_type(presentation_control) == INTERRUPT
+            assert 1 in graph.interrupted_output
+            await asyncio.wait_for(admission_acknowledgements.get(), 10)
+            await wait_for_turn_output(session, TURN_INTERRUPTED, 1)
+            await session.until(
+                lambda: all(
+                    1 in graph.interrupted_turns.get(node, set())
+                    for node in ("llm", target)
+                )
+            )
+            await wait_for_turn_output(session, TURN_DONE, 2)
+            assert len(messages) == 2
+            assert messages[-1][-1] == {
+                "role": "user",
+                "content": "Earlier question Follow-up",
+            }
+            assert received_words == ["First.", "Next."]
+            assert not second_started.is_set()
+            assert reply_pcm(session, 2) == [0.0, 0.5, -0.5]
+        else:
+            await session.audio()
+            presentation_control = await asyncio.wait_for(output_controls.get(), 10)
+            assert control_type(presentation_control) == RESUME_OUTPUT
+            assert graph.held_turn is None
+            await asyncio.wait_for(admission_acknowledgements.get(), 10)
+            assert await asyncio.to_thread(second_started.wait, 10)
+            assert not append_release_path.exists()
+            append_release_path.touch()
+            await wait_for_turn_output(session, TURN_DONE, 1)
+            assert len(messages) == 1
+            assert received_words == ["First.", "Second."]
+            assert reply_pcm(session, 1) == [0.0, 0.5, -0.5] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backends", ["tentative_backlog"], indirect=True)
+async def test_accepted_eos_resumes_held_tts_admission_and_drains(
+    backends,
+    tentative_tts_events,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config, _, received_words, messages = backends
+    config = admission_test_config(config)
+    async with conversation(
+        config,
+        tentative_barge_in=True,
+        release_events=(tentative_tts_events.first_release,),
+    ) as session:
+        coordinator = session.coordinator
+        graph = coordinator.graphs[session.identity.id]
+        (
+            output_controls,
+            admission_acknowledgements,
+            sentence_events,
+            first_sentence_finished,
+        ) = observe_tts_admission(session, monkeypatch)
+
+        await session.audio(payload=b"\x01" * 640)
+        await session.audio()
+        await wait_for_turn_output(session, TURN_STARTED, 1)
+        assert await asyncio.to_thread(tentative_tts_events.first_started.wait, 10)
+
+        client = Client(coordinator)
+        assert client.apply_runtime_output_control(
+            session.identity, control_chunk(YIELD_OUTPUT, turn=1)
+        )
+        yield_control = await asyncio.wait_for(output_controls.get(), 10)
+        assert control_type(yield_control) == YIELD_OUTPUT
+        assert await asyncio.wait_for(admission_acknowledgements.get(), 10) is None
+
+        await release_first_request_and_wait_for_deferred_second(
+            tentative_tts_events.first_release,
+            sentence_events,
+            first_sentence_finished,
+            received_words,
+            tentative_tts_events.second_started,
+        )
+
+        eos_task = asyncio.create_task(session.audio(eos=True))
+        resume_control = await asyncio.wait_for(output_controls.get(), 10)
+        assert control_type(resume_control) == RESUME_OUTPUT
+        assert resume_control.turn == 1
+        assert await asyncio.wait_for(admission_acknowledgements.get(), 10) is None
+        assert await asyncio.to_thread(tentative_tts_events.second_started.wait, 10)
+        await asyncio.wait_for(eos_task, 20)
+        await wait_for_turn_output(session, TURN_DONE, 1)
+
+        assert reply_pcm(session, 1) == [0.0, 0.5, -0.5] * 2
+        assert received_words == ["First.", "Second."]
+        assert len(messages) == 1
+        assert session.outputs[-1].kind == "input_done" and session.outputs[-1].eos
+        assert graph.error is None
+        assert session.error is None
 
 
 @pytest.mark.asyncio

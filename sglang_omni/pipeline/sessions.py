@@ -219,6 +219,8 @@ class SessionGraphRuntime:
     held_turn: int | None = None
     interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
     output_control_sink: OutputControlSink | None = None
+    reply_admission_queue: asyncio.Queue[TimedChunk] | None = None
+    reply_admission_task: asyncio.Task[None] | None = None
     tentative_barge_in_policy: TentativeBargeInPolicy | None = None
     tentative_barge_in_sources: TentativeBargeInSources | None = None
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
@@ -241,6 +243,11 @@ class SessionGraphRuntime:
     is_closing: bool = False
     has_output_consumer: bool = False
     close_task: asyncio.Task[None] | None = None
+
+    @property
+    def reply_admission_target(self) -> str | None:
+        sources = self.tentative_barge_in_sources
+        return sources.reply_admission_target if sources is not None else None
 
 
 class CoordinatorSessions:
@@ -986,7 +993,8 @@ class CoordinatorSessions:
                     else {self.replica_topology.logical_name(session.stages[-1])}
                 ),
                 replica_bindings=session.bindings,
-                should_bypass_admission=operation in ("close", "read"),
+                should_bypass_admission=operation
+                in ("close", "read", "reply_admission"),
             )
         except BaseException:
             self.session_stream_handlers.pop(request_id, None)
@@ -995,9 +1003,14 @@ class CoordinatorSessions:
         return request_id
 
     async def finish_session_operation(
-        self, session: Session, operation: SessionOperationKind, request_id: str
+        self,
+        session: Session,
+        operation: SessionOperationKind,
+        request_id: str,
+        *,
+        deadline: float | None = None,
     ) -> None:
-        """Await the operation's completion within the operation timeout; a close and a read have none."""
+        """Await completion within the operation timeout or its shared deadline."""
 
         async def run() -> None:
             await self.completion_futures[request_id]
@@ -1006,7 +1019,12 @@ class CoordinatorSessions:
             if operation in ("close", "read"):
                 await run()
             else:
-                await asyncio.wait_for(run(), session.limits.operation_timeout_s)
+                timeout_s = session.limits.operation_timeout_s
+                if deadline is not None:
+                    timeout_s = max(0, deadline - asyncio.get_running_loop().time())
+                else:
+                    pass
+                await asyncio.wait_for(run(), timeout_s)
         except asyncio.TimeoutError as exc:
             error = TimeoutError(f"session {operation} timed out")
             self.fail_session(session, error)

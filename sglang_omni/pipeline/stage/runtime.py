@@ -72,6 +72,13 @@ from sglang_omni.proto import (
 from sglang_omni.proto.messages import StreamChunkBatchMessage
 from sglang_omni.proto.request import RoutedPayloads
 from sglang_omni.proto.session import SessionOperation, find_session_operation
+from sglang_omni.proto.streams import (
+    CONTROL,
+    INTERRUPT,
+    RESUME_OUTPUT,
+    SESSION_CONTROL,
+    YIELD_OUTPUT,
+)
 from sglang_omni.relay.base import Relay
 from sglang_omni.scheduling.message import (
     IncomingMessage,
@@ -1321,6 +1328,43 @@ class Stage:
         else:
             pass
         session_operation = find_session_operation(payload.request.metadata)
+        if (
+            session_operation is not None
+            and session_operation.operation == "reply_admission"
+        ):
+            event = session_operation.chunk
+            if (
+                event is None
+                or event.modality != CONTROL
+                or event.format != SESSION_CONTROL
+                or event.turn is None
+                or not isinstance(event.payload, dict)
+                or event.payload.get("type")
+                not in (YIELD_OUTPUT, RESUME_OUTPUT, INTERRUPT)
+                or session_operation.should_preempt
+                or session_operation.preempted_request_ids
+                or session_operation.stages != (self.name,)
+            ):
+                await self.send_failure(
+                    request_id, "invalid reply admission session operation"
+                )
+            else:
+                try:
+                    handler = getattr(self.scheduler, "apply_reply_admission", None)
+                    if handler is None:
+                        raise RuntimeError("stage has no reply admission handler")
+                    else:
+                        await handler(session_operation.session_identity, event)
+                except Exception as error:
+                    await self.send_failure(request_id, str(error))
+                    return
+                else:
+                    pass
+                payload.data = {"applied": True}
+                await self.route_result(request_id, payload)
+            return
+        else:
+            pass
         if session_operation is not None:
             # Note (Junnan Li): A preempted append dies here as the control arrives: its result here and anything it sends here later are dropped.
             for preempted_request_id in session_operation.preempted_request_ids:

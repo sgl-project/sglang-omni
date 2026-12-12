@@ -64,7 +64,9 @@ class OutputChunkDict(TypedDict):
     kind: Literal["data", "input_done"]
 
 
-SessionOperationKind = Literal["open", "append", "fragment", "close", "control", "read"]
+SessionOperationKind = Literal[
+    "open", "append", "fragment", "close", "control", "read", "reply_admission"
+]
 
 
 class SessionOperationDict(TypedDict):
@@ -93,6 +95,7 @@ class TentativeBargeInSources:
 
     speech_boundary_source: str
     transcript_source: str
+    reply_admission_target: str | None = None
 
 
 class TentativeBargeInContext(TypedDict):
@@ -100,6 +103,7 @@ class TentativeBargeInContext(TypedDict):
 
     reply_owner: str
     transcript_source: str
+    reply_admission_target: NotRequired[str]
 
 
 class TentativeBargeInSourcesResolver(Protocol):
@@ -457,7 +461,9 @@ class SessionOperation:
     chunks the stage emits outside an append stream on it. A fragment carries
     one of the leading fragments of a chunk over max_chunk_bytes to the
     route's first owner, which holds it; the append of the last fragment
-    restores the chunk there and carries it on along the route.
+    restores the chunk there and carries it on along the route. A reply_admission
+    targets one stage and applies private reply-scoped admission control outside
+    ordinary append ordering without preempting requests.
     """
 
     operation: SessionOperationKind
