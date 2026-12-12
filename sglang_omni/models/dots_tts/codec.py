@@ -121,16 +121,25 @@ def load_latent_statistics(path: Path) -> tuple[torch.Tensor, torch.Tensor]:
 class LatentNormalizer:
     def __init__(self, path: Path) -> None:
         self.mean, self.variance = load_latent_statistics(path)
+        self.device_stats: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = {}
+
+    def statistics(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        if device not in self.device_stats:
+            self.device_stats[device] = (
+                self.mean.to(device),
+                self.variance.to(device).sqrt(),
+            )
+        else:
+            pass
+        return self.device_stats[device]
 
     def normalize(self, latents: torch.Tensor) -> torch.Tensor:
-        return (latents - self.mean.to(latents.device)) / self.variance.to(
-            latents.device
-        ).sqrt()
+        mean, std = self.statistics(latents.device)
+        return (latents - mean) / std
 
     def denormalize(self, latents: torch.Tensor) -> torch.Tensor:
-        return latents * self.variance.to(latents.device).sqrt() + self.mean.to(
-            latents.device
-        )
+        mean, std = self.statistics(latents.device)
+        return latents * std + mean
 
 
 class DotsAudioCodec:

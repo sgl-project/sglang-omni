@@ -83,13 +83,15 @@ patch_capacity = max_generate_length + 1
 dit_cache_tokens = patch_capacity × (hidden_patch_size + latent_patch_size)   # MF: ×5
 ```
 
-Flow matching stores two DiT branches per request (conditional and unconditional); both share one semantic-encoder slot. Pool bytes scale roughly as `max_running_requests × patch_capacity` and include DiT KV (per NFE), semantic-encoder KV, scratch K/V, masks, window, and AdaLN mods. On CUDA and XPU, startup logs the estimated breakdown and free memory, then refuses to allocate when free VRAM is below the estimate plus a 15% headroom for graphs and workspace.
+Flow matching stores two DiT branches per request (conditional and unconditional); both share one semantic-encoder slot. With more than one request slot, the tail reserves one extra full-length slot for padding. The startup estimate includes DiT KV (per NFE), semantic-encoder KV, scratch K/V, masks, window, and AdaLN mods. On CUDA and XPU, startup logs the estimated breakdown and free memory, then refuses to allocate when free VRAM is below the estimate plus a 15% headroom for graphs and workspace.
+
+The CUDA tail replays the smallest captured batch and context buckets that fit the live rows. For example, with eight slots, batches of three and five replay at four and eight rows. Padding rows use the extra slot and their outputs are discarded. Shapes beyond the captured buckets run eagerly.
 
 `mem_fraction_static` (default `0.20` in `examples/configs/dots_tts.yaml`) only budgets the **SGLang backbone** KV cache. Acoustic-tail pools are separate and are **not** covered by that fraction.
 
 | Knob | Effect on pool size |
 |---|---|
-| `max_running_requests` | Number of full-length slots |
+| `max_running_requests` | Number of request slots, plus one padding slot when greater than one |
 | `max_generate_length` | `patch_capacity` (and therefore DiT / encoder sequence length) |
 | `num_steps` | DiT KV is replicated per NFE step |
 

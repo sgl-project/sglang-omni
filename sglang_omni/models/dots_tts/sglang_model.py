@@ -119,6 +119,7 @@ class DotsTTSSGLangModel(nn.Module):
         forward_batch: ForwardBatch,
         input_embeds: torch.Tensor | None = None,
         pp_proxy_tensors: PPProxyTensors | None = None,
+        # SGLModelRunner passes both keywords even when the backbone only consumes embeddings.
         input_embeds_are_projected: bool | None = None,
         omni_prefill_rids: list[str] | None = None,
     ) -> LogitsProcessorOutput:
