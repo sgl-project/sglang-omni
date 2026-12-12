@@ -17,9 +17,9 @@ from sglang_omni.models.dots_tts.payload_types import (
     load_dots_tts_state,
     store_dots_tts_state,
 )
-from sglang_omni.proto import StagePayload
+from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
-from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
+from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import RequestOutput
 
 
@@ -205,7 +205,6 @@ def build_stream_output(
     data: DotsTTSSGLangRequestData,
     req_output: RequestOutput,
 ) -> Iterator[OutgoingMessage]:
-    del req_output
     latent = data.latest_latent_patch
     data.latest_latent_patch = None
     if latent is None or not data.state.stream:
