@@ -525,6 +525,53 @@ def test_fun_asr_request_builder_rejects_prompt_overrun_of_context_length(
         request_builder(payload)
 
 
+def build_streaming_refresh(
+    monkeypatch, params: dict[str, int]
+) -> request_builders.FunASRRequestData:
+    # 3 s of audio has a 20-token default budget. 12 prompt/audio ids plus the
+    # 4 retained prefix ids leave 16 of the 32-token context.
+    monkeypatch.setattr(
+        transcription,
+        "load_audio",
+        lambda source, **kwargs: np.zeros(16000 * 3, dtype=np.float32),
+    )
+    request_builder, _ = request_builders.make_fun_asr_scheduler_adapters(
+        tokenizer=CacheTestTokenizer(),
+        max_new_tokens=200,
+        feature_extractor=feature_extractor(17),
+        context_length=32,
+    )
+    return request_builder(
+        StagePayload(
+            request_id="req-fun-asr-refresh",
+            request=OmniRequest(
+                inputs={"audio_bytes": b"wav"},
+                params={
+                    "_asr_streaming": True,
+                    "_asr_streaming_prefix_text": "abcd",
+                    "_asr_streaming_rollback_chars": 0,
+                    **params,
+                },
+            ),
+            data={},
+        )
+    )
+
+
+def test_fun_asr_streaming_refresh_budget_fits_the_context(monkeypatch) -> None:
+    """Long realtime segments were rejected: the budget counted the prefix twice."""
+    data = build_streaming_refresh(monkeypatch, {})
+
+    assert len(data.req.origin_input_ids) == 16
+    assert data.req.sampling_params.max_new_tokens == 16
+    assert data.max_new_tokens == 16
+
+
+def test_fun_asr_streaming_refresh_keeps_explicit_budget(monkeypatch) -> None:
+    with pytest.raises(ValueError, match=r"longer than the model's context length"):
+        build_streaming_refresh(monkeypatch, {"max_new_tokens": 20})
+
+
 def test_apple_rejects_sampling_before_preprocessing(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("sampling rejection must precede audio loading")
