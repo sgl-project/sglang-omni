@@ -400,7 +400,7 @@ class Token2Wav(torch.nn.Module):
         *,
         stream_counts: tuple[int, ...],
         frame_counts: tuple[int, ...],
-    ) -> None:
+    ) -> bool:
         """Capture the flow's chunk loop for streams that continue this voice, or any voice with a prompt no longer.
 
         A stream's history never exceeds the prompt plus FLOW_CACHE_TAIL_FRAMES; non-CUDA devices decode eagerly.
@@ -418,8 +418,9 @@ class Token2Wav(torch.nn.Module):
                     convolution_cache=flow_cache["estimator_convolution_cache"],
                     attention_cache=flow_cache["estimator_attention_cache"],
                 )
+            return True
         else:
-            pass
+            return False
 
     @torch.inference_mode()
     def warm_up_vocoder(self, max_rows: int, max_chunk_frames: int) -> None:
