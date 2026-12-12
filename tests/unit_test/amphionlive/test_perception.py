@@ -523,7 +523,6 @@ def test_streaming_matches_offline_encoder_with_silence_prime(
         encoder_prime_frames=spec.encoder_prime_frames,
         user_frame_lag=spec.user_frame_lag,
         num_lookahead_tokens=spec.num_lookahead_tokens,
-        idle_pause=False,
         enable_cuda_graph=True,
         use_silero_vad=True,
     )
@@ -629,7 +628,6 @@ def test_silence_prime_matches_explicit_silence_prefix_and_differs_from_unprimed
         encoder_prime_frames=spec.encoder_prime_frames,
         user_frame_lag=spec.user_frame_lag,
         num_lookahead_tokens=spec.num_lookahead_tokens,
-        idle_pause=False,
         enable_cuda_graph=True,
         use_silero_vad=False,
     )
@@ -640,7 +638,6 @@ def test_silence_prime_matches_explicit_silence_prefix_and_differs_from_unprimed
         encoder_prime_frames=0,
         user_frame_lag=spec.user_frame_lag,
         num_lookahead_tokens=spec.num_lookahead_tokens,
-        idle_pause=False,
         enable_cuda_graph=True,
         use_silero_vad=False,
     )
@@ -748,7 +745,6 @@ def test_multi_session_isolation_interleaved_batched_and_reset(
         encoder_prime_frames=spec.encoder_prime_frames,
         user_frame_lag=spec.user_frame_lag,
         num_lookahead_tokens=spec.num_lookahead_tokens,
-        idle_pause=False,
         enable_cuda_graph=True,
         use_silero_vad=False,
     )
@@ -929,7 +925,6 @@ def test_scheduler_factory_streams_encoder_frames_and_releases_session(
         device="cuda",
         gpu_id=0,
         max_open_sessions=4,
-        idle_pause=False,
         enable_cuda_graph=True,
         use_silero_vad=True,
     )

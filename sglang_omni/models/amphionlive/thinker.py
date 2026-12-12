@@ -83,6 +83,7 @@ from sglang_omni.scheduling.types import (
     SchedulerOutput,
     SchedulerRequest,
 )
+from sglang_omni.utils.device import resolve_concrete_device
 
 logger = logging.getLogger(__name__)
 
@@ -1851,11 +1852,7 @@ class AmphionLiveThinkerRunner(ModelRunner):
                 dim=0,
             )
             assert int(frame_encoders.shape[0]) == len(frame_units)
-            is_text_mask = torch.tensor(
-                [not unit_data.is_closed_slot for unit_data in frame_units],
-                dtype=torch.bool,
-                device="cpu",
-            ).to(device=device, non_blocking=True)
+            text_frames = [not unit_data.is_closed_slot for unit_data in frame_units]
             audio_histories: list[torch.Tensor | None] = []
             readouts: list[YieldReadoutMode] = []
             null_penalties: list[float] = []
@@ -1875,7 +1872,7 @@ class AmphionLiveThinkerRunner(ModelRunner):
                     frame_hiddens,
                     frame_encoders,
                     audio_histories=audio_histories,
-                    is_text_frame=is_text_mask,
+                    text_frames=text_frames,
                     readouts=readouts,
                     null_logit_penalties=null_penalties,
                 )
@@ -2846,7 +2843,6 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
-        del checkpoint_dir, device, gpu_id
         model = model_worker.model_runner.model
         cfg = resolved_view(server_args)
         decode_max_bs = get_decode_cuda_graph_max_bs(server_args)
@@ -2855,15 +2851,14 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             int(cfg.max_running_requests or 1),
             int(decode_max_bs or 1),
         )
-        if hasattr(model, "ensure_decode_embeds_buffer"):
-            model.ensure_decode_embeds_buffer(target_slots)
-        else:
-            pass
+        assert isinstance(model, DecodeEmbeddingBufferMixin)
+        model.ensure_decode_embeds_buffer(target_slots)
 
     def validate_after_model_setup(
         self, model: torch.nn.Module, server_args: ServerArgs
     ) -> None:
-        buffer = getattr(model, "decode_embeds_buffer", None)
+        assert isinstance(model, DecodeEmbeddingBufferMixin)
+        buffer = model.decode_embeds_buffer
         model_buffer_bs = int(buffer.shape[0]) if buffer is not None else None
         validate_generation_batch_policy(
             model_name=self.model_name,
@@ -3093,6 +3088,7 @@ def create_thinker_scheduler(
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler:
     """Create the SGLang-Omni Stage 1 Thinker scheduler for an exported AmphionLive model."""
+    resolved_device = resolve_concrete_device(device, gpu_id)
     spec = AmphionLiveSpec.from_model_dir(model_path)
     builder = AmphionLiveThinkerEngineBuilder(
         spec,
@@ -3105,8 +3101,8 @@ def create_thinker_scheduler(
     return builder.build(
         model_path,
         dtype=dtype,
-        device=device,
-        gpu_id=gpu_id,
+        device=resolved_device.type,
+        gpu_id=resolved_device.index,
         server_args_overrides=server_args_overrides,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
     )

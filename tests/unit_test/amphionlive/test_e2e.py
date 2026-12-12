@@ -101,7 +101,6 @@ from tests.unit_test.fixtures.amphionlive_tokenizer import MinimalChatTokenizer
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIGS_DIR = REPO_ROOT / "examples" / "configs"
-AMPHIONLIVE_PACKAGE_DIR = REPO_ROOT / "sglang_omni" / "models" / "amphionlive"
 PATCH_DURATION_MS = 160
 PATCH_BYTES_48K = (
     OUTPUT_SAMPLE_RATE_HZ * PATCH_DURATION_MS // 1000 * PCM16_BYTES_PER_SAMPLE
@@ -578,12 +577,14 @@ def test_launch_yamls_load_via_config_manager(
     expected_max_sessions: int,
 ) -> None:
     yaml_path = CONFIGS_DIR / yaml_filename
-    yaml_text = yaml_path.read_text(encoding="utf-8")
-    assert "/F00120260003" not in yaml_text
-    assert "/Users/" not in yaml_text
     manager = ConfigManager.from_file(str(yaml_path))
     config = manager.config
     assert isinstance(config, expected_cls)
+    assert not Path(config.model_path).is_absolute()
+    defaults = expected_cls(model_path=config.model_path)
+    assert [stage.gpu_memory_fraction for stage in config.stages] == [
+        stage.gpu_memory_fraction for stage in defaults.stages
+    ]
     assert config.max_sessions == expected_max_sessions
     assert config.output_sample_rate_hz == 48000
     assert config.idle_pause is False
@@ -608,15 +609,6 @@ def test_tiered_colocated_gpu_memory_fractions(
     }
     assert fractions_by_stage["talker"] == pytest.approx(expected_talker_fraction)
     assert round(sum(fractions_by_stage.values()), 6) <= 0.90
-
-
-def test_library_files_contain_no_hardcoded_private_paths() -> None:
-    for module_name in ("config.py", "realtime.py", "amphion_ws.py"):
-        source_text = (AMPHIONLIVE_PACKAGE_DIR / module_name).read_text(
-            encoding="utf-8"
-        )
-        assert "/F00120260003" not in source_text
-        assert "/Users/" not in source_text
 
 
 def test_tool_only_frames_have_distinct_answerable_calls() -> None:

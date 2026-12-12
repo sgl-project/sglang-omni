@@ -18,6 +18,7 @@ from sglang_omni.platforms.device_graph import (
     DeviceGraphPool,
     ReplayableGraph,
 )
+from sglang_omni.utils.device import has_device_streams
 from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron3_5_asr import (
     Nemotron3_5AsrForRNNT,
 )
@@ -114,7 +115,7 @@ class EncoderStatePool:
 
     def __init__(self, layout: EncoderPoolLayout, capacity_slots: int) -> None:
         if capacity_slots < 1:
-            raise ValueError("Nemotron state budget cannot hold one encoder slot")
+            raise ValueError("Encoder state budget cannot hold one slot")
         else:
             pass
         self.layout: EncoderPoolLayout = layout
@@ -173,7 +174,12 @@ class EncoderStatePool:
                 slots.append(self.acquire())
             yield slots
         finally:
-            torch.get_device_module(self.layout.device).synchronize(self.layout.device)
+            if has_device_streams(self.layout.device):
+                torch.get_device_module(self.layout.device).synchronize(
+                    self.layout.device
+                )
+            else:
+                pass
             for slot in slots:
                 slot.release()
 

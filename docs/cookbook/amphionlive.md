@@ -80,7 +80,7 @@ To talk to the server in a browser, launch the realtime playground:
 python playground/realtime/app.py --api-base http://127.0.0.1:8080 --port 8090
 ```
 
-`sgl-omni serve --enable-realtime` exposes `/v1/realtime` only and does not auto-mount `/ws/amphionlive`. For clients using AmphionLive's native `livecode.pcm.v1` protocol (such as the [AmphionLive coding-agent harness](https://github.com/AmphionTeam/AmphionLive)), wire `mount_amphion_ws(app, client, pipeline_config)` or `create_amphion_ws_app(client=client, pipeline_config=pipeline_config)` from `sglang_omni.models.amphionlive.amphion_ws` manually.
+`sgl-omni serve --enable-realtime` exposes `/v1/realtime` only and does not auto-mount `/ws/amphionlive`. For clients using AmphionLive's native `livecode.pcm.v1` protocol (such as the [AmphionLive coding-agent harness](https://github.com/AmphionTeam/AmphionLive)), wire `mount_amphion_ws(app, client=client, pipeline_config=pipeline_config)` or `create_amphion_ws_app(client=client, pipeline_config=pipeline_config)` from `sglang_omni.models.amphionlive.amphion_ws` manually.
 
 ## Common options
 

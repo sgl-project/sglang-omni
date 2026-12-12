@@ -529,11 +529,9 @@ class PerceptionHooks(BatchedSessionHooks):
         encoder_prime_frames: int,
         user_frame_lag: int,
         num_lookahead_tokens: int,
-        idle_pause: bool,
         enable_cuda_graph: bool,
         use_silero_vad: bool,
     ) -> None:
-        """Accept the pipeline idle_pause setting; the Thinker owns pause decisions."""
         self.encoder: NemotronAsrStreamingEncoder = encoder.eval()
         self.mel_extractor: StreamingMelExtractor = mel_extractor
         self.device: torch.device = next(encoder.parameters()).device
@@ -1047,7 +1045,6 @@ def create_perception_scheduler(
     device: str | None = None,
     gpu_id: int | None = None,
     max_open_sessions: int = 8,
-    idle_pause: bool = False,
     enable_cuda_graph: bool = True,
     use_silero_vad: bool = True,
 ) -> SessionScheduler:
@@ -1079,7 +1076,6 @@ def create_perception_scheduler(
         encoder_prime_frames=spec.encoder_prime_frames,
         user_frame_lag=spec.user_frame_lag,
         num_lookahead_tokens=spec.num_lookahead_tokens,
-        idle_pause=idle_pause,
         enable_cuda_graph=enable_cuda_graph,
         use_silero_vad=use_silero_vad,
     )

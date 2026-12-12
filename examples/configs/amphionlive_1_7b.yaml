@@ -26,4 +26,4 @@ stages:
       enable_torch_compile: false
   talker:
     gpu: 0
-    gpu_memory_fraction: 0.25
+    gpu_memory_fraction: 0.50

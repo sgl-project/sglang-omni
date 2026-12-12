@@ -188,7 +188,6 @@ class AmphionLivePipelineConfig(PipelineConfig):
         if stage_name == PERCEPTION_STAGE:
             return {
                 "max_open_sessions": self.max_sessions,
-                "idle_pause": self.idle_pause,
                 "enable_cuda_graph": self.enable_cuda_graph,
             }
         elif stage_name == THINKER_STAGE:

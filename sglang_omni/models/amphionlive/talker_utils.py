@@ -229,15 +229,6 @@ def resolve_amphionlive_talker_assets(
     return talker_dir, voices_dir, manifest_path, paths
 
 
-def resolve_amphionlive_talker_dir(
-    model_path: str | Path,
-) -> tuple[Path, Path | None, Path | None]:
-    talker_dir, voices_dir, manifest_path, _ = resolve_amphionlive_talker_assets(
-        model_path
-    )
-    return talker_dir, voices_dir, manifest_path
-
-
 def resolve_voice_path(voice_name_or_path: str, voices_dir: Path | None) -> Path:
     direct_path = Path(voice_name_or_path)
     if direct_path.is_file():

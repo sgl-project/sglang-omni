@@ -809,7 +809,7 @@ class DuplexHeads(nn.Module):
         encoder_frames: torch.Tensor,
         *,
         audio_histories: list[torch.Tensor | None],
-        is_text_frame: torch.Tensor,
+        text_frames: list[bool],
         readouts: list[YieldReadoutMode],
         null_logit_penalties: list[float],
     ) -> BatchedYieldReadoutResult:
@@ -823,7 +823,7 @@ class DuplexHeads(nn.Module):
         batch_size = int(hidden_states.shape[0])
         if (
             int(encoder_frames.shape[0]) != batch_size
-            or int(is_text_frame.shape[0]) != batch_size
+            or len(text_frames) != batch_size
             or len(audio_histories) != batch_size
             or len(readouts) != batch_size
             or len(null_logit_penalties) != batch_size
@@ -862,7 +862,7 @@ class DuplexHeads(nn.Module):
                 hidden_states.unsqueeze(1), audio_context, squeeze_dims=0
             ).squeeze(1)
             any_non_real = any(mode != "real" for mode in readouts)
-            if not any_non_real or not bool(is_text_frame.any()):
+            if not any_non_real or not any(text_frames):
                 return BatchedYieldReadoutResult(
                     selected_logits=real_logits,
                     audio_histories=list(updated_histories),
@@ -871,7 +871,8 @@ class DuplexHeads(nn.Module):
                 )
             else:
                 null_hidden_states = self.apply_null_hidden(
-                    hidden_states, is_text_frame.reshape(real_logits.shape)
+                    hidden_states,
+                    torch.tensor(text_frames, device=hidden_states.device),
                 )
                 null_logits = self.score_legacy_and_residual(
                     null_hidden_states.unsqueeze(1), audio_context, squeeze_dims=0
@@ -879,30 +880,36 @@ class DuplexHeads(nn.Module):
                 if all(mode == "null" for mode in readouts):
                     selected_logits = null_logits
                 else:
-                    penalty_tensor = torch.tensor(
-                        validated_penalties,
-                        dtype=torch.float32,
-                        device=real_logits.device,
-                    )
-                    either_logits = torch.maximum(
-                        real_logits.float(),
-                        null_logits.float() - penalty_tensor,
-                    )
-                    mode_real_mask = torch.tensor(
-                        [mode == "real" for mode in readouts],
-                        dtype=torch.bool,
-                        device=real_logits.device,
-                    )
-                    mode_null_mask = torch.tensor(
-                        [mode == "null" for mode in readouts],
-                        dtype=torch.bool,
-                        device=real_logits.device,
-                    )
-                    selected_logits = torch.where(
-                        mode_real_mask,
-                        real_logits.float(),
-                        torch.where(mode_null_mask, null_logits.float(), either_logits),
-                    )
+                    penalized_logits = null_logits.float()
+                    if any(validated_penalties):
+                        penalized_logits = penalized_logits - torch.tensor(
+                            validated_penalties,
+                            dtype=torch.float32,
+                            device=real_logits.device,
+                        )
+                    else:
+                        pass
+                    either_logits = torch.maximum(real_logits.float(), penalized_logits)
+                    if all(mode == "either" for mode in readouts):
+                        selected_logits = either_logits
+                    else:
+                        mode_real_mask = torch.tensor(
+                            [mode == "real" for mode in readouts],
+                            dtype=torch.bool,
+                            device=real_logits.device,
+                        )
+                        mode_null_mask = torch.tensor(
+                            [mode == "null" for mode in readouts],
+                            dtype=torch.bool,
+                            device=real_logits.device,
+                        )
+                        selected_logits = torch.where(
+                            mode_real_mask,
+                            real_logits.float(),
+                            torch.where(
+                                mode_null_mask, null_logits.float(), either_logits
+                            ),
+                        )
                 return BatchedYieldReadoutResult(
                     selected_logits=selected_logits,
                     audio_histories=list(updated_histories),

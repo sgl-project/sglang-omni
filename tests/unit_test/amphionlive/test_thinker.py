@@ -292,7 +292,7 @@ def test_causal_audio_yield_head_incremental_and_state_aware_readout() -> None:
                 hidden_states[:, frame_index].expand(3, -1),
                 encoder_frames[:, frame_index].expand(3, -1),
                 audio_histories=histories,
-                is_text_frame=is_text[:, frame_index].expand(3),
+                text_frames=is_text[:, frame_index].expand(3).tolist(),
                 readouts=["real", "null", "either"],
                 null_logit_penalties=[0.0, 0.0, 0.5],
             )
@@ -848,7 +848,7 @@ def test_batched_fusion_and_yield_match_sequential_across_mixed_histories(
         ]
         hidden_states = torch.randn(4, 32)
         encoder_frames = torch.randn(4, 16)
-        is_text_frame = torch.tensor([False, True, True, True])
+        text_frames = [False, True, True, True]
         readouts: list[YieldReadoutMode] = ["real", "null", "either", "null"]
         penalties = [0.0, 0.0, 0.4, 0.0]
 
@@ -856,7 +856,7 @@ def test_batched_fusion_and_yield_match_sequential_across_mixed_histories(
             hidden_states,
             encoder_frames,
             audio_histories=yield_histories,
-            is_text_frame=is_text_frame,
+            text_frames=text_frames,
             readouts=readouts,
             null_logit_penalties=penalties,
         )
@@ -866,7 +866,7 @@ def test_batched_fusion_and_yield_match_sequential_across_mixed_histories(
                 hidden_states[row_index],
                 encoder_frames[row_index],
                 yield_histories[row_index],
-                bool(is_text_frame[row_index]),
+                text_frames[row_index],
                 readouts[row_index],
                 penalties[row_index],
             )
@@ -890,7 +890,7 @@ def test_batched_fusion_and_yield_match_sequential_across_mixed_histories(
             hidden_states,
             perturbed_encoders,
             audio_histories=yield_histories,
-            is_text_frame=is_text_frame,
+            text_frames=text_frames,
             readouts=readouts,
             null_logit_penalties=penalties,
         )
@@ -1891,7 +1891,7 @@ def run_pytorch_reference_session(
                 hidden.unsqueeze(0),
                 frames[frame_index : frame_index + 1].to("cuda"),
                 audio_histories=[yield_history],
-                is_text_frame=torch.tensor([not is_closed], device="cuda"),
+                text_frames=[not is_closed],
                 readouts=[spec.decode_preset.yield_readout],
                 null_logit_penalties=[0.0],
             )
@@ -2186,6 +2186,7 @@ def test_gpu_thinker_parity_and_session_isolation(
 def test_create_thinker_scheduler_forwards_device_to_builder(
     monkeypatch: pytest.MonkeyPatch, device: str, gpu_id: int | None
 ) -> None:
+    monkeypatch.setattr("sglang_omni.platforms.current_platform", Mock(device_type="cuda"))
     load_spec = Mock(return_value=make_test_spec())
     build_scheduler = Mock(return_value=Mock(spec=OmniScheduler))
     monkeypatch.setattr(AmphionLiveSpec, "from_model_dir", load_spec)
