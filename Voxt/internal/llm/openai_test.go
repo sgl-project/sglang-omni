@@ -451,4 +451,45 @@ func TestOpenAIRelaxReasoningEffort(t *testing.T) {
 	if rs[1].Body["reasoning_effort"] != nil {
 		t.Fatalf("retry kept reasoning_effort: %+v", rs[1].Body)
 	}
+	if resp.Effort != "" {
+		t.Errorf("Effort %q, want none: the retry sent none", resp.Effort)
+	}
+}
+
+// TestOpenAIEffortOff: a preset that turns thinking off without
+// reasoning_effort (DeepSeek's thinking disabled) reports "off", not an
+// empty effort that reads as the model's default.
+func TestOpenAIEffortOff(t *testing.T) {
+	f := newFakeServer(t, jsonReply(200, oaText("ok")))
+	p, err := ProviderConfig{ID: Custom, BaseURL: f.srv.URL + "/v1", Model: "m"}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ExtraBody = map[string]any{"thinking": map[string]any{"type": "disabled"}}
+	c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, Thinking: &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := f.requests()[0].Body; body["reasoning_effort"] != nil || body["thinking"] == nil || resp.Effort != "off" {
+		t.Errorf("sent %v, Effort %q", body, resp.Effort)
+	}
+}
+
+// TestOpenAIEffortSent: the response names the reasoning_effort that went
+// out, the preset's "none" where it caps the request's "low".
+func TestOpenAIEffortSent(t *testing.T) {
+	f := newFakeServer(t, jsonReply(200, oaText("ok")))
+	p, err := ProviderConfig{ID: Custom, BaseURL: f.srv.URL + "/v1", Model: "m", Generation: Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "none"}}}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, Thinking: &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.requests()[0].Body["reasoning_effort"]; got != "none" || resp.Effort != "none" {
+		t.Errorf("sent %v, Effort %q", got, resp.Effort)
+	}
 }
