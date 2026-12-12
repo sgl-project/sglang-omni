@@ -1092,6 +1092,33 @@ Unlike the CUDA path, a fixed `seed` is not bit-exact on XPU. The fp32 GEMMs who
 
 **Expected result:** Play `out.wav` to hear the input text in the reference voice.
 
+### MOSS-TTS (text-to-speech, single XPU)
+
+On a 24 GB card, use the [24 GB configuration](../../examples/configs/moss_tts_24gb.yaml) with one codec streaming slot; the default 32 slots preallocate about 5 GB and the first streaming request runs out of device memory.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path OpenMOSS-Team/MOSS-TTS-v1.5 \
+  --config examples/configs/moss_tts_24gb.yaml \
+  --vocoder.factory.stream_slots 1 \
+  --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"OpenMOSS-Team/MOSS-TTS-v1.5","voice":"default",
+       "input":"SGLang-Omni is a great project!","seed":42}' -o out.wav
+```
+
+See the [MOSS-TTS cookbook](../cookbook/moss_tts.md) for voice cloning and streaming.
+
+**Expected result:** Play `out.wav` to hear the input.
+
 ### Qwen3-Omni (30B-A3B MoE, multi-XPU tensor parallel)
 
 The 30B MoE does not fit one 24 GB card; shard the thinker across GPUs with tensor parallelism.

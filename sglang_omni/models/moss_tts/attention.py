@@ -18,6 +18,7 @@ from sglang.kernels.ops.attention.flash_attention_v4 import (
     is_flash_attention_v4_available,
 )
 from torch import nn
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from sglang_omni.models.moss_tts.vocoder_kernels import (
     apply_exact_interleaved_rope_inplace,
@@ -43,6 +44,22 @@ _SUPPORTED_ATTENTION_BACKENDS: frozenset[str] = frozenset(
         SDPA_ATTENTION_BACKEND,
     }
 )
+
+
+@contextmanager
+def streaming_sdpa_backends(device: torch.device):
+    """Pin streaming SDPA to backends that are correct on the device.
+
+    On XPU (torch 2.14) the default BF16/FP16 SDPA kernel returns NaN for
+    head_dim=64 with 16 queries over >=96 keys, which is exactly a 16-frame
+    streaming chunk against the codec's KV window.
+    """
+
+    if device.type == "xpu":
+        with sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]):
+            yield
+    else:
+        yield
 
 
 def validate_attention_backend(attention_backend: str) -> str:
@@ -1067,18 +1084,21 @@ class MossAudioTokenizerAttention(MossAudioTokenizerStreamingModule):
 
     @staticmethod
     def get_backend_dtype(x: torch.Tensor) -> torch.dtype:
+        # Streaming KV caches must use the dtype autocast produces for K/V on
+        # the input's device (BF16 on CUDA/XPU), not the FP32 decoder input.
         backend_dtype = x.dtype
-        if x.device.type != "cuda":
+        device_type = x.device.type
+        if device_type not in ("cuda", "xpu"):
             return backend_dtype
         else:
             pass
         try:
-            autocast_enabled = torch.is_autocast_enabled("cuda")
+            autocast_enabled = torch.is_autocast_enabled(device_type)
         except TypeError:
             autocast_enabled = torch.is_autocast_enabled()
         if autocast_enabled:
             try:
-                backend_dtype = torch.get_autocast_dtype("cuda")
+                backend_dtype = torch.get_autocast_dtype(device_type)
             except TypeError:
                 backend_dtype = torch.get_autocast_gpu_dtype()
         else:
@@ -1608,9 +1628,10 @@ class MossAudioTokenizerAttention(MossAudioTokenizerStreamingModule):
             attention_mask &= delta < self.context
         else:
             pass
-        output = F.scaled_dot_product_attention(
-            q, all_k, all_v, attn_mask=attention_mask[:, None, :, :], dropout_p=0.0
-        )
+        with streaming_sdpa_backends(q.device):
+            output = F.scaled_dot_product_attention(
+                q, all_k, all_v, attn_mask=attention_mask[:, None, :, :], dropout_p=0.0
+            )
         return output.transpose(1, 2).reshape(
             query_positions.shape[0], query_positions.shape[1], self.embed_dim
         )
