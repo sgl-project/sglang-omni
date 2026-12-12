@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -84,6 +86,7 @@ func (c *Calls) Call(id, method string, params []byte) (out []byte) {
 	defer done()
 	defer func() {
 		if rec := recover(); rec != nil {
+			log.Printf("voxtcore: recovered panic in %s: %v\n%s", method, rec, debug.Stack())
 			out, _ = json.Marshal(reply{Error: &Error{
 				Code:    CodeInternal,
 				Message: fmt.Sprintf("internal error: %v", rec),

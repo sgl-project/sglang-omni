@@ -196,14 +196,21 @@ import Testing
         let loaded = store.load()
         #expect(loaded.languageModel.preset == AppSettings().languageModel.preset)
 
-        // Attempting to save defaults after a non-ENOENT read error MUST NOT clobber settings.json.
-        try store.save(AppSettings())
+        // Attempting to save after a non-ENOENT read error MUST throw AND leave settings.json untouched.
+        #expect(throws: Error.self) {
+            try store.save(AppSettings())
+        }
 
-        // Restore permissions and confirm original user settings are still intact.
+        // Restore permissions: original settings remain intact, and subsequent saves succeed.
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
         let recovered = store.load()
         #expect(recovered.languageModel.preset == "anthropic")
         #expect(recovered.languageModel.model == "claude-test")
+
+        var updated = recovered
+        updated.languageModel.model = "claude-updated"
+        try store.save(updated)
+        #expect(store.load().languageModel.model == "claude-updated")
     }
 
     @Test func appleSpeechLocaleFallbackHandlesUnsupportedLanguageRegionPairs() {
@@ -254,16 +261,93 @@ import Testing
         for i in (42 * rate)..<(42 * rate + rate / 2) { samples[i] = 0.001 }
         for i in (85 * rate)..<(85 * rate + rate / 2) { samples[i] = 0.001 }
 
-        let chunks = AppleSpeechEngine.splitChunks(Recording(samples: samples))
+        let longRecording = Recording(samples: samples)
+        // On-device recognition runs uncut to preserve word boundaries and punctuation.
+        #expect(AppleSpeechEngine.chunks(for: longRecording, requireOffline: true).count == 1)
+
+        // Server-assisted recognition splits >45s recordings at quiet pauses without sample loss.
+        let chunks = AppleSpeechEngine.chunks(for: longRecording, requireOffline: false)
         #expect(chunks.count == 3)
         #expect(chunks.allSatisfy { $0.duration <= AppleSpeechEngine.maxChunkSeconds + 0.01 })
         #expect(chunks.map(\.samples.count).reduce(0, +) == samples.count)
         #expect(chunks[0].duration >= 41.9 && chunks[0].duration <= 42.6)
 
         let short = Recording(samples: Array(repeating: 0.2, count: 10 * rate))
-        #expect(AppleSpeechEngine.splitChunks(short).count == 1)
+        #expect(AppleSpeechEngine.chunks(for: short, requireOffline: false).count == 1)
         #expect(AppleSpeechEngine.joinTranscriptParts(["第一段。", "第二段。"], language: "zh") == "第一段。第二段。")
         #expect(AppleSpeechEngine.joinTranscriptParts(["First part.", "Second part."], language: "en") == "First part. Second part.")
+    }
+
+    @Test @MainActor func keyboardNeverReturnsAfterDisappearCancelsAndKeepsTake() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-disappear-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let channel = DictationChannel(directory: dir, name: "voxt.disappear.\(UUID().uuidString)")
+        let takes = TakeStore(directory: dir.appendingPathComponent("Takes", isDirectory: true))
+        let recorder = FakeRecorder()
+        let speech = FakeSpeech("kept")
+        let session = VoiceSession(
+            environment: Self.makeEnv(recorder: recorder, speech: speech, takes: takes),
+            settings: { AppSettings() }
+        )
+        let host = DictationHost(channel: channel, session: session, microphone: recorder, microphoneAllowed: { true }, describe: { "\($0)" })
+        host.beat = .milliseconds(15)
+        await host.activate()
+        defer { host.end() }
+
+        let input = FakeTextInput()
+        let keyboard = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        keyboard.disappearGrace = .milliseconds(50)
+        keyboard.appear()
+        keyboard.press()
+        host.handleCommand()
+        for _ in 0..<25 where session.state != .recording {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(session.state == .recording)
+
+        // User dismisses the keyboard and never comes back.
+        keyboard.disappear()
+        // Recording remains alive briefly for quick dismiss/re-open...
+        #expect(session.state == .recording)
+        // ...then auto-cancels after disappearGrace and keeps the audio take in History.
+        for _ in 0..<40 where session.state == .recording {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(session.state == .idle)
+        #expect(takes.takes().count == 1)
+        #expect(takes.takes().first?.status == .cancelled)
+    }
+
+    @Test @MainActor func hostMaxRecordingDurationCancelsOrphanedRecording() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-maxdur-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let channel = DictationChannel(directory: dir, name: "voxt.maxdur.\(UUID().uuidString)")
+        let takes = TakeStore(directory: dir.appendingPathComponent("Takes", isDirectory: true))
+        let recorder = FakeRecorder()
+        let speech = FakeSpeech("orphan")
+        let session = VoiceSession(
+            environment: Self.makeEnv(recorder: recorder, speech: speech, takes: takes),
+            settings: { AppSettings() }
+        )
+        let host = DictationHost(channel: channel, session: session, microphone: recorder, microphoneAllowed: { true }, describe: { "\($0)" })
+        host.beat = .milliseconds(15)
+        host.maxRecordingDuration = .milliseconds(45)
+        await host.activate()
+        defer { host.end() }
+
+        try channel.send(DictationCommand(id: 1, action: .start, feature: .transcribe))
+        host.handleCommand()
+        for _ in 0..<25 where session.state != .recording {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(session.state == .recording)
+
+        // Even if the keyboard extension was killed and never sends .cancel, host bounds recording duration.
+        for _ in 0..<40 where session.state == .recording {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(session.state == .idle)
+        #expect(takes.takes().first?.status == .cancelled)
     }
 }
 

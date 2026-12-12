@@ -46,12 +46,16 @@ public struct AppleSpeechEngine: SpeechEngine {
         }
     }
 
-    /// Maximum duration (seconds) passed to a single `SFSpeechURLRecognitionRequest`.
-    /// Apple's recognizer silently truncates or times out around 60 s; splitting longer
-    /// recordings near quiet pauses preserves full long-form voice notes and meetings.
+    /// Maximum duration (seconds) passed to a single server-backed `SFSpeechURLRecognitionRequest`.
+    /// Apple documents a ~60 s limit for server speech requests (`requiresOnDeviceRecognition == false`);
+    /// on-device recognition runs uncut to preserve word boundaries and punctuation.
     static let maxChunkSeconds: Double = 45
     /// Search window (seconds) before the chunk limit to look for a low-energy pause.
     static let silenceSearchSeconds: Double = 6
+
+    static func chunks(for recording: Recording, requireOffline: Bool) -> [Recording] {
+        requireOffline ? [recording] : splitChunks(recording)
+    }
 
     public func transcribe(_ input: SpeechInput) async throws -> String {
         // The first session asks; a refusal is the user's to undo in Settings.
@@ -69,7 +73,7 @@ public struct AppleSpeechEngine: SpeechEngine {
         if requireOffline && !recognizer.supportsOnDeviceRecognition {
             throw SpeechError.notOffline(locale.identifier)
         }
-        let chunks = Self.splitChunks(input.recording)
+        let chunks = Self.chunks(for: input.recording, requireOffline: requireOffline)
         var parts: [String] = []
         for chunk in chunks {
             try Task.checkCancellation()

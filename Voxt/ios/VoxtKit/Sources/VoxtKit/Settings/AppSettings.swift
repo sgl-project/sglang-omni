@@ -169,8 +169,8 @@ public final class SettingsStore: @unchecked Sendable {
     private let url: URL
     private let lock = NSLock()
     /// True if `load()` hit a non-ENOENT read error (e.g. Data Protection locked
-    /// on a background wake), preventing `save(_:)` from overwriting user settings
-    /// with blank defaults until a load succeeds or the user explicitly saves.
+    /// on a background wake). While set, `save(_:)` re-checks readability before
+    /// writing and throws if the existing file is still unreadable.
     private var readFailed = false
 
     public init(directory: URL) {
@@ -231,11 +231,18 @@ public final class SettingsStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if readFailed {
-            // Do not overwrite an unreadable existing settings.json with defaults.
-            if FileManager.default.fileExists(atPath: url.path) {
-                return
+            // Re-verify readability before writing so we neither clobber an unreadable
+            // settings.json with defaults nor silently drop user edits.
+            do {
+                _ = try Data(contentsOf: url)
+                readFailed = false
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                readFailed = false
+            } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+                readFailed = false
+            } catch {
+                throw error
             }
-            readFailed = false
         }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()

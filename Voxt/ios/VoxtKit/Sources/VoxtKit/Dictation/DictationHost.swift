@@ -29,6 +29,10 @@ public final class DictationHost: ObservableObject {
     private let beatLife: TimeInterval = 6
     var idleTimeout: Duration = .seconds(300)
     var resultRetention: Duration = .seconds(15)
+    /// Hard upper bound on a single background keyboard recording so the host
+    /// microphone cannot stay hot indefinitely if the keyboard extension is killed
+    /// by iOS while dismissed.
+    var maxRecordingDuration: Duration = .seconds(600)
 
     private var state: DictationState
     private var lastCommand: Int
@@ -306,9 +310,11 @@ public final class DictationHost: ObservableObject {
         let beat = self.beat
         let idleTimeout = self.idleTimeout
         let resultRetention = self.resultRetention
+        let maxRecordingDuration = self.maxRecordingDuration
         heartbeat = Task { [weak self] in
             let clock = ContinuousClock()
             var idleSince = clock.now
+            var recordingSince: ContinuousClock.Instant?
             var seenCommand = self?.lastCommand ?? 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: beat)
@@ -317,6 +323,16 @@ public final class DictationHost: ObservableObject {
                 // notification can never leave the keyboard stuck in Transcribing.
                 self.handleCommand()
                 guard self.active else { return }
+                if self.session.state == .recording {
+                    let startedAt = recordingSince ?? clock.now
+                    recordingSince = startedAt
+                    if startedAt.duration(to: clock.now) >= maxRecordingDuration {
+                        recordingSince = nil
+                        self.session.cancel()
+                    }
+                } else {
+                    recordingSince = nil
+                }
                 if self.session.isBusy || self.lastCommand != seenCommand {
                     idleSince = clock.now
                     seenCommand = self.lastCommand

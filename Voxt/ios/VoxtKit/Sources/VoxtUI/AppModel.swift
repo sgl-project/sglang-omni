@@ -91,6 +91,7 @@ public final class AppModel: ObservableObject {
     public static func live() -> AppModel {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Voxt", isDirectory: true)
+        #if DEBUG
         if let testAudioPath = ProcessInfo.processInfo.environment["VOXT_TEST_AUDIO_FILE"], !testAudioPath.isEmpty {
             return AppModel(
                 core: VoxtCore(),
@@ -101,6 +102,7 @@ public final class AppModel: ObservableObject {
                 microphoneAllowed: { true }
             )
         }
+        #endif
         return AppModel(core: VoxtCore(), keys: KeychainStore(), recorder: MicRecorder(), directory: support,
                         channel: DictationChannel.shared(), microphoneAllowed: { await MicRecorder.requestPermission() })
     }
