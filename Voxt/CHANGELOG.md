@@ -2,6 +2,16 @@
 
 All notable changes to Voxt. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Each version's section is its release notes: English first, then the same in Chinese under `### 中文`, with `####` headings below it (docs/release.md §2.1).
 
+## [Unreleased]
+
+### Fixed
+- **Long recordings without speech** (#4695): streaming dictation no longer inserts text when the silence timeout passes without detecting any speech.
+
+### 中文
+
+#### 修复
+- **长时间录音未检测到语音**（#4695）：流式转录在静音超时后，如果始终没有检测到语音，就不会插入文字。
+
 ## [2.2.0] - 2026-12-09
 
 ### Added
