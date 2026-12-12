@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use SGLang Omni in your research, please cite it as below."
+title: "SGLang Omni"
+type: software
+authors:
+  - name: "SGLang-Omni Team"
+repository-code: "https://github.com/sgl-project/sglang-omni"
+url: "https://www.sglang.io/blog/spg-topology"
+license: Apache-2.0
+preferred-citation:
+  type: blog
+  title: "SGLang Omni: High-Performance Multi-Stage Pipeline Framework for Omni Models"
+  authors:
+    - name: "SGLang-Omni Team"
+  year: 2026
+  month: 10
+  url: "https://www.sglang.io/blog/spg-topology"
+  repository-code: "https://github.com/sgl-project/sglang-omni"

@@ -14,6 +14,10 @@
 "Snippets" = "片段";
 "Your transcripts appear here." = "你的转录稿会显示在这里。";
 "History" = "历史";
+"Not sent" = "未发送";
+"Retry" = "重试";
+"Cancelled" = "已取消";
+"Interrupted" = "已中断";
 "Clear" = "清空";
 "Delete the whole history?" = "删除全部历史？";
 "Delete all" = "全部删除";
@@ -38,6 +42,7 @@
 "Translate" = "翻译";
 "Rewrite" = "改写";
 "Languages" = "语言";
+"App language" = "界面语言";
 "Main language" = "主要语言";
 "Other languages I speak" = "我说的其他语言";
 "With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain." = "开启“仅在这台 iPhone 上”时，语音只在本机识别；关闭后可能经由 Apple 服务器协助识别，选择远程语音识别模型则发送给对应服务。文本只发送给你设置的语言模型；API 密钥保存在这台 iPhone 的钥匙串中。";
@@ -62,7 +67,7 @@
 "Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead. Voxt's own speech models on the iPhone come in a later version." = "使用 Apple 的语音识别。打开“仅在这台 iPhone 上”后，音频不会离开设备；iPhone 无法离线识别的语言会直接失败。Voxt 自己的设备端语音识别模型将在后续版本提供。";
 "Address, default https://api.openai.com/v1" = "地址，默认 https://api.openai.com/v1";
 "Model, default gpt-4o-mini-transcribe" = "模型，默认 gpt-4o-mini-transcribe";
-"Any OpenAI-compatible transcription API. The recording goes only to this service." = "任何兼容 OpenAI 的转录 API。录音只发送给这个服务。";
+"App ID (optional)" = "应用 ID（可不填）";
 "Clean up speech" = "整理语音";
 "Lists and paragraphs" = "列表和分段";
 "The language model removes fillers and false starts and fixes punctuation, without changing what you said." = "语言模型会去掉口头禅和说错重来的部分并修正标点，不改变你说的内容。";
@@ -71,6 +76,7 @@
 "Added to Voxt's rules for this feature, for example \"Write numbers as digits\"." = "附加在 Voxt 对这个功能的规则之后，例如“数字用阿拉伯数字书写”。";
 "Same as this iPhone" = "与这台 iPhone 相同";
 "Voxt cannot use the microphone. Allow it in Settings → Privacy → Microphone." = "Voxt 无法使用麦克风。请在“设置 → 隐私 → 麦克风”中允许。";
+"Another recording is already in progress." = "已有另一段录音正在进行。";
 "Speech recognition is not allowed. Allow it in Settings → Privacy → Speech Recognition." = "语音识别未获允许。请在“设置 → 隐私 → 语音识别”中允许。";
 "No speech was heard." = "没有听到语音。";
 "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "这台 iPhone 无法离线识别 %@。请关闭“仅在这台 iPhone 上”，或选择远程语音识别模型。";
@@ -103,3 +109,14 @@
 "Stop recording" = "停止录音";
 "Start recording" = "开始录音";
 "Kept as recognised: %@" = "已按识别结果保留：%@";
+"Keyboard" = "键盘";
+"Voxt keyboard" = "Voxt 键盘";
+"Turn off" = "关闭";
+"Open Settings" = "打开设置";
+"Speak in any app: the Voxt keyboard types what you say, cleaned up or translated by your language model, like the Voice screen." = "在任何 App 里说话：Voxt 键盘会把你说的话输入进去，并像“语音”页一样由你的语言模型整理或翻译。";
+"1. In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere)." = "1. 在“设置 → 通用 → 键盘 → 键盘”中添加 Voxt，并打开“完全访问”（键盘靠它连上本 App，不会把内容发到别处）。";
+"The Voxt keyboard is ready in every app: Voxt keeps the microphone on until you turn it off or after 5 minutes without use." = "Voxt 键盘已在所有 App 中可用：Voxt 会保持麦克风开启，直到你关闭或连续 5 分钟未使用。";
+"2. Open Voxt once. It keeps the microphone ready in the background (the microphone indicator shows), so the keyboard then works in any app without coming back here." = "2. 打开一次 Voxt。它会在后台保持麦克风就绪（状态栏会显示麦克风指示），之后在任何 App 里都能直接用键盘，不用再回到这里。";
+"3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. 点“关闭”即可结束。如果 iOS 关掉了 Voxt（重启手机或你手动关闭），再打开一次 Voxt 即可。";
+"Ready when Voxt opens" = "打开 Voxt 时就绪";
+"Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "关闭后：第一次点键盘上的麦克风时，会打开 Voxt 来开启麦克风。";

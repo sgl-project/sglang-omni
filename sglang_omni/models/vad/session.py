@@ -10,7 +10,11 @@ from typing import Protocol
 from sglang_omni.audio.vad import StreamingVAD, VADConfig, VADEvent
 from sglang_omni.models.vad.node import TURN_DETECTION_FIELDS
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_METADATA_KEY,
+    SessionIdentity,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -20,6 +24,7 @@ from sglang_omni.proto.streams import (
     SEMANTIC_VAD,
     SESSION_CONTROL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     control_type,
@@ -95,8 +100,18 @@ def boundary_chunk(started: bool, t_ms: float) -> TimedChunk:
 @dataclass(kw_only=True)
 class DetectorSession:
     detector: SpeechDetector
+    tentative_barge_in: bool = False
     is_enabled: bool = True
     origin_ms: float | None = None
+    speech_id: int = 0
+
+    def speech_started_chunk(self, t_ms: float) -> TimedChunk:
+        chunk = boundary_chunk(True, t_ms)
+        if self.tentative_barge_in:
+            self.speech_id += 1
+            return replace(chunk, payload={**chunk.payload, SPEECH_ID: self.speech_id})
+        else:
+            return chunk
 
     @property
     def completed_frame_end_ms(self) -> float | None:
@@ -203,6 +218,9 @@ class VADHooks(SessionHooks):
         config = turn_detection_config(self.config, request.params)
         self.sessions[session_identity] = DetectorSession(
             detector=self.new_detector(config),
+            tentative_barge_in=(
+                request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY) is not None
+            ),
             is_enabled=not (
                 "turn_detection" in request.params
                 and request.params["turn_detection"] is None
@@ -219,7 +237,10 @@ class VADHooks(SessionHooks):
         chunk_control_type = control_type(chunk)
         if chunk.modality == AUDIO:
             for started, boundary_time_ms in session.process_audio(chunk):
-                context.emit(boundary_chunk(started, boundary_time_ms))
+                if started:
+                    context.emit(session.speech_started_chunk(boundary_time_ms))
+                else:
+                    context.emit(boundary_chunk(False, boundary_time_ms))
         elif chunk_control_type == COMMIT:
             session.reset()
         elif chunk_control_type == CONFIGURE:

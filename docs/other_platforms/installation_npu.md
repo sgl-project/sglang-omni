@@ -316,6 +316,23 @@ On NPU the reference audio for voice cloning is decoded through the soundfile
 fallback because torchcodec is not usable in NPU images. Validated on Ascend
 910 / CANN 9.1.0 / torch 2.10 / torch_npu 2.10.0.post6 / SGLang 0.5.22.
 
+For [native full-duplex sessions](../cookbook/minicpm_o.md#full-duplex) on Ascend 910C, the eager speech vocoder can use queue level 2 to reduce host dispatch overhead. The recipe was validated with four concurrent sessions, FP32 Speech and five Flow steps on CANN 9.1.0 and torch_npu 2.10.0.post6.
+
+Stage environment settings are defaults: an existing value in the launching shell takes precedence. Leave the three queue variables unset in the shell (including any `TASK_QUEUE_ENABLE=1` exported for another model). The following command clears them for this launch and scopes level 2 to the Speech worker, keeping the Thinker and Talker NPU decode graphs on their graph-compatible settings.
+
+```bash
+env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
+  sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 \
+    --variant session --enable-realtime --port 8000 \
+    --speech.dtype float32 --speech.n_timesteps 5 \
+    --speech.enable_chunk_cuda_graph false \
+    --speech.env.PER_STREAM_QUEUE 1 \
+    --speech.env.TASK_QUEUE_ENABLE 2 \
+    --speech.env.ASCEND_LAUNCH_BLOCKING 0
+```
+
+Do not export queue level 2 globally. To compare against level 1, change only `--speech.env.TASK_QUEUE_ENABLE 2` to `--speech.env.TASK_QUEUE_ENABLE 1`, restart the server, and repeat the same [full-duplex serving sweep](../developer_reference/full_duplex_guide.md#serving-metrics). Check playback metrics and audio quality on your target workload; the C4 result does not establish a benefit at every concurrency or dtype.
+
 ### MiniMax-Music3
 
 See the [MiniMax Music 3 cookbook](../cookbook/minimax_music3.md#ascend-npu) for the Ascend NPU launch command.

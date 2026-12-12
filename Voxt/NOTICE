@@ -76,7 +76,7 @@ Tabler Icons
 
 Insights cards
   The paper behind some of the insights cards
-  (assets/share/paper-grain.jpg) is the fibre pattern of a sheet of
+  (app/assets/share/paper-grain.jpg) is the fibre pattern of a sheet of
   colored paper from the author's own background pictures, given to this
   project under its licence. The "in" and the X on the cards' Share to
   LinkedIn and Share to X buttons (internal/icons/share.go) were drawn
