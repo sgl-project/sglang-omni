@@ -5,6 +5,9 @@ import math
 from typing import List, Optional, Tuple, Union
 
 import torch.utils.checkpoint
+from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload import (
+    LayerwiseOffloadableModuleMixin,
+)
 from torch import nn
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.modeling_utils import PreTrainedModel
@@ -216,7 +219,8 @@ def _randn_with_seed(shape, *, device, dtype, seed: int | list[int]) -> torch.Te
     return torch.randn(shape, device=device, dtype=dtype, generator=generator)
 
 
-class NEOChatModel(PreTrainedModel):
+class NEOChatModel(PreTrainedModel, LayerwiseOffloadableModuleMixin):
+    layer_names: list[str] = ["language_model.model.layers"]
     config_class = NEOChatConfig
     main_input_name = "pixel_values"
     base_model_prefix = "language_model"
