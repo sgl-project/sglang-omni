@@ -16,10 +16,14 @@ from sglang_omni.config.schema import (
     PlacementConfig,
     StageConfig,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.device import resolve_device_spec
 from sglang_omni.utils.hf import try_resolve_ming3_dense_tts
 
 PACKAGE = "sglang_omni.models.ming3_tts"
+MAX_SEQUENCE_LENGTH = 4096
+MAX_RUNNING_REQUESTS = 32
+CPU_KV_CACHE_BYTES = 2 * 1024**3
 
 
 def default_stages(dense: bool = False) -> list[StageConfig]:
@@ -43,7 +47,7 @@ def default_stages(dense: bool = False) -> list[StageConfig]:
             gpu=0,
             factory_path=f"{PACKAGE}.stages.create_tts_engine_executor",
             factory=FactoryArgs(
-                max_seq_len=4096,
+                max_seq_len=MAX_SEQUENCE_LENGTH,
                 enable_acoustic_graph=True,
                 enable_fused_flow_head=dense,
                 enable_dense_streaming=dense,
@@ -69,10 +73,13 @@ def default_stages(dense: bool = False) -> list[StageConfig]:
                 enable_async_decode=dense,
             ),
             engine=EngineArgs(
-                mem_fraction_static=0.75,
-                max_running_requests=32,
-                cuda_graph_max_bs=32,
-                disable_cuda_graph=False,
+                mem_fraction_static=None if current_platform.is_cpu() else 0.75,
+                max_running_requests=MAX_RUNNING_REQUESTS,
+                kv_cache_bytes=(
+                    CPU_KV_CACHE_BYTES if current_platform.is_cpu() else None
+                ),
+                cuda_graph_max_bs=MAX_RUNNING_REQUESTS,
+                disable_cuda_graph=current_platform.is_cpu(),
                 enable_torch_compile=False,
             ),
             next="vocoder",
