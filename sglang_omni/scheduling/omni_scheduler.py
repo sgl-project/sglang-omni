@@ -2519,7 +2519,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 return
             else:
                 pass
-            self.apply_prompt_cache_epoch(req)
+            self.apply_prompt_cache_epoch(req, req_data)
             _emit_event(
                 request_id=req_id,
                 stage=None,
@@ -2570,10 +2570,18 @@ class OmniScheduler(Generic[RequestDataT]):
         """Return the rows that must enter the waiting queue together."""
         return (request_data,)
 
-    def apply_prompt_cache_epoch(self, req: Req) -> None:
-        cache_key = getattr(
-            req, "_omni_prompt_cache_key", None
-        )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    def apply_prompt_cache_epoch(
+        self, req: Req, request_data: RequestDataT | SGLangARRequestData | None = None
+    ) -> None:
+        if (
+            isinstance(request_data, SGLangARRequestData)
+            and request_data.prompt_cache_key is not None
+        ):
+            cache_key = request_data.prompt_cache_key
+        else:
+            cache_key = getattr(
+                req, "_omni_prompt_cache_key", None
+            )  # noqa: leading-underscore  # Existing TTS builders still set this attribute.
         if cache_key is not None:
             req.extra_key = f"{cache_key}:weights:{self.prompt_cache_epoch}"
         else:
@@ -2583,7 +2591,7 @@ class OmniScheduler(Generic[RequestDataT]):
         with self.request_admission_lock:
             self.prompt_cache_epoch += 1
             for req in self.waiting_queue:
-                self.apply_prompt_cache_epoch(req)
+                self.apply_prompt_cache_epoch(req, req.omni_data)
 
     @staticmethod
     def normalize_req_token_arrays(req: Req) -> None:

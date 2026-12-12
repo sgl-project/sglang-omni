@@ -43,6 +43,7 @@ from sglang_omni.proto import (
     parse_message,
 )
 from sglang_omni.scheduling import omni_scheduler as scheduler_module
+from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from tests.unit_test.fixtures.pipeline_fakes import (
     FakeRelay,
     FakeScheduler,
@@ -352,7 +353,11 @@ def test_weight_swap_isolates_prompt_cache_when_flush_fails() -> None:
     retracted = SimpleNamespace(
         extra_key=f"{cache_key}:weights:0",
         _omni_prompt_cache_key=cache_key,
+        omni_data=None,
     )
+    typed_key = "voicechat-duplex-talker-prompt"
+    typed = SimpleNamespace(extra_key=f"{typed_key}:weights:0")
+    typed.omni_data = SGLangARRequestData(prompt_cache_key=typed_key)
     scheduler = object.__new__(OmniScheduler)
     scheduler.model_worker = SimpleNamespace(
         update_weights_from_disk=lambda _: (True, "swapped")
@@ -363,7 +368,7 @@ def test_weight_swap_isolates_prompt_cache_when_flush_fails() -> None:
     scheduler.pause_state.pause()
     scheduler.last_pause_mode = "retract"
     scheduler.prompt_cache_epoch = 0
-    scheduler.waiting_queue = [retracted]
+    scheduler.waiting_queue = [retracted, typed]
     scheduler.resolve_pending_async = lambda: None
     scheduler.active_request_ids = lambda: ["req-1"]
     scheduler.flush_cache = lambda: False
@@ -382,6 +387,9 @@ def test_weight_swap_isolates_prompt_cache_when_flush_fails() -> None:
     assert result["data"]["engine_paused"] is True
     assert retracted.extra_key == fresh.extra_key == f"{cache_key}:weights:1"
     assert plain.extra_key == "plain"
+    new_typed = SimpleNamespace(extra_key=None)
+    scheduler.apply_prompt_cache_epoch(new_typed, typed.omni_data)
+    assert typed.extra_key == new_typed.extra_key == f"{typed_key}:weights:1"
 
 
 @pytest.mark.parametrize("failure_mode", ["return", "raise"])
