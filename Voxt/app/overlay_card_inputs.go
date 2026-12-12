@@ -46,7 +46,7 @@ func cardInputChips(context *ui.Context, local sessionOverlayLocal) {
 	})
 }
 
-func cardInputOriginal(context *ui.Context, card *sessionCardViewState, local sessionOverlayLocal, bodyHeight float32) bool {
+func cardInputOriginal(context *ui.Context, card *sessionCardViewState, local sessionOverlayLocal, bodyHeight float32, font string) bool {
 	if card.InputCount == 0 {
 		return false
 	}
@@ -69,7 +69,7 @@ func cardInputOriginal(context *ui.Context, card *sessionCardViewState, local se
 		})
 		if preview.Text != "" {
 			ui.Scroll(context.Key("original-text")).Grow(1).TrackScroll(&local.Card.previewScroll).Children(func() {
-				ui.Text(context, preview.Text).FontSize(layout.CardTextSize).TextColor(ovCardText(context)).Selectable()
+				readingFont(ui.Text(context, preview.Text).FontSize(layout.CardTextSize).TextColor(ovCardText(context)).Selectable(), font)
 			})
 		} else if preview.Image != nil {
 			ui.ScrollBoth(context.Key("original-image")).Grow(1).TrackScroll(&local.Card.previewScroll).Children(func() {

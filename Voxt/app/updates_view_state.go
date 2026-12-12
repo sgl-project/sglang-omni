@@ -74,23 +74,25 @@ type releaseViewStateInput struct {
 	Newer          bool
 	Found          release
 	Err            error
+	ReadingFont    string
 }
 
 type releaseViewState struct {
-	Available bool   `json:"available"`
-	Done      bool   `json:"done"`
-	Newer     bool   `json:"newer"`
-	Title     string `json:"title"`
-	Subtitle  string `json:"subtitle"`
-	ErrorText string `json:"error_text"`
-	Notes     string `json:"notes"`
-	Download  string `json:"download"`
+	Available   bool   `json:"available"`
+	Done        bool   `json:"done"`
+	Newer       bool   `json:"newer"`
+	Title       string `json:"title"`
+	Subtitle    string `json:"subtitle"`
+	ErrorText   string `json:"error_text"`
+	Notes       string `json:"notes"`
+	Download    string `json:"download"`
+	ReadingFont string `json:"reading_font,omitempty"`
 }
 
 func buildReleaseViewState(translator *i18n.Translator, input releaseViewStateInput) releaseViewState {
 	state := releaseViewState{
 		Available: input.Available, Done: input.Done, Newer: input.Newer,
-		Title: translator.T("Checking for updates…"),
+		Title: translator.T("Checking for updates…"), ReadingFont: input.ReadingFont,
 	}
 	switch {
 	case !input.Done:

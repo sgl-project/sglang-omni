@@ -29,7 +29,7 @@ func TestCardRedoKeepsScrollKeyWhenWritingStarts(t *testing.T) {
 	local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
 	card := &sessionCardViewState{ID: "old-card", Blocks: []sessionCardBlock{{Kind: sessionCardBody, Text: "old answer"}}}
 	tester := ui.NewTester(func(context *ui.Context) {
-		cardBody(context, "redo-session", card, 120, layout.AnswerW, false, 1, a, local, nil)
+		cardBody(context, "redo-session", card, 120, layout.AnswerW, false, 1, "", a, local, nil)
 	}, 400, 300)
 	frames(tester)
 	card.Writing = true
@@ -476,7 +476,7 @@ func TestRewriteInputBubbleFitsText(t *testing.T) {
 			card := &sessionCardViewState{Conversation: true, Blocks: []sessionCardBlock{{Kind: sessionCardBubble, User: true, Text: tc.text}}}
 			local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
 			tt := hudTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Background(ui.RGB(30, 31, 36)).Children(func() { cardBlockView(c, "", card, card.Blocks[0], 0, layout.AnswerW, a, local, nil) })
+				ui.Column(c).Fill().Background(ui.RGB(30, 31, 36)).Children(func() { cardBlockView(c, "", card, card.Blocks[0], 0, layout.AnswerW, "", a, local, nil) })
 			}, layout.AnswerW, 500)
 			frames(tt)
 			said, ok := tt.Find(tc.text)

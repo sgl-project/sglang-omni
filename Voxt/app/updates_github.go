@@ -354,6 +354,7 @@ func (a *app) releaseDialogModel() releaseViewState {
 	return buildReleaseViewState(i18n.CurrentTranslator(), releaseViewStateInput{
 		Available: true, RunningVersion: r.version, Done: a.relDone,
 		Newer: a.relNewer, Found: a.relFound, Err: a.relErr,
+		ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
 	})
 }
 

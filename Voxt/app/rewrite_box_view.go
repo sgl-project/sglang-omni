@@ -157,11 +157,11 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 					// The text selected when the shortcut fired: the input, as the
 					// model gets it first.
 					if state.Selection != "" {
-						boxSelectionBlockView(context, state.SelectionBlock, local, actions.removeSelection)
+						boxSelectionBlockView(context, state.SelectionBlock, state.ReadingFont, local, actions.removeSelection)
 					}
 					for index, segment := range state.TextSegments {
 						if segment.Pasted {
-							boxTextBlockView(context, "segment-"+strconv.Itoa(segment.ID), segment, local, func() { actions.removeText(index) })
+							boxTextBlockView(context, "segment-"+strconv.Itoa(segment.ID), segment, state.ReadingFont, local, func() { actions.removeText(index) })
 							continue
 						}
 						if local.segmentText == nil {
@@ -210,7 +210,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			if state.VoiceLine != "" {
 				ui.Row(context).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Icon(context, icons.VoxtTranscribe.Bold).Size(14, 14).TextColor(ovText2(context)).Shrink(0).Label(i18n.T("The spoken instruction"))
-					cardNote(context, state.VoiceLine).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+					readingFont(cardNote(context, state.VoiceLine).Grow(1).MinWidth(0).SingleLine().Ellipsis("…"), state.ReadingFont)
 				})
 			}
 
@@ -320,10 +320,10 @@ func applyBoxPaste(local *rewriteBoxLocalUI, state rewriteBoxViewState) {
 
 func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	key := "box-text-" + strconv.Itoa(index)
-	textArea := ui.TextAreaBase(context.Key(key), text).
+	textArea := readingFont(ui.TextAreaBase(context.Key(key), text).
 		Label(i18n.T("More text for the rewrite")).
 		Placeholder(state.EditorPlaceholder).
-		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText(context))
+		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText(context)), state.ReadingFont)
 	if index == -1 {
 		// The same panel as the selected text above it: a field to type
 		// in, not a loose line of grey text.
@@ -457,7 +457,7 @@ func boxConversation(context *ui.Context, state rewriteBoxViewState, actions rew
 	}).Children(func() {
 		ui.Column(context).Padding(0, layout.CardInset, 0, 0).Children(func() {
 			for index := range count {
-				cardBlockView(context.Key(index), state.CardSessionID, card, sessionCardBlockAt(card, index), index, state.CardWidth, actions.card, overlayLocal, actions.cardMeasured)
+				cardBlockView(context.Key(index), state.CardSessionID, card, sessionCardBlockAt(card, index), index, state.CardWidth, state.ReadingFont, actions.card, overlayLocal, actions.cardMeasured)
 			}
 		})
 	})

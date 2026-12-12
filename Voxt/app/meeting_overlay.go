@@ -38,6 +38,7 @@ type meetingOverlayFaceStyle struct {
 	radius  float32
 	alpha   float32
 	palette string
+	font    string
 	dark    bool // note (luojiaxuan): settings.Overlay.Dark
 }
 
@@ -98,7 +99,7 @@ func meetingOverlayView(
 				meetingOverlayBar(c, state, model, actions, local)
 				meetingOverlayProblem(c, state.ProblemText, !model.ShowExpanded)
 				if model.ShowExpanded {
-					meetingOverlayExpanded(c, state, actions, local)
+					meetingOverlayExpanded(c, state, style.font, actions, local)
 				}
 			}
 			if model.ShowExpanded {
@@ -284,16 +285,16 @@ func meetingOverlayProblem(c *ui.Context, message string, short bool) {
 	})
 }
 
-func meetingOverlayExpanded(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
+func meetingOverlayExpanded(c *ui.Context, state meetingOverlayViewState, font string, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
 	ui.Box(c).Height(1).Shrink(0).Margin(layout.CardRuleTop, 0, 0, 0).Background(ovCardRule(c))
 	if local.menu != meetingMenuNone && state.Live {
 		meetingOverlayMenu(c, state, actions, local)
 	} else {
-		meetingOverlayTranscript(c, state.Rows, local)
+		meetingOverlayTranscript(c, state.Rows, font, local)
 	}
 }
 
-func meetingOverlayTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow, local *meetingOverlayLocalUI) {
+func meetingOverlayTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow, font string, local *meetingOverlayLocalUI) {
 	count := max(len(rows), 1)
 	local.list.FollowEnd = true
 	ui.List(c.Key("mt-live"), &local.list, count).Grow(1).MinHeight(0).Margin(layout.CardRuleGap, 0, 0, 0).Gap(meetingOvRowGap).Padding(0, layout.CardInset, 0, 0).
@@ -307,13 +308,13 @@ func meetingOverlayTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow,
 			ui.Text(c, i18n.T("Listening…")).FontSize(layout.CardTextSize).TextColor(ovText2(c))
 			return
 		}
-		meetingOverlayLine(c, rows[row.Index], row.Index > 0)
+		meetingOverlayLine(c, rows[row.Index], row.Index > 0, font)
 	})
 }
 
 // note (luojiaxuan): meetingOverlayLine is one caption: the speaker's name in a column of its
 // own on a turn's first line, a rule down the turn, and the text beside it.
-func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bool) {
+func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bool, font string) {
 	ui.Row(c).Gap(meetingOvWhoGap).AlignItems(ui.Stretch).Shrink(0).Children(func() {
 		who := ui.Box(c).Width(meetingOvWhoW).Shrink(0)
 		if row.First {
@@ -337,10 +338,10 @@ func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bo
 			if row.Live {
 				color = ovLiveColor(c)
 			}
-			ui.Text(c, row.Text).FontSize(layout.CardTextSize).FontWeight(layout.CardTextWeight).TextColor(color)
+			readingFont(ui.Text(c, row.Text).FontSize(layout.CardTextSize).FontWeight(readingWeight(font, layout.CardTextWeight)).TextColor(color), font)
 			if row.Translation != "" {
 				// Its own line, smaller and dimmer: read apart from what was said.
-				ui.Text(c, row.Translation).FontSize(layout.CardTextSize - 1).TextColor(ovText2(c))
+				readingFont(ui.Text(c, row.Translation).FontSize(layout.CardTextSize-1).TextColor(ovText2(c)), font)
 			}
 		})
 	})

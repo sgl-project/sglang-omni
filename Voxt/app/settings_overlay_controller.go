@@ -16,6 +16,7 @@ const ovSaveDelay = 400 * time.Millisecond
 func (a *app) overlaySettingsModel() settingsOverlayViewState {
 	state := buildSettingsOverlayViewState(i18n.CurrentTranslator(), a.prefs.Overlay)
 	state.Palette = a.prefs.Appearance.Palette
+	state.Font = settings.ResolveFont(a.prefs.Appearance.Font)
 	return state
 }
 

@@ -10,11 +10,12 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/transcriptpreview"
 )
 
 type transcriptPreviewInput struct {
-	key, source            string
+	key, source, font      string
 	size, rightPadding     float32
 	text, link, background uiColor
 	dark                   bool
@@ -69,7 +70,7 @@ func (p *transcriptPreview) adopt(in transcriptPreviewInput) bool {
 	p.input = in
 	p.version++
 	p.closed = false
-	if old.key != in.key || old.size != in.size || old.rightPadding != in.rightPadding || old.text != in.text || old.link != in.link || old.dark != in.dark || old.background != in.background || p.view != nil && p.view.IsDestroyed() {
+	if old.key != in.key || old.font != in.font || old.size != in.size || old.rightPadding != in.rightPadding || old.text != in.text || old.link != in.link || old.dark != in.dark || old.background != in.background || p.view != nil && p.view.IsDestroyed() {
 		p.height, p.ready, p.loaded = 0, false, false
 	}
 	if old.streaming && !in.streaming {
@@ -125,7 +126,7 @@ func (p *transcriptPreview) parsed(win *mygo.Window, in transcriptPreviewInput, 
 		if in.background.A < 255 {
 			background = "transparent"
 		}
-		p.view.Page().LoadHTML(transcriptpreview.Page(data, in.size, in.rightPadding, cssColor(in.text), cssColor(in.link), background, in.dark), "")
+		p.view.Page().LoadHTML(transcriptpreview.Page(data, in.size, in.rightPadding, cssColor(in.text), cssColor(in.link), background, in.font, in.dark), "")
 		p.loaded = true
 	} else {
 		_ = transcriptUpdate.EmitPage(p.view.Page(), data)
@@ -158,7 +159,7 @@ func cssColor(c uiColor) string { return fmt.Sprintf("#%02x%02x%02x%02x", c.R, c
 // A transcription's preview sits on its card's transcript face.
 func (a *app) transcriptResult(c *uiContext, key, source string, transcript, streaming bool) bool {
 	t := c.Theme()
-	in := transcriptPreviewInput{key: key, source: source, size: t.FontSize, rightPadding: px(t, sp3-2), text: t.Text, link: t.Accent,
+	in := transcriptPreviewInput{key: key, source: source, font: settings.ResolveFont(a.prefs.Appearance.Font), size: t.FontSize, rightPadding: px(t, sp3-2), text: t.Text, link: t.Accent,
 		background: sessionTextBackground(t, transcript), dark: t.Dark, streaming: streaming}
 	view := a.mainTranscript.place(c, a.win, in, px(t, 110), px(t, 510))
 	if view.Valid() {

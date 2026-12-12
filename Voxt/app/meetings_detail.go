@@ -64,7 +64,7 @@ func meetingDetailSection(c *ui.Context, state meetingDetailViewState, actions m
 			case len(state.Segments) == 0:
 				ui.Text(c, i18n.T("No transcript yet.")).TextColor(tok(t).Text3).Padding(px(t, sp2))
 			default:
-				meetingSegment(c, state.Segments[row.Index-1], state.Playback.Highlight, state.ID, actions)
+				meetingSegment(c, state.Segments[row.Index-1], state.Playback.Highlight, state.ID, state.ReadingFont, actions)
 			}
 		})
 	})
@@ -106,21 +106,21 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 			switch {
 			case state.Summary.Present:
 				if title := state.Summary.Title; title != "" {
-					summaryTitle(c, title).Selectable()
+					readingFont(summaryTitle(c, title).Selectable(), state.ReadingFont)
 				}
 				if body := state.Summary.Body; body != "" {
-					ui.Text(c, body).TextColor(colors.Text2).Selectable()
+					readingFont(ui.Text(c, body).TextColor(colors.Text2).Selectable(), state.ReadingFont)
 				}
-				meetingTodos(c, state.Summary.Todos)
+				meetingTodos(c, state.Summary.Todos, state.ReadingFont)
 				if state.Working != nil && state.Working.Doing == "summary" {
 					meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
 				}
 			case state.Summary.Draft != nil:
 				if state.Summary.Draft.Title != "" {
-					summaryTitle(c, state.Summary.Draft.Title)
+					readingFont(summaryTitle(c, state.Summary.Draft.Title), state.ReadingFont)
 				}
 				if state.Summary.Draft.Body != "" {
-					ui.RichText(c, fadeTail(state.Summary.Draft.Body, colors.Text2)...)
+					readingFont(ui.RichText(c, fadeTail(state.Summary.Draft.Body, colors.Text2)...), state.ReadingFont)
 				}
 				if state.Summary.Pending {
 					meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
@@ -143,9 +143,9 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 		section("mt-ask", i18n.T("Ask about this meeting"), nil, func() {
 			for index, message := range state.Chat {
 				if message.User {
-					ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).FontWeight(600)
+					readingFont(ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).FontWeight(600), state.ReadingFont)
 				} else {
-					ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).TextColor(colors.Text2).Selectable()
+					readingFont(ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).TextColor(colors.Text2).Selectable(), state.ReadingFont)
 				}
 			}
 			if state.Answering {
@@ -253,7 +253,7 @@ func summaryTitle(c *ui.Context, title string) ui.Element {
 
 // meetingTodos lists a summary's to-dos under a line and their count;
 // nothing with none.
-func meetingTodos(c *ui.Context, todos []string) {
+func meetingTodos(c *ui.Context, todos []string, font string) {
 	n := slices.Index(todos, "")
 	if n < 0 {
 		n = len(todos)
@@ -272,7 +272,7 @@ func meetingTodos(c *ui.Context, todos []string) {
 	for index, todo := range todos[:n] {
 		ui.Row(c.Key(fmt.Sprintf("mt-todo-%d", index))).Gap(px(t, sp2)).AlignItems(ui.Start).Children(func() {
 			ui.Icon(c, icons.CheckCircle.Linear).Size(px(t, 14), px(t, 14)).TextColor(colors.Accent).Shrink(0).Margin(px(t, 2), 0, 0, 0)
-			ui.Text(c, todo).Grow(1).MinWidth(0).Selectable()
+			readingFont(ui.Text(c, todo).Grow(1).MinWidth(0).Selectable(), font)
 		})
 	}
 }

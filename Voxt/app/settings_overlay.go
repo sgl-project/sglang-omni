@@ -91,5 +91,5 @@ func overlaySettings(c *ui.Context, state settingsOverlayViewState, actions sett
 
 	sectionTitle(c, i18n.T("Preview"))
 	// The dialog draws in the Appearance theme, which "As Appearance" follows.
-	local.previewState(state.Palette, local.colors == 2 || local.colors == 0 && t.Dark).overlayPreview(c)
+	local.previewState(state.Palette, state.Font, local.colors == 2 || local.colors == 0 && t.Dark).overlayPreview(c)
 }

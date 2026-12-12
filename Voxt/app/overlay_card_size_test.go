@@ -305,7 +305,7 @@ func TestFinishedCardScrollsPastItsBody(t *testing.T) {
 	local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
 	card := &sessionCardViewState{ID: "c", Blocks: []sessionCardBlock{{Kind: sessionCardBody, Text: cardLong}}}
 	tt := ui.NewTester(func(c *ui.Context) {
-		cardBody(c, "s", card, 60, layout.AnswerW, false, 1, a, local, nil)
+		cardBody(c, "s", card, 60, layout.AnswerW, false, 1, "", a, local, nil)
 	}, 400, 300)
 	frames(tt)
 	if local.Overlay.cardScroll.MaxY <= 0 {
