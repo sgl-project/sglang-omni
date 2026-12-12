@@ -1454,6 +1454,16 @@ class DotsTtsAcousticTail:
         kind: Literal["dit", "semantic_encoder"],
         direct: bool,
     ) -> None:
+        # Full-pool MeanFlow reorders DiT rows, but not encoder rows, into slot order.
+        if (
+            kind == "dit"
+            and not direct
+            and self.spec.mode == "meanflow"
+            and batch_size == self.spec.num_slots
+        ):
+            return
+        else:
+            pass
         key = (batch_size, capacity, direct)
         slots = (
             self.branch_indices(list(range(batch_size)))

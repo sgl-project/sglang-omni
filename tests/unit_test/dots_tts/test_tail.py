@@ -566,6 +566,8 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order() -> None:
     eager_feedback = eager.encode_feedback(slots, latent)
     graph_feedback = graph.encode_feedback(slots, latent)
     torch.testing.assert_close(graph_feedback, eager_feedback, rtol=2e-2, atol=2e-2)
+    assert all(direct for batch, _, direct in graph.dit_graphs if batch == 8)
+    assert any(batch == 8 and not direct for batch, _, direct in graph.encoder_graphs)
     assert graph.graph_replays == {"meanflow": 1, "semantic_encoder": 1}
     assert not graph.graph_misses
     assert graph.dit_contiguous_view_steps == NFE
