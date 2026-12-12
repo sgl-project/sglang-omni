@@ -12,7 +12,7 @@ import pytest
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from sglang_omni.models.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
 from sglang_omni.platforms import current_platform
 
 import_dots_tts()
@@ -21,8 +21,8 @@ from dots_tts.models.dots_tts.config import _DiTConfig, _EncoderConfig
 from dots_tts.modules.backbone.dit import DiT
 from dots_tts.modules.backbone.encoder import VAESemanticEncoder
 
-from sglang_omni.models.dots_tts import tail
-from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
+from sglang_omni.scheduling.dots_tts import tail
+from sglang_omni.scheduling.dots_tts.flow_head import DotsTTSFlowHead
 from tests.unit_test.fixtures.torch_backend_flags import (  # noqa: F401  # fixture
     CublasFlagSetter,
     cublas_flags,

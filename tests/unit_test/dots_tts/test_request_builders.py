@@ -4,8 +4,8 @@
 import pytest
 import torch
 
-from sglang_omni.models.dots_tts.payload_types import DotsTTSState
-from sglang_omni.models.dots_tts.request_builders import (
+from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState
+from sglang_omni.scheduling.dots_tts.request_builders import (
     apply_latent_result,
     build_sglang_dots_tts_request,
     build_stream_output,
@@ -80,7 +80,7 @@ def test_result_and_stream_use_pipeline_state(monkeypatch: pytest.MonkeyPatch) -
     data.latent_patches = [patch]
     data.engine_start_s = 10.0
     monkeypatch.setattr(
-        "sglang_omni.models.dots_tts.request_builders.time.perf_counter",
+        "sglang_omni.scheduling.dots_tts.request_builders.time.perf_counter",
         lambda: 12.5,
     )
 

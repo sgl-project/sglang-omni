@@ -14,14 +14,14 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.models.qwen2 import Qwen2ForCausalLM
 from torch import nn
 
-from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
+from sglang_omni.scheduling.dots_tts.flow_head import DotsTTSFlowHead
 from sglang_omni.models.weight_loader import default_weight_loader
 
 if TYPE_CHECKING:
     from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
     from sglang.srt.model_executor.forward_batch_info import PPProxyTensors
 
-    from sglang_omni.models.dots_tts.hf_config import DotsTTSConfig
+    from sglang_omni.scheduling.dots_tts.hf_config import DotsTTSConfig
 else:
     pass
 

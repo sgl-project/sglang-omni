@@ -18,8 +18,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from safetensors.torch import load_file
 
-from sglang_omni.models.dots_tts.compat import import_dots_tts
-from sglang_omni.models.dots_tts.payload_types import (
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.payload_types import (
     load_dots_tts_state,
     store_dots_tts_state,
 )

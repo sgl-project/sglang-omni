@@ -54,8 +54,8 @@ if TYPE_CHECKING:
         ForwardBatch,
     )
 
-    from sglang_omni.models.dots_tts.model_runner import DotsFlowLaunchBuf
     from sglang_omni.models.personaplex.model_runner import PersonaPlexFrameBatch
+    from sglang_omni.scheduling.dots_tts.model_runner import DotsFlowLaunchBuf
     from sglang_omni.scheduling.sglang_backend.output_processor import (
         SGLangOutputProcessor,
     )

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from sglang_omni.models.dots_tts.payload_types import (
+from sglang_omni.scheduling.dots_tts.payload_types import (
     DotsTTSState,
     load_dots_tts_state,
     store_dots_tts_state,
@@ -21,7 +21,7 @@ from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestDa
 from sglang_omni.scheduling.types import RequestOutput
 
 if TYPE_CHECKING:
-    from sglang_omni.models.dots_tts.flow_head import DotsFlowState
+    from sglang_omni.scheduling.dots_tts.flow_head import DotsFlowState
 else:
     pass
 

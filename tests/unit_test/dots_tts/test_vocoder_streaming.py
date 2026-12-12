@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from sglang_omni.models.dots_tts.vocoder import DotsTTSStreamingVocoder
-from sglang_omni.models.dots_tts.vocoder_slot_pool import (
+from sglang_omni.scheduling.dots_tts.vocoder_slot_pool import (
     DotsVocoderSlotPool,
     append_decoder_input_per_row,
 )

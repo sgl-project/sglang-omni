@@ -6,13 +6,13 @@ from types import SimpleNamespace
 
 import torch
 
-from sglang_omni.models.dots_tts.codec import DotsReferenceHook
-from sglang_omni.models.dots_tts.payload_types import DotsTTSState
 from sglang_omni.models.dots_tts.vocoder import (
     DotsTTSBatchVocoder,
     DotsTTSStreamingVocoder,
 )
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.dots_tts.codec import DotsReferenceHook
+from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState
 
 
 def test_inline_reference_keys_are_content_sensitive() -> None:

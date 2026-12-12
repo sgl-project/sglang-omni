@@ -11,9 +11,9 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-import sglang_omni.models.dots_tts.engine_builder as engine_builder
+import sglang_omni.scheduling.dots_tts.engine_builder as engine_builder
 import sglang_omni.models.dots_tts.stages as stages
-from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
+from sglang_omni.scheduling.dots_tts.engine_builder import DotsTTSEngineBuilder
 from sglang_omni.models.dots_tts.stages import (
     create_sglang_latent_engine_executor,
     create_vocoder_executor,

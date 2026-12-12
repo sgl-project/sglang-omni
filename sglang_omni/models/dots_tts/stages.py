@@ -14,13 +14,13 @@ from typing import TYPE_CHECKING, Literal, overload
 import torch
 from transformers import PreTrainedTokenizerBase
 
-from sglang_omni.models.dots_tts.codec import (
+from sglang_omni.scheduling.dots_tts.codec import (
     DotsReferenceEncoder,
     load_dots_audio_codec,
 )
-from sglang_omni.models.dots_tts.compat import import_dots_tts
-from sglang_omni.models.dots_tts.payload_types import DotsTTSState
-from sglang_omni.models.dots_tts.request_builders import DotsTTSSGLangRequestData
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState
+from sglang_omni.scheduling.dots_tts.request_builders import DotsTTSSGLangRequestData
 from sglang_omni.models.dots_tts.vocoder import DotsTTSStreamingVocoder
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -512,7 +512,7 @@ def create_sglang_latent_engine_executor(
     gpu_id: int | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[DotsTTSSGLangRequestData]:
-    from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
+    from sglang_omni.scheduling.dots_tts.engine_builder import DotsTTSEngineBuilder
 
     concrete_device = resolve_concrete_device(device, gpu_id)
     if concrete_device.type == "cpu":

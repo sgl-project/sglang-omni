@@ -8,7 +8,7 @@ import json
 def test_dots_hf_config_attaches_llm_config_without_checkpoint_view(tmp_path) -> None:
     from transformers import AutoConfig
 
-    from sglang_omni.models.dots_tts.hf_config import (
+    from sglang_omni.scheduling.dots_tts.hf_config import (
         DotsTTSConfig,
         register_dots_tts_hf_config,
     )

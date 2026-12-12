@@ -18,10 +18,10 @@ from sglang_omni.scheduling.engine_factory import (
 if TYPE_CHECKING:
     from sglang.srt.server_args import ServerArgs
 
-    from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
-    from sglang_omni.models.dots_tts.request_builders import DotsTTSSGLangRequestData
-    from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
-    from sglang_omni.models.dots_tts.tail import DotsTtsAcousticTail
+    from sglang_omni.scheduling.dots_tts.model_runner import DotsTTSModelRunner
+    from sglang_omni.scheduling.dots_tts.request_builders import DotsTTSSGLangRequestData
+    from sglang_omni.scheduling.dots_tts.sglang_model import DotsTTSSGLangModel
+    from sglang_omni.scheduling.dots_tts.tail import DotsTtsAcousticTail
     from sglang_omni.scheduling.sglang_backend.output_processor import (
         SGLangOutputProcessor,
     )
@@ -57,7 +57,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         max_audio_patches: int = 500,
         max_running_requests: int = 16,
     ) -> None:
-        from sglang_omni.models.dots_tts.hf_config import DOTS_TTS_MODEL_ARCH_OVERRIDE
+        from sglang_omni.scheduling.dots_tts.hf_config import DOTS_TTS_MODEL_ARCH_OVERRIDE
 
         self.model_arch_override = DOTS_TTS_MODEL_ARCH_OVERRIDE
         self.optimize = bool(optimize)
@@ -74,7 +74,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         self.acoustic_tail: DotsTtsAcousticTail | None = None
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
-        from sglang_omni.models.dots_tts.hf_config import register_dots_tts_hf_config
+        from sglang_omni.scheduling.dots_tts.hf_config import register_dots_tts_hf_config
 
         register_dots_tts_hf_config()
 
@@ -214,7 +214,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
     ) -> DotsTTSModelRunner:
-        from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
+        from sglang_omni.scheduling.dots_tts.model_runner import DotsTTSModelRunner
 
         self.model_runner = DotsTTSModelRunner(model_worker, output_proc)
         return self.model_runner
@@ -223,7 +223,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         DotsRequestBuilder,
         DotsResultAdapter,
     ]:
-        from sglang_omni.models.dots_tts.request_builders import (
+        from sglang_omni.scheduling.dots_tts.request_builders import (
             apply_latent_result,
             build_sglang_dots_tts_request,
         )
@@ -252,7 +252,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         return {"shutdown_callback": self.acoustic_tail.log_graph_counters}
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[DotsTTSSGLangRequestData]:
-        from sglang_omni.models.dots_tts.request_builders import build_stream_output
+        from sglang_omni.scheduling.dots_tts.request_builders import build_stream_output
 
         return {
             "stream_output_builder": build_stream_output,

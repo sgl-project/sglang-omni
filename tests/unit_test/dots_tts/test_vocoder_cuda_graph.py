@@ -16,8 +16,8 @@ import pytest
 import torch
 
 from sglang_omni.models.dots_tts.vocoder import DotsTTSStreamingVocoder
-from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
-from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
+from sglang_omni.scheduling.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
+from sglang_omni.scheduling.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 
 LATENT_DIM = 5
 HIDDEN = 8

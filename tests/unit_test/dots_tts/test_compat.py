@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from sglang_omni.models.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
 
 CHECKING_PACKAGE = """
 import importlib.metadata as _md

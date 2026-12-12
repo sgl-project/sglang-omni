@@ -18,7 +18,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from sglang_omni.models.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
 from sglang_omni.platforms import current_platform
 
 import_dots_tts()

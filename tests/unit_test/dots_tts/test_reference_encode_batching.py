@@ -16,7 +16,7 @@ import pytest
 import torch
 
 from sglang_omni.models.dots_tts import stages
-from sglang_omni.models.dots_tts.codec import DotsAudioCodec
+from sglang_omni.scheduling.dots_tts.codec import DotsAudioCodec
 from sglang_omni.platforms import current_platform
 from tests.unit_test.fixtures.torch_backend_flags import (  # noqa: F401  # fixture
     CublasFlagSetter,
@@ -99,7 +99,7 @@ def install_waveforms(
     def fake_load_audio(path: str, **_: object):
         return waveforms[path].reshape(-1).numpy()
 
-    monkeypatch.setattr("sglang_omni.models.dots_tts.codec.load_audio", fake_load_audio)
+    monkeypatch.setattr("sglang_omni.scheduling.dots_tts.codec.load_audio", fake_load_audio)
 
 
 def set_tf32(
@@ -221,7 +221,7 @@ def test_encoder_coalesces_equal_length_references_into_one_forward(
 ) -> None:
     import concurrent.futures
 
-    from sglang_omni.models.dots_tts.codec import DotsReferenceEncoder
+    from sglang_omni.scheduling.dots_tts.codec import DotsReferenceEncoder
 
     set_tf32(monkeypatch, cublas_flags, enabled=False)
     codec = make_codec()
@@ -268,7 +268,7 @@ def test_encoder_handles_all_distinct_lengths_without_padding(
     """Worst case for grouping: every group is size one, results still correct."""
     import concurrent.futures
 
-    from sglang_omni.models.dots_tts.codec import DotsReferenceEncoder
+    from sglang_omni.scheduling.dots_tts.codec import DotsReferenceEncoder
 
     set_tf32(monkeypatch, cublas_flags, enabled=False)
     codec = make_codec()
@@ -305,7 +305,7 @@ def test_encoder_handles_all_distinct_lengths_without_padding(
 def test_cuda_reference_batching_is_disabled_with_default_cudnn_tf32(
     monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
-    from sglang_omni.models.dots_tts.codec import DotsReferenceEncoder
+    from sglang_omni.scheduling.dots_tts.codec import DotsReferenceEncoder
 
     set_tf32(monkeypatch, cublas_flags, enabled=False)
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", True)
