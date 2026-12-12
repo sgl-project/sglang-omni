@@ -34,9 +34,11 @@ def use_reference_convolutions(device: torch.device) -> None:
         pass
 
 
-def load_style_resolver(model_path: str, gpu_id: int | None) -> StyleResolver:
+def load_style_resolver(
+    model_path: str, device: str | None, gpu_id: int | None
+) -> StyleResolver:
     """MusicCoCa on the stage's device, after one text and one audio encode."""
-    device = resolve_concrete_device(None, gpu_id)
+    device = resolve_concrete_device(device, gpu_id)
     use_reference_convolutions(device)
     style_resolver = StyleResolver(
         load_musiccoca(
@@ -49,10 +51,13 @@ def load_style_resolver(model_path: str, gpu_id: int | None) -> StyleResolver:
 
 
 def create_preprocessing_executor(
-    model_path: str, *, gpu_id: int | None = None
+    model_path: str, *, device: str | None = None, gpu_id: int | None = None
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     return SimpleScheduler(
-        partial(prepare_request, style_resolver=load_style_resolver(model_path, gpu_id))
+        partial(
+            prepare_request,
+            style_resolver=load_style_resolver(model_path, device, gpu_id),
+        )
     )
 
 
@@ -60,10 +65,11 @@ def create_generate_executor(
     model_path: str,
     *,
     max_batch_size: int,
+    device: str | None = None,
     gpu_id: int | None = None,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     """Up to max_batch_size requests step together, frame by frame, on one stream row each."""
-    device = resolve_concrete_device(None, gpu_id)
+    device = resolve_concrete_device(device, gpu_id)
     use_reference_convolutions(device)
     engine = load_engine(model_path, max_rows=max_batch_size, device=device)
 
@@ -78,10 +84,14 @@ def create_generate_executor(
 
 
 def create_session_ingest_executor(
-    model_path: str, *, max_open_sessions: int, gpu_id: int | None = None
+    model_path: str,
+    *,
+    max_open_sessions: int,
+    device: str | None = None,
+    gpu_id: int | None = None,
 ) -> SessionScheduler:
     return SessionScheduler(
-        IngestHooks(load_style_resolver(model_path, gpu_id)),
+        IngestHooks(load_style_resolver(model_path, device, gpu_id)),
         max_open_sessions=max_open_sessions,
     )
 
@@ -90,10 +100,11 @@ def create_session_generate_executor(
     model_path: str,
     *,
     max_open_sessions: int,
+    device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
     """Every open session holds one stream row; one step runs every ready session."""
-    device = resolve_concrete_device(None, gpu_id)
+    device = resolve_concrete_device(device, gpu_id)
     use_reference_convolutions(device)
     engine = load_engine(model_path, max_rows=max_open_sessions, device=device)
     return SessionScheduler(
