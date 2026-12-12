@@ -20,6 +20,7 @@ import torch
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.utils.common import async_h2d, async_h2d_stack
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.prefill_inputs import (
@@ -239,24 +240,24 @@ class PersonaPlexModelRunner(ModelRunner):
             )
         # Note (edwardzh): Sampling buffers can be reused before host results commit.
         text_tokens = text_token_B[:batch_size].clone()
-        frames = []
+        feedbacks = [
+            request.data.talker_model_inputs["decode_feedback"] for request in requests
+        ]
+        frames_BK = output_frame(
+            torch.stack([feedback.agent_row for feedback in feedbacks]), codes_BK
+        )
         audio_rng_states = []
-        for request, codes, text_token in zip(
-            requests, codes_BK, text_tokens, strict=True
+        for request, feedback, codes, text_token in zip(
+            requests, feedbacks, codes_BK.unbind(0), text_tokens.unbind(0), strict=True
         ):
-            data = request.data
-            inputs = data.talker_model_inputs
-            feedback = self.decode_feedback(data)
-            frame = output_frame(feedback.agent_row, codes)
             feedback.agent_row = codes
             feedback.text_token = text_token
             feedback.launched_frames += 1
-            frames.append(frame)
-            generator = inputs.get("audio_generator")
+            generator = request.data.talker_model_inputs.get("audio_generator")
             audio_rng_states.append(
                 generator.get_state() if generator is not None else None
             )
-        packed_rows = torch.cat((text_tokens[:, None], torch.stack(frames)), dim=1)
+        packed_rows = torch.cat((text_tokens[:, None], frames_BK), dim=1)
         if non_blocking:
             # Note (edwardzh): Reused staging can be larger than a shrinking batch.
             host_rows = self.next_host_staging(packed_rows.shape, packed_rows.dtype)[
@@ -279,17 +280,23 @@ class PersonaPlexModelRunner(ModelRunner):
     ) -> None:
         host_rows = frames.host_rows
         self.stage_token_ids(result, host_rows[:, 0])
-        for index, request in enumerate(requests):
+        for request, agent_row, frame, audio_rng_state in zip(
+            requests,
+            frames.agent_rows.unbind(0),
+            host_rows[:, 1:].unbind(0),
+            frames.audio_rng_states,
+            strict=True,
+        ):
             data = request.data
             if data.req.finished() or data.req.is_retracted:
                 continue
             else:
                 pass
             inputs = data.talker_model_inputs
-            inputs["agent_rows"].append(frames.agent_rows[index])
-            inputs["frames"].append(host_rows[index, 1:])
-            inputs["pending_frames"].append(host_rows[index, 1:])
-            self.decode_feedback(data).audio_rng_state = frames.audio_rng_states[index]
+            inputs["agent_rows"].append(agent_row)
+            inputs["frames"].append(frame)
+            inputs["pending_frames"].append(frame)
+            inputs["decode_feedback"].audio_rng_state = audio_rng_state
 
     def post_decode_launch(
         self,
@@ -369,13 +376,42 @@ class PersonaPlexModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
-        rows = []
+        model = self.model
+        pieces: list[torch.Tensor | None] = []
+        live_pieces: list[int] = []
+        live_text_tokens: list[int] = []
+        live_agent_rows: list[torch.Tensor] = []
+        live_user_rows: list[torch.Tensor] = []
+        free_codes = self.free_codes()
         for request, req in zip(requests, schedule_batch.reqs, strict=True):
             data = request.data
             inputs = data.talker_model_inputs
             timeline = self.request_timeline(data)
             predicted = len(req.origin_input_ids) + len(req.output_ids)
-            feedback = self.decode_feedback(data)
+            agent_rows = inputs["agent_rows"]
+            # Note (Junnan Li): A live session misses only the row its last step
+            # predicted, so the step's live rows are embedded together and their host
+            # parts cross to the device in one pinned copy per stream.
+            if (
+                agent_rows
+                and req.prefix_len == predicted - 1
+                and predicted == timeline.num_prompt_positions + len(agent_rows)
+            ):
+                feedback = inputs["decode_feedback"]
+                feedback.agent_row = agent_rows[-1]
+                live_pieces.append(len(pieces))
+                # Note (Junnan Li): A session's next unit starts with no output ids; its
+                # last token closes the retained history in origin_input_ids.
+                live_text_tokens.append(
+                    req.output_ids[-1] if req.output_ids else req.origin_input_ids[-1]
+                )
+                live_agent_rows.append(agent_rows[-1])
+                live_user_rows.append(timeline.user_rows[predicted - 1])
+                pieces.append(None)
+            else:
+                feedback = self.decode_feedback(data)
+                pieces.append(self.missing_rows(data, req))
+                feedback.agent_row = self.agent_row_at(data, predicted - 1)
             feedback.launched_frames = predicted - timeline.num_prompt_positions
             generator = inputs.get("audio_generator")
             if generator is not None and feedback.audio_rng_state is not None:
@@ -383,18 +419,41 @@ class PersonaPlexModelRunner(ModelRunner):
                 generator.set_state(feedback.audio_rng_state)
             else:
                 pass
-            rows.append(self.missing_rows(data, req))
-            feedback.agent_row = self.agent_row_at(data, predicted - 1)
             if predicted == timeline.num_prompt_positions:
                 inputs["prefill_forced"] = timeline.forced_agent_at_start.to(
                     self.model_device
                 )
             else:
-                inputs["prefill_forced"] = self.free_codes()
+                inputs["prefill_forced"] = free_codes
+        if live_pieces:
+            rows = torch.empty(
+                len(live_pieces),
+                NUM_STREAMS,
+                dtype=torch.long,
+                device=self.model_device,
+            )
+            rows[:, 0] = async_h2d(
+                live_text_tokens, dtype=torch.long, device=self.model_device
+            )
+            rows[:, AGENT_STREAM_OFFSET:USER_STREAM_OFFSET] = torch.stack(
+                live_agent_rows
+            )
+            rows[:, USER_STREAM_OFFSET:] = async_h2d_stack(
+                live_user_rows, device=self.model_device
+            )
+            live_embeds = model.embed_rows(rows).to(model.fusion_buffer.dtype)
+        else:
+            live_embeds = None
+        if len(live_pieces) == len(pieces):
+            input_embeds = live_embeds
+        else:
+            for row, index in enumerate(live_pieces):
+                pieces[index] = live_embeds[row : row + 1]
+            input_embeds = torch.cat(pieces, dim=0)
         attach_omni_prefill_inputs(
             forward_batch,
             OmniPrefillInputs(
-                input_embeds=torch.cat(rows, dim=0), input_embeds_are_projected=True
+                input_embeds=input_embeds, input_embeds_are_projected=True
             ),
         )
 
