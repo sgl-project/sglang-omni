@@ -3,9 +3,6 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
-import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -278,17 +275,8 @@ def load_reference_waveform_16k(audio_path: Path) -> torch.Tensor:
     )[0]
 
 
-def decode_voice_clone_pcm16(
-    voice_sample: bytes | str,
-) -> tuple[torch.Tensor, str]:
-    """Validate raw or base64 16 kHz mono PCM16 voice clone sample and return (waveform_16k, sha256)."""
-    if isinstance(voice_sample, str):
-        try:
-            raw_bytes = base64.b64decode(voice_sample, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise ValueError("voice_sample is not valid base64") from exc
-    else:
-        raw_bytes = voice_sample
+def decode_voice_clone_pcm16(raw_bytes: bytes) -> torch.Tensor:
+    """Validate and decode a 16 kHz mono PCM16 voice sample."""
     if len(raw_bytes) == 0 or len(raw_bytes) % 2 != 0:
         raise ValueError("voice_sample must contain complete 16-bit PCM samples")
     else:
@@ -307,8 +295,7 @@ def decode_voice_clone_pcm16(
         raise ValueError(f"Voice sample is too quiet (rms={rms:.5f})")
     else:
         pass
-    digest = hashlib.sha256(raw_bytes).hexdigest()
-    return torch.from_numpy(pcm.copy()), digest
+    return torch.from_numpy(pcm.copy())
 
 
 @dataclass(kw_only=True)

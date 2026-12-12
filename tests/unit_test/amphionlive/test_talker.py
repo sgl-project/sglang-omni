@@ -11,6 +11,7 @@ import multiprocessing
 import os
 import threading
 from collections.abc import Mapping
+from contextlib import closing
 from pathlib import Path
 from typing import Protocol
 from unittest.mock import MagicMock, Mock, patch
@@ -1889,28 +1890,88 @@ def test_eos_drain_timeout_aborts_inflight_turn() -> None:
         backend.shutdown()
 
 
-def test_named_voice_cache_hit_skips_waveform_loading(tmp_path: Path) -> None:
+def test_named_voice_cache_tracks_content_and_isolates_models(tmp_path: Path) -> None:
+    """Replacing a named WAV must not reuse the previous speaker embedding."""
     reference_path = tmp_path / "speaker_ref.wav"
-    reference_path.touch()
+    reference_path.write_bytes(b"first")
+    alias = tmp_path / "alias.wav"
+    alias.write_bytes(reference_path.read_bytes())
     codec = Mock(spec=DotsAudioCodec, sample_rate=48000, latent_dim=4, patch_size=4)
-    embedding = torch.arange(8, dtype=torch.float32).reshape(1, -1)
-    codec.encode_speaker_waveform.return_value = embedding
-    encoder = DotsReferenceEncoder(codec, model_id="speaker-cache")
-    cache = AmphionLiveVoiceCache(encoder, voices_dir=tmp_path)
-    try:
-        with patch.object(
+    codec.encode_speaker_waveform.side_effect = [torch.ones(1, 8), torch.zeros(1, 8)]
+    with (
+        closing(DotsReferenceEncoder(codec, model_id="speaker")) as encoder,
+        patch.object(
             native_talker, "load_reference_waveform_16k", return_value=torch.zeros(16)
-        ) as load_waveform:
-            torch.testing.assert_close(
-                cache.get_speaker_embedding("speaker"), embedding
-            )
-            torch.testing.assert_close(
-                cache.get_speaker_embedding("speaker"), embedding
-            )
-            load_waveform.assert_called_once_with(reference_path)
+        ) as load_waveform,
+    ):
+        cache = AmphionLiveVoiceCache(encoder, voices_dir=tmp_path)
+        cache.get_speaker_embedding("speaker").zero_()
+        cached = cache.get_speaker_embedding(str(alias))
+        torch.testing.assert_close(cached, torch.ones(1, 8))
+        cached.zero_()
+        torch.testing.assert_close(
+            cache.get_speaker_embedding("speaker"), torch.ones(1, 8)
+        )
+        load_waveform.assert_called_once_with(reference_path)
         codec.encode_speaker_waveform.assert_called_once()
-    finally:
-        encoder.close()
+
+        reference_path.write_bytes(b"other")
+        torch.testing.assert_close(
+            cache.get_speaker_embedding("speaker"), torch.zeros(1, 8)
+        )
+        other_codec = Mock(
+            spec=DotsAudioCodec, sample_rate=48000, latent_dim=4, patch_size=4
+        )
+        other_codec.encode_speaker_waveform.return_value = torch.ones(1, 8)
+        with closing(
+            DotsReferenceEncoder(other_codec, model_id="other")
+        ) as other_encoder:
+            other_cache = AmphionLiveVoiceCache(other_encoder, voices_dir=tmp_path)
+            torch.testing.assert_close(
+                other_cache.get_speaker_embedding("speaker"), torch.ones(1, 8)
+            )
+
+
+def test_voice_cache_skips_unkeyed_files(tmp_path: Path) -> None:
+    (tmp_path / "speaker.wav").touch()
+    codec = Mock(spec=DotsAudioCodec, sample_rate=48000, latent_dim=4, patch_size=4)
+    codec.encode_speaker_waveform.side_effect = [torch.ones(1, 8), torch.zeros(1, 8)]
+    with (
+        closing(DotsReferenceEncoder(codec, model_id="speaker")) as encoder,
+        patch.object(native_talker, "reference_path_cache_key", return_value=None),
+        patch.object(
+            native_talker, "load_reference_waveform_16k", return_value=torch.zeros(16)
+        ),
+    ):
+        cache = AmphionLiveVoiceCache(encoder, voices_dir=tmp_path)
+        torch.testing.assert_close(
+            cache.get_speaker_embedding("speaker"), torch.ones(1, 8)
+        )
+        torch.testing.assert_close(
+            cache.get_speaker_embedding("speaker"), torch.zeros(1, 8)
+        )
+
+
+def test_pcm16_cache_hit_skips_waveform_decoding() -> None:
+    codec = Mock(spec=DotsAudioCodec, sample_rate=48000, latent_dim=4, patch_size=4)
+    codec.encode_speaker_waveform.return_value = torch.ones(1, 8)
+    samples = b"\x00\x10" * 32000
+    with (
+        closing(DotsReferenceEncoder(codec, model_id="speaker")) as encoder,
+        patch.object(
+            native_talker,
+            "decode_voice_clone_pcm16",
+            wraps=native_talker.decode_voice_clone_pcm16,
+        ) as decode_sample,
+    ):
+        cache = AmphionLiveVoiceCache(encoder, voices_dir=None)
+        cache.get_speaker_embedding("custom", samples).zero_()
+        cached = cache.get_speaker_embedding(
+            "custom", base64.b64encode(samples).decode()
+        )
+        torch.testing.assert_close(cached, torch.ones(1, 8))
+        decode_sample.assert_called_once()
+        codec.encode_speaker_waveform.assert_called_once()
 
 
 @pytest.mark.parametrize(

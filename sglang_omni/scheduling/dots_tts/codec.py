@@ -7,7 +7,6 @@ import json
 import logging
 import math
 import threading
-from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import MethodType
@@ -34,6 +33,7 @@ from sglang_omni.scheduling.reference_encoder import (
     KeyedReferenceEncodeHook,
     ReferenceEncodeService,
 )
+from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.utils.audio import ResampleOptions, cached_resample, load_audio
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 
@@ -467,8 +467,9 @@ class DotsReferenceEncoder:
             max_batch_wait_ms=max_batch_wait_ms,
             batch_worker_name="dots-ref-encode-batch",
         )
-        self.cache: OrderedDict[str, torch.Tensor] = OrderedDict()
-        self.lock = threading.Lock()
+        self.speaker_cache = StageOutputCache[torch.Tensor](
+            max_size=SPEAKER_CACHE_CAPACITY
+        )
         backend = "coalesced batch" if self.service.batching_enabled else "per-request"
         logger.info(
             f"dots.tts reference encode backend: {backend} (max_batch_size={max_batch_size}, "
@@ -477,8 +478,7 @@ class DotsReferenceEncoder:
 
     def close(self) -> None:
         self.service.close()
-        with self.lock:
-            self.cache.clear()
+        self.speaker_cache.clear()
 
     def encode_speaker(
         self, waveform: torch.Tensor, sample_rate_hz: int, *, cache_key: str
@@ -488,26 +488,18 @@ class DotsReferenceEncoder:
         )
 
     def encode_speaker_from_loader(
-        self, cache_key: str, load_waveform: SpeakerWaveformLoader
+        self, cache_key: str | None, load_waveform: SpeakerWaveformLoader
     ) -> torch.Tensor:
-        with self.lock:
-            cached = self.cache.get(cache_key)
-            if cached is not None:
-                self.cache.move_to_end(cache_key)
-                return cached.clone()
-            else:
-                pass
+        cached = self.speaker_cache.get(cache_key)
+        if isinstance(cached, torch.Tensor):
+            return cached.clone()
+        else:
+            pass
         waveform, sample_rate_hz = load_waveform()
         embedding = (
             self.codec.encode_speaker_waveform(waveform, sample_rate_hz).detach().cpu()
         )
-        with self.lock:
-            self.cache[cache_key] = embedding
-            self.cache.move_to_end(cache_key)
-            if len(self.cache) > SPEAKER_CACHE_CAPACITY:
-                self.cache.popitem(last=False)
-            else:
-                pass
+        self.speaker_cache.put(cache_key, embedding)
         return embedding.clone()
 
     def encode_payload(self, payload: StagePayload) -> StagePayload:
