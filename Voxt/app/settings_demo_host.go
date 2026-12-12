@@ -23,7 +23,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		}
 		if appearance := state.Appearance; appearance != nil {
 			host.settingsForm.settingsAppearanceLocalUI = settingsAppearanceLocalUI{
-				theme: appearance.Theme, scale: appearance.Scale, sidebar: appearance.Sidebar, reduceMotion: appearance.ReduceMotion,
+				theme: appearance.Theme, scale: appearance.Scale, font: appearance.Font, sidebar: appearance.Sidebar, reduceMotion: appearance.ReduceMotion,
 				opening: appearance.Opening, openingSpeed: float64(appearance.OpeningLength),
 			}
 		}
@@ -106,6 +106,9 @@ func (host *meetingDemoHost) setPaletteColor(color string) {
 }
 func (host *meetingDemoHost) setInterfaceScale(scale float64) {
 	host.record("setInterfaceScale %g", scale)
+}
+func (host *meetingDemoHost) setFont(font string) {
+	host.record("setFont %s", font)
 }
 func (host *meetingDemoHost) setFeatureShown(featureID string, shown bool) {
 	host.record("setFeatureShown %s %t", featureID, shown)

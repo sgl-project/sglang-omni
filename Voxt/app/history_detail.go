@@ -47,7 +47,7 @@ func historyDetail(c *ui.Context, state *historyDetailViewState, actions history
 				})
 				sessionTextCard(c, state.Transcript).Padding(px(t, sp2), px(t, sp3)).Children(func() {
 					if !block.Formatted || !actions.transcriptResult(c, state.ID, block.Text, state.Transcript, block.Streaming) {
-						ui.Text(c, block.Text).Selectable()
+						readingFont(ui.Text(c, block.Text).Selectable(), state.ReadingFont)
 					}
 				})
 			})

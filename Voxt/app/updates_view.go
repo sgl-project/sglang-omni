@@ -78,6 +78,11 @@ func releaseDialog(c *ui.Context, state releaseViewState, actions releaseActions
 			ui.Text(c, state.ErrorText).Selectable()
 		case state.Newer:
 			if state.Notes != "" {
+				if state.ReadingFont != "" {
+					local.relMD.Theme = &markdown.Theme{Font: state.ReadingFont}
+				} else {
+					local.relMD.Theme = nil
+				}
 				markdown.View(c, state.Notes, &local.relMD)
 			}
 			caption(c, i18n.T("Download gets it from GitHub. With Homebrew, run brew upgrade --cask voxt instead."))

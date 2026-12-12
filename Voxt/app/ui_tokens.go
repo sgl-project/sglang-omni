@@ -218,3 +218,21 @@ func inkTheme(th *ui.Theme) *ui.Theme {
 	ink.Focus = k.Accent.Alpha(0.5)
 	return &ink
 }
+
+// readingWeight lowers medium (500) body text to regular (400) for the serif
+// preset: Charter and Songti SC have no medium weight, and Core Text promotes
+// 500 to bold, while Mono keeps its medium weight.
+func readingWeight(font string, weight int) int {
+	if font == "Charter, Songti SC" && weight == 500 {
+		return 400
+	}
+	return weight
+}
+
+// readingFont applies font to el when non-empty.
+func readingFont(el ui.Element, font string) ui.Element {
+	if font != "" {
+		el.Font(font)
+	}
+	return el
+}

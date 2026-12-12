@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -46,6 +47,7 @@ func (a *app) tryCardState(options tryOpts) (tryCardViewState, tryCardActions) {
 func (a *app) tryCardStateAt(options tryOpts, now time.Time) (tryCardViewState, tryCardActions) {
 	input := newTryCardStateInput(options.prefix, options.feature, options.mine, options.intro, *options.block, a.sess, now)
 	input.Palette = a.prefs.Appearance.Palette
+	input.ReadingFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	state := buildTryCardViewState(i18n.CurrentTranslator(), input)
 	return state, &tryController{app: a, options: options}
 }

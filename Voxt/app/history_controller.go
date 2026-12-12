@@ -63,6 +63,7 @@ type historyViewCacheKey struct {
 	asrModel        string
 	llmModel        string
 	detailWidth     float64
+	readingFont     string
 }
 
 var revealInFinder = func(path string) { mygo.Shell.ShowItemInFolder(path) }
@@ -143,10 +144,11 @@ func (a *app) prepareHistoryPage() {
 func (a *app) historyPageModel(now time.Time) historyViewState {
 	var detail *historyDetailStateInput
 	asrModel, llmModel := "", ""
+	font := settings.ResolveFont(a.prefs.Appearance.Font)
 	if selected := a.hist.selected(a.histUI.sel); selected != nil {
 		asrModel = a.entryModel(local.ASR, selected.ASRProvider, selected.ASRModel)
 		llmModel = a.entryModel(local.LLM, selected.LLMProvider, selected.LLMModel)
-		detail = &historyDetailStateInput{Entry: *selected, Retry: a.hist.retry, ASRModel: asrModel, LLMModel: llmModel}
+		detail = &historyDetailStateInput{Entry: *selected, Retry: a.hist.retry, ASRModel: asrModel, LLMModel: llmModel, ReadingFont: font}
 	}
 	_, zoneOffset := now.Zone()
 	key := historyViewCacheKey{
@@ -154,7 +156,7 @@ func (a *app) historyPageModel(now time.Time) historyViewState {
 		tab: a.histUI.tab, query: a.histUI.query, selectedID: a.histUI.sel, retryID: a.hist.retry.id, retryStage: string(a.hist.retry.stage), retryDraft: a.hist.retry.draft,
 		keepHistory: a.prefs.Privacy.KeepHistory, audioMissing: a.histSet.audioMissing, defaultAudioDir: a.defaultAudioDir,
 		homeDir: a.homeDir, locale: i18n.Locale(), location: now.Location().String(), zoneOffset: zoneOffset,
-		minute: now.Unix() / 60, asrModel: asrModel, llmModel: llmModel, detailWidth: a.prefs.Appearance.HistoryDetailWidth,
+		minute: now.Unix() / 60, asrModel: asrModel, llmModel: llmModel, detailWidth: a.prefs.Appearance.HistoryDetailWidth, readingFont: font,
 	}
 	if key != a.hist.viewKey {
 		a.hist.view = buildHistoryViewState(i18n.CurrentTranslator(), historyViewStateInput{

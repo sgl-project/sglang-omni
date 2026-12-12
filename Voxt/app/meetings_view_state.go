@@ -96,6 +96,7 @@ type meetingDetailViewState struct {
 	DeleteDisabled bool                      `json:"delete_disabled"`
 	HasTranscript  bool                      `json:"has_transcript"`
 	SpeakerHelp    bool                      `json:"speaker_help,omitempty"`
+	ReadingFont    string                    `json:"reading_font,omitempty"`
 	Summary        meetingSummaryViewState   `json:"summary"`
 	Chat           []meetingChatViewState    `json:"chat"`
 	Segments       []meetingSegmentViewState `json:"segments"`
@@ -136,6 +137,7 @@ type meetingDetailStateInput struct {
 	FinishingSince time.Time
 	AudioReady     bool
 	MTDInstalled   bool // the diarizer that labels the other side as Speaker 1–4
+	ReadingFont    string
 	Playback       meetingPlaybackStateInput
 }
 
@@ -209,6 +211,7 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		DeleteDisabled: input.MeetingActive && stored.Status == store.MeetingRecording,
 		HasTranscript:  len(input.Segments) > 0,
 		SpeakerHelp:    stored.Status == store.MeetingDone && stored.Mode == store.MeetingModeMeeting && !input.MTDInstalled && !meetingHasNumberedSpeaker(input.Segments),
+		ReadingFont:    input.ReadingFont,
 		Playback: meetingPlaybackViewState{
 			Available: input.AudioReady, Playing: input.Playback.Playing, Highlight: input.Playback.Highlight,
 		},

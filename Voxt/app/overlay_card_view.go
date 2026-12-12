@@ -31,7 +31,7 @@ func overlayCard(context *ui.Context, state *sessionOverlayViewState, layoutStat
 			ui.Box(context).Height(1).Shrink(0).Margin(layout.CardRuleTop, 0, 0, 0).Background(ovCardRule(context))
 		}
 		cardAttachView(context, card, local)
-		cardBody(context, state.SessionID, card, bodyHeight, layoutState.Width, layoutState.CardScrolls, layoutState.Alpha, actions, local, onMeasured)
+		cardBody(context, state.SessionID, card, bodyHeight, layoutState.Width, layoutState.CardScrolls, layoutState.Alpha, layoutState.ReadingFont, actions, local, onMeasured)
 		if card.Message != "" {
 			ui.Row(context).Height(layout.CardMsgH).Shrink(0).Margin(layout.CardMsgGap, 0, 0, 0).Gap(6).AlignItems(ui.Center).Children(func() {
 				icon, color := icons.InfoCircle, ovText2(context)
@@ -273,13 +273,13 @@ func cardWave(context *ui.Context, levels []float64, glide func(time.Time) layou
 	})
 }
 
-func cardBody(context *ui.Context, sessionID string, card *sessionCardViewState, bodyHeight float32, width int, scrolls bool, faceAlpha float32, actions sessionOverlayActions, local sessionOverlayLocal, onMeasured func([]sessionOverlayMeasurement)) {
-	if cardInputOriginal(context, card, local, bodyHeight) {
+func cardBody(context *ui.Context, sessionID string, card *sessionCardViewState, bodyHeight float32, width int, scrolls bool, faceAlpha float32, font string, actions sessionOverlayActions, local sessionOverlayLocal, onMeasured func([]sessionOverlayMeasurement)) {
+	if cardInputOriginal(context, card, local, bodyHeight, font) {
 		return
 	}
 	if !card.Conversation && !card.Failed && bodyHeight > 0 && sessionCardBlockCount(card) > 0 {
 		block := sessionCardBlockAt(card, 0)
-		request := newSessionOverlayPreviewRequest(context, sessionID, card, block, -1, ovCardText(context), bodyHeight, width)
+		request := newSessionOverlayPreviewRequest(context, sessionID, card, block, -1, ovCardText(context), bodyHeight, width, font)
 		// The page is as translucent as the card's face, over the same
 		// material: an opaque page drew a darker box (#3836 feedback).
 		request.background = tok(context.Theme()).OverlayFace.Alpha(faceAlpha)
@@ -312,14 +312,14 @@ func cardBody(context *ui.Context, sessionID string, card *sessionCardViewState,
 			// The card grows to its text as drawn: a block's measured
 			// height fell short of a translation with emoji and the card
 			// cut its last line off (wall 176).
-			content := cardContentKey(card, width, !ovLight(context))
+			content := cardContentKey(card, width, !ovLight(context), font)
 			column.Draw(func(_ *ui.Painter, rect ui.Rect) {
 				onMeasured([]sessionOverlayMeasurement{{Key: content, Width: rect.W, Height: rect.H}})
 			})
 		}
 		column.Children(func() {
 			for index := 0; index < sessionCardBlockCount(card); index++ {
-				cardBlockView(context.Key(index), sessionID, card, sessionCardBlockAt(card, index), index, width, actions, local, onMeasured)
+				cardBlockView(context.Key(index), sessionID, card, sessionCardBlockAt(card, index), index, width, font, actions, local, onMeasured)
 			}
 		})
 	}
@@ -368,12 +368,12 @@ func cardScrollThumb(bodyHeight, y, maxY float32) (top, height float32, ok bool)
 	return 2 + max(0, min((inner-height)*y/maxY, inner-height)), height, true
 }
 
-func cardBlockView(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, index, width int, actions sessionOverlayActions, local sessionOverlayLocal, onMeasured func([]sessionOverlayMeasurement)) {
-	text, _, _ := sessionCardBlockText(block, width, !ovLight(context))
+func cardBlockView(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, index, width int, font string, actions sessionOverlayActions, local sessionOverlayLocal, onMeasured func([]sessionOverlayMeasurement)) {
+	text, _, _ := sessionCardBlockText(block, width, !ovLight(context), font)
 	gap := sessionCardBlockGap(block, index)
 	switch {
 	case block.Kind == sessionCardBubble:
-		cardBubbleView(context, sessionID, card, block, index, gap, width, actions, local, onMeasured)
+		cardBubbleView(context, sessionID, card, block, index, gap, width, font, actions, local, onMeasured)
 	case block.Markdown:
 		cardMarkdown(context, local.Overlay, text, ovCardText(context), block.Live, onMeasured).Margin(gap, 0, 0, 0)
 	case block.Kind == sessionCardProblem:
@@ -386,7 +386,7 @@ func cardBlockView(context *ui.Context, sessionID string, card *sessionCardViewS
 		if block.Kind == sessionCardProblemMore || block.Kind == sessionCardSource {
 			color = ovText2(context)
 		}
-		textView := dictionaryText(context, text.text, block.Highlights).FontSize(text.size).TextColor(color).Margin(gap, 0, 0, 0)
+		textView := readingFont(dictionaryText(context, text.text, block.Highlights).FontSize(text.size).TextColor(color).Margin(gap, 0, 0, 0), text.font)
 		if text.weight != 0 {
 			textView.FontWeight(text.weight)
 		}
@@ -401,9 +401,9 @@ func cardBlockView(context *ui.Context, sessionID string, card *sessionCardViewS
 // up to 340 wide in the small card; an answer takes that width and, under
 // the pointer, shows a Copy icon right of it, in the room the bubble
 // leaves, so the icon never covers the text.
-func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, index int, gap float32, width int, actions sessionOverlayActions, local sessionOverlayLocal, onMeasured func([]sessionOverlayMeasurement)) {
+func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, index int, gap float32, width int, font string, actions sessionOverlayActions, local sessionOverlayLocal, onMeasured func([]sessionOverlayMeasurement)) {
 	light := ovLight(context)
-	text, title, quote := sessionCardBlockText(block, width, !light)
+	text, title, quote := sessionCardBlockText(block, width, !light, font)
 	justify := ui.Start
 	background, line := ovInk(context, 0.06), ovInk(context, 0.08)
 	titleAlpha, textAlpha := float32(0.64), float32(0.92)
@@ -456,7 +456,7 @@ func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardView
 				ui.Text(context, block.Title).FontSize(title.size).FontWeight(title.weight).TextColor(ovInk(context, titleAlpha)).SingleLine().Ellipsis("…").MaxWidth(text.wrap)
 			}
 			textColor := ovInk(context, textAlpha)
-			request := newSessionOverlayPreviewRequest(context, sessionID, card, block, index, textColor, 0, width)
+			request := newSessionOverlayPreviewRequest(context, sessionID, card, block, index, textColor, 0, width, font)
 			if light && !block.User {
 				// note (luojiaxuan): The page is the white answer card's, not the face's.
 				request.background = background
@@ -466,7 +466,7 @@ func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardView
 			case block.Markdown:
 				cardMarkdown(context, local.Overlay, text, textColor, block.Live, onMeasured)
 			default:
-				textView := ui.Text(context, block.Text).FontSize(layout.BubbleTextSize).FontWeight(500).TextColor(textColor)
+				textView := readingFont(ui.Text(context, block.Text).FontSize(layout.BubbleTextSize).FontWeight(text.weight).TextColor(textColor), text.font)
 				if block.User {
 					textView.TextAlign(ui.End)
 				}
@@ -475,7 +475,7 @@ func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardView
 				}
 			}
 			if block.Quote != "" {
-				cardQuoteView(context, block, quote.size, text.wrap, actions)
+				cardQuoteView(context, block, quote.size, text.wrap, quote.font, actions)
 			}
 		})
 		if hover {
@@ -522,8 +522,8 @@ func bubbleCopyButton(context *ui.Context, block sessionCardBlock, local session
 
 // cardQuoteView is a follow-up's selection under its instruction, as wide
 // as the bubble's text.
-func cardQuoteView(context *ui.Context, block sessionCardBlock, size, wrap float32, actions sessionOverlayActions) {
-	ui.Text(context, block.Quote).FontSize(size).TextColor(ovInk(context, 0.64)).Width(wrap).Selectable()
+func cardQuoteView(context *ui.Context, block sessionCardBlock, size, wrap float32, font string, actions sessionOverlayActions) {
+	readingFont(ui.Text(context, block.Quote).FontSize(size).TextColor(ovInk(context, 0.64)).Width(wrap).Selectable(), font)
 	if !block.Cut {
 		return
 	}

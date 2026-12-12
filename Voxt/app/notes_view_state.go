@@ -59,13 +59,14 @@ type notesShortcutViewState struct {
 }
 
 type notesViewState struct {
-	Read       bool                   `json:"read"`
-	Loading    bool                   `json:"loading"`
-	Error      string                 `json:"error"`
-	CountLabel string                 `json:"count_label"`
-	Rows       []notesRowViewState    `json:"rows"`
-	Edit       notesEditViewState     `json:"edit"`
-	Shortcut   notesShortcutViewState `json:"shortcut"`
+	Read        bool                   `json:"read"`
+	Loading     bool                   `json:"loading"`
+	Error       string                 `json:"error"`
+	CountLabel  string                 `json:"count_label"`
+	ReadingFont string                 `json:"reading_font,omitempty"`
+	Rows        []notesRowViewState    `json:"rows"`
+	Edit        notesEditViewState     `json:"edit"`
+	Shortcut    notesShortcutViewState `json:"shortcut"`
 }
 
 type notesShortcutStateInput struct {
@@ -85,6 +86,7 @@ type notesViewStateInput struct {
 	Loading       bool
 	Error         string
 	Features      settings.Features
+	ReadingFont   string
 	Now           time.Time
 	HelperRecords bool
 	UsedBy        []string
@@ -93,7 +95,7 @@ type notesViewStateInput struct {
 }
 
 func buildNotesViewState(translator *i18n.Translator, input notesViewStateInput) notesViewState {
-	state := notesViewState{Read: input.Read, Loading: input.Loading, Error: input.Error, Edit: input.Edit}
+	state := notesViewState{Read: input.Read, Loading: input.Loading, Error: input.Error, ReadingFont: input.ReadingFont, Edit: input.Edit}
 	if len(input.Notes) > 0 {
 		state.CountLabel = translator.N(len(input.Notes), "%d note", "%d notes", len(input.Notes))
 	}

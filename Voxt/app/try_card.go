@@ -19,7 +19,7 @@ func tryCard(c *ui.Context, state *tryCardViewState, actions tryCardActions) {
 	panel.Children(func() {
 		switch state.Mode {
 		case "recording":
-			tryRecording(c, state.Prefix, state.Recording, state.CustomPalette, actions)
+			tryRecording(c, state.Prefix, state.Recording, state.CustomPalette, state.ReadingFont, actions)
 			return
 		case "working":
 			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
@@ -32,14 +32,14 @@ func tryCard(c *ui.Context, state *tryCardViewState, actions tryCardActions) {
 			if state.Draft != "" {
 				sessionTextCard(c.Key(prefix+"-try-draft"), state.Transcript).Padding(px(t, sp3)).Children(func() {
 					if !actions.transcriptResult(c, state.SessionID, state.Draft, state.Transcript, true) {
-						ui.Text(c, state.Draft).Selectable()
+						readingFont(ui.Text(c, state.Draft).Selectable(), state.ReadingFont)
 					}
 				})
 			}
 			return
 		}
 		if state.Ended != nil {
-			tryEnded(c, prefix, state.SessionID, state.Transcript, state.Ended, actions)
+			tryEnded(c, prefix, state.SessionID, state.Transcript, state.ReadingFont, state.Ended, actions)
 		} else if state.Intro != "" {
 			caption(c, state.Intro)
 		}
@@ -75,7 +75,7 @@ func tryNotice(c *ui.Context, key string, tone noticeKind, state *tryNoticeViewS
 	}(), dismiss)
 }
 
-func tryRecording(c *ui.Context, prefix string, state *tryRecordingViewState, customPalette bool, actions tryCardActions) {
+func tryRecording(c *ui.Context, prefix string, state *tryRecordingViewState, customPalette bool, font string, actions tryCardActions) {
 	t := c.Theme()
 	k := tok(t)
 	icon := transcribeIcon
@@ -93,7 +93,7 @@ func tryRecording(c *ui.Context, prefix string, state *tryRecordingViewState, cu
 	if state.LiveText == "" {
 		caption(c, i18n.T("Listening…"))
 	} else {
-		ui.Text(c, state.LiveText).MaxLines(4).Ellipsis("…")
+		readingFont(ui.Text(c, state.LiveText).MaxLines(4).Ellipsis("…"), font)
 	}
 	ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
 		if tryRecordButton(c.Key(prefix+"-try-stop"), i18n.T("Stop"), customPalette).Label(i18n.T("Stop recording")).Clicked() {
@@ -134,7 +134,7 @@ func tryRecordButton(c *ui.Context, label string, customPalette bool) ui.Element
 	return ui.PrimaryButton(c, label).Border(1, ui.Color{})
 }
 
-func tryEnded(c *ui.Context, prefix, sessionID string, transcript bool, state *tryEndedViewState, actions tryCardActions) {
+func tryEnded(c *ui.Context, prefix, sessionID string, transcript bool, font string, state *tryEndedViewState, actions tryCardActions) {
 	t := c.Theme()
 	k := tok(t)
 	if state.Cancelled {
@@ -158,13 +158,13 @@ func tryEnded(c *ui.Context, prefix, sessionID string, transcript bool, state *t
 	})
 	sessionTextCard(c.Key(prefix+"-try-result"), transcript).Padding(px(t, sp3)).Children(func() {
 		if !actions.transcriptResult(c, sessionID, state.Result, transcript, false) {
-			dictionaryText(c, state.Result, state.Highlights).Selectable()
+			readingFont(dictionaryText(c, state.Result, state.Highlights).Selectable(), font)
 		}
 	})
 	if state.Raw != "" {
 		ui.Column(c).Gap(px(t, 4)).Children(func() {
 			ui.Text(c, state.RawTitle).FontSize(px(t, fsCaption)).FontWeight(600).TextColor(k.Text2)
-			ui.Text(c, state.Raw).FontSize(px(t, fsCaption)).TextColor(k.Text2).Selectable()
+			readingFont(ui.Text(c, state.Raw).FontSize(px(t, fsCaption)).TextColor(k.Text2).Selectable(), font)
 		})
 	}
 	if state.TimingsText != "" {
