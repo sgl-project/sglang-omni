@@ -328,8 +328,10 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
         requests: list[SchedulerRequest],
         frames: torch.Tensor,
     ) -> None:
+        host_frames = frames.cpu()
         result.next_token_ids = frames[:, 0]
-        for request, frame_row in zip(requests, frames.tolist(), strict=True):
+        self.stage_token_ids(result, host_frames[:, 0])
+        for request, frame_row in zip(requests, host_frames.tolist(), strict=True):
             request_data_of(request).frame_rows.append(frame_row)
 
     def post_prefill(
