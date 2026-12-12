@@ -347,9 +347,42 @@ def test_estimate_acoustic_pool_bytes_matches_allocated_tensors() -> None:
         mods_width=acoustic_tail.mods_width,
         dtype=acoustic_tail.dtype,
     )
-    assert double.dit_kv_bytes * 3 == estimate.dit_kv_bytes * 5
-    assert double.encoder_kv_bytes * 3 == estimate.encoder_kv_bytes * 5
+    assert double.dit_kv_bytes == 2 * estimate.dit_kv_bytes
+    assert double.encoder_kv_bytes == 2 * estimate.encoder_kv_bytes
     assert double.scratch_bytes == 2 * estimate.scratch_bytes
+
+
+def test_cpu_tail_skips_graph_padding_slot() -> None:
+    acoustic_tail = build_tail(
+        TailModel().eval(), slots=6, patch_capacity=35, optimize=True
+    )
+    assert acoustic_tail.scratch_slot_id is None
+    assert acoustic_tail.dit_k.size(2) == acoustic_tail.encoder_k.size(1) == 6
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("slots, state_slots", [(2, 2), (3, 3), (6, 7)])
+def test_cuda_tail_reserves_padding_only_for_batch_gaps(
+    slots: int, state_slots: int
+) -> None:
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required")
+    else:
+        pass
+    device = torch.device("cuda")
+    acoustic_tail = build_tail(
+        TailModel().eval().to(device),
+        slots=slots,
+        device=device,
+        patch_capacity=17,
+        optimize=True,
+    )
+    assert acoustic_tail.scratch_slot_id == (slots if state_slots > slots else None)
+    assert acoustic_tail.dit_k.size(2) == acoustic_tail.encoder_k.size(1) == state_slots
+    for rows in (slots - 1, slots):
+        latent = torch.randn(rows, PATCH_SIZE, LATENT_DIM, device=device)
+        acoustic_tail.encode_feedback(list(reversed(range(rows))), latent)
+    assert acoustic_tail.graph_replays["semantic_encoder"] == 2
 
 
 def test_validate_acoustic_pool_memory_rejects_when_vram_is_tight(
@@ -549,7 +582,7 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
         slots=8,
         device=device,
         dtype=dtype,
-        patch_capacity=35,
+        patch_capacity=36,
         mode=mode,
         null_hidden_row=null_row,
     )
@@ -559,14 +592,17 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
         slots=8,
         device=device,
         dtype=dtype,
-        patch_capacity=35,
+        patch_capacity=36,
         mode=mode,
         null_hidden_row=null_row,
         optimize=True,
     )
 
+    assert eager.scratch_slot_id is None
+    assert eager.dit_k.size(2) == 8 * eager.spec.branch_count
+    assert eager.encoder_k.size(1) == 8
     assert graph.has_captured_graphs
-    assert len(graph.dit_graphs) == len(graph.encoder_graphs) == 8
+    assert len(graph.dit_graphs) == len(graph.encoder_graphs) == 10
 
     for slot in range(8):
         patches = 17 - slot
@@ -587,17 +623,7 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
             acoustic_tail.encode_prompt_patches(slot, prompt)
             acoustic_tail.initialize_slot_rng(slot, 100 + slot)
 
-    for slots, scales in (
-        ([7, 2, 5, 0, 6, 1, 4, 3], [1.0, 2.5, 1.5, 0.5, 2.0, 0.0, 1.5, 3.0]),
-        ([0, 1], [0.5, 2.5]),
-        ([0, 1], [1.5, 0.5]),
-        ([1, 2], [0.0, 2.0]),
-        ([2], [2.5]),
-        ([3, 0, 1], [1.5, 0.5, 3.0]),
-        ([3, 1], [1.5, 3.0]),
-        ([0, 1], [1.0, 0.5]),
-        ([0, 1], [2.0, 1.0]),
-    ):
+    def check_step(slots: list[int], scales: list[float]) -> None:
         hidden = torch.randn(len(slots), FM_HIDDEN, device=device, dtype=dtype)
         guidance = hidden.new_tensor(scales) if mode == "flow_matching" else None
         eager_latent = eager.sample_patches(
@@ -618,9 +644,27 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
             atol=feedback_tolerance,
         )
 
+    for slots, scales in (
+        ([7, 2, 5, 0, 6, 1, 4, 3], [1.0, 2.5, 1.5, 0.5, 2.0, 0.0, 1.5, 3.0]),
+        ([0, 1], [0.5, 2.5]),
+        ([0, 1], [1.5, 0.5]),
+        ([1, 2], [0.0, 2.0]),
+        ([2], [2.5]),
+        ([3, 0, 1], [1.5, 0.5, 3.0]),
+        ([3, 1], [1.5, 3.0]),
+        ([0, 1], [1.0, 0.5]),
+        ([0, 1], [2.0, 1.0]),
+    ):
+        check_step(slots, scales)
+
     assert graph.graph_replays == {mode: 9, "semantic_encoder": 9}
     assert not graph.graph_misses
     assert not graph.direct_by_shape
+
+    check_step(list(range(8)), [1.0, 2.5, 1.5, 0.5, 2.0, 0.0, 1.5, 3.0])
+    assert graph.graph_replays == {mode: 10, "semantic_encoder": 10}
+    assert graph.dit_contiguous_view_steps == NFE
+    assert graph.direct_by_shape.total() == 2
 
     # A 34-patch prompt exceeds both 32-patch graph buckets but fits the pool.
     history = torch.randn(
@@ -644,14 +688,20 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
         )
         outputs.append((latent, acoustic_tail.encode_feedback([0], latent)))
     torch.testing.assert_close(outputs[0], outputs[1])
-    assert graph.graph_replays == {mode: 9, "semantic_encoder": 9}
+    assert graph.graph_replays == {mode: 10, "semantic_encoder": 10}
     assert graph.graph_misses == {mode: 1, "semantic_encoder": 1}
     assert graph.misses_by_shape == {
         (mode, 1, 33 * graph.spec.unit_len): 1,
         ("semantic_encoder", 1, 34 * graph.encoder_block): 1,
     }
-    assert graph.dit_contiguous_view_steps == NFE
-    assert graph.direct_by_shape.total() == 2
+    assert graph.dit_contiguous_view_steps == 2 * NFE
+    assert graph.direct_by_shape.total() == 4
+
+    # Slot 0 forces eager execution for both rows. Slot 1 then replays with that KV.
+    check_step([0, 1], [1.5, 0.5])
+    assert graph.graph_misses == {mode: 2, "semantic_encoder": 2}
+    check_step([1], [2.0])
+    assert graph.graph_replays == {mode: 11, "semantic_encoder": 11}
 
 
 def test_validate_acoustic_pool_memory_gates_xpu_through_xpu_memory_only(
