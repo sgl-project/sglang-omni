@@ -166,7 +166,7 @@ type Config struct {
 	// to the final pass, which recognises only what follows; Start arms it.
 	livePieces *livePieces
 	// MainLanguage names the user's primary language for summary prompts;
-	// "" writes them in the transcript's language.
+	// "" writes them in the meeting's spoken language, else the transcript's.
 	MainLanguage func() string
 	// Warn records a failure no caller waits for (the correction after a
 	// meeting); nil drops it.

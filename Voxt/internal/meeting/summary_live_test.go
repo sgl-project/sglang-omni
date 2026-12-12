@@ -173,3 +173,31 @@ func TestSummaryInWindowsTuned(t *testing.T) {
 		}
 	}
 }
+
+// TestSummaryWhileRecordingNamesLanguage: with no main language set, the
+// summary asked while it records names the language of the lines so far,
+// as the summary after the end does, and keeps it for every turn.
+func TestSummaryWhileRecordingNamesLanguage(t *testing.T) {
+	m := &Manager{}
+	s := newLiveSummary(settings.MeetingTuning{SummaryLive: summaryLiveNotes, SummaryLiveMinutes: 5}, "", m.mainLanguage)
+	defer s.cancel()
+	s.feed([]Segment{
+		{Source: SourceMic, Start: 0, Text: "Let's lock the budget next week."},
+		{Source: SourceMic, Start: 6 * time.Minute, Text: "Sure, I will follow up with finance on that."},
+		{Source: SourceMic, Start: 11 * time.Minute, Text: "我们下周把预算定下来。好的，财务那边我来跟进。我们下周把预算定下来。"},
+	})
+	chat := &liveSumChat{}
+	s.advance(chat, nil)
+	s.mu.Lock()
+	tail := s.tail
+	s.mu.Unlock()
+	<-tail
+	if len(chat.sums) != 2 {
+		t.Fatalf("%d parts asked, want 2", len(chat.sums))
+	}
+	for i, r := range chat.sums {
+		if got := lastMessage(r); !strings.Contains(got, "User's main language:\nEnglish") {
+			t.Errorf("part %d does not name English:\n%s", i+1, got)
+		}
+	}
+}
