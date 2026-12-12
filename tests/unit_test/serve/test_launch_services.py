@@ -2,12 +2,16 @@
 """The services a launch.yaml declares: started by policy, reused, stopped together."""
 
 import asyncio
+import logging
 import os
+import re
 import socket
 import sys
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
 import pytest
@@ -598,3 +602,155 @@ async def test_start_rejects_process_exit_after_ready_probe(
     assert process not in manager.ready_processes
     await manager.stop()
     assert manager.started == []
+
+
+@pytest.mark.asyncio
+async def test_service_processes_records_and_logs_sequential_startup_timings(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    killed_groups: set[int],
+) -> None:
+    services = [
+        fake_service("reused", 9600, env={"CUDA_VISIBLE_DEVICES": "0"}),
+        fake_service("fresh", 9601, env={"CUDA_VISIBLE_DEVICES": "1"}),
+    ]
+    poll_counts = {9600: 0, 9601: 0}
+    current_seconds = [10.0]
+
+    def probe_port(port: int) -> bool:
+        poll_counts[port] += 1
+        if port == 9600:
+            current_seconds[0] += 0.4
+            return True
+        else:
+            if poll_counts[port] == 1:
+                return False
+            elif poll_counts[port] == 2:
+                current_seconds[0] += 5.0
+                return False
+            else:
+                current_seconds[0] += 7.5
+                return True
+
+    process = FakeProcess(501)
+    monkeypatch.setattr(services_module, "is_serving", probe_port)
+    monkeypatch.setattr(
+        services_module.subprocess, "Popen", lambda *args, **kwargs: process
+    )
+    monkeypatch.setattr(
+        services_module, "time", SimpleNamespace(monotonic=lambda: current_seconds[0])
+    )
+    caplog.set_level("INFO", logger=services_module.__name__)
+
+    async with asyncio.timeout(5):
+        async with ServiceProcesses(
+            services, service_startup_policy="sequential"
+        ) as manager:
+            startup_timings = manager.startup_timings
+            startup_elapsed_seconds = manager.startup_elapsed_seconds
+
+    assert 501 in killed_groups, "started service process group is stopped on exit"
+    assert set(startup_timings) == {
+        "reused",
+        "fresh",
+    }, "every declared service records a startup timing entry"
+    assert startup_timings["reused"].status == "reused"
+    assert startup_timings["reused"].port == 9600
+    assert startup_timings["reused"].elapsed_seconds == pytest.approx(0.4)
+    assert startup_timings["fresh"].status == "started"
+    assert startup_timings["fresh"].port == 9601
+    assert startup_timings["fresh"].elapsed_seconds == pytest.approx(12.5)
+    assert startup_elapsed_seconds == pytest.approx(12.9)
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "service 'reused' already serving on :9600 in 0.40 s" in message
+        for message in messages
+    ), "reused service log includes readiness duration"
+    assert any(
+        "service 'fresh' serving on :9601 in 12.50 s" in message for message in messages
+    ), "started service log includes readiness duration"
+    assert any(
+        "services startup summary (policy=sequential, total=12.90 s): reused=0.40 s (reused), fresh=12.50 s"
+        in message
+        for message in messages
+    ), "summary log includes total and per-service sequential breakdown"
+
+
+@pytest.mark.asyncio
+async def test_service_processes_summary_preserves_declaration_order_under_gpu_aware_overlap(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    killed_groups: set[int],
+) -> None:
+    first = fake_service("first", 9700, env={"CUDA_VISIBLE_DEVICES": "0"})
+    second = fake_service("second", 9701, env={"CUDA_VISIBLE_DEVICES": "1"})
+    second_logged = threading.Event()
+    poll_counts = {9700: 0, 9701: 0}
+    process_by_port = {"9700": FakeProcess(601), "9701": FakeProcess(602)}
+
+    class SecondReadyWatcher(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if "service 'second' serving on :9701" in record.getMessage():
+                second_logged.set()
+            else:
+                pass
+
+    def probe_port(port: int) -> bool:
+        poll_counts[port] += 1
+        if port == 9701:
+            return poll_counts[port] >= 2
+        else:
+            if poll_counts[port] == 1:
+                return False
+            else:
+                if not second_logged.wait(timeout=5.0):
+                    raise TimeoutError("timed out waiting for second service readiness")
+                else:
+                    return True
+
+    def spawn_for_port(
+        command: list[str], *args: object, **kwargs: object
+    ) -> FakeProcess:
+        del args, kwargs
+        return process_by_port[command[-2]]
+
+    monkeypatch.setattr(services_module, "is_serving", probe_port)
+    monkeypatch.setattr(services_module.subprocess, "Popen", spawn_for_port)
+    watcher = SecondReadyWatcher()
+    services_module.logger.addHandler(watcher)
+    caplog.set_level("INFO", logger=services_module.__name__)
+
+    try:
+        async with asyncio.timeout(5):
+            async with ServiceProcesses(
+                [first, second], service_startup_policy="gpu_aware"
+            ):
+                pass
+    finally:
+        services_module.logger.removeHandler(watcher)
+
+    assert {601, 602}.issubset(
+        killed_groups
+    ), "both overlapping service process groups are stopped on exit"
+    messages = [record.getMessage() for record in caplog.records]
+    second_ready_index = next(
+        index
+        for index, message in enumerate(messages)
+        if "service 'second' serving on :9701" in message
+    )
+    first_ready_index = next(
+        index
+        for index, message in enumerate(messages)
+        if "service 'first' serving on :9700" in message
+    )
+    assert (
+        second_ready_index < first_ready_index
+    ), "second completes readiness before first under gpu_aware overlap"
+    assert any(
+        re.search(
+            r"services startup summary \(policy=gpu_aware, total=\d+\.\d{2} s\): "
+            r"first=\d+\.\d{2} s, second=\d+\.\d{2} s$",
+            message,
+        )
+        for message in messages
+    ), "summary orders services by declaration order even when second completes first"
