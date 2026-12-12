@@ -57,6 +57,23 @@ BACKBONE_CHECKPOINT_PREFIX = "model.language_model."
 LM_HEAD_CHECKPOINT_NAME = "lm_head.weight"
 
 
+def suppress_first_frame_eos(
+    logits: torch.Tensor,
+    eos_column: int,
+    first_frame_mask: torch.Tensor | None = None,
+) -> None:
+    """Mask the EOS candidate so a request always returns at least one frame.
+
+    A retracted request can re-enter prefill after generating frames. Mask only
+    rows that have no sampled frame yet; without a mask (tests and old callers),
+    keep the original whole-batch behaviour.
+    """
+    if first_frame_mask is None:
+        logits[:, eos_column] = float("-inf")
+    else:
+        logits[first_frame_mask, eos_column] = float("-inf")
+
+
 __all__ = [
     "Drama3ForCausalLM",
     "Drama3Backbone",
@@ -170,6 +187,10 @@ class Drama3ForCausalLM(nn.Module):
         self.audio_decoder = AudioDecoder(
             config, tp_rank=get_parallel().tp_rank, tp_size=get_parallel().tp_size
         )
+        eos_columns = (
+            self.audio_decoder.main_token_candidate_ids == config.eos_token_id
+        ).nonzero()
+        self.eos_candidate_column = int(eos_columns.item())
         tower_self_attention = self.audio_decoder.shared_layers[0].self_attn
         self.lm_head = ParallelLMHead(
             int(self.audio_decoder.main_token_candidate_ids.shape[0]),
@@ -276,6 +297,11 @@ class Drama3ForCausalLM(nn.Module):
         )
         hidden_states = hidden_states[:row_count]
         positions = positions[:row_count]
+        suppress_first_frame_eos(
+            logits_output.next_token_logits,
+            self.eos_candidate_column,
+            step_inputs.first_frame_mask,
+        )
         first_frame_graphs = self.first_frame_graphs
         request_count = forward_batch.batch_size
         if (

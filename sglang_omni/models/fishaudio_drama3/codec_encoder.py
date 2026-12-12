@@ -17,9 +17,13 @@ from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac impor
 try:
     import triton
     import triton.language as tl
-    from triton.language.extra import libdevice
 except ImportError:
     triton = None
+else:
+    try:
+        from triton.language.extra import libdevice
+    except ImportError:
+        libdevice = None
 
 SNAKE_BLOCK_POSITIONS = 1024
 
@@ -38,6 +42,7 @@ if triton is not None:
         BLOCK_POSITIONS: tl.constexpr,
         PAD_LEFT: tl.constexpr,
         pad_right: int,
+        USE_TL_SIN: tl.constexpr,
     ) -> None:
         """Snake of one channel's BLOCK_POSITIONS positions of a (B, C, L) x, zero
         padded as a causal conv pads its input."""
@@ -55,7 +60,11 @@ if triton is not None:
         ).to(tl.float32)
         alpha = tl.load(alpha_ptr + channel)
         inverse_alpha = tl.load(inverse_alpha_ptr + channel)
-        sine = libdevice.sin(alpha * x)
+        # triton-ascend has no libdevice.sin; CUDA keeps it for bitwise parity.
+        if USE_TL_SIN:
+            sine = tl.sin(alpha * x)
+        else:
+            sine = libdevice.sin(alpha * x)
         # note (Wenyao Gao): with fma contraction this order rounds exactly as the
         # scripted snake's fused kernel; the other orders differ in about a tenth of
         # the elements.
@@ -72,6 +81,9 @@ else:
 
 class CodecEncoder:
     def __init__(self, encoder: Encoder, autocast_dtype: torch.dtype | None) -> None:
+        device_type = next(encoder.parameters()).device.type
+        # Only triton-ascend needs tl.sin; other backends keep libdevice.
+        self.should_use_tl_sin: bool = device_type == "npu"
         if autocast_dtype is not None and triton is None:
             raise RuntimeError(
                 "the Drama 3 codec encoder needs Triton under autocast; set "
@@ -159,5 +171,6 @@ class CodecEncoder:
             BLOCK_POSITIONS=SNAKE_BLOCK_POSITIONS,
             PAD_LEFT=convolution.padding,
             pad_right=pad_right,
+            USE_TL_SIN=self.should_use_tl_sin,
         )
         return output

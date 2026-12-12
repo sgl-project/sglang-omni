@@ -35,6 +35,7 @@ from sglang_omni.models.fishaudio_drama3.head_sampling import (
 )
 from sglang_omni.models.fishaudio_drama3.hf_config import FishOmniConfig
 from sglang_omni.models.fishaudio_drama3.reference_sampling import (
+    RESIDUAL_CODEBOOK_SIZE,
     sample_main_tokens,
     sample_residual_codes,
 )
@@ -510,21 +511,33 @@ class AudioDecoder(nn.Module):
                 attention,
                 True,
             )
+            residual_logits = head(hidden_states)
             if reference_sampling_fallback is not None:
                 codes.append(
                     sample_residual_codes(
-                        head(hidden_states), temperature, codebook_top_k, top_p
+                        residual_logits, temperature, codebook_top_k, top_p
                     )
                 )
             else:
+                # This branch is the PyTorch path: the sampler non-None case
+                # returned through decode_step_in_frame() above. Slice before
+                # sampling so torch.sort does not rank the unusable columns; draw
+                # noise at the full width first to keep the RNG stream unchanged.
+                noise = torch.empty(
+                    (residual_logits.shape[0], residual_logits.shape[-1]),
+                    dtype=torch.float32,
+                    device=residual_logits.device,
+                ).exponential_(1)[..., :RESIDUAL_CODEBOOK_SIZE]
+                residual_logits = residual_logits[..., :RESIDUAL_CODEBOOK_SIZE]
                 codes.append(
                     sample_top_k_top_p(
-                        head(hidden_states),
+                        residual_logits,
                         temperature,
                         codebook_top_k,
                         top_p,
                         sampler,
                         FIRST_CODEBOOK_HEAD_STREAM + residual_index,
+                        noise=noise,
                     )
                 )
         frames = torch.stack([main_tokens, *codes], dim=-1)

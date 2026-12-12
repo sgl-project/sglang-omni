@@ -218,6 +218,29 @@ def test_request_builder_keeps_the_rows_and_stops_on_eos() -> None:
     assert (data.temperature, data.top_k, data.top_p) == (0.8, 5, 0.9)
 
 
+def test_first_frame_eos_is_suppressed() -> None:
+    logits = torch.tensor([[0.0, 1.0e4, 2.0]])
+
+    sglang_model.suppress_first_frame_eos(logits, eos_column=1)
+
+    assert torch.isneginf(logits[0, 1])
+    assert logits.argmax(dim=-1).item() == 2
+
+
+def test_first_frame_eos_is_only_suppressed_for_new_requests() -> None:
+    logits = torch.tensor([[0.0, 1.0e4, 2.0], [0.0, 1.0e4, 2.0]])
+    first_frame_mask = torch.tensor([True, False])
+
+    sglang_model.suppress_first_frame_eos(
+        logits, eos_column=1, first_frame_mask=first_frame_mask
+    )
+
+    assert torch.isneginf(logits[0, 1])
+    assert logits[0].argmax(dim=-1).item() == 2
+    assert logits[1, 1].item() == 1.0e4
+    assert logits[1].argmax(dim=-1).item() == 1
+
+
 def changed_rows(rows: torch.Tensor) -> GenerationInputChange:
     def change(generation_input: Drama3GenerationInput) -> Drama3GenerationInput:
         return replace(generation_input, prompt_rows=rows)
@@ -2058,6 +2081,31 @@ def prefill_staging_runner(device: torch.device) -> Drama3ModelRunner:
     )
     runner.prefill_inputs = None
     return runner
+
+
+def test_prefill_staging_marks_only_requests_without_sampled_frames() -> None:
+    rows_a, rows_b = frame_rows_of([3, 4], seed=12)
+    fresh = built_request(rows_a, "a")
+    admitted_for_prefill(fresh, 0, len(rows_a))
+    resumed = built_request(rows_b, "b")
+    req = resumed.req
+    assert req is not None
+    sampled = [[82, 2, 0, 1, 3], [85, 5, 1, 1, 1]]
+    req.output_ids.extend(array("q", [row[0] for row in sampled]))
+    resumed.frame_rows.extend(sampled)
+    admitted_for_prefill(resumed, 0, len(resumed.frame_rows))
+    requests = [
+        SchedulerRequest(request_id="a", data=fresh),
+        SchedulerRequest(request_id="b", data=resumed),
+    ]
+    runner = prefill_staging_runner(torch.device("cpu"))
+
+    runner.before_prefill(None, SimpleNamespace(), requests)
+    staged = runner.model.step_exchange.take_inputs(
+        ["a", "b"], len(rows_a) + len(resumed.frame_rows)
+    )
+
+    assert staged.first_frame_mask.tolist() == [True, False]
 
 
 def test_prefill_staging_pairs_each_row_with_its_requests_next_frame() -> None:
