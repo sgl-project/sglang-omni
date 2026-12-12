@@ -93,3 +93,4 @@ report	fix	symptom	level	check
 #4930	#4930	A long translation on the answer card shows no scroll bar, so it looks cut off	L	TestAnswerCardShowsScrollThumb
 #4953	#4955	Settings → Permissions never says System audio recording is allowed: "Asked: check System Settings" after Allow, "Unknown" again after a restart	L	TestPermissionsMeetingSystemAudio
 #5158	#5158	An English word or number put right into the head-start answer loses the space the answer keeps between Chinese and English	L	TestHeadMatch
+#5226	#5231	Voxt discards recognized speech when the cleanup model reaches its token limit before returning visible text	L	TestCleanupProtocolFallback
