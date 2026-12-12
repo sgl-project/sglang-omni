@@ -120,6 +120,14 @@ def test_wav_without_samples_is_an_error() -> None:
         decode_audio_bytes(data)
 
 
+@pytest.mark.parametrize("subtype", ["VORBIS", "OPUS"])
+def test_truncated_audio_is_a_value_error(subtype: str) -> None:
+    data = encode_audio(tone(1), "OGG", subtype, 48_000)
+
+    with pytest.raises(ValueError, match="audio data ends early"):
+        decode_audio_bytes_av(data[: len(data) // 2])
+
+
 def test_containers_libsndfile_rejects_decode_through_pyav() -> None:
     buffer = io.BytesIO()
     with av.open(buffer, "w", format="adts") as container:
