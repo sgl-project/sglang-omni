@@ -17,7 +17,8 @@ TOOL = "tool"
 
 PCM16 = "pcm16"  # bytes, signed 16-bit little-endian mono at the port's rate
 PCM_F32 = "pcm_f32le"  # bytes, float32 little-endian mono at the port's rate
-AUDIO_FORMATS = frozenset({PCM16, PCM_F32})
+PCM16_STEREO = "pcm16_stereo"  # bytes, interleaved left/right signed 16-bit little-endian at the port's rate
+AUDIO_FORMATS = frozenset({PCM16, PCM_F32, PCM16_STEREO})
 IMAGE_FRAME = "image_frame"  # bytes, one JPEG or PNG camera frame at its unit's time
 PCM16_BYTES_PER_SAMPLE = 2
 SESSION_INPUT_SAMPLE_RATE_HZ = 16000
