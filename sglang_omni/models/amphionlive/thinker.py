@@ -2513,6 +2513,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         is_listening, _ = self.extract_vad_flags(state, payload_mapping)
         can_pause = (
             state.idle_pause
+            and state.deferred_opening is None
             and state.active_reply is None
             and not state.is_open
             and not state.in_header

@@ -96,6 +96,7 @@ from sglang_omni.scheduling.types import (
 )
 from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fixtures.amphionlive_tokenizer import MinimalChatTokenizer
+from tests.unit_test.fixtures.ar_session import ar_session_scheduler
 
 
 class MinimalBackboneDouble:
@@ -1483,7 +1484,18 @@ def test_header_fusion_matches_token_decode_exactly(device: str) -> None:
 
 @pytest.mark.parametrize(
     "ending",
-    ["word", "yield", "empty", "tool", "eos", "abort", "close", "last", "zero_delay"],
+    [
+        "word",
+        "yield",
+        "empty",
+        "tool",
+        "idle_tool",
+        "eos",
+        "abort",
+        "close",
+        "last",
+        "zero_delay",
+    ],
 )
 def test_opening_continuation_orders_next_append(ending: str) -> None:
     adapter = make_session_adapter()
@@ -1500,18 +1512,7 @@ def test_opening_continuation_orders_next_append(ending: str) -> None:
     runner.layout = adapter.layout
     runner.header_tail = [20, 21, 22, 23]
     runner.decision_with_word = True
-    scheduler = object.__new__(OmniScheduler)
-    scheduler.outbox = queue.Queue()
-    scheduler.stream_output_builder = None
-    scheduler.aborted_request_ids = set()
-    scheduler.deferred_request_payloads = {}
-    scheduler.dirty_deferred_request_ids = set()
-    scheduler.session_controller = Mock()
-    scheduler.session_controller.get.return_value = None
-    scheduler.tree_cache = Mock()
-    scheduler.tree_cache.session_records.return_value = {}
-    scheduler.synchronize_launched_decode = Mock()
-    scheduler.resolve_pending_async = Mock()
+    scheduler = ar_session_scheduler()
     bridge = ARSessionBridge(scheduler, adapter)
     scheduler.session_bridge = bridge
     bridge.sessions[identity.id] = BridgeSession(session_identity=identity)
@@ -1553,14 +1554,14 @@ def test_opening_continuation_orders_next_append(ending: str) -> None:
         assert not scheduler.route_session_input(second)
         assert not scheduler.take_deferred_request_payloads()
         if ending in ("abort", "close"):
-            scheduler.abort = Mock(side_effect=bridge.release_append_unit)
             if ending == "close":
                 bridge.close_session(bridge.sessions[identity.id])
                 assert identity not in adapter.states
             else:
                 bridge.cancel("0")
                 assert state.deferred_opening is None
-            scheduler.abort.assert_any_call("1")
+            assert "1" in scheduler.aborted_request_ids
+            assert not scheduler.deferred_request_payloads
             assert not scheduler.take_deferred_request_payloads()
             assert not bridge.units_by_request_id and scheduler.outbox.empty()
             return
@@ -1573,17 +1574,19 @@ def test_opening_continuation_orders_next_append(ending: str) -> None:
     token_id = {
         "empty": adapter.spec.im_end_token_id,
         "tool": adapter.spec.tool_open_token_id,
+        "idle_tool": adapter.spec.tool_open_token_id,
     }.get(ending, 31)
     logits = torch.zeros(adapter.spec.vocab_size)
     logits[token_id] = 1.0
     runner.step_decision_word_phase(unit, state, logits)
-    if ending == "tool":
+    if ending in ("tool", "idle_tool"):
         runner.tokenizer = Mock()
         runner.tokenizer.decode.return_value = (
             "<tool_call><function=delegate></function></tool_call>"
         )
         logits[adapter.spec.tool_close_token_id] = 2.0
         runner.step_tool_burst_phase(unit, state, logits)
+        state.is_open = False
         runner.finalize_frame_transition(unit, state, adapter.spec.im_end_token_id)
     else:
         assert state.prev_token_id == token_id
@@ -1596,6 +1599,10 @@ def test_opening_continuation_orders_next_append(ending: str) -> None:
         adapter.finish_continuation(unit)
         bridge.complete("0", unit)
     assert scheduler.take_deferred_request_payloads() == [second]
+    if ending == "idle_tool":
+        state.quiet_frames_since_reply = IDLE_PAUSE_QUIET_FRAMES
+    else:
+        pass
     if ending == "eos":
         assert not scheduler.route_session_input(second)
         frame = scheduler.outbox.get_nowait().data.data
@@ -1616,7 +1623,7 @@ def test_opening_continuation_orders_next_append(ending: str) -> None:
     )
     frame = adapter.result(identity, following).data
     assert state.deferred_opening is None and frame["frame_index"] == 1
-    if ending == "tool":
+    if ending in ("tool", "idle_tool"):
         assert (
             not frame["reply_started"] and frame["tool_calls"][0]["name"] == "delegate"
         )
