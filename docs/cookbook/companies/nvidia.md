@@ -9,9 +9,9 @@ titlesonly: true
 ---
 
 ../cosmos3_nano.md
-../nemotron3_5_asr.md
 ../nemotron_diarization.md
-../nemotron_voicechat.md
+../nemotron3_5_asr.md
 ../nemotron_transcribe.md
+../nemotron_voicechat.md
 ../personaplex.md
 ```
