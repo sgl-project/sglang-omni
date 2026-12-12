@@ -22,7 +22,7 @@ The external package replaces the in-tree SenseNova pipeline registration while 
 
 ## Layerwise offload
 
-On a single NVIDIA GPU, add `--component-residency model=layerwise-offload` to the `sglang generate` command above to stream decoder layers from CPU memory. For the Omni server, set `component_residency: {model: layerwise-offload}` under the generation stage's `server_args_overrides`. The vision encoder and the weights outside the decoder layers stay on the device during generation. This trades host-to-device transfers for lower device weight residency.
+On a single NVIDIA GPU or Ascend NPU, add `--component-residency model=layerwise-offload` to the `sglang generate` command above to stream decoder layers from CPU memory. For the Omni server, set `component_residency: {model: layerwise-offload}` under the generation stage's `server_args_overrides`. The vision encoder and the weights outside the decoder layers stay on the device during generation. This trades host-to-device transfers for lower device weight residency.
 
 ## Image editing
 

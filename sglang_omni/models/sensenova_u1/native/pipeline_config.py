@@ -149,13 +149,13 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
             is_supported_residency = residency_mode == RESIDENT or (
                 component_name == "model"
                 and residency_mode == LAYERWISE_OFFLOAD
-                and current_platform.is_cuda()
+                and (current_platform.is_cuda() or current_platform.is_npu())
             )
             if not is_supported_residency:
                 raise ValueError(
                     "SenseNovaU1Pipeline does not support component residency "
                     f"{component_name}={residency_mode}. Layerwise offload is "
-                    "available for the model on CUDA."
+                    "available for the model on CUDA or Ascend NPU."
                 )
             else:
                 pass
