@@ -525,6 +525,7 @@ class AudioDecoder(nn.Module):
                         top_p,
                         sampler,
                         FIRST_CODEBOOK_HEAD_STREAM + residual_index,
+                        max_top_k=CODEBOOK_TOP_K,
                     )
                 )
         frames = torch.stack([main_tokens, *codes], dim=-1)
