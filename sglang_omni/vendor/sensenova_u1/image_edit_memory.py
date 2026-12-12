@@ -4,6 +4,7 @@
 import torch
 
 from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
+from sglang_omni.vendor.sensenova_u1.modeling_qwen3 import Qwen3MLP
 
 
 def estimate_it2i_prefix_memory_bytes(
@@ -22,13 +23,33 @@ def estimate_it2i_prefix_memory_bytes(
         + (element_bytes if embedding.dtype != torch.float32 else 0)
     )
     attention_heads = model.config.llm_config.num_attention_heads
-    attention = model.language_model.model.layers[0].self_attn
+    first_layer = model.language_model.model.layers[0]
+    attention = first_layer.self_attn
     # note (Richard Wang): Hidden states, rotated and repeated query and key copies stay live at the attention peak.
-    activation_bytes_per_token = (
-        4 * embedding.shape[1]
-        + 9 * attention.q_proj.out_features // 2
-        + 3 * attention.k_proj.out_features // 2
-    ) * element_bytes
+    hidden_state_bytes_per_token = 4 * embedding.shape[1] * element_bytes
+    attention_activation_bytes_per_token = (
+        hidden_state_bytes_per_token
+        + (
+            9 * attention.q_proj.out_features // 2
+            + 3 * attention.k_proj.out_features // 2
+        )
+        * element_bytes
+    )
+    mlp = first_layer.mlp
+    if (
+        isinstance(mlp, Qwen3MLP)
+        and mlp.is_layerwise_offloaded
+        and mlp.can_use_npu_fused_mlp(embedding)
+    ):
+        # note (Wes): Streamed gate and up weights can be empty placeholders until the layer runs.
+        gate_up_bytes_per_token = 2 * mlp.intermediate_size * element_bytes
+        packed_weight_bytes = mlp.hidden_size * gate_up_bytes_per_token
+        mlp_activation_bytes_per_token = (
+            hidden_state_bytes_per_token + gate_up_bytes_per_token
+        )
+    else:
+        packed_weight_bytes = 0
+        mlp_activation_bytes_per_token = 0
     layer_cache_bytes_per_token = [
         (layer.self_attn.k_proj.out_features + layer.self_attn.v_proj.out_features)
         * element_bytes
@@ -56,15 +77,17 @@ def estimate_it2i_prefix_memory_bytes(
     peak_prefix_bytes = 0
     for token_count in token_lengths:
         prefix_cache_bytes += token_count * cache_bytes_per_token
-        attention_bytes = token_count**2 * (
-            attention_heads * attention_element_bytes + torch.float32.itemsize
+        attention_bytes = (
+            token_count**2 * attention_heads * attention_element_bytes
+            + token_count * attention_activation_bytes_per_token
         )
+        mlp_bytes = packed_weight_bytes + token_count * mlp_activation_bytes_per_token
         peak_prefix_bytes = max(
             peak_prefix_bytes,
             reference_memory_bytes
             + prefix_cache_bytes
-            + attention_bytes
-            + token_count * activation_bytes_per_token,
+            + token_count**2 * torch.float32.itemsize
+            + max(attention_bytes, mlp_bytes),
         )
     output_rows = output_size_pixels[1] // image_patch_size_pixels
     output_columns = output_size_pixels[0] // image_patch_size_pixels
@@ -80,6 +103,14 @@ def estimate_it2i_prefix_memory_bytes(
             + expanded_cache_bytes
             + token_count * max(layer_cache_bytes_per_token),
         )
+    # note (Wes): Denoising packs one layer at a time while all expanded caches are live.
+    peak_prefix_bytes = max(
+        peak_prefix_bytes,
+        prefix_cache_bytes
+        + expanded_cache_bytes
+        + packed_weight_bytes
+        + output_tokens * mlp_activation_bytes_per_token,
+    )
     # note (Richard Wang): Each prefix keeps its output position indexes and cache length until denoising ends.
     prefix_index_bytes = (
         model._build_t2i_image_indexes(

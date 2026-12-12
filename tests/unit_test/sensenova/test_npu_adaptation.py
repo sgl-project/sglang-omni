@@ -35,6 +35,7 @@ def test_right_aligns_bnsd_prefix_for_npu_fia() -> None:
 
 @torch.no_grad()
 def test_fused_dense_mlp_matches_original(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Packed weights must not outlive the decoder layer after offload."""
     config = SimpleNamespace(
         hidden_size=16,
         intermediate_size=24,
@@ -46,11 +47,7 @@ def test_fused_dense_mlp_matches_original(monkeypatch: pytest.MonkeyPatch) -> No
         hidden_states = torch.randn(2, 5, config.hidden_size)
         expected = mlp(hidden_states)
 
-    monkeypatch.setattr(
-        mlp,
-        "_use_npu_fused_mlp",  # noqa: leading-underscore  # vendored method under test
-        lambda hidden_states: True,
-    )
+    monkeypatch.setattr(mlp, "can_use_npu_fused_mlp", lambda hidden_states: True)
     monkeypatch.setattr(
         torch.ops,
         "npu",
@@ -73,3 +70,14 @@ def test_fused_dense_mlp_matches_original(monkeypatch: pytest.MonkeyPatch) -> No
         mlp.gate_proj.weight.untyped_storage().data_ptr()
         == mlp.up_proj.weight.untyped_storage().data_ptr()
     )
+
+    # note (Wes): Prefetch replaces the storage of the same parameters on each pass.
+    for weight in (mlp.gate_proj.weight, mlp.up_proj.weight):
+        monkeypatch.setattr(weight, "_sglang_layerwise_offloaded", True, raising=False)
+    gate_weight = mlp.gate_proj.weight.detach()
+    up_weight = mlp.up_proj.weight.detach()
+    for scale in (1.0, 2.0):
+        mlp.gate_proj.weight.data = gate_weight.clone()
+        mlp.up_proj.weight.data = up_weight * scale
+        torch.testing.assert_close(mlp(hidden_states), expected * scale)
+        assert mlp._npu_gate_up_weight is None  # noqa: leading-underscore  # vendor

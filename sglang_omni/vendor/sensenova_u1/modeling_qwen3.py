@@ -295,8 +295,19 @@ class Qwen3MLP(nn.Module):
         self.act_fn = ACT2FN[config.hidden_act]
         self._npu_gate_up_weight = None
 
+    @property
+    def is_layerwise_offloaded(self) -> bool:
+        return getattr(self.gate_proj.weight, "_sglang_layerwise_offloaded", False)
+
     def _pack_npu_gate_up_weights(self) -> torch.Tensor:
         reference = self.gate_proj.weight
+        # note (Wes): A cached tensor would keep the weights alive after layer release.
+        if self.is_layerwise_offloaded:
+            self._npu_gate_up_weight = None
+            return torch.cat([reference, self.up_proj.weight], dim=0)
+        else:
+            pass
+
         packed = self._npu_gate_up_weight
         if (
             packed is not None
@@ -316,7 +327,7 @@ class Qwen3MLP(nn.Module):
         self._npu_gate_up_weight = packed
         return packed
 
-    def _use_npu_fused_mlp(self, x: torch.Tensor) -> bool:
+    def can_use_npu_fused_mlp(self, x: torch.Tensor) -> bool:
         if (
             x.device.type != "npu"
             or self.training
@@ -329,7 +340,7 @@ class Qwen3MLP(nn.Module):
         return hasattr(torch.ops.npu, "npu_swiglu")
 
     def forward(self, x):
-        if self._use_npu_fused_mlp(x):
+        if self.can_use_npu_fused_mlp(x):
             gate_up = F.linear(x, self._pack_npu_gate_up_weights())
             return self.down_proj(torch.ops.npu.npu_swiglu(gate_up))
         down_proj = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))

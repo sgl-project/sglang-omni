@@ -32,6 +32,7 @@ from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import (
 )
 from tests.unit_test.fixtures.sensenova import (
     mock_cpu_device_memory,
+    tiny_sensenova_config,
     tiny_sensenova_model,
     tiny_sensenova_tokenizer,
     torch_fused_op_backend,
@@ -369,6 +370,47 @@ def test_prefix_estimate_covers_allocated_caches(
         model, [64, 64, 64], (2048, 2048), [(32, 32)]
     ) >= allocated_cache_bytes + copied_layer.keys.nbytes + copied_layer.values.nbytes + sum(
         tensor.nbytes for tensor in position_tensors
+    )
+
+
+@torch.no_grad()
+def test_offloaded_npu_edit_budgets_packed_mlp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 8B decoder packs one gate/up pair while the edit caches are live."""
+    config = tiny_sensenova_config(num_hidden_layers=42)
+    config.llm_config.hidden_size = 4096
+    config.llm_config.intermediate_size = 12288
+    config.llm_config.num_attention_heads = 32
+    config.llm_config.num_key_value_heads = 8
+    config.llm_config.head_dim = 128
+    with torch.device("meta"):
+        model = NEOChatModel(config).eval().bfloat16()
+    mlp = model.language_model.model.layers[0].mlp
+    monkeypatch.setattr(mlp, "can_use_npu_fused_mlp", lambda x: True)
+    # note (Wes): The 512-pixel Google-to-Goose edit has 521 prefix tokens with guidance disabled.
+    prefix_lengths = [521]
+    reference_sizes_pixels = [(512, 512)]
+    output_size_pixels = (512, 512)
+    budget_bytes = 256 * 1024**2
+    resident_bytes = estimate_it2i_prefix_memory_bytes(
+        model, prefix_lengths, output_size_pixels, reference_sizes_pixels
+    )
+    long_prompt_bytes = estimate_it2i_prefix_memory_bytes(
+        model, [4096], output_size_pixels, reference_sizes_pixels
+    )
+
+    for weight in (mlp.gate_proj.weight, mlp.up_proj.weight):
+        monkeypatch.setattr(weight, "_sglang_layerwise_offloaded", True, raising=False)
+        weight.data = weight.new_empty(0)
+    offloaded_bytes = estimate_it2i_prefix_memory_bytes(
+        model, prefix_lengths, output_size_pixels, reference_sizes_pixels
+    )
+    assert resident_bytes < budget_bytes < offloaded_bytes
+    # note (Wes): Attention still sets the peak for a long prompt.
+    assert (
+        estimate_it2i_prefix_memory_bytes(
+            model, [4096], output_size_pixels, reference_sizes_pixels
+        )
+        == long_prompt_bytes
     )
 
 
