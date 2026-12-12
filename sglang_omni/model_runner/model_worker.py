@@ -70,6 +70,7 @@ _ARCH_CONFIG_MAP: dict[str, tuple[str, str | None]] = {
     "Qwen3OmniTalker": ("talker_config", "text_config"),
     "Qwen3OmniThinkerForCausalLM": ("thinker_config", "text_config"),
     "Qwen3ASRForConditionalGeneration": ("thinker_config", "text_config"),
+    "DuplexJevForConditionalGeneration": ("text_config", None),
     "FunAsrNanoForConditionalGeneration": ("text_config", None),
     "Qwen3TTSTalker": ("talker_config", None),
     "MossTTSDelaySGLangModel": ("language_config", None),
@@ -170,6 +171,14 @@ class ModelWorker:
             )
 
             register_minicpm_o_hf_config()
+        else:
+            pass
+        if self.model_arch_override == "DuplexJevForConditionalGeneration":
+            from sglang_omni.models.sophon_realtime.hf_config import (
+                register_sophon_realtime_hf_config,
+            )
+
+            register_sophon_realtime_hf_config()
         else:
             pass
         if self.model_arch_override == "DotsTTSForConditionalGeneration":

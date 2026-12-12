@@ -191,6 +191,7 @@ Community & Resources
    cookbook/companies/boson_ai.md
    cookbook/companies/cohere.md
    cookbook/companies/dots_studio.md
+   cookbook/companies/adventists_ai.md
    cookbook/companies/fireredteam.md
    cookbook/companies/fish_audio.md
    cookbook/companies/fun_audio_llm.md
