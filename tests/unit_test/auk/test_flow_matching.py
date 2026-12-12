@@ -6,25 +6,39 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from sglang_omni.models.auk.flow_matching import fuse_hidden_states, integrate
+from sglang_omni.models.auk.flow_matching import fuse_hidden_states
 
 
-def test_cancel_stops_sampling_before_the_next_euler_step() -> None:
+def test_cancel_stops_sampling_before_the_next_euler_step(monkeypatch) -> None:
+    from sglang_omni.models.auk.dit import AuKDit
+    from sglang_omni.models.auk.flow_matching import AuKFlowMatching, AuKSampleItem
+
+    torch.manual_seed(0)
+    flow = AuKFlowMatching(
+        AuKDit(
+            dim=32,
+            heads=2,
+            dim_head=16,
+            latent_dim=8,
+            text_hidden_dim=16,
+            num_layers=1,
+            num_single_layers=1,
+        ),
+        num_llm_layers=2,
+    ).eval()
     cancellation = Event()
     timesteps = []
+    original = type(flow.transformer).forward
 
-    def step(t: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-        timesteps.append(float(t))
+    def forward(self, *args, **kwargs):
+        timesteps.append(float(kwargs["time"]))
         cancellation.set()
-        return torch.ones_like(y)
+        return original(self, *args, **kwargs)
 
+    monkeypatch.setattr(type(flow.transformer), "forward", forward)
+    item = AuKSampleItem(torch.randn(5, 16), torch.ones(5, dtype=torch.bool), 7)
     with pytest.raises(InterruptedError, match="sampling cancelled"):
-        integrate(
-            step,
-            torch.zeros(1),
-            torch.tensor([0.0, 0.5, 1.0]),
-            abort_event=cancellation,
-        )
+        flow.sample(item, steps=4, cfg_strength=2.0, abort_event=cancellation)
     assert timesteps == [0.0]
 
 
