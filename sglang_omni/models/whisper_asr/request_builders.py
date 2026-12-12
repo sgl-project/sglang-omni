@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import numbers
 import time
 from dataclasses import dataclass
@@ -22,6 +23,10 @@ from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
 from sglang_omni.models.whisper_asr.beam_rules import WhisperBeamLogitRules
 from sglang_omni.models.whisper_asr.config import WHISPER_MAX_INPUT_SECONDS
 from sglang_omni.models.whisper_asr.encoder_service import WhisperPreLMEncoderService
+from sglang_omni.models.whisper_asr.start_of_transcript import (
+    StartOfTranscriptPrompt,
+    WhisperStartOfTranscript,
+)
 from sglang_omni.models.whisper_asr.timestamp_logit_processor import (
     WhisperTimestampLogitProcessor,
     WhisperTimestampParams,
@@ -61,6 +66,7 @@ class WhisperASRRequestData(SGLangARRequestData):
     segment_timestamps: bool = False
     engine_start_s: float = 0.0
     exact_text_stream_state: ExactTextStreamState | None = None
+    start_of_transcript_prompt: StartOfTranscriptPrompt | None = None
 
 
 # Note (Akazaakane): Whisper timestamp token IDs advance in 20 ms steps from
@@ -216,6 +222,7 @@ def make_whisper_scheduler_adapters(
     decoder_context_len: int | None = None,
     audio_encoder_service: WhisperPreLMEncoderService | None = None,
     speculative_num_steps: int = 0,
+    start_of_transcript: WhisperStartOfTranscript | None = None,
 ) -> tuple[
     Callable[[StagePayload], WhisperASRRequestData],
     Callable[[WhisperASRRequestData], StagePayload],
@@ -354,6 +361,7 @@ def make_whisper_scheduler_adapters(
             pass
         if detect_language:
             prompt_token_ids = [sot_token_id]
+            start_of_transcript_position = 0
             request_max_new_tokens = 1
         else:
             with tokenizer_lock:
@@ -374,6 +382,8 @@ def make_whisper_scheduler_adapters(
                     tokenizer, params.get("prompt"), max_prev_tokens=max_prev_tokens
                 )
             prompt_token_ids = prev_context_ids + prefix_token_ids
+            # The task prefix opens with <|startoftranscript|>.
+            start_of_transcript_position = len(prev_context_ids)
         # note (jiannan-17): Keep the invariant at the assembly boundary so future
         # changes fail before an out-of-range decoder position reaches the GPU.
         if len(prompt_token_ids) + request_max_new_tokens > decoder_context_len:
@@ -488,6 +498,18 @@ def make_whisper_scheduler_adapters(
             )
         )
 
+        start_of_transcript_prompt = StartOfTranscriptPrompt(
+            prompt_key=(
+                fingerprint,
+                tuple(prompt_token_ids[: start_of_transcript_position + 1]),
+            ),
+            decoder_position=start_of_transcript_position,
+        )
+        if start_of_transcript is not None:
+            start_of_transcript.expect(payload.request_id, start_of_transcript_prompt)
+        else:
+            pass
+
         return WhisperASRRequestData(
             input_ids=torch.tensor(input_ids, dtype=torch.long),
             req=req,
@@ -501,6 +523,7 @@ def make_whisper_scheduler_adapters(
             engine_start_s=time.perf_counter(),
             stage_payload=payload,
             beam_search=beam_search,
+            start_of_transcript_prompt=start_of_transcript_prompt,
         )
 
     def render_transcript(output_ids: list[int], segment_timestamps: bool) -> str:
@@ -529,10 +552,37 @@ def make_whisper_scheduler_adapters(
                     "cum_logprob": hypothesis.cumulative_logprob,
                     "score": hypothesis.score,
                     "finish_reason": hypothesis.finish_reason,
+                    "token_ids": list(hypothesis.token_ids),
+                    "token_logprobs": list(hypothesis.token_logprobs),
                 }
                 for hypothesis in data.beam_hypotheses
             ]
         )
+        scores = (
+            None
+            if start_of_transcript is None or data.start_of_transcript_prompt is None
+            else start_of_transcript.read(data.start_of_transcript_prompt.prompt_key)
+        )
+        if scores is None:
+            no_speech_prob = None
+            language_probability = None
+        else:
+            # A detection request reports the language it detected, a transcription the language its prompt names.
+            if data.detect_language:
+                language_token_id = output_ids[0] if output_ids else None
+            else:
+                language_token_id = data.prompt_token_ids[
+                    data.start_of_transcript_prompt.decoder_position + 1
+                ]
+            language_column = start_of_transcript.language_columns.get(
+                language_token_id
+            )
+            no_speech_prob = math.exp(scores[0])
+            language_probability = (
+                None
+                if language_column is None
+                else math.exp(scores[1 + language_column])
+            )
         engine_time_s = (
             time.perf_counter() - data.engine_start_s if data.engine_start_s else 0.0
         )
@@ -548,6 +598,8 @@ def make_whisper_scheduler_adapters(
                 "usage": {"engine_time_s": engine_time_s},
                 "spec_tokens_details": data.spec_tokens_details,
                 "n_best": n_best,
+                "no_speech_prob": no_speech_prob,
+                "language_probability": language_probability,
                 "modality": "text",
             },
         )

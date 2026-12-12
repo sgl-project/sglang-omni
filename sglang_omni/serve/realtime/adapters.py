@@ -18,7 +18,7 @@ from sglang_omni.proto.session import (
     SessionLimits,
     TimedChunk,
 )
-from sglang_omni.proto.streams import PluginPort
+from sglang_omni.proto.streams import PCM16_STEREO, PluginPort
 from sglang_omni.serve.realtime.constants import CLOSE_REASON_INTERNAL
 from sglang_omni.serve.realtime.output import OutputEvent, PluginChunk, TurnFailure
 from sglang_omni.serve.realtime.schema import SessionConfiguration
@@ -84,6 +84,7 @@ class CoordinatorAdapter(InteractionAdapter):
             (port.modality, port.format) for port in plugin_output_ports
         }
         self.input_sample_rate_hz = input_sample_rate_hz
+        self.input_channels = 1
         self.limits = limits or SessionLimits()
         self.cleanup_timeout_s = self.limits.operation_timeout_s
         self.session_identity: SessionIdentity | None = None
@@ -114,6 +115,7 @@ class CoordinatorAdapter(InteractionAdapter):
             )
         else:
             self.input_sample_rate_hz = negotiated_sample_rate_hz
+        self.input_channels = config["audio"]["input"]["format"].get("channels", 1)
         self.output_sink = emit
         self.session_identity = await self.client.open_session(
             self.request_builder(config),
@@ -216,7 +218,7 @@ class CoordinatorAdapter(InteractionAdapter):
                 if not unit.images
                 else {"pcm": unit.pcm, "images": list(unit.images)}
             ),
-            format="pcm16",
+            format="pcm16" if self.input_channels == 1 else PCM16_STEREO,
             eos=unit.eos,
         )
         try:

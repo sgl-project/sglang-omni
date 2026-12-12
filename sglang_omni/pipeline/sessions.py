@@ -17,6 +17,7 @@ import msgpack
 from sglang_omni.admission import QueueFullError
 from sglang_omni.pipeline.replicas import assign_replica_bindings
 from sglang_omni.pipeline.session_delivery import DeliveryPacer
+from sglang_omni.pipeline.tentative_barge_in import TentativeBargeInPolicy
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.profiler.duplex_events import (
     emit_session_output_event,
@@ -27,22 +28,42 @@ from sglang_omni.proto import OmniRequest, StreamMessage
 from sglang_omni.proto.session import (
     DEFAULT_MAX_OUTPUT_LEAD_MS,
     SESSION_METADATA_KEY,
+    TENTATIVE_BARGE_IN_METADATA_KEY,
     OutputChunk,
     SessionGraph,
     SessionIdentity,
     SessionLimits,
     SessionOperation,
     SessionOperationKind,
+    TentativeBargeInSources,
+    TentativeBargeInSourcesResolver,
     TimedChunk,
     wire_size,
 )
-from sglang_omni.proto.streams import INTERRUPT, TURN_DONE, control_type
+from sglang_omni.proto.streams import (
+    INTERRUPT,
+    MESSAGES,
+    REPLY_RETIRED,
+    RESUME_OUTPUT,
+    SPEECH_STARTED,
+    TENTATIVE_BARGE_IN_SPEECH_IDS,
+    TRANSCRIPT_FORMAT,
+    TURN_DONE,
+    TURN_EMPTY,
+    TURN_INTERRUPTED,
+    TURN_STARTED,
+    YIELD_OUTPUT,
+    control_type,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class SessionStreamHandler(Protocol):
     def __call__(self, message: StreamMessage) -> None: ...
+
+
+OutputControlSink = Callable[[TimedChunk], None]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -184,10 +205,22 @@ class SessionGraphRuntime:
     limits: SessionLimits
     inboxes: dict[str, NodeInbox]
     outputs: asyncio.Queue[tuple[OutputChunk, int, str] | None]
+    retained_outputs: deque[tuple[OutputChunk, int, str]] = field(default_factory=deque)
+    pending_terminals: dict[str, tuple[int | None, asyncio.Future[bool]]] = field(
+        default_factory=dict
+    )
+    output_wake: asyncio.Event = field(default_factory=asyncio.Event)
     output_bytes: int = 0
     pacers: dict[str, DeliveryPacer] = field(default_factory=dict)
     # note (Junnan Li): Interrupted reply IDs remain fenced until the graph closes; late tools may outlive later replies.
     interrupted_turns: dict[str, set[int]] = field(default_factory=dict)
+    active_reply_turn: int | None = None
+    active_reply_origin_group_id: int | None = None
+    held_turn: int | None = None
+    interrupted_output: dict[int, dict[str, float]] = field(default_factory=dict)
+    output_control_sink: OutputControlSink | None = None
+    tentative_barge_in_policy: TentativeBargeInPolicy | None = None
+    tentative_barge_in_sources: TentativeBargeInSources | None = None
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
     pending_input_done: dict[int, int] = field(default_factory=dict)
     output_end_ms: float = 0.0
@@ -213,13 +246,23 @@ class SessionGraphRuntime:
 class CoordinatorSessions:
     """Coordinator-owned sessions over fixed stage routes and graphs of them."""
 
-    def __init__(self, max_output_lead_ms: float = DEFAULT_MAX_OUTPUT_LEAD_MS) -> None:
+    def __init__(
+        self,
+        max_output_lead_ms: float = DEFAULT_MAX_OUTPUT_LEAD_MS,
+        tentative_barge_in_sources_resolver: (
+            TentativeBargeInSourcesResolver | None
+        ) = None,
+    ) -> None:
         self.max_output_lead_ms = max_output_lead_ms
+        self.tentative_barge_in_sources_resolver = tentative_barge_in_sources_resolver
         self.is_sessions_stopping = False
         self.next_open_index = 1
         self.session_unavailable_stages: set[str] = set()
         self.sessions: dict[str, Session] = {}
         self.graphs: dict[str, SessionGraphRuntime] = {}
+        self.graph_node_associations: dict[
+            SessionIdentity, tuple[SessionIdentity, str]
+        ] = {}
         self.session_route: Callable[[], list[str]] | None = None
         self.session_graph: SessionGraph | None = None
         self.session_stream_handlers: dict[str, SessionStreamHandler] = {}
@@ -241,14 +284,38 @@ class CoordinatorSessions:
         else:
             pass
 
+    def set_output_control_sink(
+        self, session_identity: SessionIdentity, sink: OutputControlSink | None
+    ) -> None:
+        graph = self.graphs.get(session_identity.id)
+        if graph is None or graph.session_identity != session_identity:
+            raise ValueError("stale session reference")
+        elif graph.graph.reply_owner is None:
+            raise ValueError("session graph has no supported reply owner")
+        elif sink is not None and graph.output_control_sink is not None:
+            raise ValueError("an output control sink is already registered")
+        else:
+            graph.output_control_sink = sink
+
+    def observe_graph_output(
+        self,
+        graph: SessionGraphRuntime,
+        node_name: str,
+        output: OutputChunk,
+    ) -> OutputChunk | None:
+        return output
+
     def reject_session_metadata(self, request: object) -> None:
-        if (
-            isinstance(request, OmniRequest)
-            and SESSION_METADATA_KEY in request.metadata
+        if isinstance(request, OmniRequest) and (
+            SESSION_METADATA_KEY in request.metadata
+            or TENTATIVE_BARGE_IN_METADATA_KEY in request.metadata
         ):
-            raise ValueError(
-                f"request metadata key {SESSION_METADATA_KEY!r} is reserved"
+            key = (
+                SESSION_METADATA_KEY
+                if SESSION_METADATA_KEY in request.metadata
+                else TENTATIVE_BARGE_IN_METADATA_KEY
             )
+            raise ValueError(f"request metadata key {key!r} is reserved")
         else:
             pass
 
@@ -281,11 +348,13 @@ class CoordinatorSessions:
         stages: list[str] | None = None,
         limits: SessionLimits | None = None,
         session_id: str | None = None,
+        tentative_barge_in: bool = False,
     ) -> SessionIdentity:
         """Open an explicit route, or else the pipeline's declared Session, before accepting input.
 
         An open a full owner refuses while another session is closing is retried when that close finishes, until the operation timeout.
         """
+        self.reject_session_metadata(request)
         limits = limits or SessionLimits()
         loop = asyncio.get_running_loop()
         deadline_s = loop.time() + limits.operation_timeout_s
@@ -303,6 +372,7 @@ class CoordinatorSessions:
                         graph=self.session_graph,
                         limits=limits,
                         session_id=session_id,
+                        tentative_barge_in=tentative_barge_in,
                     )
                 elif self.session_route is not None:
                     return await self.open_route(
@@ -587,6 +657,52 @@ class CoordinatorSessions:
             turn=chunk.turn,
             kind=kind,
         )
+        event = control_type(chunk)
+        private_output = event in (
+            YIELD_OUTPUT,
+            RESUME_OUTPUT,
+            REPLY_RETIRED,
+        )
+        is_automatic_final = (
+            kind == "data"
+            and chunk.format == TRANSCRIPT_FORMAT
+            and chunk.payload["is_final"]
+            and TENTATIVE_BARGE_IN_SPEECH_IDS in chunk.payload
+        )
+        should_observe = kind == "data" and (
+            private_output
+            or event
+            in (
+                INTERRUPT,
+                TURN_STARTED,
+                TURN_EMPTY,
+                TURN_INTERRUPTED,
+                SPEECH_STARTED,
+            )
+            or chunk.format == MESSAGES
+            or is_automatic_final
+        )
+        if should_observe:
+            association = self.graph_node_associations.get(session.session_identity)
+            if association is not None:
+                graph_identity, node_name = association
+                graph = self.graphs.get(graph_identity.id)
+                if graph is not None and graph.session_identity == graph_identity:
+                    output = self.observe_graph_output(graph, node_name, output)
+                else:
+                    pass
+            else:
+                pass
+        else:
+            pass
+        if output is None:
+            return
+        else:
+            pass
+        if private_output:
+            return
+        else:
+            pass
         size = wire_size(output.to_dict())
         if (
             len(session.outputs) >= session.limits.max_output_chunks
@@ -711,6 +827,10 @@ class CoordinatorSessions:
         only holds the appends after it. A graph orders the client's
         controls and sends its node control edges' events at once.
         """
+        if control_type(event) in (YIELD_OUTPUT, RESUME_OUTPUT):
+            raise ValueError("yield and resume are internal output controls")
+        else:
+            pass
         graph = self.graphs.get(session_identity.id)
         if graph is not None and graph.session_identity == session_identity:
             await self.control_graph(graph, event, stages, should_preempt)

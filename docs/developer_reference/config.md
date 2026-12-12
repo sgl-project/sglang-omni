@@ -221,11 +221,27 @@ or per stage, `--thinker.engine.enable_metrics true`. Each series carries a
 labels, so two stages of one model stay apart. The launch adds it whether it
 starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels`
 are kept but cannot replace `stage`, and `sgl-omni config resolve` shows it.
+
+For process replicas, the runtime sets `stage_replica` to the zero-based replica index. Filter by `stage` to select the logical stage and by `stage_replica` to select an individual replica.
+
 With a speculative draft, `sglang:spec_accept_length` is the mean number of
 tokens each verify step keeps and `sglang:spec_accept_rate` the share of
 proposed draft tokens accepted. SGLang updates these gauges each time it logs
 decode stats (every 40 decode steps by default), so a falling acceptance
 length shows a draft that has stopped paying off on the traffic it serves.
+
+To enable SGLang Diffusion metrics for a native generation stage, add the switch to its factory settings. Replace `generation` with the name of the stage in your pipeline.
+
+```yaml
+stages:
+  generation:
+    factory:
+      server_args_overrides:
+        enable_metrics: true
+```
+
+Scrape the same `/metrics` endpoint for the worker's `sglang:diffusion_*` series. For example, `sglang:diffusion_requests_total{status="success",is_warmup="false"}` counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The `sglang:diffusion_stage_host_latency_seconds` histogram measures elapsed wall time on the host around each Diffusion pipeline stage, with the Diffusion stage name in its `stage` label.
+
 Without `enable_metrics` on any stage, `/metrics` is not served.
 
 ## `StageConfig` Reference
@@ -294,6 +310,11 @@ Class-level hooks a model config may declare:
   entry process replicas, or at the running+queued capacity of an engine stage
   when that is lower, since the entry stage may send any request to any engine
   stage. `None` (the default) derives the cap from the generation engine.
+- `StageConfig.check_launch_inputs()` — a `StageConfig` subclass from
+  `stage_config_types` overrides it to raise `ValueError` for a file the
+  stage's factory would refuse, as the `speech_video` stage does for its
+  avatar. `sgl-omni serve` calls it on every stage before it starts the
+  services and the stage processes. The base method does nothing.
 
 Derived values are computed from stages, not manually maintained:
 `resolved_entry_stage`, `terminal_stages`, `gpu_placement`.

@@ -41,7 +41,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 50
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -175,7 +175,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 30
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -248,7 +248,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 75
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -286,7 +286,7 @@ jobs:
         env:
           HF_ENDPOINT: https://huggingface.co
           TTS_SERVING_STAGE_OUTPUT_ROOT: >-
-            ${{ env.OMNI_CI_HOME }}/tts-stage-results/serving/run-attempt-${{ github.run_attempt }}
+            ${{ env.OMNI_CI_HOME }}/tts-stage-results/serving/run-${{ github.run_id }}/attempt-${{ github.run_attempt }}
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Post-stage cleanup
@@ -295,16 +295,18 @@ jobs:
         with:
           stage-label: TTS Higgs serving stress
           artifact-search-root: >-
-            ${{ env.OMNI_CI_HOME }}/tts-stage-results/serving/run-attempt-${{ github.run_attempt }}
+            ${{ env.OMNI_CI_HOME }}/tts-stage-results/serving/run-${{ github.run_id }}/attempt-${{ github.run_attempt }}
           artifact-path-globs: |
             */benchmark/results.json
             */benchmark/manifest.json
             */benchmark.wall_time.json
             */benchmark_validation.json
+            */stream_stress/summary.json
+            */stream_wer.json
             */router_validation.json
             */cleanup_validation.json
           artifact-upload-name: tts-stage-serving-results-attempt-${{ github.run_attempt }}
           artifact-upload-path: >-
-            ${{ env.OMNI_CI_HOME }}/tts-stage-results/serving/run-attempt-${{ github.run_attempt }}
+            ${{ env.OMNI_CI_HOME }}/tts-stage-results/serving/run-${{ github.run_id }}/attempt-${{ github.run_attempt }}
           artifact-if-no-files-found: error
           summary-only: "true"

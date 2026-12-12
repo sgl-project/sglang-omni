@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from bisect import bisect_left
@@ -211,6 +212,20 @@ class ModelWorker:
             return
         else:
             pass
+        if arch == "CohereAsrV2ForConditionalGeneration":
+            # note (0xjeffro): the model expands self-attention key/value heads
+            # to one per query head at load, so every pool layer holds the
+            # cross-attention head count; the model's own config keeps the
+            # checkpoint's grouped count for that expansion.
+            text_config = copy.copy(model_config.hf_config.decoder_config)
+            text_config.num_key_value_heads = text_config.num_attention_heads
+            model_config.hf_text_config = text_config
+            model_config.is_encoder_decoder = True
+            model_config.num_key_value_heads = int(text_config.num_attention_heads)
+            model_config.num_attention_layers = 2 * int(text_config.num_hidden_layers)
+            return
+        else:
+            pass
         if arch == "MiniCPMOTalkerForCausalLM":
             # note (MayDomine): KV sizing must use the talker, not thinker, config.
             cfg = model_config.hf_config.tts_config
@@ -255,6 +270,11 @@ class ModelWorker:
         if arch == "MingTTSSGLangModel":
             model_config.head_dim = int(text_cfg.head_dim)
             model_config.v_head_dim = model_config.head_dim
+            model_config.vocab_size = int(text_cfg.vocab_size)
+        elif arch == "Qwen3OmniTalker":
+            # Note:(Chenchen Hong) align the talker vocab to the codec vocab: post1 sizes
+            # the repetition-penalty orchestrator from model_config.vocab_size (the
+            # thinker text vocab), which mismatches the talker's codec-vocab logits.
             model_config.vocab_size = int(text_cfg.vocab_size)
         else:
             pass
