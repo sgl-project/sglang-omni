@@ -82,7 +82,7 @@ GRANTED = {
     },
     "rejections": [],
 }
-PeerMode = Literal["interrupt", "empty_turn", "degraded"]
+PeerMode = Literal["interrupt", "late_interrupt", "empty_turn", "degraded"]
 
 
 def encode(pcm: bytes) -> str:
@@ -106,7 +106,8 @@ class TurnBasedPeer:
     The user starts speaking on the first append and stops on the third, which
     the server answers; in interrupt mode the user speaks again on the fifth,
     cancelling that reply, and the server answers the second utterance after
-    the input ends.
+    the input ends. In late_interrupt mode that cancel comes only after the
+    input ends.
     """
 
     def __init__(self, mode: PeerMode = "interrupt") -> None:
@@ -242,6 +243,8 @@ class TurnBasedPeer:
         elif self.appends == 5 and self.mode == "interrupt":
             await self.speech(websocket, "speech_started", 400)
             await self.finish(websocket, "resp_0", "cancelled", "interrupted")
+        elif self.appends == 5 and self.mode == "late_interrupt":
+            pass
         elif self.appends == 5:
             await self.finish(websocket, "resp_0", "completed", "stop")
         else:
@@ -340,7 +343,12 @@ class TurnBasedPeer:
                         "client_event_id": event["event_id"],
                     },
                 )
-                if self.mode == "interrupt":
+                if self.mode == "late_interrupt":
+                    await self.speech(websocket, "speech_started", 400)
+                    await self.finish(websocket, "resp_0", "cancelled", "interrupted")
+                else:
+                    pass
+                if self.mode in ("interrupt", "late_interrupt"):
                     await self.reply(websocket, "resp_1", round(0.2 * OUTPUT_RATE))
                     await self.finish(websocket, "resp_1", "completed", "stop")
                 else:
@@ -515,6 +523,29 @@ def test_client_truncates_a_cancelled_reply_at_what_its_player_played(
     }
     assert truncate["audio_end_ms"] == played_samples * 1000 // OUTPUT_RATE
     assert (truncate["audio_end_ms"] > 0) == (start_buffer_ms == 0.0)
+
+
+def test_client_does_not_truncate_a_reply_cancelled_after_the_input_ends(
+    tmp_path: Path,
+) -> None:
+    """A reply cancelled after EOS was truncated, which the server fails as input after EOS."""
+    peer = TurnBasedPeer("late_interrupt")
+    records = asyncio.run(
+        capture(peer, tmp_path / "late.jsonl", truncate_start_buffer_ms=0.0)
+    )
+    end_s = next(
+        r["time_s"] for r in records if r["event"]["type"] == "sglang.input_audio.end"
+    )
+    cancel_s = next(
+        r["time_s"]
+        for r in records
+        if r["event"]["type"] == "response.done"
+        and r["event"]["response"]["status"] == "cancelled"
+    )
+
+    assert cancel_s > end_s
+    assert evaluate_trace(records, profile=TURN_BASED)["violations"] == []
+    assert "conversation.item.truncate" not in sent_types(records)
 
 
 def test_a_truncating_client_needs_the_truncate_grant(
@@ -867,7 +898,7 @@ def test_progress_reports_must_name_a_created_response(event_type: str) -> None:
 def with_truncate(
     *,
     item_id: str = "item_resp_0",
-    after_event: str = "resp_0 done",
+    after_event: Literal["resp_0 done", "resp_0 audio", "EOS"] = "resp_0 done",
     **fields: JsonValue,
 ) -> list[dict[str, JsonValue]]:
     """The turn-based trace with a client truncate after the named event; resp_0 delivered 100 ms."""
@@ -879,6 +910,9 @@ def with_truncate(
         or (
             after_event == "resp_0 audio"
             and record["event"]["type"] == "response.output_audio.delta"
+        )
+        or (
+            after_event == "EOS" and record["event"]["type"] == "sglang.input_audio.end"
         )
     )
     truncate = {
@@ -920,6 +954,7 @@ def test_truncate_of_the_interrupted_reply_passes(audio_end_ms: int) -> None:
             ["truncate of a reply that was not interrupted"],
         ),
         (with_truncate(content_index=1), ["truncate content_index is not 0"]),
+        (with_truncate(after_event="EOS"), ["truncate after EOS"]),
     ],
 )
 def test_truncate_mutations_fail(

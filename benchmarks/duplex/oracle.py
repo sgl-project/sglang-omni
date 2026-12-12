@@ -317,6 +317,10 @@ def evaluate_trace(
                         None,
                     )
                     check(truncate_granted, "truncate without supports_truncate")
+                    check(
+                        not counts["send", "sglang.input_audio.end"],
+                        "truncate after EOS",
+                    )
                     check(event.content_index == 0, "truncate content_index is not 0")
                     if (
                         truncated_state is None

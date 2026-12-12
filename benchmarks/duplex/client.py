@@ -410,6 +410,7 @@ async def run_session(
                 aborted = asyncio.Event()
                 rejected = asyncio.Event()
                 fatal = False
+                is_input_closed = False
                 chunks_by_response: dict[str, list[ReplyAudioChunk]] = {}
                 item_ids_by_response: dict[str, str] = {}
 
@@ -427,6 +428,7 @@ async def run_session(
                     sglang: InputAudioMetadata | None = None,
                     truncate: ItemTruncate | None = None,
                 ) -> None:
+                    nonlocal is_input_closed
                     event_id = uuid.uuid4().hex
                     event: dict[str, JsonValue] = {
                         "type": event_type,
@@ -446,6 +448,11 @@ async def run_session(
                         pass
                     if truncate is not None:
                         event.update(truncate)
+                    else:
+                        pass
+                    # note (Jisen Li): A truncate after EOS can fail the session as input after EOS, and a reply cancelled by session.close was not interrupted.
+                    if event_type in ("sglang.input_audio.end", "session.close"):
+                        is_input_closed = True
                     else:
                         pass
                     send_started_s = time.perf_counter()
@@ -537,6 +544,7 @@ async def run_session(
                             elif (
                                 response.get("status") == "cancelled"
                                 and response["id"] in item_ids_by_response
+                                and not is_input_closed
                             ):
                                 played_samples = played_sample_count(
                                     chunks_by_response[response["id"]],
