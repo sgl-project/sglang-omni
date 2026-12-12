@@ -798,7 +798,7 @@ def test_score_adds_the_error_rate_to_the_results_of_a_run(
         }
 
     monkeypatch.setattr(speech, "managed_omni_server", server)
-    monkeypatch.setattr(speech, "run_tts_seedtts_transcribe", transcribe)
+    monkeypatch.setattr(tts_benchmark, "run_tts_seedtts_transcribe", transcribe)
     with pytest.raises(ValueError, match="--asr-base-url must be"):
         score(tmp_path, metrics=["wer"], asr_base_url="http://10.0.0.1:9000")
 
@@ -1581,7 +1581,7 @@ def test_score_rebuilds_the_settings_a_pass_was_generated_with(
             }
         }
 
-    monkeypatch.setattr(speech, "run_tts_seedtts_transcribe", transcribe)
+    monkeypatch.setattr(tts_benchmark, "run_tts_seedtts_transcribe", transcribe)
     [repeat] = score(tmp_path, metrics=["wer"], asr_base_url="http://127.0.0.1:9000")
     [config] = seen
     assert (config.seed, config.max_new_tokens, config.voice) == (7, 512, "calm")

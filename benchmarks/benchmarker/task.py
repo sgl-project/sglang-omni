@@ -63,6 +63,7 @@ FAMILY_SCOPED_OPTIONS = (
     "asr",
     "omni",
     "tts",
+    "talker",
 )
 
 
@@ -72,7 +73,7 @@ def refuse_unaccepted_options(benchmark: Benchmark, options: RunOptions) -> None
     refused = [
         (
             f"{name} options"
-            if name in ("asr", "omni", "tts")
+            if name in ("asr", "omni", "tts", "talker")
             else f"--{name.removesuffix('_s').replace('_', '-')}"
         )
         for name in FAMILY_SCOPED_OPTIONS
@@ -182,7 +183,7 @@ class LadderTask(Protocol[SampleT]):
 @dataclass(frozen=True, kw_only=True)
 class Benchmark:
     id: str
-    family: Literal["asr", "omni", "tts"]
+    family: Literal["asr", "omni", "tts", "talker"]
     dataset: DatasetSpec
     task: Task | LadderTask
     concurrency: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64)

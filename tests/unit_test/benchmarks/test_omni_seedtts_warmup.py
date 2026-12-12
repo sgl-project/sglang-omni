@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Omni Seed-TTS benchmark: warmup, speaker references, talker parameters, sweeps."""
+"""Omni Seed-TTS benchmark: warmup, speaker references, talker parameters, run options, per-point output directories."""
 
+import argparse
 import asyncio
 import base64
 import io
@@ -14,13 +15,60 @@ from unittest.mock import AsyncMock, Mock
 import aiohttp
 import pytest
 
+from benchmarks.benchmarker import run as benchmark_run
+from benchmarks.benchmarker import speech
+from benchmarks.benchmarker.options import (
+    RunOptions,
+    add_run_arguments,
+    run_options_from_arguments,
+)
+from benchmarks.benchmarker.registry import BENCHMARKS
+from benchmarks.benchmarker.results import LoadResult
+from benchmarks.benchmarker.task import (
+    Benchmark,
+    LoadedSamples,
+    refuse_unaccepted_options,
+)
 from benchmarks.dataset.seedtts import SampleInput
-from benchmarks.eval import benchmark_omni_seedtts as benchmark
+from benchmarks.tasks import omni_seedtts as benchmark
+from benchmarks.tasks import omni_seedtts_benchmark
+from benchmarks.tasks.omni_seedtts_benchmark import OMNI_SEEDTTS_TASK, talker_config
 from benchmarks.tasks.tts import (
     ReferenceAudioField,
     TalkerSamplingParams,
     VoiceCloneOmni,
 )
+from benchmarks.tasks.tts_seedtts import TtsOptions, parse_mixture_loads
+
+OMNI_SEEDTTS_EN = BENCHMARKS["omni/seedtts-en"]
+
+
+def options_from_cli(*arguments: str) -> RunOptions:
+    parser = argparse.ArgumentParser()
+    add_run_arguments(parser)
+    return run_options_from_arguments(parser.parse_args(list(arguments)))
+
+
+def check_speech_options(benchmark_entry: Benchmark, options: RunOptions) -> None:
+    """What run() refuses before anything loads: the options the task does not accept, then the combinations its engine cannot run."""
+    refuse_unaccepted_options(benchmark_entry, options)
+    benchmark_entry.task.check(benchmark_entry, options)
+
+
+def config_from_cli(*arguments: str) -> benchmark.OmniSeedttsBenchmarkConfig:
+    """The talker engine config of a run's first load, built the way the run command builds it."""
+    options = options_from_cli(*arguments)
+    check_speech_options(OMNI_SEEDTTS_EN, options)
+    model = options.model or "test"
+    return talker_config(
+        OMNI_SEEDTTS_EN,
+        options,
+        model=model,
+        concurrency=OMNI_SEEDTTS_TASK.concurrencies(
+            OMNI_SEEDTTS_EN, options, model=model
+        )[0],
+        output_dir=options.output_dir or Path("results"),
+    )
 
 
 @pytest.fixture
@@ -133,12 +181,15 @@ async def test_separate_warmup_requires_enough_samples(warmup_config):
 
 
 def test_cli_accepts_separate_warmup_dataset():
-    args = benchmark._build_arg_parser().parse_args(  # noqa: leading-underscore  # production name
-        ["--meta", "measured.lst", "--warmup-meta", "warmup.lst", "--warmup", "2"]
+    config = config_from_cli(
+        "--dataset-source",
+        "measured.lst",
+        "--warmup-source",
+        "warmup.lst",
+        "--warmup",
+        "2",
     )
-    config = benchmark._config_from_args(
-        args
-    )  # noqa: leading-underscore  # production name
+    assert config.meta == "measured.lst"
     assert config.warmup_meta == "warmup.lst" and config.warmup == 2
 
 
@@ -201,12 +252,9 @@ async def test_speaker_reference_transport_reaches_warmup_and_measured_requests(
 
 
 def test_cli_selects_explicit_speaker_reference_transport() -> None:
-    args = benchmark._build_arg_parser().parse_args(  # noqa: leading-underscore  # production name
-        ["--voice-clone", "--reference-audio-field", "audio.ref_audio"]
+    config = config_from_cli(
+        "--voice-clone", "--reference-audio-field", "audio.ref_audio"
     )
-    config = benchmark._config_from_args(
-        args
-    )  # noqa: leading-underscore  # production name
     assert config.voice_clone
     assert config.reference_audio_field == "audio.ref_audio"
 
@@ -345,43 +393,29 @@ async def test_inline_reference_requires_preloaded_data() -> None:
 
 
 def test_cli_accepts_seed() -> None:
-    args = benchmark._build_arg_parser().parse_args(
-        ["--seed", "3"]
-    )  # noqa: leading-underscore  # production name
-    assert (
-        benchmark._config_from_args(args).seed == 3
-    )  # noqa: leading-underscore  # production name
+    assert config_from_cli("--seed", "3").seed == 3
 
 
 def test_cli_parses_talker_and_sweep_flags() -> None:
-    args = benchmark._build_arg_parser().parse_args(  # noqa: leading-underscore  # production name
-        [
-            "--talker-temperature",
-            "0.6",
-            "--talker-top-k",
-            "10",
-            "--concurrencies",
-            "1,16",
-            "--repeats",
-            "2",
-            "--generate-only",
-        ]
-    )
-    config = benchmark._config_from_args(
-        args
-    )  # noqa: leading-underscore  # production name
+    arguments = [
+        "--talker-temperature",
+        "0.6",
+        "--talker-top-k",
+        "10",
+        "--concurrency",
+        "1,16",
+        "--repeats",
+        "2",
+    ]
+    options = options_from_cli(*arguments)
+    config = config_from_cli(*arguments)
     assert (config.talker_temperature, config.talker_top_k) == (0.6, 10)
     assert config.talker_top_p is None and config.talker_repetition_penalty is None
-    assert args.concurrencies == [1, 16] and args.repeats == 2
+    assert options.concurrency == [1, 16] and options.repeats == 2
+    assert config.max_concurrency == 1
 
 
-def test_sweep_requires_generate_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sys.argv", ["benchmark_omni_seedtts", "--concurrencies", "1"])
-    with pytest.raises(SystemExit):
-        benchmark.main()
-
-
-def test_results_config_records_talker_params_and_optional_fingerprint() -> None:
+def test_results_config_records_talker_params() -> None:
     config = benchmark.OmniSeedttsBenchmarkConfig(
         model="test", meta="measured.lst", talker_top_p=0.9
     )
@@ -392,15 +426,6 @@ def test_results_config_records_talker_params_and_optional_fingerprint() -> None
     )
     assert results_config["talker_top_p"] == 0.9
     assert results_config["talker_top_k"] is None
-    assert "environment_fingerprint" not in results_config
-
-    config.environment_fingerprint = {"client": {"git": {}}, "server": {}}
-    results_config = (
-        benchmark._build_results_config(  # noqa: leading-underscore  # production name
-            config, base_url="http://localhost:8000"
-        )
-    )
-    assert results_config["environment_fingerprint"]["server"] == {}
 
 
 @pytest.mark.asyncio
@@ -422,41 +447,174 @@ async def test_talker_params_are_forwarded(
     assert benchmark_results["config"]["talker_temperature"] == 0.6
 
 
-def test_sweep_writes_per_level_runs_and_summary(
+@pytest.mark.asyncio
+async def test_sweep_writes_per_level_runs_and_summary(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     warmup_config: benchmark.OmniSeedttsBenchmarkConfig,
 ) -> None:
-    warmup_config.warmup = 0
-    warmup_config.output_dir = str(tmp_path / "sweep")
-
     monkeypatch.setattr(
         benchmark.VoiceCloneOmni,
         "generate_speech",
         recording_generate_speech([]),
     )
-    sweep = benchmark.run_sweep(warmup_config, [1, 2], 2)
+    loads: list[LoadResult] = []
+    await OMNI_SEEDTTS_TASK.measure_loads(
+        OMNI_SEEDTTS_EN,
+        LoadedSamples(
+            samples=[],
+            unique_count=0,
+            dataset_id="seedtts",
+            revision=None,
+            language="en",
+        ),
+        options_from_cli(
+            "--dataset-source",
+            warmup_config.meta,
+            "--warmup",
+            "0",
+            "--concurrency",
+            "1,2",
+            "--repeats",
+            "2",
+        ),
+        model="test",
+        output_dir=tmp_path / "sweep",
+        loads=loads,
+        keep_records=lambda records: None,
+    )
 
-    assert sweep["config"]["concurrencies"] == [1, 2]
-    assert [level["concurrency"] for level in sweep["results"]] == [1, 2]
-    for level in sweep["results"]:
-        assert level["repeats"] == 2 and level["failed_requests"] == 0
-        assert level["throughput_qps"]["n"] == 2
-        assert level["throughput_qps"]["min"] <= level["throughput_qps"]["mean"]
-        assert [row["repeat"] for row in level["per_repeat"]] == [1, 2]
+    assert [load.concurrency for load in loads] == [1, 2]
+    for load in loads:
+        assert (load.requests, load.failed) == (2, 0)
+        throughput = load.aggregate["speed.throughput_rps"]
+        assert throughput.n == 2
+        # note (wilsonzheng0327): a pass that recorded no wall time read as 0 requests per second.
+        assert 0 < throughput.min <= throughput.mean
+        assert [repeat.repeat for repeat in load.repeats] == [1, 2]
+        for repeat in load.repeats:
+            assert repeat.details["config"]["max_concurrency"] == load.concurrency
     run_dirs = {path.name for path in (tmp_path / "sweep").iterdir()}
-    assert run_dirs == {"c1_r1", "c1_r2", "c2_r1", "c2_r2", "sweep.json"}
+    assert run_dirs == {"c1_r1", "c1_r2", "c2_r1", "c2_r2"}
 
 
-def test_sweep_rejects_non_positive_repeats(
-    warmup_config: benchmark.OmniSeedttsBenchmarkConfig,
+@pytest.mark.parametrize("arguments", [["--repeats", "0"], ["--concurrency", ""]])
+def test_sweep_rejects_non_positive_repeats_and_empty_concurrencies(
+    arguments: list[str],
 ) -> None:
-    with pytest.raises(ValueError, match="repeats must be positive"):
-        benchmark.run_sweep(warmup_config, [1], 0)
+    with pytest.raises(SystemExit):
+        options_from_cli(*arguments)
 
 
-def test_sweep_rejects_empty_concurrencies(
-    warmup_config: benchmark.OmniSeedttsBenchmarkConfig,
+def test_talker_config_takes_the_benchmark_defaults_and_the_run_overrides() -> None:
+    defaults = config_from_cli()
+    assert (defaults.max_new_tokens, defaults.temperature) == (256, 0.7)
+    assert (defaults.speaker, defaults.lang) == ("Ethan", "en")
+    assert defaults.warmup is None and defaults.warmup_meta is None
+
+    named = config_from_cli(
+        "--max-tokens",
+        "64",
+        "--temperature",
+        "0",
+        "--speaker",
+        "Chelsie",
+        "--system-prompt",
+        "Read the text.",
+        "--stream",
+        "--base-url",
+        "http://127.0.0.1:9000",
+    )
+    assert (named.max_new_tokens, named.temperature) == (64, 0.0)
+    assert (named.speaker, named.system_prompt) == ("Chelsie", "Read the text.")
+    assert named.stream and named.base_url == "http://127.0.0.1:9000"
+
+
+@pytest.mark.parametrize(
+    "arguments", [["--monitor"], ["--concurrency", "0", "--request-rate", "4"]]
+)
+def test_talker_refuses_monitor_and_uncapped_concurrency(arguments: list[str]) -> None:
+    with pytest.raises(ValueError, match="takes no --monitor or --concurrency 0"):
+        check_speech_options(OMNI_SEEDTTS_EN, options_from_cli(*arguments))
+
+
+def test_talker_run_refuses_a_tts_option_before_loading(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with pytest.raises(ValueError, match="concurrencies must not be empty"):
-        benchmark.run_sweep(warmup_config, [], 1)
+    def load_samples(*arguments: object) -> None:
+        raise AssertionError("the dataset loaded before the options were checked")
+
+    monkeypatch.setattr(OMNI_SEEDTTS_TASK, "load", load_samples)
+    options = RunOptions(model="m", tts=TtsOptions(mixture=parse_mixture_loads("4+2")))
+    with pytest.raises(ValueError, match="takes no tts options"):
+        benchmark_run.run("omni/seedtts-en", options)
+
+
+def test_score_rebuilds_the_talker_pass_and_points_it_at_the_asr_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The talker's transcription reads the ASR port from its config, so score must set it there, and rate every clip the pass generated."""
+    saved_pass = {
+        "summary": {
+            "total_requests": 1,
+            "completed_requests": 1,
+            "failed_requests": 0,
+            "wall_clock_s": 1.0,
+        },
+        "per_request": [{"id": "first", "is_success": True}],
+        "config": {
+            "model": "omni",
+            "meta": "measured.lst",
+            "speaker": "Chelsie",
+            "voice_clone": True,
+            "max_samples": 20,
+            "warmup": 8,
+            "lang": "en",
+            "max_concurrency": 8,
+        },
+    }
+    (tmp_path / "speed_results.json").write_text(json.dumps(saved_pass))
+    (tmp_path / "generated.json").write_text(
+        json.dumps([{"sample_id": "first", "wav_path": "first.wav"}])
+    )
+    seen: list[benchmark.OmniSeedttsBenchmarkConfig] = []
+
+    def transcribe(
+        config: benchmark.OmniSeedttsBenchmarkConfig,
+    ) -> dict[str, dict[str, float]]:
+        seen.append(config)
+        return {
+            "wer_summary": {
+                "wer_corpus": 0.1,
+                "wer_per_sample_max": 0.2,
+                "wer_below_50_corpus": 0.1,
+                "n_above_50_pct_wer": 0,
+                "evaluated": 1,
+            }
+        }
+
+    monkeypatch.setattr(omni_seedtts_benchmark, "evaluate_generated_audio", transcribe)
+    [repeat] = speech.score(
+        tmp_path,
+        metrics=["wer"],
+        asr_base_url="http://127.0.0.1:9100",
+        benchmark_id="omni/seedtts-en",
+    )
+    [config] = seen
+    assert (config.port, config.lang, config.speaker) == (9100, "en", "Chelsie")
+    assert (config.max_samples, config.warmup, config.voice_clone) == (None, None, True)
+    assert repeat.accuracy["wer"] == 0.1
+
+
+def test_a_talker_option_is_refused_for_another_family(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def must_not_load(benchmark_entry: object, options: RunOptions) -> None:
+        raise AssertionError("loaded samples before refusing the option")
+
+    monkeypatch.setattr(BENCHMARKS["tts/seedtts-en"].task, "load", must_not_load)
+    with pytest.raises(ValueError, match="takes no talker options"):
+        benchmark_run.run(
+            "tts/seedtts-en",
+            RunOptions(model="m", talker=benchmark.TalkerOptions(voice_clone=True)),
+        )
