@@ -21,6 +21,7 @@ from sglang_omni.utils import (
     try_resolve_arch_from_zonos3_layout,
     try_resolve_ming3_dense_tts,
 )
+from sglang_omni.utils.hf import load_raw_config
 
 
 def resolve_config_cls_for_model_path(model_path: str):
@@ -93,6 +94,19 @@ def resolve_config_cls_for_model_path(model_path: str):
         )
     else:
         pass
+    if arch == "FishOmniModel":
+        raw_config = load_raw_config(repo_id, revision=revision) or {}
+        encoder = raw_config.get("audio_encoder_config")
+        if (
+            isinstance(encoder, dict)
+            and encoder.get("model_type") == "fish_qwen3_audio_encoder"
+            and raw_config.get("audio_decoder_config") is None
+        ):
+            raise ValueError(
+                "Fish Realtime1 Thinker is not a Drama 3 TTS checkpoint. "
+                "Use the Fish Realtime turn-based session config "
+                "examples/fish_realtime/session.yaml."
+            )
     return PIPELINE_CONFIG_REGISTRY.get_config(arch)
 
 

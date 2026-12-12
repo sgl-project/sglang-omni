@@ -231,6 +231,26 @@ Set a character prompt in `session.instructions` and upload a reference voice as
 
 `response.cancel` ends the current response. The next input frame continues the same model session and starts a new response.
 
+### Turn-Based: Fish Realtime1-Mini
+
+`examples/fish_realtime/session.yaml` connects a Fish ATD stage to an audio-input Thinker and the existing S2-Pro streaming speech service. There is no ASR node. The detector consumes 16 kHz caller audio even during playback: a backchannel leaves the reply alone, a barge-in cancels it, an eager end starts a private text draft, and resumed speech discards that draft. Only a confirmed turn is sent to the speaker. The first version uses one session, whole-utterance WAV chat requests and bounded audio history, not native duplex token generation or a persistent Thinker KV cache.
+
+Start the Thinker chat service on `127.0.0.1:8003` (model name `fishaudio/realtime1-mini-thinker`) and the S2-Pro service on `127.0.0.1:8005` before the Session server. They can run on different devices or hosts: change the two `base_url` fields in the profile accordingly. The Thinker must support non-streaming `POST /v1/chat/completions` with `input_audio` WAV parts and return speakable text in `message.content`; a text-only service is not a substitute. Both services must expose `GET /v1/models`.
+
+```bash
+# Single-GPU reference Thinker (no MTP, no cross-turn cache)
+HF_HUB_OFFLINE=1 python -m sglang_omni.models.fish_realtime.thinker --model-path /root/checkpoints/realtime1-mini-thinker --atd-path /root/checkpoints/reatime1-mini-atd --trust-checkpoint-code --port 8003
+# Speech backend (separate process/device)
+sgl-omni serve --config examples/configs/s2pro_tts.yaml --model-path /root/checkpoints/s2-pro --model-name fishaudio/s2-pro --port 8005
+# Session server (the ATD stage executes code from its configured, trusted local checkpoint)
+HF_HUB_OFFLINE=1 sgl-omni serve --config examples/fish_realtime/session.yaml --fish_atd.factory.trust_checkpoint_code true --enable-realtime --port 8000
+curl --fail http://127.0.0.1:8000/v1/realtime/capabilities
+```
+
+Expect `interaction: turn_based`, `native_full_duplex: false`, `semantic_vad` and `supports_cancel: true`. Select `{"type":"semantic_vad"}` without extra VAD thresholds, or explicitly select `null` and send `input_audio_buffer.commit` for manual turns. The 40 ms Session input unit is not the 320 ms detector hop. The assistant-playing flag follows a committed reply until the graph hands off its terminal event, not a browser playback acknowledgment. A client must drop already-buffered audio for a cancelled response. Interrupted assistant text is conservatively omitted from history; sample-accurate history truncation and tool execution are not supported.
+
+To check just the ATD adapter on a GPU before loading the Thinker or S2-Pro, run `HF_HUB_OFFLINE=1 FISH_ATD_TRUST_CHECKPOINT_CODE=1 FISH_ATD_CHECKPOINT_DIR=/root/checkpoints/reatime1-mini-atd python -m pytest -q tests/test_model/test_fish_realtime_atd_golden.py`. This opt-in test executes the local checkpoint code, compares every decoded event and timestamp to the bundled sample's reference trace, and checks that the dialog receives the original PCM including the tail.
+
 ### Turn-Based: Qwen3-Omni
 
 [Qwen3-Omni-30B-A3B-Instruct](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct) is served as a turn-based voice assistant by its Session graph: a VAD node ends the user's turn, a `dialog` node turns the audio of that turn into one user message, and the model answers it with the conversation so far. It does not listen while it speaks; speech that starts during a reply, or a `response.cancel`, stops the reply. [Qwen3-Omni](../cookbook/qwen3_omni.md) covers its installation and offline usage.

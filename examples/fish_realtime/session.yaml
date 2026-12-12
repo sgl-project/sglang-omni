@@ -1,0 +1,42 @@
+config_cls: FishRealtimePipelineConfig
+model_path: /root/checkpoints/realtime1-mini-thinker
+name: fish-realtime1-mini
+max_sessions: 1
+unit_ms: 40
+max_output_lead_ms: 160
+
+stages:
+  fish_atd:
+    factory:
+      checkpoint_dir: /root/checkpoints/reatime1-mini-atd
+
+session_nodes:
+  fish_atd:
+    stages: [fish_atd]
+    inputs:
+      - input:pcm16
+      - input:session
+      - {kind: control, source: dialog, event: fish.playback}
+      - {kind: control, source: dialog, event: interrupt}
+  dialog:
+    kind: fish_audio_dialog
+    base_url: http://127.0.0.1:8003/v1
+    model: fishaudio/realtime1-mini-thinker
+    inputs:
+      - fish_atd:pcm16
+      - fish_atd:session_internal
+      - {source: 'tts:session', feedback: true, overflow: drop_oldest, capacity: 1024}
+      - {kind: control, source: input, event: interrupt}
+  tts:
+    kind: openai_speech
+    base_url: http://127.0.0.1:8005/v1
+    model: fishaudio/s2-pro
+    language: ''
+    inputs:
+      - dialog:text_delta
+      - dialog:session_internal
+      - {kind: control, source: dialog, event: interrupt}
+
+session_publish:
+  dialog: [session, text_delta]
+  tts: [pcm_f32le, session]

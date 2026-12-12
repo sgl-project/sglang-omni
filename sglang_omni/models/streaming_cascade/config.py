@@ -599,6 +599,14 @@ class ComponentGraphConfig(BaseModel):
             raise ValueError(f"unknown cascade settings {sorted(unknown)}")
         elif not isinstance(explicit, dict):
             raise ValueError("nodes must map node names to options")
+        elif explicit and (
+            any(node.component.kind == "fish_audio_dialog" for node in self.nodes)
+            or any(
+                isinstance(options, dict) and options.get("kind") == "fish_audio_dialog"
+                for options in explicit.values()
+            )
+        ):
+            raise ValueError("Fish realtime backend settings are deployment-only")
         else:
             pass
         components = {node.name: node.component.model_dump() for node in self.nodes}
