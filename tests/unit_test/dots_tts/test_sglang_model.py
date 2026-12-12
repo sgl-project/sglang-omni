@@ -147,7 +147,8 @@ def test_forward_decode_skips_lm_head_and_returns_per_request_rows() -> None:
     assert output.next_token_logits.shape == (3, 1)
 
 
-def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
+@pytest.mark.parametrize("grad_enabled", [False, True])
+def test_graph_feedback_buffer_routes_decode_input_embeds(grad_enabled) -> None:
     class BufferBackbone(nn.Module):
         def __init__(self) -> None:
             super().__init__()
@@ -156,6 +157,7 @@ def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
             self.model_kwargs: dict | None = None
 
         def model(self, **kwargs) -> torch.Tensor:
+            assert torch.is_grad_enabled() == grad_enabled
             self.model_kwargs = kwargs
             return kwargs["input_embeds"]
 
@@ -176,7 +178,8 @@ def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
         forward_mode=SimpleNamespace(is_decode=lambda: True, is_extend=lambda: False),
         input_embeds=None,
     )
-    output = model.forward(torch.tensor([1, 2]), torch.tensor([0, 0]), decode_batch)
+    with torch.set_grad_enabled(grad_enabled):
+        output = model.forward(torch.tensor([1, 2]), torch.tensor([0, 0]), decode_batch)
     torch.testing.assert_close(output.hidden_states, torch.full((2, 4), 8.0))
     assert model.qwen2.model_kwargs["input_embeds"].data_ptr() == buffer.data_ptr()
 
@@ -186,6 +189,7 @@ def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
         input_embeds=prefill_embeds,
         extend_seq_lens=torch.tensor([1]),
     )
-    output = model.forward(torch.tensor([3]), torch.tensor([0]), prefill_batch)
+    with torch.set_grad_enabled(grad_enabled):
+        output = model.forward(torch.tensor([3]), torch.tensor([0]), prefill_batch)
     torch.testing.assert_close(output.hidden_states, prefill_embeds)
     assert model.qwen2.model_kwargs["input_embeds"] is prefill_embeds
