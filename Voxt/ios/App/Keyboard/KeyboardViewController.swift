@@ -30,6 +30,15 @@ final class KeyboardViewController: UIInputViewController {
         model?.appear()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        isKeyboardVisible = true
+        hasDictationKey = true
+        // Re-run appear() once view.window is guaranteed non-nil so any result
+        // that arrived before or during viewWillAppear inserts immediately.
+        model?.appear()
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         isKeyboardVisible = false
@@ -127,13 +136,27 @@ private final class ProxyInput: TextInput {
         return controller.textDocumentProxy
     }
 
+    var isReadyForInput: Bool { proxy != nil }
     var documentIdentifier: UUID? { proxy?.documentIdentifier }
     var documentContextBeforeInput: String? { proxy?.documentContextBeforeInput }
     var documentContextAfterInput: String? { proxy?.documentContextAfterInput }
     var selectedText: String? { proxy?.selectedText }
 
     func insertText(_ text: String) {
-        proxy?.insertText(text)
+        guard let proxy, !text.isEmpty else { return }
+        // Some third-party iOS hosts silently drop large single-shot insertText
+        // payloads over XPC; chunk long passages into safe slices.
+        let chunkLimit = 120
+        guard text.count > 160 else {
+            proxy.insertText(text)
+            return
+        }
+        var start = text.startIndex
+        while start < text.endIndex {
+            let end = text.index(start, offsetBy: chunkLimit, limitedBy: text.endIndex) ?? text.endIndex
+            proxy.insertText(String(text[start..<end]))
+            start = end
+        }
     }
 
     func deleteBackward() {
