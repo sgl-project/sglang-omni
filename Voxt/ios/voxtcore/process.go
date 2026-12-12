@@ -86,29 +86,6 @@ func baseInput(req ProcessRequest) compose.Input {
 // appendRules appends the user's additive rules ("Your rules" in the iOS UI)
 // to the composed system prompt without replacing Voxt's built-in task
 // instructions, target-language rules, or strict-retry layer.
-// appendNaturalStructureGuidance appends a cache-stable natural-flow and
-// length-adaptive paragraphing layer when Structure is enabled for Transcribe,
-// so output is immediately ready to send while preserving the speaker's voice.
-func appendNaturalStructureGuidance(out compose.Output, structure bool) compose.Output {
-	if !structure {
-		return out
-	}
-	guidance := `Natural flow and paragraphing:
-- Shape the text the way the speaker would type it so it is ready to send as-is: keep their voice, perspective, and natural warmth while trimming verbal clutter and tightening loose spoken phrasing into clean, slightly polished prose—never stiff or robotic.
-- Adapt structure to length: keep short 1-2 sentence messages as a single tight paragraph (never over-split or add bullets); when the speaker moves across distinct thoughts, transitions, or points, insert blank lines between short readable paragraphs (typically 1-3 sentences each).
-- Use lists sparingly: keep conversational transitions ("first... second... also...") as natural paragraphs; use numbered ("1. 2. 3.") or "-" lists only for genuine enumerations of concrete items, checklists, or sequential steps.
-- Never add unasked headings, summaries, or bold formatting.`
-	if out.Language == compose.Chinese {
-		guidance = `自然成文与分段：
-- 按说话人自己亲手打字时的样子组织，做到生成即可直接发送：保留说话人的个人语气、看法和自然表达，去掉多余的口语填充和松散衔接，让句子干净流畅、略微正式但不僵硬、不带套话。
-- 篇幅自适应：一两句简短的话保持为单个紧凑段落，绝不强行拆行或加列表；包含多个意思、观点推进或话题转换时，用空行（双换行）自然分成简短易读的段落（每段通常 1～3 句），让文字有呼吸感。
-- 谨慎使用列表：对话式的承接（如“首先……其次……另外……最后……”）优先用空行分段，保持自然段落感；只有明确列举多项具体事项、清单或操作步骤时，才用“1. 2. 3.”或“- ”列表。
-- 不添加未说过的标题、总结或加粗格式，保留中英文之间空格。`
-	}
-	out.System = strings.TrimSpace(out.System) + "\n\n" + guidance
-	return out
-}
-
 func appendRules(out compose.Output, rules string) compose.Output {
 	rules = strings.TrimSpace(rules)
 	if rules == "" {
@@ -164,7 +141,7 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	res := ProcessResult{Profile: parts[0].Profile()}
 	answers := make([]string, 0, len(parts))
 	for i, p := range parts {
-		out := appendRules(appendNaturalStructureGuidance(p.Output, req.Feature.Structure), req.Feature.Prompt)
+		out := appendRules(p.Output, req.Feature.Prompt)
 		resp, err := backend.Chat(ctx, llm.Request{
 			Messages: messages(out), Skill: llm.SkillTranscribeEnhance, InputChars: utf8.RuneCountInString(text),
 		})

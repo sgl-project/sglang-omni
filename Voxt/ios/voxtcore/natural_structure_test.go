@@ -40,12 +40,39 @@ func TestTranscribeUsesChinesePromptForChineseDictationOnEnglishDevice(t *testin
 			sys = m.Content
 		}
 	}
-	if !strings.Contains(sys, "基础清理") || !strings.Contains(sys, "结构整理") || !strings.Contains(sys, "自然成文与分段") {
-		t.Fatalf("expected zh-Hans cleanup+structure+natural guidance, got: %q", sys)
+	if !strings.Contains(sys, "基础清理") || !strings.Contains(sys, "结构整理") || !strings.Contains(sys, "篇幅自适应") {
+		t.Fatalf("expected shared compose zh-Hans cleanup+structure rules, got: %q", sys)
 	}
 }
 
-func TestTranscribeNaturalParagraphingGuidanceRespectsFlagAndUserRulesOrder(t *testing.T) {
+func TestTranscribeTraditionalChineseDoesNotForceSimplified(t *testing.T) {
+	var sys string
+	backend := captureChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		for _, m := range req.Messages {
+			if m.Role == "system" {
+				sys = m.Content
+			}
+		}
+		return llm.Response{Text: "<output>這個方案不錯，但是介面需要微調。</output>"}, nil
+	}}
+	res, err := transcribe(context.Background(), backend, nil, ProcessRequest{
+		Task:         "transcribe",
+		Text:         "嗯，這個方案不錯，但是介面需要微調。",
+		MainLanguage: "en",
+		Feature:      Feature{Cleanup: true, Structure: true},
+	})
+	if err != nil {
+		t.Fatalf("transcribe failed: %v", err)
+	}
+	if res.Text != "這個方案不錯，但是介面需要微調。" {
+		t.Fatalf("expected Traditional Chinese preserved, got %q", res.Text)
+	}
+	if strings.Contains(sys, "简体中文") {
+		t.Fatalf("system prompt must not ask for Simplified Chinese when auto-selecting zh: %q", sys)
+	}
+}
+
+func TestTranscribeSharedStructureRulesRespectFlagAndUserRulesOrder(t *testing.T) {
 	captureSystem := func(text, mainLang string, structure bool, rules string) string {
 		var sys string
 		backend := captureChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
@@ -68,20 +95,20 @@ func TestTranscribeNaturalParagraphingGuidanceRespectsFlagAndUserRulesOrder(t *t
 	}
 
 	zhOn := captureSystem("首先界面很简洁，其次分段自然。", "en", true, "口吻更亲切")
-	if !strings.Contains(zhOn, "自然成文与分段") || strings.Index(zhOn, "自然成文与分段") > strings.Index(zhOn, "附加规则：") {
-		t.Fatalf("expected user rules after built-in natural paragraphing guidance")
+	if !strings.Contains(zhOn, "篇幅自适应") || strings.Index(zhOn, "篇幅自适应") > strings.Index(zhOn, "附加规则：") {
+		t.Fatalf("expected user rules after shared compose structure rules")
 	}
 	zhOff := captureSystem("首先界面很简洁。", "zh", false, "")
-	if strings.Contains(zhOff, "自然成文与分段") {
-		t.Fatalf("did not expect natural guidance when Structure=false")
+	if strings.Contains(zhOff, "篇幅自适应") || strings.Contains(zhOff, "结构整理") {
+		t.Fatalf("did not expect structure rules when Structure=false")
 	}
 	enOn := captureSystem("First the UI is clean. Second paragraphing feels natural.", "en", true, "")
-	if !strings.Contains(enOn, "Natural flow and paragraphing") || !strings.Contains(enOn, "blank lines") {
-		t.Fatalf("expected English natural paragraphing guidance, got: %q", enOn)
+	if !strings.Contains(enOn, "Adapt structure to length") || !strings.Contains(enOn, "blank lines") {
+		t.Fatalf("expected shared compose English structure rules, got: %q", enOn)
 	}
 }
 
-func TestTranscribeNaturalGuidanceIsCacheStableAcrossInputLengths(t *testing.T) {
+func TestTranscribeStructureRulesAreCacheStableAcrossInputLengths(t *testing.T) {
 	var systems []string
 	backend := captureChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
 		for _, m := range req.Messages {
