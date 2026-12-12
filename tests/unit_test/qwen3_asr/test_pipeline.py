@@ -12,6 +12,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import torch
+from sglang.srt import server_args as sglang_server_args
+from sglang.srt.arg_groups import memory_hook
 from sglang.srt.arg_groups.cuda_graph_hook import (
     generate_prefill_cuda_graph_batch_sizes,
 )
@@ -512,11 +515,19 @@ def test_qwen3_asr_torch_mps_profile_overrides_typed_torch_compile_default() -> 
 )
 def test_qwen3_asr_resolves_its_checkpoint_without_sglang_mps_multimodal_serving(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     device: str,
     enable_multimodal: bool | None,
     quantization: str | None,
 ) -> None:
     """MPS accepts ASR startup without bypassing quantization checks or changing CUDA."""
+    if device == "mps" and not torch.backends.mps.is_available():
+        # CPU runners still need to reach the real checkpoint and quantization checks.
+        monkeypatch.setattr(sglang_server_args, "validate_mps_runtime", lambda: None)
+        monkeypatch.setattr(
+            memory_hook, "get_device_memory_capacity", lambda device: 16 * 1024
+        )
+
     checkpoint_config = Qwen3ASRConfig(
         architectures=["Qwen3ASRForConditionalGeneration"],
         thinker_config={
