@@ -6,12 +6,10 @@ from __future__ import annotations
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
-from sglang.srt.sampling.sampling_params import SamplingParams
 
-from sglang_omni.models.dots_tts.flow_head import DotsFlowState
 from sglang_omni.models.dots_tts.payload_types import (
     DotsTTSState,
     load_dots_tts_state,
@@ -21,6 +19,11 @@ from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import RequestOutput
+
+if TYPE_CHECKING:
+    from sglang_omni.models.dots_tts.flow_head import DotsFlowState
+else:
+    pass
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,9 @@ class DotsTTSSGLangRequestData(SGLangARRequestData):
 def build_sglang_dots_tts_request(
     payload: StagePayload,
 ) -> DotsTTSSGLangRequestData:
+    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.sampling.sampling_params import SamplingParams
+
     state = load_dots_tts_state(payload)
     schedule = state.generation_schedule
     if schedule is None:

@@ -6,35 +6,24 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import torch
 from einops import rearrange
 from torch import nn
 
-from sglang_omni.models.dots_tts.codec import LatentNormalizer
 from sglang_omni.models.dots_tts.compat import import_dots_tts
-from sglang_omni.models.dots_tts.tail import (
-    DotsTtsAcousticTail,
-    DotsTtsTailSpec,
-    fuse_dit_for_inference,
-)
 
-import_dots_tts()
+if TYPE_CHECKING:
+    from dots_tts.modules.backbone.dit_inference import DiTSolver, DiTSolverState
+    from dots_tts.modules.backbone.encoder_inference import (
+        SemanticEncoderDecodeState,
+        SemanticEncoderInference,
+    )
 
-from dots_tts.models.dots_tts.config import ModelConfig
-from dots_tts.modules.backbone.dit import DiT
-from dots_tts.modules.backbone.dit_inference import (
-    DiTInferenceContext,
-    DiTSolver,
-    DiTSolverState,
-)
-from dots_tts.modules.backbone.encoder import VAESemanticEncoder
-from dots_tts.modules.backbone.encoder_inference import (
-    SemanticEncoderDecodeState,
-    SemanticEncoderInference,
-)
-from dots_tts.modules.backbone.layers import RotaryEmbedding
+    from sglang_omni.models.dots_tts.tail import DotsTtsAcousticTail
+else:
+    pass
 
 
 @dataclass
@@ -78,6 +67,12 @@ class DotsTTSFlowHead(nn.Module):
         optimize: bool,
     ) -> None:
         super().__init__()
+        import_dots_tts()
+        from dots_tts.models.dots_tts.config import ModelConfig
+        from dots_tts.modules.backbone.dit import DiT
+        from dots_tts.modules.backbone.encoder import VAESemanticEncoder
+
+        from sglang_omni.models.dots_tts.codec import LatentNormalizer
 
         config = ModelConfig.model_validate(config_dict)
         self.config = config
@@ -145,6 +140,11 @@ class DotsTTSFlowHead(nn.Module):
 
     def patch_encoder_inference(self) -> SemanticEncoderInference:
         if self.patch_inference is None:
+            import_dots_tts()
+            from dots_tts.modules.backbone.encoder_inference import (
+                SemanticEncoderInference,
+            )
+
             self.patch_inference = SemanticEncoderInference(self.patch_encoder)
         else:
             pass
@@ -152,6 +152,13 @@ class DotsTTSFlowHead(nn.Module):
 
     def solver(self) -> DiTSolver:
         if self.dit_solver is None:
+            import_dots_tts()
+            from dots_tts.modules.backbone.dit_inference import (
+                DiTInferenceContext,
+                DiTSolver,
+            )
+            from dots_tts.modules.backbone.layers import RotaryEmbedding
+
             device_type = next(self.parameters()).device.type
             # note (yao-matrix): CUDA already disables rotary autocast in dots.tts.
             if device_type not in ("cpu", "cuda"):
@@ -189,8 +196,13 @@ class DotsTTSFlowHead(nn.Module):
         nfe: int,
         max_audio_patches: int,
         optimize: bool = False,
-        dit_patch_capacity: int | None = None,
     ) -> None:
+        from sglang_omni.models.dots_tts.tail import (
+            DotsTtsAcousticTail,
+            DotsTtsTailSpec,
+            fuse_dit_for_inference,
+        )
+
         parameter = next(self.parameters())
         self.tail = DotsTtsAcousticTail(
             dit=fuse_dit_for_inference(self),
@@ -206,7 +218,6 @@ class DotsTTSFlowHead(nn.Module):
                 latent_dim=self.latent_dim,
                 fm_hidden_size=self.fm_hidden_size,
                 mode=self.mode,
-                dit_patch_capacity=dit_patch_capacity,
             ),
             device=parameter.device,
             dtype=parameter.dtype,
@@ -558,7 +569,6 @@ class DotsTTSFlowHead(nn.Module):
         if should_check_eos:
             eos_hit = (
                 self.eos_proj(hidden_states)
-                .float()
                 .softmax(dim=-1)[:, -1, 1]
                 .gt(float(eos_threshold))
                 .reshape(())
@@ -577,6 +587,9 @@ class DotsTTSFlowHead(nn.Module):
             pass
 
         if state.dit_state is None:
+            import_dots_tts()
+            from dots_tts.modules.backbone.dit_inference import DiTSolverState
+
             state.dit_state = DiTSolverState()
         else:
             pass
@@ -678,7 +691,7 @@ class DotsTTSFlowHead(nn.Module):
         for steps, method in zip(num_steps, ode_methods, strict=True):
             self.validate_request(num_steps=steps, ode_method=method)
         hidden = hidden_states[:, -1] if hidden_states.ndim == 3 else hidden_states
-        probabilities = self.eos_proj(hidden).float().softmax(dim=-1)[:, 1]
+        probabilities = self.eos_proj(hidden).softmax(dim=-1)[:, 1]
         eos_hits = probabilities.gt(probabilities.new_tensor(eos_thresholds))
         for row, state in enumerate(states):
             if state.suppress_first_eos_check and state.decoded_patches == 0:

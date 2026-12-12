@@ -4,27 +4,9 @@
 from __future__ import annotations
 
 import logging
-from typing import Protocol
-
-from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.runtime_context import get_exec, get_schedule
-from sglang.srt.server_args import ServerArgs
+from typing import TYPE_CHECKING, Protocol
 
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.models.dots_tts.hf_config import (
-    DOTS_TTS_MODEL_ARCH_OVERRIDE,
-    register_dots_tts_hf_config,
-)
-from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
-from sglang_omni.models.dots_tts.request_builders import (
-    DotsTTSSGLangRequestData,
-    apply_latent_result,
-    build_sglang_dots_tts_request,
-    build_stream_output,
-)
-from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
-from sglang_omni.models.dots_tts.stages import configure_optimized_kernels
-from sglang_omni.models.dots_tts.tail import DotsTtsAcousticTail
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.engine_factory import (
@@ -32,9 +14,21 @@ from sglang_omni.scheduling.engine_factory import (
     SchedulerExtras,
     TtsEngineBuilder,
 )
-from sglang_omni.scheduling.generation_batch_policy import get_decode_cuda_graph_max_bs
-from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
-from sglang_omni.scheduling.step_scheduler import ShutdownCallback
+
+if TYPE_CHECKING:
+    from sglang.srt.server_args import ServerArgs
+
+    from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
+    from sglang_omni.models.dots_tts.request_builders import DotsTTSSGLangRequestData
+    from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
+    from sglang_omni.models.dots_tts.tail import DotsTtsAcousticTail
+    from sglang_omni.scheduling.sglang_backend.output_processor import (
+        SGLangOutputProcessor,
+    )
+    from sglang_omni.scheduling.step_scheduler import ShutdownCallback
+else:
+    pass
+
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +45,7 @@ class DotsAbortCallback(Protocol):
     def __call__(self, request_id: str) -> None: ...
 
 
-class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
+class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
     model_name = "dots.tts"
     context_length = 2048
 
@@ -62,9 +56,10 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         num_steps: int = 4,
         max_audio_patches: int = 500,
         max_running_requests: int = 16,
-        dit_patch_capacity: int | None = None,
         max_total_tokens: int | None = None,
     ) -> None:
+        from sglang_omni.models.dots_tts.hf_config import DOTS_TTS_MODEL_ARCH_OVERRIDE
+
         self.model_arch_override = DOTS_TTS_MODEL_ARCH_OVERRIDE
         self.optimize = bool(optimize)
         self.num_steps = int(num_steps)
@@ -74,17 +69,10 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
             raise ValueError("dots.tts batching limits must be positive")
         else:
             pass
-        if dit_patch_capacity is not None and int(dit_patch_capacity) <= 0:
-            raise ValueError("dots.tts dit_patch_capacity must be positive")
-        else:
-            pass
         if max_total_tokens is not None and int(max_total_tokens) <= 0:
             raise ValueError("dots.tts max_total_tokens must be positive")
         else:
             pass
-        self.dit_patch_capacity = (
-            None if dit_patch_capacity is None else int(dit_patch_capacity)
-        )
         self.max_total_tokens = (
             None if max_total_tokens is None else int(max_total_tokens)
         )
@@ -92,9 +80,13 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         self.acoustic_tail: DotsTtsAcousticTail | None = None
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
+        from sglang_omni.models.dots_tts.hf_config import register_dots_tts_hf_config
+
         register_dots_tts_hf_config()
 
     def customize_server_args(self, server_args: ServerArgs | None) -> None:
+        from sglang.srt.arg_groups.model_override_base import resolved_view
+
         cfg = resolved_view(server_args)
         # The single-request compile policy must be active before SGLang constructs the model.
         if (
@@ -102,6 +94,8 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
             and int(cfg.max_running_requests) == 1
             and not current_platform.is_npu()
         ):
+            from sglang_omni.models.dots_tts.stages import configure_optimized_kernels
+
             configure_optimized_kernels()
         else:
             pass
@@ -162,9 +156,15 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
+        from sglang.srt.runtime_context import get_exec, get_schedule
+
         model = model_worker.model_runner.model
         max_running_requests = int(get_schedule().max_running_requests)
         if not bool(get_exec().graph.disable_cuda_graph):
+            from sglang_omni.scheduling.generation_batch_policy import (
+                get_decode_cuda_graph_max_bs,
+            )
+
             # note (luojiaxuan): installed before init_cuda_graphs so capture bakes the buffer
             # address into the decode graph. Generously sized: rows are tiny
             # (hidden_size elements) and capture may pad above
@@ -186,7 +186,6 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
                 nfe=self.num_steps,
                 max_audio_patches=self.max_audio_patches,
                 optimize=self.optimize,
-                dit_patch_capacity=self.dit_patch_capacity,
             )
             self.acoustic_tail = model.flow.batched_tail
         else:
@@ -216,6 +215,8 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
     ) -> DotsTTSModelRunner:
+        from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
+
         self.model_runner = DotsTTSModelRunner(model_worker, output_proc)
         return self.model_runner
 
@@ -223,6 +224,11 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         DotsRequestBuilder,
         DotsResultAdapter,
     ]:
+        from sglang_omni.models.dots_tts.request_builders import (
+            apply_latent_result,
+            build_sglang_dots_tts_request,
+        )
+
         def build_request(payload: StagePayload) -> DotsTTSSGLangRequestData:
             data = build_sglang_dots_tts_request(payload)
             model.flow.validate_request(
@@ -247,6 +253,8 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         return {"shutdown_callback": self.acoustic_tail.log_graph_counters}
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[DotsTTSSGLangRequestData]:
+        from sglang_omni.models.dots_tts.request_builders import build_stream_output
+
         return {
             "stream_output_builder": build_stream_output,
             "enable_async_decode": False,

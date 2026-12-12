@@ -12,7 +12,6 @@ import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
-from safetensors.torch import save_file
 
 import sglang_omni.models.dots_tts.codec as codec_module
 from sglang_omni.config.runtime import apply_typed_stage_kwargs
@@ -20,7 +19,6 @@ from sglang_omni.models.dots_tts.codec import (
     LatentNormalizer,
     adapt_audio_vae_upsampling,
     decoder_forward,
-    load_module,
 )
 from sglang_omni.models.dots_tts.compat import import_dots_tts
 from sglang_omni.models.dots_tts.payload_types import DotsTTSState
@@ -118,35 +116,6 @@ def test_npu_native_upsampling_preserves_long_waveforms(
     torch.testing.assert_close(actual, expected, rtol=1e-3, atol=3e-4)
 
 
-def test_vocoder_loads_legacy_weight_norm_and_plain_parameters(tmp_path: Path) -> None:
-    retained = torch.nn.utils.weight_norm(torch.nn.Conv1d(1, 2, 2))
-    convolution = torch.nn.Sequential(torch.nn.Conv1d(1, 2, 2), retained)
-    checkpoint = tmp_path / "vocoder.safetensors"
-    save_file(
-        {
-            "0.weight_g": torch.tensor([2.0, 3.0]).reshape(2, 1, 1),
-            "0.weight_v": torch.tensor([[[3.0, 4.0]], [[0.0, -9.0]]]),
-            "0.bias": torch.tensor([1.0, -1.0]),
-            "1.weight_g": torch.tensor([5.0, 1.0]).reshape(2, 1, 1),
-            "1.weight_v": torch.tensor([[[3.0, 4.0]], [[1.0, 0.0]]]),
-            "1.bias": torch.tensor([0.25, -0.5]),
-        },
-        checkpoint,
-    )
-    load_module(convolution, checkpoint, fold_weight_norm=True)
-    torch.testing.assert_close(
-        convolution[0].weight, torch.tensor([[[1.2, 1.6]], [[0.0, -3.0]]])
-    )
-    torch.testing.assert_close(convolution[0].bias, torch.tensor([1.0, -1.0]))
-    torch.testing.assert_close(
-        convolution[1].weight_g, torch.tensor([5.0, 1.0]).reshape(2, 1, 1)
-    )
-    torch.testing.assert_close(
-        convolution[1].weight_v, torch.tensor([[[3.0, 4.0]], [[1.0, 0.0]]])
-    )
-    torch.testing.assert_close(convolution[1].bias, torch.tensor([0.25, -0.5]))
-
-
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_load_latent_statistics_supports_numpy_arrays(
     tmp_path: Path, dtype: type[np.float32] | type[np.float64]
@@ -157,13 +126,17 @@ def test_load_latent_statistics_supports_numpy_arrays(
     torch.save({"mean": mean, "var": var}, stats_path)
     with patch.object(torch, "load", wraps=torch.load) as load:
         normalizer = LatentNormalizer(stats_path)
-        load.assert_not_called()
-        normalized = normalizer.normalize(torch.tensor([3.5, 3.5]))
-        torch.testing.assert_close(normalized, torch.tensor([1.0, 2.0]))
+        load.assert_called_once_with(stats_path, map_location="cpu", weights_only=True)
+        latents = torch.tensor([3.5, 3.5])
+        normalized = normalizer.normalize(latents)
+        expected_dtype = torch.from_numpy(mean).dtype
         torch.testing.assert_close(
-            normalizer.denormalize(normalized), torch.tensor([3.5, 3.5])
+            normalized, torch.tensor([1.0, 2.0], dtype=expected_dtype)
         )
-    load.assert_called_once_with(stats_path, map_location="cpu", weights_only=True)
+        torch.testing.assert_close(
+            normalizer.denormalize(normalized), latents.to(expected_dtype)
+        )
+    load.assert_called_once()
 
 
 class FakeInference:

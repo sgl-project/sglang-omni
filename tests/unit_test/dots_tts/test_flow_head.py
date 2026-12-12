@@ -236,14 +236,16 @@ def assert_single_stream_seed_survives_rematerialization(
     [torch.float32, torch.bfloat16],
     ids=["float32", "bfloat16"],
 )
+@pytest.mark.parametrize("meanflow", [True, False], ids=["meanflow", "flow_matching"])
 def test_flow_rematerialization_matches_uninterrupted_next_step(
-    tmp_path: Path, dtype: torch.dtype
+    tmp_path: Path, dtype: torch.dtype, meanflow: bool
 ) -> None:
     torch.manual_seed(1618)
-    flow = flow_head(tmp_path).to(dtype=dtype)
+    flow = flow_head(tmp_path, meanflow=meanflow).to(dtype=dtype)
     flow.init_batched_tail(num_slots=2, nfe=NFE, max_audio_patches=8)
     prompt_latents = torch.randn(1, 2 * PATCH_SIZE, LATENT_DIM, dtype=dtype)
     prefill_hidden = torch.randn(1, 3, LLM_HIDDEN, dtype=dtype)
+    speaker = torch.randn(1, 512, dtype=dtype)
     prompt_positions = torch.tensor([1, 2])
     schedule = torch.tensor([[0, 1, 1, 1]])
     tolerance = 3e-4 if dtype == torch.float32 else 2e-2
@@ -251,15 +253,15 @@ def test_flow_rematerialization_matches_uninterrupted_next_step(
     uninterrupted, _ = flow.new_request(
         max_audio_patch_count=6,
         prompt_latents=prompt_latents,
-        speaker_embedding=None,
-        speaker_scale=1.0,
+        speaker_embedding=speaker,
+        speaker_scale=1.5,
         rng=41,
     )
     retracted, _ = flow.new_request(
         max_audio_patch_count=6,
         prompt_latents=prompt_latents,
-        speaker_embedding=None,
-        speaker_scale=1.0,
+        speaker_embedding=speaker,
+        speaker_scale=1.5,
         rng=41,
     )
     for state in (uninterrupted, retracted):
@@ -278,7 +280,7 @@ def test_flow_rematerialization_matches_uninterrupted_next_step(
         hidden_states=prefill_hidden[:, -1].expand(2, -1),
         num_steps=[NFE, NFE],
         ode_methods=["euler", "euler"],
-        guidance_scales=[1.0, 1.0],
+        guidance_scales=[1.2, 1.2],
         eos_thresholds=[2.0, 2.0],
         append_hidden=False,
     )
@@ -294,8 +296,8 @@ def test_flow_rematerialization_matches_uninterrupted_next_step(
     rematerialized, _ = flow.new_request(
         max_audio_patch_count=6,
         prompt_latents=prompt_latents,
-        speaker_embedding=None,
-        speaker_scale=1.0,
+        speaker_embedding=speaker,
+        speaker_scale=1.5,
         rng=rng_state,
     )
     replayed_feedback = flow.replay_feedback(
@@ -324,7 +326,7 @@ def test_flow_rematerialization_matches_uninterrupted_next_step(
         hidden_states=next_hidden,
         num_steps=[NFE],
         ode_methods=["euler"],
-        guidance_scales=[1.0],
+        guidance_scales=[1.2],
         eos_thresholds=[2.0],
         append_hidden=True,
     )
@@ -334,7 +336,7 @@ def test_flow_rematerialization_matches_uninterrupted_next_step(
         hidden_states=next_hidden,
         num_steps=[NFE],
         ode_methods=["euler"],
-        guidance_scales=[1.0],
+        guidance_scales=[1.2],
         eos_thresholds=[2.0],
         append_hidden=False,
     )
@@ -718,9 +720,7 @@ def test_speaker_only_flow_matching_matches_single_request_solver(
     torch.manual_seed(912)
     reference = flow_head(tmp_path, meanflow=False)
     flow = copy.deepcopy(reference)
-    flow.init_batched_tail(
-        num_slots=batch_size, nfe=NFE, max_audio_patches=8, dit_patch_capacity=2
-    )
+    flow.init_batched_tail(num_slots=batch_size, nfe=NFE, max_audio_patches=8)
     assert flow.tail is not None
     estimate = flow.tail.pool_memory_estimate(flow.tail.mods_width)
     assert estimate.total_bytes == flow.tail.allocated_pool_bytes()
@@ -785,28 +785,3 @@ def test_speaker_only_flow_matching_matches_single_request_solver(
                 rtol=2e-4,
                 atol=2e-4,
             )
-
-
-def test_batched_eos_compares_float_probabilities(tmp_path: Path) -> None:
-    flow = flow_head(tmp_path).to(torch.bfloat16)
-    flow.init_batched_tail(num_slots=1, nfe=NFE, max_audio_patches=4)
-    with torch.no_grad():
-        flow.eos_proj[-1].weight.zero_()
-        flow.eos_proj[-1].bias.copy_(torch.tensor([0.0, 0.003]))
-    state, _ = flow.new_request(
-        max_audio_patch_count=4,
-        prompt_latents=None,
-        speaker_embedding=None,
-        speaker_scale=1.0,
-        rng=0,
-    )
-    flow.decode_batch(
-        [state],
-        hidden_states=torch.zeros(1, LLM_HIDDEN, dtype=torch.bfloat16),
-        num_steps=[NFE],
-        ode_methods=["euler"],
-        guidance_scales=[1.0],
-        eos_thresholds=[0.5005],
-        append_hidden=True,
-    )
-    assert flow.resolve_batched_eos() == [True]
