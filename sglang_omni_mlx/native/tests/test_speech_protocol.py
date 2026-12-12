@@ -12,7 +12,12 @@ import wave
 from pathlib import Path
 
 import pytest
-from native_server import REQUEST_TIMEOUT_SECONDS, SupervisedServer
+from native_server import (
+    REQUEST_TIMEOUT_SECONDS,
+    SupervisedServer,
+    multipart_form,
+    silent_wav,
+)
 
 # stub_server's speech sample rate and request body limit.
 STUB_SAMPLE_RATE = 24000
@@ -176,6 +181,51 @@ def test_a_chunked_body_is_capped_as_it_is_read(
     connection.request("POST", "/v1/audio/speech", body=[body])
     assert connection.getresponse().status == status
     connection.close()
+
+
+TRANSCRIPTION_BOUNDARY, TRANSCRIPTION_FORM = multipart_form({}, silent_wav(1600))
+# How long curl waits for 100 Continue before it sends the body anyway.
+CONTINUE_TIMEOUT_SECONDS = 1
+
+
+@pytest.mark.parametrize(
+    ("server_name", "path", "content_type", "body", "statuses"),
+    [
+        ("asr_server", "/v1/audio/transcriptions", f"multipart/form-data; boundary={TRANSCRIPTION_BOUNDARY}", TRANSCRIPTION_FORM, [100, 200]),
+        ("speech_server", "/v1/audio/speech", "application/json", json.dumps(SPEECH_REQUEST).encode(), [100, 200]),
+        ("speech_server", "/v1/audio/speech", "application/json", json.dumps({"input": "x" * STUB_MAX_REQUEST_BODY_BYTES}).encode(), [413]),
+    ],
+    ids=["transcription", "speech", "speech-over-the-limit"],
+)  # fmt: skip
+def test_a_client_that_expects_100_continue_is_answered_before_its_body(
+    request: pytest.FixtureRequest,
+    server_name: str,
+    path: str,
+    content_type: str,
+    body: bytes,
+    statuses: list[int],
+) -> None:
+    """A client that waited for 100 Continue before sending its body was never answered."""
+    server: SupervisedServer = request.getfixturevalue(server_name)
+    with (
+        socket.create_connection(
+            ("127.0.0.1", server.port), timeout=CONTINUE_TIMEOUT_SECONDS
+        ) as client,
+        client.makefile("rb") as reader,
+    ):
+        client.sendall(
+            f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: {content_type}\r\n"
+            f"Content-Length: {len(body)}\r\nExpect: 100-continue\r\n\r\n".encode()
+        )
+        answered = [int(reader.readline().split()[1])]
+        if answered == [100]:
+            reader.readline()
+            client.settimeout(REQUEST_TIMEOUT_SECONDS)
+            client.sendall(body)
+            answered.append(int(reader.readline().split()[1]))
+        else:
+            pass
+    assert answered == statuses
 
 
 def test_a_response_format_is_trimmed_and_lowercased(
