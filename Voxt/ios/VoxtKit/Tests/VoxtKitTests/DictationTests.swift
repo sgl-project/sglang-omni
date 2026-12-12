@@ -440,7 +440,9 @@ import Testing
     @Test func acknowledgedAndExpiredResultsAreClearedFromDisk() async throws {
         let s = Setup()
         s.host.beat = .milliseconds(10)
-        s.host.resultRetention = .milliseconds(45)
+        // Long retention prevents slow CI runners from racing expiry during the
+        // acknowledge / clearResult / end checks below.
+        s.host.resultRetention = .seconds(10)
         await s.host.activate()
 
         // Acknowledged result is cleared immediately on command handling.
@@ -450,21 +452,29 @@ import Testing
         s.host.handleCommand()
         #expect(s.state.result == "" && s.state.resultID == 1)
 
-        // Unacknowledged result expires after resultRetention on the heartbeat.
-        try await s.dictate(3, .transcribe)
-        #expect(s.state.result == "done" && s.state.resultID == 2)
-        await waitUntil(seconds: 2) { s.state.result.isEmpty }
-        #expect(s.state.result == "" && s.state.resultID == 2 && s.host.active)
-
         // clearResult() and end() also wipe lingering result text from disk.
-        try await s.dictate(5, .transcribe)
+        try await s.dictate(3, .transcribe)
         #expect(s.state.result == "done")
         s.host.clearResult()
-        #expect(s.state.result == "" && s.state.resultID == 3)
-        try await s.dictate(7, .transcribe)
+        #expect(s.state.result == "" && s.state.resultID == 2)
+        try await s.dictate(5, .transcribe)
         #expect(s.state.result == "done")
         s.host.end()
         #expect(s.state.result == "" && s.state.phase == .off)
+    }
+
+    @Test func expiredResultIsClearedFromDiskByHeartbeat() async throws {
+        let s = Setup()
+        s.host.beat = .milliseconds(10)
+        s.host.resultRetention = .milliseconds(45)
+        await s.host.activate()
+        defer { s.host.end() }
+
+        // Unacknowledged result expires after resultRetention on the heartbeat.
+        try await s.dictate(1, .transcribe)
+        #expect(s.state.resultID == 1)
+        await waitUntil(seconds: 2) { s.state.result.isEmpty }
+        #expect(s.state.result == "" && s.state.resultID == 1 && s.host.active)
     }
 }
 
@@ -516,6 +526,8 @@ import Testing
 
 @MainActor
 final class FakeInput: TextInput {
+    var isReadyForInput = true
+    var dropInserts = false
     var typed: [String] = []
     var deleted = 0
     var text = ""
@@ -525,19 +537,24 @@ final class FakeInput: TextInput {
     var reportsContext = true
     var reportedBefore: String?
 
-    var documentIdentifier: UUID? { id }
+    var documentIdentifier: UUID? { isReadyForInput ? id : nil }
     var documentContextBeforeInput: String? {
-        reportsContext ? (reportedBefore ?? String(text.prefix(selection?.lowerBound ?? caret))) : nil
+        guard isReadyForInput else { return nil }
+        return reportsContext ? (reportedBefore ?? String(text.prefix(selection?.lowerBound ?? caret))) : nil
     }
     var documentContextAfterInput: String? {
-        reportsContext ? String(text.dropFirst(selection?.upperBound ?? caret)) : nil
+        guard isReadyForInput else { return nil }
+        return reportsContext ? String(text.dropFirst(selection?.upperBound ?? caret)) : nil
     }
     var selectedText: String? {
-        selection.map { String(text.dropFirst($0.lowerBound).prefix($0.count)) }
+        guard isReadyForInput else { return nil }
+        return selection.map { String(text.dropFirst($0.lowerBound).prefix($0.count)) }
     }
 
     func insertText(_ text: String) {
+        guard isReadyForInput else { return }
         typed.append(text)
+        guard !dropInserts else { return }
         replace(selection ?? (caret..<caret), with: text)
     }
 
@@ -695,18 +712,27 @@ final class FakeInput: TextInput {
         #expect(s.channel!.command() == DictationCommand(id: 1, action: .cancel) && !s.model.isRecording)
     }
 
-    @Test func aPressWhileTheAppRecordsForAnotherDoesNothing() {
-        let s = Setup(state: Self.alive(.recording))
-        s.model.press()
-        #expect(s.channel!.command() == nil && !s.model.isRecording)
+    @Test func reattachesToActiveHostRecordingInsteadOfIgnoringIt() {
+        let s = Setup(state: Self.alive(.recording, feature: .translate, level: 0.5))
+        #expect(s.model.isRecording && s.model.stage == .listening && s.model.choice == .translate)
+        s.model.finish()
+        #expect(s.channel!.command() == DictationCommand(id: 1, action: .stop, feature: .translate))
     }
 
-    @Test func leavingTheScreenWhileRecordingCancels() {
+    @Test func leavingTheScreenWhileRecordingKeepsHostRecordingAndReattachesOnReturn() {
         let s = Setup(state: Self.alive(.ready))
         s.model.appear()
-        s.record()
+        s.record(.translate)
+        s.handled(.recording, feature: .translate, level: 0.4)
+        // Keyboard dismissed temporarily (e.g. scrolling, app switch, lock screen):
+        // MUST NOT cancel the host recording.
         s.model.disappear()
-        #expect(!s.model.isRecording && s.channel!.command()?.action == .cancel)
+        #expect(s.channel!.command()?.action == .start)
+        // Reopening the keyboard re-attaches seamlessly to the ongoing recording.
+        s.model.appear()
+        #expect(s.model.isRecording && s.model.stage == .listening && s.model.choice == .translate)
+        s.model.finish()
+        #expect(s.channel!.command() == DictationCommand(id: 2, action: .stop, feature: .translate))
     }
 
     @Test func theAppEndingTheRecordingEndsItHereToo() {
@@ -837,15 +863,41 @@ final class FakeInput: TextInput {
         #expect(s.model.language == "en")
     }
 
-    @Test func anAnswerFinishedOffScreenIsNotTypedOnReturn() {
+    @Test func anAnswerFinishedOffScreenAutoInsertsInSameFieldAndRecoversInDifferentField() {
+        // 1) Same field on return: auto-inserts at the caret.
+        let same = Setup(state: Self.alive(.ready))
+        same.model.appear()
+        same.record()
+        same.model.release()
+        same.model.disappear()
+        try! same.channel!.publish(Self.alive(.done, resultID: 1, result: "Back in same field."))
+        same.model.appear()
+        #expect(same.input.typed == ["Back in same field."] && same.model.recoveryText == nil && same.model.status == .ready)
+
+        // 2) Different field on return: never types into the wrong app, offers 1-tap Copy recovery.
+        let moved = Setup(state: Self.alive(.ready))
+        moved.model.appear()
+        moved.record()
+        moved.model.release()
+        moved.model.disappear()
+        moved.input.id = UUID() // user switched to a different text field
+        try! moved.channel!.publish(Self.alive(.done, resultID: 1, result: "For the other field."))
+        moved.model.appear()
+        #expect(moved.input.typed == [] && moved.model.recoveryText == "For the other field." && moved.model.status == .ready)
+    }
+
+    @Test func keyboardSecondPresentationStillObservesAndAutoInserts() async {
         let s = Setup(state: Self.alive(.ready))
+        s.model.poll = .milliseconds(10)
+        // First open -> dismiss -> second open (same KeyboardModel reused across viewWillAppear cycles).
+        s.model.appear()
+        s.model.disappear()
         s.model.appear()
         s.record()
-        s.model.release()
-        s.model.disappear()
-        try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "For the other field.")) // off screen: no refresh
-        s.model.appear()
-        #expect(s.input.typed == [] && s.model.status == .ready)
+        s.model.finish()
+        try! s.channel!.publish(Self.alive(.done, resultID: 1, result: "Auto inserted on 2nd open.", command: s.channel!.command()?.id ?? 0))
+        await waitUntil(seconds: 2) { !s.input.typed.isEmpty }
+        #expect(s.input.typed == ["Auto inserted on 2nd open."])
     }
 
     @Test func onScreenItFollowsTheApp() async {

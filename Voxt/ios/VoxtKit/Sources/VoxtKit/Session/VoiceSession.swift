@@ -134,7 +134,7 @@ public final class VoiceSession: ObservableObject {
     }
 
     public var isUsingMicrophone: Bool {
-        state == .starting || state == .recording
+        state == .starting || state == .recording || recorderOwner != nil
     }
 
     /// Starts recording, after the microphone permission.
@@ -164,17 +164,23 @@ public final class VoiceSession: ObservableObject {
         recorderOwner = attempt
         do {
             try await env.recorder.start(onLevel: { [weak self] value in
-                Task { @MainActor in self?.level = value }
+                Task { @MainActor in
+                    guard let self, self.state == .starting || self.state == .recording else { return }
+                    self.level = value
+                }
             }, onInterrupted: { [weak self] in
                 Task { @MainActor in
-                    guard let self, self.state == .recording else { return }
+                    guard let self, self.state == .starting || self.state == .recording else { return }
                     self.stop()
                 }
             })
             guard starting == attempt else {
-                if recorderOwner == attempt || (recorderOwner == nil && state != .recording) {
+                // Release the recorder unless a newer attempt is already actively recording.
+                if recorderOwner == attempt {
                     recorderOwner = nil
-                    env.recorder.cancel() // cancelled while it opened; a newer start does not own the recorder
+                }
+                if state != .recording {
+                    env.recorder.cancel()
                 }
                 return
             }
@@ -227,7 +233,7 @@ public final class VoiceSession: ObservableObject {
         recorderOwner = nil
         let recording = env.recorder.stop()
         flushing?.cancel()
-        if take != nil { append(recording.samples[written...]) }
+        if take != nil, written < recording.samples.count { append(recording.samples[written...]) }
         level = 0
         guard recording.duration >= env.minimumSeconds else {
             if let take { discard(take) }
@@ -276,7 +282,7 @@ public final class VoiceSession: ObservableObject {
             recorderOwner = nil
             if take != nil {
                 let recording = env.recorder.stop()
-                append(recording.samples[written...])
+                if written < recording.samples.count { append(recording.samples[written...]) }
             } else {
                 env.recorder.cancel()
             }
@@ -292,8 +298,16 @@ public final class VoiceSession: ObservableObject {
     public func retry(_ id: UUID) async {
         guard !isBusy, let takes = env.takes, takes.claim(id) else { return }
         defer { takes.release(id) }
+        let attempt = UUID()
+        starting = attempt
+        defer {
+            if starting == attempt {
+                starting = nil
+            }
+        }
         newTake = false
         kept = nil
+        state = .recognizing
         // A long take is tens of megabytes of audio: read it off the main
         // actor so a retry does not freeze the interface while it loads.
         let loaded: (take: Take, recording: Recording)? = await Task.detached(priority: .userInitiated) {
@@ -301,8 +315,8 @@ public final class VoiceSession: ObservableObject {
                   let recording = try? takes.recording(id) else { return nil }
             return (take: saved, recording: recording)
         }.value
-        // The load awaited: the session may have started something else since.
-        guard !isBusy else { return }
+        // Cancelled while loading PCM from disk.
+        guard starting == attempt, state == .recognizing else { return }
         guard let saved = loaded else {
             state = .failed(.noSpeech)
             return
