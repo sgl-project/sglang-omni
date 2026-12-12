@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 import torch
 
+from sglang_omni import platforms
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.placement import build_stage_placement_plan
 from sglang_omni.config.runtime import resolve_stage_factory_args
@@ -33,6 +34,7 @@ from sglang_omni.models.moss_tts.request_builders import (
     set_moss_tts_preprocessing_context,
 )
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import RequestOutput
 from tests.unit_test.pipeline.helpers import build_compiled_process_topology
@@ -442,7 +444,9 @@ def test_moss_tts_context_probe_does_not_mutate_cached_config(
     assert isinstance(config.language_config, dict)
 
 
-def test_moss_tts_engine_uses_auto_mem_fraction_by_default(monkeypatch) -> None:
+def test_moss_tts_engine_uses_auto_mem_fraction_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from sglang_omni.models.moss_tts import hf_loading, request_builders, stages
     from sglang_omni.scheduling import (
         bootstrap,
@@ -451,6 +455,9 @@ def test_moss_tts_engine_uses_auto_mem_fraction_by_default(monkeypatch) -> None:
         sglang_backend,
     )
 
+    cuda_platform = CUDAOmniPlatform()
+    monkeypatch.setattr(platforms, "current_platform", cuda_platform)
+    monkeypatch.setattr(stages, "current_platform", cuda_platform)
     captured: dict[str, object] = {"build_kwargs": [], "context_lengths": []}
 
     def fake_build_sglang_server_args(model_path, context_length, **kwargs):
@@ -573,9 +580,10 @@ def test_moss_tts_engine_uses_auto_mem_fraction_by_default(monkeypatch) -> None:
         fake_model_runner_module,
     )
 
-    stages.create_sglang_tts_engine_executor("OpenMOSS-Team/MOSS-TTS-v1.5")
+    stages.create_sglang_tts_engine_executor("OpenMOSS-Team/MOSS-TTS-v1.5", gpu_id=0)
     stages.create_sglang_tts_engine_executor(
         "OpenMOSS-Team/MOSS-TTS-v1.5",
+        gpu_id=0,
         server_args_overrides={
             "enable_torch_compile": True,
             "mem_fraction_static": 0.61,
@@ -608,6 +616,7 @@ def test_moss_tts_engine_uses_auto_mem_fraction_by_default(monkeypatch) -> None:
 
     stages.create_sglang_tts_engine_executor(
         "OpenMOSS-Team/MOSS-TTS-v1.5",
+        gpu_id=0,
         server_args_overrides={
             "context_length": 4096,
             "disable_cuda_graph": True,
@@ -760,8 +769,13 @@ def test_moss_tts_preprocessing_loads_separate_codec(
     assert loaded == [("codec-from-model-config", "cpu", torch.bfloat16)]
 
 
+@pytest.mark.parametrize(
+    ("platform_device_type", "expected_device"), [("cuda", "cuda:2"), ("cpu", "cpu")]
+)
 def test_moss_tts_preprocessing_uses_placement_gpu_id(
     monkeypatch: pytest.MonkeyPatch,
+    platform_device_type: str,
+    expected_device: str,
 ) -> None:
     from sglang_omni.models.moss_tts import request_builders as rb
     from sglang_omni.models.moss_tts import stages
@@ -795,7 +809,7 @@ def test_moss_tts_preprocessing_uses_placement_gpu_id(
 
     monkeypatch.setattr(stages, "load_moss_processor", lambda model_path: processor)
     monkeypatch.setattr(stages, "load_moss_audio_encoder", load_encoder)
-    monkeypatch.setattr(current_platform, "device_type", "cuda", raising=False)
+    monkeypatch.setattr(current_platform, "device_type", platform_device_type)
 
     try:
         stages.create_preprocessing_executor(
@@ -811,7 +825,7 @@ def test_moss_tts_preprocessing_uses_placement_gpu_id(
     finally:
         rb.clear_moss_tts_preprocessing_context()
 
-    assert loaded == [("codec", "cuda:2", torch.bfloat16)]
+    assert loaded == [("codec", expected_device, torch.bfloat16)]
 
 
 def test_moss_tts_pathlike_reference_uses_separate_codec() -> None:

@@ -36,6 +36,7 @@ from sglang_omni.models.moss_tts.request_builders import (
 )
 from sglang_omni.models.moss_tts.streaming_vocoder import MossStreamingVocoderScheduler
 from sglang_omni.models.moss_tts.vocoder import MossTTSVocoder
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 
@@ -233,11 +234,14 @@ def create_sglang_tts_engine_executor(
     # the AR engine has to be told about it or it profiles against the whole GPU and the
     # vocoder process has nothing left to claim. The process total is the right
     # denominator when the group hosts more than this one GPU stage.
-    engine_fraction = (
-        process_total_gpu_memory_fraction
-        if process_total_gpu_memory_fraction is not None
-        else total_gpu_memory_fraction
-    )
+    if current_platform.is_cpu():
+        engine_fraction = None
+    else:
+        engine_fraction = (
+            process_total_gpu_memory_fraction
+            if process_total_gpu_memory_fraction is not None
+            else total_gpu_memory_fraction
+        )
     if engine_fraction is not None and "mem_fraction_static" not in overrides:
         overrides["mem_fraction_static"] = float(
             total_gpu_memory_fraction or engine_fraction
