@@ -20,6 +20,7 @@ from sglang_omni.proto.session import (
     DataEdge,
     SessionGraph,
     SessionNode,
+    TentativeBargeInSourcesResolver,
 )
 from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
 
@@ -831,6 +832,8 @@ class PipelineConfig(BaseModel):
         default=DEFAULT_IDLE_TIMEOUT_S, gt=0, allow_inf_nan=False
     )
     "Seconds without input or output before a shared realtime session closes."
+    ws_per_message_deflate: bool = False
+    "Whether the server offers permessage-deflate to websocket clients."
     services: list[ServiceConfig] = Field(default_factory=list)
     "The services started before the pipeline, with readiness dependencies from the startup policy."
     service_startup_policy: Literal["sequential", "gpu_aware"] = "sequential"
@@ -1007,6 +1010,12 @@ class PipelineConfig(BaseModel):
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
         )
+
+    def tentative_barge_in_sources_resolver(
+        self,
+    ) -> TentativeBargeInSourcesResolver | None:
+        """Return the per-open resolver for an opt-in graph capability."""
+        return None
 
     @classmethod
     def process_local_edges(cls) -> frozenset[tuple[str, str]]:

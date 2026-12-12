@@ -105,9 +105,10 @@ If you use SGLang-Omni for your research, please cite our technical blogs on the
 }
 
 @misc{sglangomni2026,
-  title={Fish Audio Drama 3 Meets {SGLang-Omni}: Day-0 Support and the Stage--Process--GPU Topology},
+  title={{SGLang Omni}: High-Performance Multi-Stage Pipeline Framework for Omni Models},
   author={{SGLang-Omni Team}},
   howpublished={\url{https://www.sglang.io/blog/spg-topology}},
+  note={Code: \url{https://github.com/sgl-project/sglang-omni}},
   year={2026},
   month={oct}
 }

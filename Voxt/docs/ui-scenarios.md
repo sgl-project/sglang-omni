@@ -1,6 +1,6 @@
 # UI 场景：2.0.1 上线的功能
 
-每个场景写明：用户从哪里开始、做什么、界面上应该看到什么，以及容易出错的边界情况。“覆盖”一项列出已经检查这个场景的自动测试（`go test -run <名字> .`）和 [manual-test.md](manual-test.md) 的小节；修改这些功能的界面时，先对照这里的“应看到”，再跑对应的测试。功能本身的说明见 [CHANGELOG.md](../CHANGELOG.md) 的 2.0.1 一节，行为与 1.x 的对照见 [behavior.md](behavior.md)。
+每个场景写明：用户从哪里开始、做什么、界面上应该看到什么，以及容易出错的边界情况。“覆盖”一项列出已经检查这个场景的自动测试（`go test -run <名字> ./app`）和 [manual-test.md](manual-test.md) 的小节；修改这些功能的界面时，先对照这里的“应看到”，再跑对应的测试。功能本身的说明见 [CHANGELOG.md](../CHANGELOG.md) 的 2.0.1 一节，行为与 1.x 的对照见 [behavior.md](behavior.md)。
 
 ## S1. 设置一个远程语言模型
 
