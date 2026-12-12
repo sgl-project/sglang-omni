@@ -5,7 +5,9 @@ Run from the repository root:
 
     python -m scripts.review_docs review --repository . --base-commit BASE --head-commit HEAD
 
-The command reads git history and writes a bundle plus a report.
+The command reads git history and writes a bundle plus a report. The
+``replay`` command runs a list of historical cases the same way and
+scores the findings against the defects a human review found.
 It does not approve, merge, or close a pull request, and it does not run
 scripts from the pull request.
 """
@@ -30,6 +32,7 @@ from scripts.docs_review.models import (
     ModelSettings,
     ReviewRequest,
 )
+from scripts.docs_review.replay import load_cases, run_replay
 from scripts.docs_review.reporting import render_markdown
 from scripts.docs_review.review import SystemClock, run_review
 
@@ -57,9 +60,13 @@ def run_command(argv: list[str] | None) -> int:
     evaluate_parser.add_argument("--precision-minimum", required=True, type=float)
     evaluate_parser.add_argument("--recall-minimum", required=True, type=float)
     evaluate_parser.add_argument("--output-directory", required=True, type=Path)
+    replay_parser = subcommands.add_parser("replay")
+    add_replay_arguments(replay_parser)
     parsed = parser.parse_args(argv)
     if parsed.command == "review":
         return run_review_command(parsed)
+    elif parsed.command == "replay":
+        return run_replay_command(parsed)
     else:
         return run_evaluate_command(parsed)
 
@@ -80,6 +87,27 @@ def add_review_arguments(review_parser: argparse.ArgumentParser) -> None:
     review_parser.add_argument("--include-path", action="append", default=[])
     review_parser.add_argument("--follow-up", action="store_true")
     review_parser.add_argument("--retry-count", type=int, default=0)
+
+
+def add_replay_arguments(replay_parser: argparse.ArgumentParser) -> None:
+    replay_parser.add_argument("--repository", required=True, type=Path)
+    replay_parser.add_argument(
+        "--cases",
+        required=True,
+        type=Path,
+        help="JSON list of replay cases pinned to reviewed revisions.",
+    )
+    replay_parser.add_argument("--budget-file", type=Path)
+    replay_parser.add_argument("--model-file", type=Path)
+    replay_parser.add_argument("--ledger", required=True, type=Path)
+    replay_parser.add_argument("--output-directory", required=True, type=Path)
+    replay_parser.add_argument("--precision-minimum", required=True, type=float)
+    replay_parser.add_argument("--recall-minimum", required=True, type=float)
+    replay_parser.add_argument(
+        "--remote",
+        default="origin",
+        help="Remote to fetch refs/pull/<number>/head from when a revision is missing.",
+    )
 
 
 def run_review_command(parsed: argparse.Namespace) -> int:
@@ -112,6 +140,28 @@ def run_review_command(parsed: argparse.Namespace) -> int:
         render_markdown(result.report), encoding="utf-8"
     )
     print(output_directory / "report.md")
+    return 0
+
+
+def run_replay_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases)
+    thresholds = EvaluationThresholds(
+        precision_minimum=parsed.precision_minimum,
+        recall_minimum=parsed.recall_minimum,
+    )
+    run_replay(
+        cases,
+        repository=parsed.repository,
+        ledger_path=parsed.ledger,
+        output_directory=parsed.output_directory,
+        thresholds=thresholds,
+        model_settings=read_model(parsed.model_file),
+        budget=read_budget(parsed.budget_file),
+        reviewer=None,
+        clock=SystemClock(),
+        remote=parsed.remote,
+    )
+    print(parsed.output_directory / "replay.md")
     return 0
 
 
