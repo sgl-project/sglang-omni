@@ -24,6 +24,8 @@ from resolve_ci_labels import (
 )
 
 COMMENT_MARKER = "<!-- ci-stage-suggestion -->"
+DOCS_PREVIEW_MARKER = "<!-- docs-preview -->"
+DOCS_PATH_PREFIX = "docs/"
 APPROVAL_GATED_WORKFLOWS = frozenset(
     {"Omni CI", "CPU CI", "XPU CI", "Mac CI", "Mac Metal CI"}
 )
@@ -58,6 +60,7 @@ def build_comment_body(
     missing_target_command: str | None = None,
     has_ci_approval: bool = False,
     label_conflict_error: str | None = None,
+    docs_preview_hint: bool = False,
 ) -> str:
     lines = [COMMENT_MARKER]
     command_suggestions = [
@@ -145,6 +148,13 @@ def build_comment_body(
         lines.append(
             "All set. The code this pull request changes needs no further CI targets."
         )
+    else:
+        pass
+    if docs_preview_hint:
+        lines += [
+            "",
+            "This pull request changes `docs/` and has no rendered preview yet. A maintainer can run `/preview-docs` to deploy the pages with a side-by-side diff of each changed page.",
+        ]
     else:
         pass
     return "\n".join(lines).rstrip()
@@ -296,6 +306,15 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         missing_target_command=missing_target_command,
         has_ci_approval=is_ci_approved,
         label_conflict_error=label_conflict_error,
+        # The hint rides on a comment that exists for another reason; it never
+        # creates one, and it disappears once the Docs Preview bot has commented.
+        docs_preview_hint=any(
+            path.startswith(DOCS_PATH_PREFIX) for path in changed_paths
+        )
+        and not any(
+            comment["user_type"] == "Bot" and DOCS_PREVIEW_MARKER in comment["body"]
+            for comment in comments
+        ),
     )
     has_actionable_notice = (
         has_target_suggestion
