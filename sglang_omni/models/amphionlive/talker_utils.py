@@ -21,6 +21,12 @@ from sglang_omni.models.amphionlive.spec import (
     DecodePresetSpec,
     JsonObject,
 )
+from sglang_omni.preprocessing.numerals import (
+    EnglishNumerals,
+    chinese_digits,
+    chinese_group,
+    english_digits,
+)
 from sglang_omni.scheduling.dots_tts.hf_config import (
     DotsTTSCheckpointPaths,
     resolve_dots_tts_checkpoint_paths,
@@ -75,62 +81,13 @@ GROWING_TAIL_PATTERN = re.compile(
 SCALE_TAIL_PATTERN = re.compile(r"[$\u20ac\u00a3\u00a5]?\d[\d,.]* ([a-z]{0,9})$")
 SCALE_WORDS = ("thousand", "million", "billion", "trillion")
 
-EN_ONES = (
-    "zero",
-    "one",
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-    "ten",
-    "eleven",
-    "twelve",
-    "thirteen",
-    "fourteen",
-    "fifteen",
-    "sixteen",
-    "seventeen",
-    "eighteen",
-    "nineteen",
-)
-EN_TENS = (
-    "",
-    "",
-    "twenty",
-    "thirty",
-    "forty",
-    "fifty",
-    "sixty",
-    "seventy",
-    "eighty",
-    "ninety",
-)
-EN_SCALES = (
-    (10**12, "trillion"),
-    (10**9, "billion"),
-    (10**6, "million"),
-    (1000, "thousand"),
-)
-EN_ORDINALS = {
-    "one": "first",
-    "two": "second",
-    "three": "third",
-    "five": "fifth",
-    "eight": "eighth",
-    "nine": "ninth",
-    "twelve": "twelfth",
-}
+ENGLISH = EnglishNumerals(tens_separator="-", largest_scale=10**12)
 EN_CURRENCIES = {
     "$": ("dollar", "dollars", "cent", "cents"),
     "\u20ac": ("euro", "euros", "cent", "cents"),
     "\u00a3": ("pound", "pounds", "penny", "pence"),
     "\u00a5": ("yuan", "yuan", "fen", "fen"),
 }
-ZH_DIGITS = "\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d"
 ZH_CURRENCIES = {
     "$": "\u7f8e\u5143",
     "\u20ac": "\u6b27\u5143",
@@ -386,79 +343,10 @@ class LeadSilenceTrimmer:
         return waveform[cut_samples:]
 
 
-def english_int_to_words(number: int) -> str:
-    if number < 20:
-        return EN_ONES[number]
-    elif number < 100:
-        remainder = number % 10
-        if remainder == 0:
-            return EN_TENS[number // 10]
-        else:
-            return f"{EN_TENS[number // 10]}-{EN_ONES[remainder]}"
-    elif number < 1000:
-        remainder = number % 100
-        if remainder == 0:
-            return f"{EN_ONES[number // 100]} hundred"
-        else:
-            return f"{EN_ONES[number // 100]} hundred {english_int_to_words(remainder)}"
-    else:
-        for scale_value, scale_name in EN_SCALES:
-            if number >= scale_value:
-                remainder = number % scale_value
-                prefix = f"{english_int_to_words(number // scale_value)} {scale_name}"
-                if remainder == 0:
-                    return prefix
-                else:
-                    return f"{prefix} {english_int_to_words(remainder)}"
-            else:
-                pass
-        raise ValueError(f"Unsupported integer magnitude: {number}")
-
-
-def english_year_to_words(year: int) -> str:
-    if 2000 <= year <= 2009:
-        if year == 2000:
-            return "two thousand"
-        else:
-            return f"two thousand {EN_ONES[year - 2000]}"
-    else:
-        high_pair, low_pair = divmod(year, 100)
-        high_words = english_int_to_words(high_pair)
-        if low_pair == 0:
-            return f"{high_words} hundred"
-        elif low_pair < 10:
-            return f"{high_words} oh {EN_ONES[low_pair]}"
-        else:
-            return f"{high_words} {english_int_to_words(low_pair)}"
-
-
-def english_ordinal_to_words(number: int) -> str:
-    words = english_int_to_words(number)
-    head, _, last = words.rpartition(" ")
-    last_head, dash, last_tail = last.rpartition("-")
-    base_word = last_tail if dash else last
-    irregular = EN_ORDINALS.get(base_word)
-    if irregular is not None:
-        ordinal_word = irregular
-    elif base_word.endswith("y"):
-        ordinal_word = f"{base_word[:-1]}ieth"
-    else:
-        ordinal_word = f"{base_word}th"
-    final_last = f"{last_head}-{ordinal_word}" if dash else ordinal_word
-    if head:
-        return f"{head} {final_last}"
-    else:
-        return final_last
-
-
-def english_digits_to_words(digits: str) -> str:
-    return " ".join(EN_ONES[int(char)] for char in digits)
-
-
 def english_number_to_words(raw_number: str, *, allow_year: bool) -> str:
     whole, _, fraction = raw_number.replace(",", "").partition(".")
     if len(whole) > 15:
-        return english_digits_to_words(whole)
+        return english_digits(whole)
     else:
         pass
     if (
@@ -468,36 +356,18 @@ def english_number_to_words(raw_number: str, *, allow_year: bool) -> str:
         and len(whole) == 4
         and 1100 <= int(whole) <= 2099
     ):
-        words = english_year_to_words(int(whole))
+        words = ENGLISH.year(int(whole))
     else:
-        words = english_int_to_words(int(whole))
+        words = ENGLISH.cardinal(int(whole))
     if fraction:
-        return f"{words} point {english_digits_to_words(fraction)}"
+        return f"{words} point {english_digits(fraction)}"
     else:
         return words
 
 
-def chinese_chunk_below_10k(chunk: int) -> str:
-    units = ("", "\u5341", "\u767e", "\u5343")
-    output = ""
-    pending_zero = False
-    for power in range(3, -1, -1):
-        digit = (chunk // (10**power)) % 10
-        if digit != 0:
-            if pending_zero and output:
-                output += "\u96f6"
-            else:
-                pass
-            output += ZH_DIGITS[digit] + units[power]
-            pending_zero = False
-        else:
-            pending_zero = True
-    return output
-
-
 def chinese_int_to_words(number: int) -> str:
-    if number == 0:
-        return "\u96f6"
+    if number < 10000:
+        return chinese_group(str(number))
     else:
         pass
     parts: list[str] = []
@@ -508,7 +378,7 @@ def chinese_int_to_words(number: int) -> str:
     while remaining > 0:
         remaining, chunk = divmod(remaining, 10000)
         if chunk != 0:
-            chunk_text = chinese_chunk_below_10k(chunk)
+            chunk_text = chinese_group(str(chunk), is_leading=remaining == 0)
             if parts and lower_chunk_needs_zero:
                 parts.append("\u96f6")
             else:
@@ -518,17 +388,13 @@ def chinese_int_to_words(number: int) -> str:
             pass
         lower_chunk_needs_zero = chunk < 1000
         unit_index += 1
-    text = "".join(reversed(parts))
-    if text.startswith("\u4e00\u5341"):
-        return text[1:]
-    else:
-        return text
+    return "".join(reversed(parts))
 
 
 def chinese_number_to_words(raw_number: str, following_text: str) -> str:
     whole, _, fraction = raw_number.replace(",", "").partition(".")
     if following_text.startswith("\u5e74") and len(whole) == 4 and not fraction:
-        return "".join(ZH_DIGITS[int(char)] for char in whole)
+        return chinese_digits(whole)
     else:
         pass
     if len(whole) > 12 or (
@@ -538,7 +404,7 @@ def chinese_number_to_words(raw_number: str, following_text: str) -> str:
         and not fraction
         and "," not in raw_number
     ):
-        return "".join(ZH_DIGITS[int(char)] for char in whole)
+        return chinese_digits(whole)
     else:
         pass
     words = chinese_int_to_words(int(whole))
@@ -552,8 +418,7 @@ def chinese_number_to_words(raw_number: str, following_text: str) -> str:
     else:
         pass
     if fraction:
-        frac_words = "".join(ZH_DIGITS[int(char)] for char in fraction)
-        return f"{words}\u70b9{frac_words}"
+        return f"{words}\u70b9{chinese_digits(fraction)}"
     else:
         return words
 
@@ -590,15 +455,15 @@ def format_matched_number(
         if match.group("time"):
             hours = int(raw_number.replace(",", "").split(".")[0])
             minutes = int(match.group("time")[1:])
-            hour_words = english_int_to_words(hours)
+            hour_words = ENGLISH.cardinal(hours)
             if minutes == 0:
                 return hour_words
             elif minutes < 10:
-                return f"{hour_words} oh {EN_ONES[minutes]}"
+                return f"{hour_words} oh {ENGLISH.cardinal(minutes)}"
             else:
-                return f"{hour_words} {english_int_to_words(minutes)}"
+                return f"{hour_words} {ENGLISH.cardinal(minutes)}"
         elif match.group("ord"):
-            return english_ordinal_to_words(int(raw_number.replace(",", "")))
+            return ENGLISH.ordinal(int(raw_number.replace(",", "")))
         else:
             pass
         scale = match.group("scale") or ""
@@ -609,10 +474,10 @@ def format_matched_number(
             one_unit, many_unit, sub_one, sub_many = EN_CURRENCIES[currency]
             whole, _, fraction = raw_number.replace(",", "").partition(".")
             unit = one_unit if whole == "1" else many_unit
-            words = f"{english_int_to_words(int(whole))} {unit}"
+            words = f"{ENGLISH.cardinal(int(whole))} {unit}"
             if fraction and len(fraction) == 2 and int(fraction) != 0:
                 sub_unit = sub_one if fraction == "01" else sub_many
-                words = f"{words} and {english_int_to_words(int(fraction))} {sub_unit}"
+                words = f"{words} and {ENGLISH.cardinal(int(fraction))} {sub_unit}"
             else:
                 pass
             return words
