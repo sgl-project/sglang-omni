@@ -15,19 +15,19 @@ class OverlapTest(unittest.TestCase):
     def test_aggregation_counts_product_code_and_excludes_support_files(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             repository_root = Path(temporary_directory)
-            (repository_root / "Voxt").mkdir()
-            (repository_root / "Voxt/page.go").write_text(
+            (repository_root / "Voxt/app").mkdir(parents=True)
+            (repository_root / "Voxt/app/page.go").write_text(
                 'package main\nimport "github.com/egoist/mygo/ui"\n',
                 encoding="utf-8",
             )
-            (repository_root / "Voxt/app.go").write_text(
+            (repository_root / "Voxt/app/app.go").write_text(
                 "package main\n", encoding="utf-8"
             )
             file_paths = [
-                "Voxt/page.go",
-                "Voxt/app.go",
+                "Voxt/app/page.go",
+                "Voxt/app/app.go",
                 "Voxt/internal/session/session.go",
-                "Voxt/page_test.go",
+                "Voxt/app/page_test.go",
                 "Voxt/internal/session/session_test.go",
                 "Voxt/internal/i18n/locales/zh-Hans.json",
                 "Voxt/docs/architecture.md",
@@ -74,14 +74,14 @@ class OverlapTest(unittest.TestCase):
                         .removeprefix("repos/:owner/:repo/contents/")
                         .split("?ref=", 1)[0]
                     )
-                    if revision == "head" and file_path == "Voxt/page.go":
+                    if revision == "head" and file_path == "Voxt/app/page.go":
                         return subprocess.CompletedProcess(
                             command,
                             0,
                             stdout='package main\nimport "github.com/egoist/mygo/ui"\n',
                             stderr="",
                         )
-                    elif revision == "head" and file_path == "Voxt/app.go":
+                    elif revision == "head" and file_path == "Voxt/app/app.go":
                         return subprocess.CompletedProcess(
                             command, 0, stdout="package main\n", stderr=""
                         )
@@ -106,8 +106,8 @@ class OverlapTest(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             repository_root = Path(temporary_directory)
-            (repository_root / "Voxt").mkdir()
-            (repository_root / "Voxt/page.go").write_text(
+            (repository_root / "Voxt/app").mkdir(parents=True)
+            (repository_root / "Voxt/app/page.go").write_text(
                 "package main\n", encoding="utf-8"
             )
 
@@ -120,14 +120,14 @@ class OverlapTest(unittest.TestCase):
                     .removeprefix("repos/:owner/:repo/contents/")
                     .split("?ref=", 1)[0]
                 )
-                if (revision, file_path) == ("head", "Voxt/page.go"):
+                if (revision, file_path) == ("head", "Voxt/app/page.go"):
                     return subprocess.CompletedProcess(
                         command,
                         0,
                         stdout='package main\nimport "github.com/egoist/mygo/ui"\n',
                         stderr="",
                     )
-                elif (revision, file_path) == ("base", "Voxt/deleted.go"):
+                elif (revision, file_path) == ("base", "Voxt/app/deleted.go"):
                     return subprocess.CompletedProcess(
                         command,
                         0,
@@ -141,19 +141,19 @@ class OverlapTest(unittest.TestCase):
 
             self.assertEqual(
                 overlap.classify_file_at_revision(
-                    repository_root, "Voxt/page.go", "head", fake_command_runner
+                    repository_root, "Voxt/app/page.go", "head", fake_command_runner
                 ),
                 "view",
             )
             self.assertEqual(
                 overlap.classify_file_at_revision(
-                    repository_root, "Voxt/deleted.go", "head", fake_command_runner
+                    repository_root, "Voxt/app/deleted.go", "head", fake_command_runner
                 ),
                 "unknown",
             )
             self.assertEqual(
                 overlap.classify_file_at_revision(
-                    repository_root, "Voxt/deleted.go", "base", fake_command_runner
+                    repository_root, "Voxt/app/deleted.go", "base", fake_command_runner
                 ),
                 "view",
             )
@@ -166,8 +166,8 @@ class OverlapTest(unittest.TestCase):
                 "headRefOid": "head",
                 "baseRefOid": "base",
                 "files": [
-                    {"path": "Voxt/removed.go", "status": "removed"},
-                    {"path": "Voxt/modified.go", "status": "modified"},
+                    {"path": "Voxt/app/removed.go", "status": "removed"},
+                    {"path": "Voxt/app/modified.go", "status": "modified"},
                 ],
             }
 
@@ -180,8 +180,8 @@ class OverlapTest(unittest.TestCase):
                     )
                 elif command[:2] == ["gh", "api"] and "pulls/123/files" in command[2]:
                     entries = [
-                        {"filename": "Voxt/removed.go", "status": "removed"},
-                        {"filename": "Voxt/modified.go", "status": "modified"},
+                        {"filename": "Voxt/app/removed.go", "status": "removed"},
+                        {"filename": "Voxt/app/modified.go", "status": "modified"},
                     ]
                     return subprocess.CompletedProcess(
                         command, 0, stdout=json.dumps(entries), stderr=""
@@ -229,7 +229,7 @@ class OverlapTest(unittest.TestCase):
                     entries = []
                     if pages <= 30:
                         entries = [
-                            {"filename": "Voxt/other.go", "status": "modified"}
+                            {"filename": "Voxt/app/other.go", "status": "modified"}
                         ] * 100
                     return subprocess.CompletedProcess(
                         command, 0, stdout=json.dumps(entries), stderr=""

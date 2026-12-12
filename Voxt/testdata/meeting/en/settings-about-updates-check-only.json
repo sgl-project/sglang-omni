@@ -12,21 +12,6 @@
         "english": "General language menu bar login"
       },
       {
-        "id": "transcribe",
-        "title": "Transcribe",
-        "english": "Transcribe dictation clean-up shortcut"
-      },
-      {
-        "id": "translate",
-        "title": "Translate",
-        "english": "Translate target language shortcut"
-      },
-      {
-        "id": "rewrite",
-        "title": "Rewrite",
-        "english": "Rewrite answer shortcut"
-      },
-      {
         "id": "models",
         "title": "Speech models",
         "english": "Speech models download delete install recognition"
@@ -47,11 +32,6 @@
         "english": "Audio microphone input device sounds silence"
       },
       {
-        "id": "overlay",
-        "title": "Overlay style",
-        "english": "Overlay style position opacity corners recording pill"
-      },
-      {
         "id": "shortcuts",
         "title": "Shortcuts",
         "english": "Shortcuts hotkeys keys fn"
@@ -59,7 +39,7 @@
       {
         "id": "appearance",
         "title": "Appearance",
-        "english": "Appearance theme color palette transparency size sidebar"
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
       },
       {
         "id": "privacy",
@@ -122,7 +102,7 @@
       "auto_install": false,
       "beta": true,
       "check_description": "Last checked 2 hours ago.",
-      "automatic_description": "Once a day. A card says when a new version is out.",
+      "automatic_description": "Once a day. An Update button shows when a new version is out.",
       "beta_note": "Betas and releases, whichever is newer."
     }
   }

@@ -1385,6 +1385,7 @@ def test_overlap_gpu_abort_holds_chunks_while_a_queued_window_reads_them() -> No
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 def test_overlap_gpu_slot_on_other_device_than_process_current() -> None:
     """Slots live on ``cuda:1``; warm-up, probes, waits, flushes, reap and
     shutdown drain run from ``cuda:0`` and leave it current. (``forward_codes``

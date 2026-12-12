@@ -5,8 +5,9 @@
 // mygo.WindowOptions.NonActivating). macOS 14 activates cooperatively:
 // only the active app can hand activation over, so this runs in the app,
 // not in the helper. It also reads the system's proxies for the model
-// downloads. (The recording's cues are actnowkit's sounds package's,
-// settings_sounds.go.) Off macOS it does nothing.
+// downloads, and encodes and decodes AAC audio files. (The recording's
+// cues are actnowkit's sounds package's, settings_sounds.go.) Off macOS it
+// does nothing.
 //
 // Imports: nothing internal.
 package macx
@@ -32,16 +33,30 @@ func Activate(pid int, wait time.Duration, runOnMain func(func())) (bool, time.D
 // Frontmost is the app in front (NSWorkspace); zero off macOS.
 func Frontmost() App { return frontmost() }
 
+// MouseButtonDown reports whether a mouse button is held down
+// (NSEvent.pressedMouseButtons); false off macOS.
+func MouseButtonDown() bool { return mouseButtonDown() }
+
 // WindowNumber is the window server's number of the NSWindow at handle
 // (mygo.Window.NativeHandle), as screencapture -l takes it; 0 off macOS.
 // Main thread.
 func WindowNumber(handle uintptr) int { return windowNumber(handle) }
+
+// WindowAt is the window server's number of the frontmost visible window,
+// of any app, at a point on the screen (origin at the primary display's
+// top left); 0 off macOS.
+func WindowAt(x, y int) int { return windowAt(x, y) }
 
 // WindowFrame is a window's frame in screen coordinates, with the origin at
 // the primary display's top left.
 type WindowFrame struct {
 	X, Y, Width, Height int
 }
+
+// WindowServerFrame is where the window server has the NSWindow at handle
+// (mygo.Window.NativeHandle) now: AppKit's own frame trails it while the
+// user drags the window. False off macOS. Main thread.
+func WindowServerFrame(handle uintptr) (WindowFrame, bool) { return windowServerFrame(handle) }
 
 var (
 	focusedWindowFrontmost     = frontmost

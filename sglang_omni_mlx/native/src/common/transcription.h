@@ -28,6 +28,21 @@ struct SpeakerSegment {
   std::optional<std::string> event;
 };
 
+// A draft decode's rounds of draft blocks, and the proposals the target
+// checked and accepted; the token the target adds each round is in neither.
+struct DraftStatistics {
+  int verify_round_count = 0;
+  int proposed_token_count = 0;
+  int accepted_token_count = 0;
+
+  DraftStatistics &operator+=(const DraftStatistics &other) {
+    verify_round_count += other.verify_round_count;
+    proposed_token_count += other.proposed_token_count;
+    accepted_token_count += other.accepted_token_count;
+    return *this;
+  }
+};
+
 struct TranscriptionResult {
   std::string text;
   std::optional<std::string> language;
@@ -35,17 +50,21 @@ struct TranscriptionResult {
   FinishReason finish_reason = FinishReason::kLength;
   // Timestamped speaker segments, for models that produce them.
   std::vector<SpeakerSegment> segments;
-  // Rounds of draft verification, and the draft proposals the target checked
-  // and accepted; all 0 when decoding without a draft.
-  int verify_round_count = 0;
-  int proposed_draft_token_count = 0;
-  int accepted_draft_token_count = 0;
+  // All 0 when decoding without a draft.
+  DraftStatistics draft_statistics;
   // Ordered text of the windows of a request cut into several.
   std::vector<std::string> window_texts;
   // Audio tokens a live session had already encoded.
   int reused_audio_token_count = 0;
   // Prompt tokens a live session had already computed.
   int reused_prompt_token_count = 0;
+  // note (chenye): Supplied guess tokens included in initial target
+  // verification.
+  int verified_guess_token_count = 0;
+  // note (chenye): Prefix of those guesses accepted during initial
+  // verification, including a token that ends decoding by EOS, budget, or loop
+  // detection.
+  int accepted_guess_token_count = 0;
 };
 
 // Segments as the HTTP and realtime APIs send them: start, end, speaker, text,
