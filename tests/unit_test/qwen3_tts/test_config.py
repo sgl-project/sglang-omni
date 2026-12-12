@@ -18,6 +18,7 @@ from sglang_omni.models.qwen3_tts import config as qwen3_tts_config
 from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.utils.imports import import_string
 
@@ -35,6 +36,46 @@ def test_vocoder_platform_default_keeps_npu_opt_in(
     expected["codec_state_slots"] = 128
     expected["shares_engine_speech_tokenizer"] = True
     assert config.stage_factory_kwargs("vocoder") == expected
+
+
+@pytest.mark.parametrize(
+    ("platform", "arch", "expected"),
+    [
+        (ROCMOmniPlatform(), "gfx942:sramecc+:xnack-", "1"),
+        (ROCMOmniPlatform(), "gfx950:sramecc+:xnack-", None),
+        (CUDAOmniPlatform(), None, None),
+        (NPUOmniPlatform(), None, None),
+    ],
+)
+def test_gfx942_stages_start_with_a_small_hipblaslt_workspace(
+    monkeypatch: pytest.MonkeyPatch, platform, arch, expected
+) -> None:
+    """On gfx942 every stage process starts with a 1 KiB hipBLASLt workspace, so
+    hipBLASLt cannot pick the split-K kernels that hang on a shared handle; other
+    devices get nothing, and a written value wins."""
+    monkeypatch.setattr(qwen3_tts_config, "current_platform", platform)
+    monkeypatch.setattr(qwen3_tts_config, "rocm_gcn_arch_name", lambda: arch)
+    config = Qwen3TTSPipelineConfig(model_path="model")
+    for stage in config.stages:
+        env = config.resolved_stage_env_defaults(stage.name)
+        assert env.get("HIPBLASLT_WORKSPACE_SIZE") == expected
+
+    written = Qwen3TTSPipelineConfig(
+        model_path="model", env_defaults={"HIPBLASLT_WORKSPACE_SIZE": "4096"}
+    )
+    for stage in written.stages:
+        env = written.resolved_stage_env_defaults(stage.name)
+        assert env["HIPBLASLT_WORKSPACE_SIZE"] == "4096"
+
+    split = Qwen3TTSPipelineConfig(model_path="model")
+    split.stage_named("vocoder").process = "vocoder"
+    split.stage_named("tts_engine").env["HIPBLASLT_WORKSPACE_SIZE"] = "4096"
+    engine = split.resolved_stage_env_defaults("tts_engine")
+    preprocessing = split.resolved_stage_env_defaults("preprocessing")
+    vocoder = split.resolved_stage_env_defaults("vocoder")
+    assert engine["HIPBLASLT_WORKSPACE_SIZE"] == "4096"
+    assert "HIPBLASLT_WORKSPACE_SIZE" not in preprocessing
+    assert vocoder.get("HIPBLASLT_WORKSPACE_SIZE") == expected
 
 
 @pytest.mark.parametrize(
