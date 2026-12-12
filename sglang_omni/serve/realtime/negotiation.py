@@ -126,25 +126,35 @@ class SessionNegotiation:
 
     def validate_audio(self, candidate: SessionConfiguration) -> None:
         audio = candidate.get("audio", {})
-        for direction, audio_format, sample_rate_hz in (
+        for direction, audio_format, sample_rate_hz, channel_counts in (
             (
                 "input",
                 audio.get("input", {}).get("format"),
                 self.capabilities.input_sample_rate_hz,
+                self.capabilities.input_channels,
             ),
             (
                 "output",
                 audio.get("output", {}).get("format"),
                 self.capabilities.output_sample_rate_hz,
+                self.capabilities.output_channels,
             ),
         ):
-            if audio_format is not None and audio_format != dict(
-                type="audio/pcm", rate=sample_rate_hz
-            ):
+            if audio_format is None:
+                pass
+            elif {
+                key: value for key, value in audio_format.items() if key != "channels"
+            } != dict(type="audio/pcm", rate=sample_rate_hz):
                 raise ProtocolError(
                     "invalid_request",
                     "unsupported PCM format or sample rate",
                     f"session.audio.{direction}.format",
+                )
+            elif audio_format.get("channels", 1) not in channel_counts:
+                raise ProtocolError(
+                    "not_applicable",
+                    f"{audio_format['channels']}-channel {direction} audio is unavailable",
+                    f"session.audio.{direction}.format.channels",
                 )
             else:
                 pass
@@ -322,6 +332,18 @@ class SessionNegotiation:
             "format",
             dict(type="audio/pcm", rate=self.capabilities.output_sample_rate_hz),
         )
+        if "channels" in audio["input"]["format"]:
+            granted["input_audio_format"]["channels"] = audio["input"]["format"][
+                "channels"
+            ]
+        else:
+            pass
+        if "channels" in audio["output"]["format"]:
+            granted["output_audio_format"]["channels"] = audio["output"]["format"][
+                "channels"
+            ]
+        else:
+            pass
         session_type: SessionType = "realtime"
         candidate.update(
             {
