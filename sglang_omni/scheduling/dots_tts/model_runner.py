@@ -4,28 +4,27 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import torch
 from sglang.srt.managers.schedule_batch import FINISH_MATCHED_TOKEN, ScheduleBatch
-from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardBatch
+from sglang.srt.managers.scheduler import GenerationBatchResult
+from sglang.srt.model_executor.forward_batch_info import (
+    CaptureHiddenMode,
+    ForwardBatch,
+    ForwardMode,
+)
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.scheduling.dots_tts.flow_head import DotsFlowStep
+from sglang_omni.scheduling.dots_tts.flow_head import DotsFlowState, DotsFlowStep
 from sglang_omni.scheduling.dots_tts.request_builders import (
     DotsFlowResume,
     DotsTTSSGLangRequestData,
 )
+from sglang_omni.scheduling.dots_tts.sglang_model import DotsTTSSGLangModel
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.sglang_backend.request_data import splice_embedding_spans
 from sglang_omni.scheduling.types import SchedulerRequest
-
-if TYPE_CHECKING:
-    from sglang.srt.managers.scheduler import GenerationBatchResult
-
-    from sglang_omni.scheduling.dots_tts.sglang_model import DotsTTSSGLangModel
-else:
-    pass
 
 
 @dataclass
@@ -47,6 +46,17 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
     ) -> None:
         super().__init__(tp_worker, output_processor)
         self.request_data: dict[str, DotsTTSSGLangRequestData] = {}
+        self.session_flow_states: dict[str, DotsFlowState] = {}
+        self.session_patch_counts: dict[str, int] = {}
+
+    def release_session(self, session_id: str) -> None:
+        """Release the flow slot a streaming session keeps across its units."""
+        flow_state = self.session_flow_states.pop(session_id, None)
+        self.session_patch_counts.pop(session_id, None)
+        if flow_state is not None:
+            self.model.flow.release_request(flow_state)
+        else:
+            pass
 
     def before_prefill(
         self,
@@ -61,9 +71,57 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         self.release_retracted_flow_states()
         rows: list[torch.Tensor] = []
         materialized: list[tuple[str, DotsTTSSGLangRequestData]] = []
+        created_sessions: set[str] = set()
+        token_offset = 0
         try:
-            for request in requests:
+            for row_index, request in enumerate(requests):
                 data: DotsTTSSGLangRequestData = request.data
+                if data.is_incremental_session:
+                    flow_state = self.session_flow_states.get(data.session_id)
+                    if flow_state is None:
+                        flow_state, _ = self.model.flow.new_batched_request(
+                            prompt_latents=None,
+                            speaker_embedding=data.state.speaker_embedding,
+                            speaker_scale=data.state.speaker_scale,
+                            rng=data.state.seed,
+                        )
+                        self.session_flow_states[data.session_id] = flow_state
+                        created_sessions.add(data.session_id)
+                    else:
+                        pass
+                    data.flow_state = flow_state
+                    data.session_patch_index = self.session_patch_counts.setdefault(
+                        data.session_id, 0
+                    )
+                    self.request_data[request.request_id] = data
+                    materialized.append((request.request_id, data))
+                    prefix_len = forward_batch.extend_prefix_lens_cpu[row_index]
+                    extend_len = forward_batch.extend_seq_lens_cpu[row_index]
+                    window_ids = forward_batch.input_ids[
+                        token_offset : token_offset + extend_len
+                    ]
+                    token_offset += extend_len
+                    spans = data.session_embedding_spans
+                    if (
+                        spans
+                        and spans[-1].start == prefix_len
+                        and spans[-1].end == prefix_len + extend_len
+                    ):
+                        rows.append(
+                            spans[-1].input_embeds.to(
+                                device=window_ids.device,
+                                dtype=next(self.model.parameters()).dtype,
+                            )
+                        )
+                        continue
+                    else:
+                        pass
+                    # Talker control IDs are in-vocabulary; overwrite feedback rows without a device-side coverage check.
+                    embeddings = self.model.get_input_embeddings()(window_ids)
+                    rows.append(splice_embedding_spans(embeddings, prefix_len, spans))
+                    continue
+                else:
+                    pass
                 schedule = data.generation_schedule
                 if schedule is None or data.span_positions is None:
                     raise RuntimeError(
@@ -134,8 +192,108 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         except BaseException:
             for request_id, data in materialized:
                 self.request_data.pop(request_id, None)
-                self.clear_request_data(data)
+                if not data.is_incremental_session:
+                    self.clear_request_data(data)
+                elif data.session_id in created_sessions:
+                    self.release_session(data.session_id)
+                    data.flow_state = None
+                else:
+                    pass
             raise
+
+    def custom_prefill_forward(
+        self,
+        forward_batch: ForwardBatch | None,
+        schedule_batch: ScheduleBatch,
+        requests: list[SchedulerRequest],
+    ) -> GenerationBatchResult | None:
+        """Replay retained single-token repeats and two-token pushes in causal order."""
+        if (
+            not requests
+            or not all(request.data.is_incremental_session for request in requests)
+            or forward_batch is None
+            or forward_batch.forward_mode != ForwardMode.EXTEND
+        ):
+            return None
+        else:
+            pass
+        lengths = forward_batch.extend_seq_lens_cpu
+        prefixes = forward_batch.extend_prefix_lens_cpu
+        buffer = self.model.graph_feedback_buffer
+        model_runner = self.tp_worker.model_runner
+        graph = model_runner.decode_cuda_graph_runner
+        if (
+            buffer is None
+            or graph is None
+            or not lengths
+            or not prefixes
+            or not all(prefix > 0 for prefix in prefixes)
+            or not all(length == lengths[0] for length in lengths)
+            or lengths[0] not in (1, 2)
+            or forward_batch.global_num_tokens_cpu is not None
+            or forward_batch.batch_size > buffer.shape[0]
+        ):
+            return None
+        else:
+            pass
+        width = lengths[0]
+        batch_size = forward_batch.batch_size
+        embeddings = forward_batch.input_embeds
+        assert embeddings is not None
+        virtual_slots = forward_batch.out_cache_loc_virtual
+        if virtual_slots is None:
+            virtual_slots = forward_batch.out_cache_loc
+        else:
+            pass
+        packed_hidden = None
+        for column in range(width):
+            remaining = width - column - 1
+            sequence_lengths = forward_batch.seq_lens
+            sequence_lengths_cpu = forward_batch.seq_lens_cpu
+            if remaining:
+                sequence_lengths = sequence_lengths - remaining
+                if sequence_lengths_cpu is not None:
+                    sequence_lengths_cpu = sequence_lengths_cpu - remaining
+                else:
+                    pass
+            else:
+                pass
+            decode = ForwardBatch(
+                forward_mode=ForwardMode.DECODE,
+                batch_size=batch_size,
+                input_ids=forward_batch.input_ids[column::width],
+                req_pool_indices=forward_batch.req_pool_indices,
+                seq_lens=sequence_lengths,
+                seq_lens_cpu=sequence_lengths_cpu,
+                seq_lens_sum=sum(prefixes) + (column + 1) * batch_size,
+                max_seq_len_host=max(prefixes) + column + 1,
+                out_cache_loc=virtual_slots[column::width],
+                positions=forward_batch.positions[column::width],
+                capture_hidden_mode=forward_batch.capture_hidden_mode,
+                global_num_token_non_padded_cpu=batch_size,
+            )
+            if column == 0 and not graph.can_run_graph(decode):
+                return None
+            else:
+                pass
+            runner_ids = model_runner.runner_ids
+            runner_ids.own_plan(decode).bind(decode, runner_ids)
+            buffer[:batch_size].copy_(embeddings[column::width])
+            result = self.tp_worker.forward_batch_generation(decode)
+            if width == 1:
+                return result
+            else:
+                # Preserve row-major prefill output before the next replay overwrites the graph buffer.
+                hidden = self.hidden_states(result)
+                if packed_hidden is None:
+                    packed_hidden = hidden.new_empty(
+                        (batch_size * width, *hidden.shape[1:])
+                    )
+                else:
+                    pass
+                packed_hidden[column::width].copy_(hidden)
+        result.logits_output.hidden_states = packed_hidden
+        return result
 
     def before_decode(
         self,
@@ -216,14 +374,30 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             )
         else:
             pass
+        incremental = [request.data.is_incremental_session for request in requests]
+        if any(incremental) and not all(incremental):
+            raise ValueError(
+                "dots.tts cannot batch session units with standalone requests"
+            )
+        else:
+            pass
         offset = 0
         last_hidden: list[torch.Tensor] = []
-        for request in requests:
+        for row_index, request in enumerate(requests):
             data: DotsTTSSGLangRequestData = request.data
-            length = data.req.extend_len
+            if incremental[row_index]:
+                length = forward_batch.extend_seq_lens_cpu[row_index]
+            else:
+                length = data.req.extend_len
             request_hidden = hidden[offset : offset + length].unsqueeze(0)
             if request_hidden.size(1) != length:
                 raise RuntimeError("dots.tts prefill hidden rows are incomplete")
+            else:
+                pass
+            if incremental[row_index]:
+                last_hidden.append(request_hidden[0, -1])
+                offset += length
+                continue
             else:
                 pass
             self.model.flow.initialize_history(
@@ -241,12 +415,17 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             raise RuntimeError("dots.tts prefill hidden rows do not match requests")
         else:
             pass
-        launch_buf = self.launch_flow_batch(
-            result,
-            requests,
-            torch.stack(last_hidden),
-            append_hidden=False,
-        )
+        if all(incremental):
+            launch_buf = self.launch_incremental_flow_batch(
+                result, requests, torch.stack(last_hidden)
+            )
+        else:
+            launch_buf = self.launch_flow_batch(
+                result,
+                requests,
+                torch.stack(last_hidden),
+                append_hidden=False,
+            )
         self.resolve_flow_finish(launch_buf)
 
     def post_decode(
@@ -280,7 +459,15 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             )
         else:
             pass
-        return self.launch_flow_batch(result, requests, hidden, append_hidden=True)
+        is_session_flags = [request.data.is_incremental_session for request in requests]
+        if any(is_session_flags) and not all(is_session_flags):
+            raise ValueError(
+                "dots.tts cannot batch session units with standalone requests"
+            )
+        elif all(is_session_flags):
+            return self.launch_incremental_flow_batch(result, requests, hidden)
+        else:
+            return self.launch_flow_batch(result, requests, hidden, append_hidden=True)
 
     def post_decode_resolve(
         self,
@@ -312,27 +499,138 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             eos_thresholds=[data.state.eos_threshold for data in data_rows],
             append_hidden=append_hidden,
         )
-        next_token_ids: list[int] = []
-        for data, step in zip(data_rows, steps, strict=True):
-            data.pending_feedback_queue.append(step.feedback_embedding.detach())
-            decoded_latent = step.latent_patch.detach()
-            data.decoded_latent_patches.append(decoded_latent)
-            if step.emit:
-                data.latest_latent_patch = decoded_latent
-                data.latent_patches.append(decoded_latent)
+        try:
+            next_token_ids: list[int] = []
+            for data, step in zip(data_rows, steps, strict=True):
+                data.pending_feedback_queue.append(step.feedback_embedding.detach())
+                decoded_latent = step.latent_patch.detach()
+                data.decoded_latent_patches.append(decoded_latent)
+                if step.emit:
+                    data.latest_latent_patch = decoded_latent
+                    data.latent_patches.append(decoded_latent)
+                else:
+                    pass
+                next_token_ids.append(data.control_token_id)
+            result.next_token_ids = torch.tensor(
+                next_token_ids,
+                dtype=torch.long,
+                device=hidden.device,
+            )
+            return DotsFlowLaunchBuf(
+                data_rows=data_rows,
+                steps=steps,
+                batched=bool(self.model.flow.is_batched),
+            )
+        except BaseException:
+            if self.model.flow.is_batched:
+                self.model.flow.discard_batched_eos()
             else:
                 pass
-            next_token_ids.append(data.control_token_id)
-        result.next_token_ids = torch.tensor(
-            next_token_ids,
-            dtype=torch.long,
-            device=hidden.device,
-        )
-        return DotsFlowLaunchBuf(
-            data_rows=data_rows,
-            steps=steps,
-            batched=bool(self.model.flow.is_batched),
-        )
+            raise
+
+    def launch_incremental_flow_batch(
+        self,
+        result: GenerationBatchResult,
+        requests: list[SchedulerRequest],
+        hidden: torch.Tensor,
+    ) -> DotsFlowLaunchBuf | None:
+        """Sample one patch per session unit, swapping in preroll patches before commit."""
+        data_rows: list[DotsTTSSGLangRequestData] = [
+            request.data for request in requests
+        ]
+        flow = self.model.flow
+        slots: list[int] = []
+        for data in data_rows:
+            if (
+                data.flow_state is None
+                or isinstance(data.flow_state, DotsFlowResume)
+                or data.flow_state.slot is None
+            ):
+                raise RuntimeError("dots.tts session unit is missing its tail slot")
+            else:
+                slots.append(data.flow_state.slot)
+        flow.check_batched_eos_available()
+        check_eos = any(data.check_eos for data in data_rows)
+        if check_eos:
+            eos_weight_dtype = next(flow.eos_proj.parameters()).dtype
+            probabilities = (
+                flow.eos_proj(hidden.to(dtype=eos_weight_dtype))
+                .float()
+                .softmax(dim=-1)[:, 1]
+            )
+            thresholds = torch.tensor(
+                [
+                    data.state.eos_threshold if data.check_eos else 1.0
+                    for data in data_rows
+                ],
+                dtype=probabilities.dtype,
+                device="cpu",
+            ).to(probabilities.device, non_blocking=True)
+            flow.stage_batched_eos(probabilities.gt(thresholds))
+        else:
+            pass
+        try:
+            preroll_patches = {
+                i: data.preroll_patches[data.session_patch_index]
+                for i, data in enumerate(data_rows)
+                if not data.check_eos
+                and data.session_patch_index < len(data.preroll_patches)
+            }
+            accepted_patches = flow.sample_patches(
+                slots,
+                hidden_states=hidden,
+                guidance_scales=[data.state.guidance_scale for data in data_rows],
+                preroll_patches=preroll_patches,
+            )
+            denorm_patches, feedback_embeddings = flow.encode_patches(
+                slots, accepted_patches
+            )
+            if flow.tail is not None:
+                flow.tail.note_decode_cycle()
+            else:
+                pass
+            next_token_ids: list[int] = []
+            for i, data in enumerate(data_rows):
+                feedback_row = (
+                    feedback_embeddings[i]
+                    .detach()
+                    .reshape(-1)
+                    .to(device=hidden.device, dtype=hidden.dtype)
+                )
+                data.pending_feedback_queue.append(feedback_row)
+                if data.decode_input_embeds is None:
+                    data.decode_input_embeds = []
+                else:
+                    pass
+                data.decode_input_embeds.append(feedback_row)
+                denorm_patch = denorm_patches[i : i + 1].detach()
+                data.decoded_latent_patches.append(denorm_patch)
+                data.latent_patches.append(denorm_patch)
+                data.latest_latent_patch = denorm_patch
+                data.session_patch_index += 1
+                self.session_patch_counts[data.session_id] = data.session_patch_index
+                next_token_ids.append(data.control_token_id)
+            if all(token_id == next_token_ids[0] for token_id in next_token_ids):
+                result.next_token_ids = torch.full(
+                    (len(next_token_ids),),
+                    next_token_ids[0],
+                    dtype=torch.long,
+                    device=hidden.device,
+                )
+            else:
+                result.next_token_ids = torch.tensor(
+                    next_token_ids, dtype=torch.long, device=hidden.device
+                )
+            if check_eos:
+                return DotsFlowLaunchBuf(data_rows=data_rows, steps=[], batched=True)
+            else:
+                return None
+        except BaseException:
+            if check_eos:
+                flow.discard_batched_eos()
+            else:
+                pass
+            raise
 
     def resolve_flow_finish(self, launch_buf: DotsFlowLaunchBuf | None) -> None:
         if launch_buf is None:
@@ -352,6 +650,10 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             finished_flags = [bool(step.finished) for step in launch_buf.steps]
         for data, finished in zip(launch_buf.data_rows, finished_flags, strict=True):
             if finished:
+                if data.is_incremental_session:
+                    data.eos_reached = True
+                else:
+                    pass
                 data.req.finished_reason = FINISH_MATCHED_TOKEN(data.control_token_id)
             else:
                 pass
@@ -373,11 +675,24 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         self, request_id: str, req_data: DotsTTSSGLangRequestData
     ) -> None:
         self.request_data.pop(request_id, None)
-        self.clear_request_data(req_data)
+        if req_data.is_incremental_session:
+            req_data.pending_feedback_queue.clear()
+            # note (yutong): a non-final unit keeps the session slot for the next unit.
+            if req_data.eos_reached:
+                self.release_session(req_data.session_id)
+                req_data.flow_state = None
+            else:
+                pass
+        else:
+            self.clear_request_data(req_data)
 
     def reset_request(self, request_id: str) -> None:
         req_data = self.request_data.pop(request_id, None)
-        if req_data is not None:
+        if req_data is not None and req_data.is_incremental_session:
+            req_data.pending_feedback_queue.clear()
+            self.release_session(req_data.session_id)
+            req_data.flow_state = None
+        elif req_data is not None:
             self.clear_request_data(req_data)
         else:
             pass
@@ -385,7 +700,8 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
     def release_retracted_flow_states(self) -> None:
         for req_data in self.request_data.values():
             if (
-                req_data.flow_state is not None
+                not req_data.is_incremental_session
+                and req_data.flow_state is not None
                 and not isinstance(req_data.flow_state, DotsFlowResume)
                 and req_data.req.is_retracted
             ):

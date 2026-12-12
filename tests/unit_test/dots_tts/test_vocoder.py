@@ -6,7 +6,7 @@ import asyncio
 import threading
 from pathlib import Path
 from types import MethodType, SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -15,19 +15,20 @@ import torch.nn.functional as F
 
 import sglang_omni.scheduling.dots_tts.codec as codec_module
 from sglang_omni.config.runtime import apply_typed_stage_kwargs
-from sglang_omni.scheduling.dots_tts.codec import (
-    LatentNormalizer,
-    adapt_audio_vae_upsampling,
-    decoder_forward,
-)
-from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
-from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState
 from sglang_omni.models.dots_tts.vocoder import (
     DotsTTSBatchVocoder,
     DotsTTSStreamingVocoder,
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.dots_tts.codec import (
+    DotsAudioCodec,
+    LatentNormalizer,
+    adapt_audio_vae_upsampling,
+    decoder_forward,
+)
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState
 from sglang_omni.scheduling.message import IncomingMessage
 
 import_dots_tts()
@@ -137,6 +138,30 @@ def test_load_latent_statistics_supports_numpy_arrays(
             normalizer.denormalize(normalized), latents.to(expected_dtype)
         )
     load.assert_called_once()
+
+
+def test_initial_silence_patches_use_normalized_distribution_means(
+    tmp_path: Path,
+) -> None:
+    codec = DotsAudioCodec.__new__(DotsAudioCodec)
+    codec.device = torch.device("cpu")
+    codec.lock = threading.RLock()
+    codec.patch_size = 2
+    codec.hop_size = 4
+    path = tmp_path / "latent_stats.pt"
+    torch.save(
+        {"mean": torch.tensor([1.0, 10.0]), "var": torch.tensor([4.0, 16.0])}, path
+    )
+    frames = torch.arange(20, dtype=torch.float32)
+    distribution = torch.stack([frames * 2 + 1, frames * 4 + 14, -frames, -frames])
+    codec.inference = Mock()
+    codec.inference.extract_latents.return_value = distribution.unsqueeze(0)
+    assert codec.compute_initial_silence_patches(0, path) == ()
+    first, second = codec.compute_initial_silence_patches(2, path)
+    (silence,) = codec.inference.extract_latents.call_args.args
+    torch.testing.assert_close(silence, torch.zeros(1, 1, 80))
+    torch.testing.assert_close(first, torch.tensor([[[0.0, 1.0], [1.0, 2.0]]]))
+    torch.testing.assert_close(second, torch.tensor([[[2.0, 3.0], [3.0, 4.0]]]))
 
 
 class FakeInference:

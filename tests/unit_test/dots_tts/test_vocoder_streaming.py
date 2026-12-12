@@ -10,11 +10,11 @@ import pytest
 import torch
 
 from sglang_omni.models.dots_tts.vocoder import DotsTTSStreamingVocoder
+from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.scheduling.dots_tts.vocoder_slot_pool import (
     DotsVocoderSlotPool,
     append_decoder_input_per_row,
 )
-from sglang_omni.pipeline.stage.stream_queue import StreamItem
 
 
 class RecordingSlotPool:
@@ -79,16 +79,12 @@ class FakeInference:
 
     def _decoder_stream_lookahead(
         self,
-    ) -> (
-        int
-    ):  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    ) -> int:  # noqa: leading-underscore  # upstream name
         return 1
 
     def _validate_stream_latents(
         self, latents: torch.Tensor
-    ) -> (
-        None
-    ):  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    ) -> None:  # noqa: leading-underscore  # upstream name
         if latents.ndim != 3 or int(latents.shape[1]) != self.latent_dim:
             raise ValueError(f"bad latents {tuple(latents.shape)}")
         else:
@@ -98,7 +94,7 @@ class FakeInference:
         self, latents: torch.Tensor, hidden: tuple[torch.Tensor, torch.Tensor]
     ) -> tuple[
         torch.Tensor, tuple[torch.Tensor, torch.Tensor]
-    ]:  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    ]:  # noqa: leading-underscore  # upstream name
         batch, channels, frames = latents.shape
         self.batch_steps.append((batch, frames))
         decoder_input = latents.clone()
@@ -106,9 +102,7 @@ class FakeInference:
 
     def _decode_stream_window(
         self, window: torch.Tensor
-    ) -> (
-        torch.Tensor
-    ):  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    ) -> torch.Tensor:  # noqa: leading-underscore  # upstream name
         return window[:, :1].repeat_interleave(self.hop_size, dim=-1)
 
 
@@ -161,6 +155,11 @@ def test_slot_pool_batches_equal_t_and_preserves_independent_counters() -> None:
     reused = pool.acquire()
     assert reused == s0
     assert pool.total_frames[reused] == 0
+
+
+def test_slot_bytes_counts_both_hidden_states_and_decoder_window() -> None:
+    pool = DotsVocoderSlotPool(FakeInference(), num_slots=3, chunk_size=6, latent_dim=5)
+    assert pool.slot_bytes() == 264
 
 
 def test_slot_pool_rejects_mixed_step_lengths() -> None:

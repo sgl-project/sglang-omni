@@ -126,6 +126,11 @@ class DotsVocoderSlotPool:
         self.free_slots = list(reversed(range(self.num_slots)))
         self.in_use: set[int] = set()
 
+    def slot_bytes(self) -> int:
+        return (
+            self.lstm_h.nbytes + self.lstm_c.nbytes + self.window.nbytes
+        ) // self.num_slots
+
     @property
     def device(self) -> torch.device:
         return self.window.device

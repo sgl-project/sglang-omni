@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from sglang_omni.scheduling.dots_tts.flow_head import DotsFlowStep, DotsTTSFlowHead
 from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.dots_tts.flow_head import DotsFlowStep, DotsTTSFlowHead
 from tests.unit_test.fixtures.accelerator import require_device_streams
 
 LLM_HIDDEN = 48
@@ -493,6 +493,25 @@ def test_batched_eos_staging_on_npu(tmp_path: Path) -> None:
         assert flow.resolve_batched_eos() == flags
 
 
+def test_batched_eos_retires_buffer_on_failed_copy_wait(tmp_path: Path) -> None:
+    flow = flow_head(tmp_path)
+
+    def fail_wait() -> None:
+        raise RuntimeError("EOS copy failed")
+
+    flow.batched_eos_event = SimpleNamespace(synchronize=fail_wait)
+    flow.batched_eos_pinned = torch.zeros(1, dtype=torch.bool)
+    flow.batched_eos_pending = 1
+    with pytest.raises(RuntimeError, match="EOS copy failed"):
+        flow.resolve_batched_eos()
+    assert flow.batched_eos_pinned is None
+    assert flow.batched_eos_event is None
+    flow.stage_batched_eos(torch.tensor([True]))
+    with pytest.raises(RuntimeError, match="before resolve_batched_eos"):
+        flow.stage_batched_eos(torch.tensor([False]))
+    assert flow.resolve_batched_eos() == [True]
+
+
 def test_batched_eos_resolve_reads_staged_flags(tmp_path: Path) -> None:
     torch.manual_seed(7)
     flow = flow_head(tmp_path)
@@ -792,6 +811,89 @@ def test_prompted_flow_matching_matches_single_request_solver(
             result = actual[batch_size - 1 - index]
             assert result.emit == expected.emit == (patch_index > 0)
             assert not result.finished and not expected.finished
+            torch.testing.assert_close(
+                result.latent_patch, expected.latent_patch, rtol=2e-4, atol=2e-4
+            )
+            torch.testing.assert_close(
+                result.feedback_embedding.flatten(),
+                expected.feedback_embedding.flatten(),
+                rtol=2e-4,
+                atol=2e-4,
+            )
+
+
+@pytest.mark.parametrize("batch_size", [1, 4])
+def test_speaker_only_flow_matching_matches_single_request_solver(
+    tmp_path: Path, batch_size: int
+) -> None:
+    torch.manual_seed(912)
+    reference = flow_head(tmp_path, meanflow=False)
+    flow = copy.deepcopy(reference)
+    flow.init_batched_tail(
+        num_slots=batch_size, nfe=NFE, max_audio_patches=8, dit_patch_capacity=2
+    )
+    assert flow.tail is not None
+    estimate = flow.tail.pool_memory_estimate(flow.tail.mods_width)
+    assert estimate.total_bytes == flow.tail.allocated_pool_bytes()
+    states = []
+    references = []
+    for index in range(batch_size):
+        speaker = torch.randn(1, 512)
+        state, embeddings = flow.new_batched_request(
+            prompt_latents=None,
+            speaker_embedding=speaker,
+            speaker_scale=1.5,
+            rng=75 + index,
+        )
+        assert embeddings is None
+        states.append(state)
+        reference_state, reference_embeddings = reference.new_request(
+            max_audio_patch_count=8,
+            prompt_latents=None,
+            speaker_embedding=speaker,
+            speaker_scale=1.5,
+            rng=75 + index,
+        )
+        assert reference_embeddings is None
+        references.append(reference_state)
+    scales = [1.2 - index / 5 for index in range(batch_size)]
+    for patch_index in range(5):
+        hidden = torch.randn(batch_size, LLM_HIDDEN)
+        if patch_index == 0:
+            for index, state in enumerate(states):
+                flow.initialize_history(
+                    state,
+                    hidden_states=hidden[index : index + 1],
+                    prompt_span_positions=torch.empty(0, dtype=torch.long),
+                    audio_span_token_ids={1},
+                    generation_schedule=torch.tensor([[0, 1]]),
+                    prefill_end=1,
+                    decoded_latent_patches=[],
+                )
+        else:
+            pass
+        actual = flow.decode_batch(
+            states[::-1],
+            hidden_states=hidden.flip(0),
+            num_steps=[NFE] * batch_size,
+            ode_methods=["euler"] * batch_size,
+            guidance_scales=scales[::-1],
+            eos_thresholds=[2.0] * batch_size,
+            append_hidden=True,
+        )
+        assert flow.resolve_batched_eos() == [False] * batch_size
+        for index, state in enumerate(references):
+            [expected] = reference.decode_batch(
+                [state],
+                hidden_states=hidden[index : index + 1],
+                num_steps=[NFE],
+                ode_methods=["euler"],
+                guidance_scales=[scales[index]],
+                eos_thresholds=[2.0],
+                append_hidden=True,
+            )
+            result = actual[batch_size - 1 - index]
+            assert result.emit and not result.finished
             torch.testing.assert_close(
                 result.latent_patch, expected.latent_patch, rtol=2e-4, atol=2e-4
             )

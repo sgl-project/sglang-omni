@@ -8,11 +8,14 @@ from dataclasses import dataclass, field
 
 import torch
 
+from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.dots_tts.codec import DotsAudioCodec
-from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState, load_dots_tts_state
+from sglang_omni.scheduling.dots_tts.payload_types import (
+    DotsTTSState,
+    load_dots_tts_state,
+)
 from sglang_omni.scheduling.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
 from sglang_omni.scheduling.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
-from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.pipeline_state import build_usage
 from sglang_omni.scheduling.streaming_vocoder import StreamingVocoderBase
 from sglang_omni.scheduling.vocoder_base import BatchVocoderBase

@@ -196,6 +196,7 @@ class DotsTTSFlowHead(nn.Module):
         nfe: int,
         max_audio_patches: int,
         optimize: bool = False,
+        dit_patch_capacity: int | None = None,
     ) -> None:
         from sglang_omni.scheduling.dots_tts.tail import (
             DotsTtsAcousticTail,
@@ -218,6 +219,7 @@ class DotsTTSFlowHead(nn.Module):
                 latent_dim=self.latent_dim,
                 fm_hidden_size=self.fm_hidden_size,
                 mode=self.mode,
+                dit_patch_capacity=dit_patch_capacity,
             ),
             device=parameter.device,
             dtype=parameter.dtype,
@@ -264,6 +266,70 @@ class DotsTTSFlowHead(nn.Module):
             pass
 
     @torch.inference_mode()
+    def new_batched_request(
+        self,
+        *,
+        prompt_latents: torch.Tensor | None,
+        speaker_embedding: torch.Tensor | None,
+        speaker_scale: float,
+        rng: int | torch.Tensor | None,
+    ) -> tuple[DotsFlowState, torch.Tensor | None]:
+        """Initialize a tail slot. Only streaming units start without audio history."""
+        assert self.tail is not None
+        parameter = next(self.parameters())
+        device, dtype = parameter.device, parameter.dtype
+        slot = self.tail.acquire_slot()
+        try:
+            self.tail.initialize_slot_rng(slot, rng)
+            g_cond = None
+            if speaker_embedding is not None:
+                speaker_embedding = speaker_embedding.to(device=device, dtype=dtype)
+                g_cond = self.xvec_proj(speaker_embedding * float(speaker_scale))
+            else:
+                pass
+            all_mods = self.tail.build_slot_modulations(g_cond)
+            empty = parameter.new_empty(0)
+            has_prompt = prompt_latents is not None
+            if has_prompt:
+                prompt_latents = prompt_latents.to(device=device, dtype=dtype)
+                prompt_embeddings = self.tail.encode_prompt_patches(
+                    slot, self.patch_encoder_input(prompt_latents)
+                ).unsqueeze(0)
+                prompt_patches = rearrange(
+                    self.io.normalize(prompt_latents).to(dtype=dtype),
+                    "b (s p) d -> b s p d",
+                    p=self.latent_patch_size,
+                )
+            else:
+                prompt_embeddings = None
+                prompt_patches = empty.reshape(
+                    1, 0, self.latent_patch_size, self.latent_dim
+                )
+                self.tail.seed_fm_history(
+                    slot,
+                    fm_rows=empty.reshape(0, self.fm_hidden_size),
+                    all_mods=all_mods,
+                )
+            return (
+                DotsFlowState(
+                    fm_sequence=empty,
+                    fm_cfg_sequence=empty,
+                    fm_null_g_cond=empty,
+                    fm_capacity=0,
+                    g_cond=g_cond,
+                    prompt_patches=prompt_patches,
+                    drop_regenerated_prompt_patch=has_prompt,
+                    suppress_first_eos_check=has_prompt,
+                    slot=slot,
+                    all_mods=all_mods,
+                ),
+                prompt_embeddings,
+            )
+        except BaseException:
+            self.tail.release_slot(slot)
+            raise
+
+    @torch.inference_mode()
     def new_request(
         self,
         *,
@@ -273,8 +339,6 @@ class DotsTTSFlowHead(nn.Module):
         speaker_scale: float,
         rng: int | torch.Tensor | None,
     ) -> tuple[DotsFlowState, torch.Tensor | None]:
-        parameter = next(self.parameters())
-        device, dtype = (parameter.device, parameter.dtype)
         if self.is_batched:
             if prompt_latents is None or prompt_latents.numel() == 0:
                 raise ValueError(
@@ -282,46 +346,16 @@ class DotsTTSFlowHead(nn.Module):
                 )
             else:
                 pass
-            slot = self.tail.acquire_slot()
-            try:
-                self.tail.initialize_slot_rng(slot, rng)
-                g_cond = None
-                if speaker_embedding is not None:
-                    speaker_embedding = speaker_embedding.to(device=device, dtype=dtype)
-                    g_cond = self.xvec_proj(speaker_embedding * float(speaker_scale))
-                else:
-                    pass
-                all_mods = self.tail.build_slot_modulations(g_cond)
-                prompt_latents = prompt_latents.to(device=device, dtype=dtype)
-                prompt_embeddings = self.tail.encode_prompt_patches(
-                    slot, self.patch_encoder_input(prompt_latents)
-                )
-                prompt_patches = rearrange(
-                    self.io.normalize(prompt_latents).to(dtype=dtype),
-                    "b (s p) d -> b s p d",
-                    p=self.latent_patch_size,
-                )
-                empty = torch.empty(0, device=device, dtype=dtype)
-                return (
-                    DotsFlowState(
-                        fm_sequence=empty,
-                        fm_cfg_sequence=empty,
-                        fm_null_g_cond=empty,
-                        fm_capacity=0,
-                        g_cond=g_cond,
-                        prompt_patches=prompt_patches,
-                        drop_regenerated_prompt_patch=True,
-                        suppress_first_eos_check=True,
-                        slot=slot,
-                        all_mods=all_mods,
-                    ),
-                    prompt_embeddings.unsqueeze(0),
-                )
-            except BaseException:
-                self.tail.release_slot(slot)
-                raise
+            return self.new_batched_request(
+                prompt_latents=prompt_latents,
+                speaker_embedding=speaker_embedding,
+                speaker_scale=speaker_scale,
+                rng=rng,
+            )
         else:
             pass
+        parameter = next(self.parameters())
+        device, dtype = parameter.device, parameter.dtype
         capacity_patches = (
             self.bucket(max_audio_patch_count)
             if self.optimize
@@ -438,6 +472,10 @@ class DotsTTSFlowHead(nn.Module):
                 torch.any(positions <= 0)
             ):
                 raise RuntimeError("dots.tts prompt spans do not match prompt latents")
+            else:
+                pass
+            if not positions.numel() and not decoded_count:
+                return
             else:
                 pass
             hidden_rows = self.hidden_proj(hidden_states[0, positions - 1])
@@ -674,12 +712,7 @@ class DotsTTSFlowHead(nn.Module):
             ]
         else:
             pass
-        if self.has_pending_batched_eos:
-            raise RuntimeError(
-                "dots.tts batched EOS staging overwritten before resolve_batched_eos"
-            )
-        else:
-            pass
+        self.check_batched_eos_available()
         for steps, method in zip(num_steps, ode_methods, strict=True):
             self.validate_request(num_steps=steps, ode_method=method)
         hidden = hidden_states[:, -1] if hidden_states.ndim == 3 else hidden_states
@@ -695,26 +728,11 @@ class DotsTTSFlowHead(nn.Module):
             raise RuntimeError("dots.tts batched request is missing its tail slot")
         else:
             pass
-        normalized_patches = self.tail.sample_patches(
-            slots,
-            fm_hidden_rows=self.hidden_proj(hidden),
-            guidance_scales=(
-                hidden.new_tensor(guidance_scales)
-                if self.mode == "flow_matching"
-                else None
-            ),
+        normalized = self.sample_patches(
+            slots, hidden_states=hidden, guidance_scales=guidance_scales
         )
-        latent_patches = self.io.denormalize(normalized_patches)
-        encoder_input = (
-            normalized_patches
-            if self.patch_encoder.expects_normalized_input
-            else latent_patches
-        )
-        feedback = self.tail.encode_feedback(
-            slots, encoder_input.to(dtype=next(self.patch_encoder.parameters()).dtype)
-        )
+        latent_patches, feedback = self.encode_patches(slots, normalized)
         self.tail.note_decode_cycle()
-        self.stage_batched_eos(eos_hits)
         results = []
         for row, state in enumerate(states):
             emit = not state.drop_regenerated_prompt_patch
@@ -728,11 +746,61 @@ class DotsTTSFlowHead(nn.Module):
                     emit=emit,
                 )
             )
+        self.stage_batched_eos(eos_hits)
         return results
+
+    @torch.inference_mode()
+    def sample_patches(
+        self,
+        slots: list[int],
+        *,
+        hidden_states: torch.Tensor,
+        guidance_scales: list[float],
+        preroll_patches: dict[int, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """Sample patches and advance the history with the accepted latents."""
+        assert self.tail is not None
+        hidden = hidden_states[:, -1] if hidden_states.ndim == 3 else hidden_states
+        return self.tail.sample_patches(
+            slots,
+            fm_hidden_rows=self.hidden_proj(hidden),
+            preroll_patches=preroll_patches,
+            guidance_scales=(
+                torch.tensor(guidance_scales, dtype=hidden.dtype, device="cpu").to(
+                    hidden.device, non_blocking=True
+                )
+                if self.mode == "flow_matching"
+                else None
+            ),
+        )
+
+    @torch.inference_mode()
+    def encode_patches(
+        self, slots: list[int], normalized_patches: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return denormalized latents and feedback embeddings."""
+        assert self.tail is not None
+        latent_patches = self.io.denormalize(normalized_patches)
+        encoder_input = (
+            normalized_patches
+            if self.patch_encoder.expects_normalized_input
+            else latent_patches
+        )
+        feedback = self.tail.encode_feedback(
+            slots, encoder_input.to(dtype=next(self.patch_encoder.parameters()).dtype)
+        )
+        return latent_patches, feedback
 
     @property
     def has_pending_batched_eos(self) -> bool:
         return self.batched_eos_pending > 0
+
+    def discard_batched_eos(self) -> None:
+        """Retire the pinned destination so a later batch cannot race an in-flight copy."""
+        self.batched_eos_pending = 0
+        self.batched_eos_host = None
+        self.batched_eos_pinned = None
+        self.batched_eos_event = None
 
     def resolve_batched_eos(self) -> list[bool]:
         """Return staged batched EOS flags. Call before the next decode_batch."""
@@ -747,8 +815,12 @@ class DotsTTSFlowHead(nn.Module):
         else:
             assert self.batched_eos_event is not None
             assert self.batched_eos_pinned is not None
-            self.batched_eos_event.synchronize()
-            flags = [bool(value) for value in self.batched_eos_pinned[:n].tolist()]
+            try:
+                self.batched_eos_event.synchronize()
+                flags = [bool(value) for value in self.batched_eos_pinned[:n].tolist()]
+            except BaseException:
+                self.discard_batched_eos()
+                raise
         self.batched_eos_pending = 0
         return flags
 
@@ -780,7 +852,16 @@ class DotsTTSFlowHead(nn.Module):
         else:
             pass
 
+    def check_batched_eos_available(self) -> None:
+        if self.has_pending_batched_eos:
+            raise RuntimeError(
+                "dots.tts batched EOS staging overwritten before resolve_batched_eos"
+            )
+        else:
+            pass
+
     def stage_batched_eos(self, eos_hits: torch.Tensor) -> None:
+        self.check_batched_eos_available()
         if eos_hits.ndim != 1:
             raise RuntimeError(
                 f"dots.tts batched EOS flags must be rank-1, got {tuple(eos_hits.shape)}"
@@ -798,10 +879,14 @@ class DotsTTSFlowHead(nn.Module):
             self.ensure_batched_eos_capacity(n, eos_hits.device)
             assert self.batched_eos_pinned is not None
             assert self.batched_eos_event is not None
-            self.batched_eos_pinned[:n].copy_(
-                eos_hits.to(dtype=torch.bool), non_blocking=True
-            )
-            self.batched_eos_event.record()
+            try:
+                self.batched_eos_pinned[:n].copy_(
+                    eos_hits.to(dtype=torch.bool), non_blocking=True
+                )
+                self.batched_eos_event.record()
+            except BaseException:
+                self.discard_batched_eos()
+                raise
             self.batched_eos_host = None
         else:
             self.batched_eos_host = [bool(value) for value in eos_hits.tolist()]

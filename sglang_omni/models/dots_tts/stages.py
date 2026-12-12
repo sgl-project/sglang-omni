@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
@@ -14,6 +13,8 @@ from typing import TYPE_CHECKING, Literal, overload
 import torch
 from transformers import PreTrainedTokenizerBase
 
+from sglang_omni.models.dots_tts.vocoder import DotsTTSStreamingVocoder
+from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.dots_tts.codec import (
     DotsReferenceEncoder,
     load_dots_audio_codec,
@@ -21,8 +22,6 @@ from sglang_omni.scheduling.dots_tts.codec import (
 from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
 from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState
 from sglang_omni.scheduling.dots_tts.request_builders import DotsTTSSGLangRequestData
-from sglang_omni.models.dots_tts.vocoder import DotsTTSStreamingVocoder
-from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.audio_payload import audio_data_uri_from_reference
@@ -38,40 +37,6 @@ else:
 logger = logging.getLogger(__name__)
 
 _DEFAULT_CONTEXT_LENGTH = 2048
-
-
-def configure_optimized_kernels() -> None:
-    """Configure the process-global dots DiT compile hook.
-
-    This temporary upstream monkey patch is restored once dots.tts supports
-    shared-module FX for its one-shot prefill and recurrent decode modules.
-    """
-    import_dots_tts()
-    from dots_tts.modules.backbone import dit_inference, inference_utils
-    from sglang.srt.compilation.torch_compile_decoration import set_torch_compile_config
-
-    set_torch_compile_config()
-    inference_utils._COMPILE_OPTIONS["mode"] = (
-        os.environ.get(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-            "SGLANG_TORCH_COMPILE_MODE", "max-autotune-no-cudagraphs"
-        )
-    )
-    os.environ.setdefault("DOTS_TTS_DELAYED_DIT_BACKEND", "sdpa")
-    compile_module_forward = dit_inference.compile_module_forward
-
-    def _compile_dit_step(module: torch.nn.Module):
-        # ponytail: compile only the recurrent hot step; restore one-shot
-        # prefill/first-patch compile after upstream supports shared-module FX.
-        if isinstance(
-            module,
-            (dit_inference.FirstPatchStep, dit_inference.KvPrefillStep),
-        ):
-            return module
-        else:
-            pass
-        return compile_module_forward(module)
-
-    dit_inference.compile_module_forward = _compile_dit_step
 
 
 @overload

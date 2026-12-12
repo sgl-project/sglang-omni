@@ -7,13 +7,14 @@ import copy
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Literal
+from unittest.mock import patch
 
 import pytest
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
 from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
 
 import_dots_tts()
 
@@ -189,6 +190,7 @@ def build_tail(
     patch_capacity: int = 8,
     optimize: bool = False,
     mode: Literal["meanflow", "flow_matching"] = "meanflow",
+    dit_patch_capacity: int | None = None,
     null_hidden_row: torch.Tensor | None = None,
 ) -> tail.DotsTtsAcousticTail:
     encoder = patch_encoder().to(device=device, dtype=dtype)
@@ -214,6 +216,7 @@ def build_tail(
             latent_dim=LATENT_DIM,
             fm_hidden_size=FM_HIDDEN,
             mode=mode,
+            dit_patch_capacity=dit_patch_capacity,
         ),
         device=device,
         dtype=dtype,
@@ -843,3 +846,122 @@ def test_direct_view_matches_indexed_decode(
         pass
     expected = decode(indexed_slots)
     torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.parametrize(
+    "mode,history_patches,preroll_rows,full_solves",
+    [
+        ("meanflow", [0], {0}, 0),
+        ("flow_matching", [0, 0], {0, 1}, 0),
+        ("flow_matching", [0, 0], {1}, 1),
+        ("flow_matching", [1, 3, 2, 0], {0, 1, 3}, 0),
+    ],
+)
+@torch.inference_mode()
+def test_preroll_skips_only_discarded_full_solves(
+    mode: Literal["meanflow", "flow_matching"],
+    history_patches: list[int],
+    preroll_rows: set[int],
+    full_solves: int,
+) -> None:
+    """Preroll must advance RNG, conditioning and cached KV before the next sample."""
+    batch = len(history_patches)
+    slots = list(reversed(range(batch)))
+    scales = torch.arange(batch) + 1.5 if mode == "flow_matching" else None
+
+    def decode(skip_preroll: bool) -> list[torch.Tensor]:
+        torch.manual_seed(271)
+        acoustic = build_tail(
+            TailModel(mode).eval(), slots=batch, mode=mode, dit_patch_capacity=2
+        )
+        for slot, count in zip(slots, history_patches, strict=True):
+            acoustic.initialize_slot_rng(slot, 19 + slot)
+            acoustic.seed_fm_history(
+                slot,
+                fm_rows=torch.randn(count * acoustic.spec.unit_len, FM_HIDDEN),
+                all_mods=acoustic.build_slot_modulations(torch.randn(1, FM_HIDDEN)),
+            )
+        hidden = torch.randn(2, batch, FM_HIDDEN)
+        silence = {
+            row: torch.full((PATCH_SIZE, LATENT_DIM), 0.25) for row in preroll_rows
+        }
+        carry = acoustic.carry_window
+
+        def commit_reference(
+            active: torch.Tensor | slice,
+            conditioning: torch.Tensor,
+            latent: torch.Tensor,
+            preroll_patches: dict[int, torch.Tensor] | None,
+        ) -> torch.Tensor:
+            branches = torch.arange(batch * acoustic.spec.branch_count)[active]
+            for row, branch in enumerate(
+                branches[:: acoustic.spec.branch_count].tolist()
+            ):
+                if slots.index(branch // acoustic.spec.branch_count) in preroll_rows:
+                    latent[row] = 0.25
+                else:
+                    pass
+            return carry(active, conditioning, latent, preroll_patches)
+
+        with (
+            patch.object(
+                acoustic.dit, "run_blocks", wraps=acoustic.dit.run_blocks
+            ) as solve,
+            (
+                nullcontext()
+                if skip_preroll
+                else patch.object(acoustic, "carry_window", commit_reference)
+            ),
+        ):
+            accepted = acoustic.sample_patches(
+                slots,
+                fm_hidden_rows=hidden[0],
+                guidance_scales=scales,
+                preroll_patches=silence if skip_preroll else None,
+            )
+        if skip_preroll:
+            assert solve.call_count == full_solves * NFE
+        else:
+            assert solve.call_count > 0
+        outputs = []
+        for slot in slots:
+            state = acoustic.slot_rng_state(slot)
+            assert state is not None
+            outputs.append(state)
+        for row, patch_value in silence.items():
+            torch.testing.assert_close(accepted[row], patch_value)
+        outputs.extend((accepted, acoustic.encode_feedback(slots, accepted)))
+        following = acoustic.sample_patches(
+            slots, fm_hidden_rows=hidden[1], guidance_scales=scales
+        )
+        outputs.extend((following, acoustic.encode_feedback(slots, following)))
+        return outputs
+
+    torch.testing.assert_close(decode(True), decode(False), rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_preroll_commit_drives_encoder_and_next_dit_sample() -> None:
+    torch.manual_seed(271)
+    model = TailModel().eval()
+    acoustic_tail = build_tail(model, slots=3)
+    slots = [acoustic_tail.acquire_slot() for _ in range(3)]
+    speaker = torch.randn(1, FM_HIDDEN)
+    modulations = acoustic_tail.build_slot_modulations(speaker)
+    for slot in slots:
+        acoustic_tail.seed_fm_history(
+            slot, fm_rows=torch.empty(0, FM_HIDDEN), all_mods=modulations
+        )
+        acoustic_tail.initialize_slot_rng(slot, 19)
+    hidden_rows = torch.randn(1, FM_HIDDEN).expand(3, -1)
+    accepted = acoustic_tail.sample_patches(
+        slots,
+        fm_hidden_rows=hidden_rows,
+        preroll_patches={row: torch.zeros(PATCH_SIZE, LATENT_DIM) for row in (0, 1)},
+    )
+    embeddings = acoustic_tail.encode_feedback(slots, accepted)
+    torch.testing.assert_close(embeddings[0], embeddings[1])
+    assert not torch.allclose(embeddings[0], embeddings[2])
+    following = acoustic_tail.sample_patches(slots, fm_hidden_rows=hidden_rows)
+    torch.testing.assert_close(following[0], following[1])
+    assert not torch.allclose(following[0], following[2])

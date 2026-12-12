@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint weight routing and hidden-state forwarding."""
 
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -9,18 +11,21 @@ from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from torch import nn
 
+from sglang_omni.scheduling.dots_tts import sglang_model
+from sglang_omni.scheduling.dots_tts.hf_config import DotsTTSConfig
 from sglang_omni.scheduling.dots_tts.sglang_model import DotsTTSSGLangModel
 
 
+class RecordingBackbone(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.received: list[tuple[str, torch.Tensor]] = []
+
+    def load_weights(self, weights: list[tuple[str, torch.Tensor]]) -> None:
+        self.received = list(weights)
+
+
 def test_weight_loader_routes_every_checkpoint_namespace() -> None:
-    class Backbone(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.received: list[tuple[str, torch.Tensor]] = []
-
-        def load_weights(self, weights: list[tuple[str, torch.Tensor]]) -> None:
-            self.received = list(weights)
-
     class Flow(nn.Module):
         def __init__(self) -> None:
             super().__init__()
@@ -37,7 +42,8 @@ def test_weight_loader_routes_every_checkpoint_namespace() -> None:
 
     model = DotsTTSSGLangModel.__new__(DotsTTSSGLangModel)
     nn.Module.__init__(model)
-    model.qwen2 = Backbone()
+    model.qwen2 = RecordingBackbone()
+    model.config = SimpleNamespace(org_vocab_size=1)
     model.flow = Flow()
     flow_weights = [
         (name, torch.full_like(parameter, float(index + 1)))
@@ -186,3 +192,41 @@ def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
     output = model.forward(torch.tensor([3]), torch.tensor([0]), prefill_batch)
     torch.testing.assert_close(output.hidden_states, prefill_embeds)
     assert model.qwen2.received_embeddings is prefill_embeds
+
+
+@pytest.mark.parametrize("overlay", [False, True], ids=["standalone", "overlay"])
+def test_short_embeddings_require_explicit_overlay_padding(
+    overlay: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = DotsTTSConfig(
+        llm_config={"vocab_size": 3, "hidden_size": 2}, name_or_path=str(tmp_path)
+    )
+    if overlay:
+        config.allow_short_embed_padding = True
+    else:
+        pass
+    backbone = RecordingBackbone()
+    backbone.config = config.llm_config
+    monkeypatch.setattr(sglang_model, "Qwen2ForCausalLM", Mock(return_value=backbone))
+    monkeypatch.setattr(sglang_model, "DotsTTSFlowHead", Mock(return_value=nn.Module()))
+    model = DotsTTSSGLangModel(config)
+    if not overlay:
+        with pytest.raises(ValueError, match="Embedding has 2 rows; expected 3"):
+            model.load_weights([("llm.model.embed_tokens.weight", torch.ones(2, 2))])
+        assert not backbone.received
+        return
+    else:
+        pass
+    loaded = model.load_weights(
+        [
+            ("llm.model.embed_tokens.weight", torch.ones(2, 2)),
+            ("llm.lm_head.weight", torch.ones(2, 2)),
+        ]
+    )
+
+    assert loaded == set()
+    [(name, tensor)] = model.qwen2.received
+    assert name == "model.embed_tokens.weight"
+    torch.testing.assert_close(
+        tensor, torch.tensor([[1.0, 1.0], [1.0, 1.0], [0.0, 0.0]])
+    )

@@ -5,30 +5,27 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.models.qwen2 import Qwen2ForCausalLM
 from torch import nn
 
-from sglang_omni.scheduling.dots_tts.flow_head import DotsTTSFlowHead
 from sglang_omni.models.weight_loader import default_weight_loader
-
-if TYPE_CHECKING:
-    from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
-    from sglang.srt.model_executor.forward_batch_info import PPProxyTensors
-
-    from sglang_omni.scheduling.dots_tts.hf_config import DotsTTSConfig
-else:
-    pass
+from sglang_omni.scheduling.dots_tts.flow_head import DotsTTSFlowHead
+from sglang_omni.scheduling.dots_tts.hf_config import (
+    EMBED_TOKENS_WEIGHT_NAME,
+    DotsTTSConfig,
+)
 
 
 class DotsTTSSGLangModel(nn.Module):
     """Keep AR execution in SGLang; add only dots-specific model operators."""
 
+    allow_short_embed_padding: bool = False
     graph_feedback_buffer: torch.Tensor | None = None
 
     def __init__(
@@ -59,6 +56,7 @@ class DotsTTSSGLangModel(nn.Module):
             latent_stats_path=str(Path(checkpoint) / "latent_stats.pt"),
             optimize=False,
         )
+        self.allow_short_embed_padding = config.allow_short_embed_padding
 
     def get_input_embeddings(self) -> VocabParallelEmbedding:
         return self.qwen2.get_input_embeddings()
@@ -81,6 +79,29 @@ class DotsTTSSGLangModel(nn.Module):
         flow_params = dict(self.flow.named_parameters())
         loaded: set[str] = set()
         for name, tensor in weights:
+            if name == "llm.lm_head.weight":
+                # note (yutong): forward() stops at qwen2.model and the LM head is tied.
+                continue
+            else:
+                pass
+            if name == EMBED_TOKENS_WEIGHT_NAME:
+                org_vocab_size = int(
+                    getattr(self.config, "org_vocab_size", 0)
+                    or self.qwen2.config.vocab_size
+                )
+                missing_rows = org_vocab_size - tensor.shape[0]
+                if missing_rows > 0 and not self.allow_short_embed_padding:
+                    raise ValueError(
+                        f"Embedding has {tensor.shape[0]} rows; expected {org_vocab_size}"
+                    )
+                elif missing_rows > 0:
+                    tensor = torch.cat(
+                        (tensor, tensor.new_zeros((missing_rows, *tensor.shape[1:])))
+                    )
+                else:
+                    pass
+            else:
+                pass
             if name.startswith("llm."):
                 qwen_weights.append((name.removeprefix("llm."), tensor))
                 continue

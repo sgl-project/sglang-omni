@@ -3,34 +3,87 @@
 
 from __future__ import annotations
 
+import json
 import logging
-from typing import TYPE_CHECKING, Protocol
+import os
+from typing import Protocol
+
+import torch
+from safetensors import safe_open
+from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.runtime_context import get_exec, get_schedule
+from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.hf_config import (
+    DOTS_TTS_MODEL_ARCH_OVERRIDE,
+    DotsTTSCheckpointPaths,
+    register_dots_tts_hf_config,
+    resolve_dots_tts_checkpoint_paths,
+)
+from sglang_omni.scheduling.dots_tts.model_runner import DotsTTSModelRunner
+from sglang_omni.scheduling.dots_tts.request_builders import (
+    DotsTTSSGLangRequestData,
+    apply_latent_result,
+    build_sglang_dots_tts_request,
+    build_stream_output,
+)
+from sglang_omni.scheduling.dots_tts.sglang_model import DotsTTSSGLangModel
+from sglang_omni.scheduling.dots_tts.tail import DotsTtsAcousticTail
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
     SchedulerExtras,
     TtsEngineBuilder,
 )
-
-if TYPE_CHECKING:
-    from sglang.srt.server_args import ServerArgs
-
-    from sglang_omni.scheduling.dots_tts.model_runner import DotsTTSModelRunner
-    from sglang_omni.scheduling.dots_tts.request_builders import DotsTTSSGLangRequestData
-    from sglang_omni.scheduling.dots_tts.sglang_model import DotsTTSSGLangModel
-    from sglang_omni.scheduling.dots_tts.tail import DotsTtsAcousticTail
-    from sglang_omni.scheduling.sglang_backend.output_processor import (
-        SGLangOutputProcessor,
-    )
-    from sglang_omni.scheduling.step_scheduler import ShutdownCallback
-else:
-    pass
-
+from sglang_omni.scheduling.generation_batch_policy import get_decode_cuda_graph_max_bs
+from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
+from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.step_scheduler import ShutdownCallback
 
 logger = logging.getLogger(__name__)
+
+
+def configure_optimized_kernels() -> None:
+    """Configure the process-global dots DiT compile hook.
+
+    This temporary upstream monkey patch is restored once dots.tts supports
+    shared-module FX for its one-shot prefill and recurrent decode modules.
+    """
+    import_dots_tts()
+    from dots_tts.modules.backbone import dit_inference, inference_utils
+    from sglang.srt.compilation.torch_compile_decoration import set_torch_compile_config
+
+    set_torch_compile_config()
+    inference_utils._COMPILE_OPTIONS["mode"] = (
+        os.environ.get(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+            "SGLANG_TORCH_COMPILE_MODE", "max-autotune-no-cudagraphs"
+        )
+    )
+    os.environ.setdefault("DOTS_TTS_DELAYED_DIT_BACKEND", "sdpa")
+    compile_module_forward = dit_inference.compile_module_forward
+
+    def compile_dit_step(module: torch.nn.Module):
+        # ponytail: compile only the recurrent hot step; restore one-shot
+        # prefill/first-patch compile after upstream supports shared-module FX.
+        if isinstance(
+            module,
+            (dit_inference.FirstPatchStep, dit_inference.KvPrefillStep),
+        ):
+            return module
+        else:
+            pass
+        return compile_module_forward(module)
+
+    dit_inference.compile_module_forward = compile_dit_step
+
+
+class DotsTTSSessionAdapterFactory(Protocol):
+    def __call__(
+        self, model: DotsTTSSGLangModel, model_runner: DotsTTSModelRunner
+    ) -> ARSessionAdapter: ...
 
 
 class DotsRequestBuilder(Protocol):
@@ -45,7 +98,11 @@ class DotsAbortCallback(Protocol):
     def __call__(self, request_id: str) -> None: ...
 
 
-class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
+class DotsSchedulerExtras(SchedulerExtras[DotsTTSSGLangRequestData], total=False):
+    session_adapter: ARSessionAdapter
+
+
+class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
     model_name = "dots.tts"
     context_length = 2048
 
@@ -56,9 +113,11 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         num_steps: int | None = None,
         max_audio_patches: int = 500,
         max_running_requests: int = 16,
+        dit_patch_capacity: int | None = None,
+        enable_streaming_session: bool = False,
+        session_adapter_factory: DotsTTSSessionAdapterFactory | None = None,
+        checkpoint_paths: DotsTTSCheckpointPaths | None = None,
     ) -> None:
-        from sglang_omni.scheduling.dots_tts.hf_config import DOTS_TTS_MODEL_ARCH_OVERRIDE
-
         self.model_arch_override = DOTS_TTS_MODEL_ARCH_OVERRIDE
         self.optimize = bool(optimize)
         self.num_steps = None if num_steps is None else int(num_steps)
@@ -70,26 +129,50 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
             raise ValueError("dots.tts batching limits must be positive")
         else:
             pass
+        if dit_patch_capacity is not None and int(dit_patch_capacity) <= 0:
+            raise ValueError("dots.tts dit_patch_capacity must be positive")
+        else:
+            pass
+        if dit_patch_capacity is not None and not enable_streaming_session:
+            raise ValueError("dit_patch_capacity requires a streaming session")
+        else:
+            pass
+        self.dit_patch_capacity = (
+            None if dit_patch_capacity is None else int(dit_patch_capacity)
+        )
+        self.enable_streaming_session = bool(enable_streaming_session)
+        self.session_adapter_factory = session_adapter_factory
+        self.checkpoint_paths = checkpoint_paths
+        self.is_acoustic_tail_prepared: bool = False
+        self.model: DotsTTSSGLangModel | None = None
         self.model_runner: DotsTTSModelRunner | None = None
+        self.session_adapter: ARSessionAdapter | None = None
         self.acoustic_tail: DotsTtsAcousticTail | None = None
 
-    def pre_infra_setup(self, checkpoint_dir: str) -> None:
-        from sglang_omni.scheduling.dots_tts.hf_config import register_dots_tts_hf_config
+    def resolve_checkpoint(self, model_path: str) -> str:
+        if self.checkpoint_paths is None:
+            self.checkpoint_paths = resolve_dots_tts_checkpoint_paths(
+                super().resolve_checkpoint(model_path)
+            )
+        else:
+            pass
+        return str(self.checkpoint_paths.base_dir)
 
+    def pre_infra_setup(self, checkpoint_dir: str) -> None:
         register_dots_tts_hf_config()
 
     def customize_server_args(self, server_args: ServerArgs | None) -> None:
-        from sglang.srt.arg_groups.model_override_base import resolved_view
-
         cfg = resolved_view(server_args)
-        # The single-request compile policy must be active before SGLang constructs the model.
+        # The compiled DiT path only serves max_running_requests=1; the batched
+        # tail is eager, so skip the process-global compile policy otherwise.
+        # The policy must exist before SGLang builds the model; applying it in
+        # setup_model nests Dynamo under FX.
         if (
             self.optimize
             and int(cfg.max_running_requests) == 1
+            and not self.enable_streaming_session
             and not current_platform.is_npu()
         ):
-            from sglang_omni.models.dots_tts.stages import configure_optimized_kernels
-
             configure_optimized_kernels()
         else:
             pass
@@ -128,11 +211,113 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
             )
         else:
             pass
-        if not bool(overrides.get("disable_cuda_graph", True)):
+        if self.enable_streaming_session or not bool(
+            overrides.get("disable_cuda_graph", True)
+        ):
             # note (luojiaxuan): the decode graph must be captured with hidden states (FULL);
             # its can_run gate requires an exact hidden-mode match with the
             # acoustic tail's per-step request.
             overrides["enable_return_hidden_states"] = True
+        else:
+            pass
+        if (
+            self.checkpoint_paths is not None
+            and self.checkpoint_paths.core_weights_path is not None
+            and self.checkpoint_paths.vocab_size_override is not None
+        ):
+            # note (yutong): SGLang applies these after DotsTTSConfig.from_dict, so a
+            # nested dict updates llm_config in place.
+            raw_override = overrides.get("json_model_override_args")
+            if isinstance(raw_override, str) and raw_override:
+                model_overrides = dict(json.loads(raw_override))
+            elif isinstance(raw_override, dict):
+                model_overrides = dict(raw_override)
+            else:
+                model_overrides = {}
+            llm_overrides = dict(model_overrides.get("llm_config") or {})
+            llm_overrides["vocab_size"] = self.checkpoint_paths.vocab_size_override
+            model_overrides["llm_config"] = llm_overrides
+            model_overrides["allow_short_embed_padding"] = True
+            overrides["json_model_override_args"] = json.dumps(model_overrides)
+        else:
+            pass
+        if self.enable_streaming_session:
+            overrides["enable_streaming_session"] = True
+        else:
+            pass
+
+    def resolve_num_steps(self, model: DotsTTSSGLangModel) -> int:
+        if self.num_steps is not None:
+            return self.num_steps
+        elif model.flow.mode == "flow_matching":
+            raise ValueError(
+                "dots.tts flow_matching requires explicit num_steps. Use "
+                "--config examples/configs/dots_tts_soar.yaml or set "
+                "--latent_engine.factory.num_steps."
+            )
+        else:
+            return 4
+
+    def prepare_acoustic_tail(
+        self, model: DotsTTSSGLangModel, max_running_requests: int, num_steps: int
+    ) -> None:
+        model.flow.optimize = (
+            self.optimize
+            and max_running_requests == 1
+            and not self.enable_streaming_session
+        )
+        model.eval()
+        if max_running_requests > 1 or self.enable_streaming_session:
+            model.flow.init_batched_tail(
+                num_slots=max_running_requests,
+                nfe=num_steps,
+                max_audio_patches=self.max_audio_patches,
+                optimize=self.optimize,
+                dit_patch_capacity=self.dit_patch_capacity,
+            )
+            self.acoustic_tail = model.flow.batched_tail
+        else:
+            pass
+
+        self.is_acoustic_tail_prepared = True
+
+    def before_memory_pool(
+        self,
+        *,
+        model_worker: ModelWorker,
+        checkpoint_dir: str,
+        device: str,
+        gpu_id: int,
+        server_args: ServerArgs,
+    ) -> None:
+        model = model_worker.model_runner.model
+        if (
+            self.checkpoint_paths is not None
+            and self.checkpoint_paths.core_weights_path is not None
+        ):
+            model.allow_short_embed_padding = (
+                self.checkpoint_paths.vocab_size_override is not None
+            )
+            try:
+                with safe_open(
+                    self.checkpoint_paths.core_weights_path,
+                    framework="pt",
+                    device="cpu",
+                ) as weights:
+                    model.load_weights(
+                        (name, weights.get_tensor(name)) for name in weights.keys()
+                    )
+            finally:
+                model.allow_short_embed_padding = False
+        else:
+            pass
+        # note (yutong): Only session tails count as resident memory during KV sizing; standalone TTS defers to setup_model.
+        if self.enable_streaming_session:
+            self.prepare_acoustic_tail(
+                model,
+                int(get_schedule().max_running_requests),
+                self.resolve_num_steps(model),
+            )
         else:
             pass
 
@@ -145,25 +330,11 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
-        from sglang.srt.runtime_context import get_exec, get_schedule
-
         model = model_worker.model_runner.model
-        if self.num_steps is not None:
-            num_steps = self.num_steps
-        elif model.flow.mode == "flow_matching":
-            raise ValueError(
-                "dots.tts flow_matching requires explicit num_steps. Use "
-                "--config examples/configs/dots_tts_soar.yaml or set "
-                "--latent_engine.factory.num_steps."
-            )
-        else:
-            num_steps = 4
+        self.model = model
+        num_steps = self.resolve_num_steps(model)
         max_running_requests = int(get_schedule().max_running_requests)
         if not bool(get_exec().graph.disable_cuda_graph):
-            from sglang_omni.scheduling.generation_batch_policy import (
-                get_decode_cuda_graph_max_bs,
-            )
-
             # note (luojiaxuan): installed before init_cuda_graphs so capture bakes the buffer
             # address into the decode graph. Generously sized: rows are tiny
             # (hidden_size elements) and capture may pad above
@@ -177,16 +348,8 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
             )
         else:
             pass
-        model.flow.optimize = self.optimize and max_running_requests == 1
-        model.eval()
-        if max_running_requests > 1:
-            model.flow.init_batched_tail(
-                num_slots=max_running_requests,
-                nfe=num_steps,
-                max_audio_patches=self.max_audio_patches,
-                optimize=self.optimize,
-            )
-            self.acoustic_tail = model.flow.batched_tail
+        if not self.is_acoustic_tail_prepared:
+            self.prepare_acoustic_tail(model, max_running_requests, num_steps)
         else:
             pass
         if self.acoustic_tail is None:
@@ -214,19 +377,21 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
     ) -> DotsTTSModelRunner:
-        from sglang_omni.scheduling.dots_tts.model_runner import DotsTTSModelRunner
-
         self.model_runner = DotsTTSModelRunner(model_worker, output_proc)
         return self.model_runner
 
     def make_adapters(self, model: DotsTTSSGLangModel) -> tuple[
-        DotsRequestBuilder,
-        DotsResultAdapter,
+        DotsRequestBuilder | None,
+        DotsResultAdapter | None,
     ]:
-        from sglang_omni.scheduling.dots_tts.request_builders import (
-            apply_latent_result,
-            build_sglang_dots_tts_request,
-        )
+        if self.session_adapter_factory is not None:
+            assert self.model_runner is not None
+            self.session_adapter = self.session_adapter_factory(
+                model, self.model_runner
+            )
+            return None, None
+        else:
+            pass
 
         def build_request(payload: StagePayload) -> DotsTTSSGLangRequestData:
             data = build_sglang_dots_tts_request(payload)
@@ -251,13 +416,19 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
             pass
         return {"shutdown_callback": self.acoustic_tail.log_graph_counters}
 
-    def extra_scheduler_kwargs(self) -> SchedulerExtras[DotsTTSSGLangRequestData]:
-        from sglang_omni.scheduling.dots_tts.request_builders import build_stream_output
-
+    def extra_scheduler_kwargs(self) -> DotsSchedulerExtras:
+        if self.session_adapter is not None:
+            return {
+                "session_adapter": self.session_adapter,
+                "request_build_max_workers": 1,
+                "enable_async_decode": False,
+            }
+        else:
+            pass
         return {
             "stream_output_builder": build_stream_output,
             "enable_async_decode": False,
         }
 
 
-__all__ = ["DotsTTSEngineBuilder"]
+__all__ = ["DotsTTSEngineBuilder", "DotsTTSSessionAdapterFactory"]
