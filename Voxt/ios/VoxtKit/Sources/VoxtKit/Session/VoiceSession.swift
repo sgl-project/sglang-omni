@@ -249,6 +249,7 @@ public final class VoiceSession: ObservableObject {
         let activeLiveStream = liveStream
         let sentCount = streamSent
         let streamBroken = liveStreamFailed
+        let salvagedPartial = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         liveStream = nil
         liveStreamFailed = false
         streamSent = 0
@@ -267,13 +268,19 @@ public final class VoiceSession: ObservableObject {
         if let take, takeWritten {
             try? env.takes?.mark(take, .recording, feature: feature, source: takeSource, turns: turns)
         }
-        recognize(recording, liveStream: streamBroken ? nil : activeLiveStream, streamSent: sentCount)
+        recognize(
+            recording,
+            liveStream: streamBroken ? nil : activeLiveStream,
+            streamSent: sentCount,
+            salvagedPartial: salvagedPartial
+        )
     }
 
     private func recognize(
         _ recording: Recording,
         liveStream: (any StreamingSpeechSession)? = nil,
-        streamSent: Int = 0
+        streamSent: Int = 0,
+        salvagedPartial: String = ""
     ) {
         let snapshot = settings()
         state = .recognizing
@@ -290,13 +297,17 @@ public final class VoiceSession: ObservableObject {
                 if let streamed = await self.finishLiveStream(liveStream, audio: audio, sent: streamSent) {
                     text = streamed
                 } else if !Task.isCancelled {
-                    // Seamless fallback to full saved recording so no audio is ever lost.
-                    text = await self.transcribe(recording: audio, settings: snapshot)
+                    // Seamless fallback to full saved recording so trailing audio is never
+                    // silently truncated; salvage partial text only if batch also fails.
+                    let fallbackSalvage = [liveStream.latestPartial, salvagedPartial]
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .first { !$0.isEmpty } ?? ""
+                    text = await self.transcribe(recording: audio, settings: snapshot, salvageOnFailure: fallbackSalvage)
                 } else {
                     text = nil
                 }
             } else {
-                text = await self.transcribe(recording: audio, settings: snapshot)
+                text = await self.transcribe(recording: audio, settings: snapshot, salvageOnFailure: salvagedPartial)
             }
             guard let text, !Task.isCancelled else { return }
             self.speech = text
@@ -550,12 +561,15 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
-    private func transcribe(recording: Recording, settings: AppSettings) async -> String? {
+    private func transcribe(recording: Recording, settings: AppSettings, salvageOnFailure: String = "") async -> String? {
         let language = speechLanguage(for: settings)
         let engine = env.speech(settings, env.keys)
         do {
             return try await engine.transcribe(SpeechInput(recording: recording, language: language, terms: settings.activeTerms))
         } catch {
+            if !Task.isCancelled, !salvageOnFailure.isEmpty {
+                return salvageOnFailure
+            }
             finish(problem: Self.problem(speech: error))
             return nil
         }

@@ -203,7 +203,7 @@ func TestStreamingASRCancelClosesStreamWithoutLeak(t *testing.T) {
 	}
 }
 
-func TestStreamingASRSalvagesTextWhenFinishFails(t *testing.T) {
+func TestStreamingASRReturnsErrorWhenFinishFailsEvenWithPartial(t *testing.T) {
 	live := newFakeLiveStream()
 	live.failOnFinish = errors.New("tail timeout")
 	var calls Calls
@@ -220,11 +220,11 @@ func TestStreamingASRSalvagesTextWhenFinishFails(t *testing.T) {
 
 	finParams, _ := json.Marshal(StreamFinishRequest{StreamID: startRes.StreamID})
 	finRes, finErr := decodeReply[SpeechResult](t, calls.Call("sv3", MethodStreamFinish, finParams))
-	if finErr != nil {
-		t.Fatalf("expected salvage instead of error, got %+v", finErr)
+	if finErr == nil {
+		t.Fatalf("expected error so batch fallback runs on saved audio, got result %+v", finRes)
 	}
-	if finRes.Text != "partial so far" {
-		t.Fatalf("expected salvaged text, got %q", finRes.Text)
+	if finErr.Code != CodeSpeech {
+		t.Fatalf("expected speech error code, got %+v", finErr)
 	}
 }
 

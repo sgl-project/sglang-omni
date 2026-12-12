@@ -24,6 +24,7 @@ public protocol SpeechEngine: Sendable {
 /// An active live speech recognition stream fed 16 kHz mono Float PCM chunks
 /// while the user speaks, eliminating upload/decode wait after Stop.
 public protocol StreamingSpeechSession: Sendable {
+    var latestPartial: String { get }
     func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void)
     func append(_ samples: ArraySlice<Float>) async throws
     func finish() async throws -> String
@@ -31,6 +32,7 @@ public protocol StreamingSpeechSession: Sendable {
 }
 
 public extension StreamingSpeechSession {
+    var latestPartial: String { "" }
     func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {}
 }
 
@@ -335,6 +337,17 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
     private var cancelled = false
     private var onPartial: (@Sendable (String) -> Void)?
 
+    var latestPartial: String {
+        lock.withLock {
+            var combined = completedParts
+            let trimmed = currentPartial.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                combined.append(trimmed)
+            }
+            return AppleSpeechEngine.joinTranscriptParts(combined, language: language)
+        }
+    }
+
     func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {
         lock.withLock { self.onPartial = onPartial }
     }
@@ -372,7 +385,8 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
                 return samplesInSegment >= maxSegmentSamples
             }
             if needRollover {
-                if let piece = try? await finishCurrentSegment(timeout: .seconds(6)), !piece.isEmpty {
+                let piece = try await finishCurrentSegment(timeout: .seconds(6))
+                if !piece.isEmpty {
                     lock.withLock { completedParts.append(piece) }
                 }
                 let ok: Bool = lock.withLock {
@@ -496,25 +510,21 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
             }
         } else if let error {
             currentDone = true
-            let salvaged = currentPartial
             pending = waiters
             waiters = []
-            if !salvaged.isEmpty {
-                currentFinal = salvaged
-                outcome = .success(salvaged)
-            } else {
-                let nsError = error as NSError
-                let noSpeech = nsError.domain == "kAFAssistantErrorDomain" && [203, 1110].contains(nsError.code)
-                let mapped: Error = noSpeech ? SpeechError.noSpeech : error
-                currentError = mapped
-                outcome = .failure(mapped)
-            }
+            // Propagate errors instead of returning partial text as success so
+            // VoiceSession falls back to batch transcription on the full saved audio.
+            let nsError = error as NSError
+            let noSpeech = nsError.domain == "kAFAssistantErrorDomain" && [203, 1110].contains(nsError.code)
+            let mapped: Error = noSpeech ? SpeechError.noSpeech : error
+            currentError = mapped
+            outcome = .failure(mapped)
         } else {
             currentDone = true
-            let salvaged = currentPartial
             pending = waiters
             waiters = []
-            outcome = salvaged.isEmpty ? .failure(SpeechError.noSpeech) : .success(salvaged)
+            currentError = SpeechError.noSpeech
+            outcome = .failure(SpeechError.noSpeech)
         }
         lock.unlock()
 
@@ -553,9 +563,6 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
                     if let text = currentFinal, !text.isEmpty {
                         return .success(text)
                     }
-                    if !currentPartial.isEmpty {
-                        return .success(currentPartial)
-                    }
                     return .failure(currentError ?? SpeechError.noSpeech)
                 }
                 waiters.append(continuation)
@@ -568,17 +575,17 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
     }
 
     private func resolveOnTimeout() {
+        let localeID = recognizer.locale.identifier
         let (task, pending, outcome): (SFSpeechRecognitionTask?, [CheckedContinuation<String, Error>], Result<String, Error>) = lock.withLock {
             let t = currentTask
             let w = waiters
             waiters = []
             currentDone = true
-            let salvaged = currentPartial
-            if !salvaged.isEmpty {
-                currentFinal = salvaged
-                return (t, w, .success(salvaged))
-            }
-            return (t, w, .failure(SpeechError.noSpeech))
+            // Return an error on timeout instead of accepting a truncated partial,
+            // so VoiceSession transcribes the full saved recording via batch fallback.
+            let timeoutError = SpeechError.unavailable(localeID)
+            currentError = timeoutError
+            return (t, w, .failure(timeoutError))
         }
         task?.cancel()
         for waiter in pending {
@@ -658,6 +665,10 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
     init(core: CoreService, streamID: String) {
         self.core = core
         self.streamID = streamID
+    }
+
+    var latestPartial: String {
+        lock.withLock { lastPartial }
     }
 
     func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {

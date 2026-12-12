@@ -137,17 +137,6 @@ func (a *activeStream) latestPartial() string {
 	return cmp.Or(a.partial, a.piece)
 }
 
-func (a *activeStream) salvagedText() string {
-	if s, ok := a.stream.(asr.Salvager); ok {
-		if text := strings.TrimSpace(s.Salvage()); text != "" {
-			return text
-		}
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return strings.TrimSpace(cmp.Or(a.piece, a.partial))
-}
-
 var nextStreamSeq atomic.Uint64
 
 func (c *Calls) httpClient() *http.Client {
@@ -289,6 +278,15 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 	finalErr := as.finalErr
 	as.mu.Unlock()
 
+	// Do not return partial text as success when the stream errored or ended
+	// without a final result: iOS keeps the full recording on disk and falls
+	// back to batch transcription so trailing words are not silently truncated.
+	if finalErr != nil {
+		return SpeechResult{}, speechError{finalErr}
+	}
+	if finishErr != nil {
+		return SpeechResult{}, speechError{finishErr}
+	}
 	if hasFinal && strings.TrimSpace(finalRes.Text) != "" {
 		return SpeechResult{
 			Text:          strings.TrimSpace(finalRes.Text),
@@ -296,18 +294,6 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 			Model:         finalRes.Model,
 			LatencyMillis: time.Since(start).Milliseconds(),
 		}, nil
-	}
-	if salvaged := as.salvagedText(); salvaged != "" {
-		return SpeechResult{
-			Text:          salvaged,
-			LatencyMillis: time.Since(start).Milliseconds(),
-		}, nil
-	}
-	if finalErr != nil {
-		return SpeechResult{}, speechError{finalErr}
-	}
-	if finishErr != nil {
-		return SpeechResult{}, speechError{finishErr}
 	}
 	return SpeechResult{}, ErrNoText
 }
