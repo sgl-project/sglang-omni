@@ -12,21 +12,6 @@
         "english": "General language menu bar login"
       },
       {
-        "id": "transcribe",
-        "title": "Transcribe",
-        "english": "Transcribe dictation clean-up shortcut"
-      },
-      {
-        "id": "translate",
-        "title": "Translate",
-        "english": "Translate target language shortcut"
-      },
-      {
-        "id": "rewrite",
-        "title": "Rewrite",
-        "english": "Rewrite answer shortcut"
-      },
-      {
         "id": "models",
         "title": "Speech models",
         "english": "Speech models download delete install recognition"
@@ -47,11 +32,6 @@
         "english": "Audio microphone input device sounds silence"
       },
       {
-        "id": "overlay",
-        "title": "Overlay style",
-        "english": "Overlay style position opacity corners recording pill"
-      },
-      {
         "id": "shortcuts",
         "title": "Shortcuts",
         "english": "Shortcuts hotkeys keys fn"
@@ -59,7 +39,7 @@
       {
         "id": "appearance",
         "title": "Appearance",
-        "english": "Appearance theme color palette transparency size sidebar"
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
       },
       {
         "id": "privacy",
@@ -105,6 +85,767 @@
             "focused": false
           },
           "problems": null
+        }
+      ],
+      "tuning": [
+        {
+          "title": "Speech pieces",
+          "note": "While you speak, a long recording is recognised piece by piece, so less is left after you stop. A meeting's last pass is cut into the same pieces. Speech models on this Mac only.",
+          "rows": [
+            {
+              "key": "asr.after",
+              "title": "Split recordings longer than",
+              "help": "Shorter recordings are recognised in one go after you stop.",
+              "kind": "number",
+              "value": 60,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 60 s",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "More recordings are recognised whole, with full context; after a long one you wait longer."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Less wait after a long recording; each piece sees less of what follows."
+                }
+              ]
+            },
+            {
+              "key": "asr.min",
+              "title": "Shortest piece",
+              "help": "Voxt looks for a pause to cut at only after this.",
+              "kind": "number",
+              "value": 20,
+              "lo": 5,
+              "hi": 300,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 20 s",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Longer pieces, with more context."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Shorter pieces, with less context."
+                }
+              ]
+            },
+            {
+              "key": "asr.max",
+              "title": "Longest piece",
+              "help": "With no pause by then, the piece is cut at its quietest moment. Must be longer than the shortest piece.",
+              "kind": "number",
+              "value": 45,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 45 s",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Longer pieces; up to this much is left to recognise after you stop."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Less left after you stop; more cuts land mid-sentence."
+                }
+              ]
+            },
+            {
+              "key": "asr.pause",
+              "title": "Shortest pause to cut at",
+              "help": "A piece ends only at a silence at least this long.",
+              "kind": "number",
+              "value": 300,
+              "lo": 100,
+              "hi": 3000,
+              "step": 50,
+              "unit": "ms",
+              "default": "Default: 300 ms",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Cuts land between sentences more often; more pieces run to the longest length."
+                },
+                {
+                  "label": "Lower",
+                  "text": "A short breath can end a piece, so a cut may land mid-sentence."
+                }
+              ]
+            },
+            {
+              "key": "asr.earlyAfter",
+              "title": "Split recordings longer than (Fastest)",
+              "help": "The same, when Transcribe uses Fastest and cleans up pieces while you speak.",
+              "kind": "number",
+              "value": 20,
+              "lo": 5,
+              "hi": 600,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 20 s",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Fewer recordings are cleaned up while you speak; more is left after you stop."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Shorter recordings are cleaned up while you speak too."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "asr.earlyMin",
+              "title": "Shortest piece (Fastest)",
+              "help": "The shortest piece when pieces are cleaned up while you speak.",
+              "kind": "number",
+              "value": 10,
+              "lo": 5,
+              "hi": 300,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 10 s",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Better clean-up: in the evaluation, 30 s pieces lost about 2 points."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Pieces reach the language model sooner; in the evaluation, 6 s pieces lost over 10 points."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "asr.earlyMax",
+              "title": "Longest piece (Fastest)",
+              "help": "Must be longer than the shortest piece.",
+              "kind": "number",
+              "value": 25,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 25 s",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Longer pieces; more is left after you stop."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Less left after you stop; more cuts land mid-sentence."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            }
+          ],
+          "picture": [
+            {
+              "label": "Usual",
+              "blocks": [
+                {
+                  "from": 0,
+                  "size": 0.18055555555555555
+                },
+                {
+                  "from": 0.18055555555555555,
+                  "size": 0.18055555555555555
+                },
+                {
+                  "from": 0.3611111111111111,
+                  "size": 0.18055555555555555
+                },
+                {
+                  "from": 0.5416666666666666,
+                  "size": 0.18055555555555555
+                },
+                {
+                  "from": 0.7222222222222222,
+                  "size": 0.18055555555555555
+                },
+                {
+                  "from": 0.9027777777777778,
+                  "size": 0.09722222222222221,
+                  "dark": true
+                }
+              ],
+              "mark": 0.3333333333333333,
+              "note": "A 3-minute recording: 5 pieces while you speak, 18 s left after you stop."
+            },
+            {
+              "label": "Fastest",
+              "blocks": [
+                {
+                  "from": 0,
+                  "size": 0.09722222222222222
+                },
+                {
+                  "from": 0.09722222222222222,
+                  "size": 0.09722222222222222
+                },
+                {
+                  "from": 0.19444444444444445,
+                  "size": 0.09722222222222222
+                },
+                {
+                  "from": 0.2916666666666667,
+                  "size": 0.09722222222222222
+                },
+                {
+                  "from": 0.3888888888888889,
+                  "size": 0.09722222222222222
+                },
+                {
+                  "from": 0.4861111111111111,
+                  "size": 0.09722222222222222
+                },
+                {
+                  "from": 0.5833333333333334,
+                  "size": 0.09722222222222222
+                },
+                {
+                  "from": 0.6805555555555556,
+                  "size": 0.09722222222222222
+                },
+                {
+                  "from": 0.7777777777777778,
+                  "size": 0.09722222222222222
+                },
+                {
+                  "from": 0.875,
+                  "size": 0.125,
+                  "dark": true
+                }
+              ],
+              "mark": 0.1111111111111111,
+              "note": "A 3-minute recording: 9 pieces while you speak, 23 s left after you stop."
+            }
+          ]
+        },
+        {
+          "title": "Dictation clean-up",
+          "note": "How Transcribe splits a text for the language model, and when it asks. Pick when to clean up on the Transcribe page. After you stop, you mostly wait for the model to write its answer (decode); reading the input (prefill) takes a few percent of that.",
+          "rows": [
+            {
+              "key": "clean.partWords",
+              "title": "Part size for a long text",
+              "help": "A long text, and a meeting's transcript for its correction, is cleaned up in parts of at most this size.",
+              "kind": "number",
+              "value": 300,
+              "lo": 50,
+              "hi": 5000,
+              "step": 50,
+              "unit": "words",
+              "default": "Default: 300 words",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Fewer seams between parts; each part takes longer on a slow model."
+                },
+                {
+                  "label": "Lower",
+                  "text": "More parts, each done sooner; sentences may not join up at the seams."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "clean.together",
+              "title": "Parts sent at once",
+              "help": "For a remote language model: how many parts of a long text, or of a meeting's correction and summary, go out together.",
+              "kind": "number",
+              "value": 4,
+              "lo": 1,
+              "hi": 16,
+              "step": 1,
+              "default": "Default: 4 ",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "A long text and a meeting's summary finish sooner; a service with a rate limit refuses more requests."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Fewer refused requests; a long text and a meeting's summary take longer."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "clean.earlyAfter",
+              "title": "Clean up piece by piece past (Fastest)",
+              "help": "With Fastest, a recording longer than this is cleaned up piece by piece while you speak.",
+              "kind": "number",
+              "value": 45,
+              "lo": 10,
+              "hi": 600,
+              "step": 5,
+              "unit": "s",
+              "default": "Default: 45 s",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Fewer recordings are cleaned up piece by piece; more is left after you stop."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Shorter recordings are cleaned up piece by piece too: less wait, more requests."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "clean.separate",
+              "title": "Clean up each piece on its own",
+              "help": "How the pieces cleaned up while you speak go to the language model. A meeting's pieces always go each on its own.",
+              "kind": "switch",
+              "default": "Default: off",
+              "effects": [
+                {
+                  "label": "Turned on",
+                  "text": "Each request carries its own piece only: fewer tokens, but a correction that refers to an earlier piece is missed."
+                },
+                {
+                  "label": "Turned off",
+                  "text": "The pieces go as turns of one conversation, so each request also reads up to 24 earlier pieces: about 12 times the input for a 5-minute recording."
+                }
+              ],
+              "stage": "Affects reading the input (prefill)"
+            },
+            {
+              "key": "clean.carry",
+              "title": "Move a cut sentence to the next piece",
+              "help": "When a piece ends mid-sentence, that sentence waits and is cleaned up with the next piece.",
+              "kind": "switch",
+              "default": "Default: off",
+              "effects": [
+                {
+                  "label": "Turned on",
+                  "text": "In the evaluation, 5-minute recordings scored about 5 points higher; the last sentence waits for the next piece."
+                },
+                {
+                  "label": "Turned off",
+                  "text": "A sentence cut between two pieces is cleaned up in two halves."
+                }
+              ]
+            },
+            {
+              "key": "clean.block",
+              "title": "Block size (Balanced)",
+              "help": "With Balanced, finished sentences go out in blocks of at most this size.",
+              "kind": "number",
+              "value": 300,
+              "lo": 50,
+              "hi": 3000,
+              "step": 50,
+              "unit": "characters",
+              "default": "Default: 300 characters",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Fewer requests with more context; more is left after you stop."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Less left after you stop; in the evaluation, very small blocks lost quality and some models wrote nonsense."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "clean.context",
+              "title": "Earlier text sent with a block (Balanced)",
+              "help": "The cleaned text just before a block goes with it, so that sentences join up.",
+              "kind": "number",
+              "value": 300,
+              "lo": 50,
+              "hi": 3000,
+              "step": 50,
+              "unit": "characters",
+              "default": "Default: 300 characters",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Sentences join up better; each request reads more."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Less to read; a block may not join up with the text before it."
+                }
+              ],
+              "stage": "Affects reading the input (prefill)"
+            },
+            {
+              "key": "clean.headPause",
+              "title": "Pause before sending (Fastest)",
+              "help": "With Fastest, after this much silence the whole text so far is sent.",
+              "kind": "number",
+              "value": 500,
+              "lo": 100,
+              "hi": 5000,
+              "step": 100,
+              "unit": "ms",
+              "default": "Default: 500 ms",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Fewer requests; the result is less often ready the moment you stop."
+                },
+                {
+                  "label": "Lower",
+                  "text": "More requests; the result is more often ready the moment you stop."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "clean.headAsks",
+              "title": "Most sends per recording (Fastest)",
+              "help": "The most whole-text requests one recording sends before you stop.",
+              "kind": "number",
+              "value": 20,
+              "lo": 1,
+              "hi": 200,
+              "step": 1,
+              "default": "Default: 20 ",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "A long recording keeps sending: more requests and tokens."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Fewer requests; late in a long recording, nothing is sent ahead."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "clean.headKeep",
+              "title": "Requests kept running (Fastest)",
+              "help": "How many of the latest whole-text requests keep running; older ones are stopped.",
+              "kind": "number",
+              "value": 3,
+              "lo": 1,
+              "hi": 10,
+              "step": 1,
+              "default": "Default: 3 ",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "More requests run at the same time."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Fewer requests at the same time; an older request is stopped sooner."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "clean.terms",
+              "title": "Largest dictionary for cleaning up while you speak",
+              "help": "With more terms than this in the dictionary, the clean-up waits until you stop.",
+              "kind": "number",
+              "value": 30,
+              "hi": 1000,
+              "step": 10,
+              "default": "Default: 30 ",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "A larger dictionary still cleans up while you speak; each request carries the whole dictionary."
+                },
+                {
+                  "label": "Lower",
+                  "text": "With a large dictionary, the clean-up waits until you stop, so you wait longer."
+                }
+              ],
+              "stage": "Affects reading the input (prefill)"
+            },
+            {
+              "key": "clean.local",
+              "title": "Clean up while you speak with a model on this Mac",
+              "help": "Whether a language model on this Mac cleans up while you speak.",
+              "kind": "switch",
+              "default": "Default: off",
+              "effects": [
+                {
+                  "label": "Turned on",
+                  "text": "Less left after you stop; the language model shares the GPU with the speech model, which can slow both down."
+                },
+                {
+                  "label": "Turned off",
+                  "text": "With a model on this Mac, the clean-up waits until you stop."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            }
+          ],
+          "picture": [
+            {
+              "label": "Clean-up of a long text",
+              "blocks": [
+                {
+                  "from": 0,
+                  "size": 1,
+                  "dark": true
+                },
+                {
+                  "from": 0,
+                  "size": 1,
+                  "lane": 1,
+                  "dark": true
+                },
+                {
+                  "from": 0,
+                  "size": 1,
+                  "lane": 2,
+                  "dark": true
+                },
+                {
+                  "from": 0,
+                  "size": 1,
+                  "lane": 3,
+                  "dark": true
+                }
+              ],
+              "lanes": 4,
+              "note": "1000 words: 4 parts, 4 at a time. Rounds: 1."
+            },
+            {
+              "label": "Pieces while you speak",
+              "blocks": [
+                {
+                  "from": 0,
+                  "size": 0.2,
+                  "height": 0.2
+                },
+                {
+                  "from": 0.2,
+                  "size": 0.2,
+                  "height": 0.4
+                },
+                {
+                  "from": 0.4,
+                  "size": 0.2,
+                  "height": 0.6
+                },
+                {
+                  "from": 0.6,
+                  "size": 0.2,
+                  "height": 0.8
+                },
+                {
+                  "from": 0.8,
+                  "size": 0.2,
+                  "height": 1
+                }
+              ],
+              "note": "Each request reads every piece before its own."
+            }
+          ]
+        },
+        {
+          "title": "Meetings",
+          "note": "How a meeting is recognised, corrected and summarised. A meeting runs as a long dictation: while it records, its pieces are recognised, corrected and summarised. Its correction is cut into parts and asked as a dictation's clean-up is, by the Dictation clean-up rows.",
+          "rows": [
+            {
+              "key": "meeting.thinking",
+              "title": "Thinking for the correction",
+              "help": "How much the model thinks before it corrects. A model without thinking ignores this.",
+              "kind": "select",
+              "choice": "Low",
+              "options": [
+                "Low",
+                "None",
+                "Medium",
+                "High"
+              ],
+              "default": "Default: Low",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "More careful corrections, slower and costlier."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Faster and cheaper corrections."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "meeting.window",
+              "title": "Summary chunk size",
+              "help": "The summary reads the whole meeting in one request. Only when the model cannot take it all, the transcript is summarised in chunks of this size, each on its own, then joined.",
+              "kind": "number",
+              "value": 3000,
+              "lo": 500,
+              "hi": 50000,
+              "step": 250,
+              "unit": "words",
+              "default": "Default: 3000 words",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Fewer chunks when the meeting does not fit: the summary sees more at once."
+                },
+                {
+                  "label": "Lower",
+                  "text": "More chunks and requests when the meeting does not fit; points far apart meet only in the joining step."
+                }
+              ],
+              "stage": "Affects reading the input (prefill)"
+            },
+            {
+              "key": "meeting.summaryChars",
+              "title": "Summary length",
+              "help": "The most characters the summary's text may have. 0: 1,200 for every 20 minutes of the meeting, from 1,200 to 3,600. The model often writes about half the limit.",
+              "kind": "number",
+              "hi": 20000,
+              "step": 100,
+              "unit": "characters",
+              "default": "Default: 0 characters",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "A longer summary with more details; it takes longer to write after the meeting ends."
+                },
+                {
+                  "label": "Lower",
+                  "text": "A shorter summary, written sooner; details are left out."
+                }
+              ],
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "meeting.summaryWindows",
+              "title": "Summarise in chunks",
+              "help": "Summarise the meeting chunk by chunk (Summary chunk size), then join the chunks' summaries, even when the model can take the whole meeting.",
+              "kind": "switch",
+              "default": "Default: off",
+              "effects": [
+                {
+                  "label": "Turned on",
+                  "text": "The chunks are summarised at the same time; joining them takes another request, and points far apart meet only there."
+                },
+                {
+                  "label": "Turned off",
+                  "text": "The whole meeting is summarised in one request."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            },
+            {
+              "key": "meeting.summaryLive",
+              "title": "Summary while recording",
+              "help": "While the meeting records, each part (Minutes per part while recording) goes to the language model once it is corrected. Warm up: the meeting so far, for one token, so that the service has it read when the meeting ends. Notes: each part is summarised as a turn of one conversation, and after the end one more turn writes the whole summary. Summarise each part: the same turns, and after the end only the last part is summarised; the summary is the parts in order.",
+              "kind": "select",
+              "choice": "Off",
+              "options": [
+                "Off",
+                "Warm up the cache",
+                "Notes, then the whole summary",
+                "Summarise each part"
+              ],
+              "default": "Default: Off",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Less to read, and with Summarise each part less to write, after the meeting ends; requests run while you record."
+                },
+                {
+                  "label": "Lower",
+                  "text": "The summary reads the whole meeting after it ends."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            },
+            {
+              "key": "meeting.summaryLiveMin",
+              "title": "Minutes per part while recording",
+              "help": "How much of the meeting each request carries with Summary while recording.",
+              "kind": "number",
+              "value": 10,
+              "lo": 2,
+              "hi": 60,
+              "step": 1,
+              "unit": "min",
+              "default": "Default: 10 min",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Fewer requests while you record; more is left for after the meeting ends."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Less is left for after the meeting ends; more requests, and the summary comes in smaller pieces."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            },
+            {
+              "key": "meeting.afterStop",
+              "title": "Work only after the meeting ends",
+              "help": "Off: a meeting is recognised, corrected and summarised in pieces while it records, as a long dictation is. On: all of it waits until the meeting ends.",
+              "kind": "switch",
+              "default": "Default: off",
+              "effects": [
+                {
+                  "label": "Turned on",
+                  "text": "Nothing is sent while you record; the meeting takes longer to finish after it ends."
+                },
+                {
+                  "label": "Turned off",
+                  "text": "Less is left when the meeting ends; requests run while you record."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            },
+            {
+              "key": "meeting.local",
+              "title": "Correct during the final pass with a model on this Mac",
+              "help": "Whether a language model on this Mac corrects while recognition finishes.",
+              "kind": "switch",
+              "default": "Default: off",
+              "effects": [
+                {
+                  "label": "Turned on",
+                  "text": "The meeting is done sooner; the correction shares the GPU with recognition."
+                },
+                {
+                  "label": "Turned off",
+                  "text": "The correction waits until recognition ends."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            }
+          ],
+          "picture": [
+            {
+              "label": "Summary",
+              "blocks": [
+                {
+                  "from": 0,
+                  "size": 1,
+                  "dark": true
+                }
+              ],
+              "note": "The summary is written in one request; a model that cannot take the whole meeting gets it in 4 windows, then joined."
+            }
+          ]
         }
       ]
     }

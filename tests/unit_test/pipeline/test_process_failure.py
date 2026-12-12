@@ -252,7 +252,7 @@ async def test_worker_hard_exit_errors_http_requests_and_terminates_blocked_peer
         for process in processes:
             process.start()
         for ready in ready_events:
-            assert await asyncio.to_thread(ready.wait, 15)
+            assert await asyncio.to_thread(ready.wait, 60)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:

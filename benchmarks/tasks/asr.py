@@ -2,13 +2,14 @@
 """Shared ASR task layer: transcription, WER scoring, and ASR speed assembly.
 
 Owns the ASR/WER primitives shared by the standalone ASR benchmark
-(benchmarks/eval/benchmark_asr_seedtts.py), the ASR CI gate
+(benchmarks/benchmarker/run.py), the ASR CI gate
 (tests/test_model/test_asr_ci_seedtts.py), the TTS WER stage
 (benchmarks.tasks.tts.run_seedtts_transcribe), and the talker WER paths.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import concurrent.futures
 import functools
@@ -19,6 +20,7 @@ import os
 import string
 import time
 import wave
+from dataclasses import dataclass
 
 import aiohttp
 import requests
@@ -26,7 +28,11 @@ import torch
 import torchaudio
 from jiwer import process_words
 
-from benchmarks.benchmarker.data import RequestResult
+from benchmarks.benchmarker.data import (
+    RequestResult,
+    finish_reason_from_server,
+    is_capacity_rejection,
+)
 from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig, SendFn
 from benchmarks.benchmarker.utils import get_wav_duration
 from benchmarks.dataset.seedtts import SampleInput
@@ -59,6 +65,24 @@ ASR_WARMUP_MULTIPLIER = 2
 # note (wilsonzheng0327): languages written without spaces between words are scored per character.
 CHARACTER_ERROR_LANGUAGES = frozenset({"zh", "ja", "yue"})
 ASR_LANGUAGES = ("en", *sorted(CHARACTER_ERROR_LANGUAGES))
+
+
+@dataclass(kw_only=True)
+class AsrOptions:
+    """The run options only the ASR benchmarks take."""
+
+    fallback_percentage: int = 0
+
+
+def add_asr_arguments(group: argparse._ArgumentGroup) -> None:
+    group.add_argument(
+        "--fallback-percentage",
+        type=int,
+        choices=range(0, 101),
+        default=0,
+        metavar="0-100",
+        help="Share of clips sent with repetition_penalty=1.2. Whether they decode plainly depends on the server: a draft that applies the penalty keeps them.",
+    )
 
 
 @functools.lru_cache(maxsize=1)
@@ -366,8 +390,11 @@ def make_asr_send_fn(
         start_time = time.perf_counter()
         try:
             async with session.post(api_url, data=form, headers=headers) as response:
+                result.http_status = response.status
                 if response.status != 200:
-                    result.error = f"HTTP {response.status}: {await response.text()}"
+                    body = await response.text()
+                    result.is_rejected = is_capacity_rejection(response.status, body)
+                    result.error = f"HTTP {response.status}: {body}"
                 elif stream:
                     result.text = await _consume_transcription_stream(
                         response, result, start_time
@@ -381,6 +408,10 @@ def make_asr_send_fn(
                         raise ValueError("Missing or invalid transcription text")
                     else:
                         result.text = payload["text"]
+                        # note (wilsonzheng0327): the endpoint reports only a token-cap stop and leaves a normal stop off the reply.
+                        result.finish_reason = finish_reason_from_server(
+                            payload.get("finish_reason")
+                        )
                         result.is_success = True
         except (
             aiohttp.ClientError,
@@ -425,6 +456,7 @@ async def _consume_transcription_stream(
             last_delta_t = now
         elif event_type == "transcript.text.done":
             final_text = event.get("text")
+            result.finish_reason = finish_reason_from_server(event.get("finish_reason"))
         elif event_type == "error":
             raise ValueError("Stream error event: {}".format(event.get("error")))
     if not isinstance(final_text, str):

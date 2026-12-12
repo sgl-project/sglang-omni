@@ -1,9 +1,12 @@
 package meeting
 
-// The mic track's correction hides under the system track's final pass
-// (behavior.md: the transcript's correction). Once the first track's
-// final segments exist, their correction batches start while the next
-// track still transcribes; one request is in flight at a time, and the
+// The correction hides under the recording and the final pass
+// (behavior.md: the transcript's correction). While the meeting records,
+// each piece's lines are corrected as it comes, as the next turn of one
+// conversation, the way a dictation's pieces are cleaned up; once the first
+// track's final segments exist, their correction batches start while the
+// next track still transcribes; as many requests are in flight as the
+// correction itself asks at once (corrector.at), and the
 // correction that follows reuses the results by line text. Echo dropping
 // only removes whole mic lines, never rewrites them, so a surviving
 // line's speculative correction stays valid and a dropped line's one is
@@ -11,69 +14,169 @@ package meeting
 
 import (
 	"context"
+	"maps"
 	"sync"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// A correctionOverlap is the first track's speculative correction, armed
-// by runFinalize for the meeting whose final pass it overlaps.
+// A correctionOverlap is the meeting's correction asked ahead of the one
+// after the final pass: while it records, of the lines each live piece
+// brings (feed), and during the final pass, of the first track's final
+// segments (speculate). Start arms it when the meeting works while it
+// records, runFinalize otherwise.
 type correctionOverlap struct {
 	meeting string
+	ctx     context.Context
 	cancel  context.CancelFunc
-	reqMu   sync.Mutex // one correction request in flight at a time
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	fixed   map[string]string // recognised line text -> corrected text
+	asked   map[string]bool   // line texts already asked, or being asked
+	tail    chan struct{}     // closed when the last round asked is done: rounds go in the order asked
+	sum     *liveSummary      // the summary asked while it records (summary_live.go), nil for none
 }
 
-// startCorrectOverlap arms the overlap for a meeting's final pass, or
-// returns nil when the correction cannot overlap: no language model, or
-// one served on this Mac (it would share the GPU and memory with
-// recognition, as live polish already avoids, behavior.md 5.31b).
+// startCorrectOverlap arms the overlap for a meeting, or returns nil when
+// the correction cannot overlap: no language model, or one served on this
+// Mac (it would share the GPU and memory with recognition, as live polish
+// already avoids, behavior.md 5.31b).
 func (m *Manager) startCorrectOverlap(id string) *correctionOverlap {
 	if m.cfg.LLM == nil {
 		return nil
 	}
-	if m.cfg.LLMIsLocal != nil && m.cfg.LLMIsLocal(m.cfg.Settings().LLM) {
+	if m.cfg.LLMIsLocal != nil && m.cfg.LLMIsLocal(m.cfg.Settings().LLM) && !m.cfg.tuning().OverlapOnLocalLLM {
 		return nil
 	}
-	return &correctionOverlap{meeting: id, fixed: map[string]string{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	o := &correctionOverlap{meeting: id, ctx: ctx, fixed: map[string]string{},
+		sum: newLiveSummary(m.cfg.tuning(), m.cfg.Settings().Prompt, m.mainLanguage())}
+	o.cancel = func() {
+		cancel()
+		if s := o.takeSummary(); s != nil {
+			s.cancel()
+		}
+	}
+	return o
 }
 
-// speculate corrects the first track's final segments in the background;
-// a failed batch is left out and asked again by the correction after the
-// final pass.
-func (o *correctionOverlap) speculate(ctx context.Context, cfg Config, segs []Segment) {
-	chat, err := cfg.LLM(ctx, cfg.Settings().LLM)
-	if err != nil || chat == nil {
+// takeSummary hands the summary asked while it records to the summary
+// after the end: dropping the overlap no longer cancels it.
+func (o *correctionOverlap) takeSummary() *liveSummary {
+	if o == nil {
+		return nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	s := o.sum
+	o.sum = nil
+	return s
+}
+
+// speculate corrects the first track's final segments in the background,
+// but for the lines already asked while the meeting recorded; a failed
+// batch is left out and asked again by the correction after the final
+// pass.
+func (o *correctionOverlap) speculate(cfg Config, segs []Segment) {
+	o.mu.Lock()
+	rows := make([]store.MeetingSegment, 0, len(segs))
+	for _, s := range segs {
+		if !o.asked[s.Text] {
+			rows = append(rows, store.MeetingSegment{Idx: len(rows), Text: s.Text})
+		}
+	}
+	batches := (&corrector{clean: cfg.clean()}).batches(rows)
+	o.markAsked(batches)
+	o.mu.Unlock()
+	o.ask(cfg, batches)
+}
+
+// feedCorrection corrects the lines of a piece recognised while the
+// meeting records (behavior.md 5.31c).
+func (m *Manager) feedCorrection(id string, segs []Segment) {
+	m.mu.Lock()
+	cfg := m.cfg
+	m.mu.Unlock()
+	o := m.overlapFor(id)
+	if o == nil || len(segs) == 0 {
 		return
 	}
-	var tc TranscriptContext
-	if cfg.Context != nil {
-		tc = cfg.Context(ctx)
-	}
 	rows := make([]store.MeetingSegment, 0, len(segs))
-	for i, s := range segs {
-		rows = append(rows, store.MeetingSegment{Idx: i, Text: s.Text})
+	o.mu.Lock()
+	o.sum.feed(segs)
+	for _, s := range segs {
+		if !o.asked[s.Text] {
+			rows = append(rows, store.MeetingSegment{Idx: len(rows), Text: s.Text})
+		}
 	}
-	style := cfg.Settings().CorrectionStyle
+	batches := (&corrector{clean: cfg.clean()}).batches(rows)
+	o.markAsked(batches)
+	o.mu.Unlock()
+	o.ask(cfg, batches)
+}
+
+// markAsked notes the batches' texts as asked; o.mu is held.
+func (o *correctionOverlap) markAsked(batches [][]store.MeetingSegment) {
+	if o.asked == nil {
+		o.asked = map[string]bool{}
+	}
+	for _, b := range batches {
+		for _, s := range b {
+			o.asked[s.Text] = true
+		}
+	}
+}
+
+// ask corrects the batches in the background, one round after another in
+// the order asked, each as many at once as the correction itself asks
+// (corrector.at).
+func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
+	if len(batches) == 0 {
+		return
+	}
+	ctx := o.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	o.mu.Lock()
+	before, done := o.tail, make(chan struct{})
+	o.tail = done
+	o.mu.Unlock()
 	o.wg.Add(1)
 	go func() {
 		defer o.wg.Done()
-		for _, batch := range correctionBatches(rows) {
-			got, err := o.correctBatch(ctx, chat, tc, style, batch)
-			if err != nil {
-				continue
+		defer close(done)
+		if before != nil {
+			select {
+			case <-before:
+			case <-ctx.Done():
+				return
 			}
+		}
+		chat, err := cfg.LLM(ctx, cfg.Settings().LLM)
+		if err != nil || chat == nil {
+			return
+		}
+		var tc TranscriptContext
+		if cfg.Context != nil {
+			tc = cfg.Context(ctx)
+		}
+		c := &corrector{chat: chat, tc: tc, style: cfg.Settings().CorrectionStyle, tuning: cfg.tuning(), clean: cfg.clean(), together: cfg.together(), log: cfg.Log, now: cfg.clock()}
+		llm.Together(len(batches), c.at(), func(i int) {
+			got, err := c.batch(ctx, batches[i])
 			o.mu.Lock()
-			for _, s := range batch {
-				if t, ok := got[s.Idx]; ok {
+			defer o.mu.Unlock()
+			for _, s := range batches[i] {
+				if t, ok := got[s.Idx]; ok && err == nil {
 					o.fixed[s.Text] = t
 				}
 			}
-			o.mu.Unlock()
-		}
+		})
+		o.mu.Lock()
+		sum, fixed := o.sum, maps.Clone(o.fixed)
+		o.mu.Unlock()
+		sum.advance(chat, fixed) // the parts this round's lines complete
 	}()
 }
 
@@ -84,15 +187,4 @@ func (o *correctionOverlap) take() map[string]string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.fixed
-}
-
-// correctBatch runs one batch under the single-flight lock; a nil
-// overlap means no other correction can be running.
-func (o *correctionOverlap) correctBatch(ctx context.Context, chat SummaryChat, tc TranscriptContext, style string, batch []store.MeetingSegment) (map[int]string, error) {
-	if o == nil {
-		return correctBatch(ctx, chat, tc, style, batch)
-	}
-	o.reqMu.Lock()
-	defer o.reqMu.Unlock()
-	return correctBatch(ctx, chat, tc, style, batch)
 }

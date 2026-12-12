@@ -31,9 +31,7 @@ struct DecodeTiming {
   int64_t transcribe_started_at_ms = 0;
   int64_t transcribe_at_ms = 0;
   int64_t publish_at_ms = 0;
-  int verify_round_count = 0;
-  int proposed_draft_token_count = 0;
-  int accepted_draft_token_count = 0;
+  omni_common::DraftStatistics draft_statistics;
 };
 
 namespace {
@@ -76,9 +74,11 @@ nlohmann::ordered_json DecodeTimingJson(const DecodeTiming &timing) {
           {"transcribe_at_ms", timing.transcribe_at_ms},
           {"publish_at_ms", timing.publish_at_ms},
           {"min_preview_samples", kMinPreviewSamples},
-          {"verify_round_count", timing.verify_round_count},
-          {"proposed_draft_token_count", timing.proposed_draft_token_count},
-          {"accepted_draft_token_count", timing.accepted_draft_token_count}};
+          {"verify_round_count", timing.draft_statistics.verify_round_count},
+          {"proposed_draft_token_count",
+           timing.draft_statistics.proposed_token_count},
+          {"accepted_draft_token_count",
+           timing.draft_statistics.accepted_token_count}};
 }
 
 } // namespace
@@ -375,9 +375,7 @@ void MossRealtimeSession::PublishWithTiming(const Decode &decode,
                                             const TranscriptionResult &result,
                                             DecodeTiming &timing) {
   timing.transcribe_at_ms = NowSteadyClockMilliseconds();
-  timing.verify_round_count = result.verify_round_count;
-  timing.proposed_draft_token_count = result.proposed_draft_token_count;
-  timing.accepted_draft_token_count = result.accepted_draft_token_count;
+  timing.draft_statistics = result.draft_statistics;
   Publish(decode, result);
   timing.publish_at_ms = NowSteadyClockMilliseconds();
   std::cerr << DecodeTimingJson(timing).dump() << "\n";

@@ -3,8 +3,8 @@
 This guide uses [Qwen3-ASR](../cookbook/qwen3_asr.md) as the example. The same
 `/v1/audio/transcriptions` endpoint also serves Whisper ASR, Fun-ASR-Nano,
 ARK-ASR-3B, Nemotron 3.5 ASR, Nemotron Transcribe, MOSS-Transcribe-Diarize,
-and Ming-3.0-ASR. Every ASR pipeline accepts one uploaded audio file per
-request and returns text.
+Ming-3.0-ASR, and Cohere Transcribe 2 Nano. Every ASR pipeline accepts one
+uploaded audio file per request and returns text.
 
 Speech translation is a separate route. `/v1/audio/translations` is served only
 by pipelines that declare audio-translation capability: Whisper ASR translates
@@ -44,6 +44,7 @@ packages a pipeline imports beyond the base installation.
 | [Nemotron Transcribe](../cookbook/nemotron_transcribe.md) | `--model-path` only | Whole-file transcription up to one hour as one decoder request; no realtime, timestamps, or translation; validated on one H100 80 GB |
 | [MOSS-Transcribe-Diarize](../cookbook/moss_transcribe_diarize.md) | `--model-path` only | Multi-speaker transcription, diarization and timestamps in one pass; up to ~90 minutes; `verbose_json` speaker segments and `srt`/`vtt` from real timestamps |
 | [Whisper ASR](../cookbook/whisper_asr.md) | `--model-path` only | Experimental transcription and speech-to-English translation; `srt` and `vtt` subtitles with model-derived timestamps |
+| [Cohere Transcribe 2 Nano](../cookbook/cohere_asr_v2.md) | `--model-path` only | Verbatim transcription in 14 languages with language detection; splits uploads longer than 30 s; `srt` and `vtt` rejected |
 
 ## Launch the Server
 
@@ -229,6 +230,7 @@ spoken language before transcribing. Set an explicit value when the language is
 known, or when automatic detection is unreliable for short or ambiguous audio.
 The field is model-specific in both its values and its effect: Qwen3-ASR takes
 30 codes and their canonical names, Ming-3.0-ASR takes only `en` and `zh`,
+Cohere Transcribe 2 Nano takes its 14 checkpoint languages,
 Fun-ASR-Nano uses it to select the output language, ARK-ASR records it without
 changing its fixed prompt, Nemotron 3.5 ASR takes `auto` or a checkpoint locale,
 and Nemotron Transcribe exposes no language field at all. Unsupported values
@@ -279,15 +281,15 @@ applies to transcription only.
 ## Benchmarking
 
 The shared ASR benchmark sweeps concurrency on SeedTTS reference audio through
-`/v1/audio/transcriptions`. It defaults to Qwen3-ASR and accepts other
-checkpoints through `--model-path`:
+`/v1/audio/transcriptions`. Without `--model` it requests the first model the
+server lists:
 
 ```bash
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8000 \
-  --model-path Qwen/Qwen3-ASR-1.7B \
-  --concurrencies 1,2,4,8,16,32,64 \
-  --repeats 3 --warmup
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8000 \
+  --model Qwen/Qwen3-ASR-1.7B \
+  --concurrency 1,2,4,8,16,32,64 \
+  --repeats 3 --cache warm
 ```
 
 The report includes RTF (processing time divided by audio duration) and RTFx
