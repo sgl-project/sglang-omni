@@ -114,10 +114,25 @@ jobs:
               - 'docker/xpu.Dockerfile'
               - 'pyproject_xpu.toml'
 
+  secbot-gate:
+    needs: check-changes
+    if: github.event_name == 'pull_request_target' && needs.check-changes.outputs.xpu == 'true'
+    uses: ./.github/workflows/_secbot-gate.yml
+    secrets:
+      CI_GATE_REPO: ${{ secrets.CI_GATE_REPO }}
+      CI_GATE_TOKEN: ${{ secrets.CI_GATE_TOKEN }}
+      CI_GATE_KEY_1: ${{ secrets.CI_GATE_KEY_1 }}
+      CI_GATE_KEY_2: ${{ secrets.CI_GATE_KEY_2 }}
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+      statuses: read
+
   preflight:
     name: xpu-ci-gate
-    needs: check-changes
-    if: needs.check-changes.outputs.xpu == 'true'
+    needs: [check-changes, secbot-gate]
+    if: always() && needs.check-changes.result == 'success' && needs.check-changes.outputs.xpu == 'true' && needs.secbot-gate.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -145,9 +160,12 @@ jobs:
 
       - name: Log PR gate state
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
+        env:
+          LABELS_JSON: ${{ steps.pr.outputs.labels }}
+          PR_DRAFT: ${{ steps.pr.outputs.draft }}
         run: |
-          echo "PR labels: ${{ steps.pr.outputs.labels }}"
-          echo "PR draft: ${{ steps.pr.outputs.draft }}"
+          printf 'PR labels: %s\n' "${LABELS_JSON}"
+          printf 'PR draft: %s\n' "${PR_DRAFT}"
 
       - name: Block draft PR
         if: ${{ steps.pr.outputs.is_selected == 'true' && fromJson(steps.pr.outputs.draft) }}
@@ -177,14 +195,19 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' || steps.plan.outputs.run_intel_xpu == 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CI_APPROVAL_MODE: ${{ vars.CI_APPROVAL_MODE }}
+          SECBOT_VERDICT_STATE: ${{ needs.secbot-gate.outputs.verdict_state }}
+          SECBOT_AUDITED_BASE_SHA: ${{ needs.secbot-gate.outputs.base_sha }}
+          SECBOT_AUDITED_HEAD_SHA: ${{ needs.secbot-gate.outputs.head_sha }}
         run: python .github/scripts/pr_ci_approval.py check-approval --github-output "${GITHUB_OUTPUT}"
 
       - name: Skip unapproved PR
         if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_intel_xpu == 'true' && steps.approval.outputs.approved != 'true' }}
         env:
           HEAD_SHA: ${{ steps.approval.outputs.head_sha }}
+          BLOCK_REASON: ${{ steps.approval.outputs.reason }}
         run: |
-          echo "::error::This PR requires maintainer CI approval (head ${HEAD_SHA}). Comment '/approve-ci ${HEAD_SHA:0:12}' (or '/approve-ci' / '/tag-and-rerun-ci') once to authorize this PR and future commits before running XPU CI."
+          printf '::error::XPU CI approval gate blocked head %s (%s). Comment /approve-ci for initial PR approval, or /approve-ci %s --force to override a sec-bot failure.\n' "${HEAD_SHA}" "${BLOCK_REASON}" "${HEAD_SHA:0:12}"
           exit 1
 
       - name: Check PR lint and mergeability
