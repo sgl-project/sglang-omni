@@ -961,6 +961,8 @@ that happened to contain an older version of the test.
   fake session client, and loading a mixture-of-experts checkpoint into a small
   model with bias-selected experts. Runner tests cover which steps replay the
   decode CUDA graph and how conversations borrow codec streams and prompts.
+  Codec stage tests cover the latent means and frames the split layout's
+  encoder and vocoder stages exchange with the backbone.
   Tests run on CPU without model weights and require SGLang and `haru-speech`,
   but do not start an engine.
 
