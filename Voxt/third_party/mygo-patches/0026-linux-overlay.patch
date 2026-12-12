@@ -1,0 +1,138 @@
+diff --git a/internal/linux/flyout.go b/internal/linux/flyout.go
+index 61d4150..2ecf186 100644
+--- a/internal/linux/flyout.go
++++ b/internal/linux/flyout.go
+@@ -39,6 +39,7 @@ var (
+ 	gtkGrabAdd, gtkGrabRemove     func(w ptr)
+ 	gtkWidgetTranslateCoordinates func(src, dst ptr, x, y int32, dx, dy *int32) bool
+ 	gtkWindowSetAcceptFocus       func(w ptr, v bool)
++	gtkWindowSetFocusOnMap        func(w ptr, v bool)
+ 	gtkWindowSetSkipPagerHint     func(w ptr, v bool)
+
+ 	cbFlyoutPress, cbFlyoutGrabBroken, cbFlyoutUnmap, cbFlyoutPrepare ptr
+@@ -63,6 +64,7 @@ func loadFlyouts() {
+ 		mustBind(t, &gtkGrabRemove, "gtk_grab_remove")
+ 		mustBind(t, &gtkWidgetTranslateCoordinates, "gtk_widget_translate_coordinates")
+ 		mustBind(t, &gtkWindowSetAcceptFocus, "gtk_window_set_accept_focus")
++		mustBind(t, &gtkWindowSetFocusOnMap, "gtk_window_set_focus_on_map")
+ 		mustBind(t, &gtkWindowSetSkipPagerHint, "gtk_window_set_skip_pager_hint")
+ 	})
+ }
+diff --git a/internal/linux/menu.go b/internal/linux/menu.go
+index 520fbf3..f9086b8 100644
+--- a/internal/linux/menu.go
++++ b/internal/linux/menu.go
+@@ -280,7 +280,9 @@ func (b *Backend) SetApplicationMenu(m *platform.Menu) {
+
+ // hasAppMenu tells whether the window shows the application menu in its
+ // menu bar: flyouts and panels show none.
+-func (w *window) hasAppMenu() bool { return w.opts.Flyout == nil && !w.opts.Panel }
++func (w *window) hasAppMenu() bool {
++	return w.opts.Flyout == nil && !w.opts.Panel && !w.opts.SkipApplicationMenu
++}
+
+ func (w *window) SetMenu(m *platform.Menu) {
+ 	w.ownMenu = m != nil
+diff --git a/internal/linux/menu_test.go b/internal/linux/menu_test.go
+new file mode 100644
+index 0000000..4387a7a
+--- /dev/null
++++ b/internal/linux/menu_test.go
+@@ -0,0 +1,20 @@
++//go:build linux && (amd64 || arm64)
++
++package linux
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/internal/platform"
++)
++
++func TestApplicationMenuInheritance(t *testing.T) {
++	w := window{opts: &platform.WindowOptions{}}
++	if !w.hasAppMenu() {
++		t.Fatal("main window should inherit the application menu")
++	}
++	w.opts.SkipApplicationMenu = true
++	if w.hasAppMenu() {
++		t.Fatal("overlay should omit the application menu on creation and update")
++	}
++}
+diff --git a/internal/linux/window.go b/internal/linux/window.go
+index ce946ee..7b066ca 100644
+--- a/internal/linux/window.go
++++ b/internal/linux/window.go
+@@ -620,6 +620,10 @@ func (w *window) Show() {
+ 	}
+ 	if w.layer {
+ 		w.layerKeyboard(true)
++	} else {
++		loadFlyouts()
++		gtkWindowSetAcceptFocus(w.win, true)
++		gtkWindowSetFocusOnMap(w.win, true)
+ 	}
+ 	w.willShow()
+ 	gtkWidgetShow(w.win)
+@@ -633,9 +637,16 @@ func (w *window) ShowInactive() {
+ 	}
+ 	if w.layer {
+ 		w.layerKeyboard(false)
++	} else {
++		loadFlyouts()
++		gtkWindowSetAcceptFocus(w.win, false)
++		gtkWindowSetFocusOnMap(w.win, false)
+ 	}
+ 	w.willShow()
+ 	gtkWidgetShow(w.win)
++	if w.keepAbove {
++		gtkWindowSetKeepAbove(w.win, true)
++	}
+ }
+
+ // willShow makes Bounds report where GTK asks for a window about to show
+@@ -687,6 +698,10 @@ func (w *window) Focus() {
+ 	w.b.dismissFlyouts(w)
+ 	if w.layer {
+ 		w.layerKeyboard(true)
++	} else {
++		loadFlyouts()
++		gtkWindowSetAcceptFocus(w.win, true)
++		gtkWindowSetFocusOnMap(w.win, true)
+ 	}
+ 	w.willShow() // presenting shows a hidden window
+ 	gtkWindowPresent(w.win)
+diff --git a/internal/platform/platform.go b/internal/platform/platform.go
+index 3ae33df..42a629b 100644
+--- a/internal/platform/platform.go
++++ b/internal/platform/platform.go
+@@ -330,6 +330,8 @@ type WindowOptions struct {
+ 	HasShadow      bool
+ 	Frameless      bool
+ 	Transparent    bool
++	// SkipApplicationMenu excludes this window from Linux application menu updates.
++	SkipApplicationMenu bool
+ 	// BackgroundColor is painted before the page renders; nil keeps the
+ 	// platform default.
+ 	BackgroundColor *Color
+diff --git a/window.go b/window.go
+index d1cbcf7..a3099a9 100644
+--- a/window.go
++++ b/window.go
+@@ -135,6 +135,8 @@ type WindowOptions struct {
+ 	// user presses Alt or F10, and hides it again once they leave it
+ 	// (Linux, Windows). Its keyboard shortcuts work all along.
+ 	AutoHideMenuBar bool
++	// SkipApplicationMenu omits the inherited application menu bar on Linux.
++	SkipApplicationMenu bool
+ 	// Transparent makes the window background transparent, so a page with a
+ 	// transparent background shows the desktop through.
+ 	Transparent bool
+@@ -531,6 +533,7 @@ func (w *Window) platformOptions(o *WindowOptions) *platform.WindowOptions {
+ 		Panel:          o.Panel,
+ 	}
+ 	p.HoverWhileInactive = o.HoverWhileInactive
++	p.SkipApplicationMenu = o.SkipApplicationMenu
+ 	if o.Panel {
+ 		p.Minimizable, p.Maximizable, p.Fullscreenable = false, false, false
+ 		p.AlwaysOnTop, p.SkipTaskbar = true, true

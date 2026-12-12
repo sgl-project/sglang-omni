@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync/atomic"
@@ -77,8 +78,9 @@ type shellState struct {
 	// (shellModel).
 	shellViewModel shellViewState
 
-	menuLocale string // locale the native menu was built in
-	hasMenu    bool   // the app runs (not a test): it has a menu bar to build
+	mainMenu   *mygo.Menu // retained until the main window opens and replaced on locale changes
+	menuLocale string     // locale the native menu was built in
+	hasMenu    bool       // the app runs (not a test): it has a menu bar to build
 }
 
 func newShellState() shellState {
@@ -207,7 +209,7 @@ func (a *app) openWindow() {
 	a.buildMenu()
 	hidden := startHidden(mygo.App.WasOpenedAtLogin(), a.prefs.General)
 	a.startOpening(hidden) // opening_controller.go
-	a.win = mygo.NewWindow(mygo.WindowOptions{
+	winOpts := mygo.WindowOptions{
 		Title:          "Voxt",
 		Width:          windowWidth,
 		Height:         windowHeight,
@@ -219,7 +221,19 @@ func (a *app) openWindow() {
 		Transparent:    true,
 		Content:        shellContent(a.view),
 		Hidden:         hidden,
-	})
+	}
+	if runtime.GOOS == "linux" {
+		// Linux GTK3 has no macOS vibrancy; keep an opaque native window and auto-hide
+		// the macOS-style menu bar so no transparent chrome or border halo appears.
+		winOpts.TitleBarStyle = mygo.TitleBarDefault
+		winOpts.TitleBarHeight = 0
+		winOpts.Transparent = false
+		winOpts.AutoHideMenuBar = true
+	}
+	a.win = mygo.NewWindow(winOpts)
+	if runtime.GOOS == "linux" {
+		a.win.SetMenu(a.mainMenu)
+	}
 	a.life = a.win
 	a.maybeOnboard()        // onboarding.go: the setup guide, on the first start
 	a.offerLegacy()         // legacy_import.go: the previous Voxt's data, for who set up without the guide's card

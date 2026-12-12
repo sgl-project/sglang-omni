@@ -135,6 +135,8 @@ type WindowOptions struct {
 	// user presses Alt or F10, and hides it again once they leave it
 	// (Linux, Windows). Its keyboard shortcuts work all along.
 	AutoHideMenuBar bool
+	// SkipApplicationMenu omits the inherited application menu bar on Linux.
+	SkipApplicationMenu bool
 	// Transparent makes the window background transparent, so a page with a
 	// transparent background shows the desktop through.
 	Transparent bool
@@ -531,6 +533,7 @@ func (w *Window) platformOptions(o *WindowOptions) *platform.WindowOptions {
 		Panel:          o.Panel,
 	}
 	p.HoverWhileInactive = o.HoverWhileInactive
+	p.SkipApplicationMenu = o.SkipApplicationMenu
 	if o.Panel {
 		p.Minimizable, p.Maximizable, p.Fullscreenable = false, false, false
 		p.AlwaysOnTop, p.SkipTaskbar = true, true

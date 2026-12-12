@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"reflect"
 	"runtime"
 	"strings"
 	"unicode/utf8"
@@ -59,7 +60,9 @@ func (k Item) with(args ...string) []string {
 
 // security runs /usr/bin/security with args, feeding it stdin; swapped in
 // tests.
-var security = func(stdin string, args ...string) ([]byte, error) {
+var security = defaultSecurity
+
+var defaultSecurity = func(stdin string, args ...string) ([]byte, error) {
 	if runtime.GOOS != "darwin" {
 		return nil, ErrNoKeychain
 	}
@@ -77,6 +80,11 @@ var security = func(stdin string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
+// useLinuxBackend reports whether tests have not swapped security.
+func useLinuxBackend() bool {
+	return reflect.ValueOf(security).Pointer() == reflect.ValueOf(defaultSecurity).Pointer()
+}
+
 // missing reports an error that means the item is not there.
 func missing(err error) bool {
 	return errors.Is(err, ErrNoKeychain) || strings.Contains(err.Error(), "could not be found") || isExit(err, 44)
@@ -84,6 +92,9 @@ func missing(err error) bool {
 
 // Get returns the secret saved, "" when there is none.
 func (k Item) Get() (string, error) {
+	if runtime.GOOS == "linux" && useLinuxBackend() {
+		return linuxGet(k)
+	}
 	out, err := security("", k.with("find-generic-password", "-s", k.Service, "-a", k.Account, "-w")...)
 	if err != nil {
 		if missing(err) {
@@ -109,6 +120,9 @@ func (k Item) Set(value string) error {
 	if label == "" {
 		label = "Voxt " + k.Account
 	}
+	if runtime.GOOS == "linux" && useLinuxBackend() {
+		return linuxSet(k, label, value)
+	}
 	cmd := fmt.Sprintf("add-generic-password -U -s %q -a %q -l %q -w \"%s\"", k.Service, k.Account, label, value)
 	if k.File != "" {
 		cmd += fmt.Sprintf(" %q", k.File)
@@ -119,6 +133,9 @@ func (k Item) Set(value string) error {
 
 // Delete removes the saved secret; none saved is not an error.
 func (k Item) Delete() error {
+	if runtime.GOOS == "linux" && useLinuxBackend() {
+		return linuxDelete(k)
+	}
 	_, err := security("", k.with("delete-generic-password", "-s", k.Service, "-a", k.Account)...)
 	if err != nil && missing(err) {
 		return nil

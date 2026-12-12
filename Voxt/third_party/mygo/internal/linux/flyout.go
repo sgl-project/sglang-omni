@@ -39,6 +39,7 @@ var (
 	gtkGrabAdd, gtkGrabRemove     func(w ptr)
 	gtkWidgetTranslateCoordinates func(src, dst ptr, x, y int32, dx, dy *int32) bool
 	gtkWindowSetAcceptFocus       func(w ptr, v bool)
+	gtkWindowSetFocusOnMap        func(w ptr, v bool)
 	gtkWindowSetSkipPagerHint     func(w ptr, v bool)
 
 	cbFlyoutPress, cbFlyoutGrabBroken, cbFlyoutUnmap, cbFlyoutPrepare ptr
@@ -63,6 +64,7 @@ func loadFlyouts() {
 		mustBind(t, &gtkGrabRemove, "gtk_grab_remove")
 		mustBind(t, &gtkWidgetTranslateCoordinates, "gtk_widget_translate_coordinates")
 		mustBind(t, &gtkWindowSetAcceptFocus, "gtk_window_set_accept_focus")
+		mustBind(t, &gtkWindowSetFocusOnMap, "gtk_window_set_focus_on_map")
 		mustBind(t, &gtkWindowSetSkipPagerHint, "gtk_window_set_skip_pager_hint")
 	})
 }

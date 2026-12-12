@@ -253,6 +253,10 @@ func (a *app) overlaySync() {
 	a.paceDraft()
 	a.refreshSessionOverlay(time.Now())
 	mode := a.overlayModeNow()
+	if a.win != nil && suppressNonInteractiveOverlay() && mode != ovAnswer {
+		syncWaylandStatus(mode)
+		mode = ovHidden
+	}
 	defer a.pillOverlaySync(mode) // the session pill's own window (wall 116)
 	was := a.ov.shown
 	if mode == ovAnswer && a.ov.mode != ovAnswer && a.ov.cardDraggedSet {
@@ -338,7 +342,7 @@ func (a *app) overlaySync() {
 	if !was {
 		showFloating(a.ov.win, frame.X, frame.Y)
 	}
-	a.ov.front.sync(a.ov.win, mode == ovAnswer, !was, a.answer.id, func() cardMay { return a.cardMayTake(a.answer.target.PID) })
+	a.ov.front.sync(a.ov.win, mode == ovAnswer && !preserveOverlayFocus(), !was, a.answer.id, func() cardMay { return a.cardMayTake(a.answer.target.PID) })
 }
 
 func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
