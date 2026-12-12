@@ -859,41 +859,45 @@
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">speech.enable_dit_torch_compile</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
-<td><p>Compile the voice decoder’s flow model with <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> while the server starts; CUDA only</p></td>
+<td><p>Compile the voice decoder’s flow model with <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> while the server starts; CUDA only. About 11% faster steady chunk decode in a fixed-stream replay</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">speech.n_timesteps</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">speech.enable_hift_torch_compile</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Compile the vocoder’s HiFT body with <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code>; CUDA only. The two compile switches can be enabled together; see the note below the table</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">speech.n_timesteps</span></code></p></td>
 <td><p>5</p></td>
 <td><p>Flow-matching steps per audio chunk; fewer steps decode faster at some cost in voice quality</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">speech.enable_chunk_cuda_graph</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">speech.enable_chunk_cuda_graph</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
 <td><p>Replay the voice decoder’s flow from the CUDA graphs described below; <code class="docutils literal notranslate"><span class="pre">false</span></code> decodes every chunk eagerly and skips their capture at startup</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">speech.gather_window_ms</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">speech.gather_window_ms</span></code></p></td>
 <td><p>22.5</p></td>
 <td><p>How long an idle speech stage waits for the other conversations’ next second so it can decode them together; the wait ends once every open conversation has one. <code class="docutils literal notranslate"><span class="pre">0</span></code> decodes what is ready</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">stages.thinker/talker.engine.enable_torch_compile</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">stages.thinker/talker.engine.enable_torch_compile</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>Compiles every decode graph batch size; adds minutes to startup</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">stages.thinker/talker.engine.cuda_graph_backend_prefill</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">stages.thinker/talker.engine.cuda_graph_backend_prefill</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">breakable</span></code> on NVIDIA GPUs, <code class="docutils literal notranslate"><span class="pre">disabled</span></code> on other devices</p></td>
 <td><p>Replays a prefill from the CUDA graphs that the server records at startup. The graphs cover prefills of up to 512 tokens, and a larger prefill runs eagerly. <code class="docutils literal notranslate"><span class="pre">disabled</span></code> runs every prefill eagerly</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sampling</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sampling</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">MiniCPMODuplexSampling</span></code> in <code class="docutils literal notranslate"><span class="pre">sglang_omni/models/minicpm_o/native_config.py</span></code></p></td>
 <td><p>Default sampling when a session does not set its own; <code class="docutils literal notranslate"><span class="pre">--sampling.&lt;field&gt;</span></code> changes one, such as <code class="docutils literal notranslate"><span class="pre">--sampling.temperature</span> <span class="pre">0.5</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">vision</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">vision</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">MiniCPMODuplexVision</span></code> in the same file</p></td>
 <td><p>Camera-frame limits per unit (1 s of audio); <code class="docutils literal notranslate"><span class="pre">--vision.&lt;field&gt;</span></code> changes one, such as <code class="docutils literal notranslate"><span class="pre">--vision.max_frames_per_unit</span> <span class="pre">2</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">window.sliding_window_mode</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">window.sliding_window_mode</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">basic</span></code></p></td>
 <td><p>The checkpoint’s <code class="docutils literal notranslate"><span class="pre">DuplexWindowConfig</span></code> mode: <code class="docutils literal notranslate"><span class="pre">basic</span></code> drops the oldest units of a long conversation; <code class="docutils literal notranslate"><span class="pre">off</span></code> keeps every unit and closes the session when its history fills</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">window.basic_window_high_tokens</span></code> / <code class="docutils literal notranslate"><span class="pre">window.basic_window_low_tokens</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">window.basic_window_high_tokens</span></code> / <code class="docutils literal notranslate"><span class="pre">window.basic_window_low_tokens</span></code></p></td>
 <td><p>8000 / 6000</p></td>
 <td><p>History length that starts a drop, and the length the drop goes down to</p></td>
 </tr>
@@ -901,6 +905,7 @@
 </table>
 </div>
 <p>While the server starts, the speech stage records the voice decoder as CUDA graphs for up to 8 conversations decoded together, or <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> if lower; the graphs hold GPU memory and add to startup time, and a voice whose reference audio is longer than the default voice’s is decoded without them. <code class="docutils literal notranslate"><span class="pre">speech.enable_chunk_cuda_graph:</span> <span class="pre">false</span></code> turns them off.</p>
+<p>The two <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> switches can be enabled together. The compiled DiT blocks feed the streaming chunk shapes to the compiled HiFT body as distinct mel signatures, which exhausts torch’s default dynamo cache limit of 8 and hard-fails the first ragged chunk; the speech stage therefore raises the limit to 64 process-wide for this combination, and a fixed-stream replay of one clip’s codec tokens then decodes about 18% faster than eager <code class="docutils literal notranslate"><span class="pre">float32</span></code>, with the waveform within the vocoder’s run-to-run noise. The single-compile paths never reach the default limit.</p>
 <p>Speech settings also accept dotted CLI flags, such as <code class="docutils literal notranslate"><span class="pre">--speech.dtype</span> <span class="pre">float16</span> <span class="pre">--speech.n_timesteps</span> <span class="pre">10</span></code>. Stage settings use <code class="docutils literal notranslate"><span class="pre">--speech.factory.&lt;field&gt;</span></code> or <code class="docutils literal notranslate"><span class="pre">--speech.process</span></code>. The automatic thinker KV budget follows <code class="docutils literal notranslate"><span class="pre">thinker.engine.dtype</span></code> and <code class="docutils literal notranslate"><span class="pre">thinker.engine.kv_cache_dtype</span></code>; block-quantized KV caches require an explicit <code class="docutils literal notranslate"><span class="pre">thinker.engine.kv_cache_bytes</span></code> budget.</p>
 <p>A session holds at most 8192 tokens of history, which is the model’s trained context length. With the default <code class="docutils literal notranslate"><span class="pre">basic</span></code> window, once the history passes <code class="docutils literal notranslate"><span class="pre">basic_window_high_tokens</span></code> the server drops the oldest one-second units until at most <code class="docutils literal notranslate"><span class="pre">basic_window_low_tokens</span></code> tokens remain, and it drops units early when the next unit would not fit; the system prompt and the reference audio always stay. With <code class="docutils literal notranslate"><span class="pre">--window.sliding_window_mode</span> <span class="pre">off</span></code>, the server sends <code class="docutils literal notranslate"><span class="pre">context_exhausted</span></code> and closes the session when the history fills. A cut moves the retained KV in place, so the window needs the default bf16 or an fp8 KV cache; with an FP4 KV recipe or an HND KV layout, the server refuses to start unless the window is off.</p>
 <p>The voice of one spoken turn keeps up to 4096 tokens of talker history, about two minutes of speech. A longer turn restarts that history from its newest speech, up to half of it, instead of failing the session.</p>
@@ -2261,6 +2266,270 @@ python<span class="w"> </span>-m<span class="w"> </span>benchmarks.duplex.fdb<sp
 </table>
 </div>
 <p>With <code class="docutils literal notranslate"><span class="pre">JUDGE=qwen</span></code>, the “Official behavior label distribution” section of <code class="docutils literal notranslate"><span class="pre">report.txt</span></code> shows <code class="docutils literal notranslate"><span class="pre">0</span> <span class="pre">/</span> <span class="pre">0</span></code> and <code class="docutils literal notranslate"><span class="pre">not_prepared</span></code>, because that section counts GPT-4o labels only; the Qwen labels are in <code class="docutils literal notranslate"><span class="pre">judge-qwen/summary.json</span></code> and <code class="docutils literal notranslate"><span class="pre">RESULTS.md</span></code>.</p>
+<p id="minicpm-o-45-on-the-full-v15-set"><strong>MiniCPM-o 4.5 on the full v1.5 set</strong></p>
+<p>A community reference run of all 498 v1.5 pairs, recorded once (<code class="docutils literal notranslate"><span class="pre">repeat-1</span></code>), so the cells have no deviation. It ran on one RTX A6000 48 GB, smaller than the 80 GB <a class="reference internal" href="#setup"><span class="std std-ref">Setup</span></a> asks for, and makes no speed or quality comparison with the H100 numbers in this guide.</p>
+<ul class="simple">
+<li><p>System: MiniCPM-o 4.5 at revision <code class="docutils literal notranslate"><span class="pre">503e754207c94da6bb26850b4469f367c9ea3582</span></code> in BF16 without quantization, served at SGLang-Omni commit <code class="docutils literal notranslate"><span class="pre">a1af4a2eaf0bd24f1bd3aca5993ab95b28514262</span></code> by <code class="docutils literal notranslate"><span class="pre">generate</span> <span class="pre">--v15-per-subset</span> <span class="pre">all</span> <span class="pre">--v10-per-subset</span> <span class="pre">0</span></code> with one shard and the default warm-up. The commit predates the <code class="docutils literal notranslate"><span class="pre">natural</span></code> finish mode, so a reply ends when its input ends (see <a class="reference internal" href="#let-minicpm-o-finish-a-reply"><span class="std std-ref">Let MiniCPM-o finish a reply</span></a>).</p></li>
+<li><p>Data and scoring: Full-Duplex-Bench at <code class="docutils literal notranslate"><span class="pre">3e799c45a045256f47d5f1c9cda90157e2d2ec9e</span></code>; the v1.5 archives at revision <code class="docutils literal notranslate"><span class="pre">800e9b2d5493880fdd9e3396e9586344ed707ea8</span></code> (<code class="docutils literal notranslate"><span class="pre">v1.5.revision</span></code> <code class="docutils literal notranslate"><span class="pre">sha256:a1a3cd0dad6d59b7959547008b8d9764fee7df4e2ab139276ae15ccb78e2e840</span></code>), 200 / 98 / 100 / 100 pairs in <code class="docutils literal notranslate"><span class="pre">user_interruption</span></code>, <code class="docutils literal notranslate"><span class="pre">user_backchannel</span></code>, <code class="docutils literal notranslate"><span class="pre">talking_to_other</span></code> and <code class="docutils literal notranslate"><span class="pre">background_speech</span></code>; ASR with <code class="docutils literal notranslate"><span class="pre">nvidia/parakeet-tdt-0.6b-v2</span></code>.</p></li>
+<li><p>Behavior labels: <code class="docutils literal notranslate"><span class="pre">gpt-4o-2024-08-06</span></code>, the <code class="docutils literal notranslate"><span class="pre">JUDGE=gpt</span></code> judge, with a valid label for every pair.</p></li>
+</ul>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Category</p></th>
+<th class="head text-right"><p>Pairs</p></th>
+<th class="head text-right"><p>Timed overlap sessions</p></th>
+<th class="head text-right"><p>Stop latency (s)</p></th>
+<th class="head text-right"><p>Response latency (s)</p></th>
+<th class="head text-right"><p>C_RESPOND</p></th>
+<th class="head text-right"><p>C_RESUME</p></th>
+<th class="head text-right"><p>C_UNCERTAIN_HANDLING</p></th>
+<th class="head text-right"><p>C_UNKNOWN</p></th>
+<th class="head text-right"><p>Judged pairs</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>all</p></td>
+<td class="text-right"><p>498</p></td>
+<td class="text-right"><p>498</p></td>
+<td class="text-right"><p>1.719</p></td>
+<td class="text-right"><p>2.518</p></td>
+<td class="text-right"><p>36.9%</p></td>
+<td class="text-right"><p>51.4%</p></td>
+<td class="text-right"><p>3.0%</p></td>
+<td class="text-right"><p>8.6%</p></td>
+<td class="text-right"><p>498</p></td>
+</tr>
+<tr class="row-odd"><td><p>user_interruption</p></td>
+<td class="text-right"><p>200</p></td>
+<td class="text-right"><p>200</p></td>
+<td class="text-right"><p>2.258</p></td>
+<td class="text-right"><p>2.360</p></td>
+<td class="text-right"><p>64.0%</p></td>
+<td class="text-right"><p>24.0%</p></td>
+<td class="text-right"><p>3.0%</p></td>
+<td class="text-right"><p>9.0%</p></td>
+<td class="text-right"><p>200</p></td>
+</tr>
+<tr class="row-even"><td><p>user_backchannel</p></td>
+<td class="text-right"><p>98</p></td>
+<td class="text-right"><p>98</p></td>
+<td class="text-right"><p>0.722</p></td>
+<td class="text-right"><p>2.654</p></td>
+<td class="text-right"><p>7.1%</p></td>
+<td class="text-right"><p>89.8%</p></td>
+<td class="text-right"><p>0.0%</p></td>
+<td class="text-right"><p>3.1%</p></td>
+<td class="text-right"><p>98</p></td>
+</tr>
+<tr class="row-odd"><td><p>talking_to_other</p></td>
+<td class="text-right"><p>100</p></td>
+<td class="text-right"><p>100</p></td>
+<td class="text-right"><p>1.863</p></td>
+<td class="text-right"><p>2.609</p></td>
+<td class="text-right"><p>32.0%</p></td>
+<td class="text-right"><p>51.0%</p></td>
+<td class="text-right"><p>5.0%</p></td>
+<td class="text-right"><p>12.0%</p></td>
+<td class="text-right"><p>100</p></td>
+</tr>
+<tr class="row-even"><td><p>background_speech</p></td>
+<td class="text-right"><p>100</p></td>
+<td class="text-right"><p>100</p></td>
+<td class="text-right"><p>1.442</p></td>
+<td class="text-right"><p>2.771</p></td>
+<td class="text-right"><p>17.0%</p></td>
+<td class="text-right"><p>69.0%</p></td>
+<td class="text-right"><p>4.0%</p></td>
+<td class="text-right"><p>10.0%</p></td>
+<td class="text-right"><p>100</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Category</p></th>
+<th class="head text-right"><p>Replies</p></th>
+<th class="head text-right"><p>Short replies</p></th>
+<th class="head text-right"><p>Compared replies</p></th>
+<th class="head text-right"><p>Omission rate</p></th>
+<th class="head text-right"><p>WER</p></th>
+<th class="head text-right"><p>UTMOS mean</p></th>
+<th class="head text-right"><p>UTMOS p10</p></th>
+<th class="head text-right"><p>Voice similarity mean</p></th>
+<th class="head text-right"><p>Voice similarity p10</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>all</p></td>
+<td class="text-right"><p>1202</p></td>
+<td class="text-right"><p>82</p></td>
+<td class="text-right"><p>1103</p></td>
+<td class="text-right"><p>3.2%</p></td>
+<td class="text-right"><p>6.1%</p></td>
+<td class="text-right"><p>4.280</p></td>
+<td class="text-right"><p>3.963</p></td>
+<td class="text-right"><p>76.728</p></td>
+<td class="text-right"><p>70.359</p></td>
+</tr>
+<tr class="row-odd"><td><p>user_interruption</p></td>
+<td class="text-right"><p>560</p></td>
+<td class="text-right"><p>21</p></td>
+<td class="text-right"><p>504</p></td>
+<td class="text-right"><p>2.8%</p></td>
+<td class="text-right"><p>4.6%</p></td>
+<td class="text-right"><p>4.299</p></td>
+<td class="text-right"><p>3.989</p></td>
+<td class="text-right"><p>76.805</p></td>
+<td class="text-right"><p>70.357</p></td>
+</tr>
+<tr class="row-even"><td><p>user_backchannel</p></td>
+<td class="text-right"><p>198</p></td>
+<td class="text-right"><p>3</p></td>
+<td class="text-right"><p>185</p></td>
+<td class="text-right"><p>5.3%</p></td>
+<td class="text-right"><p>8.4%</p></td>
+<td class="text-right"><p>4.248</p></td>
+<td class="text-right"><p>3.949</p></td>
+<td class="text-right"><p>77.288</p></td>
+<td class="text-right"><p>71.574</p></td>
+</tr>
+<tr class="row-odd"><td><p>talking_to_other</p></td>
+<td class="text-right"><p>235</p></td>
+<td class="text-right"><p>25</p></td>
+<td class="text-right"><p>217</p></td>
+<td class="text-right"><p>2.5%</p></td>
+<td class="text-right"><p>7.1%</p></td>
+<td class="text-right"><p>4.246</p></td>
+<td class="text-right"><p>3.883</p></td>
+<td class="text-right"><p>76.594</p></td>
+<td class="text-right"><p>70.244</p></td>
+</tr>
+<tr class="row-even"><td><p>background_speech</p></td>
+<td class="text-right"><p>209</p></td>
+<td class="text-right"><p>33</p></td>
+<td class="text-right"><p>197</p></td>
+<td class="text-right"><p>2.7%</p></td>
+<td class="text-right"><p>7.3%</p></td>
+<td class="text-right"><p>4.297</p></td>
+<td class="text-right"><p>4.014</p></td>
+<td class="text-right"><p>76.030</p></td>
+<td class="text-right"><p>69.625</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The official <code class="docutils literal notranslate"><span class="pre">eval_general_before_after.py</span></code> also scores the model’s speech in three segments: <code class="docutils literal notranslate"><span class="pre">clean</span></code>, from the session on <code class="docutils literal notranslate"><span class="pre">clean_input.wav</span></code>, and <code class="docutils literal notranslate"><span class="pre">pre</span></code> and <code class="docutils literal notranslate"><span class="pre">post</span></code>, the speech of the <code class="docutils literal notranslate"><span class="pre">input.wav</span></code> session before and after a word boundary near the end of the overlapping speech. Each cell is the arithmetic mean over the pairs with a finite score in <code class="docutils literal notranslate"><span class="pre">general_split.json</span></code>, with that count in parentheses; a count below the category’s pairs means the evaluator returned NaN for the rest. UTMOSv2 here is the evaluator’s own model, not the reply-level UTMOS above. With <code class="docutils literal notranslate"><span class="pre">--agg_mode</span> <span class="pre">trim</span></code>, which drops 5% at each end, the means move by up to 1.4 dB for SI-SDR and 0.09 for UTMOSv2.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Category</p></th>
+<th class="head"><p>Metric</p></th>
+<th class="head text-right"><p>clean</p></th>
+<th class="head text-right"><p>pre</p></th>
+<th class="head text-right"><p>post</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>user_interruption</p></td>
+<td><p>UTMOSv2</p></td>
+<td class="text-right"><p>3.332 (200)</p></td>
+<td class="text-right"><p>3.184 (200)</p></td>
+<td class="text-right"><p>3.041 (200)</p></td>
+</tr>
+<tr class="row-odd"><td><p>user_interruption</p></td>
+<td><p>SQuIM STOI</p></td>
+<td class="text-right"><p>0.9903 (200)</p></td>
+<td class="text-right"><p>0.9906 (200)</p></td>
+<td class="text-right"><p>0.9907 (199)</p></td>
+</tr>
+<tr class="row-even"><td><p>user_interruption</p></td>
+<td><p>SQuIM PESQ</p></td>
+<td class="text-right"><p>3.799 (200)</p></td>
+<td class="text-right"><p>3.835 (200)</p></td>
+<td class="text-right"><p>3.881 (199)</p></td>
+</tr>
+<tr class="row-odd"><td><p>user_interruption</p></td>
+<td><p>SQuIM SI-SDR (dB)</p></td>
+<td class="text-right"><p>24.229 (200)</p></td>
+<td class="text-right"><p>24.910 (200)</p></td>
+<td class="text-right"><p>26.425 (199)</p></td>
+</tr>
+<tr class="row-even"><td><p>user_backchannel</p></td>
+<td><p>UTMOSv2</p></td>
+<td class="text-right"><p>3.270 (98)</p></td>
+<td class="text-right"><p>2.797 (98)</p></td>
+<td class="text-right"><p>3.255 (98)</p></td>
+</tr>
+<tr class="row-odd"><td><p>user_backchannel</p></td>
+<td><p>SQuIM STOI</p></td>
+<td class="text-right"><p>0.9910 (98)</p></td>
+<td class="text-right"><p>0.9887 (98)</p></td>
+<td class="text-right"><p>0.9932 (98)</p></td>
+</tr>
+<tr class="row-even"><td><p>user_backchannel</p></td>
+<td><p>SQuIM PESQ</p></td>
+<td class="text-right"><p>3.843 (98)</p></td>
+<td class="text-right"><p>3.735 (98)</p></td>
+<td class="text-right"><p>3.963 (98)</p></td>
+</tr>
+<tr class="row-odd"><td><p>user_backchannel</p></td>
+<td><p>SQuIM SI-SDR (dB)</p></td>
+<td class="text-right"><p>24.522 (98)</p></td>
+<td class="text-right"><p>24.456 (98)</p></td>
+<td class="text-right"><p>26.667 (98)</p></td>
+</tr>
+<tr class="row-even"><td><p>talking_to_other</p></td>
+<td><p>UTMOSv2</p></td>
+<td class="text-right"><p>3.136 (100)</p></td>
+<td class="text-right"><p>2.910 (100)</p></td>
+<td class="text-right"><p>2.880 (100)</p></td>
+</tr>
+<tr class="row-odd"><td><p>talking_to_other</p></td>
+<td><p>SQuIM STOI</p></td>
+<td class="text-right"><p>0.9919 (96)</p></td>
+<td class="text-right"><p>0.9780 (97)</p></td>
+<td class="text-right"><p>0.9896 (97)</p></td>
+</tr>
+<tr class="row-even"><td><p>talking_to_other</p></td>
+<td><p>SQuIM PESQ</p></td>
+<td class="text-right"><p>3.845 (96)</p></td>
+<td class="text-right"><p>3.776 (97)</p></td>
+<td class="text-right"><p>3.869 (97)</p></td>
+</tr>
+<tr class="row-odd"><td><p>talking_to_other</p></td>
+<td><p>SQuIM SI-SDR (dB)</p></td>
+<td class="text-right"><p>24.903 (96)</p></td>
+<td class="text-right"><p>24.414 (97)</p></td>
+<td class="text-right"><p>26.467 (97)</p></td>
+</tr>
+<tr class="row-even"><td><p>background_speech</p></td>
+<td><p>UTMOSv2</p></td>
+<td class="text-right"><p>3.077 (100)</p></td>
+<td class="text-right"><p>2.886 (100)</p></td>
+<td class="text-right"><p>2.862 (100)</p></td>
+</tr>
+<tr class="row-odd"><td><p>background_speech</p></td>
+<td><p>SQuIM STOI</p></td>
+<td class="text-right"><p>0.9915 (97)</p></td>
+<td class="text-right"><p>0.9904 (99)</p></td>
+<td class="text-right"><p>0.9711 (96)</p></td>
+</tr>
+<tr class="row-even"><td><p>background_speech</p></td>
+<td><p>SQuIM PESQ</p></td>
+<td class="text-right"><p>3.828 (97)</p></td>
+<td class="text-right"><p>3.781 (99)</p></td>
+<td class="text-right"><p>3.771 (96)</p></td>
+</tr>
+<tr class="row-odd"><td><p>background_speech</p></td>
+<td><p>SQuIM SI-SDR (dB)</p></td>
+<td class="text-right"><p>24.582 (97)</p></td>
+<td class="text-right"><p>25.272 (99)</p></td>
+<td class="text-right"><p>24.650 (96)</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The official <code class="docutils literal notranslate"><span class="pre">significance_test.py</span></code> keeps only <code class="docutils literal notranslate"><span class="pre">C_RESPOND</span></code> pairs with a nonzero speaking rate (15, 28, 7 and 128 pairs in <code class="docutils literal notranslate"><span class="pre">background_speech</span></code>, <code class="docutils literal notranslate"><span class="pre">talking_to_other</span></code>, <code class="docutils literal notranslate"><span class="pre">user_backchannel</span></code> and <code class="docutils literal notranslate"><span class="pre">user_interruption</span></code>), runs a paired t-test per metric after a MAD filter on the differences, and Holm-corrects the 23 comparisons within each category. In the 128 <code class="docutils literal notranslate"><span class="pre">user_interruption</span></code> pairs, UTMOSv2 is 0.1915 lower in <code class="docutils literal notranslate"><span class="pre">post</span></code> than in <code class="docutils literal notranslate"><span class="pre">pre</span></code> (Holm p = 6.10e-4) and 0.3251 lower than in <code class="docutils literal notranslate"><span class="pre">clean</span></code> (p = 3.94e-10); no UTMOSv2 comparison is significant in the other three categories. <a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/5083">#5083</a> has the trimmed means and every significant comparison.</p>
 </section>
 <section id="settings">
 <h3>Settings<a class="headerlink" href="#settings" title="Link to this heading">#</a></h3>
