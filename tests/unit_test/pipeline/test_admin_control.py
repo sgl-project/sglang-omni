@@ -2531,6 +2531,46 @@ def test_owner_stage_skip_receipt_includes_empty_cleared_process_caches(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("ref_type", "chunk_id"),
+    [("TorchCudaIpcStreamChunk", 0), ("TorchCudaIpcPayload", None)],
+)
+def test_stage_discards_malformed_retired_cuda_ipc(
+    ref_type: str, chunk_id: int | None
+) -> None:
+    async def run() -> None:
+        control = RecordingStageControlPlane()
+        stage = Stage(
+            name="decoder",
+            role="single",
+            get_next=lambda request_id, output: None,
+            gpu_id=None,
+            endpoints={},
+            control_plane=control,
+            relay=FakeRelay(),
+            scheduler=FakeScheduler(),
+        )
+        stage.running = True
+        stage.record_completed_request_id("req-1", 2)
+        stage.schedule_receive_task(
+            DataReadyMessage(
+                request_id="req-1",
+                from_stage="upstream",
+                to_stage="decoder",
+                data_ref={"_type": ref_type, "version": 1},
+                chunk_id=chunk_id,
+                generation=1,
+            )
+        )
+        await asyncio.gather(*stage.receive_tasks)
+
+        assert stage.running
+        assert stage.background_task_error is None
+        assert not control.completions
+
+    asyncio.run(run())
+
+
 def test_stage_late_stream_chunk_and_done_do_not_reopen_completed_request() -> None:
     async def run() -> None:
         stage_registry = StageCacheRegistry()
@@ -3122,7 +3162,190 @@ def test_late_old_generation_traffic_does_not_corrupt_reused_decode_or_flush() -
     asyncio.run(run())
 
 
-def test_positive_generation_feedback_hop_and_corrupted_batch_error() -> None:
+def test_same_generation_return_hop_keeps_tombstone_and_discards_late_streams() -> None:
+    async def run() -> None:
+        control = RecordingStageControlPlane()
+        scheduler = FakeScheduler()
+        relay = FakeRelay()
+        stage = Stage(
+            name="stage_a",
+            role="single",
+            get_next=lambda _rid, _out: "stage_b",
+            gpu_id=None,
+            endpoints={"stage_b": "inproc://stage_b"},
+            control_plane=control,
+            relay=relay,
+            scheduler=scheduler,
+            can_accept_stream_before_payload=True,
+        )
+        stage.stream_queue = StreamQueue()
+        stage.record_request_generation("req-loop", 42)
+        stage.active_requests.add("req-loop")
+        # Simulate stage_a completing pass 1 -> stage_b at generation 42.
+        stage.record_completed_request_id("req-loop", 42)
+        stage.clear_request_state("req-loop", expected_generation=42)
+        assert stage.completed_requests["req-loop"] == 42
+
+        # Pass 2 returns cross-process via schedule_receive_task with the SAME generation 42.
+        remote_return = StagePayload(
+            request_id="req-loop",
+            request=OmniRequest(inputs="pass2"),
+            data={"hop": 2},
+        )
+        data_ref, _ = await stage_io.write_payload(
+            relay,
+            "req-loop",
+            remote_return,
+            transport=stage.comm.outbound("stage_b"),
+            from_stage="stage_b",
+            to_stage="stage_a",
+        )
+        stage.schedule_receive_task(
+            DataReadyMessage(
+                request_id="req-loop",
+                from_stage="stage_b",
+                to_stage="stage_a",
+                data_ref=data_ref.to_dict(),
+                generation=42,
+            )
+        )
+        await asyncio.gather(*stage.receive_tasks)
+        assert "req-loop" in stage.active_requests
+        assert stage.completed_requests["req-loop"] == 42
+        assert stage.request_generations["req-loop"] == 42
+        enqueued_remote = scheduler.inbox.get_nowait()
+        assert enqueued_remote.type == "new_request"
+        assert enqueued_remote.generation == 42
+        assert enqueued_remote.data.data == {"hop": 2}
+
+        # Late gen=42 cross-process stream chunk, done signal, and batched chunk must be discarded.
+        late_chunk_ref, _ = await stage_io.write_stream_chunk(
+            relay,
+            request_id="req-loop",
+            data=torch.tensor([0.0], dtype=torch.float32),
+            target_stage="stage_a",
+            from_stage="stage_b",
+            chunk_id=0,
+            transport=stage.comm.outbound("stage_b"),
+        )
+        stage.schedule_receive_task(
+            DataReadyMessage(
+                request_id="req-loop",
+                from_stage="stage_b",
+                to_stage="stage_a",
+                data_ref=late_chunk_ref.to_dict(),
+                chunk_id=0,
+                generation=42,
+            )
+        )
+        stage.schedule_receive_task(
+            DataReadyMessage(
+                request_id="req-loop",
+                from_stage="stage_b",
+                to_stage="stage_a",
+                data_ref=None,
+                is_done=True,
+                generation=42,
+            )
+        )
+        late_batch = stage_io.pack_stream_chunk_batch(
+            from_stage="stage_b",
+            to_stage="stage_a",
+            chunks=[
+                stage_io.BatchedStreamChunk(
+                    request_id="req-loop",
+                    chunk_id=1,
+                    data=torch.tensor([1.0], dtype=torch.float32),
+                    metadata=None,
+                    generation=42,
+                )
+            ],
+            replica_bindings={},
+        )
+        stage.schedule_stream_chunk_batch(late_batch)
+        bad_late_batch = stage_io.pack_stream_chunk_batch(
+            from_stage="stage_b",
+            to_stage="stage_a",
+            chunks=[
+                stage_io.BatchedStreamChunk(
+                    request_id="req-loop",
+                    chunk_id=2,
+                    data=torch.tensor([2.0], dtype=torch.float32),
+                    metadata=None,
+                    generation=42,
+                )
+            ],
+            replica_bindings={},
+        )
+        bad_late_batch.tensor_bytes[0] = 64
+        stage.schedule_stream_chunk_batch(bad_late_batch)
+        await asyncio.gather(*stage.receive_tasks)
+        assert stage.stream_queue.queues["req-loop"].empty()
+        assert scheduler.inbox.empty()
+        assert "req-loop" not in stage.aborted
+        assert not control.completions
+
+        # Pass 3 returns in-process with the SAME generation 42 and also keeps the tombstone.
+        stage.record_completed_request_id("req-loop", 42)
+        stage.clear_request_state("req-loop", expected_generation=42)
+        local_return = StagePayload(
+            request_id="req-loop",
+            request=OmniRequest(inputs="pass3"),
+            data={"hop": 3},
+        )
+        await stage.receive_local_payload(
+            "req-loop", "stage_b", local_return, generation=42
+        )
+        assert "req-loop" in stage.active_requests
+        assert stage.completed_requests["req-loop"] == 42
+        assert stage.request_generations["req-loop"] == 42
+        enqueued_local = scheduler.inbox.get_nowait()
+        assert enqueued_local.type == "new_request"
+        assert enqueued_local.generation == 42
+        assert enqueued_local.data.data == {"hop": 3}
+
+        # A strictly older gen=41 payload must still be dropped while gen=42 is active.
+        await stage.receive_local_payload(
+            "req-loop",
+            "stage_b",
+            StagePayload(
+                request_id="req-loop",
+                request=OmniRequest(inputs="stale"),
+                data={"hop": 0},
+            ),
+            generation=41,
+        )
+        assert scheduler.inbox.empty()
+
+        # Late gen=42 in-process stream chunks and done signals must also be discarded.
+        await stage.receive_local_stream_chunks(
+            "stage_b",
+            [
+                LocalStreamChunk(
+                    request_id="req-loop",
+                    chunk_id=3,
+                    data=torch.tensor([3.0], dtype=torch.float32),
+                    metadata=None,
+                    replica_bindings=None,
+                    generation=42,
+                )
+            ],
+        )
+        await stage.receive_local_stream_signal(
+            "req-loop",
+            "stage_b",
+            is_done=True,
+            generation=42,
+        )
+        assert stage.stream_queue.queues["req-loop"].empty()
+        assert scheduler.inbox.empty()
+        assert "req-loop" not in stage.aborted
+        assert not control.completions
+
+    asyncio.run(run())
+
+
+def test_corrupted_stream_batch_fails_active_newer_generation() -> None:
     async def run() -> None:
         control = RecordingStageControlPlane()
         scheduler = FakeScheduler()
@@ -3138,43 +3361,45 @@ def test_positive_generation_feedback_hop_and_corrupted_batch_error() -> None:
             can_accept_stream_before_payload=True,
         )
         stage.stream_queue = StreamQueue()
-        stage.record_request_generation("req-loop", 42)
-        stage.active_requests.add("req-loop")
-        # Simulate stage_a completing pass 1 -> stage_b at generation 42.
         stage.record_completed_request_id("req-loop", 42)
-        stage.clear_request_state("req-loop", expected_generation=42)
-        assert stage.completed_requests["req-loop"] == 42
 
-        # Pass 2 returns from stage_b to stage_a with the SAME generation 42.
-        return_payload = StagePayload(
-            request_id="req-loop",
-            request=OmniRequest(inputs="pass2"),
-            data={"hop": 2},
-        )
-        await stage.receive_local_payload(
-            "req-loop", "stage_b", return_payload, generation=42
-        )
-        assert "req-loop" in stage.active_requests
-        assert "req-loop" not in stage.completed_requests
-        assert stage.request_generations["req-loop"] == 42
-        enqueued = scheduler.inbox.get_nowait()
-        assert enqueued.type == "new_request"
-        assert enqueued.data.data == {"hop": 2}
-
-        # A strictly older gen=41 payload must still be dropped while gen=42 is active.
+        # A strictly newer gen=43 payload clears the gen=42 tombstone.
         await stage.receive_local_payload(
             "req-loop",
             "stage_b",
             StagePayload(
                 request_id="req-loop",
-                request=OmniRequest(inputs="stale"),
-                data={"hop": 0},
+                request=OmniRequest(inputs="gen43"),
+                data={"hop": 1},
             ),
-            generation=41,
+            generation=43,
         )
-        assert scheduler.inbox.empty()
+        assert "req-loop" not in stage.completed_requests
+        assert stage.request_generations["req-loop"] == 43
 
-        # Corrupted batched stream chunk for active gen=42 must abort and report failure.
+        # Corrupted untagged (generation=0 -> generations=None) batch must be ignored as stale.
+        untagged_bad_batch = stage_io.pack_stream_chunk_batch(
+            from_stage="stage_b",
+            to_stage="stage_a",
+            chunks=[
+                stage_io.BatchedStreamChunk(
+                    request_id="req-loop",
+                    chunk_id=0,
+                    data=torch.tensor([0.0], dtype=torch.float32),
+                    metadata=None,
+                    generation=0,
+                )
+            ],
+            replica_bindings={},
+        )
+        assert untagged_bad_batch.generations is None
+        untagged_bad_batch.tensor_bytes[0] = 64
+        stage.schedule_stream_chunk_batch(untagged_bad_batch)
+        await asyncio.gather(*stage.receive_tasks)
+        assert "req-loop" not in stage.aborted
+        assert not control.completions
+
+        # Corrupted batched stream chunk for active gen=43 must abort and report failure.
         bad_batch = stage_io.pack_stream_chunk_batch(
             from_stage="stage_b",
             to_stage="stage_a",
@@ -3184,7 +3409,7 @@ def test_positive_generation_feedback_hop_and_corrupted_batch_error() -> None:
                     chunk_id=0,
                     data=torch.tensor([1.0], dtype=torch.float32),
                     metadata=None,
-                    generation=42,
+                    generation=43,
                 )
             ],
             replica_bindings={},
@@ -3197,6 +3422,233 @@ def test_positive_generation_feedback_hop_and_corrupted_batch_error() -> None:
             c.request_id == "req-loop" and c.success is False
             for c in control.completions
         )
+
+    asyncio.run(run())
+
+
+def test_model_info_only_admin_stage_reports_not_applicable_when_busy_or_expired() -> (
+    None
+):
+    async def run() -> None:
+        class ModelInfoOnlyScheduler(FakeScheduler):
+            def admin(
+                self, action: str, payload: dict[str, object] | None = None
+            ) -> dict[str, object]:
+                del payload
+                return {
+                    "success": True,
+                    "message": f"unsupported admin action: {action}",
+                    "data": {"skipped": True, "unsupported": True},
+                }
+
+        stage = Stage(
+            name="preprocess",
+            role="single",
+            get_next=lambda _rid, _out: None,
+            gpu_id=None,
+            endpoints={},
+            control_plane=RecordingStageControlPlane(),
+            relay=FakeRelay(),
+            scheduler=ModelInfoOnlyScheduler(),
+            stage_caches=StageCacheRegistry(),
+        )
+        stage.active_requests.add("req-busy")
+        busy_res = await stage.run_admin_operation(
+            AdminOperation(op_id="op-busy", action=ADMIN_FLUSH_CACHE)
+        )
+        assert busy_res.success is False
+        assert busy_res.data["prefix_cache"] == "not_applicable"
+
+        stage.active_requests.clear()
+        expired_res = await stage.run_admin_operation(
+            AdminOperation(
+                op_id="op-expired",
+                action=ADMIN_FLUSH_CACHE,
+                payload={"_deadline": time.monotonic() - 1.0},
+            )
+        )
+        assert expired_res.success is False
+        assert expired_res.data["expired"] is True
+        assert expired_res.data["prefix_cache"] == "not_applicable"
+
+    asyncio.run(run())
+
+
+def test_tp_leader_on_admin_aggregates_rank_results_with_rank_zero() -> None:
+    async def run() -> None:
+        class AdminRecorderControlPlane(RecordingStageControlPlane):
+            def __init__(self) -> None:
+                super().__init__()
+                self.admin_results: list[AdminResultMessage] = []
+
+            async def send_admin_result(self, msg: AdminResultMessage) -> None:
+                self.admin_results.append(msg)
+
+        class LeaderScheduler(FakeScheduler):
+            tp_size = 2
+            tp_rank = 0
+
+            def can_flush_prefix_cache(self) -> tuple[bool, str | None]:
+                return True, None
+
+            def admin(
+                self, action: str, payload: dict[str, object] | None = None
+            ) -> dict[str, object]:
+                del payload
+                if action == ADMIN_FLUSH_CACHE:
+                    return {
+                        "success": True,
+                        "message": "ok",
+                        "data": {"prefix_cache": "flushed"},
+                    }
+                else:
+                    return {
+                        "success": True,
+                        "message": "ok",
+                        "data": {"prefix_cache": {"cached_tokens": 7}},
+                    }
+
+        caches = StageCacheRegistry()
+        with stage_cache_scope(caches):
+            cache = StageOutputCache(name="encoder")
+        cache.put("k1", "v1")
+
+        follower_queue: queue.Queue[AdminResultMessage] = queue.Queue()
+        fanout = TPLeaderFanout(
+            "ar",
+            follower_work_queues=[],
+            follower_admin_result_queues=[follower_queue],  # type: ignore[list-item]
+            follower_abort_queues=[],
+        )
+        control = AdminRecorderControlPlane()
+        stage = Stage(
+            name="ar",
+            role="leader",
+            get_next=lambda _rid, _out: None,
+            gpu_id=None,
+            endpoints={},
+            control_plane=control,
+            relay=FakeRelay(),
+            scheduler=LeaderScheduler(),
+            tp_fanout=fanout,
+            stage_caches=caches,
+        )
+
+        follower_queue.put(
+            AdminResultMessage(
+                result=AdminResult(
+                    op_id="op-flush",
+                    stage="ar",
+                    action=ADMIN_FLUSH_CACHE,
+                    success=True,
+                    message="ok",
+                    data={"prefix_cache": "flushed"},
+                    rank=1,
+                    role="follower",
+                )
+            )
+        )
+        await stage.on_admin(
+            AdminMessage(
+                operation=AdminOperation(
+                    op_id="op-flush",
+                    action=ADMIN_FLUSH_CACHE,
+                    payload={"_deadline": time.monotonic() + 30.0},
+                )
+            )
+        )
+
+        follower_queue.put(
+            AdminResultMessage(
+                result=AdminResult(
+                    op_id="op-stats",
+                    stage="ar",
+                    action=ADMIN_CACHE_STATS,
+                    success=True,
+                    message="ok",
+                    data={"prefix_cache": {"cached_tokens": 7}},
+                    rank=1,
+                    role="follower",
+                )
+            )
+        )
+        await stage.on_admin(
+            AdminMessage(
+                operation=AdminOperation(
+                    op_id="op-stats",
+                    action=ADMIN_CACHE_STATS,
+                    payload={"_deadline": time.monotonic() + 30.0},
+                )
+            )
+        )
+
+        assert len(control.admin_results) == 2
+        flush_res = control.admin_results[0].result
+        stats_res = control.admin_results[1].result
+        assert flush_res.success is True
+        assert flush_res.rank == 0
+        assert flush_res.role == "leader"
+        assert flush_res.data["tp_size"] == 2
+        assert flush_res.data["cleared_stage_caches"] == ["encoder:1"]
+        assert cache.cache_stats()["entries"] == 0
+        assert stats_res.success is True
+        assert stats_res.rank == 0
+        assert stats_res.role == "leader"
+        assert stats_res.data["tp_size"] == 2
+
+    asyncio.run(run())
+
+
+def test_flush_stage_caches_skips_clear_when_deadline_expires_after_scheduler() -> None:
+    async def run() -> None:
+        class SlowFlushScheduler(FakeScheduler):
+            tp_size = 1
+
+            def can_flush_prefix_cache(self) -> tuple[bool, str | None]:
+                return True, None
+
+            def admin(
+                self, action: str, payload: dict[str, object] | None = None
+            ) -> dict[str, object]:
+                del action
+                assert payload is not None
+                # Simulate deadline elapsing during prefix cache flush before stage cache clear.
+                payload["_deadline"] = time.monotonic() - 1.0
+                return {
+                    "success": True,
+                    "message": "ok",
+                    "data": {"prefix_cache": "flushed"},
+                }
+
+        caches = StageCacheRegistry()
+        with stage_cache_scope(caches):
+            cache = StageOutputCache(name="encoder")
+        cache.put("k1", "v1")
+
+        stage = Stage(
+            name="ar",
+            role="single",
+            get_next=lambda _rid, _out: None,
+            gpu_id=None,
+            endpoints={},
+            control_plane=RecordingStageControlPlane(),
+            relay=FakeRelay(),
+            scheduler=SlowFlushScheduler(),
+            stage_caches=caches,
+        )
+
+        res = await stage.run_admin_operation(
+            AdminOperation(
+                op_id="op-late-stage-cache",
+                action=ADMIN_FLUSH_CACHE,
+                payload={"_deadline": time.monotonic() + 30.0},
+            )
+        )
+        assert res.success is False
+        assert res.data["expired"] is True
+        assert res.data["prefix_cache"] == "flushed"
+        assert res.data["cleared_stage_caches"] == []
+        assert cache.cache_stats()["entries"] == 1
 
     asyncio.run(run())
 

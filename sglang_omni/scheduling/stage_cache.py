@@ -304,6 +304,9 @@ class StageOutputCache(Generic[CacheInput]):
             return bool(callback())
 
     def clear(self) -> bool:
+        # The wrapper may acquire its own lock before accessing this cache.
+        # Check readiness outside self.lock to avoid reversing that order.
+        # Admin flush allows new work to arrive between this check and the clear.
         if not self.can_clear():
             return False
         else:

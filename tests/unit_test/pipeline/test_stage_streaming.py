@@ -950,8 +950,8 @@ def test_stage_stream_chunk_received_after_relay_materialization(monkeypatch) ->
         order.append("stream_chunk_read")
         return "chunk", {"modality": "audio_codes"}
 
-    async def fake_route(self, request_id, item):
-        del self, request_id, item
+    async def fake_route(self, request_id, item, *, generation: int = 0):
+        del self, request_id, item, generation
         order.append("routed")
 
     monkeypatch.setattr(CommEngine, "read_stream_chunk", fake_read_stream_chunk)

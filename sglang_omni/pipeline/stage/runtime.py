@@ -683,7 +683,6 @@ class Stage:
                 return
             else:
                 pass
-            self.completed_requests.pop(msg.request_id, None)
             self.record_request_generation(msg.request_id, msg.generation)
             handler = self.on_data_ready
             label = f"data {msg.request_id}:{msg.from_stage}"
@@ -735,7 +734,7 @@ class Stage:
                 ):
                     chunk_gen = raw_chunk_gen
                 else:
-                    chunk_gen = self.request_generation(request_id)
+                    chunk_gen = 0
                 previous_gen = failed_requests.get(request_id)
                 if previous_gen is None or chunk_gen > previous_gen:
                     failed_requests[request_id] = chunk_gen
@@ -794,12 +793,9 @@ class Stage:
         else:
             pass
         item = self.received_stream_item(from_stage, chunk)
-        if chunk.generation:
-            await self.route_stream_item_or_fail(
-                chunk.request_id, item, generation=chunk.generation
-            )
-        else:
-            await self.route_stream_item_or_fail(chunk.request_id, item)
+        await self.route_stream_item_or_fail(
+            chunk.request_id, item, generation=chunk.generation
+        )
 
     def received_stream_item(
         self, from_stage: str, chunk: stage_io.BatchedStreamChunk
@@ -1039,12 +1035,9 @@ class Stage:
                 from_stage=from_stage,
                 chunk_id=chunk.chunk_id,
             )
-            if chunk.generation:
-                await self.route_stream_item_or_fail(
-                    request_id, item, generation=chunk.generation
-                )
-            else:
-                await self.route_stream_item_or_fail(request_id, item)
+            await self.route_stream_item_or_fail(
+                request_id, item, generation=chunk.generation
+            )
 
     async def receive_local_stream_signal(
         self,
@@ -1084,7 +1077,6 @@ class Stage:
             return
         else:
             pass
-        self.completed_requests.pop(request_id, None)
         self.record_request_generation(request_id, generation)
         self.active_requests.add(request_id)
         if self.stream_queue is not None and not self.stream_queue.has(request_id):
@@ -1171,12 +1163,9 @@ class Stage:
                 transport="torch_cuda_ipc",
                 bytes=data.nbytes,
             )
-            if msg.generation:
-                await self.route_stream_item_or_fail(
-                    request_id, item, generation=msg.generation
-                )
-            else:
-                await self.route_stream_item_or_fail(request_id, item)
+            await self.route_stream_item_or_fail(
+                request_id, item, generation=msg.generation
+            )
             return
         else:
             pass
@@ -1222,12 +1211,9 @@ class Stage:
             from_stage=msg.from_stage,
             chunk_id=msg.chunk_id,
         )
-        if msg.generation:
-            await self.route_stream_item_or_fail(
-                request_id, item, generation=msg.generation
-            )
-        else:
-            await self.route_stream_item_or_fail(request_id, item)
+        await self.route_stream_item_or_fail(
+            request_id, item, generation=msg.generation
+        )
 
     def emit_stream_chunk_received(
         self,
@@ -1337,8 +1323,16 @@ class Stage:
 
     async def discard_data(self, msg: DataReadyMessage) -> None:
         if stage_io.is_direct_cuda_ipc_payload_ref(msg.data_ref):
-            imported = stage_io.deserialize_direct_cuda_ipc_payload(msg.data_ref)
-            del imported
+            try:
+                imported = stage_io.deserialize_direct_cuda_ipc_payload(msg.data_ref)
+                del imported
+            except Exception:
+                logger.debug(
+                    "Stage %s: failed to drain direct CUDA IPC payload for %s",
+                    self.name,
+                    msg.request_id,
+                    exc_info=True,
+                )
             return
         else:
             pass
@@ -1385,8 +1379,18 @@ class Stage:
 
     async def discard_stream_chunk_data(self, msg: DataReadyMessage) -> None:
         if stage_io.is_direct_cuda_ipc_stream_chunk_ref(msg.data_ref):
-            imported = stage_io.deserialize_direct_cuda_ipc_stream_chunk(msg.data_ref)
-            del imported
+            try:
+                imported = stage_io.deserialize_direct_cuda_ipc_stream_chunk(
+                    msg.data_ref
+                )
+                del imported
+            except Exception:
+                logger.debug(
+                    "Stage %s: failed to drain direct CUDA IPC stream chunk for %s",
+                    self.name,
+                    msg.request_id,
+                    exc_info=True,
+                )
             return
         else:
             pass
@@ -1546,7 +1550,12 @@ class Stage:
             self.tp_fanout.fanout_work(payload)
         else:
             pass
-        msg = IncomingMessage(request_id=request_id, type="new_request", data=payload)
+        msg = IncomingMessage(
+            request_id=request_id,
+            type="new_request",
+            data=payload,
+            generation=self.request_generation(request_id),
+        )
         enqueue = getattr(self.scheduler, "enqueue", None)
         if enqueue is not None:
             enqueue(msg)
@@ -1679,7 +1688,7 @@ class Stage:
                 ),
                 data=data,
                 error=None if success else "; ".join(errors) or local.error,
-                rank=self.rank,
+                rank=0,
                 role=self.role,
             )
             await self.control_plane.send_admin_result(AdminResultMessage(result))
@@ -1788,6 +1797,9 @@ class Stage:
             )
             handler = getattr(self.scheduler, "admin", None)
             scheduler_tp_size = int(getattr(self.scheduler, "tp_size", 1) or 1)
+            has_prefix_cache = handler is not None and callable(
+                getattr(self.scheduler, "can_flush_prefix_cache", None)
+            )
 
             if operation.action == ADMIN_FLUSH_CACHE and (
                 handler is None or scheduler_tp_size == 1
@@ -1801,7 +1813,7 @@ class Stage:
                     )
                     expired_data: dict[str, object] = {
                         "prefix_cache": (
-                            "not_applicable" if handler is None else "expired"
+                            "expired" if has_prefix_cache else "not_applicable"
                         ),
                         "expired": True,
                         "process_cache_owner": self.effective_process_cache_owner(
@@ -1843,7 +1855,7 @@ class Stage:
                     busy_error = "; ".join(pre_errors)
                     busy_data: dict[str, object] = {
                         "prefix_cache": (
-                            "not_applicable" if handler is None else "skipped"
+                            "skipped" if has_prefix_cache else "not_applicable"
                         ),
                         "busy_stage_caches": pre_busy_stage,
                         "process_cache_owner": self.effective_process_cache_owner(
@@ -1944,6 +1956,18 @@ class Stage:
 
         result.data["process_cache_owner"] = self.effective_process_cache_owner(payload)
         if not result.success:
+            self.mark_stage_caches_skipped(result.data, payload)
+            return result
+        else:
+            pass
+
+        deadline = payload.get("_deadline")
+        if isinstance(deadline, (int, float)) and time.monotonic() > float(deadline):
+            expired_error = "flush cache request expired before clearing stage caches"
+            result.error = expired_error
+            result.message = expired_error
+            result.success = False
+            result.data["expired"] = True
             self.mark_stage_caches_skipped(result.data, payload)
             return result
         else:
@@ -2150,7 +2174,6 @@ class Stage:
                             ):
                                 pass
                             else:
-                                self.completed_requests.pop(out.request_id, None)
                                 self.record_request_generation(
                                     out.request_id, admitted_gen
                                 )

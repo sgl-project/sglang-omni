@@ -11,6 +11,7 @@ process, which also relays accepted segments to the client in order.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -167,6 +168,7 @@ class UMMContext:
     busy: bool = False
     closed: CloseReason | None = None
     shedding: bool = False
+    generation: int = 0
 
     def shed(self) -> None:
         """End this request because the deployment cannot finish it in time.
@@ -267,6 +269,7 @@ class UMMController(
         self.clock = clock
         self.contexts: dict[str, UMMContext] = {}
         self.lock = threading.Lock()
+        self.active_generation = 0
         super().__init__(
             self.advance,
             abort_callback=self.forget,
@@ -357,7 +360,13 @@ class UMMController(
                 # The request waits at a phase stage, so this stage stopped
                 # tracking it. Admitting it again lets the stage report the
                 # failure, which aborts the phase everywhere.
-                self.outbox.put(OutgoingMessage(request_id, "admitted"))
+                self.outbox.put(
+                    OutgoingMessage(
+                        request_id,
+                        "admitted",
+                        metadata={"generation": context.generation},
+                    )
+                )
                 error = self.shed_error() if shed else self.deadline_error()
                 self.emit_error(request_id, error, self.outbox)
             else:
@@ -378,6 +387,14 @@ class UMMController(
                 return self.inbox.get(timeout=min(wait, threading.TIMEOUT_MAX))
             except queue.Empty:
                 pass
+
+    def run_single(self, msg: IncomingMessage, loop: asyncio.AbstractEventLoop) -> None:
+        previous_generation = self.active_generation
+        self.active_generation = msg.generation
+        try:
+            super().run_single(msg, loop)
+        finally:
+            self.active_generation = previous_generation
 
     def stop(self) -> None:
         super().stop()
@@ -413,6 +430,7 @@ class UMMController(
             request=payload.request,
             deadline=self.clock() + self.limits.timeout_s,
             remaining_dispatches=self.limits.max_dispatches,
+            generation=self.active_generation,
         )
         self.contexts[payload.request_id] = context
         return context
