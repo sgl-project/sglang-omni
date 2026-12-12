@@ -13,6 +13,10 @@ from sglang.multimodal_gen.runtime.layers.vocab_parallel_embedding import (
     DEFAULT_VOCAB_PADDING_SIZE,
     pad_vocab_size,
 )
+from sglang.multimodal_gen.runtime.managers.memory_managers.component_residency import (
+    LAYERWISE_OFFLOAD,
+    RESIDENT,
+)
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
@@ -89,31 +93,6 @@ def is_runtime_option_requested(
         return bool(option_value)
     else:
         return True
-
-
-def component_residency_requests_offload(
-    component_residency: str | dict[str, str] | list[str] | None,
-) -> bool:
-    if not is_runtime_option_requested(component_residency):
-        return False
-    else:
-        pass
-    if isinstance(component_residency, dict):
-        residency_modes = component_residency.values()
-    elif isinstance(component_residency, str):
-        residency_modes = component_residency.split(",")
-    else:
-        residency_modes = component_residency
-
-    for residency_entry in residency_modes:
-        residency_mode = (
-            str(residency_entry).split("=", 1)[-1].strip().replace("_", "-").lower()
-        )
-        if residency_mode in ("component-offload", "layerwise-offload"):
-            return True
-        else:
-            pass
-    return False
 
 
 def set_compatible_runtime_defaults(server_args: ServerArgs) -> None:
@@ -225,15 +204,23 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
         else:
             pass
         set_compatible_runtime_defaults(server_args)
-        if server_args.is_arg_explicitly_set(
-            "component_residency"
-        ) and component_residency_requests_offload(server_args.component_residency):
-            raise ValueError(
-                "SenseNovaU1Pipeline does not support component residency "
-                "offload modes yet. Please omit --component-residency."
+        for component_name, residency_mode in (
+            server_args.component_residency or {}
+        ).items():
+            is_supported_residency = residency_mode == RESIDENT or (
+                component_name == "model"
+                and residency_mode == LAYERWISE_OFFLOAD
+                and tp_size == 1
+                and current_platform.is_cuda()
             )
-        else:
-            pass
+            if not is_supported_residency:
+                raise ValueError(
+                    "SenseNovaU1Pipeline does not support component residency "
+                    f"{component_name}={residency_mode}. Layerwise offload is "
+                    "available for the model on CUDA with tp_size=1."
+                )
+            else:
+                pass
         unsupported_runtime_options = {
             "cpu_offload_components": "CPU offload",
             "dit_cpu_offload": "DiT CPU offload",
@@ -241,7 +228,10 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
             "image_encoder_cpu_offload": "image encoder CPU offload",
             "vae_cpu_offload": "VAE CPU offload",
             "dit_layerwise_offload": "DiT layerwise offload",
-            "layerwise_offload_components": "layerwise offload",
+            "layerwise_offload_components": (
+                "layerwise offload component selection; use "
+                "--component-residency model=layerwise-offload"
+            ),
             "quantization": "quantization",
             "quantization_ignored_layers": "quantization ignored layers",
             "transformer_weights_path": "pre-quantized transformer weights",

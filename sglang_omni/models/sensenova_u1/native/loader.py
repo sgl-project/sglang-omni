@@ -23,6 +23,9 @@ from sglang.multimodal_gen.runtime.layers.vocab_parallel_embedding import (
 )
 from sglang.multimodal_gen.runtime.loader.fsdp_load import maybe_load_fsdp_model
 from sglang.multimodal_gen.runtime.loader.utils import _list_safetensors_files
+from sglang.multimodal_gen.runtime.managers.memory_managers.component_residency import (
+    LAYERWISE_OFFLOAD,
+)
 from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
 from sglang.multimodal_gen.runtime.utils.hf_diffusers_utils import maybe_download_model
@@ -337,6 +340,14 @@ def load_model_and_tokenizer(
     tokenizer = AutoTokenizer.from_pretrained(model_path, **load_options)
     model_device = get_local_torch_device()
     current_platform.set_device(model_device)
+    if server_args.residency_mode("model") == LAYERWISE_OFFLOAD:
+        # The layerwise offload manager places the non-layer weights and streams the layers.
+        model = AutoModel.from_pretrained(
+            model_path, torch_dtype=model_dtype, **load_options
+        ).eval()
+        return {"model": model, "tokenizer": tokenizer}
+    else:
+        pass
     checkpoint_config = AutoConfig.from_pretrained(model_path, **load_options)
     if server_args.tp_size > 1:
         # note (Wes): The config and tokenizer calls above leave a cached snapshot without weights; naming the index makes maybe_download_model fetch the shards instead of returning that snapshot.
