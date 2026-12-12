@@ -321,7 +321,11 @@ def project_control(event: ControlEvent) -> ServerEvent:
                 object="realtime.session",
                 type=event.session_type,
                 model=event.model,
-                sglang=dict(granted=None),
+                sglang=dict(
+                    granted=None,
+                    supports_priority_output_control=event.supports_priority_output_control,
+                    supports_tentative_barge_in=event.supports_tentative_barge_in,
+                ),
             ),
         )
     elif isinstance(event, Updated):

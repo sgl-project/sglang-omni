@@ -36,6 +36,7 @@ from sglang_omni.proto.session import (
     SessionOperation,
     TimedChunk,
 )
+from sglang_omni.proto.streams import CONTROL, SESSION_CONTROL, YIELD_OUTPUT
 from sglang_omni.scheduling import omni_scheduler as omni_scheduler_module
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -2054,6 +2055,42 @@ def test_a_session_append_reaches_the_next_owner_before_the_stream() -> None:
             "vocoder",
         ]
         assert control_plane.sent_to_stage[1][2].is_done
+
+    asyncio.run(run())
+
+
+def test_invalid_reply_admission_does_not_preempt_requests() -> None:
+    async def run() -> None:
+        control_plane = RecordingStageControlPlane()
+        scheduler = FakeScheduler()
+        stage = make_stage(
+            name="tts",
+            scheduler=scheduler,
+            control_plane=control_plane,
+        )
+        operation = SessionOperation(
+            "reply_admission",
+            SessionIdentity("graph:tts"),
+            ("tts",),
+            TimedChunk(
+                CONTROL,
+                0,
+                0,
+                0,
+                {"type": YIELD_OUTPUT},
+                SESSION_CONTROL,
+                turn=1,
+            ),
+            preempted_request_ids=("append-1",),
+        )
+        payload = make_stage_payload(request_id="admission-1")
+        payload.request.metadata[SESSION_METADATA_KEY] = operation.to_dict()
+
+        await stage.execute(payload)
+
+        assert scheduler.aborted == []
+        assert control_plane.completions[0].success is False
+        assert "invalid reply admission" in control_plane.completions[0].error
 
     asyncio.run(run())
 

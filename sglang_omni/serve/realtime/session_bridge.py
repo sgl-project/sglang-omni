@@ -114,7 +114,10 @@ OUTPUT_DECODERS: dict[str, Callable[[bytes], bytes]] = {
 
 
 def capabilities_of(
-    ports: SessionPorts, *, supports_priority_output_control: bool = False
+    ports: SessionPorts,
+    *,
+    supports_priority_output_control: bool = False,
+    supports_tentative_barge_in: bool = False,
 ) -> Capabilities:
     output_modalities = ("text", "audio") if ports.output is not None else ("text",)
     return Capabilities(
@@ -137,6 +140,7 @@ def capabilities_of(
         supports_truncate=TRUNCATE in ports.controls,
         supports_cancel=INTERRUPT in ports.controls,
         supports_priority_output_control=supports_priority_output_control,
+        supports_tentative_barge_in=supports_tentative_barge_in,
         supports_client_commit=COMMIT in ports.controls,
         skips_screen_blocks=ports.skips_screen_blocks,
         plugin_output_ports=ports.plugin_output,
@@ -240,6 +244,7 @@ class SessionBridge(InteractionAdapter):
         # Note (Junnan Li): Each turn's response id, and the turns whose reply was cancelled, for plugin media that trails its reply's audio past the reply's end.
         self.turn_responses: dict[int | None, str] = {}
         self.cancelled_turns: set[int | None] = set()
+        self.pending_output_controls: dict[int, PlaybackControlCommand] = {}
 
     def set_limits(self, runtime_limits: RuntimeLimits) -> None:
         self.cleanup_timeout_s = runtime_limits.cleanup_timeout_s
@@ -261,10 +266,17 @@ class SessionBridge(InteractionAdapter):
             pass
         self.output_sink = emit
         self.params = session_params(config)
+        requested_tentative_barge_in = config.get("sglang", {}).get(
+            "tentative_barge_in", False
+        )
         self.session_identity = await self.client.open_session(
             OmniRequest(None, params=self.params),
             limits=self.limits,
             session_id=session_id,
+            tentative_barge_in=requested_tentative_barge_in,
+        )
+        self.tentative_barge_in_enabled = self.client.tentative_barge_in_enabled(
+            self.session_identity
         )
         if self.playback_control_sink is not None:
             self.client.set_output_control_sink(
@@ -389,6 +401,20 @@ class SessionBridge(InteractionAdapter):
                 else:
                     for event in self.project(output):
                         await self.output_sink(event)
+                        if isinstance(event, ResponseStarted):
+                            self.flush_pending_output_controls(
+                                output.turn, event.response_id
+                            )
+                        else:
+                            pass
+                    if control_type(output) in (
+                        TURN_DONE,
+                        TURN_EMPTY,
+                        TURN_INTERRUPTED,
+                    ):
+                        self.pending_output_controls.pop(output.turn, None)
+                    else:
+                        pass
             if not self.is_closing:
                 raise RuntimeError("session output stream closed")
             else:
@@ -432,23 +458,42 @@ class SessionBridge(InteractionAdapter):
             return projection(output)
 
     def on_output_control(self, event: TimedChunk) -> None:
+        if self.playback_control_sink is None:
+            return
+        else:
+            pass
         command = control_type(event)
         if command not in (YIELD_OUTPUT, RESUME_OUTPUT, INTERRUPT):
             raise ValueError(f"unsupported playback control {command!r}")
         else:
             pass
+        playback_commands: dict[str, PlaybackControlCommand] = {
+            YIELD_OUTPUT: "yield_output",
+            RESUME_OUTPUT: "resume_output",
+            INTERRUPT: "interrupt",
+        }
         response_id = self.turn_responses.get(event.turn)
-        if response_id is None:
-            return
-        elif self.playback_control_sink is not None:
-            playback_commands: dict[str, PlaybackControlCommand] = {
-                YIELD_OUTPUT: "yield_output",
-                RESUME_OUTPUT: "resume_output",
-                INTERRUPT: "interrupt",
-            }
+        if response_id is not None:
             self.playback_control_sink(
                 PlaybackControl(response_id, playback_commands[command])
             )
+        elif event.turn is None:
+            return
+        elif self.pending_output_controls.get(event.turn) == "interrupt":
+            return
+        elif command == INTERRUPT:
+            self.pending_output_controls[event.turn] = "interrupt"
+        elif command == YIELD_OUTPUT:
+            self.pending_output_controls[event.turn] = "yield_output"
+        elif self.pending_output_controls.get(event.turn) == "yield_output":
+            self.pending_output_controls.pop(event.turn)
+        else:
+            pass
+
+    def flush_pending_output_controls(self, turn: int | None, response_id: str) -> None:
+        command = self.pending_output_controls.pop(turn, None)
+        if command is not None and self.playback_control_sink is not None:
+            self.playback_control_sink(PlaybackControl(response_id, command))
         else:
             pass
 
@@ -618,6 +663,7 @@ class SessionBridge(InteractionAdapter):
     async def close(self) -> None:
         self.is_closing = True
         self.playback_control_sink = None
+        self.pending_output_controls.clear()
         try:
             if self.session_identity is not None:
                 await self.client.close_session(self.session_identity)

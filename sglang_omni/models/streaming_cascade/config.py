@@ -555,7 +555,10 @@ class ComponentGraphConfig(BaseModel):
         return next(node for node in self.nodes if node.name == name)
 
     def supports_tentative_barge_in_contract(
-        self, reply_owner: str, transcript_source: str
+        self,
+        reply_owner: str,
+        transcript_source: str,
+        reply_admission_target: str | None = None,
     ) -> bool:
         """Whether effective component settings retain admitted recovery roles."""
         dialog = self.node(reply_owner)
@@ -566,7 +569,10 @@ class ComponentGraphConfig(BaseModel):
             return False
         else:
             pass
-        return self.transcript_sources(reply_owner) == [transcript_source]
+        return self.transcript_sources(reply_owner) == [transcript_source] and (
+            reply_admission_target is None
+            or self.node(reply_admission_target).component.kind == "openai_speech"
+        )
 
     def transcript_sources(
         self,
@@ -962,13 +968,32 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             return None
         else:
             pass
-        interrupt_targets = {
-            target for target, _ in graph.control_targets(dialog, INTERRUPT)
-        }
+        interrupt_controls = graph.control_targets(dialog, INTERRUPT)
+        interrupt_targets = {target for target, _ in interrupt_controls}
         if not audio_sources <= interrupt_targets:
             return None
         else:
-            return TentativeBargeInSources(boundary_source, transcript_source)
+            pass
+        chat_sources = {
+            name
+            for name in graph.reading_nodes(dialog, MESSAGES)
+            if self.session_nodes[name].kind == "openai_chat"
+        }
+        speech_targets = set(graph.reading_nodes(dialog, TOOL_CALL))
+        for source in chat_sources:
+            speech_targets.update(graph.reading_nodes(source, TEXT_DELTA))
+        admission_candidates = [
+            name
+            for name in audio_sources & speech_targets
+            if self.session_nodes[name].kind == "openai_speech"
+            and sum(target == name for target, _ in interrupt_controls) == 1
+        ]
+        admission_target = (
+            admission_candidates[0] if len(admission_candidates) == 1 else None
+        )
+        return TentativeBargeInSources(
+            boundary_source, transcript_source, admission_target
+        )
 
     def tentative_barge_in_sources_resolver(
         self,
@@ -990,6 +1015,14 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             reply_owner, sources.transcript_source
         ):
             return None
+        else:
+            pass
+        admission_target = sources.reply_admission_target
+        if (
+            admission_target is not None
+            and settings.node(admission_target).component.kind != "openai_speech"
+        ):
+            return replace(sources, reply_admission_target=None)
         else:
             return sources
 

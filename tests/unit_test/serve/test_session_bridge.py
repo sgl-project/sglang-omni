@@ -163,33 +163,32 @@ def cascade_profile(profile_name: str) -> StreamingCascadePipelineConfig:
 
 
 def test_deployment_capability_requires_an_audio_reply_without_plugin_streams() -> None:
-    supported = cascade_profile("nemotron-qwen3-tts")
+    supported = cascade_profile("qwen3-asr-qwen3-tts-vivian")
     camera = cascade_profile("qwen3-asr-inkling-2-mini-vivian-tts-tool")
+    priority_only = cascade_profile("nemotron-qwen3-tts")
     avatar = cascade_profile("qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk")
     generic = StreamingCascadePipelineConfig(
         model_path="unused",
         session_nodes={"vad": {"stages": ["vad"], "inputs": ["input:pcm16"]}},
         session_publish={"vad": ["session"]},
     )
-
-    assert build_realtime_deployment(
-        FakeSessionClient(), supported
-    ).capabilities.supports_priority_output_control
-    assert build_realtime_deployment(
-        FakeSessionClient(), camera
-    ).capabilities.supports_priority_output_control
-    assert not build_realtime_deployment(
-        FakeSessionClient(), avatar
-    ).capabilities.supports_priority_output_control
-    assert not build_realtime_deployment(
-        FakeSessionClient(), generic
-    ).capabilities.supports_priority_output_control
+    cases = [
+        (supported, True, True),
+        (camera, True, True),
+        (priority_only, True, False),
+        (avatar, False, False),
+        (generic, False, False),
+    ]
+    for config, expected_priority, expected_recovery in cases:
+        capabilities = build_realtime_deployment(
+            FakeSessionClient(), config
+        ).capabilities
+        assert capabilities.supports_priority_output_control is expected_priority
+        assert capabilities.supports_tentative_barge_in is expected_recovery
 
 
 @pytest.mark.asyncio
-async def test_opted_in_playback_control_sink_admits_synchronously_through_runtime() -> (
-    None
-):
+async def test_priority_output_control_works_without_tentative_recovery() -> None:
     client = FakeSessionClient()
     bridge = SessionBridge(client, PORTS)
     capabilities = replace(
@@ -209,16 +208,11 @@ async def test_opted_in_playback_control_sink_admits_synchronously_through_runti
         )
         assert bridge.playback_control_sink == runtime.enqueue_playback_control
         assert client.output_control_sink == bridge.on_output_control
-
-        client.notify_output_control(YIELD_OUTPUT, turn=9)
-        assert not runtime.output_buffer.priority_envelopes
-        assert not runtime.output_buffer.responses
+        assert runtime.granted["tentative_barge_in"] is False
 
         client.control(TURN_STARTED, turn=9)
         client.emit(AUDIO, PCM_F32, np.array([0.25], dtype="<f4").tobytes(), turn=9)
         await settle()
-        client.notify_output_control(RESUME_OUTPUT, turn=9)
-        assert not runtime.output_buffer.priority_envelopes
 
         client.notify_output_control(YIELD_OUTPUT, turn=9)
         assert [
@@ -273,6 +267,45 @@ async def test_opted_in_playback_control_sink_admits_synchronously_through_runti
 
     assert client.output_control_sink is None
     assert bridge.playback_control_sink is None
+
+
+@pytest.mark.parametrize("effective", [False, True])
+@pytest.mark.asyncio
+async def test_runtime_publishes_actual_tentative_admission_across_hot_updates(
+    effective: bool,
+) -> None:
+    client = FakeSessionClient()
+    client.tentative_barge_in_effective = effective
+    bridge = SessionBridge(client, PORTS)
+    capabilities = replace(
+        capabilities_of(PORTS),
+        supports_priority_output_control=True,
+        supports_tentative_barge_in=True,
+    )
+    runtime = SessionRuntime(
+        "effective-admission", capabilities, lambda: bridge, RuntimeLimits()
+    )
+    runtime.start()
+    try:
+        await runtime.update(
+            {
+                "output_modalities": ["audio"],
+                "sglang": {
+                    "priority_output_control": True,
+                    "tentative_barge_in": True,
+                },
+            },
+            "open",
+        )
+        assert client.tentative_barge_in_requested is True
+        assert runtime.config["sglang"]["tentative_barge_in"] is effective
+        assert runtime.granted["tentative_barge_in"] is effective
+
+        await runtime.update({"instructions": "updated instruction"}, "hot-update")
+        assert runtime.config["sglang"]["tentative_barge_in"] is effective
+        assert runtime.granted["tentative_barge_in"] is effective
+    finally:
+        await runtime.close("client_closed")
 
 
 @pytest.mark.asyncio

@@ -56,6 +56,8 @@ let playbackNode = null;
 let playbackGeneration = 0;
 let playbackAnalyser = null;
 let playbackRate = 24000;
+let lastResponseId = null;
+let playbackControlSequence = 0;
 let eventChain = Promise.resolve();
 let remoteBusy = false;
 let serverUp = null;
@@ -337,12 +339,31 @@ const STREAMING_UNIT_MS = 500;
 const NATIVE_PLAYBACK = { jitterMs: JITTER_MS, maxJitterMs: JITTER_MS, maxMs: 2500, keepMs: 1500, catchUp: { slow: 0.2, fast: 0.7, skip: 1.5, slowRate: 1.12, fastRate: 1.25 } };
 const STREAMING_PLAYBACK = { jitterMs: 400, maxJitterMs: 900, maxMs: 3500, keepMs: 2200, catchUp: { slow: 0.5, fast: 1.0, skip: 2.0, slowRate: 1.06, fastRate: 1.12 } };
 
-function configurePlayback(unitMs, turnBased) {
+function configurePlayback(unitMs, turnBased, controlPlayback) {
   if (!playbackNode) return;
   const samples = (ms) => Math.round((playbackContext.sampleRate * ms) / 1000);
   const nativeUnitSamples = Number.isFinite(unitMs) && unitMs > 0 ? samples(unitMs) : 0;
   const { jitterMs, maxJitterMs, maxMs, keepMs, catchUp } = nativeUnitSamples > 0 && unitMs < STREAMING_UNIT_MS ? STREAMING_PLAYBACK : NATIVE_PLAYBACK;
-  playbackNode.port.postMessage({ type: "config", initialSamples: samples(jitterMs), maxJitterSamples: samples(maxJitterMs), maxSamples: samples(maxMs), keepSamples: samples(keepMs), catchUp, nativeUnitSamples, turnBased });
+  playbackNode.port.postMessage({ type: "config", initialSamples: samples(jitterMs), maxJitterSamples: samples(maxJitterMs), maxSamples: samples(maxMs), keepSamples: samples(keepMs), catchUp, nativeUnitSamples, turnBased, controlPlayback });
+}
+
+function resetPlayback() {
+  if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });
+}
+
+function forwardPlaybackControl(activeSession, { command, responseId, eventId, receivedAtMs }) {
+  if (!playbackNode) return;
+  const controlId = eventId || `local-${++playbackControlSequence}`;
+  const forwardedAtMs = performance.now();
+  activeSession.record("local", {
+    type: "playback.control.received",
+    control_id: controlId,
+    command,
+    response_id: responseId,
+    received_time_ms: receivedAtMs,
+    forwarded_time_ms: forwardedAtMs,
+  });
+  playbackNode.port.postMessage({ type: command, responseId, controlId, receivedAtMs, forwardedAtMs });
 }
 
 function pcm16ToFloat(bytes, sourceRate, targetRate) {
@@ -364,40 +385,71 @@ function pcm16ToFloat(bytes, sourceRate, targetRate) {
 
 function sessionListeners(activeSession) {
   let boundPlaybackNode = null;
-  let lastResponseId = null;
   let skippedMs = 0;
+  const canPresent = () =>
+    session === activeSession &&
+    isOpen() &&
+    (!activeSession.controlledPlayback ||
+      activeSession.state === "ready" ||
+      activeSession.state === "ending");
   return {
     state: (state) => {
+      if (session !== activeSession) return;
+      if (activeSession.controlledPlayback && ["closing", "closed", "error"].includes(state)) {
+        resetPlayback();
+        stopCamera();
+        const cleanup = stopInput();
+        setButtons();
+        return cleanup;
+      }
       if (state !== "ready") stopCamera();
       if (state === "closed" || state === "error") stopInput();
       setButtons();
     },
     granted: async () => {
+      if (session !== activeSession || !isReady()) return;
       sessionStart = performance.now();
       await ensurePlayback(activeSession.outputRate);
-      if (session !== activeSession || !isOpen()) return;
-      configurePlayback(activeSession.unitMs, activeSession.turnBased);
+      if (session !== activeSession || !isReady()) return;
       const node = playbackNode;
       if (node !== boundPlaybackNode) {
         boundPlaybackNode = node;
         const generation = ++playbackGeneration;
         node.port.onmessage = ({ data }) => {
-          if (session !== activeSession || playbackNode !== node || data.type !== "status" || data.generation !== generation) return;
+          if (session !== activeSession || playbackNode !== node || generation !== playbackGeneration || data.generation !== generation) return;
+          if (data.type === "control.applied") {
+            activeSession.record("local", {
+              type: "playback.control.applied",
+              control_id: data.controlId,
+              command: data.command,
+              response_id: data.responseId,
+              received_time_ms: data.receivedAtMs,
+              forwarded_time_ms: data.forwardedAtMs,
+              acknowledged_time_ms: performance.now(),
+              accepted: data.accepted,
+              worklet_frame: data.workletFrame,
+              worklet_time_s: data.workletTimeS,
+              paused: data.paused,
+            });
+            return;
+          }
+          if (data.type !== "status") return;
           const { droppedMs, rate, queueMs, targetMs, playedMs, pushedMs, buffering, underruns, outputRms, responseOpen } = data;
           skeleton.voiceAt(skippedMs + pushedMs - queueMs, !buffering);
-          activeSession.record("local", { type: "playback.status", generation, droppedMs, rate, queueMs, targetMs, playedMs, buffering, underruns, outputRms, responseOpen });
+          activeSession.record("local", { type: "playback.status", generation, droppedMs, rate, queueMs, targetMs, playedMs, buffering, underruns, outputRms, responseOpen, paused: data.paused });
         };
         node.port.postMessage({ type: "reset", generation });
+        configurePlayback(activeSession.unitMs, activeSession.turnBased, activeSession.controlledPlayback);
       }
       setButtons();
       // One tap starts everything: the microphone follows the grant.
       startMic().catch((error) => warn(`Microphone: ${error.message}`, true));
     },
     audio: ({ bytes, responseId }) => {
-      if (!playbackNode) return;
+      if (!canPresent() || !playbackNode) return;
       awaitingAudio = false;
       const samples = pcm16ToFloat(bytes, activeSession.outputRate, playbackContext.sampleRate);
-      if (mutedResponse) {
+      if (!activeSession.controlledPlayback && mutedResponse) {
         // Note (ruoyu): A new response id is no proof of a new answer, a stopped model can continue the old one under it; only the user's next utterance lifts the mute, the server's speech_started where it has turn detection, the microphone's own level on a native model.
         if (!spokeSinceMute(activeSession)) {
           skippedMs += (samples.length / playbackContext.sampleRate) * 1000;
@@ -407,29 +459,34 @@ function sessionListeners(activeSession) {
       }
       playbackNode.port.postMessage({ type: "push", samples, responseId }, [samples.buffer]);
     },
+    playbackControl: ({ command, responseId, eventId, receivedAtMs }) => {
+      if (canPresent()) forwardPlaybackControl(activeSession, { command, responseId, eventId, receivedAtMs });
+    },
     response: ({ open, id, status, stopConfirmed }) => {
+      if (!canPresent()) return;
       // Only the server's cancelled response.done confirms a stop.
       if (stopConfirmed) stoppedAt = performance.now();
       awaitingAudio = open;
       setButtons();
       if (playbackNode) {
-        // note (luojiaxuan): turn-based playback never trims, so once the user has taken the turn the previous reply's leftovers are dropped by its id.
-        if (open && activeSession.turnBased && lastResponseId !== null) playbackNode.port.postMessage({ type: "cancel", responseId: lastResponseId });
-        if (open) playbackNode.port.postMessage({ type: "open" });
-        // A cancelled reply stops now; a completed one plays out what is buffered.
+        if (open && !activeSession.controlledPlayback && activeSession.turnBased && lastResponseId !== null) {
+          // Turn-based legacy playback drops the previous reply before replacement.
+          playbackNode.port.postMessage({ type: "cancel", responseId: lastResponseId });
+        }
+        if (open) playbackNode.port.postMessage({ type: "open", responseId: id });
         else if (status === "cancelled") playbackNode.port.postMessage({ type: "cancel", responseId: id });
-        else playbackNode.port.postMessage({ type: "flush" });
+        else playbackNode.port.postMessage({ type: "flush", responseId: id });
+        if (open) lastResponseId = id;
       }
       // A new answer means whatever is still queued belongs to the previous one.
       if (open && playbackNode && !activeSession.turnBased) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 0.5) });
-      if (open) lastResponseId = id;
       renderTranscript();
     },
     text: renderTranscript,
     unit: (unit) => {
       // The model stopped talking (a unit without audio): what is still queued was
       // generated before that decision, keep at most one unit of it.
-      if (unit && unit.decision === "listen" && playbackNode) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 1.0) });
+      if (canPresent() && unit && unit.decision === "listen" && playbackNode) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 1.0) });
     },
     drained: () => {},
     image: () => setButtons(),
@@ -441,6 +498,7 @@ function sessionListeners(activeSession) {
 async function connect() {
   if (connecting || isOpen()) return;
   if (!window.DEMO_WS_URL) throw new Error("This page is not configured with a server address.");
+  lastResponseId = null;
   connecting = true;
   await stopInput();
   stopCamera();
@@ -455,7 +513,7 @@ async function connect() {
   ui.orb.hidden = false;
   renderTranscript();
   warn("");
-  if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });
+  resetPlayback();
   setButtons();
   let activeSocket = null;
   try {
@@ -472,6 +530,7 @@ async function connect() {
       instructions: options.instructions,
       extension: options.extension,
       turnDetection: options.turnDetection,
+      tentativePlayback: window.DEMO_TENTATIVE_PLAYBACK === true,
     });
     activeSession.listeners = sessionListeners(activeSession);
     session = activeSession;
@@ -485,9 +544,10 @@ async function connect() {
       setButtons();
     });
     activeSocket.addEventListener("message", (message) => {
+      const receivedAtMs = performance.now();
       eventChain = eventChain.then(async () => {
         if (socket !== activeSocket) return;
-        await activeSession.handle(JSON.parse(message.data));
+        await activeSession.handle(JSON.parse(message.data), receivedAtMs);
       }).catch((error) => warn(`Server event: ${error.message}`));
     });
     activeSocket.addEventListener("error", () => {
@@ -498,11 +558,12 @@ async function connect() {
       if (socket !== activeSocket) return;
       connecting = false;
       socket = null;
-      await stopInput();
+      lastResponseId = null;
+      resetPlayback();
       stopCamera();
+      await stopInput();
       if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
       if (event.code === 4429) remoteBusy = true;
-      if (playbackNode) playbackNode.port.postMessage({ type: "reset", generation: ++playbackGeneration });
       setButtons();
       pollStatus();
     });
@@ -575,25 +636,54 @@ async function stopInput() {
   micGeneration += 1;
   // Frames ride on the microphone clock; drop any grab still in flight.
   camera.dropGrab();
-  if (captureStream) captureStream.getTracks().forEach((track) => track.stop());
+  const stream = captureStream;
+  const context = captureContext;
+  if (stream) stream.getTracks().forEach((track) => track.stop());
   captureStream = null;
   captureNode = null;
   micAnalyser = null;
-  if (captureContext) await captureContext.close().catch(() => {});
   captureContext = null;
+  if (context) await context.close().catch(() => {});
   setButtons();
 }
 
 async function closeNow() {
-  await stopInput();
-  stopCamera();
-  if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
-  if (session && isOpen()) session.close();
-  else if (socket) socket.close();
+  const activeSession = session;
+  const activeSocket = socket;
+  if (activeSession && isOpen() && activeSession.controlledPlayback) {
+    await activeSession.close();
+  } else {
+    await stopInput();
+    if (session !== activeSession || socket !== activeSocket) return;
+    stopCamera();
+    if (playbackNode) {
+      if (activeSession && activeSession.controlledPlayback) resetPlayback();
+      else playbackNode.port.postMessage({ type: "clear" });
+    }
+    if (
+      activeSession &&
+      activeSocket &&
+      activeSocket.readyState === WebSocket.OPEN
+    ) activeSession.close();
+    else if (activeSocket) activeSocket.close();
+  }
   setButtons();
 }
 
 function interrupt() {
+  if (session && session.controlledPlayback) {
+    const responseId = session.responseId || lastResponseId;
+    if (responseId) {
+      forwardPlaybackControl(session, {
+        command: "stop",
+        responseId,
+        receivedAtMs: performance.now(),
+      });
+    }
+    if (session) session.cancelReply();
+    setButtons();
+    return;
+  }
   mutedResponse = true;
   mutedAt = performance.now();
   if (session) session.cancelReply();
