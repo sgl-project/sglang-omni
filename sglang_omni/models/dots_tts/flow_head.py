@@ -249,8 +249,10 @@ class DotsTTSFlowHead(nn.Module):
             raise ValueError("dots.tts continuous batching currently requires euler")
         else:
             pass
-        if prompt_patch_count is not None and int(prompt_patch_count) < 0:
-            raise ValueError("dots.tts prompt patch count must be non-negative")
+        if prompt_patch_count is not None and int(prompt_patch_count) <= 0:
+            raise ValueError(
+                "dots.tts continuous batching requires reference audio with its transcript"
+            )
         else:
             pass
         max_spans = int(self.tail.spec.patch_capacity)
@@ -274,6 +276,12 @@ class DotsTTSFlowHead(nn.Module):
         parameter = next(self.parameters())
         device, dtype = (parameter.device, parameter.dtype)
         if self.is_batched:
+            if prompt_latents is None or prompt_latents.numel() == 0:
+                raise ValueError(
+                    "dots.tts continuous batching requires reference audio"
+                )
+            else:
+                pass
             slot = self.tail.acquire_slot()
             try:
                 self.tail.initialize_slot_rng(slot, rng)
@@ -284,28 +292,16 @@ class DotsTTSFlowHead(nn.Module):
                 else:
                     pass
                 all_mods = self.tail.build_slot_modulations(g_cond)
-                empty = parameter.new_empty(0)
-                has_prompt = prompt_latents is not None and prompt_latents.numel() > 0
-                if has_prompt:
-                    prompt_latents = prompt_latents.to(device=device, dtype=dtype)
-                    prompt_embeddings = self.tail.encode_prompt_patches(
-                        slot, self.patch_encoder_input(prompt_latents)
-                    ).unsqueeze(0)
-                    prompt_patches = rearrange(
-                        self.io.normalize(prompt_latents).to(dtype=dtype),
-                        "b (s p) d -> b s p d",
-                        p=self.latent_patch_size,
-                    )
-                else:
-                    prompt_embeddings = None
-                    prompt_patches = empty.reshape(
-                        1, 0, self.latent_patch_size, self.latent_dim
-                    )
-                    self.tail.seed_fm_history(
-                        slot,
-                        fm_rows=empty.reshape(0, self.fm_hidden_size),
-                        all_mods=all_mods,
-                    )
+                prompt_latents = prompt_latents.to(device=device, dtype=dtype)
+                prompt_embeddings = self.tail.encode_prompt_patches(
+                    slot, self.patch_encoder_input(prompt_latents)
+                )
+                prompt_patches = rearrange(
+                    self.io.normalize(prompt_latents).to(dtype=dtype),
+                    "b (s p) d -> b s p d",
+                    p=self.latent_patch_size,
+                )
+                empty = torch.empty(0, device=device, dtype=dtype)
                 return (
                     DotsFlowState(
                         fm_sequence=empty,
@@ -314,12 +310,12 @@ class DotsTTSFlowHead(nn.Module):
                         fm_capacity=0,
                         g_cond=g_cond,
                         prompt_patches=prompt_patches,
-                        drop_regenerated_prompt_patch=has_prompt,
-                        suppress_first_eos_check=has_prompt,
+                        drop_regenerated_prompt_patch=True,
+                        suppress_first_eos_check=True,
                         slot=slot,
                         all_mods=all_mods,
                     ),
-                    prompt_embeddings,
+                    prompt_embeddings.unsqueeze(0),
                 )
             except BaseException:
                 self.tail.release_slot(slot)
@@ -442,10 +438,6 @@ class DotsTTSFlowHead(nn.Module):
                 torch.any(positions <= 0)
             ):
                 raise RuntimeError("dots.tts prompt spans do not match prompt latents")
-            else:
-                pass
-            if not positions.numel() and not decoded_count:
-                return
             else:
                 pass
             hidden_rows = self.hidden_proj(hidden_states[0, positions - 1])
@@ -712,7 +704,6 @@ class DotsTTSFlowHead(nn.Module):
                 else None
             ),
         )
-        self.tail.commit_patches(slots, normalized_patches)
         latent_patches = self.io.denormalize(normalized_patches)
         encoder_input = (
             normalized_patches

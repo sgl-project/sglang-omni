@@ -53,7 +53,20 @@ sgl-omni serve \
   --port 8000
 ```
 
-SOAR defaults to `max_running_requests: 1` and `num_steps: 10`. To enable continuous batching for SOAR or MeanFlow, set `stages.latent_engine.engine.max_running_requests` above 1 in the config. SOAR applies `guidance_scale` separately to each request in the batch. Every request example below works on either checkpoint — only the `model` field changes.
+Flow matching checkpoints require an explicit `num_steps`. The SOAR config sets `num_steps: 10` and `max_running_requests: 1`. Each request can set its own `guidance_scale`.
+
+For continuous batching, set `cuda_graph_max_bs` to at least `max_running_requests` when backbone CUDA graphs are enabled. For example, to serve up to eight requests on a GPU with enough memory:
+
+```bash
+sgl-omni serve \
+  --config examples/configs/dots_tts_soar.yaml \
+  --latent_engine.engine.max_running_requests 8 \
+  --latent_engine.engine.cuda_graph_max_bs 8 \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+```
+
+For eager backbone decode, replace `--latent_engine.engine.cuda_graph_max_bs 8` with `--latent_engine.engine.disable_cuda_graph true`. The request examples below work on either checkpoint. Change only the `model` field.
 
 `examples/configs/dots_tts.yaml` is the canonical MeanFlow deployment. It is already tuned; compiled acoustic tail and vocoder (`optimize: true`, on by default); continuous batching at `max_running_requests=16`; and the backbone decode CUDA graph. `--model-path` alone keeps the compiled tail and batching but leaves backbone decode eager, which is slower per request (see [Performance](#performance)). Use the config file.
 

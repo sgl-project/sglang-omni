@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NoReturn
+from typing import Literal, NoReturn
 from unittest.mock import Mock
 
 import pytest
@@ -144,19 +144,26 @@ def test_dots_engine_rejects_unsupported_generation_modes(
         DotsTTSEngineBuilder().adjust_overrides(overrides)
 
 
-@pytest.mark.parametrize("slots", [1, 4])
-def test_acoustic_tail_prepared_after_kv_pool_init(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, slots: int
+@pytest.mark.parametrize(
+    "mode, slots, num_steps, expected_steps",
+    [
+        ("meanflow", 4, None, 4),
+        ("flow_matching", 1, 10, 10),
+        ("flow_matching", 4, 10, 10),
+    ],
+)
+def test_setup_model_configures_acoustic_tail(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    mode: Literal["meanflow", "flow_matching"],
+    slots: int,
+    num_steps: int | None,
+    expected_steps: int,
 ) -> None:
-    """Standalone acoustic pools must not consume the backbone's KV budget."""
     builder = DotsTTSEngineBuilder(
-        max_running_requests=slots,
-        num_steps=10,
-        max_audio_patches=64,
-        max_total_tokens=512,
+        max_running_requests=slots, num_steps=num_steps, max_audio_patches=64
     )
-    assert builder.generation_defaults(dtype="bfloat16")["max_total_tokens"] == 512
-    model = SimpleNamespace(flow=Mock(), eval=Mock())
+    model = SimpleNamespace(flow=Mock(mode=mode), eval=Mock())
     worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
     monkeypatch.setattr(
         "sglang.srt.runtime_context.get_schedule",
@@ -166,16 +173,6 @@ def test_acoustic_tail_prepared_after_kv_pool_init(
         "sglang.srt.runtime_context.get_exec",
         lambda: SimpleNamespace(graph=SimpleNamespace(disable_cuda_graph=True)),
     )
-    builder.before_memory_pool(
-        model_worker=worker,
-        checkpoint_dir=str(tmp_path),
-        device="cpu",
-        gpu_id=0,
-        server_args=None,
-    )
-    model.eval.assert_not_called()
-    model.flow.init_batched_tail.assert_not_called()
-
     builder.setup_model(
         model_worker=worker,
         checkpoint_dir=str(tmp_path),
@@ -191,7 +188,7 @@ def test_acoustic_tail_prepared_after_kv_pool_init(
     else:
         model.flow.init_batched_tail.assert_called_once_with(
             num_slots=slots,
-            nfe=10,
+            nfe=expected_steps,
             max_audio_patches=64,
             optimize=True,
         )
@@ -199,6 +196,15 @@ def test_acoustic_tail_prepared_after_kv_pool_init(
         model.flow.batched_tail.log_graph_counters.assert_called_once_with()
 
 
-def test_dots_engine_rejects_non_positive_token_limit() -> None:
-    with pytest.raises(ValueError, match="max_total_tokens"):
-        DotsTTSEngineBuilder(max_total_tokens=0)
+def test_flow_matching_requires_explicit_num_steps(tmp_path: Path) -> None:
+    """A bare SOAR checkpoint must not inherit MeanFlow's four solver steps."""
+    model = SimpleNamespace(flow=SimpleNamespace(mode="flow_matching"))
+    worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
+    with pytest.raises(ValueError, match="num_steps.*dots_tts_soar.yaml"):
+        DotsTTSEngineBuilder().setup_model(
+            model_worker=worker,
+            checkpoint_dir=str(tmp_path),
+            device="cpu",
+            gpu_id=0,
+            server_args=None,
+        )

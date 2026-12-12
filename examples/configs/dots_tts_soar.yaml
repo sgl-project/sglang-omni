@@ -3,7 +3,7 @@ model_path: dots-studio/dots.tts-soar
 
 # The solver settings feed two consumers: the latent AR engine solves with
 # them, and preprocessing sizes its generation schedule from them.
-# SOAR uses flow matching with CFG and defaults to 10 solver steps; MeanFlow uses 4.
+# SOAR requires an explicit solver step count for flow matching with CFG.
 shared:
   - select:
       stages: [preprocessing, latent_engine]
@@ -16,8 +16,8 @@ stages:
     factory:
       optimize: true
     engine:
-      # One request is a conservative validated default. Continuous batching is limited by available VRAM (e.g. 8 requests on 80 GB).
       mem_fraction_static: 0.20
+      # When raising max_running_requests, set cuda_graph_max_bs at least as high or set disable_cuda_graph to true.
       max_running_requests: 1
       disable_cuda_graph: false
       cuda_graph_max_bs: 1
