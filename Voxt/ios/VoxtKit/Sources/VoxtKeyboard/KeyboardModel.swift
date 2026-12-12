@@ -181,8 +181,19 @@ public final class KeyboardModel: ObservableObject {
         self.channel = channel
         self.input = input
         self.openApp = openApp
-        // A keyboard shown again does not type an answer it typed before.
-        lastTyped = channel?.state()?.resultID ?? 0
+        // A keyboard recreated after an extension reload does not blindly auto-type
+        // into an unknown field, but surfaces any fresh unacknowledged answer for
+        // 1-tap Insert/Copy so dictated text is never silently lost.
+        if let state = channel?.state() {
+            lastTyped = state.resultID
+            if state.resultID > (channel?.acknowledgedResultID() ?? 0),
+               !state.result.isEmpty,
+               state.isAlive(at: Date()) {
+                recoveryText = state.result
+            }
+        } else {
+            lastTyped = 0
+        }
         refresh(checkLanguage: true)
     }
 
@@ -371,6 +382,9 @@ public final class KeyboardModel: ObservableObject {
     /// Clears the recovery banner after the user copies or dismisses it.
     public func dismissRecovery() {
         recoveryText = nil
+        if lastTyped > 0 {
+            try? channel?.acknowledge(lastTyped)
+        }
     }
 
     /// Inserts the recovered transcript at the current caret and clears the banner.
@@ -378,6 +392,9 @@ public final class KeyboardModel: ObservableObject {
         guard let text = recoveryText, !text.isEmpty, input.isReadyForInput else { return }
         recoveryText = nil
         insert(text, at: Field(input), allowRetryAndRecovery: false)
+        if lastTyped > 0 {
+            try? channel?.acknowledge(lastTyped)
+        }
     }
 
     /// Asks the app to run the saved take again.
