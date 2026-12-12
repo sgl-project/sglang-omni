@@ -115,6 +115,7 @@ def prompt_preparer(
     voice_prompt_cache = StageOutputCache(
         max_bytes=voice_prompt_cache_bytes,
         size_fn=voice_prompt_size,
+        name="voice_prompt",
     )
 
     def prepare_prompt(request: OmniRequest) -> PersonaPlexState:

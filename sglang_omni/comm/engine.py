@@ -102,6 +102,7 @@ class PayloadSendJob(msgspec.Struct, frozen=True):
     ready: asyncio.Future[DataRef]
     enqueued_ns: int
     replica_bindings: dict[str, int] | None = None
+    generation: int = 0
 
 
 class StreamSendJob(msgspec.Struct, frozen=True):
@@ -118,6 +119,7 @@ class StreamSendJob(msgspec.Struct, frozen=True):
     ready: asyncio.Future[DataRef]
     enqueued_ns: int
     replica_bindings: dict[str, int] | None = None
+    generation: int = 0
 
 
 class CommEngine:
@@ -231,6 +233,7 @@ class CommEngine:
         to_stage: str,
         target_endpoint: str,
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
     ) -> DataRef:
         if not isinstance(payload, StagePayload):
             raise TypeError(
@@ -255,6 +258,7 @@ class CommEngine:
                 ready=ready,
                 enqueued_ns=enqueue_start,
                 replica_bindings=replica_bindings,
+                generation=generation,
             )
         )
         _comm_trace(
@@ -338,6 +342,7 @@ class CommEngine:
         metadata: dict[str, object] | None,
         transport: TransportKind,
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
     ) -> None:
         queue = self.send_queue_for(target_stage)
         loop = asyncio.get_running_loop()
@@ -358,6 +363,7 @@ class CommEngine:
                 ready=ready,
                 enqueued_ns=enqueue_start,
                 replica_bindings=replica_bindings,
+                generation=generation,
             )
         )
         _comm_trace(
@@ -1035,6 +1041,7 @@ class CommEngine:
                 data_ref=data_ref,
                 ops=[op],
                 replica_bindings=job.replica_bindings,
+                generation=job.generation,
             )
             control_ms = _comm_elapsed_ms(control_start)
             _comm_trace(
@@ -1095,6 +1102,7 @@ class CommEngine:
                 ops=ops,
                 chunk_id=job.chunk_id,
                 replica_bindings=job.replica_bindings,
+                generation=job.generation,
             )
             control_ms = _comm_elapsed_ms(control_start)
             _comm_trace(
@@ -1134,6 +1142,7 @@ class CommEngine:
         ops: list[RelayOperation],
         chunk_id: int | None = None,
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
     ) -> asyncio.Task[bool]:
         """Publish a relay object and arm its existing ACK lifecycle."""
 
@@ -1148,6 +1157,7 @@ class CommEngine:
             data_ref=data_ref,
             chunk_id=chunk_id,
             replica_bindings=replica_bindings,
+            generation=generation,
         )
 
     async def publish_registered_data_ready(
@@ -1161,6 +1171,7 @@ class CommEngine:
         data_ref: DataRef,
         chunk_id: int | None = None,
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
     ) -> asyncio.Task[bool]:
         object_id = data_ref.object_id
         try:
@@ -1174,6 +1185,7 @@ class CommEngine:
                     data_ref=data_ref.to_dict(),
                     chunk_id=chunk_id,
                     replica_bindings=replica_bindings,
+                    generation=generation,
                 ),
             )
         except BaseException as exc:

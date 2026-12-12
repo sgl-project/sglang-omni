@@ -27,10 +27,11 @@ from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass
 from functools import partial
 from itertools import islice
-from typing import Callable, Generic, Literal
+from typing import Any, Callable, Generic, Literal
 
 import sglang.srt.runtime_context as runtime_context
 import torch
+import torch.distributed as dist
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
@@ -63,7 +64,10 @@ from sglang.srt.managers.scheduler_components.gc_freezer import GCFreezer
 from sglang.srt.managers.scheduler_components.invariant_checker import (
     SchedulerInvariantChecker,
 )
-from sglang.srt.managers.scheduler_components.metrics_reporter import PrefillStats
+from sglang.srt.managers.scheduler_components.metrics_reporter import (
+    PrefillStats,
+    SchedulerMetricsReporter,
+)
 from sglang.srt.managers.scheduler_components.pause_state import PauseState
 from sglang.srt.managers.scheduler_components.profiler_manager import (
     SchedulerProfilerManager,
@@ -126,8 +130,10 @@ from sglang_omni.profiler.event_recorder import (
 )
 from sglang_omni.profiler.event_recorder import get_active_stage as _get_active_stage
 from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
     ADMIN_CONTINUE_GENERATION,
     ADMIN_DESTROY_WEIGHTS_UPDATE_GROUP,
+    ADMIN_FLUSH_CACHE,
     ADMIN_INIT_WEIGHTS_UPDATE_GROUP,
     ADMIN_MODEL_INFO,
     ADMIN_PAUSE_GENERATION,
@@ -135,6 +141,7 @@ from sglang_omni.proto.admin import (
     ADMIN_UPDATE_WEIGHTS_FROM_DISTRIBUTED,
     ADMIN_UPDATE_WEIGHTS_FROM_TENSOR,
     ADMIN_WEIGHTS_CHECKER,
+    PrefixCacheStats,
 )
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.session import find_session_operation
@@ -165,6 +172,7 @@ from sglang_omni.scheduling.sglang_backend.history_cut import DraftSessionKV
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import (
     ARRequestData,
+    CompletionFuture,
     DeferredAdmission,
     ModelRunnerOutput,
     RequestDataT,
@@ -189,6 +197,37 @@ class RequiredAdminActionResult(TypedDict):
 class AdminActionResult(RequiredAdminActionResult, total=False):
     data: dict[str, object] | WeightCheckResult
     error: str | None
+
+
+@dataclass(kw_only=True)
+class OmniSchedulerMetricsReporter(SchedulerMetricsReporter):
+    """Retain prefill log counters across flushes and metrics resets."""
+
+    prefix_cache_new_tokens: int = 0
+    prefix_cache_cached_tokens: int = 0
+
+    def report_prefill_stats(
+        self,
+        batch: ScheduleBatch | None,
+        prefill_stats: PrefillStats,
+        can_run_cuda_graph: bool,
+        dp_cooperation_info: DPCooperationInfo | None = None,
+    ) -> None:
+        super().report_prefill_stats(
+            batch, prefill_stats, can_run_cuda_graph, dp_cooperation_info
+        )
+        self.prefix_cache_new_tokens += prefill_stats.log_input_tokens
+        self.prefix_cache_cached_tokens += prefill_stats.log_hit_tokens
+
+    def prefix_cache_stats(self) -> PrefixCacheStats:
+        new_tokens = self.prefix_cache_new_tokens
+        cached_tokens = self.prefix_cache_cached_tokens
+        total_tokens = new_tokens + cached_tokens
+        return {
+            "new_tokens": new_tokens,
+            "cached_tokens": cached_tokens,
+            "cached_share": cached_tokens / total_tokens if total_tokens else None,
+        }
 
 
 TorchProfiler = current_platform.get_torch_profiler()
@@ -599,6 +638,8 @@ class OmniScheduler(Generic[RequestDataT]):
                 Future[RequestDataT | DeferredAdmission[RequestDataT]],
             ],
         ] = {}
+        self.aborted_build_futures: dict[int, Future[Any]] = {}
+        self.aborted_completion_futures: dict[int, CompletionFuture] = {}
         self.pending_request_admissions: dict[
             str, tuple[StagePayload, bool, DeferredAdmission[RequestDataT]]
         ] = {}
@@ -764,6 +805,9 @@ class OmniScheduler(Generic[RequestDataT]):
         self.tp_admin_results: deque[AdminActionResult] = deque()
         self.scheduler_thread_id: int | None = None
         self.last_pause_mode: str | None = None
+        self.stage_busy_check: Callable[[Mapping[str, object] | None], bool] | None = (
+            None
+        )
 
         # Chunked prefill
         self.chunked_prefill_size = get_schedule().chunked_prefill_size
@@ -1218,6 +1262,15 @@ class OmniScheduler(Generic[RequestDataT]):
             publish_kv_events=lambda: None,
         )
         self.device_module = torch.get_device_module(self.device)
+
+    def init_metrics_reporter(self) -> None:
+        self.metrics_reporter: OmniSchedulerMetricsReporter = (
+            OmniSchedulerMetricsReporter(
+                scheduler=self,
+                metrics_collector_context=self.metrics_collector_context,
+                metrics_collector=self.metrics_collector,
+            )
+        )
 
     def init_upstream_scheduler_components(self) -> None:
         """Install the scheduler components required by upstream hot paths."""
@@ -2260,17 +2313,26 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.emit_request_error(req_id, exc)
                 self.abort(req_id)
                 continue
+            aborted_callbacks: list[Future[Any]] = []
             with self.request_admission_lock:
                 if req_id in self.aborted_request_ids:
-                    continue
+                    if isinstance(req_data, DeferredAdmission):
+                        self.track_aborted_future(
+                            req_data.ready, aborted_callbacks, cancel_first=False
+                        )
+                    else:
+                        pass
                 else:
-                    pass
-                self.admit_or_defer_built_request(
-                    payload,
-                    pending_stream_done,
-                    req_data,
-                    request_admission_lock_held=True,
-                )
+                    self.admit_or_defer_built_request(
+                        payload,
+                        pending_stream_done,
+                        req_data,
+                        request_admission_lock_held=True,
+                    )
+            if aborted_callbacks:
+                self.attach_aborted_future_callbacks(aborted_callbacks)
+            else:
+                pass
 
     def admit_or_defer_built_request(
         self,
@@ -2293,8 +2355,13 @@ class OmniScheduler(Generic[RequestDataT]):
 
         req_id = payload.request_id
 
+        aborted_callbacks: list[Future[Any]] = []
+
         def admit_or_hold() -> None:
             if req_id in self.aborted_request_ids:
+                self.track_aborted_future(
+                    result.ready, aborted_callbacks, cancel_first=False
+                )
                 return
             else:
                 pass
@@ -2329,6 +2396,10 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             with self.request_admission_lock:
                 admit_or_hold()
+            if aborted_callbacks:
+                self.attach_aborted_future_callbacks(aborted_callbacks)
+            else:
+                pass
 
     def drain_request_admission_results(self) -> None:
         with self.request_admission_lock:
@@ -4473,21 +4544,34 @@ class OmniScheduler(Generic[RequestDataT]):
                 if running_abort or should_keep_session_rows
                 else self.mark_request_finished_immediately(request_id, batch_to_abort)
             )
+            running_aborted_builds: list[Future[Any]] = []
             pending = self.pending_request_builds.pop(request_id, None)
             if pending is not None:
-                pending[2].cancel()
+                self.track_aborted_future(
+                    pending[2], running_aborted_builds, cancel_first=True
+                )
             else:
                 pass
             if self.early_request_builds:
                 early_future = self.early_request_build_futures.pop(request_id, None)
                 if early_future is not None:
-                    early_future.cancel()
+                    self.track_aborted_future(
+                        early_future, running_aborted_builds, cancel_first=True
+                    )
                 else:
                     pass
                 self.early_request_build_declined_ids.discard(request_id)
             else:
                 pass
-            self.pending_request_admissions.pop(request_id, None)
+            deferred_admission = self.pending_request_admissions.pop(request_id, None)
+            if deferred_admission is not None:
+                self.track_aborted_future(
+                    deferred_admission[2].ready,
+                    running_aborted_builds,
+                    cancel_first=False,
+                )
+            else:
+                pass
             if self.backlogged_request_build_payloads:
                 retained = [
                     payload
@@ -4507,6 +4591,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     pass
                 self.release_aborted_waiting_request(req)
                 detach_request_data(req)
+        self.attach_aborted_future_callbacks(running_aborted_builds)
         if not running_abort:
             self.run_abort_callback(request_id)
         else:
@@ -4535,11 +4620,106 @@ class OmniScheduler(Generic[RequestDataT]):
             pass
         self.drain_inbox_for_request(request_id)
 
+    @staticmethod
+    def extract_deferred_ready(future: Future[Any]) -> CompletionFuture | None:
+        if not future.cancelled() and future.exception() is None:
+            outcome = future.result()
+            if isinstance(outcome, DeferredAdmission) and not outcome.ready.done():
+                return outcome.ready
+            else:
+                pass
+        else:
+            pass
+        return None
+
+    def track_aborted_future(
+        self,
+        future: CompletionFuture,
+        callback_targets: list[Future[Any]],
+        *,
+        cancel_first: bool,
+    ) -> None:
+        if isinstance(future, Future):
+            if cancel_first and future.cancel():
+                return
+            elif future.done():
+                nested = self.extract_deferred_ready(future)
+                if nested is not None:
+                    self.track_aborted_future(
+                        nested, callback_targets, cancel_first=False
+                    )
+                else:
+                    pass
+            else:
+                self.aborted_build_futures[id(future)] = future
+                callback_targets.append(future)
+        elif not future.done():
+            self.aborted_completion_futures[id(future)] = future
+        else:
+            pass
+
+    def attach_aborted_future_callbacks(self, futures: list[Future[Any]]) -> None:
+        for aborted_future in futures:
+            aborted_future.add_done_callback(self.discard_aborted_request_build)
+
+    def discard_aborted_request_build(self, future: Future[Any]) -> None:
+        nested = self.extract_deferred_ready(future)
+        callback_targets: list[Future[Any]] = []
+        with self.request_admission_lock:
+            self.aborted_build_futures.pop(id(future), None)
+            if nested is not None:
+                self.track_aborted_future(nested, callback_targets, cancel_first=False)
+            else:
+                pass
+        self.attach_aborted_future_callbacks(callback_targets)
+
+    def has_pending_cache_writes(self) -> bool:
+        """Report in-flight request builds and deferred admissions that can still write a cache."""
+        with self.request_admission_lock:
+            done_completions = [
+                fut_id
+                for fut_id, fut in self.aborted_completion_futures.items()
+                if fut.done()
+            ]
+            for fut_id in done_completions:
+                self.aborted_completion_futures.pop(fut_id, None)
+            return bool(
+                self.pending_request_builds
+                or self.pending_request_admissions
+                or (self.early_request_builds and self.early_request_build_futures)
+                or self.aborted_completion_futures
+                or any(
+                    (not fut.done()) or self.extract_deferred_ready(fut) is not None
+                    for fut in self.aborted_build_futures.values()
+                )
+            )
+
     def admin(
         self, action: str, payload: dict[str, object] | None = None
     ) -> AdminActionResult:
         payload = dict(payload or {})
-        if self.should_enqueue_admin():
+        if action in (ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS):
+            scheduler_thread_id = self.scheduler_thread_id
+            if not self.running or scheduler_thread_id is None:
+                return {
+                    "success": False,
+                    "message": "scheduler thread is not running",
+                    "error": "scheduler thread is not running",
+                }
+            elif threading.get_ident() != scheduler_thread_id:
+                deadline = payload.get("_deadline")
+                if isinstance(deadline, (int, float)):
+                    remaining = max(0.0, float(deadline) - time.monotonic())
+                    if remaining <= 0.0 and self.tp_size == 1:
+                        return self.expired_cache_admin_result(action)
+                    else:
+                        payload = {**payload, "_admin_timeout_s": remaining}
+                else:
+                    pass
+                return self.enqueue_admin(action, payload)
+            else:
+                pass
+        elif self.should_enqueue_admin():
             return self.enqueue_admin(action, payload)
         else:
             pass
@@ -4626,10 +4806,27 @@ class OmniScheduler(Generic[RequestDataT]):
             and threading.get_ident() != scheduler_thread_id
         )
 
+    def set_stage_busy_check(
+        self, check: Callable[[Mapping[str, object] | None], bool] | None
+    ) -> None:
+        self.stage_busy_check = check
+
+    def tp_all_gather_objects(self, local_value: object) -> list[object]:
+        if self.tp_size <= 1:
+            return [local_value]
+        elif self.tp_cpu_group is None:
+            raise RuntimeError(
+                "TP CPU process group unavailable for coordinated cache admin"
+            )
+        else:
+            gathered: list[object] = [None] * self.tp_size
+            dist.all_gather_object(gathered, local_value, group=self.tp_cpu_group)
+            return gathered
+
     def enqueue_admin(
         self, action: str, payload: Mapping[str, object]
     ) -> AdminActionResult:
-        timeout_s = float(payload.get("_admin_timeout_s", 300.0))
+        timeout_s = max(0.0, float(payload.get("_admin_timeout_s", 300.0)))
         queued_payload = dict(payload)
         queued_payload.pop("_admin_timeout_s", None)
         response_queue: _queue_mod.Queue[AdminActionResult] = _queue_mod.Queue(
@@ -4643,6 +4840,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 "success": False,
                 "message": f"admin operation timed out after {timeout_s:.1f}s",
                 "error": "admin operation timed out",
+                "data": {"timed_out": True},
             }
 
     def process_admin_requests(self) -> int:
@@ -4692,6 +4890,36 @@ class OmniScheduler(Generic[RequestDataT]):
                 "error": str(exc),
             }
 
+    def is_cache_admin_expired(self, payload: Mapping[str, object]) -> bool:
+        deadline = payload.get("_deadline")
+        return isinstance(deadline, (int, float)) and time.monotonic() > float(deadline)
+
+    def expired_cache_admin_result(self, action: str) -> AdminActionResult:
+        message = f"{action} request expired before the scheduler thread ran it"
+        logger.warning(f"Skipping expired cache admin action {action}")
+        return {
+            "success": False,
+            "message": message,
+            "error": message,
+            "data": {"prefix_cache": "expired", "expired": True},
+        }
+
+    def can_flush_prefix_cache(self) -> bool:
+        """Read-only check mirroring flush_cache without mutating pools or trees."""
+        has_retained_sessions = bool(
+            self.session_bridge is not None and self.session_bridge.sessions
+        )
+        if (
+            self.active_request_ids()
+            or self.has_pending_cache_writes()
+            or self.async_pending is not None
+            or self.previous_pending_decode is not None
+            or has_retained_sessions
+        ):
+            return False
+        else:
+            return bool(self.is_fully_idle())
+
     def answer_tp_admin_waiters(self) -> None:
         while self.tp_admin_waiters and self.tp_admin_results:
             self.tp_admin_waiters.popleft().put(self.tp_admin_results.popleft())
@@ -4702,6 +4930,134 @@ class OmniScheduler(Generic[RequestDataT]):
         payload = dict(payload or {})
         if action in (ADMIN_TORCH_PROFILER_START, ADMIN_TORCH_PROFILER_STOP):
             return self.run_torch_profiler_admin(action, payload)
+        elif action == ADMIN_CACHE_STATS:
+            if self.is_cache_admin_expired(payload):
+                return self.expired_cache_admin_result(action)
+            else:
+                return {
+                    "success": True,
+                    "message": "ok",
+                    "data": {
+                        "prefix_cache": self.metrics_reporter.prefix_cache_stats()
+                    },
+                }
+        elif action == ADMIN_FLUSH_CACHE:
+            local_expired = (
+                self.is_cache_admin_expired(payload)
+                if (self.tp_size == 1 or self.is_entry_rank)
+                else False
+            )
+            local_ready = False
+            local_ready_error: str | None = None
+            if not local_expired:
+                try:
+                    stage_busy = (
+                        self.stage_busy_check(payload)
+                        if self.stage_busy_check is not None
+                        else False
+                    )
+                    local_ready = self.can_flush_prefix_cache() and not stage_busy
+                except Exception as exc:
+                    local_ready_error = f"{type(exc).__name__}: {exc}"
+            else:
+                pass
+            gathered = self.tp_all_gather_objects(
+                (local_expired, local_ready, local_ready_error)
+            )
+            ready_errors = [str(err) for _, _, err in gathered if err is not None]
+            if any(expired for expired, _, _ in gathered):
+                return self.expired_cache_admin_result(action)
+            elif ready_errors:
+                message = "; ".join(ready_errors)
+                return {
+                    "success": False,
+                    "message": message,
+                    "error": message,
+                    "data": {"prefix_cache": "failed"},
+                }
+            elif not all(ready for _, ready, _ in gathered):
+                message = "prefix cache busy with active requests or retained sessions"
+                return {
+                    "success": False,
+                    "message": message,
+                    "error": message,
+                    "data": {"prefix_cache": "busy"},
+                }
+            else:
+                local_error: str | None = None
+                try:
+                    local_reset = bool(self.flush_cache(empty_cache=False))
+                except Exception as exc:
+                    local_reset = False
+                    local_error = f"{type(exc).__name__}: {exc}"
+                try:
+                    gathered_resets = self.tp_all_gather_objects(
+                        (local_reset, local_error)
+                    )
+                except Exception as collective_exc:
+                    if self.tp_size > 1:
+                        logger.critical(
+                            f"TP prefix cache outcome collective failed ({type(collective_exc).__name__}: {collective_exc}); terminating worker"
+                        )
+                        terminate_gpu_worker()
+                    else:
+                        pass
+                    message = f"TP prefix cache reset outcome unavailable: {type(collective_exc).__name__}: {collective_exc}"
+                    return {
+                        "success": False,
+                        "message": message,
+                        "error": message,
+                        "data": {"prefix_cache": "partial_failure"},
+                    }
+                reset_flags = [bool(flag) for flag, _ in gathered_resets]
+                reset_errors = [
+                    str(err) for _, err in gathered_resets if err is not None
+                ]
+                reset_error_types = [err.partition(":")[0] for err in reset_errors]
+                if all(reset_flags) and not reset_errors:
+                    return {
+                        "success": True,
+                        "message": "ok",
+                        "data": {"prefix_cache": "flushed"},
+                    }
+                elif not any(reset_flags) and not reset_errors:
+                    message = (
+                        "prefix cache busy with active requests or retained sessions"
+                    )
+                    return {
+                        "success": False,
+                        "message": message,
+                        "error": message,
+                        "data": {"prefix_cache": "busy"},
+                    }
+                elif (
+                    not any(reset_flags)
+                    and len(reset_errors) == len(gathered_resets)
+                    and len(set(reset_error_types)) == 1
+                ):
+                    message = reset_errors[0]
+                    return {
+                        "success": False,
+                        "message": message,
+                        "error": message,
+                        "data": {"prefix_cache": "failed"},
+                    }
+                else:
+                    logger.critical(
+                        f"Diverged TP prefix cache flush across ranks flags={reset_flags} errors={reset_errors}; terminating worker"
+                    )
+                    terminate_gpu_worker()
+                    message = "diverged TP prefix cache flush across ranks"
+                    if reset_errors:
+                        message = f"{message}: {'; '.join(reset_errors)}"
+                    else:
+                        pass
+                    return {
+                        "success": False,
+                        "message": message,
+                        "error": message,
+                        "data": {"prefix_cache": "partial_failure"},
+                    }
         elif action == ADMIN_MODEL_INFO:
             return self.admin_model_info()
         else:

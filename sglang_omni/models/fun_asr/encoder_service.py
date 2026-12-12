@@ -124,6 +124,9 @@ class FunASRPreLMEncoderService(
             max_size=cache_max_entries,
             max_bytes=cache_max_bytes,
             cache_device="cpu",
+            name="pre_lm_audio_embeddings",
+            counter_source=self.stats,
+            can_clear=self.can_clear_cache,
         )
         self.cache_enabled = cache_max_entries != 0 and cache_max_bytes != 0
         self.namespace = cache_namespace

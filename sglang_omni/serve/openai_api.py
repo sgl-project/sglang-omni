@@ -80,7 +80,13 @@ from sglang_omni.http.admin_auth import (
     resolve_admin_api_key,
 )
 from sglang_omni.http.favicon import register_favicon
-from sglang_omni.proto.admin import AdminResponse
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_FLUSH_CACHE,
+    AdminErrorResponse,
+    AdminResponse,
+    AdminTimeoutError,
+)
 from sglang_omni.proto.session import SessionLimits
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 from sglang_omni.serve.diarizations import register_diarizations
@@ -806,6 +812,44 @@ def register_models(app: FastAPI) -> None:
 
 def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
     _auth = make_admin_auth_dependency(admin_api_key)
+
+    @app.exception_handler(AdminTimeoutError)
+    async def handle_admin_timeout(
+        request: Request, exc: AdminTimeoutError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=504, content={"detail": exc.response})
+
+    @app.post(
+        "/flush_cache",
+        dependencies=[Depends(_auth)],
+        response_model=AdminResponse,
+        responses={
+            400: {"model": AdminErrorResponse},
+            504: {"model": AdminErrorResponse},
+        },
+    )
+    async def flush_cache() -> JSONResponse:
+        """Flush the reusable caches of every stage and the API server process."""
+        client: Client = app.state.client
+        return admin_response(
+            await client.admin(ADMIN_FLUSH_CACHE, include_api_process_caches=True)
+        )
+
+    @app.get(
+        "/cache_stats",
+        dependencies=[Depends(_auth)],
+        response_model=AdminResponse,
+        responses={
+            400: {"model": AdminErrorResponse},
+            504: {"model": AdminErrorResponse},
+        },
+    )
+    async def cache_stats() -> JSONResponse:
+        """Snapshot cache counters and sizes. Stages without a prefix cache report null."""
+        client: Client = app.state.client
+        return admin_response(
+            await client.admin(ADMIN_CACHE_STATS, include_api_process_caches=True)
+        )
 
     @app.get("/model_info", dependencies=[Depends(_auth)])
     async def model_info_get() -> JSONResponse:

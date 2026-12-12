@@ -166,6 +166,9 @@ class WhisperPreLMEncoderService(
             max_bytes=self._cache_max_bytes,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             cache_device="cpu",
             pin_memory=self._pin_host_memory,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+            name="pre_lm_audio_embeddings",
+            counter_source=self.stats,
+            can_clear=self.can_clear_cache,
         )
         self.pin_failures = 0
         self.prewarm_s = 0.0
