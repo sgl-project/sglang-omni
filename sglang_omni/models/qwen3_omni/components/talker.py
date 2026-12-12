@@ -14,6 +14,7 @@ from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.model_executor.runner_utils.capture_mode import get_is_capture_mode
 from sglang.srt.model_loader.weight_utils import default_weight_loader
+from sglang.srt.models.utils import WeightsMapper
 from sglang.srt.runtime_context import get_context, get_schedule
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.server_args import ServerArgs
@@ -777,6 +778,12 @@ class Qwen3OmniMoeTalkerCodePredictor(nn.Module):
 
 class Qwen3OmniTalker(nn.Module):
     """Talker: Text-to-Audio generation model."""
+
+    packed_modules_mapping = {
+        "qkv_proj": ["q_proj", "k_proj", "v_proj"],
+        "gate_up_proj": ["gate_proj", "up_proj"],
+    }
+    hf_to_sglang_mapper = WeightsMapper(orig_to_new_prefix={"talker.": ""})
 
     def __init__(
         self,
