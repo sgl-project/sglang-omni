@@ -231,10 +231,6 @@ class DotsTtsTailSpec:
         return self.hidden_patch_size + self.latent_patch_size
 
     @property
-    def window_len(self) -> int:
-        return self.unit_len + self.hidden_patch_size
-
-    @property
     def dit_cache_tokens(self) -> int:
         return self.patch_capacity * self.unit_len
 
@@ -330,7 +326,7 @@ def estimate_acoustic_pool_bytes(
     )
     dit_mask = dit_rows * 1 * dit_query * dit_tokens * bool_elem
     encoder_mask = slots * 1 * int(encoder_block) * encoder_tokens * bool_elem
-    window = dit_rows * spec.window_len * int(spec.fm_hidden_size) * elem
+    window = dit_rows * spec.unit_len * int(spec.fm_hidden_size) * elem
     all_mods = nfe * dit_rows * int(mods_width) * elem
     conv_tail = slots * int(encoder_conv_channels) * int(encoder_conv_padding) * elem
 
@@ -591,7 +587,7 @@ class DotsTtsAcousticTail:
             int(self.encoder.ds_proj.in_channels),
             int(self.encoder.ds_proj.left_padding),
         )
-        self.window = zeros(dit_rows, spec.window_len, spec.fm_hidden_size)
+        self.window = zeros(dit_rows, spec.unit_len, spec.fm_hidden_size)
         self.all_mods = zeros(spec.nfe, dit_rows, mods_width)
 
         dit_query = 2 * spec.unit_len
@@ -802,7 +798,7 @@ class DotsTtsAcousticTail:
     ) -> None:
         spec = self.spec
         total = int(fm_rows.size(0))
-        if total % spec.unit_len or total > spec.dit_cache_tokens:
+        if not total or total % spec.unit_len or total > spec.dit_cache_tokens:
             raise ValueError(
                 "dots.tts prompt flow history must fit the tail in whole patches"
             )
@@ -821,12 +817,8 @@ class DotsTtsAcousticTail:
             spec.nfe, spec.branch_count, -1
         )
         self.fm_sequence_lengths[slot] = total
-        if total == 0:
-            return
-        else:
-            pass
         persistent = total - spec.unit_len
-        self.window[branch_rows, : spec.unit_len] = history[:, persistent:]
+        self.window[branch_rows] = history[:, persistent:]
         if persistent == 0:
             return
         else:
@@ -879,10 +871,13 @@ class DotsTtsAcousticTail:
         noise_patches: torch.Tensor | None = None,
         guidance_scales: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Sample normalized patches. Commit the accepted patches before the next step."""
+        """Sample normalized patches and advance each slot's flow history."""
         spec = self.spec
-        lengths = [self.fm_sequence_lengths[slot] for slot in slots]
-        if max(lengths) + spec.unit_len > spec.dit_cache_tokens:
+        persistent = [self.fm_sequence_lengths[slot] - spec.unit_len for slot in slots]
+        capacity = max(persistent)
+        if min(persistent) < 0:
+            raise RuntimeError("dots.tts tail ran before prompt history was seeded")
+        elif capacity + 2 * spec.unit_len > spec.dit_cache_tokens:
             raise RuntimeError("dots.tts flow history exceeded patch capacity")
         else:
             pass
@@ -891,63 +886,16 @@ class DotsTtsAcousticTail:
             if noise_patches is None
             else noise_patches.to(device=self.device, dtype=self.dtype)
         )
-        branch_rows = self.branch_indices(slots)
-        if spec.mode == "flow_matching":
-            assert self.null_hidden_row is not None
-            assert guidance_scales is not None
-            guidance_scales = guidance_scales.to(noise)
-            branch_hidden = torch.stack(
-                (fm_hidden_rows, self.null_hidden_row.expand_as(fm_hidden_rows)), dim=1
-            ).flatten(0, 1)
-        else:
-            branch_hidden = fm_hidden_rows
-        self.window[branch_rows, spec.unit_len :] = branch_hidden.unsqueeze(1).to(
-            self.dtype
-        )
-        cached = [index for index, length in enumerate(lengths) if length]
-        if len(cached) == len(slots):
-            return self.sample_cached_patches(slots, noise, guidance_scales)
-        else:
-            pass
-        result = torch.empty_like(noise)
-        if cached:
-            result[cached] = self.sample_cached_patches(
-                [slots[index] for index in cached],
-                noise[cached],
-                guidance_scales[cached] if guidance_scales is not None else None,
-            )
-        else:
-            pass
-        # Speaker-only requests have no previous patch on their first step.
-        first = [index for index, length in enumerate(lengths) if not length]
-        rows = self.branch_indices([slots[index] for index in first])
-        hidden = self.window[rows, spec.unit_len :]
-        scales = guidance_scales[first] if guidance_scales is not None else None
-        latent = noise[first]
-        with attention_context(self.device):
-            for ode_index in range(spec.nfe):
-                projected = self.expand_solver_branches(self.coordinate_proj(latent))
-                velocity = self.dit.run_blocks(
-                    x=torch.cat((hidden, projected), dim=1),
-                    all_mods=self.all_mods[ode_index, rows],
-                )[:, -spec.latent_patch_size :]
-                latent = self.advance_latent(latent, velocity, ode_index, scales)
-        result[first] = latent
-        return result
-
-    def sample_cached_patches(
-        self,
-        slots: list[int],
-        noise: torch.Tensor,
-        guidance_scales: torch.Tensor | None,
-    ) -> torch.Tensor:
-        spec = self.spec
         slot_index = self.branch_indices(slots)
-        persistent = [self.fm_sequence_lengths[slot] - spec.unit_len for slot in slots]
-        capacity = max(persistent)
         persistent_index = torch.tensor(
             persistent, device=self.device, dtype=torch.long
-        ).repeat_interleave(spec.branch_count)
+        )
+        if spec.mode == "flow_matching":
+            assert guidance_scales is not None
+            guidance_scales = guidance_scales.to(noise)
+            persistent_index = persistent_index.repeat_interleave(spec.branch_count)
+        else:
+            pass
         start_slot = contiguous_slot_start(slots)
         reorder = (
             start_slot is None
@@ -958,33 +906,33 @@ class DotsTtsAcousticTail:
         if reorder:
             start_slot = 0
             order = torch.argsort(slot_index)
-            work_slots = torch.arange(spec.num_slots, device=self.device)
-            work_persistent = persistent_index.index_select(0, order)
-            work_noise = noise.index_select(0, order)
+            persistent_index = persistent_index.index_select(0, order)
+            fm_hidden_rows = fm_hidden_rows.index_select(0, order)
+            noise = noise.index_select(0, order)
         else:
-            work_slots = slot_index
-            work_persistent = persistent_index
-            work_noise = noise
+            pass
         graph = self.select_graph(
             spec.mode, self.dit_graphs, len(slots), capacity, start_slot
         )
         if graph is None:
             latent = self.sample_patches_core(
-                work_slots,
-                work_persistent,
+                slot_index,
+                persistent_index,
                 capacity,
-                work_noise,
+                fm_hidden_rows,
+                noise,
                 guidance_scales=guidance_scales,
                 start_slot=start_slot,
                 aligned=min(persistent) == capacity,
             )
         else:
             if start_slot != 0:
-                graph.inputs["slots"].copy_(work_slots)
+                graph.inputs["slots"].copy_(slot_index)
             else:
                 pass
-            graph.inputs["starts"].copy_(work_persistent)
-            graph.inputs["noise"].copy_(work_noise)
+            graph.inputs["starts"].copy_(persistent_index)
+            graph.inputs["hidden"].copy_(fm_hidden_rows)
+            graph.inputs["noise"].copy_(noise)
             if "guidance_scales" in graph.inputs:
                 assert guidance_scales is not None
                 graph.inputs["guidance_scales"].copy_(guidance_scales)
@@ -1001,45 +949,16 @@ class DotsTtsAcousticTail:
             latent = latent.index_select(0, slot_index)
         else:
             pass
-        return latent
-
-    @torch.no_grad()
-    def commit_patches(
-        self, slots: list[int], normalized_patches: torch.Tensor
-    ) -> None:
-        """Append the accepted patch and its conditioning hidden row to each history."""
-        spec = self.spec
-        rows = self.branch_indices(slots)
-        projected = self.expand_solver_branches(
-            self.latent_proj(normalized_patches).to(self.dtype)
-        )
-        committed = torch.cat((self.window[rows, spec.unit_len :], projected), dim=1)
-        self.window[rows, : spec.unit_len] = committed
         for slot in slots:
             self.fm_sequence_lengths[slot] += spec.unit_len
-
-    def advance_latent(
-        self,
-        latent: torch.Tensor,
-        velocity: torch.Tensor,
-        ode_index: int,
-        guidance_scales: torch.Tensor | None,
-    ) -> torch.Tensor:
-        if self.spec.mode == "flow_matching":
-            assert guidance_scales is not None
-            conditional, unconditional = velocity[0::2], velocity[1::2]
-            velocity = conditional + guidance_scales.to(velocity).reshape(-1, 1, 1) * (
-                conditional - unconditional
-            )
-        else:
-            pass
-        return latent + self.durations[ode_index] * velocity
+        return latent
 
     def sample_patches_core(
         self,
         slot_index: torch.Tensor,
         persistent_index: torch.Tensor,
         capacity: int,
+        fm_hidden_rows: torch.Tensor,
         latent: torch.Tensor,
         *,
         guidance_scales: torch.Tensor | None = None,
@@ -1050,16 +969,22 @@ class DotsTtsAcousticTail:
         rows = int(slot_index.numel())
         unit = spec.unit_len
         query_len = 2 * unit
+        if spec.mode == "flow_matching":
+            assert self.null_hidden_row is not None
+            fm_hidden_rows = torch.stack(
+                (fm_hidden_rows, self.null_hidden_row.expand_as(fm_hidden_rows)), dim=1
+            ).flatten(0, 1)
+        else:
+            pass
+        hidden = fm_hidden_rows.unsqueeze(1).to(self.dtype)
         if start_slot is not None:
             first_row = start_slot * spec.branch_count
             active = slice(first_row, first_row + rows)
-            previous = self.window[active, :unit]
-            hidden = self.window[active, unit:]
             mods = self.all_mods[:, active]
         else:
-            previous = self.window[slot_index, :unit]
-            hidden = self.window[slot_index, unit:]
+            active = slot_index
             mods = self.all_mods.index_select(1, slot_index)
+        previous = self.window[active]
         latent_slice = slice(
             unit + spec.hidden_patch_size,
             unit + spec.hidden_patch_size + spec.latent_patch_size,
@@ -1124,9 +1049,14 @@ class DotsTtsAcousticTail:
                 velocity = self.dit.apply_final_layer(
                     value[:, latent_slice], final_mods
                 )
-                latent = self.advance_latent(
-                    latent, velocity, ode_index, guidance_scales
-                )
+                if spec.mode == "flow_matching":
+                    assert guidance_scales is not None
+                    conditional, unconditional = velocity[0::2], velocity[1::2]
+                    scale = guidance_scales.to(velocity).reshape(-1, 1, 1)
+                    velocity = conditional + scale * (conditional - unconditional)
+                else:
+                    pass
+                latent = latent + self.durations[ode_index] * velocity
                 if start_slot is None:
                     self.dit_k[ode_index][layer_index, batch_index, :, token_index] = (
                         keys[:, :, :, promote].permute(0, 1, 3, 2, 4)
@@ -1136,6 +1066,8 @@ class DotsTtsAcousticTail:
                     )
                 else:
                     pass
+        projected = self.expand_solver_branches(self.latent_proj(latent).to(self.dtype))
+        self.window[active] = torch.cat((hidden, projected), dim=1)
         return latent
 
     @staticmethod
@@ -1406,6 +1338,7 @@ class DotsTtsAcousticTail:
         )
         inputs: dict[str, torch.Tensor] = {"slots": slots, "starts": starts}
         if kind == "dit":
+            inputs["hidden"] = latent.new_zeros((batch_size, self.spec.fm_hidden_size))
             inputs["noise"] = latent
             if self.spec.mode == "flow_matching":
                 inputs["guidance_scales"] = torch.ones(
@@ -1420,6 +1353,7 @@ class DotsTtsAcousticTail:
                 inputs["slots"],
                 inputs["starts"],
                 capacity,
+                inputs["hidden"],
                 inputs["noise"],
                 guidance_scales=inputs.get("guidance_scales"),
                 start_slot=0 if direct else None,

@@ -612,8 +612,6 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
         torch.testing.assert_close(
             graph_latent, eager_latent, rtol=patch_tolerance, atol=patch_tolerance
         )
-        eager.commit_patches(slots, eager_latent)
-        graph.commit_patches(slots, graph_latent)
         eager_feedback = eager.encode_feedback(slots, eager_latent)
         graph_feedback = graph.encode_feedback(slots, graph_latent)
         torch.testing.assert_close(
@@ -766,7 +764,6 @@ def test_reused_flow_matching_slot_honors_guidance_and_patch_capacity() -> None:
             [slot], fm_hidden_rows=hidden, noise_patches=noise, guidance_scales=scales
         )
         samples.append(sampled)
-        acoustic_tail.commit_patches([slot], sampled)
         with pytest.raises(RuntimeError, match="flow history exceeded patch capacity"):
             acoustic_tail.sample_patches(
                 [slot], fm_hidden_rows=hidden, guidance_scales=scales
@@ -809,7 +806,6 @@ def test_direct_view_matches_indexed_decode(
                 noise_patches=patch,
                 guidance_scales=scales,
             )
-            acoustic.commit_patches(slots, latent)
             outputs.extend((latent, acoustic.encode_feedback(slots, latent)))
         assert acoustic.misses_by_shape.total() == 4
         assert acoustic.direct_by_shape.total() == (4 if slots == view_slots else 0)

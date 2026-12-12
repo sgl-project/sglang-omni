@@ -368,18 +368,15 @@ def test_validate_request_batched_gates_prompt_and_span_budget() -> None:
         flow, num_steps=4, ode_method="euler", prompt_patch_count=3, total_span_count=9
     )
 
-    validate(
-        flow, num_steps=4, ode_method="euler", prompt_patch_count=0, total_span_count=9
-    )
-
-    with pytest.raises(ValueError, match="non-negative"):
-        validate(
-            flow,
-            num_steps=4,
-            ode_method="euler",
-            prompt_patch_count=-1,
-            total_span_count=9,
-        )
+    for count in (0, -1):
+        with pytest.raises(ValueError, match="reference audio"):
+            validate(
+                flow,
+                num_steps=4,
+                ode_method="euler",
+                prompt_patch_count=count,
+                total_span_count=9,
+            )
     with pytest.raises(ValueError, match="audio spans"):
         validate(
             flow,
@@ -713,8 +710,24 @@ def test_request_rng_replays_an_xpu_seed_on_the_xpu_generator(
     assert torch.equal(state.rng_state, advanced)
 
 
+@pytest.mark.parametrize("prompt_latents", [None, torch.empty(1, 0, LATENT_DIM)])
+def test_batched_request_requires_prompt_latents(
+    tmp_path: Path, prompt_latents: torch.Tensor | None
+) -> None:
+    flow = flow_head(tmp_path, meanflow=False)
+    flow.init_batched_tail(num_slots=2, nfe=NFE, max_audio_patches=8)
+    with pytest.raises(ValueError, match="reference audio"):
+        flow.new_request(
+            max_audio_patch_count=8,
+            prompt_latents=prompt_latents,
+            speaker_embedding=torch.randn(1, 512),
+            speaker_scale=1.5,
+            rng=75,
+        )
+
+
 @pytest.mark.parametrize("batch_size", [1, 4])
-def test_speaker_only_flow_matching_matches_single_request_solver(
+def test_prompted_flow_matching_matches_single_request_solver(
     tmp_path: Path, batch_size: int
 ) -> None:
     torch.manual_seed(912)
@@ -726,34 +739,36 @@ def test_speaker_only_flow_matching_matches_single_request_solver(
     assert estimate.total_bytes == flow.tail.allocated_pool_bytes()
     states = []
     references = []
+    prefill_hidden = torch.randn(batch_size, 3, LLM_HIDDEN)
     for index in range(batch_size):
         speaker = torch.randn(1, 512)
+        prompt_latents = torch.randn(1, 2 * PATCH_SIZE, LATENT_DIM)
         for model, requests in ((flow, states), (reference, references)):
             state, embeddings = model.new_request(
                 max_audio_patch_count=8,
-                prompt_latents=None,
+                prompt_latents=prompt_latents,
                 speaker_embedding=speaker,
                 speaker_scale=1.5,
                 rng=75 + index,
             )
-            assert embeddings is None
+            assert embeddings is not None
+            model.initialize_history(
+                state,
+                hidden_states=prefill_hidden[index],
+                prompt_span_positions=torch.tensor([1, 2]),
+                audio_span_token_ids={1},
+                generation_schedule=torch.tensor([[0, 1, 1, 1]]),
+                prefill_end=3,
+                decoded_latent_patches=[],
+            )
             requests.append(state)
     scales = [1.2 - index / 5 for index in range(batch_size)]
     for patch_index in range(5):
-        hidden = torch.randn(batch_size, LLM_HIDDEN)
-        if patch_index == 0:
-            for index, state in enumerate(states):
-                flow.initialize_history(
-                    state,
-                    hidden_states=hidden[index : index + 1],
-                    prompt_span_positions=torch.empty(0, dtype=torch.long),
-                    audio_span_token_ids={1},
-                    generation_schedule=torch.tensor([[0, 1]]),
-                    prefill_end=1,
-                    decoded_latent_patches=[],
-                )
-        else:
-            pass
+        hidden = (
+            prefill_hidden[:, -1]
+            if patch_index == 0
+            else torch.randn(batch_size, LLM_HIDDEN)
+        )
         actual = flow.decode_batch(
             states[::-1],
             hidden_states=hidden.flip(0),
@@ -761,7 +776,7 @@ def test_speaker_only_flow_matching_matches_single_request_solver(
             ode_methods=["euler"] * batch_size,
             guidance_scales=scales[::-1],
             eos_thresholds=[2.0] * batch_size,
-            append_hidden=True,
+            append_hidden=patch_index > 0,
         )
         assert flow.resolve_batched_eos() == [False] * batch_size
         for index, state in enumerate(references):
@@ -772,10 +787,11 @@ def test_speaker_only_flow_matching_matches_single_request_solver(
                 ode_methods=["euler"],
                 guidance_scales=[scales[index]],
                 eos_thresholds=[2.0],
-                append_hidden=True,
+                append_hidden=patch_index > 0,
             )
             result = actual[batch_size - 1 - index]
-            assert result.emit and not result.finished
+            assert result.emit == expected.emit == (patch_index > 0)
+            assert not result.finished and not expected.finished
             torch.testing.assert_close(
                 result.latent_patch, expected.latent_patch, rtol=2e-4, atol=2e-4
             )

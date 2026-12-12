@@ -53,29 +53,23 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         self,
         *,
         optimize: bool = True,
-        num_steps: int = 4,
+        num_steps: int | None = None,
         max_audio_patches: int = 500,
         max_running_requests: int = 16,
-        max_total_tokens: int | None = None,
     ) -> None:
         from sglang_omni.models.dots_tts.hf_config import DOTS_TTS_MODEL_ARCH_OVERRIDE
 
         self.model_arch_override = DOTS_TTS_MODEL_ARCH_OVERRIDE
         self.optimize = bool(optimize)
-        self.num_steps = int(num_steps)
+        self.num_steps = None if num_steps is None else int(num_steps)
         self.max_audio_patches = int(max_audio_patches)
         self.max_running_requests = int(max_running_requests)
-        if min(self.num_steps, self.max_audio_patches, self.max_running_requests) <= 0:
+        if min(self.max_audio_patches, self.max_running_requests) <= 0 or (
+            self.num_steps is not None and self.num_steps <= 0
+        ):
             raise ValueError("dots.tts batching limits must be positive")
         else:
             pass
-        if max_total_tokens is not None and int(max_total_tokens) <= 0:
-            raise ValueError("dots.tts max_total_tokens must be positive")
-        else:
-            pass
-        self.max_total_tokens = (
-            None if max_total_tokens is None else int(max_total_tokens)
-        )
         self.model_runner: DotsTTSModelRunner | None = None
         self.acoustic_tail: DotsTtsAcousticTail | None = None
 
@@ -101,7 +95,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
             pass
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
-        defaults: GenerationDefaults = {
+        return {
             "disable_cuda_graph": True,
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
@@ -112,11 +106,6 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
             "dtype": dtype,
             "trust_remote_code": False,
         }
-        if self.max_total_tokens is not None:
-            defaults["max_total_tokens"] = self.max_total_tokens
-        else:
-            pass
-        return defaults
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if int(overrides.get("tp_size", 1)) != 1:
@@ -159,6 +148,16 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         from sglang.srt.runtime_context import get_exec, get_schedule
 
         model = model_worker.model_runner.model
+        if self.num_steps is not None:
+            num_steps = self.num_steps
+        elif model.flow.mode == "flow_matching":
+            raise ValueError(
+                "dots.tts flow_matching requires explicit num_steps. Use "
+                "--config examples/configs/dots_tts_soar.yaml or set "
+                "--latent_engine.factory.num_steps."
+            )
+        else:
+            num_steps = 4
         max_running_requests = int(get_schedule().max_running_requests)
         if not bool(get_exec().graph.disable_cuda_graph):
             from sglang_omni.scheduling.generation_batch_policy import (
@@ -183,7 +182,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         if max_running_requests > 1:
             model.flow.init_batched_tail(
                 num_slots=max_running_requests,
-                nfe=self.num_steps,
+                nfe=num_steps,
                 max_audio_patches=self.max_audio_patches,
                 optimize=self.optimize,
             )
@@ -201,7 +200,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
             tail_backend = self.acoustic_tail.backend
         logger.info(
             f"dots.tts latent engine backend: {tail_backend} (optimize={self.optimize}, "
-            f"max_running_requests={max_running_requests}, num_steps={self.num_steps})"
+            f"max_running_requests={max_running_requests}, num_steps={num_steps})"
         )
         decode_backend = (
             "eager"
