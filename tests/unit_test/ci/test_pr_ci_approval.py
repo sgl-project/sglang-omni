@@ -2021,3 +2021,93 @@ def test_unauthorized_approve_ci_unknown_flag_does_not_echo_bot_comment(
         pull_request.comments == []
     ), "Unauthorized /approve-ci argument errors must not post bot comments"
     assert comment.reactions == ["confused"]
+
+
+def test_check_label_reports_whether_the_live_approval_label_is_authorized(
+    approval_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pull_request, _ = make_pull_request(initial_labels=("ci-approved",))
+    pull_request.label_events = [make_label_event("github-actions[bot]")]
+    repository = FakeRepository({}, [], pull_request)
+    monkeypatch.setattr(approval_module, "github_api_json", repository.github_api_json)
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository.full_name)
+
+    approved_output = tmp_path / "approved"
+    assert approval_module.run_check_label(42, HEAD_SHA, approved_output) == 0
+    assert parse_key_value_file(approved_output) == {"approved": "true"}
+
+    pull_request.label_events.append(make_label_event("maintainer", "unlabeled"))
+    revoked_output = tmp_path / "revoked"
+    assert approval_module.run_check_label(42, HEAD_SHA, revoked_output) == 0
+    assert parse_key_value_file(revoked_output) == {"approved": "false"}
+
+    with pytest.raises(RuntimeError):
+        approval_module.run_check_label(42, HEAD_SHA[:12], tmp_path / "short")
+
+
+@pytest.mark.parametrize(
+    ("permission", "action", "has_build", "expected", "dispatch_count"),
+    [
+        ("write", "created", True, True, 1),
+        ("read", "created", True, False, 0),
+        ("write", "edited", True, False, 0),
+        ("write", "created", False, False, 0),
+    ],
+    ids=["dispatched", "no_permission", "edited_comment", "no_docs_build"],
+)
+def test_preview_docs_dispatches_only_for_authorized_commands_with_a_docs_build(
+    slash_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    permission: str,
+    action: str,
+    has_build: bool,
+    expected: bool,
+    dispatch_count: int,
+) -> None:
+    monkeypatch.setattr(slash_module.github, "GithubException", FakeGithubException)
+    pull_request, comment = make_pull_request()
+    repository = FakeRepository({"maintainer": permission}, [], pull_request)
+    monkeypatch.setattr(
+        sys.modules["pr_ci_approval"], "github_api_json", repository.github_api_json
+    )
+    artifacts = [SimpleNamespace(name="docs-html", expired=False)] if has_build else []
+    docs_run = SimpleNamespace(id=7, get_artifacts=lambda: artifacts)
+    docs_check_query = {
+        "head_sha": HEAD_SHA,
+        "event": "pull_request",
+        "status": "success",
+    }
+    dispatches: list[tuple[str, dict[str, str]]] = []
+
+    def create_dispatch(ref: str, inputs: dict[str, str]) -> bool:
+        dispatches.append((ref, inputs))
+        return True
+
+    workflows = {
+        "docs-check.yaml": SimpleNamespace(
+            get_runs=lambda **query: [docs_run] if query == docs_check_query else []
+        ),
+        "docs-preview.yaml": SimpleNamespace(create_dispatch=create_dispatch),
+    }
+    repository.get_workflow = workflows.__getitem__  # type: ignore[attr-defined]
+    repository.default_branch = "main"  # type: ignore[attr-defined]
+
+    result = slash_module.handle_preview_docs(
+        repository=repository,
+        pull_request=pull_request,
+        comment=comment,
+        user_login="maintainer",
+        actor_login="maintainer",
+        comment_action=action,
+    )
+
+    assert result is expected
+    assert len(dispatches) == dispatch_count
+    if expected:
+        assert dispatches == [("main", {"pr_number": "42"})]
+        assert comment.reactions == ["+1"]
+        assert pull_request.comments == []
+    else:
+        assert comment.reactions == ["confused"]
+    assert "ci-approved" not in pull_request.labels
