@@ -139,6 +139,23 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
         self.request_slot_count = request_pool.size
         self.state_pool: Drama3DecodeStatePool = state_pool
         self.prefill_inputs: Drama3StepInputs | None = None
+        self.sampling_generator: torch.Generator | None = None
+        self.lookahead_seed: int = 0
+        self.lookahead_start_offset: int = 0
+        self.lookahead_end_offset: int = 0
+        self.lookahead_result: GenerationBatchResult | None = None
+        # note (RobinWitch): A batch can discard one row while keeping another. Only a single-slot PyTorch sampler can undo the whole draw.
+        if (
+            self.device.type == "cuda"
+            and self.request_slot_count == 1
+            and model.audio_decoder.sampler is None
+            and model.audio_decoder.reference_sampling_fallback is None
+        ):
+            self.sampling_generator = torch.cuda.default_generators[
+                self.device.index or 0
+            ]
+        else:
+            pass
         # One Triton launch each stages and publishes a decode step's rows; the
         # fused frame embeddings already gate Triton on this device.
         self.fused_row_staging: bool = (
@@ -209,8 +226,15 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
         *,
         is_lookahead: bool = False,
     ) -> GenerationBatchResult:
+        generator = self.sampling_generator if is_lookahead and not is_prefill else None
+        self.lookahead_result = None
+        if generator is not None:
+            self.lookahead_seed = generator.initial_seed()
+            self.lookahead_start_offset = generator.get_offset()
+        else:
+            pass
         try:
-            return super().prepare_and_forward(
+            result = super().prepare_and_forward(
                 forward_batch,
                 schedule_batch,
                 requests,
@@ -220,6 +244,12 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
         except BaseException:
             self.prefill_inputs = None
             raise
+        if generator is not None:
+            self.lookahead_result = result
+            self.lookahead_end_offset = generator.get_offset()
+        else:
+            pass
+        return result
 
     def pinned(self, host: torch.Tensor) -> torch.Tensor:
         """Pinned, so a non_blocking copy needs no host sync; the caching host
@@ -389,13 +419,27 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
         if launch_buf is None or not requests:
             return
         else:
+            # note (RobinWitch): Resolve can lag a second launch. Only the latest result still owns the tail of the random stream.
+            if result is self.lookahead_result:
+                generator = self.sampling_generator
+                self.lookahead_result = None
+            else:
+                generator = None
             frames = launch_buf[: len(requests)]
             for request, frame_row in zip(requests, frames.tolist(), strict=True):
                 request_data = request_data_of(request)
                 sglang_request = request_data.req
                 assert sglang_request is not None
-                if sglang_request.finished() or self.req_is_retracted(sglang_request):
-                    pass
-                else:
+                if not (
+                    sglang_request.finished() or self.req_is_retracted(sglang_request)
+                ):
                     request_data.frame_rows.append(frame_row)
+                elif (
+                    generator is not None
+                    and generator.initial_seed() == self.lookahead_seed
+                    and generator.get_offset() == self.lookahead_end_offset
+                ):
+                    generator.set_offset(self.lookahead_start_offset)
+                else:
+                    pass
             result.next_token_ids = frames[:, 0]
