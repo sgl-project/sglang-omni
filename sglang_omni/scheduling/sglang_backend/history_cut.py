@@ -15,6 +15,11 @@ import torch
 from sglang.srt.session.session_controller import Session
 from sglang.srt.utils.common import ceil_align
 
+from sglang_omni.scheduling.sglang_backend.history_cut_kernels import (
+    LayerKVCache,
+    try_move_retained_kv_triton,
+)
+
 
 class RetainedKV(Protocol):
     req_pool_idx: int | None
@@ -38,22 +43,50 @@ class SessionRows(Protocol):
         pass
 
 
-class LayerKVCache(Protocol):
-    size: int
-    page_size: int
-    start_layer: int
-    layer_num: int
-
-    def get_key_buffer(self, layer_id: int) -> torch.Tensor:
-        pass
-
-    def get_value_buffer(self, layer_id: int) -> torch.Tensor:
-        pass
-
-
 class KeyPositionShifter(Protocol):
     def __call__(self, keys: torch.Tensor, distances: torch.Tensor) -> torch.Tensor:
         pass
+
+
+def shift_neox_key_positions(
+    keys: torch.Tensor,
+    distances: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    *,
+    rotary_dim: int | None = None,
+) -> torch.Tensor:
+    """Re-encode each cached Neox RoPE key distances[i] positions earlier; dims past rotary_dim stay as cached."""
+    effective_rotary_dim = int(keys.shape[-1]) if rotary_dim is None else rotary_dim
+    cosine, sine = (
+        cos_sin_cache[distances].to(torch.float32).unsqueeze(1).chunk(2, dim=-1)
+    )
+    first_half, second_half = (
+        keys[..., :effective_rotary_dim].to(torch.float32).chunk(2, dim=-1)
+    )
+    rotated_keys = torch.cat(
+        (
+            first_half * cosine + second_half * sine,
+            second_half * cosine - first_half * sine,
+        ),
+        dim=-1,
+    ).to(keys.dtype)
+    if effective_rotary_dim == int(keys.shape[-1]):
+        return rotated_keys
+    else:
+        return torch.cat((rotated_keys, keys[..., effective_rotary_dim:]), dim=-1)
+
+
+@dataclass(frozen=True)
+class NeoxKeyPositionShifter:
+    """A Neox RoPE key shift whose cos_sin_cache the fused history cut kernel can read directly."""
+
+    cos_sin_cache: torch.Tensor
+    rotary_dim: int | None = None
+
+    def __call__(self, keys: torch.Tensor, distances: torch.Tensor) -> torch.Tensor:
+        return shift_neox_key_positions(
+            keys, distances, self.cos_sin_cache, rotary_dim=self.rotary_dim
+        )
 
 
 @dataclass(frozen=True)
@@ -66,15 +99,10 @@ class DraftSessionKV:
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
-        cosine, sine = self.cos_sin_cache[distances].float().unsqueeze(1).chunk(2, -1)
-        first_half, second_half = keys.float().chunk(2, -1)
-        return torch.cat(
-            (
-                first_half * cosine + second_half * sine,
-                second_half * cosine - first_half * sine,
-            ),
-            dim=-1,
-        ).to(keys.dtype)
+        return shift_neox_key_positions(keys, distances, self.cos_sin_cache)
+
+    def key_position_shifter(self) -> NeoxKeyPositionShifter:
+        return NeoxKeyPositionShifter(self.cos_sin_cache)
 
 
 @dataclass(frozen=True)
@@ -152,6 +180,77 @@ def cut_token_ids(native_session: Session, cut: HistoryCut) -> None:
     native_session.committed_fill_len -= cut.length
 
 
+def max_key_shift_distance(cut: HistoryCut, kv_committed_len: int) -> int:
+    """The farthest a kept key moves down: every cut range ahead of it, so the last range counts only when keys follow it."""
+    last_start, last_end = cut.ranges[-1]
+    if last_end < kv_committed_len:
+        return cut.length
+    else:
+        return cut.length - (last_end - last_start)
+
+
+def session_kv_pools(
+    kv_cache: LayerKVCache,
+    shift_key_positions: KeyPositionShifter,
+    draft_kv: DraftSessionKV | None,
+) -> list[tuple[LayerKVCache, KeyPositionShifter]]:
+    """Each pool a cut moves with its key shift; a draft pool shares the target's token slots."""
+    if draft_kv is None:
+        return [(kv_cache, shift_key_positions)]
+    else:
+        return [
+            (kv_cache, shift_key_positions),
+            (draft_kv.cache, draft_kv.key_position_shifter()),
+        ]
+
+
+def check_retained_kv_cut(
+    kv: RetainedKV,
+    cut: HistoryCut,
+    kv_cache: LayerKVCache,
+    shift_key_positions: KeyPositionShifter,
+    *,
+    draft_kv: DraftSessionKV | None = None,
+) -> None:
+    """Refuse, before any edit, a cut that reaches the tree-owned prefix, passes the committed KV, or shifts a key past a pool's RoPE cache."""
+    first_start = cut.ranges[0][0]
+    assert (
+        first_start >= kv.cache_protected_len
+    ), f"history cut at {first_start} reaches the tree-owned prefix of {kv.cache_protected_len} tokens"
+    assert (
+        cut.ranges[-1][1] <= kv.kv_committed_len
+    ), f"history cut {cut.ranges} passes the committed KV of {kv.kv_committed_len} tokens"
+    max_shift_distance = max_key_shift_distance(cut, kv.kv_committed_len)
+    for pool, shifter in session_kv_pools(kv_cache, shift_key_positions, draft_kv):
+        key_buffers = [
+            pool.get_key_buffer(layer_id)
+            for layer_id in range(pool.start_layer, pool.start_layer + pool.layer_num)
+        ]
+        assert all(
+            key_buffer.shape[0] == pool.size + pool.page_size
+            for key_buffer in key_buffers
+        ), "history cut needs one KV row per token slot"
+        if isinstance(shifter, NeoxKeyPositionShifter) and (
+            shifter.cos_sin_cache.dim() != 2
+            or shifter.cos_sin_cache.shape[0] <= max_shift_distance
+            or any(
+                shifter.cos_sin_cache.shape[1]
+                != (
+                    key_buffer.shape[-1]
+                    if shifter.rotary_dim is None
+                    else shifter.rotary_dim
+                )
+                for key_buffer in key_buffers
+            )
+        ):
+            raise ValueError(
+                f"history cut {cut.ranges} shifts keys by up to {max_shift_distance} positions, "
+                f"which a RoPE cache of shape {tuple(shifter.cos_sin_cache.shape)} with rotary_dim {shifter.rotary_dim} cannot re-encode"
+            )
+        else:
+            pass
+
+
 def cut_retained_kv(
     rows: SessionRows,
     kv_cache: LayerKVCache,
@@ -165,13 +264,8 @@ def cut_retained_kv(
 
     The row keeps its slots, so pages stay whole and captured graphs keep reading the same buffers.
     """
+    check_retained_kv_cut(kv, cut, kv_cache, shift_key_positions, draft_kv=draft_kv)
     first_start = cut.ranges[0][0]
-    assert (
-        first_start >= kv.cache_protected_len
-    ), f"history cut at {first_start} reaches the tree-owned prefix of {kv.cache_protected_len} tokens"
-    assert (
-        cut.ranges[-1][1] <= kv.kv_committed_len
-    ), f"history cut {cut.ranges} passes the committed KV of {kv.kv_committed_len} tokens"
     kept_length = kv.kv_committed_len - cut.length
     row = rows.req_to_token_pool.req_to_token[kv.req_pool_idx]
     kept_ends = [start for start, _ in cut.ranges[1:]] + [kv.kv_committed_len]
@@ -186,19 +280,21 @@ def cut_retained_kv(
     )
     source_slots = row[kept_positions].to(torch.int64)
     target_slots = row[first_start:kept_length].to(torch.int64)
-    move_retained_kv(
-        kv_cache, source_slots, target_slots, distances, shift_key_positions
-    )
-    if draft_kv is not None:
-        move_retained_kv(
-            draft_kv.cache,
+    max_shift_distance = max_key_shift_distance(cut, kv.kv_committed_len)
+    for pool, shifter in session_kv_pools(kv_cache, shift_key_positions, draft_kv):
+        if isinstance(shifter, NeoxKeyPositionShifter) and try_move_retained_kv_triton(
+            pool,
             source_slots,
             target_slots,
             distances,
-            draft_kv.shift_key_positions,
-        )
-    else:
-        pass
+            shifter.cos_sin_cache,
+            rotary_dim=shifter.rotary_dim,
+            chunk_size=cut.ranges[0][1] - cut.ranges[0][0],
+            max_shift_distance=max_shift_distance,
+        ):
+            pass
+        else:
+            move_retained_kv(pool, source_slots, target_slots, distances, shifter)
     tail_start = ceil_align(kept_length, rows.page_size)
     if tail_start < kv.kv_allocated_len:
         rows.free_kv_row(kv, [(tail_start, kv.kv_allocated_len)])
