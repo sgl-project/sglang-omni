@@ -240,16 +240,25 @@ class TalkerHooks(SessionHooks):
             voice_sample: bytes | str | None = sample_param
         else:
             voice_sample = None
+        decode = params.get("decode")
+        if decode is not None and not isinstance(decode, Mapping):
+            raise ValueError("decode session parameter must be a mapping")
+        elif decode is not None and decode.get("eos_threshold") is not None:
+            eos_threshold = require_float(decode, "eos_threshold")
+        elif params.get("eos_threshold") is not None:
+            eos_threshold = require_float(params, "eos_threshold")
+        else:
+            eos_threshold = None
+        if eos_threshold is not None and not 0.0 <= eos_threshold <= 1.0:
+            raise ValueError("eos_threshold must be in [0, 1]")
+        else:
+            pass
         session_key = session_key_for(session_identity)
         self.backend.open_session(
             session_key,
             voice,
             voice_sample,
-            eos_threshold=(
-                require_float(params, "eos_threshold")
-                if params.get("eos_threshold") is not None
-                else None
-            ),
+            eos_threshold=eos_threshold,
             seed=(
                 require_int(params, "seed") if params.get("seed") is not None else None
             ),

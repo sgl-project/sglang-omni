@@ -22,6 +22,10 @@ import torch
 import torch.nn.functional as F
 
 from sglang_omni.models.amphionlive import native_talker
+from sglang_omni.models.amphionlive.amphion_ws import (
+    AmphionLiveWebSocketAdapter,
+    parse_start_message,
+)
 from sglang_omni.models.amphionlive.config import (
     TALKER_STAGE,
     THINKER_STAGE,
@@ -65,7 +69,11 @@ from sglang_omni.scheduling.dots_tts.codec import DotsAudioCodec, DotsReferenceE
 from sglang_omni.scheduling.dots_tts.engine_builder import DotsTTSEngineBuilder
 from sglang_omni.scheduling.dots_tts.flow_head import DotsTTSFlowHead
 from sglang_omni.scheduling.dots_tts.request_builders import DotsTTSSGLangRequestData
-from sglang_omni.scheduling.dots_tts.streaming import DotsSessionAdapter, DotsUnitResult
+from sglang_omni.scheduling.dots_tts.streaming import (
+    DotsSessionAdapter,
+    DotsUnitRequest,
+    DotsUnitResult,
+)
 from sglang_omni.scheduling.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.omni_scheduler import (
@@ -1974,18 +1982,10 @@ def test_pcm16_cache_hit_skips_waveform_decoding() -> None:
         codec.encode_speaker_waveform.assert_called_once()
 
 
-@pytest.mark.parametrize(
-    ("threshold", "eos_reached", "expected_reason"),
-    [(0.0, True, "eos"), (0.42, False, "max_patches")],
-)
-def test_native_talker_request_threshold_and_patch_limit(
-    tmp_path: Path, threshold: float, eos_reached: bool, expected_reason: str
-) -> None:
-    """Deployment thresholds reach the flow request; exhausting the patch budget is not EOS."""
-    config = AmphionLivePipelineConfig(
-        model_path=str(tmp_path),
-        decode=AmphionLiveDecodeConfig(eos_threshold=threshold),
-    )
+def create_cpu_talker_scheduler(
+    config: AmphionLivePipelineConfig,
+) -> TalkerSessionScheduler:
+    tmp_path = Path(config.model_path)
     for filename in (
         "model.safetensors",
         "vocoder.safetensors",
@@ -2036,12 +2036,27 @@ def test_native_talker_request_threshold_and_patch_limit(
         patch.object(native_talker, "DotsVocoderSlotPool", return_value=vocoder_pool),
         patch.object(DotsTTSEngineBuilder, "build", build_cpu_engine),
     ):
-        scheduler = create_talker_scheduler(
+        return create_talker_scheduler(
             config.model_path,
             device="cpu",
             warmup_on_start=False,
             **config.stage_factory_kwargs("talker"),
         )
+
+
+@pytest.mark.parametrize(
+    ("threshold", "eos_reached", "expected_reason"),
+    [(0.0, True, "eos"), (0.42, False, "max_patches")],
+)
+def test_native_talker_request_threshold_and_patch_limit(
+    tmp_path: Path, threshold: float, eos_reached: bool, expected_reason: str
+) -> None:
+    """Deployment thresholds reach the flow request; exhausting the patch budget is not EOS."""
+    config = AmphionLivePipelineConfig(
+        model_path=str(tmp_path),
+        decode=AmphionLiveDecodeConfig(eos_threshold=threshold),
+    )
+    scheduler = create_cpu_talker_scheduler(config)
     assert isinstance(scheduler.talker_backend, AsyncTalkerBackend)
     backend = scheduler.talker_backend.inner
     assert isinstance(backend, NativeDotsTalkerBackend)
@@ -2113,3 +2128,90 @@ def test_native_talker_request_threshold_and_patch_limit(
         assert not backend.has_active_turn(session_key_for(identity))
     finally:
         scheduler.stop()
+
+
+def test_session_eos_threshold_reaches_dots_units(tmp_path: Path) -> None:
+    """WebSocket starts with distinct thresholds used to share the deployment value."""
+    config = AmphionLivePipelineConfig(
+        model_path=str(tmp_path), decode=AmphionLiveDecodeConfig(eos_threshold=0.6)
+    )
+    adapter = AmphionLiveWebSocketAdapter(Mock(), config)
+    requests = [
+        adapter.build_open_request(
+            parse_start_message(
+                {"type": "session.start", "decode": {"eos_threshold": threshold}},
+                config,
+            )
+        )
+        for threshold in (0.0, 1.0)
+    ]
+    requests[0].params["eos_threshold"] = 0.4
+    requests.append(OmniRequest(None, params={"eos_threshold": 0.25}))
+    sessions = [SessionIdentity(f"session-{i}") for i in range(len(requests))]
+    scheduler = create_cpu_talker_scheduler(config)
+    assert isinstance(scheduler.talker_backend, AsyncTalkerBackend)
+    backend = scheduler.talker_backend.inner
+    assert isinstance(backend, NativeDotsTalkerBackend)
+    units: list[DotsUnitRequest] = []
+
+    def synthesize_units(
+        engine_scheduler: OmniScheduler[DotsTTSSGLangRequestData],
+        payloads: list[StagePayload],
+    ) -> dict[str, DotsUnitResult]:
+        [payload] = payloads
+        assert isinstance(payload.data, DotsUnitRequest)
+        units.append(payload.data)
+        return {
+            payload.request_id: DotsUnitResult(
+                latent_patches=[torch.ones(1, 4, 4)],
+                is_preroll=False,
+                eos_reached=payload.data.check_eos,
+            )
+        }
+
+    try:
+        with patch.object(
+            backend.voice_cache, "get_speaker_embedding", return_value=torch.ones(1, 8)
+        ):
+            for identity, request in zip(sessions, requests, strict=True):
+                scheduler.open_session(identity, request)
+        with patch.object(backend.session_adapter, "run_units", synthesize_units):
+            for identity in sessions:
+                scheduler.talker_backend.step_session(
+                    session_key_for(identity),
+                    TalkerFrameInput(
+                        frame_index=0,
+                        reply_id=1,
+                        reply_started=True,
+                        reply_text="Hello!",
+                        reply_finished=True,
+                        speech_delay_frames=0,
+                        eos=True,
+                    ),
+                )
+        assert [unit.eos_threshold for unit in units if unit.check_eos] == [
+            0.0,
+            1.0,
+            0.25,
+        ]
+    finally:
+        scheduler.stop()
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"decode": {"eos_threshold": -0.01}},
+        {"eos_threshold": 1.01},
+        {"decode": {"eos_threshold": float("nan")}},
+        {"decode": {"eos_threshold": True}},
+        {"decode": "invalid"},
+    ],
+)
+def test_invalid_threshold_rejected_before_session_open(params: JsonObject) -> None:
+    backend = Mock(spec=AsyncTalkerBackend)
+    with pytest.raises(ValueError, match="eos_threshold|decode"):
+        TalkerHooks(backend).open(
+            SessionIdentity("invalid"), OmniRequest(None, params=params)
+        )
+    backend.open_session.assert_not_called()
