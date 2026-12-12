@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI, WebSocket
@@ -41,6 +42,7 @@ from sglang_omni.models.amphionlive.config import (
     AmphionLiveFlashTTSPipelineConfig,
     AmphionLivePipelineConfig,
 )
+from sglang_omni.models.amphionlive.perception import PerceptionHooks
 from sglang_omni.models.amphionlive.realtime import (
     AmphionLiveControlProxyClient,
     AmphionLiveFrameOutput,
@@ -55,31 +57,45 @@ from sglang_omni.models.amphionlive.realtime import (
     sync_talker_speaking_to_thinker,
 )
 from sglang_omni.models.amphionlive.spec import (
+    AMPHIONLIVE_INSERT_FORMAT,
     AMPHIONLIVE_OUTPUT_FORMAT,
     FRAME_DURATION_MS,
     FRAME_SAMPLES,
     INPUT_SAMPLE_RATE_HZ,
     OUTPUT_SAMPLE_RATE_HZ,
     PCM16_BYTES_PER_SAMPLE,
+    DecodePresetSpec,
+    FrontendContract,
+    SessionPromptLayout,
 )
 from sglang_omni.models.amphionlive.talker_utils import resolve_voice_path
+from sglang_omni.models.amphionlive.thinker import (
+    AmphionLiveSessionState as ThinkerSessionState,
+)
+from sglang_omni.models.amphionlive.thinker import (
+    AmphionLiveThinkerAdapter,
+    checked_tool_call,
+)
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
-from sglang_omni.proto.request import OmniRequest
+from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     OutputChunk,
     SessionIdentity,
     SessionLimits,
     TimedChunk,
 )
+from sglang_omni.scheduling.session import SessionContext
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.serve.realtime.control import Drained, UnitCompleted
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
+    FunctionCallFinished,
     ResponseFinished,
     ResponseStarted,
 )
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import AudioReference, JsonObject
+from tests.unit_test.fixtures.amphionlive_tokenizer import MinimalChatTokenizer
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIGS_DIR = REPO_ROOT / "examples" / "configs"
@@ -127,11 +143,9 @@ def scripted_frame_payload(frame_index: int) -> dict[str, JsonValue | list[bytes
             "yield_fired": False,
             "yield_prob": 0.02,
             "tool_calls": [
-                {
-                    "name": "search_docs",
-                    "arguments": {"query": "amphionlive"},
-                    "text": "<tool_call><function=search_docs><parameter=query>amphionlive</parameter></function></tool_call>",
-                }
+                checked_tool_call(
+                    "<tool_call><function=search_docs><parameter=query>amphionlive</parameter></function></tool_call>"
+                ).to_payload_dict()
             ],
             "pcm_patches": [make_pcm_patch(2)],
             "output_sample_rate_hz": OUTPUT_SAMPLE_RATE_HZ,
@@ -312,6 +326,19 @@ class ScriptedAmphionLiveClient:
             frame_index = self.audio_frame_counts[session_identity]
             self.audio_frame_counts[session_identity] = frame_index + 1
             payload = scripted_frame_payload(frame_index)
+        elif (
+            chunk.format == AMPHIONLIVE_INSERT_FORMAT
+            and self.audio_frame_counts[session_identity]
+        ):
+            payload = {
+                "frame_index": -1,
+                "pcm_patches": [make_pcm_patch(7)],
+                "talker_speaking": False,
+                "reply_id": 1,
+            }
+        else:
+            payload = None
+        if payload is not None:
             data_chunk = OutputChunk(
                 session_identity=session_identity,
                 seq=chunk.seq,
@@ -590,6 +617,139 @@ def test_library_files_contain_no_hardcoded_private_paths() -> None:
         assert "/Users/" not in source_text
 
 
+def test_tool_only_frames_have_distinct_answerable_calls() -> None:
+    converter = AmphionLiveOutputConverter()
+    identity = SessionIdentity("tool-only")
+    calls: list[FunctionCallFinished] = []
+    for sequence in range(2):
+        chunk = OutputChunk(
+            session_identity=identity,
+            seq=sequence,
+            input_seq=sequence,
+            modality="audio",
+            t_start_ms=sequence * FRAME_DURATION_MS,
+            duration_ms=FRAME_DURATION_MS,
+            payload={"tool_calls": scripted_frame_payload(3)["tool_calls"]},
+            format=AMPHIONLIVE_OUTPUT_FORMAT,
+        )
+        events = list(converter(chunk))
+        assert isinstance(events[0], ResponseStarted)
+        assert isinstance(events[-1], ResponseFinished) and not events[-1].text
+        (call,) = [event for event in events if isinstance(event, FunctionCallFinished)]
+        assert events[0].response_id == call.response_id == events[-1].response_id
+        calls.append(call)
+    assert calls[0].call_id != calls[1].call_id
+
+
+def test_realtime_function_output_reaches_thinker_once() -> None:
+    """Tool results used to be rejected by the realtime adapter before perception."""
+    client = ScriptedAmphionLiveClient()
+    config = AmphionLive9BPipelineConfig(
+        model_path="amphionlive", default_mode="delegation"
+    )
+    app = create_app(
+        client,
+        model_name="amphionlive",
+        enable_realtime=True,
+        realtime_deployment=create_realtime_deployment(client, config),
+    )
+    output = "result done: 找到文档"
+    with (
+        TestClient(app) as http_client,
+        http_client.websocket_connect("/v1/realtime") as websocket,
+    ):
+        receive_realtime_until(websocket, "session.created")
+        send_realtime_event(
+            websocket, "session.update", session={"output_modalities": ["audio"]}
+        )
+        receive_realtime_until(websocket, "session.updated")
+        for frame_index in range(5):
+            send_realtime_event(
+                websocket,
+                "input_audio_buffer.append",
+                audio=base64.b64encode(bytes(FRAME_BYTES)).decode("ascii"),
+                sglang={"seq": frame_index},
+            )
+            events = receive_realtime_until(websocket, "sglang.unit.done")
+            if frame_index == 3:
+                (call,) = [
+                    event
+                    for event in events
+                    if event["type"] == "response.function_call_arguments.done"
+                ]
+                assert call["output_index"] == 1
+                assert call["name"] == "search_docs"
+                assert json.loads(call["arguments"]) == {"query": "amphionlive"}
+                assert not any(event["type"] == "response.done" for event in events)
+                result = {
+                    "type": "function_call_output",
+                    "call_id": call["call_id"],
+                    "output": output,
+                }
+                send_realtime_event(websocket, "conversation.item.create", item=result)
+                patch = websocket.receive_json()
+                assert patch["type"] == "response.output_audio.delta"
+                assert patch["response_id"] == call["response_id"]
+                assert base64.b64decode(patch["delta"]) == make_pcm_patch(7)
+                send_realtime_event(websocket, "conversation.item.create", item=result)
+                error = websocket.receive_json()["error"]
+                assert (
+                    error["code"] == "invalid_request"
+                    and error["param"] == "item.call_id"
+                )
+            else:
+                pass
+        (identity,) = client.queues
+        send_realtime_event(websocket, "session.close")
+        receive_realtime_until(websocket, "session.closed")
+
+    assert [chunk.seq for chunk in client.appended_chunks] == list(range(6))
+    insert, next_audio = client.appended_chunks[-2:]
+    assert insert.modality == "text" and insert.format == AMPHIONLIVE_INSERT_FORMAT
+    assert insert.duration_ms == 0 and not insert.eos
+    assert insert.t_start_ms == next_audio.t_start_ms == 4 * FRAME_DURATION_MS
+    assert insert.payload == {"role": "tool", "text": output, "spoken": None}
+    assert client.control_events[-1][0].t_start_ms == 3 * FRAME_DURATION_MS
+
+    perception = object.__new__(PerceptionHooks)
+    perception.states = {identity: Mock()}
+    payload = perception.append(
+        insert,
+        StagePayload("tool-result", client.opened_requests[0], None),
+        SessionContext(
+            session_identity=identity, cancelled=threading.Event(), emit=Mock()
+        ),
+    )
+    tokenizer = MinimalChatTokenizer()
+    thinker = object.__new__(AmphionLiveThinkerAdapter)
+    thinker.scheduler = None
+    thinker.layout = SessionPromptLayout(
+        tokenizer,
+        FrontendContract(
+            protocol="duplex_v5_1",
+            system_prompt="",
+            qa_system_prompt="",
+            tool_schemas=(),
+            sha256="",
+            qa_sha256="",
+        ),
+    )
+    state = ThinkerSessionState(
+        mode="delegation",
+        decode_preset=DecodePresetSpec(),
+        system_ids=[1],
+        prev_token_id=0,
+        is_idle_paused=True,
+        force_result_frames=1,
+    )
+    thinker.states = {identity: state}
+    assert thinker.prepare_unit(identity, insert, payload).bypass_generation
+    assert state.pending_inserts == [
+        tokenizer(f"<|im_start|>tool\n{output}<|im_end|>").input_ids
+    ]
+    assert not state.is_idle_paused and state.result_wait_frames == 0
+
+
 def test_dual_protocol_equivalence_over_shared_client() -> None:
     pipeline_config = AmphionLive9BPipelineConfig(
         model_path="AmphionLive/AmphionLive-1.0-9B",
@@ -659,6 +819,13 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
                         ]
                     elif event_type == "response.output_text.done":
                         realtime_transcripts_by_id[event["response_id"]] = event["text"]
+                    elif event_type == "response.function_call_arguments.done":
+                        realtime_tool_calls.append(
+                            {
+                                "name": event["name"],
+                                "arguments": json.loads(event["arguments"]),
+                            }
+                        )
                     elif event_type == "response.done":
                         response_body = event["response"]
                         response_id = response_body["id"]
@@ -676,14 +843,11 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
                                     pass
                         else:
                             pass
-                        if reason == "tool_call":
-                            realtime_tool_calls.append(json.loads(transcript))
+                        realtime_spoken_replies.append(transcript)
+                        if status == "incomplete" and reason == "max_output_tokens":
+                            realtime_yield_reasons.append(reason)
                         else:
-                            realtime_spoken_replies.append(transcript)
-                            if status == "incomplete" and reason == "max_output_tokens":
-                                realtime_yield_reasons.append(reason)
-                            else:
-                                assert status == "completed" and reason == "stop"
+                            assert status == "completed" and reason == "stop"
                     else:
                         pass
             send_realtime_event(websocket, "sglang.input_audio.end")
@@ -743,12 +907,14 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
                     elif event_type == "yield":
                         amphion_yield_frames.append(event["frame"])
                     elif event_type == "tool_call":
+                        assert (
+                            event["text"]
+                            == "<tool_call><function=search_docs><parameter=query>amphionlive</parameter></function></tool_call>"
+                        )
                         amphion_tool_calls.append(
                             {
-                                "type": "tool_call",
                                 "name": event["name"],
                                 "arguments": event["arguments"],
-                                "text": event["text"],
                             }
                         )
                     elif event_type == "stats":
@@ -774,7 +940,11 @@ def test_dual_protocol_equivalence_over_shared_client() -> None:
     assert len(amphion_audio_bytes) == 3 * 15360
     assert len(amphion_yield_frames) == len(realtime_yield_reasons) == 1
     assert amphion_yield_frames == [5]
-    assert amphion_tool_calls == realtime_tool_calls
+    assert (
+        amphion_tool_calls
+        == realtime_tool_calls
+        == [{"name": "search_docs", "arguments": {"query": "amphionlive"}}]
+    )
     assert len(amphion_stats_events) == 1
     assert amphion_stats_events[0]["frame"] == 25
     expected_control_payloads = [

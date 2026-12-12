@@ -89,7 +89,8 @@ class CoordinatorAdapter(InteractionAdapter):
         self.session_identity: SessionIdentity | None = None
         self.output_reader_task: asyncio.Task[None] | None = None
         self.active_unit: Unit | None = None
-        self.unit_completion: asyncio.Future[int] | None = None
+        self.active_input_sequence: int | None = None
+        self.unit_completion: asyncio.Future[None] | None = None
         self.unit_output_events: list[OutputEvent] = []
         self.unit_output_bytes = 0
         self.output_sink: OutputSink | None = None
@@ -139,10 +140,7 @@ class CoordinatorAdapter(InteractionAdapter):
                         await self.output_sink(PluginChunk.from_output(output, None))
                     else:
                         pass
-                elif (
-                    self.active_unit is None
-                    or output.input_seq != self.active_unit.pipeline_sequence
-                ):
+                elif output.input_seq != self.active_input_sequence:
                     continue
                 elif output.kind == "input_done":
                     for event in self.unit_output_events:
@@ -152,7 +150,7 @@ class CoordinatorAdapter(InteractionAdapter):
                         self.unit_completion is not None
                         and not self.unit_completion.done()
                     ):
-                        self.unit_completion.set_result(self.active_unit.real_samples)
+                        self.unit_completion.set_result(None)
                     else:
                         pass
                 else:
@@ -193,15 +191,7 @@ class CoordinatorAdapter(InteractionAdapter):
                 await self.output_sink(TurnFailure("server_error", code, str(exc)))
 
     async def process(self, unit: Unit) -> int:
-        assert (
-            self.session_identity is not None and self.input_sample_rate_hz is not None
-        )
-        if self.reader_error is not None:
-            raise self.reader_error
-        else:
-            pass
-        self.active_unit = unit
-        self.unit_completion = asyncio.get_running_loop().create_future()
+        assert self.input_sample_rate_hz is not None
         start_ms = samples_to_ms(unit.start_sample, self.input_sample_rate_hz)
         end_ms = samples_to_ms(
             unit.start_sample + unit.real_samples, self.input_sample_rate_hz
@@ -219,8 +209,23 @@ class CoordinatorAdapter(InteractionAdapter):
             format="pcm16",
             eos=unit.eos,
         )
+        await self.process_chunk(timed_chunk, unit)
+        return unit.real_samples
+
+    async def process_chunk(
+        self, timed_chunk: TimedChunk, unit: Unit | None = None
+    ) -> None:
+        """Publish each input's outputs on input_done, including inputs without an audio unit."""
+        assert self.session_identity is not None
+        if self.reader_error is not None:
+            raise self.reader_error
+        else:
+            pass
+        self.active_input_sequence = timed_chunk.seq
+        self.active_unit = unit
+        self.unit_completion = asyncio.get_running_loop().create_future()
         try:
-            ready_observation = unit.ready_observation
+            ready_observation = unit.ready_observation if unit is not None else None
             await self.client.append_session(
                 self.session_identity,
                 timed_chunk,
@@ -233,8 +238,9 @@ class CoordinatorAdapter(InteractionAdapter):
                     ready_observation.run_id if ready_observation is not None else None
                 ),
             )
-            return await self.unit_completion
+            await self.unit_completion
         finally:
+            self.active_input_sequence = None
             self.active_unit = None
             self.unit_completion = None
             self.reset_unit_outputs()

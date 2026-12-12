@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import wave
 from collections.abc import AsyncIterator, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,7 @@ from sglang_omni.models.amphionlive.config import (
     AmphionLivePipelineConfig,
 )
 from sglang_omni.models.amphionlive.spec import (
+    AMPHIONLIVE_INSERT_FORMAT,
     FRAME_DURATION_MS,
     INPUT_SAMPLE_RATE_HZ,
     OUTPUT_SAMPLE_RATE_HZ,
@@ -46,6 +48,7 @@ from sglang_omni.serve.realtime.manager import (
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    FunctionCallFinished,
     OutputEvent,
     ResponseFinished,
     ResponseStarted,
@@ -54,7 +57,13 @@ from sglang_omni.serve.realtime.output import (
     TextFinished,
 )
 from sglang_omni.serve.realtime.schema import SessionConfiguration
-from sglang_omni.serve.realtime.types import Capabilities, RuntimeLimits
+from sglang_omni.serve.realtime.types import (
+    Capabilities,
+    ProtocolError,
+    RuntimeLimits,
+    Unit,
+    samples_to_ms,
+)
 
 DEFAULT_PACKAGED_VOICES: tuple[str, ...] = (
     "ono_anna",
@@ -434,14 +443,15 @@ class AmphionLiveOutputConverter:
         self.transcript: str = ""
         self.has_audio: bool = False
         self.response_serial: int = 0
-        self.tool_call_serial: int = 0
+        self.response_call_count: int = 0
+        self.unanswered_call_ids: set[str] = set()
 
     def open_response(
         self,
         session_identity: SessionIdentity,
         reply_id: int | None,
     ) -> list[OutputEvent]:
-        self.session_identity = session_identity
+        self.response_call_count = 0
         if reply_id is not None:
             response_suffix = f"r{reply_id}"
         else:
@@ -495,34 +505,31 @@ class AmphionLiveOutputConverter:
         session_identity: SessionIdentity,
         tool_call: AmphionLiveToolCall,
     ) -> list[OutputEvent]:
-        tool_response_id = (
-            f"{session_identity.id}-o{session_identity.open_index}"
-            f"-tool-{self.tool_call_serial}"
+        if not tool_call.name:
+            raise ValueError("A function call requires a name")
+        else:
+            pass
+        standalone = self.response_id is None
+        events = self.open_response(session_identity, None) if standalone else []
+        assert self.response_id is not None
+        self.response_call_count += 1
+        call_id = f"{self.response_id}-call-{self.response_call_count}"
+        self.unanswered_call_ids.add(call_id)
+        events.append(
+            FunctionCallFinished(
+                response_id=self.response_id,
+                item_id=f"{call_id}-item",
+                output_index=self.response_call_count,
+                call_id=call_id,
+                name=tool_call.name,
+                arguments=json.dumps(tool_call.arguments, ensure_ascii=False),
+            )
         )
-        self.tool_call_serial += 1
-        tool_item_id = f"{tool_response_id}-item"
-        payload_text = json.dumps(
-            {
-                "type": "tool_call",
-                "name": tool_call.name,
-                "arguments": tool_call.arguments,
-                "text": tool_call.text,
-            },
-            ensure_ascii=False,
-        )
-        return [
-            ResponseStarted(tool_response_id),
-            TextDelta(tool_response_id, tool_item_id, payload_text),
-            TextFinished(tool_response_id, tool_item_id, payload_text),
-            ResponseFinished(
-                response_id=tool_response_id,
-                item_id=tool_item_id,
-                text=payload_text,
-                has_audio=False,
-                status="completed",
-                reason="tool_call",
-            ),
-        ]
+        if standalone:
+            events.extend(self.close_response(status="completed", reason="tool_call"))
+        else:
+            pass
+        return events
 
     def __call__(self, output_chunk: OutputChunk) -> Iterable[OutputEvent]:
         frame_output = parse_amphionlive_output_chunk(output_chunk)
@@ -531,12 +538,14 @@ class AmphionLiveOutputConverter:
             self.session_identity is not None
             and self.session_identity != session_identity
         ):
+            self.unanswered_call_ids.clear()
             self.response_id = None
             self.item_id = None
             self.transcript = ""
             self.has_audio = False
         else:
             pass
+        self.session_identity = session_identity
         events: list[OutputEvent] = []
 
         if frame_output.previous_reply_finished and self.response_id is not None:
@@ -645,7 +654,9 @@ class TalkerSpeakingFeedbackState:
     def observe(self, frame_output: AmphionLiveFrameOutput) -> None:
         self.observed_speaking = frame_output.talker_speaking
         self.observed_reply_id = frame_output.reply_id
-        self.observed_frame_index = frame_output.frame_index
+        self.observed_frame_index = max(
+            self.observed_frame_index, frame_output.frame_index
+        )
 
     def build_pending_control_chunk(self) -> tuple[TimedChunk, bool, int | None] | None:
         speaking_changed = self.observed_speaking != self.synced_speaking
@@ -781,6 +792,74 @@ class AmphionLiveControlProxyClient:
         return self.client.health()
 
 
+class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
+    """Interleave audio and tool results in one contiguous pipeline sequence."""
+
+    output_converter: AmphionLiveOutputConverter
+
+    def __init__(
+        self,
+        client: AmphionLiveControlProxyClient,
+        pipeline_config: AmphionLivePipelineConfig,
+        limits: SessionLimits,
+    ) -> None:
+        super().__init__(
+            client,
+            request_builder=lambda session_config: build_session_request(
+                pipeline_config, session_config
+            ),
+            output_converter=AmphionLiveOutputConverter(),
+            input_sample_rate_hz=INPUT_SAMPLE_RATE_HZ,
+            atomic_consumption=True,
+            limits=limits,
+        )
+        self.input_lock = asyncio.Lock()
+        self.next_input_sequence = 0
+        self.audio_end_ms = 0.0
+        self.input_ended = False
+
+    async def process(self, unit: Unit) -> int:
+        async with self.input_lock:
+            consumed = await super().process(
+                replace(unit, input_sequence=self.next_input_sequence)
+            )
+            self.next_input_sequence += 1
+            self.audio_end_ms = samples_to_ms(
+                unit.start_sample + consumed, INPUT_SAMPLE_RATE_HZ
+            )
+            self.input_ended = unit.eos
+            return consumed
+
+    async def answer_call(self, call_id: str, output: str) -> None:
+        assert self.session_identity is not None
+        async with self.input_lock:
+            if self.input_ended:
+                raise ProtocolError("invalid_request", "session input has ended")
+            elif call_id not in self.output_converter.unanswered_call_ids:
+                raise ProtocolError(
+                    "invalid_request",
+                    "call_id names no function call awaiting output",
+                    "item.call_id",
+                )
+            elif not output.strip():
+                raise ProtocolError(
+                    "invalid_request", "function call output is blank", "item.output"
+                )
+            else:
+                await self.process_chunk(
+                    TimedChunk(
+                        modality="text",
+                        t_start_ms=self.audio_end_ms,
+                        duration_ms=0.0,
+                        seq=self.next_input_sequence,
+                        payload={"role": "tool", "text": output, "spoken": None},
+                        format=AMPHIONLIVE_INSERT_FORMAT,
+                    ),
+                )
+                self.next_input_sequence += 1
+                self.output_converter.unanswered_call_ids.remove(call_id)
+
+
 def create_realtime_deployment(
     client: Client,
     pipeline_config: PipelineConfig | None = None,
@@ -804,16 +883,9 @@ def create_realtime_deployment(
     )
     proxy_client = AmphionLiveControlProxyClient(client)
 
-    def create_adapter() -> CoordinatorAdapter:
-        return CoordinatorAdapter(
-            proxy_client,
-            request_builder=lambda session_config: build_session_request(
-                pipeline_config, session_config
-            ),
-            output_converter=AmphionLiveOutputConverter(),
-            input_sample_rate_hz=INPUT_SAMPLE_RATE_HZ,
-            atomic_consumption=True,
-            limits=resolved_limits,
+    def create_adapter() -> AmphionLiveRealtimeAdapter:
+        return AmphionLiveRealtimeAdapter(
+            proxy_client, pipeline_config, resolved_limits
         )
 
     return RealtimeDeployment(
@@ -844,6 +916,7 @@ __all__ = [
     "AmphionLiveControlProxyClient",
     "AmphionLiveFrameOutput",
     "AmphionLiveOutputConverter",
+    "AmphionLiveRealtimeAdapter",
     "AmphionLiveToolCall",
     "NATIVE_TERMINAL_COMPLETED",
     "NATIVE_TERMINAL_CUT",
