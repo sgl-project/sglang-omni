@@ -179,11 +179,15 @@ func (c *Client) Chat(ctx context.Context, req Request) (Response, error) {
 			resp.Usage, resp.Attempts, resp.RateLimited = total, attempt, limited
 			if resp.Text == "" && (resp.FinishReason != FinishLength || serializedReply) {
 				err = newErr(CodeEmpty, "provider", c.Backend.Info().ID)
-				c.Meter.record(c.Backend.Info().ID, req, resp, err, time.Since(start))
-				return resp, err
+			} else if req.Skill == SkillTranscribeEnhance && req.Format == FormatText {
+				if failure := cleanupFailure(req.Messages, resp.Text, c.Backend.Info().ID, resp.Model); failure != nil {
+					resp.Text = ""
+					resp.RateLimited = limited || failure.Code == CodeRateLimited
+					err = failure
+				}
 			}
-			c.Meter.record(c.Backend.Info().ID, req, resp, nil, time.Since(start))
-			return resp, nil
+			c.Meter.record(c.Backend.Info().ID, req, resp, err, time.Since(start))
+			return resp, err
 		}
 		var e *Error
 		if !errors.As(err, &e) {
@@ -222,6 +226,37 @@ func (c *Client) Chat(ctx context.Context, req Request) (Response, error) {
 			return failed, ctxErr(ctx, c.Backend.Info().ID, err, timeout)
 		}
 	}
+}
+
+// Some relays put their error in the assistant's text, even with normal usage.
+func cleanupFailure(messages []Message, text, provider, model string) *Error {
+	text = strings.TrimSpace(text)
+	if strings.HasPrefix(text, "<output>") && strings.HasSuffix(text, "</output>") {
+		text = strings.TrimSpace(text[len("<output>") : len(text)-len("</output>")])
+	}
+	if !strings.HasPrefix(text, "{") {
+		return nil
+	}
+	var envelope map[string]chatError
+	if json.Unmarshal([]byte(text), &envelope) != nil || len(envelope) != 1 {
+		return nil
+	}
+	status, reason := envelope["error"].status()
+	if status == 0 {
+		return nil
+	}
+	// Preserve a dictated example even when the model reformats its JSON.
+	if len(messages) > 0 {
+		last := messages[len(messages)-1]
+		input := last.Content
+		if _, current, ok := strings.Cut(input, "<input>"); ok {
+			input = current
+		}
+		if last.Role == User && strings.Contains(input, `"error"`) && strings.Contains(input, reason) {
+			return nil
+		}
+	}
+	return HTTPError(provider, model, status, reason, 0).with("reason", reason)
 }
 
 // JSON runs req as a JSON request and decodes the reply into out (a
