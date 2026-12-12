@@ -10,14 +10,35 @@ from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.models.bailing_moe_nextn import BailingMoeForCausalLMNextN
-from sglang.srt.models.bailing_moe_v3 import BailingMoeV3ForCausalLM
+from sglang.srt.models.bailing_moe_v3 import BailingMoeV3ForCausalLM, is_linear_layer
+from torch import nn
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.types import SchedulerRequest
+
+
+def cast_short_convolutions_to_activation_dtype(model: nn.Module) -> None:
+    """Hold every KDA short convolution in the dtype its own layer computes in.
+
+    SGLang allocates the short convolution in float32, which the CPU convolution
+    kernel does not implement.
+    """
+    for layer_index, layer in enumerate(model.layers):
+        if is_linear_layer(layer_index, model.layer_group_size):
+            attention = layer.attention
+            activation_dtype = attention.o_proj.weight.dtype
+            attention.qkv_conv1d.weight = nn.Parameter(
+                attention.qkv_conv1d.weight.data.to(activation_dtype),
+                requires_grad=False,
+            )
+            attention.attn.refresh_conv_weights(attention.qkv_conv1d.weight)
+        else:
+            pass
 
 
 class Ming3AudioThinker(BailingMoeV3ForCausalLM):
@@ -40,13 +61,18 @@ class Ming3AudioThinker(BailingMoeV3ForCausalLM):
         self.set_dspark_layers_to_capture(layer_ids)
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
-        return super().load_weights(
+        loaded = super().load_weights(
             (name, weight)
             for name, weight in weights
             if name.startswith(
                 ("model.layers.", "model.word_embeddings.", "model.norm.", "lm_head.")
             )
         )
+        if current_platform.is_cpu():
+            cast_short_convolutions_to_activation_dtype(self.model)
+        else:
+            pass
+        return loaded
 
 
 class Ming3AudioMTP(BailingMoeForCausalLMNextN):

@@ -261,6 +261,19 @@ def create_thinker_executor(
         disable_radix_cache=True,
         chunked_prefill_size=-1,
     )
+    if current_platform.is_cpu():
+        # The stage default asks for a decode graph that a CPU engine cannot
+        # record, and capture is where that would otherwise surface.
+        overrides["disable_cuda_graph"] = True
+        # A CPU engine sizes its KV pool from the host RAM that happens to be
+        # free, which reserves hundreds of gigabytes for a stage that can never
+        # admit more tokens than the budget below. engine.kv_cache_bytes is not
+        # an option: the KV configurator refuses a byte budget for a hybrid
+        # linear-attention model.
+        concurrency = overrides.get("max_running_requests") or 1
+        overrides.setdefault("max_total_tokens", max_seq_len * concurrency)
+    else:
+        pass
     if model_overrides:
         overrides["json_model_override_args"] = json.dumps(model_overrides)
     else:

@@ -15,6 +15,7 @@ from sglang_omni.config.schema import (
     PlacementConfig,
     StageConfig,
 )
+from sglang_omni.platforms import current_platform
 
 PACKAGE = "sglang_omni.models.ming3_audio"
 
@@ -60,7 +61,13 @@ def default_stages() -> list[StageConfig]:
             process="talker",
             gpu=1,
             factory_path=f"{PACKAGE}.stages.create_talker_executor",
-            factory=FactoryArgs(max_decode_steps=512, seed=123, enable_cuda_graph=True),
+            factory=FactoryArgs(
+                max_decode_steps=512,
+                seed=123,
+                # A CPU host records no graph, and the talker builds one before
+                # it ever serves a request.
+                enable_cuda_graph=not current_platform.is_cpu(),
+            ),
             next="decode",
         ),
     ]
