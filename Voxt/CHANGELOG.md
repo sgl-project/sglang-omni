@@ -2,6 +2,16 @@
 
 All notable changes to Voxt. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Each version's section is its release notes: English first, then the same in Chinese under `### 中文`, with `####` headings below it (docs/release.md §2.1).
 
+## [Unreleased]
+
+### Fixed
+- **Streaming answers keep one alternative** (#4780): a language-model setup that requests several alternatives now shows the first answer, as a non-streaming request does, instead of mixing their words and stop reasons.
+
+### 中文
+
+#### 修复
+- **流式回答只显示一个候选结果**（#4780）：语言模型配置要求返回多个候选时，现在和非流式请求一样显示第一个回答，不再把几份回答的文字和结束原因混在一起。
+
 ## [2.2.0] - 2026-12-09
 
 ### Added
