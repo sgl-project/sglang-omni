@@ -3,22 +3,26 @@
 
 from __future__ import annotations
 
-import copy
 import logging
-import math
 import time
 from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Protocol
 
 import numpy as np
 import torch
 from numpy.typing import NDArray
-from silero_vad import load_silero_vad
-from torch.nn import functional as F
 
+from sglang_omni.audio.encoder_state_pool import (
+    EncoderGraphCapture,
+    EncoderPoolLayout,
+    EncoderStatePool,
+    EncoderStateSlot,
+    encode_pooled_encoder_windows,
+)
+from sglang_omni.audio.vad import VAD_FRAME_SAMPLES, SileroSpeechModel
 from sglang_omni.models.amphionlive.spec import (
     AMPHIONLIVE_INSERT_FORMAT,
     FRAME_SAMPLES,
@@ -28,6 +32,7 @@ from sglang_omni.models.amphionlive.spec import (
     AmphionLiveSpec,
 )
 from sglang_omni.models.weight_loader import resolve_dtype
+from sglang_omni.platforms.device_graph import CudaDeviceGraphBackend, ReplayableGraph
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import control_type
@@ -49,29 +54,17 @@ from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron3_5_asr import (
 )
 from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron_asr_streaming import (
     NemotronAsrStreamingEncoder,
-    NemotronAsrStreamingEncoderCausalConv1d,
-    NemotronAsrStreamingEncoderCausalConv2D,
 )
 
 logger = logging.getLogger(__name__)
 
 MEL_OVERLAP_FRAMES = 4
 LOG_ZERO_GUARD_VALUE = 2.0**-24
-CAPTURE_WARMUP_STEPS = 3
-SILERO_WINDOW_SAMPLES = 512
 SPEECH_PROBABILITY_THRESHOLD = 0.5
 LISTENING_RMS_THRESHOLD = 0.01
 TALKING_OVER_RMS_THRESHOLD = 0.02
 GRAPH_BATCH_BUCKETS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64)
 ACOUSTIC_CACHE_RESET_CONTROL = "reset_acoustic_cache"
-
-
-class SileroVadModel(Protocol):
-    def __call__(
-        self, audio_window: torch.Tensor, sample_rate: int
-    ) -> torch.Tensor: ...
-
-    def reset_states(self, batch_size: int = 1) -> None: ...
 
 
 class StreamingMelExtractor:
@@ -146,83 +139,6 @@ class StreamingMelExtractor:
 
 
 @dataclass(frozen=True, kw_only=True)
-class EncoderPoolLayout:
-    """Per-slot attention (layers, heads, history frames, head dim) and conv cache shapes."""
-
-    attention_shape: tuple[int, int, int, int]
-    convolution_shapes: dict[str, tuple[int, ...]]
-    dtype: torch.dtype
-    device: torch.device
-
-    @classmethod
-    def from_encoder(cls, encoder: NemotronAsrStreamingEncoder) -> EncoderPoolLayout:
-        encoder_config = encoder.config
-        model_parameter = next(encoder.parameters())
-        history_frames = encoder_config.sliding_window - 1
-        assert history_frames > 0
-        frequency_bins = encoder_config.num_mel_bins
-        convolution_shapes: dict[str, tuple[int, ...]] = {}
-        for module in encoder.modules():
-            if isinstance(module, NemotronAsrStreamingEncoderCausalConv2D):
-                padded_frequency_bins = frequency_bins + sum(module.freq_pad)
-                convolution_shapes[module.cache_key] = (
-                    module.in_channels,
-                    module.left_pad,
-                    padded_frequency_bins,
-                )
-                frequency_bins = (
-                    padded_frequency_bins - module.kernel_size[1]
-                ) // module.stride[1] + 1
-            elif isinstance(module, NemotronAsrStreamingEncoderCausalConv1d):
-                convolution_shapes[module.cache_key] = (
-                    module.in_channels,
-                    module.left_pad,
-                )
-            else:
-                pass
-        return cls(
-            attention_shape=(
-                encoder_config.num_hidden_layers,
-                encoder_config.num_attention_heads,
-                history_frames,
-                encoder_config.hidden_size // encoder_config.num_attention_heads,
-            ),
-            convolution_shapes=convolution_shapes,
-            dtype=model_parameter.dtype,
-            device=model_parameter.device,
-        )
-
-    @property
-    def slot_bytes(self) -> int:
-        tensor_elements = 2 * math.prod(self.attention_shape) + sum(
-            math.prod(shape) for shape in self.convolution_shapes.values()
-        )
-        return tensor_elements * self.dtype.itemsize + torch.int64.itemsize
-
-
-@dataclass(kw_only=True, eq=False)
-class EncoderStateSlot:
-    """Mutable lease on one pooled streaming attention and convolution cache slot."""
-
-    pool: AmphionLiveEncoderStatePool
-    slot_id: int
-    seen_frames: int = 0
-    is_released: bool = False
-
-    @property
-    def nbytes(self) -> int:
-        return 0 if self.is_released else self.pool.layout.slot_bytes
-
-    def release(self) -> None:
-        if self.is_released:
-            return
-        else:
-            self.pool.active_slots.pop(self.slot_id)
-            self.pool.free_slot_ids.append(self.slot_id)
-            self.is_released = True
-
-
-@dataclass(frozen=True, kw_only=True)
 class SilencePrimeSnapshot:
     """Read-only encoder and audio-tail state captured once after silence priming."""
 
@@ -236,7 +152,7 @@ class SilencePrimeSnapshot:
     mel_used_frames: int
 
 
-class AmphionLiveEncoderStatePool:
+class AmphionLiveEncoderStatePool(EncoderStatePool):
     """Fixed GPU pool storing per-session FastConformer attention and conv caches."""
 
     def __init__(self, layout: EncoderPoolLayout, capacity_slots: int) -> None:
@@ -246,44 +162,9 @@ class AmphionLiveEncoderStatePool:
             )
         else:
             pass
-        self.layout: EncoderPoolLayout = layout
-        self.capacity_slots: int = capacity_slots
-        self.scratch_slot_id: int = capacity_slots - 1
-        self.is_closed: bool = False
-        self.free_slot_ids: list[int] = list(reversed(range(capacity_slots - 1)))
-        self.active_slots: dict[int, EncoderStateSlot] = {}
-        layer_count, head_count, history_frames, head_dimension = layout.attention_shape
-        self.key_states: torch.Tensor = torch.zeros(
-            layer_count,
-            capacity_slots,
-            head_count,
-            history_frames,
-            head_dimension,
-            dtype=layout.dtype,
-            device=layout.device,
-        )
-        self.value_states: torch.Tensor = torch.zeros_like(self.key_states)
-        self.convolution_states: dict[str, torch.Tensor] = {
-            cache_key: torch.zeros(
-                (capacity_slots, *shape), dtype=layout.dtype, device=layout.device
-            )
-            for cache_key, shape in layout.convolution_shapes.items()
-        }
-        self.seen_frames: torch.Tensor = torch.zeros(
-            capacity_slots, dtype=torch.long, device=layout.device
-        )
-
-    @property
-    def nbytes(self) -> int:
-        return 0 if self.is_closed else self.capacity_slots * self.layout.slot_bytes
-
-    @torch.inference_mode()
-    def zero_slot_id(self, slot_id: int) -> None:
-        self.key_states[:, slot_id].zero_()
-        self.value_states[:, slot_id].zero_()
-        for convolution_state in self.convolution_states.values():
-            convolution_state[slot_id].zero_()
-        self.seen_frames[slot_id].zero_()
+        super().__init__(layout, capacity_slots)
+        self.scratch_slot_id: int = self.free_slot_ids.pop(0)
+        self.zero_slot_id(self.scratch_slot_id)
 
     @torch.inference_mode()
     def restore_snapshot(
@@ -319,135 +200,7 @@ class AmphionLiveEncoderStatePool:
             torch.cuda.synchronize(self.layout.device)
         else:
             pass
-        for slot in list(self.active_slots.values()):
-            slot.release()
-        self.is_closed = True
-        self.key_states = torch.empty(0, device=self.layout.device)
-        self.value_states = torch.empty(0, device=self.layout.device)
-        self.convolution_states.clear()
-        self.seen_frames = torch.empty(0, dtype=torch.long, device=self.layout.device)
-
-
-@dataclass(kw_only=True)
-class PooledAttentionCache:
-    pool: AmphionLiveEncoderStatePool
-    slot_ids: torch.Tensor
-
-    def update(
-        self, keys: torch.Tensor, values: torch.Tensor, layer_index: int
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        history_frames = self.pool.layout.attention_shape[2]
-        key_history = self.pool.key_states[layer_index].index_select(0, self.slot_ids)
-        value_history = self.pool.value_states[layer_index].index_select(
-            0, self.slot_ids
-        )
-        keys = torch.cat((key_history, keys), dim=2)
-        values = torch.cat((value_history, values), dim=2)
-        self.pool.key_states[layer_index].index_copy_(
-            0, self.slot_ids, keys[:, :, -history_frames:]
-        )
-        self.pool.value_states[layer_index].index_copy_(
-            0, self.slot_ids, values[:, :, -history_frames:]
-        )
-        return keys, values
-
-    def create_mask(self, chunk_frames: int, num_lookahead_tokens: int) -> torch.Tensor:
-        history_frames = self.pool.layout.attention_shape[2]
-        seen_frames = self.pool.seen_frames.index_select(0, self.slot_ids)
-        key_columns = torch.arange(
-            history_frames + chunk_frames, device=self.slot_ids.device
-        )
-        key_positions = seen_frames[:, None] - history_frames + key_columns
-        query_positions = seen_frames[:, None] + key_columns[:chunk_frames]
-        attention_chunk_frames = num_lookahead_tokens + 1
-        chunk_difference = (
-            torch.div(query_positions, attention_chunk_frames, rounding_mode="trunc")[
-                :, :, None
-            ]
-            - torch.div(key_positions, attention_chunk_frames, rounding_mode="trunc")[
-                :, None, :
-            ]
-        )
-        return (
-            (key_positions >= 0)[:, None, :]
-            & (chunk_difference >= 0)
-            & (chunk_difference <= history_frames // attention_chunk_frames)
-        )[:, None]
-
-
-@dataclass(kw_only=True)
-class PooledPaddingCache:
-    pool: AmphionLiveEncoderStatePool
-    slot_ids: torch.Tensor
-    is_first_chunk: bool
-
-    def update(
-        self,
-        hidden_states: torch.Tensor,
-        cache_key: str,
-        convolution_module: (
-            NemotronAsrStreamingEncoderCausalConv1d
-            | NemotronAsrStreamingEncoderCausalConv2D
-        ),
-    ) -> torch.Tensor:
-        convolution_states = self.pool.convolution_states[cache_key]
-        previous_context = convolution_states.index_select(0, self.slot_ids)
-        padded_hidden_states = torch.cat((previous_context, hidden_states), dim=2)
-        padding_frames = convolution_module.left_pad
-        if padding_frames > 0:
-            convolution_states.index_copy_(
-                0, self.slot_ids, padded_hidden_states[:, :, -padding_frames:]
-            )
-        else:
-            pass
-        if self.is_first_chunk and isinstance(
-            convolution_module, NemotronAsrStreamingEncoderCausalConv2D
-        ):
-            return F.pad(
-                padded_hidden_states,
-                (0, 0, convolution_module.left_pad_init - padding_frames, 0),
-            )
-        else:
-            return padded_hidden_states
-
-
-def encode_pooled_encoder_windows(
-    encoder: NemotronAsrStreamingEncoder,
-    input_features: torch.Tensor,
-    slot_ids: torch.Tensor,
-    pool: AmphionLiveEncoderStatePool,
-    *,
-    is_first_chunk: bool,
-    num_lookahead_tokens: int,
-) -> torch.Tensor:
-    """Run raw 1024-dim FastConformer encoding for equal-shaped pooled streaming windows."""
-    padding_cache = PooledPaddingCache(
-        pool=pool, slot_ids=slot_ids, is_first_chunk=is_first_chunk
-    )
-    hidden_states = encoder.subsampling(
-        input_features, attention_mask=None, padding_cache=padding_cache
-    )
-    hidden_states = hidden_states * encoder.input_scale
-    attention_cache = PooledAttentionCache(pool=pool, slot_ids=slot_ids)
-    chunk_frames = hidden_states.shape[1]
-    attention_mask = attention_cache.create_mask(chunk_frames, num_lookahead_tokens)
-    position_embeddings = encoder.encode_positions(
-        hidden_states,
-        cached_frames=attention_mask.shape[-1] - chunk_frames,
-    )
-    all_masked_rows = torch.all(~attention_mask, dim=-1)
-    for encoder_layer in encoder.layers:
-        hidden_states = encoder_layer(
-            hidden_states,
-            attention_mask=attention_mask,
-            all_masked_rows=all_masked_rows,
-            position_embeddings=position_embeddings,
-            past_key_values=attention_cache,
-            padding_cache=padding_cache,
-            use_cache=True,
-        )
-    pool.seen_frames.index_add_(0, slot_ids, torch.full_like(slot_ids, chunk_frames))
-    return hidden_states
+        super().close()
 
 
 @dataclass(kw_only=True)
@@ -455,7 +208,7 @@ class CapturedEncoderBatch:
     input_features: torch.Tensor
     slot_ids: torch.Tensor
     encoded_frames: torch.Tensor
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
 
 
 def graph_buckets_for_capacity(max_sessions: int) -> tuple[int, ...]:
@@ -485,12 +238,8 @@ class EncoderGraphRunner:
             self.max_batch_size
         )
         self.captured_batches: dict[int, CapturedEncoderBatch] = {}
-        # Enable TF32 Tensor Core matmuls for fp32 Conformer projections.
-        torch.backends.cuda.matmul.allow_tf32 = True
-        graph_pool = torch.cuda.graph_pool_handle()
-        capture_stream = torch.cuda.Stream(device=self.device)
-        capture_slots = [pool.acquire() for _ in range(self.max_batch_size)]
-        try:
+        capture = EncoderGraphCapture(self.device, CudaDeviceGraphBackend())
+        with pool.capture_slots(self.max_batch_size) as capture_slots:
             for batch_size in reversed(self.batch_buckets):
                 input_features = torch.zeros(
                     batch_size,
@@ -504,28 +253,9 @@ class EncoderGraphRunner:
                     dtype=torch.long,
                     device=self.device,
                 )
-                current_stream = torch.cuda.current_stream(self.device)
-                capture_stream.wait_stream(current_stream)
-                with torch.cuda.stream(capture_stream):
-                    for _ in range(CAPTURE_WARMUP_STEPS):
-                        encode_pooled_encoder_windows(
-                            encoder,
-                            input_features,
-                            slot_ids,
-                            pool,
-                            is_first_chunk=False,
-                            num_lookahead_tokens=num_lookahead_tokens,
-                        )
-                current_stream.wait_stream(capture_stream)
-                torch.cuda.synchronize(self.device)
-                graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(
-                    graph,
-                    pool=graph_pool,
-                    stream=capture_stream,
-                    capture_error_mode="thread_local",
-                ):
-                    encoded_frames = encode_pooled_encoder_windows(
+                encoded_frames, graph = capture.capture(
+                    partial(
+                        encode_pooled_encoder_windows,
                         encoder,
                         input_features,
                         slot_ids,
@@ -533,6 +263,7 @@ class EncoderGraphRunner:
                         is_first_chunk=False,
                         num_lookahead_tokens=num_lookahead_tokens,
                     )
+                )
                 self.captured_batches[batch_size] = CapturedEncoderBatch(
                     input_features=input_features,
                     slot_ids=slot_ids,
@@ -542,10 +273,6 @@ class EncoderGraphRunner:
                 logger.info(
                     f"Captured AmphionLive perception encoder graph batch_size={batch_size}"
                 )
-        finally:
-            torch.cuda.synchronize(self.device)
-            for slot in capture_slots:
-                slot.release()
 
     def bucket_for(self, batch_size: int) -> int | None:
         for bucket in self.batch_buckets:
@@ -594,18 +321,15 @@ class BlockSpeechActivity:
 class SpeechActivityDetector:
     """Per-session streaming 80 ms block RMS and optional Silero VAD detector."""
 
-    def __init__(self, shared_silero_model: SileroVadModel | None) -> None:
-        if shared_silero_model is not None:
-            session_model = copy.copy(shared_silero_model)
-            session_model.reset_states()
-            self.silero_model: SileroVadModel | None = session_model
-        else:
-            self.silero_model = None
+    def __init__(self, *, use_silero_vad: bool) -> None:
+        self.silero_model: SileroSpeechModel | None = (
+            SileroSpeechModel() if use_silero_vad else None
+        )
         self.window_buffer: NDArray[np.float32] = np.zeros(0, dtype=np.float32)
 
     def reset(self) -> None:
         if self.silero_model is not None:
-            self.silero_model.reset_states()
+            self.silero_model.reset()
         else:
             pass
         self.window_buffer = np.zeros(0, dtype=np.float32)
@@ -623,18 +347,15 @@ class SpeechActivityDetector:
         else:
             self.window_buffer = np.concatenate((self.window_buffer, block_samples))
             max_probability = 0.0
-            while len(self.window_buffer) >= SILERO_WINDOW_SAMPLES:
-                window_slice = self.window_buffer[:SILERO_WINDOW_SAMPLES].copy()
-                window_probability = float(
-                    self.silero_model(
-                        torch.from_numpy(window_slice), INPUT_SAMPLE_RATE_HZ
-                    )
+            while len(self.window_buffer) >= VAD_FRAME_SAMPLES:
+                window_probability = self.silero_model.predict(
+                    self.window_buffer[:VAD_FRAME_SAMPLES], INPUT_SAMPLE_RATE_HZ
                 )
                 if window_probability > max_probability:
                     max_probability = window_probability
                 else:
                     pass
-                self.window_buffer = self.window_buffer[SILERO_WINDOW_SAMPLES:]
+                self.window_buffer = self.window_buffer[VAD_FRAME_SAMPLES:]
             return BlockSpeechActivity(
                 block_rms=block_rms,
                 speech_prob=max_probability,
@@ -853,11 +574,7 @@ class PerceptionHooks(BatchedSessionHooks):
         else:
             self.graph_runner = None
 
-        if use_silero_vad:
-            self.shared_silero_model: SileroVadModel | None = load_silero_vad(onnx=True)
-        else:
-            self.shared_silero_model = None
-
+        self.use_silero_vad: bool = use_silero_vad
         self.states: dict[SessionIdentity, PerceptionSessionState] = {}
 
     @torch.inference_mode()
@@ -900,10 +617,11 @@ class PerceptionHooks(BatchedSessionHooks):
             audio_base_samples = 0
             mel_used_frames = 0
 
+        speech_detector = SpeechActivityDetector(use_silero_vad=self.use_silero_vad)
         encoder_slot = self.state_pool.acquire(self.silence_prime)
         self.states[session_identity] = PerceptionSessionState(
             encoder_slot=encoder_slot,
-            speech_detector=SpeechActivityDetector(self.shared_silero_model),
+            speech_detector=speech_detector,
             audio_buffer=audio_buffer,
             audio_base_samples=audio_base_samples,
             mel_used_frames=mel_used_frames,

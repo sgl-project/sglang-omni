@@ -6,8 +6,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import runpy
+import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
@@ -15,12 +18,19 @@ import pytest
 import torch
 from torch.nn import functional as F
 
+import sglang_omni.audio.vad as vad
 import sglang_omni.models.amphionlive.perception as perception_module
+from sglang_omni.audio.encoder_state_pool import (
+    EncoderPoolLayout,
+    EncoderStateSlot,
+    encode_pooled_encoder_windows,
+)
 from sglang_omni.models.amphionlive.perception import (
     ACOUSTIC_CACHE_RESET_CONTROL,
     LISTENING_RMS_THRESHOLD,
     TALKING_OVER_RMS_THRESHOLD,
-    EncoderStateSlot,
+    AmphionLiveEncoderStatePool,
+    EncoderGraphRunner,
     PerceptionHooks,
     PerceptionSessionState,
     SpeechActivityDetector,
@@ -43,6 +53,9 @@ from sglang_omni.models.amphionlive.spec import (
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.session import SessionAppend, SessionContext
+from sglang_omni.vendor.nemotron3_5_asr.configuration_nemotron_asr_streaming import (
+    NemotronAsrStreamingEncoderConfig,
+)
 from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron_asr_streaming import (
     NemotronAsrStreamingEncoder,
 )
@@ -295,8 +308,13 @@ def test_session_prompt_layout_modes_languages_and_tools(tmp_path: Path) -> None
     assert message_ids == tokenizer("<|im_start|>user\nhello<|im_end|>").input_ids
 
 
-def test_speech_activity_detector_rms_thresholds() -> None:
-    detector = SpeechActivityDetector(shared_silero_model=None)
+def test_speech_activity_detector_rms_thresholds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RMS-only perception must import and run without the optional Silero package."""
+    monkeypatch.setitem(sys.modules, "silero_vad", None)
+    runpy.run_path(perception_module.__file__)
+    detector = SpeechActivityDetector(use_silero_vad=False)
     silence = np.zeros(FRAME_SAMPLES, dtype=np.float32)
     quiet_signal = np.full(
         FRAME_SAMPLES,
@@ -321,6 +339,96 @@ def test_speech_activity_detector_rms_thresholds() -> None:
     assert loud_activity.is_talking_over_speech
 
 
+def test_silero_sessions_share_onnx_but_reset_independently(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class WindowCountingModel:
+        def reset_states(self) -> None:
+            self.windows: int = 0
+
+        def __call__(self, samples: torch.Tensor, sample_rate: int) -> torch.Tensor:
+            assert samples.shape == (1, 512)
+            assert sample_rate == INPUT_SAMPLE_RATE_HZ
+            self.windows += 1
+            return torch.tensor(self.windows / 10)
+
+    loader = Mock(return_value=WindowCountingModel())
+    monkeypatch.setitem(
+        sys.modules, "silero_vad", SimpleNamespace(load_silero_vad=loader)
+    )
+    monkeypatch.setattr(vad, "SILERO_ONNX_BY_LOADER", {})
+    first = SpeechActivityDetector(use_silero_vad=True)
+    second = SpeechActivityDetector(use_silero_vad=True)
+    loader.assert_called_once_with(onnx=True)
+    samples = np.full(FRAME_SAMPLES, 0.1, dtype=np.float32)
+    assert first.evaluate_block(samples).speech_prob == pytest.approx(0.2)
+    assert second.evaluate_block(samples).speech_prob == pytest.approx(0.2)
+    first.reset()
+    assert first.evaluate_block(samples).speech_prob == pytest.approx(0.2)
+    assert second.evaluate_block(samples).is_talking_over_speech
+
+
+@torch.inference_mode()
+def test_capture_failure_preserves_precision_and_releases_clean_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed graph capture used to leave TF32 enabled for other stages."""
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(7)
+        encoder = NemotronAsrStreamingEncoder(
+            NemotronAsrStreamingEncoderConfig(
+                hidden_size=8,
+                num_hidden_layers=1,
+                num_attention_heads=2,
+                intermediate_size=16,
+                subsampling_factor=2,
+                subsampling_conv_channels=2,
+                num_mel_bins=4,
+                conv_kernel_size=3,
+                sliding_window=5,
+            )
+        ).eval()
+    pool = AmphionLiveEncoderStatePool(EncoderPoolLayout.from_encoder(encoder), 2)
+    backend = Mock()
+    backend.capture.side_effect = RuntimeError("capture failed")
+    monkeypatch.setattr(
+        perception_module, "CudaDeviceGraphBackend", Mock(return_value=backend)
+    )
+    monkeypatch.setattr(torch.cpu, "Stream", Mock(return_value=torch.cpu.Stream()))
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    original_precision = torch.get_float32_matmul_precision()
+    try:
+        torch.set_float32_matmul_precision("highest")
+        with pytest.raises(RuntimeError, match="capture failed"):
+            EncoderGraphRunner(
+                encoder,
+                pool,
+                subsequent_mel_frames=4,
+                num_lookahead_tokens=1,
+                max_batch_size=1,
+            )
+        assert not torch.backends.cuda.matmul.allow_tf32
+        assert not torch.backends.cudnn.allow_tf32
+    finally:
+        torch.set_float32_matmul_precision(original_precision)
+    slot = pool.acquire()
+    assert slot.slot_id != pool.scratch_slot_id
+    with pytest.raises(RuntimeError, match="exhausted"):
+        pool.acquire()
+    features = torch.arange(12, dtype=torch.float32).reshape(1, 3, 4)
+    actual = encode_pooled_encoder_windows(
+        encoder,
+        features,
+        torch.tensor([slot.slot_id]),
+        pool,
+        is_first_chunk=True,
+        num_lookahead_tokens=1,
+    )
+    expected = encoder(features, num_lookahead_tokens=1).last_hidden_state
+    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
+    pool.close()
+
+
 def test_parse_insert_payload_contract() -> None:
     parsed = parse_insert_payload({"role": "tool", "text": "done", "spoken": None})
     assert parsed == {"role": "tool", "text": "done", "spoken": None}
@@ -343,7 +451,7 @@ def test_empty_eos_drains_buffered_ready_frame_on_cpu() -> None:
     fake_slot.is_released = False
     state = PerceptionSessionState(
         encoder_slot=fake_slot,
-        speech_detector=SpeechActivityDetector(shared_silero_model=None),
+        speech_detector=SpeechActivityDetector(use_silero_vad=False),
         audio_buffer=torch.zeros(0, dtype=torch.float32),
         audio_base_samples=0,
         mel_used_frames=0,
