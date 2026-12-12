@@ -117,38 +117,38 @@ type rewriteBoxViewState struct {
 	Selection string
 	// Conversation: the card holds an answer, or one is being written:
 	// the answer card's content shows above the text box (wall 122).
-	Conversation      bool
-	Card              *sessionCardViewState
-	Sessions          []sessionChipViewState // the session row (#4005)
-	CardSessionID     string
-	CardWidth         int
-	SelectionBlock    boxTextSegment
-	Text              string
-	TextSegments      []boxTextSegment
-	Thumbnails        []*boxBitmap
-	ImageInfo         []boxImageInfo
-	ManualImages      int
-	VoiceLine         string
-	EditorPlaceholder string
-	Subtitle          string
-	SubtitleError     bool
-	CanSend           bool
-	EnterSends        bool   // Enter sends: not while it records with Settings → Shortcuts' Return switch off
-	CanSpeak          bool   // Speak records the next instruction: an answer, nothing running
-	SpeakKeys         string // the Rewrite shortcut, which does the same
-	Limit             bool
-	FocusText         bool
-	ShowTip           bool
-	Recording         bool
-	Heard             bool
-	Levels            [session.Bars]float64
-	Motion            bool
-	Phase             float64
-	Wave              func(time.Time) layout.Wave // the gliding bars at a time (overlayWave)
-	Radius            float32
-	Alpha             float32
-	Palette           string
-	DarkFace          bool // note (luojiaxuan): settings.Overlay.Dark
+	Conversation         bool
+	Card                 *sessionCardViewState
+	Sessions             []sessionChipViewState // the session row (#4005)
+	CardSessionID        string
+	CardWidth            int
+	SelectionBlock       boxTextSegment
+	Text                 string
+	TextSegments         []boxTextSegment
+	Thumbnails           []*boxBitmap
+	ImageInfo            []boxImageInfo
+	ManualImages         int
+	VoiceLine            string
+	EditorPlaceholder    string
+	Subtitle             string
+	SubtitleError        bool
+	CanSend              bool
+	EnterSends           bool   // Enter sends: not while it records with Settings → Shortcuts' Return switch off
+	CanSpeak             bool   // Speak records the next instruction: an answer, nothing running
+	SpeakKeys            string // the Rewrite shortcut, which does the same
+	Limit                bool
+	FocusText            bool
+	ShowTip              bool
+	Recording            bool
+	Heard                bool
+	Levels               [session.Bars]float64
+	Motion               bool
+	Phase                float64
+	Wave                 func(time.Time) layout.Wave // the gliding bars at a time (overlayWave)
+	Radius               float32
+	Alpha                float32
+	Palette, ReadingFont string
+	DarkFace             bool // note (luojiaxuan): settings.Overlay.Dark
 }
 
 // rewriteBoxActions are the input box's user intents.

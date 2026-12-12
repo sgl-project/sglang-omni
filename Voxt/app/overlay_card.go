@@ -40,7 +40,7 @@ type sessionOverlayPreviewRequest struct {
 // colour scheme.
 func (request sessionOverlayPreviewRequest) previewInput() transcriptPreviewInput {
 	return transcriptPreviewInput{
-		key: request.key, source: request.text.text, size: request.text.size,
+		key: request.key, source: request.text.text, font: request.text.font, size: request.text.size,
 		text: request.textColor, link: request.link, background: request.background,
 		dark: request.dark, streaming: request.streaming,
 	}
@@ -57,8 +57,8 @@ func sessionCardPreviewKey(sessionID string, card *sessionCardViewState, blockIn
 	return key
 }
 
-func newSessionOverlayPreviewRequest(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, blockIndex int, textColor uiColor, bodyHeight float32, width int) sessionOverlayPreviewRequest {
-	text, _, _ := sessionCardBlockText(block, width, context.Theme().Dark)
+func newSessionOverlayPreviewRequest(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, blockIndex int, textColor uiColor, bodyHeight float32, width int, font string) sessionOverlayPreviewRequest {
+	text, _, _ := sessionCardBlockText(block, width, context.Theme().Dark, font)
 	background := tok(context.Theme()).OverlayOpaque
 	return sessionOverlayPreviewRequest{
 		key: sessionCardPreviewKey(sessionID, card, blockIndex), text: text,
@@ -86,7 +86,7 @@ func sessionCardBlockAt(card *sessionCardViewState, index int) sessionCardBlock 
 // area, so the step alone does not say how wide the card is).
 // note (luojiaxuan): dark is the face's (settings.Overlay.Dark): the light face titles an
 // answer larger.
-func sessionCardBlockText(block sessionCardBlock, width int, dark bool) (text, title, quote ovSized) {
+func sessionCardBlockText(block sessionCardBlock, width int, dark bool, font string) (text, title, quote ovSized) {
 	// The text keeps CardPadX on both sides; the scroller's room
 	// (CardInset) is in the card's padding, right of the text.
 	bodyWidth := float32(width - 2*layout.CardPadX)
@@ -96,10 +96,10 @@ func sessionCardBlockText(block sessionCardBlock, width int, dark bool) (text, t
 	case sessionCardProblemMore:
 		return ovSized{block.Text, 12, 0, bodyWidth, ""}, ovSized{}, ovSized{}
 	case sessionCardSource:
-		return ovSized{block.Text, 13, 0, bodyWidth, ""}, ovSized{}, ovSized{}
+		return ovSized{block.Text, 13, 0, bodyWidth, font}, ovSized{}, ovSized{}
 	case sessionCardBubble:
 		inner := float32(width - (layout.AnswerW - layout.BubbleW) - 2*layout.BubblePadX)
-		text = ovSized{block.Text, layout.BubbleTextSize, 500, inner, ""}
+		text = ovSized{block.Text, layout.BubbleTextSize, readingWeight(font, 500), inner, font}
 		if block.Title != "" {
 			title = ovSized{block.Title, layout.BubbleTitleSize, 600, 0, ""}
 			if !dark && !block.User {
@@ -108,11 +108,11 @@ func sessionCardBlockText(block sessionCardBlock, width int, dark bool) (text, t
 			}
 		}
 		if block.Quote != "" {
-			quote = ovSized{block.Quote, quoteSize, 0, inner, ""}
+			quote = ovSized{block.Quote, quoteSize, 0, inner, font}
 		}
 		return text, title, quote
 	default:
-		return ovSized{block.Text, layout.CardTextSize, layout.CardTextWeight, bodyWidth, ""}, ovSized{}, ovSized{}
+		return ovSized{block.Text, layout.CardTextSize, readingWeight(font, layout.CardTextWeight), bodyWidth, font}, ovSized{}, ovSized{}
 	}
 }
 
