@@ -451,6 +451,19 @@ func TestThinkingStripped(t *testing.T) {
 	}
 }
 
+func TestJSONRepairsEmptyTruncation(t *testing.T) {
+	backend := &fakeBackend{steps: []step{
+		{resp: Response{Text: "<think>unfinished", FinishReason: FinishLength}},
+		text(`{"ok":true}`),
+	}}
+	client := &Client{Backend: backend}
+	var out struct{ OK bool }
+	resp, err := client.JSON(context.Background(), Request{Messages: msgs("x")}, &out, 1)
+	if err != nil || !out.OK || resp.Repairs != 1 {
+		t.Fatalf("out %+v, repairs %d, error %v", out, resp.Repairs, err)
+	}
+}
+
 func TestExtractJSONAndSchema(t *testing.T) {
 	cases := map[string]string{
 		`{"a":1}`:                          `{"a":1}`,
