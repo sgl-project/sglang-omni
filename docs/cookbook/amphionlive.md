@@ -90,7 +90,7 @@ Pipeline settings can be set in YAML or overridden on the `sgl-omni serve` comma
 
 | Setting | Default | Usage |
 | --- | --- | --- |
-| `max_sessions` | `8` (9B), `16` (4B), `24` (1.7B) | Maximum concurrent full-duplex conversations. Extra connections receive HTTP 503. |
+| `max_sessions` | `8` (9B), `16` (4B), `24` (1.7B) | Admission limit and KV capacity budget. Extra connections receive HTTP 503. |
 | `ode_steps` | `10` | Flow-matching ODE steps for the native Dots.TTS DiT stage (`1` to `50`). `10` is recommended to preserve UTMOS quality. |
 | `quantization` | `null` | Thinker quantization passed through to SGLang (`fp8`, `awq`, `gptq`, or `w4a16`). Set `quantization: fp8` on Hopper/H20 GPUs to reduce Thinker VRAM. |
 | `default_voice` | `serena` | Default packaged voice when a session omits `voice` and `reference_audio`. |
@@ -105,19 +105,37 @@ Pipeline settings can be set in YAML or overridden on the `sgl-omni serve` comma
 - **Realtime-only endpoint.** `sgl-omni serve --enable-realtime` exposes `/v1/realtime` only; `/v1/chat/completions` and `/v1/audio/speech` are not supported, and `/ws/amphionlive` requires manual app wiring via `mount_amphion_ws` or `create_amphion_ws_app`.
 - **Exported bundle layout.** The pipeline expects a verified export bundle containing `amphionlive.json` and `duplex_heads.safetensors` produced by `scripts/export_amphionlive.py`.
 - **Session length and KV budget.** By default the Thinker allocates `max(16384, max_sessions * 4096)` KV positions (~5.4 minutes per concurrent call at full `max_sessions` occupancy at 12.5 Hz, and up to ~21.8 minutes for a single session) to preserve GPU memory for colocated Perception and Talker stages. Increase `--thinker.engine.max_total_tokens` for longer full-occupancy calls; sliding-window / session continuation for unbounded calls is planned in a follow-up PR.
+- **Vocoder tail.** At the end of a reply, the Talker releases the vocoder slot without flushing its tail to match the frame alignment of the AmphionLive reference decoder.
 - **CUDA backend.** The SGLang-backed Thinker CUDA graphs and compiled Dots.TTS Talker target Linux with NVIDIA CUDA GPUs.
 
 ## Validation and benchmark summary
 
-Measured on one NVIDIA A100-80GB with `ode_steps=10` and CUDA graphs enabled (see `docs/design/amphionlive_1_0.md` for full per-subset Full-Duplex-Bench v1.0 + v1.5 parity tables):
+On one NVIDIA A800-80GB, 9B met all 80 ms realtime SLOs at **N=1**. Full-Duplex-Bench v1.5 replay recorded 35 late units out of 5,176 (0.68% unit miss rate, target ≤1%) in 32 sequential sessions, with no session failures, admission denials, in-session rejections or input pacing violations. `max_sessions` sets the admission and KV capacity limits.
+
+The table uses `ode_steps=10` and CUDA graphs on one NVIDIA A100-80GB, except for the reported 9B peak VRAM on the A800. A separate A800 smoke test with the `user_interruption/3` clean and overlap sessions peaked at 42.84 GiB (43,869 MiB sampled every 250 ms). See `docs/design/amphionlive_1_0.md` for per-subset Full-Duplex-Bench v1.0 and v1.5 parity tables.
 
 | Model | `first_audio` p50 (N=1) | `frame_ms` p50 (N=1) | `audio_rtf` p50 (N=1) | `frame_ms` p50 (N=2) | `c200` (N=2) | Peak VRAM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `AmphionLive-1.0-9B` (Hybrid CG) | 529 ms | 43.5 ms | 0.840 | 55.2 ms | 100% | 40.0 GiB |
+| `AmphionLive-1.0-9B` (Hybrid CG) | 529 ms | 43.5 ms | 0.840 | 55.2 ms | 100% | ~43.7 GiB (A800) |
 | `AmphionLive-1.0-4B` (Prefill CG) | 551 ms | 45.5 ms | 0.838 | 56.1 ms | 100% | 46.2 GiB |
 | `AmphionLive-1.0-1.7B` (Prefill CG) | 548 ms | 42.1 ms | 0.839 | 54.5 ms | 100% | 39.9 GiB |
 
 On Full-Duplex-Bench v1.5 wall-clock replay (`498 / 498` sessions per model, `N=2`, 0 errors), 9B achieves `frame_ms` p50 `71.4 ms`, `first_audio` p50 `600.3 ms`, `c200` `97.4%`, and UTMOS `4.261` (mean) / `4.347` (median).
+
+### 9B Talker DiT cache boundary
+
+The Talker defaults to `dit_patch_capacity=128`, caching DiT keys and values for 128 history patches. With 129 or more patches already in the history, each Euler step recomputes the full history. At 200 patches, sampling with the reduced cache needed 66.2 MiB of temporary memory above the pre-step allocation.
+
+| History (patches) | Full KV (ms) | 128-patch KV (ms) | Full KV peak (GiB) | 128-patch KV peak (GiB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 120 | 45.78 | 45.83 | 40.744 | 12.915 |
+| 127 | 45.77 | 45.83 | 40.744 | 12.915 |
+| 128 | 45.77 | 45.83 | 40.744 | 12.915 |
+| 129 | 45.77 | 139.76 | 40.744 | 12.957 |
+| 160 | 131.61 | 138.19 | 40.745 | 12.971 |
+| 200 | 129.86 | 173.58 | 40.745 | 12.979 |
+
+Each configuration ran in a fresh process on the same A800 with BF16 Talker weights from the 9B bundle, nine slots, one active slot, 501 patches of total capacity, 10 Euler steps and guidance scale 1.2. The inputs were identical seeded synthetic histories, hidden rows and noise. Latency is the median of 11 synchronized `DotsTtsAcousticTail.sample_patches` calls after three warmups per length. Peak memory is `torch.cuda.max_memory_allocated()` during sampling, including weights, pools and temporaries. These measurements exclude the language model, vocoder and other serving stages. Full KV replayed a CUDA graph through 129 history patches and used eager cached attention at 160 and 200.
 
 ## Citation
 
