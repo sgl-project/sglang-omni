@@ -323,8 +323,8 @@ if __name__ == "__main__":
 
 
 @pytest.mark.skipif(
-    not HAS_DEVICE_GRAPH or DEVICE.type != "cuda",
-    reason="needs CUDA device graphs",
+    not HAS_DEVICE_GRAPH or DEVICE.type not in ("cuda", "npu"),
+    reason="needs CUDA or NPU device graphs",
 )
 @pytest.mark.parametrize("chunk_count", [1, 3, 5])
 def test_host_chunks_match_reference_graph_and_keep_consumed_output(
@@ -371,20 +371,14 @@ def test_packed_encoder_graph_matches_loaded_bf16_encoder(
 
 
 @pytest.mark.skipif(
-    not HAS_DEVICE_GRAPH or DEVICE.type != "cuda", reason="needs CUDA graphs"
+    not HAS_DEVICE_GRAPH or DEVICE.type not in ("cuda", "npu"),
+    reason="needs CUDA or NPU device graphs",
 )
 def test_production_audio_embeddings_survive_next_encoder_replay(
     encoder_bundle: tuple[WhisperEncoder, int, WhisperEncoderCudaGraphRunner],
 ) -> None:
     """A later replay must not overwrite embeddings retained by the production consumer."""
     encoder, num_mel_bins, _ = encoder_bundle
-    runner = WhisperEncoderCudaGraphRunner(
-        PackedWhisperEncoder(encoder),
-        num_mel_bins,
-        INPUT_FEATURE_LEN,
-        graph_backend=GRAPH_BACKEND,
-    )
-    runner.capture([2])
     torch.manual_seed(417)
     features = make_feat(num_mel_bins, 2).cpu()
     with torch.no_grad():
@@ -393,7 +387,10 @@ def test_production_audio_embeddings_survive_next_encoder_replay(
         MossTranscribeDiarizeForConditionalGeneration
     )
     torch.nn.Module.__init__(model)
-    model.config = SimpleNamespace(audio_merge_size=2)
+    model.config = SimpleNamespace(
+        audio_merge_size=2, audio_config=SimpleNamespace(num_mel_bins=num_mel_bins)
+    )
+    model.encoder_is_unquantized = True
     model.whisper_encoder = encoder
     model.vq_adaptor = (
         VQAdaptor(encoded.shape[-1] * 2, 8)
@@ -412,7 +409,12 @@ def test_production_audio_embeddings_survive_next_encoder_replay(
     )
     with torch.no_grad():
         expected = model.get_audio_feature_uncached([audio_item], None)
-        model.encoder_graph_runner = runner
+        model.init_encoder_graphs([2], INPUT_FEATURE_LEN)
+        assert 2 in model.encoder_graph_runner.graphs
+        if current_platform.is_cuda():
+            assert isinstance(model.encoder_graph_runner.encoder, PackedWhisperEncoder)
+        else:
+            assert model.encoder_graph_runner.encoder is encoder
         actual = model.get_audio_feature_uncached([audio_item], None)
         audio_item.feature = torch.zeros_like(features)
         following = model.get_audio_feature_uncached([audio_item], None)
