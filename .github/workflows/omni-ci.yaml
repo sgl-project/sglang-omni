@@ -251,7 +251,7 @@ jobs:
             bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 openbmb/MiniCPM-o-4_5
           fi
           if [[ "${RUN_OMNI}" == "true" && "${OMNI_CI_MODEL}" == "minicpmo" ]]; then
-            bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm@1ff708cd91a2b4e13168fbec85ef2602f60849ed
+            bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm@88fb37bbc8f1e8e150119e87b7d4e1016a03d03a
           fi
           # Every duplex strategy is judged by Qwen3.8-27B and uses the gated CANDOR dataset.
           if [[ "${RUN_FULL_DUPLEX}" == "true" || "${RUN_TURN_BASED}" == "true" || "${RUN_CASCADED}" == "true" ]]; then
