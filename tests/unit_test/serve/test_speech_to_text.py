@@ -6,6 +6,7 @@ import io
 import json
 import struct
 import wave
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 
 import av
@@ -13,6 +14,8 @@ import numpy as np
 import pytest
 from fastapi import HTTPException
 
+from sglang_omni.client.types import GenerateChunk
+from sglang_omni.scheduling.types import SpecTokensDetailsDict
 from sglang_omni.serve import speech_to_text
 
 
@@ -147,6 +150,54 @@ async def test_stream_done_event_surfaces_a_token_budget_stop() -> None:
     done = json.loads(events[-2].removeprefix("data: ").strip())
     assert done["finish_reason"] == "length"
     assert done["text"] == "hello again"
+
+
+@pytest.mark.asyncio
+async def test_stream_done_event_merges_spec_details_and_probabilities_when_requested() -> (
+    None
+):
+    spec_details: SpecTokensDetailsDict = {
+        "spec_accept_length": 2.0,
+        "spec_num_correct_drafts": 2,
+        "spec_verify_ct": 2,
+        "spec_correct_drafts_histogram": [0, 2],
+    }
+
+    async def chunks() -> AsyncIterator[GenerateChunk]:
+        yield GenerateChunk(
+            request_id="req",
+            text="hello ",
+            modality="text",
+            spec_tokens_details=spec_details,
+        )
+        yield GenerateChunk(
+            request_id="req",
+            text="hello world",
+            modality="text",
+            finish_reason="stop",
+            no_speech_prob=0.025,
+            language_probability=0.92,
+        )
+
+    events = [
+        line
+        async for line in speech_to_text.speech_to_text_stream(
+            chunks(),
+            first_chunk=None,
+            request_id="req",
+            adapter=speech_to_text.resolve_speech_to_text_adapter(None),
+            duration_s=1.0,
+            return_spec_tokens_details=True,
+            return_no_speech_prob=True,
+            return_language_probability=False,
+        )
+    ]
+
+    done = json.loads(events[-2].removeprefix("data: ").strip())
+    assert done["sglext"] == {
+        "spec_tokens_details": spec_details,
+        "no_speech_prob": 0.025,
+    }
 
 
 def test_probe_measures_wav_without_the_av_fallback(monkeypatch) -> None:

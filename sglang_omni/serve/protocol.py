@@ -76,6 +76,27 @@ class TranscriptionHypothesis(BaseModel):
     token_logprobs: list[float] = Field(default_factory=list)
 
 
+class TranscriptionChunkProbabilities(BaseModel):
+    """Start-of-transcript probabilities for one decoded chunk of a long upload."""
+
+    start: float
+    end: float
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
+
+    @model_serializer(mode="wrap")
+    def drop_unset_fields(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        data = handler(self)
+        for field_name in ("no_speech_prob", "language_probability"):
+            if data.get(field_name) is None:
+                data.pop(field_name, None)
+            else:
+                pass
+        return data
+
+
 class SglExt(BaseModel):
     """Response-level extension fields outside the OpenAI schema."""
 
@@ -83,6 +104,7 @@ class SglExt(BaseModel):
     n_best: list[TranscriptionHypothesis] | None = None
     no_speech_prob: float | None = None
     language_probability: float | None = None
+    chunk_probabilities: list[TranscriptionChunkProbabilities] | None = None
 
     @model_serializer(mode="wrap")
     def drop_unset_fields(
@@ -94,6 +116,7 @@ class SglExt(BaseModel):
             "n_best",
             "no_speech_prob",
             "language_probability",
+            "chunk_probabilities",
         ):
             if data.get(field_name) is None:
                 data.pop(field_name, None)
@@ -108,17 +131,20 @@ def build_sglext(
     n_best: list[TranscriptionHypothesis] | None = None,
     no_speech_prob: float | None = None,
     language_probability: float | None = None,
+    chunk_probabilities: list[TranscriptionChunkProbabilities] | None = None,
 ) -> SglExt | None:
     details = (
         SpecTokensDetails(**spec_tokens_details)
         if return_spec_tokens_details and spec_tokens_details is not None
         else None
     )
+    resolved_chunk_probabilities = chunk_probabilities or None
     if (
         details is None
         and n_best is None
         and no_speech_prob is None
         and language_probability is None
+        and resolved_chunk_probabilities is None
     ):
         return None
     else:
@@ -127,6 +153,7 @@ def build_sglext(
             n_best=n_best,
             no_speech_prob=no_speech_prob,
             language_probability=language_probability,
+            chunk_probabilities=resolved_chunk_probabilities,
         )
 
 

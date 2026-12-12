@@ -82,14 +82,6 @@ def register_translations(app: FastAPI) -> None:
                 f"{TRANSLATIONS_ENDPOINT}.",
                 param="beam_width",
             )
-        elif form.stream and (
-            form.return_no_speech_prob or form.return_language_probability
-        ):
-            return invalid_request(
-                "return_no_speech_prob and return_language_probability come with "
-                "the final translation; set stream=false",
-                param="stream",
-            )
         else:
             pass
 
@@ -170,6 +162,8 @@ def register_translations(app: FastAPI) -> None:
                     duration_s=duration_s,
                     operation_name="translation",
                     return_spec_tokens_details=form.return_spec_tokens_details,
+                    return_no_speech_prob=form.return_no_speech_prob,
+                    return_language_probability=form.return_language_probability,
                 )
             except HTTPException as exc:
                 return http_exception_response(exc, param=None)

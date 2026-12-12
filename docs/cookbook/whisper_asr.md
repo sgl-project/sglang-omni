@@ -312,7 +312,7 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
 
 Both come from the decoder's distribution at `<|startoftranscript|>`, computed from the raw logits during prefill, as openai-whisper computes them. `no_speech_prob` is the probability of the no-speech token over the whole vocabulary. `language_probability` is the probability of the request's language over the language tokens alone: the `language` the request names; when unset, English on `/v1/audio/transcriptions` and the detected language on `/v1/audio/translations`; or the detected language on a language-detection request. A request has one value of each, so all hypotheses in `sglext.n_best` share them. A `prompt` sits before `<|startoftranscript|>` and so changes both.
 
-`json` and `verbose_json` carry them on both `/v1/audio/transcriptions` and `/v1/audio/translations`. Either field returns HTTP 400 with `stream=true` and with audio long enough to be split into chunks, because each chunk has its own values.
+`json` and `verbose_json` carry them on both `/v1/audio/transcriptions` and `/v1/audio/translations`, and `stream=true` returns them on the terminal `transcript.text.done` event. When `/v1/audio/transcriptions` splits a long upload into chunks, `json` and `verbose_json` return per-chunk entries in `sglext.chunk_probabilities` (each with `start`, `end`, and the requested probability fields), omitting RMS-skipped silent chunks and leaving top-level `sglext.no_speech_prob` and `sglext.language_probability` unset. Plain-text `text` responses carry no `sglext`.
 
 ## Long Audio
 
