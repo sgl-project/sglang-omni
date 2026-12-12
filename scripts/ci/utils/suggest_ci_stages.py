@@ -8,6 +8,7 @@ import os
 import subprocess
 
 from pr_ci_approval import (
+    APPROVAL_CREATOR,
     APPROVAL_LABEL,
     can_auto_approve_source,
     check_login_can_approve,
@@ -16,22 +17,27 @@ from pr_ci_approval import (
 from resolve_ci_labels import (
     MODEL_DIRECTORY_ROOT,
     RUN_LINT_ONLY_LABEL,
-    StageSuggestion,
+    build_labels_by_target,
+    labels_after_tagging,
     resolve_ci_plan,
+    select_stage_names,
     select_workflows,
+    should_run_pr_test,
     suggest_shared_code_targets,
     suggest_stage_targets,
 )
 
 COMMENT_MARKER = "<!-- ci-stage-suggestion -->"
-APPROVAL_GATED_WORKFLOWS = frozenset(
-    {"Omni CI", "CPU CI", "XPU CI", "Mac CI", "Mac Metal CI"}
-)
+COMMENT_HEADER = f"{COMMENT_MARKER}\n### CI label recommendations"
 MLX_PATH_PREFIX = "sglang_omni_mlx/"
 VOXT_PATH_PREFIX = "Voxt/"
 MAC_CI_WORKFLOW_PATH = ".github/workflows/mac-ci.yaml"
 MAC_METAL_CI_WORKFLOW_PATH = ".github/workflows/mac-metal-ci.yaml"
 VOXT_WORKFLOW_PREFIX = ".github/workflows/voxt"
+INTEL_PLATFORMS = ("cpu", "xpu")
+INTEL_PLATFORM_PATHS = {
+    f"sglang_omni/platforms/{platform}.py" for platform in INTEL_PLATFORMS
+}
 
 
 def call_github(arguments: list[str]) -> str:
@@ -49,105 +55,224 @@ def is_mlx_only_path(path: str) -> bool:
     )
 
 
-def build_comment_body(
-    suggestions: list[StageSuggestion],
-    shared_code_targets: list[str],
-    needs_ci_approval: bool = False,
-    has_selected_approval_workflow: bool = False,
-    has_unauthorized_approval_label: bool = False,
-    missing_target_command: str | None = None,
-    has_ci_approval: bool = False,
-    label_conflict_error: str | None = None,
-) -> str:
-    lines = [COMMENT_MARKER]
-    command_suggestions = [
-        suggestion for suggestion in suggestions if suggestion.is_in_command
-    ]
-    if command_suggestions:
-        command_targets = dict.fromkeys(
-            target
-            for suggestion in command_suggestions
-            for target in suggestion.targets
+def format_labels(labels: frozenset[str]) -> str:
+    return ", ".join(f"`{label}`" for label in sorted(labels))
+
+
+def recommend_labels(
+    changed_paths: list[str],
+    labels: frozenset[str],
+    mac_targets: list[str],
+    needs_target: bool,
+) -> list[str]:
+    """Describe manual choices using the same model selection rules as the CI handler."""
+    labels_by_target = build_labels_by_target()
+    recommendations: list[str] = []
+    suggested_labels: set[str] = set()
+    suggestions = suggest_stage_targets(changed_paths, labels)
+    for suggestion in suggestions:
+        requested = frozenset().union(
+            *(labels_by_target[target] for target in suggestion.targets)
         )
-        lines += [
-            "This pull request changes model code. A maintainer can test it on GPU with:",
-            "",
-            f"`/tag-and-rerun-ci {' '.join(command_targets)}`",
-            "",
-            *(
-                f"- `{' '.join(suggestion.targets)}` tests `{MODEL_DIRECTORY_ROOT}{suggestion.model_directory}/`"
-                for suggestion in command_suggestions
-            ),
-            "",
+        replaced = labels - labels_after_tagging(labels, requested)
+        suggested_labels.update(requested)
+        choice = format_labels(requested - labels)
+        if replaced:
+            choice = f"Replace {format_labels(replaced)} with {choice}"
+        else:
+            pass
+        if not suggestion.is_in_command:
+            choice = f"Separate run (one model per stage) — {choice}"
+        else:
+            pass
+        recommendations.append(
+            f"- {choice} — covers `{MODEL_DIRECTORY_ROOT}{suggestion.model_directory}/`."
+        )
+    shared_paths = [path for path in changed_paths if path not in INTEL_PLATFORM_PATHS]
+    shared_targets = (
+        [] if suggestions else suggest_shared_code_targets(shared_paths, labels)
+    )
+    if shared_targets:
+        for target in shared_targets:
+            suggested_labels.update(labels_by_target[target])
+        choices = " or ".join(
+            format_labels(labels_by_target[target]) for target in shared_targets
+        )
+        recommendations.append(
+            f"- Shared runtime — choose the affected stage: {choices}."
+        )
+    else:
+        pass
+
+    for target in mac_targets:
+        if target == "mac":
+            reason = "MLX runtime or Voxt checks"
+        elif "mac" in mac_targets:
+            reason = "optional real-model tests on the self-hosted Apple GPU"
+        else:
+            reason = "Mac Metal workflow tests on the self-hosted Apple GPU"
+        recommendations.append(
+            f"- {format_labels(labels_by_target[target])} — {reason}."
+        )
+
+    for platform in INTEL_PLATFORMS:
+        target = f"intel-{platform}"
+        if labels_by_target[target] & labels:
+            continue
+        else:
+            pass
+        if any(
+            path.startswith((f"tests/unit_test/{platform}/", f"scripts/{platform}/"))
+            or path
+            in {
+                f"sglang_omni/platforms/{platform}.py",
+                f"pyproject_{platform}.toml",
+                f"docker/{platform}.Dockerfile",
+                f".github/workflows/omni-{platform}-ci.yaml",
+            }
+            for path in changed_paths
+        ):
+            suggested_labels.update(labels_by_target[target])
+            recommendations.append(
+                f"- {format_labels(labels_by_target[target])} — Intel {platform.upper()} code or tests."
+            )
+        else:
+            pass
+    if should_run_pr_test(select_stage_names(frozenset(suggested_labels))):
+        recommendations.extend(
+            ["", "Model and Intel CI labels also select PR Test on H100."]
+        )
+    elif not recommendations and needs_target:
+        recommendations.append(
+            f"- {format_labels(labels_by_target['unit-test'])} — baseline unit tests, including H100. No dedicated model target matched. Check whether manual model validation is needed."
+        )
+    else:
+        pass
+    return recommendations
+
+
+def build_comment_body(
+    changed_paths: list[str],
+    labels: frozenset[str],
+    pull_request_number: int,
+    is_ci_approved: bool,
+) -> str | None:
+    """Return the outstanding choices for a maintainer, or None when none remain."""
+    selected_workflows = select_workflows(labels)
+    has_any_ci_label = bool(selected_workflows) or RUN_LINT_ONLY_LABEL in labels
+    if has_any_ci_label:
+        try:
+            resolve_ci_plan(labels, seed=str(pull_request_number))
+        except ValueError as error:
+            return f"{COMMENT_HEADER}\n\nCI labels conflict: {error}"
+    else:
+        pass
+
+    runs_omni_ci = any(not is_mlx_only_path(path) for path in changed_paths)
+    changes_mlx = any(
+        path.startswith(MLX_PATH_PREFIX) and not path.endswith(".md")
+        for path in changed_paths
+    )
+    changes_voxt = any(
+        path.startswith(VOXT_PATH_PREFIX) and not path.endswith(".md")
+        for path in changed_paths
+    )
+    runs_mac_ci_jobs = (
+        changes_mlx or changes_voxt or MAC_CI_WORKFLOW_PATH in changed_paths
+    )
+    voxt_docs_only = all(
+        path.startswith(VOXT_PATH_PREFIX) and path.endswith(".md")
+        for path in changed_paths
+    )
+    touches_mac_metal_paths = changes_mlx or MAC_METAL_CI_WORKFLOW_PATH in changed_paths
+    mac_selected = runs_mac_ci_jobs and "Mac CI" in selected_workflows
+    metal_selected = touches_mac_metal_paths and "Mac Metal CI" in selected_workflows
+    has_selected_approval_workflow = (
+        (runs_omni_ci and "Omni CI" in selected_workflows)
+        or mac_selected
+        or metal_selected
+    )
+    mac_targets: list[str] = []
+    if (
+        runs_mac_ci_jobs
+        and not mac_selected
+        and (
+            not metal_selected or changes_voxt or MAC_CI_WORKFLOW_PATH in changed_paths
+        )
+    ):
+        mac_targets.append("mac")
+    else:
+        pass
+    if (
+        touches_mac_metal_paths
+        and not metal_selected
+        and (not mac_selected or MAC_METAL_CI_WORKFLOW_PATH in changed_paths)
+    ):
+        mac_targets.append("mac-metal")
+    else:
+        pass
+    needs_target = not voxt_docs_only and not has_any_ci_label
+    docs_only = bool(changed_paths) and all(
+        path.startswith("docs/") or path in {"README.md", "CONTRIBUTING.md"}
+        for path in changed_paths
+    )
+    lint_only = docs_only or (not runs_omni_ci and not runs_mac_ci_jobs)
+    if lint_only and needs_target:
+        reason = "Documentation only" if docs_only else "No Mac job matches these files"
+        recommendations = [
+            f"- `{RUN_LINT_ONLY_LABEL}` — {reason}. No hardware tests or CI approval needed."
         ]
     else:
-        pass
-    lines += [
-        f"Note: a stage runs only one model per run, and this pull request changes several models of one stage: {', '.join(f'`{model_directory}`' for model_directory in suggestion.stage_model_directories)}. `/tag-and-rerun-ci {' '.join(suggestion.targets)}` runs that stage on `{suggestion.model_directory}`."
-        for suggestion in suggestions
-        if not suggestion.is_in_command
-    ]
-    if shared_code_targets:
-        quoted_targets = [f"`{target}`" for target in shared_code_targets]
-        lines.append(
-            f"This pull request changes code that every model shares. A maintainer can test it on GPU with `/tag-and-rerun-ci` followed by {', '.join(quoted_targets[:-1])} or {quoted_targets[-1]}, whichever it can affect. Each runs that stage on one of its models."
+        recommendations = recommend_labels(
+            changed_paths,
+            labels,
+            mac_targets,
+            needs_target,
         )
+    if not recommendations and (is_ci_approved or not has_selected_approval_workflow):
+        return None
     else:
-        pass
-    if needs_ci_approval:
-        if len(lines) > 1 and lines[-1] != "":
-            lines.append("")
-        else:
-            pass
-        if len(lines) > 1:
-            if has_selected_approval_workflow:
-                lines.append(
-                    f"This pull request also needs `{APPROVAL_LABEL}`. A maintainer can run `/approve-ci` for the currently selected CI labels, or use `/tag-and-rerun-ci` above to select another stage and approve it together."
-                )
-            else:
-                lines.append(
-                    f"This pull request also needs `{APPROVAL_LABEL}`; `/tag-and-rerun-ci` adds it automatically, or a maintainer can run `/approve-ci` after adding labels manually."
-                )
-        elif has_unauthorized_approval_label:
-            lines.append(
-                f"Self-hosted CI targets are selected, but the current `{APPROVAL_LABEL}` label is not from an authorized approver. A maintainer can run `/approve-ci` to authorize this pull request and its future commits."
-            )
-        else:
-            lines.append(
-                f"Self-hosted CI targets are selected, but this pull request still needs `{APPROVAL_LABEL}`. A maintainer can run `/approve-ci` once to authorize this pull request and its future commits."
-            )
-    else:
-        pass
-    if missing_target_command is not None:
-        if len(lines) > 1 and lines[-1] != "":
-            lines.append("")
-        else:
-            pass
-        if has_ci_approval:
-            lines.append(
-                f"CI approval is in place, but no CI target label is selected yet. A maintainer can run `{missing_target_command}`, or add `{RUN_LINT_ONLY_LABEL}` manually if no self-hosted test is needed."
-            )
-        else:
-            lines.append(
-                f"No CI target label is selected yet. A maintainer can run `{missing_target_command}`, or add `{RUN_LINT_ONLY_LABEL}` manually if no self-hosted test is needed."
-            )
-    else:
-        pass
-    if label_conflict_error is not None:
-        if len(lines) > 1 and lines[-1] != "":
-            lines.append("")
-        else:
-            pass
-        lines.append(f"CI labels conflict: {label_conflict_error}")
-    else:
-        pass
-    if len(lines) == 1:
-        lines.append(
-            "All set. The code this pull request changes needs no further CI targets."
+        lines = [COMMENT_HEADER]
+    if recommendations:
+        lines.extend(
+            [
+                "",
+                "Maintainers can select the suggested labels in the PR sidebar. No labels were applied by this comment.",
+                "",
+            ]
         )
+        lines.extend(recommendations)
     else:
         pass
-    return "\n".join(lines).rstrip()
+    if has_selected_approval_workflow and not is_ci_approved:
+        if APPROVAL_LABEL in labels:
+            lines.extend(
+                [
+                    "",
+                    f"The current `{APPROVAL_LABEL}` label is not from an authorized approver.",
+                ]
+            )
+        else:
+            pass
+        lines.extend(
+            [
+                "",
+                f"**Approval pending.** After reviewing the PR, a maintainer can use `/approve-ci` for the currently selected CI labels. This grants `{APPROVAL_LABEL}` for this PR and future commits.",
+            ]
+        )
+    elif recommendations and not lint_only:
+        if is_ci_approved:
+            lines.extend(["", "CI approval is in place. Adding a target may start CI."])
+        else:
+            lines.extend(
+                [
+                    "",
+                    f"Hardware tests require separate maintainer approval (`{APPROVAL_LABEL}`).",
+                ]
+            )
+    else:
+        pass
+    return "\n".join(lines)
 
 
 def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
@@ -159,14 +284,15 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         return
     else:
         pass
-    changed_paths = call_github(
+    changed_files = call_github(
         [
             "--paginate",
             f"repos/{repository}/pulls/{pull_request_number}/files",
             "--jq",
-            ".[] | .filename, (.previous_filename // empty)",
+            ".[] | [.filename, (.previous_filename // empty)] | @json",
         ]
     ).splitlines()
+    changed_paths = [path for entry in changed_files for path in json.loads(entry)]
     comments = [
         json.loads(line)
         for line in call_github(
@@ -174,7 +300,7 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
                 "--paginate",
                 f"repos/{repository}/issues/{pull_request_number}/comments",
                 "--jq",
-                ".[] | {id, body, user_type: .user.type} | @json",
+                ".[] | {id, body, login: .user.login} | @json",
             ]
         ).splitlines()
     ]
@@ -216,93 +342,25 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     else:
         is_ci_approved = False
 
-    suggestions = suggest_stage_targets(changed_paths, labels)
-    shared_code_targets = (
-        [] if suggestions else suggest_shared_code_targets(changed_paths, labels)
-    )
-    has_target_suggestion = bool(suggestions or shared_code_targets)
-    runs_omni_ci = any(not is_mlx_only_path(path) for path in changed_paths)
-    runs_mac_ci_jobs = any(
-        path == MAC_CI_WORKFLOW_PATH
-        or (
-            (path.startswith(MLX_PATH_PREFIX) or path.startswith(VOXT_PATH_PREFIX))
-            and not path.endswith(".md")
+    if not changed_files or len(changed_files) != pull_request["changed_files"]:
+        body = f"{COMMENT_HEADER}\n\nThe changed file list is incomplete. Review the diff manually before selecting CI labels."
+    else:
+        body = build_comment_body(
+            changed_paths, labels, pull_request_number, is_ci_approved
         )
-        for path in changed_paths
-    )
-    needs_mac_ci_label = any(
-        is_mlx_only_path(path)
-        and not (path.startswith(VOXT_PATH_PREFIX) and path.endswith(".md"))
-        for path in changed_paths
-    )
-    touches_mac_metal_paths = any(
-        (path.startswith(MLX_PATH_PREFIX) and not path.endswith(".md"))
-        or path == MAC_METAL_CI_WORKFLOW_PATH
-        for path in changed_paths
-    )
-    selected_workflows = select_workflows(labels)
-    active_approval_workflows: set[str] = set()
-    for workflow_name in selected_workflows & APPROVAL_GATED_WORKFLOWS:
-        if workflow_name in {"Omni CI", "CPU CI", "XPU CI"} and not runs_omni_ci:
-            continue
-        elif workflow_name == "Mac CI" and not runs_mac_ci_jobs:
-            continue
-        elif workflow_name == "Mac Metal CI" and not touches_mac_metal_paths:
-            continue
-        else:
-            active_approval_workflows.add(workflow_name)
 
-    has_selected_approval_workflow = bool(active_approval_workflows)
-    needs_ci_approval = not is_ci_approved and (
-        has_selected_approval_workflow or has_target_suggestion
-    )
-    has_unauthorized_approval_label = needs_ci_approval and APPROVAL_LABEL in labels
-    requires_label_gate = runs_omni_ci or needs_mac_ci_label
-    has_any_ci_label = bool(selected_workflows) or RUN_LINT_ONLY_LABEL in labels
-    # note (0xtoward): a person can paste the marker, so only a comment the bot wrote is ever rewritten.
     own_comments = [
         comment
         for comment in comments
-        if comment["user_type"] == "Bot" and COMMENT_MARKER in comment["body"]
+        if comment["login"] == APPROVAL_CREATOR
+        and comment["body"].startswith(COMMENT_MARKER)
     ]
-    label_conflict_error: str | None = None
-    if requires_label_gate and has_any_ci_label:
-        try:
-            resolve_ci_plan(labels, seed=str(pull_request_number))
-        except ValueError as error:
-            label_conflict_error = str(error)
+    if body is None and not own_comments:
+        return
+    elif body is None:
+        body = f"{COMMENT_HEADER}\n\nAll set. No additional CI labels suggested."
     else:
         pass
-    if (
-        requires_label_gate
-        and not has_any_ci_label
-        and not has_target_suggestion
-        and (is_ci_approved or bool(own_comments))
-    ):
-        missing_target_command: str | None = (
-            "/tag-and-rerun-ci mac"
-            if needs_mac_ci_label and not runs_omni_ci
-            else "/tag-and-rerun-ci unit-test"
-        )
-    else:
-        missing_target_command = None
-
-    body = build_comment_body(
-        suggestions,
-        shared_code_targets,
-        needs_ci_approval=needs_ci_approval,
-        has_selected_approval_workflow=has_selected_approval_workflow,
-        has_unauthorized_approval_label=has_unauthorized_approval_label,
-        missing_target_command=missing_target_command,
-        has_ci_approval=is_ci_approved,
-        label_conflict_error=label_conflict_error,
-    )
-    has_actionable_notice = (
-        has_target_suggestion
-        or needs_ci_approval
-        or label_conflict_error is not None
-        or (missing_target_command is not None and is_ci_approved)
-    )
     if own_comments and own_comments[0]["body"] != body:
         call_github(
             [
@@ -313,7 +371,7 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
                 f"body={body}",
             ]
         )
-    elif not own_comments and has_actionable_notice:
+    elif not own_comments:
         call_github(
             [
                 "--method",

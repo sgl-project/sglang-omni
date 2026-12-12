@@ -29,6 +29,8 @@ jobs:
       # the base branch, so only trusted code runs. Never check out the pull request here.
       - name: Checkout the base branch
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Update the stage suggestion comment
         env:
