@@ -68,7 +68,10 @@ struct StreamingAndScenarioTests {
         let core = StreamingTrackingCore(answer: "Recovered via batch.")
         let recorder = FakeRecorder()
         recorder.seconds = 1.0
-        let brokenStream = FakeStreamingSession(finishError: SpeechError.unavailable("stream dropped"))
+        let brokenStream = FakeStreamingSession(
+            partialText: "partial prefix",
+            finishError: SpeechError.unavailable("stream dropped")
+        )
         let speechEngine = FakeStreamingEngine(streamSession: brokenStream, batchText: "batch recovered speech")
 
         var env = SessionEnvironment(
@@ -84,7 +87,7 @@ struct StreamingAndScenarioTests {
 
         let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
         await session.start()
-        try await Task.sleep(for: .milliseconds(60))
+        #expect(await Self.waitUntil { session.liveTranscript == "partial prefix" })
         session.stop()
 
         let settled = await Self.waitUntil { session.state == .done || Self.isFailed(session.state) }
@@ -95,6 +98,48 @@ struct StreamingAndScenarioTests {
         #expect(speechEngine.batchCalls == 1)
         let history = HistoryStore(directory: dir).entries()
         #expect(history.count == 1)
+    }
+
+    @MainActor
+    @Test func voiceSessionSalvagesPartialOnlyWhenBothStreamAndBatchFail() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-salvage-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let core = StreamingTrackingCore(answer: "Salvaged partial answer.")
+        let recorder = FakeRecorder()
+        recorder.seconds = 1.0
+        let brokenStream = FakeStreamingSession(
+            partialText: "partial prefix",
+            finishError: SpeechError.unavailable("stream dropped")
+        )
+        let speechEngine = FakeStreamingEngine(
+            streamSession: brokenStream,
+            batchText: "",
+            batchError: SpeechError.unavailable("network offline")
+        )
+
+        var env = SessionEnvironment(
+            core: core,
+            recorder: recorder,
+            keys: MemoryKeyStore(),
+            history: HistoryStore(directory: dir),
+            speech: { _, _ in speechEngine },
+            microphoneAllowed: { true }
+        )
+        env.takes = TakeStore(directory: dir.appendingPathComponent("takes"))
+        env.streamInterval = .milliseconds(25)
+
+        let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
+        await session.start()
+        #expect(await Self.waitUntil { session.liveTranscript == "partial prefix" })
+        session.stop()
+
+        let settled = await Self.waitUntil { session.state == .done || Self.isFailed(session.state) }
+        #expect(settled)
+        #expect(speechEngine.batchCalls == 1)
+        #expect(session.state == .done)
+        #expect(session.speech == "partial prefix")
+        #expect(session.result == "Salvaged partial answer.")
     }
 
     @MainActor
@@ -183,6 +228,55 @@ struct StreamingAndScenarioTests {
             keyboard.refresh()
             return input.inserted == ["Hello world."] && keyboard.liveTranscript.isEmpty
         })
+        // Confirm state.json in the shared container clears partial on stop/done.
+        #expect(channel.state()?.partial == nil)
+    }
+
+    @MainActor
+    @Test func livePartialIsClearedFromSharedContainerOnCancelAndExpiry() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-kb-partial-clear-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = DictationChannel(directory: dir, name: "voxt.partial.clear.\(UUID().uuidString)")
+        let core = StreamingTrackingCore(answer: "Unused.")
+        let recorder = FakeRecorder()
+        recorder.seconds = 1.0
+        let streamSession = FakeStreamingSession(finalText: "hello world", partialText: "secret partial")
+        let speechEngine = FakeStreamingEngine(streamSession: streamSession, batchText: "hello world")
+
+        var env = SessionEnvironment(
+            core: core,
+            recorder: recorder,
+            keys: MemoryKeyStore(),
+            history: HistoryStore(directory: dir),
+            speech: { _, _ in speechEngine },
+            microphoneAllowed: { true }
+        )
+        env.streamInterval = .milliseconds(20)
+        let session = VoiceSession(environment: env, feature: .transcribe) { AppSettings() }
+        let host = DictationHost(channel: channel, session: session, microphone: recorder, microphoneAllowed: { true }, describe: { "\($0)" })
+        host.beat = .milliseconds(20)
+        host.idleTimeout = .milliseconds(120)
+        await host.activate()
+        defer { host.end() }
+
+        let input = FakePartialTextInput()
+        let keyboard = KeyboardModel(channel: channel, input: input, openApp: { _ in })
+        keyboard.appear()
+        keyboard.press()
+        host.handleCommand()
+
+        #expect(await Self.waitUntil { channel.state()?.partial == "secret partial" })
+
+        // 1. Cancel clears partial from state.json immediately.
+        keyboard.cancel()
+        host.handleCommand()
+        #expect(await Self.waitUntil { channel.state()?.phase == .ready && channel.state()?.partial == nil })
+
+        // 2. Idle expiry calls end() and keeps partial nil on disk.
+        #expect(await Self.waitUntil { !host.active && channel.state()?.phase == .off })
+        #expect(channel.state()?.partial == nil)
+        #expect(channel.state()?.result == "")
     }
 
     @Test func realGoCoreBridgeHandlesStreamStartAndUnconfiguredWarmupSafely() async throws {
@@ -243,6 +337,10 @@ private final class FakeStreamingSession: StreamingSpeechSession, @unchecked Sen
         self.finishError = finishError
     }
 
+    var latestPartial: String {
+        lock.withLock { partialText ?? "" }
+    }
+
     func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {
         lock.withLock { self.onPartial = onPartial }
     }
@@ -272,11 +370,13 @@ private final class FakeStreamingEngine: StreamingSpeechEngine, @unchecked Senda
     private let lock = NSLock()
     private let streamSession: FakeStreamingSession
     private let batchText: String
+    private let batchError: Error?
     private(set) var batchCalls = 0
 
-    init(streamSession: FakeStreamingSession, batchText: String) {
+    init(streamSession: FakeStreamingSession, batchText: String, batchError: Error? = nil) {
         self.streamSession = streamSession
         self.batchText = batchText
+        self.batchError = batchError
     }
 
     func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? {
@@ -285,6 +385,7 @@ private final class FakeStreamingEngine: StreamingSpeechEngine, @unchecked Senda
 
     func transcribe(_ input: SpeechInput) async throws -> String {
         lock.withLock { batchCalls += 1 }
+        if let batchError { throw batchError }
         return batchText
     }
 }
