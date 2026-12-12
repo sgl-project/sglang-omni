@@ -185,7 +185,6 @@ def build_tail(
     patch_capacity: int = 8,
     optimize: bool = False,
     mode: Literal["meanflow", "flow_matching"] = "meanflow",
-    dit_patch_capacity: int | None = None,
     null_hidden_row: torch.Tensor | None = None,
 ) -> tail.DotsTtsAcousticTail:
     encoder = patch_encoder().to(device=device, dtype=dtype)
@@ -211,7 +210,6 @@ def build_tail(
             latent_dim=LATENT_DIM,
             fm_hidden_size=FM_HIDDEN,
             mode=mode,
-            dit_patch_capacity=dit_patch_capacity,
         ),
         device=device,
         dtype=dtype,
@@ -510,7 +508,10 @@ def test_npu_eager_feedback_matches_full_encoder() -> None:
 
 
 @pytest.mark.accelerator
-def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order() -> None:
+@pytest.mark.parametrize("mode", ["meanflow", "flow_matching"])
+def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
+    mode: Literal["meanflow", "flow_matching"],
+) -> None:
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required")
     else:
@@ -518,8 +519,9 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order() -> None:
     torch.manual_seed(1234)
     device = torch.device("cuda")
     dtype = torch.bfloat16
-    eager_model = TailModel().eval().to(device=device, dtype=dtype)
+    eager_model = TailModel(mode).eval().to(device=device, dtype=dtype)
     graph_model = copy.deepcopy(eager_model)
+    null_row = torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
     torch.manual_seed(9)
     eager = build_tail(
         eager_model,
@@ -527,6 +529,8 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order() -> None:
         device=device,
         dtype=dtype,
         patch_capacity=33,
+        mode=mode,
+        null_hidden_row=null_row,
     )
     torch.manual_seed(9)
     graph = build_tail(
@@ -535,42 +539,69 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order() -> None:
         device=device,
         dtype=dtype,
         patch_capacity=33,
+        mode=mode,
+        null_hidden_row=null_row,
         optimize=True,
     )
 
-    for name in (
-        "dit_k",
-        "dit_v",
-        "encoder_k",
-        "encoder_v",
-        "encoder_conv_tail",
-        "window",
-        "all_mods",
-    ):
-        eager_value = getattr(eager, name)
-        eager_value.normal_(0, 0.05)
-        getattr(graph, name).copy_(eager_value)
-    for slot in range(8):
-        eager.fm_sequence_lengths[slot] = graph.fm_sequence_lengths[slot] = 15
-        eager.encoder_seq_len[slot] = graph.encoder_seq_len[slot] = 4
-        eager.initialize_slot_rng(slot, 100 + slot)
-        graph.initialize_slot_rng(slot, 100 + slot)
-
-    slots = [7, 2, 5, 0, 6, 1, 4, 3]
-    hidden = torch.randn(8, FM_HIDDEN, device=device, dtype=dtype)
-    eager_latent = eager.sample_patches(slots, fm_hidden_rows=hidden)
-    graph_latent = graph.sample_patches(slots, fm_hidden_rows=hidden)
-    torch.testing.assert_close(graph_latent, eager_latent, rtol=2e-2, atol=2e-2)
-
-    latent = torch.randn(8, PATCH_SIZE, LATENT_DIM, device=device, dtype=dtype)
-    eager_feedback = eager.encode_feedback(slots, latent)
-    graph_feedback = graph.encode_feedback(slots, latent)
-    torch.testing.assert_close(graph_feedback, eager_feedback, rtol=2e-2, atol=2e-2)
-    assert all(direct for batch, _, direct in graph.dit_graphs if batch == 8)
+    assert graph.has_captured_graphs
+    if mode == "meanflow":
+        assert all(direct for batch, _, direct in graph.dit_graphs if batch == 8)
+    else:
+        assert any(batch == 8 and not direct for batch, _, direct in graph.dit_graphs)
     assert any(batch == 8 and not direct for batch, _, direct in graph.encoder_graphs)
-    assert graph.graph_replays == {"meanflow": 1, "semantic_encoder": 1}
-    assert not graph.graph_misses
-    assert graph.dit_contiguous_view_steps == NFE
+
+    for slot in range(8):
+        patches = 17 - slot
+        history = torch.randn(
+            patches * graph.spec.unit_len, FM_HIDDEN, device=device, dtype=dtype
+        )
+        prompt = torch.randn(
+            1, patches * PATCH_SIZE, LATENT_DIM, device=device, dtype=dtype
+        )
+        speaker = torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
+        for acoustic_tail in (eager, graph):
+            assert acoustic_tail.acquire_slot() == slot
+            acoustic_tail.seed_fm_history(
+                slot,
+                fm_rows=history,
+                all_mods=acoustic_tail.build_slot_modulations(speaker),
+            )
+            acoustic_tail.encode_prompt_patches(slot, prompt)
+            acoustic_tail.initialize_slot_rng(slot, 100 + slot)
+
+    for slots, scales in (
+        ([7, 2, 5, 0, 6, 1, 4, 3], [1.0, 2.5, 1.5, 0.5, 2.0, 0.0, 1.5, 3.0]),
+        ([0, 1], [0.5, 2.5]),
+        ([0, 1], [1.5, 0.5]),
+        ([1, 2], [0.0, 2.0]),
+        ([2], [2.5]),
+        ([3, 0, 1], [1.5, 0.5, 3.0]),
+        ([3, 1], [1.5, 3.0]),
+        ([0, 1], [1.0, 0.5]),
+        ([0, 1], [2.0, 1.0]),
+    ):
+        hidden = torch.randn(len(slots), FM_HIDDEN, device=device, dtype=dtype)
+        guidance = hidden.new_tensor(scales) if mode == "flow_matching" else None
+        eager_latent = eager.sample_patches(
+            slots, fm_hidden_rows=hidden, guidance_scales=guidance
+        )
+        graph_latent = graph.sample_patches(
+            slots, fm_hidden_rows=hidden, guidance_scales=guidance
+        )
+        torch.testing.assert_close(graph_latent, eager_latent, rtol=2e-2, atol=2e-2)
+        eager.commit_patches(slots, eager_latent)
+        graph.commit_patches(slots, graph_latent)
+        eager_feedback = eager.encode_feedback(slots, eager_latent)
+        graph_feedback = graph.encode_feedback(slots, graph_latent)
+        torch.testing.assert_close(graph_feedback, eager_feedback, rtol=2e-2, atol=2e-2)
+
+    assert graph.graph_replays == {mode: 8, "semantic_encoder": 8}
+    assert graph.graph_misses == {mode: 1, "semantic_encoder": 1}
+    assert all(batch == 3 for _, batch, _ in graph.misses_by_shape)
+    direct_steps = 5 if mode == "meanflow" else 4
+    assert graph.dit_contiguous_view_steps == direct_steps * NFE
+    assert graph.direct_by_shape.total() == direct_steps + 4
 
 
 def test_validate_acoustic_pool_memory_gates_xpu_through_xpu_memory_only(
@@ -716,103 +747,6 @@ def test_reused_flow_matching_slot_honors_guidance_and_patch_capacity() -> None:
         acoustic_tail.release_slot(slot)
     torch.testing.assert_close(samples[0], samples[2])
     assert not torch.allclose(samples[0], samples[1])
-
-
-@pytest.mark.accelerator
-def test_flow_matching_tail_cuda_graph_matches_eager_and_varies_guidance() -> None:
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA is required")
-    else:
-        pass
-    torch.manual_seed(1234)
-    device = torch.device("cuda")
-    dtype = torch.bfloat16
-    eager_model = TailModel(mode="flow_matching").eval().to(device=device, dtype=dtype)
-    graph_model = copy.deepcopy(eager_model)
-    null_row = torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
-    torch.manual_seed(9)
-    eager = build_tail(
-        eager_model,
-        slots=4,
-        device=device,
-        dtype=dtype,
-        patch_capacity=33,
-        dit_patch_capacity=20,
-        mode="flow_matching",
-        null_hidden_row=null_row,
-    )
-    torch.manual_seed(9)
-    graph = build_tail(
-        graph_model,
-        slots=4,
-        device=device,
-        dtype=dtype,
-        patch_capacity=33,
-        dit_patch_capacity=20,
-        mode="flow_matching",
-        optimize=True,
-        null_hidden_row=null_row,
-    )
-    assert graph.has_captured_graphs
-    eager_slots: list[int] = []
-    graph_slots: list[int] = []
-    for slot_index in range(4):
-        history = torch.randn(
-            (17 - 2 * slot_index) * graph.spec.unit_len,
-            FM_HIDDEN,
-            device=device,
-            dtype=dtype,
-        )
-        speaker = torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
-        for acoustic_tail, active_slots in ((eager, eager_slots), (graph, graph_slots)):
-            slot = acoustic_tail.acquire_slot()
-            active_slots.append(slot)
-            acoustic_tail.seed_fm_history(
-                slot,
-                fm_rows=history,
-                all_mods=acoustic_tail.build_slot_modulations(speaker),
-            )
-            acoustic_tail.initialize_slot_rng(slot, 200 + slot_index)
-
-    for indices, scales in (
-        ([0, 1], torch.tensor([0.5, 2.5], device=device, dtype=dtype)),
-        ([0, 1], torch.tensor([1.5, 0.5], device=device, dtype=dtype)),
-        ([1, 2], torch.tensor([0.0, 2.0], device=device, dtype=dtype)),
-        ([2], torch.tensor([2.5], device=device, dtype=dtype)),
-        ([3, 1], torch.tensor([1.5, 3.0], device=device, dtype=dtype)),
-        ([0, 1], torch.tensor([1.0, 0.5], device=device, dtype=dtype)),
-        ([0, 1], torch.tensor([2.0, 1.0], device=device, dtype=dtype)),
-    ):
-        hidden = torch.randn(len(indices), FM_HIDDEN, device=device, dtype=dtype)
-        eager_latent = eager.sample_patches(
-            [eager_slots[i] for i in indices],
-            fm_hidden_rows=hidden,
-            guidance_scales=scales,
-        )
-        graph_latent = graph.sample_patches(
-            [graph_slots[i] for i in indices],
-            fm_hidden_rows=hidden,
-            guidance_scales=scales,
-        )
-        torch.testing.assert_close(graph_latent, eager_latent, rtol=2e-2, atol=2e-2)
-
-        latent = torch.randn(
-            len(indices), PATCH_SIZE, LATENT_DIM, device=device, dtype=dtype
-        )
-        eager.commit_patches([eager_slots[i] for i in indices], latent)
-        graph.commit_patches([graph_slots[i] for i in indices], latent)
-        eager_feedback = eager.encode_feedback(
-            [eager_slots[i] for i in indices], latent
-        )
-        graph_feedback = graph.encode_feedback(
-            [graph_slots[i] for i in indices], latent
-        )
-        torch.testing.assert_close(graph_feedback, eager_feedback, rtol=2e-2, atol=2e-2)
-
-    assert graph.graph_replays == {"flow_matching": 7, "semantic_encoder": 7}
-    assert graph.dit_contiguous_view_steps == 4 * NFE
-    assert graph.direct_by_shape.total() == 8
-    assert not graph.graph_misses
 
 
 @pytest.mark.parametrize("mode", ["meanflow", "flow_matching"])

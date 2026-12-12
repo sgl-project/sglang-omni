@@ -214,7 +214,6 @@ class DotsTtsTailSpec:
     latent_dim: int
     fm_hidden_size: int
     mode: Literal["meanflow", "flow_matching"] = "meanflow"
-    dit_patch_capacity: int | None = None
 
     def __post_init__(self) -> None:
         for name in ("nfe", "patch_capacity", "num_slots"):
@@ -223,25 +222,9 @@ class DotsTtsTailSpec:
             else:
                 pass
 
-        if (
-            self.dit_patch_capacity is not None
-            and not 0 < self.dit_patch_capacity <= self.patch_capacity
-        ):
-            raise ValueError("DiT patch capacity must be positive and fit the tail")
-        else:
-            pass
-
     @property
     def branch_count(self) -> int:
         return 2 if self.mode == "flow_matching" else 1
-
-    @property
-    def history_tokens(self) -> int:
-        return (
-            self.patch_capacity * self.unit_len
-            if self.dit_cache_tokens < self.patch_capacity * self.unit_len
-            else 0
-        )
 
     @property
     def unit_len(self) -> int:
@@ -253,7 +236,7 @@ class DotsTtsTailSpec:
 
     @property
     def dit_cache_tokens(self) -> int:
-        return (self.dit_patch_capacity or self.patch_capacity) * self.unit_len
+        return self.patch_capacity * self.unit_len
 
 
 def dtype_nbytes(dtype: torch.dtype) -> int:
@@ -347,12 +330,7 @@ def estimate_acoustic_pool_bytes(
     )
     dit_mask = dit_rows * 1 * dit_query * dit_tokens * bool_elem
     encoder_mask = slots * 1 * int(encoder_block) * encoder_tokens * bool_elem
-    window = (
-        dit_rows
-        * (spec.window_len + spec.history_tokens)
-        * int(spec.fm_hidden_size)
-        * elem
-    )
+    window = dit_rows * spec.window_len * int(spec.fm_hidden_size) * elem
     all_mods = nfe * dit_rows * int(mods_width) * elem
     conv_tail = slots * int(encoder_conv_channels) * int(encoder_conv_padding) * elem
 
@@ -537,7 +515,6 @@ class DotsTtsAcousticTail:
             self.encoder_v,
             self.encoder_conv_tail,
             self.window,
-            self.full_history,
             self.all_mods,
             self.dit_scratch_k,
             self.dit_scratch_v,
@@ -614,7 +591,6 @@ class DotsTtsAcousticTail:
             int(self.encoder.ds_proj.in_channels),
             int(self.encoder.ds_proj.left_padding),
         )
-        self.full_history = zeros(dit_rows, spec.history_tokens, spec.fm_hidden_size)
         self.window = zeros(dit_rows, spec.window_len, spec.fm_hidden_size)
         self.all_mods = zeros(spec.nfe, dit_rows, mods_width)
 
@@ -826,7 +802,7 @@ class DotsTtsAcousticTail:
     ) -> None:
         spec = self.spec
         total = int(fm_rows.size(0))
-        if total % spec.unit_len or total > spec.patch_capacity * spec.unit_len:
+        if total % spec.unit_len or total > spec.dit_cache_tokens:
             raise ValueError(
                 "dots.tts prompt flow history must fit the tail in whole patches"
             )
@@ -845,11 +821,7 @@ class DotsTtsAcousticTail:
             spec.nfe, spec.branch_count, -1
         )
         self.fm_sequence_lengths[slot] = total
-        if spec.history_tokens:
-            self.full_history[branch_rows, :total] = history
-        else:
-            pass
-        if total == 0 or total > spec.dit_cache_tokens:
+        if total == 0:
             return
         else:
             pass
@@ -863,7 +835,8 @@ class DotsTtsAcousticTail:
             persistent, device=fm_rows.device, dtype=torch.float32
         ).reshape(1, persistent)
         rotary = self.dit_rotary(positions)
-        prefix = history[:, :persistent]
+        # Match the decode input layout to avoid different BF16 projection rounding.
+        prefix = history[:, :persistent].contiguous()
         with attention_context(self.device):
             for ode_index in range(spec.nfe):
                 keys: list[torch.Tensor] = []
@@ -909,10 +882,7 @@ class DotsTtsAcousticTail:
         """Sample normalized patches. Commit the accepted patches before the next step."""
         spec = self.spec
         lengths = [self.fm_sequence_lengths[slot] for slot in slots]
-        if any(
-            length + spec.unit_len > spec.patch_capacity * spec.unit_len
-            for length in lengths
-        ):
+        if max(lengths) + spec.unit_len > spec.dit_cache_tokens:
             raise RuntimeError("dots.tts flow history exceeded patch capacity")
         else:
             pass
@@ -934,11 +904,7 @@ class DotsTtsAcousticTail:
         self.window[branch_rows, spec.unit_len :] = branch_hidden.unsqueeze(1).to(
             self.dtype
         )
-        cached = [
-            index
-            for index, length in enumerate(lengths)
-            if 0 < length <= spec.dit_cache_tokens
-        ]
+        cached = [index for index, length in enumerate(lengths) if length]
         if len(cached) == len(slots):
             return self.sample_cached_patches(slots, noise, guidance_scales)
         else:
@@ -952,38 +918,21 @@ class DotsTtsAcousticTail:
             )
         else:
             pass
-        for length in sorted(set(lengths)):
-            if 0 < length <= spec.dit_cache_tokens:
-                continue
-            else:
-                pass
-            indices = [index for index, count in enumerate(lengths) if count == length]
-            rows = self.branch_indices([slots[index] for index in indices])
-            prefix = torch.cat(
-                (self.full_history[rows, :length], self.window[rows, spec.unit_len :]),
-                dim=1,
-            )
-            positions = torch.arange(
-                length + spec.unit_len, dtype=torch.float32, device=self.device
-            ).unsqueeze(0)
-            mask = (positions[:, :, None] >= positions[:, None, :]) | (
-                positions[:, :, None] >= length
-            )
-            scales = guidance_scales[indices] if guidance_scales is not None else None
-            latent = noise[indices]
-            with attention_context(self.device):
-                for ode_index in range(spec.nfe):
-                    projected = self.expand_solver_branches(
-                        self.coordinate_proj(latent)
-                    )
-                    velocity = self.dit.run_blocks(
-                        x=torch.cat((prefix, projected), dim=1),
-                        all_mods=self.all_mods[ode_index, rows],
-                        attn_mask=mask,
-                        pos_ids=positions,
-                    )[:, -spec.latent_patch_size :]
-                    latent = self.advance_latent(latent, velocity, ode_index, scales)
-            result[indices] = latent
+        # Speaker-only requests have no previous patch on their first step.
+        first = [index for index, length in enumerate(lengths) if not length]
+        rows = self.branch_indices([slots[index] for index in first])
+        hidden = self.window[rows, spec.unit_len :]
+        scales = guidance_scales[first] if guidance_scales is not None else None
+        latent = noise[first]
+        with attention_context(self.device):
+            for ode_index in range(spec.nfe):
+                projected = self.expand_solver_branches(self.coordinate_proj(latent))
+                velocity = self.dit.run_blocks(
+                    x=torch.cat((hidden, projected), dim=1),
+                    all_mods=self.all_mods[ode_index, rows],
+                )[:, -spec.latent_patch_size :]
+                latent = self.advance_latent(latent, velocity, ode_index, scales)
+        result[first] = latent
         return result
 
     def sample_cached_patches(
@@ -1066,16 +1015,6 @@ class DotsTtsAcousticTail:
         )
         committed = torch.cat((self.window[rows, spec.unit_len :], projected), dim=1)
         self.window[rows, : spec.unit_len] = committed
-        if spec.history_tokens:
-            starts = torch.tensor(
-                [self.fm_sequence_lengths[slot] for slot in slots], device=self.device
-            ).repeat_interleave(spec.branch_count)
-            positions = starts[:, None] + torch.arange(
-                spec.unit_len, device=self.device
-            )
-            self.full_history[rows[:, None], positions] = committed
-        else:
-            pass
         for slot in slots:
             self.fm_sequence_lengths[slot] += spec.unit_len
 
@@ -1390,26 +1329,12 @@ class DotsTtsAcousticTail:
         batch_buckets = tuple(
             batch for batch in GRAPH_BATCH_BUCKETS if batch <= self.spec.num_slots
         )
-        encoder_context_buckets = tuple(
+        context_buckets = tuple(
             patches
             for patches in GRAPH_CONTEXT_PATCH_BUCKETS
             if patches < self.spec.patch_capacity
         )
-        max_cached_patches = self.spec.dit_cache_tokens // self.spec.unit_len - 1
-        dit_context_buckets = {
-            patches
-            for patches in encoder_context_buckets
-            if patches <= max_cached_patches
-        }
-        if (
-            self.spec.dit_patch_capacity is not None
-            and 0 < max_cached_patches < max(GRAPH_CONTEXT_PATCH_BUCKETS)
-            and max_cached_patches < self.spec.patch_capacity
-        ):
-            dit_context_buckets.add(max_cached_patches)
-        else:
-            pass
-        if not batch_buckets or not (dit_context_buckets or encoder_context_buckets):
+        if not batch_buckets or not context_buckets:
             return
         else:
             pass
@@ -1421,7 +1346,7 @@ class DotsTtsAcousticTail:
         with torch.cuda.stream(self.capture_stream):
             for batch_size in reversed(batch_buckets):
                 for direct in (True,) if self.spec.num_slots == 1 else (True, False):
-                    for patches in sorted(dit_context_buckets, reverse=True):
+                    for patches in reversed(context_buckets):
                         self.capture_graph(
                             self.dit_graphs,
                             batch_size,
@@ -1429,7 +1354,6 @@ class DotsTtsAcousticTail:
                             kind="dit",
                             direct=direct,
                         )
-                    for patches in reversed(encoder_context_buckets):
                         self.capture_graph(
                             self.encoder_graphs,
                             batch_size,
@@ -1442,7 +1366,7 @@ class DotsTtsAcousticTail:
         logger.info(
             f"dots.tts acoustic-tail CUDA graphs: {self.spec.mode}={len(self.dit_graphs)} "
             f"semantic_encoder={len(self.encoder_graphs)} batch_buckets={batch_buckets} "
-            f"dit_context_patch_buckets={sorted(dit_context_buckets)} encoder_context_patch_buckets={encoder_context_buckets}"
+            f"context_patch_buckets={context_buckets}"
         )
 
     def capture_graph(
