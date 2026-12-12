@@ -115,6 +115,10 @@ func (c *Client) CanPrefill() bool {
 // emitted; later retries need authorization to discard private output.
 // Usage sums every attempt.
 func (c *Client) Chat(ctx context.Context, req Request) (Response, error) {
+	return c.chat(ctx, req, false)
+}
+
+func (c *Client) chat(ctx context.Context, req Request, repairJSON bool) (Response, error) {
 	if c.Backend == nil {
 		return Response{}, newErr(CodeNoRoute, "skill", string(req.Skill))
 	}
@@ -177,7 +181,8 @@ func (c *Client) Chat(ctx context.Context, req Request) (Response, error) {
 			}
 			total = total.Add(resp.Usage)
 			resp.Usage, resp.Attempts, resp.RateLimited = total, attempt, limited
-			if resp.Text == "" && (resp.FinishReason != FinishLength || serializedReply) {
+			// Only the JSON repair loop can use an empty, truncated reply.
+			if resp.Text == "" && (!repairJSON || resp.FinishReason != FinishLength || serializedReply) {
 				err = newErr(CodeEmpty, "provider", c.Backend.Info().ID)
 				c.Meter.record(c.Backend.Info().ID, req, resp, err, time.Since(start))
 				return resp, err
@@ -240,7 +245,7 @@ func (c *Client) JSON(ctx context.Context, req Request, out any, repairs int) (R
 	var total Usage
 	attempts := 0
 	for turn := 0; ; turn++ {
-		resp, err := c.Chat(ctx, req)
+		resp, err := c.chat(ctx, req, true)
 		total = total.Add(resp.Usage)
 		attempts += resp.Attempts
 		if err != nil {
