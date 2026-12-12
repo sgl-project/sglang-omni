@@ -152,6 +152,12 @@ def test_each_gpu_gets_its_own_port_and_caches(
     assert replica.cache_env()["TRITON_CACHE_DIR"] == str(
         tmp_path / "fdb" / "cache" / "gpu-3" / "triton"
     )
+    assert replica.cache_env()["SGLANG_JIT_CACHE_DIR"] == str(
+        tmp_path / "fdb" / "cache" / "gpu-3" / "sglang" / "jit"
+    )
+    assert replica.cache_env()["FLASHINFER_WORKSPACE_BASE"] == str(
+        tmp_path / "fdb" / "cache" / "gpu-3" / "sglang"
+    )
     assert settings.on_gpu(settings.gpu) == settings
 
 

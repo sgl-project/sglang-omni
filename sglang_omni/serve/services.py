@@ -9,9 +9,15 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Literal
 
 from sglang_omni.config.schema import ServiceConfig
+from sglang_omni.utils.gpu_compat import (
+    apply_compile_cache_env_defaults,
+    derived_compile_cache_env,
+    resolve_sglang_cache_root,
+)
 from sglang_omni.utils.gpu_memory import narrow_visible_devices
 
 logger = logging.getLogger(__name__)
@@ -112,6 +118,24 @@ class ServiceProcesses:
                 raise ValueError(f"service {service.name!r}: {error}") from error
         else:
             pass
+        parent_cache_root = resolve_sglang_cache_root(os.environ)
+        service_cache_root = resolve_sglang_cache_root(environment)
+        if service_cache_root != parent_cache_root:
+            for cache_variable, inherited_default in derived_compile_cache_env(
+                parent_cache_root
+            ).items():
+                cache_value = environment.get(cache_variable)
+                if (
+                    cache_variable not in service.env
+                    and cache_value
+                    and Path(cache_value).expanduser() == Path(inherited_default)
+                ):
+                    environment.pop(cache_variable, None)
+                else:
+                    pass
+        else:
+            pass
+        apply_compile_cache_env_defaults(environment)
         return environment
 
     def startup_dependencies(self) -> list[list[int]]:

@@ -213,18 +213,63 @@ def get_gpu_compat_env_defaults(
     return defaults
 
 
+def resolve_sglang_cache_root(env: Mapping[str, str] | None = None) -> Path:
+    """Return the configured SGLANG_CACHE_DIR root, or SGLang 1.0's default."""
+    source_env = os.environ if env is None else env
+    configured_root = source_env.get("SGLANG_CACHE_DIR")
+    if configured_root:
+        return Path(configured_root).expanduser()
+    else:
+        return Path.home() / ".cache" / "sglang"
+
+
+def derived_compile_cache_env(cache_root: Path) -> dict[str, str]:
+    """Return compile cache paths matching SGLang 1.0 plus SGLANG_JIT_CACHE_DIR."""
+    return {
+        "SGLANG_JIT_CACHE_DIR": str(cache_root / "jit"),
+        "TRITON_CACHE_DIR": str(cache_root / "triton"),
+        "TORCHINDUCTOR_CACHE_DIR": str(cache_root / "inductor"),
+        "FLASHINFER_WORKSPACE_BASE": str(cache_root),
+    }
+
+
 def apply_torch_compile_cache_env(
     env: MutableMapping[str, str] | None = None,
 ) -> str:
     """Pin TORCHINDUCTOR_CACHE_DIR so the first compile is reused on later starts."""
     target_env = os.environ if env is None else env
-    if "TORCHINDUCTOR_CACHE_DIR" not in target_env:
-        cache_directory = str(Path.home() / ".cache" / "sglang-omni" / "torchinductor")
+    if not target_env.get("TORCHINDUCTOR_CACHE_DIR"):
+        cache_directory = str(resolve_sglang_cache_root(target_env) / "inductor")
         target_env["TORCHINDUCTOR_CACHE_DIR"] = cache_directory
         logger.info(f"Torch compile cache directory: {cache_directory}")
     else:
         pass
     return target_env["TORCHINDUCTOR_CACHE_DIR"]
+
+
+def apply_compile_cache_env_defaults(
+    env: MutableMapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Fill unset compile cache paths using SGLang 1.0 layout without clobbering overrides."""
+    target_env = os.environ if env is None else env
+    applied_defaults: dict[str, str] = {}
+    cache_root = resolve_sglang_cache_root(target_env)
+    if not target_env.get("TORCHINDUCTOR_CACHE_DIR"):
+        applied_defaults["TORCHINDUCTOR_CACHE_DIR"] = apply_torch_compile_cache_env(
+            target_env
+        )
+    else:
+        pass
+    # note (0xtoward): SGLang 1.0 redirects third-party caches under SGLANG_CACHE_DIR but leaves SGLANG_JIT_CACHE_DIR at ~/.cache/sglang/jit.
+    for cache_variable, cache_directory in derived_compile_cache_env(
+        cache_root
+    ).items():
+        if not target_env.get(cache_variable):
+            target_env[cache_variable] = cache_directory
+            applied_defaults[cache_variable] = cache_directory
+        else:
+            pass
+    return applied_defaults
 
 
 def apply_gpu_compat_env_defaults(
@@ -236,7 +281,7 @@ def apply_gpu_compat_env_defaults(
     for key, value in overrides.items():
         target_env[key] = value
         logger.info(f"Applied GPU compatibility env override: {key}={value}")
-    apply_torch_compile_cache_env(target_env)
+    apply_compile_cache_env_defaults(target_env)
     return overrides
 
 

@@ -598,3 +598,92 @@ async def test_start_rejects_process_exit_after_ready_probe(
     assert process not in manager.ready_processes
     await manager.stop()
     assert manager.started == []
+
+
+def test_service_environment_recomputes_inherited_defaults_and_preserves_parent_overrides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    parent_root = str(tmp_path / "parent_sglang")
+    monkeypatch.setenv("SGLANG_CACHE_DIR", parent_root)
+    monkeypatch.setenv("SGLANG_JIT_CACHE_DIR", str(Path(parent_root) / "jit"))
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(Path(parent_root) / "triton"))
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(Path(parent_root) / "inductor"))
+    monkeypatch.setenv("FLASHINFER_WORKSPACE_BASE", "/root")
+    mounted_root = str(tmp_path / "service_cache")
+    derived_service = fake_service(
+        "derived",
+        9600,
+        env={"SGLANG_CACHE_DIR": mounted_root},
+    )
+    explicit_triton_service = fake_service(
+        "explicit",
+        9601,
+        env={
+            "SGLANG_CACHE_DIR": mounted_root,
+            "TRITON_CACHE_DIR": "/explicit/triton",
+        },
+    )
+    same_root_service = fake_service(
+        "same_root",
+        9602,
+        env={"SGLANG_CACHE_DIR": parent_root},
+    )
+    inherited_service = fake_service("inherited", 9603)
+    manager = ServiceProcesses(
+        [
+            derived_service,
+            explicit_triton_service,
+            same_root_service,
+            inherited_service,
+        ]
+    )
+
+    derived_env = manager.service_environment(derived_service)
+    explicit_triton_env = manager.service_environment(explicit_triton_service)
+    same_root_env = manager.service_environment(same_root_service)
+    inherited_env = manager.service_environment(inherited_service)
+
+    assert derived_env["SGLANG_CACHE_DIR"] == mounted_root
+    assert derived_env["SGLANG_JIT_CACHE_DIR"] == str(Path(mounted_root) / "jit")
+    assert derived_env["TRITON_CACHE_DIR"] == str(Path(mounted_root) / "triton")
+    assert derived_env["TORCHINDUCTOR_CACHE_DIR"] == str(
+        Path(mounted_root) / "inductor"
+    )
+    assert derived_env["FLASHINFER_WORKSPACE_BASE"] == "/root"
+    assert explicit_triton_env["TRITON_CACHE_DIR"] == "/explicit/triton"
+    assert explicit_triton_env["SGLANG_JIT_CACHE_DIR"] == str(
+        Path(mounted_root) / "jit"
+    )
+    assert same_root_env["SGLANG_JIT_CACHE_DIR"] == str(Path(parent_root) / "jit")
+    assert same_root_env["FLASHINFER_WORKSPACE_BASE"] == "/root"
+    assert inherited_env["SGLANG_CACHE_DIR"] == parent_root
+    assert inherited_env["FLASHINFER_WORKSPACE_BASE"] == "/root"
+
+
+def test_service_environment_preserves_derived_caches_when_service_sets_same_cache_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    parent_root = str(tmp_path / "shared_sglang")
+    monkeypatch.setenv("SGLANG_CACHE_DIR", parent_root)
+    monkeypatch.setenv("SGLANG_JIT_CACHE_DIR", "/custom/jit")
+    monkeypatch.setenv("FLASHINFER_WORKSPACE_BASE", parent_root)
+    same_root_service = fake_service(
+        "same_root",
+        9604,
+        env={"SGLANG_CACHE_DIR": parent_root},
+    )
+    moved_root = str(tmp_path / "moved_sglang")
+    moved_root_service = fake_service(
+        "moved_root",
+        9605,
+        env={"SGLANG_CACHE_DIR": moved_root},
+    )
+    manager = ServiceProcesses([same_root_service, moved_root_service])
+
+    same_root_env = manager.service_environment(same_root_service)
+    moved_root_env = manager.service_environment(moved_root_service)
+
+    assert same_root_env["SGLANG_JIT_CACHE_DIR"] == "/custom/jit"
+    assert same_root_env["FLASHINFER_WORKSPACE_BASE"] == parent_root
+    assert moved_root_env["SGLANG_JIT_CACHE_DIR"] == "/custom/jit"
+    assert moved_root_env["FLASHINFER_WORKSPACE_BASE"] == moved_root
