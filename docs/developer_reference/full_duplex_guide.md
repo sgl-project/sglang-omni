@@ -142,7 +142,11 @@ The protocol follows the {ref}`MiniCPM-o steps <full-duplex-protocol>`, with the
 | Voice | `sglang.voice` | One of the `voices` in the capabilities |
 | Sampling | `sglang.sampling` | The fields listed under `sampling` above; unset fields keep the deployment defaults |
 
-The whole session is one response: `response.created` arrives with the first output, each unit brings 80 ms of agent audio (160 ms for the first), and `response.done` follows the end of the input. The transcript is the words the model speaks, streamed word piece by word piece. `response.cancel` and `conversation.item.truncate` are answered with `not_supported`, and the capabilities grant neither `supports_cancel` nor `supports_truncate`: a client can only mute its own playback, and the model keeps talking. The session variant only accepts `/v1/realtime` requests; use the default pipeline for `/generate` and chat completions.
+The first output opens a response. Each unit brings 80 ms of agent audio (160 ms for the session's first unit). Once the agent has produced text, 2 s of quiet output audio after its last word ends the response with status `completed` and reason `pause`, so the 65,536-character `max_history_chars` limit applies to one turn rather than the whole session. The next output opens a new response with a new id, even if the audio is still quiet. Keep playing buffered audio across this boundary.
+
+When input ends, the server finishes any open response with `completed` / `input_audio_ended`. If the last response already ended on `pause`, no further `response.done` arrives, so wait for `sglang.input_audio.drained` rather than a `response.done`, then send `session.close`.
+
+The transcript is the words the model speaks, streamed word piece by word piece. `response.cancel` and `conversation.item.truncate` are answered with `not_supported`, and the capabilities grant neither `supports_cancel` nor `supports_truncate`: a client can only mute its own playback, and the model keeps talking. The session variant only accepts `/v1/realtime` requests; use the default pipeline for `/generate` and chat completions.
 
 ### Native Full Duplex with Motion: MIBURI
 
