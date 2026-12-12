@@ -76,6 +76,8 @@ To change controls mid-stream, send another `session.update` from your own clien
 
 With the default (offline) server running, send `POST /v1/chat/completions` with `"modalities": ["audio"]` and a single recording in `"audios"` (local path, HTTP(S) URL, or `data:` URI; any sample rate is resampled to 48 kHz, mono is duplicated to stereo, and inputs with more than two channels are rejected). Put a text style prompt in `messages` (or an empty string for no text prompt), `temperature`, `top_k`, and `seed` at the top level (or under `stage_params.preprocessing`), and Magenta RealTime 3 controls under `stage_params.preprocessing`. Local paths and `file://` URLs are read as given; start the server with `--allowed-local-media-path /abs/media-dir` to confine them to that directory.
 
+A recording shorter than one 40 ms frame is rejected with HTTP 400.
+
 By default, `output_alignment` is `"content"`, which delays the output by 6 frames (240 ms; with the priming frame it starts with 7 silent frames) so its musical content aligns with the input track. Set `"output_alignment": "stream"` to return the unshifted stream output. The response returns base64-encoded 48 kHz stereo PCM16 WAV in `choices[0].message.audio.data`:
 
 ```bash
@@ -118,7 +120,7 @@ In realtime sessions, place `temperature`, `top_k`, and `seed` under `session.sg
 | `role_guidance_scale` | `3.6` | Float; clamped to `[-1.0, 4.0]` and rounded to `0.2` bins | Strength of role conditioning (negative values steer away from the role). |
 | `temperature` | `1.0` | Float in `[0, 2]` (realtime) or `>= 0` (offline) | Sampling temperature; `0` selects greedy argmax. |
 | `top_k` | `30` | `-1` or integer in `[1, 1024]` | Top-k codebook filtering (`-1` uses all 1024 entries). |
-| `seed` | `42` | Integer `>= 0` | Per-stream deterministic sampling seed. |
+| `seed` | `42` | Integer in `[0, 2**63)` | Per-stream deterministic sampling seed. |
 | `distance_alpha` | `0.9` | Float in `(0, 1]` | Decay factor for temporal self-attention over past generated frames (`1.0` keeps full history; lower values rely more on the input track). |
 | `forced_silence` | `false` | Boolean | Forces silent output tokens while advancing stream state; can be toggled mid-stream. |
 | `forced_silence_s` | `0.0` | Float `>= 0` | Forces silent output tokens for the initial duration in seconds (rounded to 25 Hz frames). |
