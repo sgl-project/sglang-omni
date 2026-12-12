@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
@@ -125,6 +126,12 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		return ProcessResult{Text: expandSnippets(text, text, list), Degraded: true, Warning: openErr.Error(), WarningField: field}, nil
 	}
 	in := baseInput(req)
+	if isPredominantlyChinese(text) && compose.TemplateSet(in.MainLanguage) != compose.Chinese {
+		if prev := strings.TrimSpace(in.MainLanguage); prev != "" {
+			in.OtherLanguages = append(append([]string(nil), in.OtherLanguages...), prev)
+		}
+		in.MainLanguage = "zh"
+	}
 	marked, said := snippet.Mark(text, list)
 	in.Task, in.Cleanup, in.Structure, in.Text, in.Snippets = compose.Transcribe, true, req.Feature.Structure, marked, len(said) > 0
 	parts, err := compose.BuildParts(in)
@@ -291,4 +298,23 @@ func messages(out compose.Output) []llm.Message {
 		msgs = append(msgs, llm.Message{Role: llm.Role(m.Role), Content: m.Content})
 	}
 	return msgs
+}
+
+// isPredominantlyChinese reports whether dictated text is mainly Chinese (Han
+// characters without Japanese Kana), so bilingual users on an English-locale
+// phone still get Voxt's full Chinese cleanup & structure prompt rules.
+func isPredominantlyChinese(s string) bool {
+	var han, letters int
+	for _, r := range s {
+		if unicode.In(r, unicode.Hiragana, unicode.Katakana) {
+			return false
+		}
+		if unicode.In(r, unicode.Han) {
+			han++
+			letters++
+		} else if unicode.IsLetter(r) {
+			letters++
+		}
+	}
+	return han >= 4 && han*10 >= letters*3
 }
