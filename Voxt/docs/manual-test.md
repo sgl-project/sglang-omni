@@ -496,12 +496,12 @@
 **3.6a 备用模型**
 - **做**：
   1. 语言模型页设置两个服务，例如 DeepSeek 和本机的 Ollama。
-  2. 翻译页 → 模型：“语言模型”选 DeepSeek，“备用模型”选 Ollama。
+  2. 翻译页 → 模型：“语言模型”选 DeepSeek；语言模型页 →“翻译先问”选 Ollama。
   3. 把 DeepSeek 的地址改成一个连不上的地址（例如 `http://127.0.0.1:9`），保存。
   4. 选中一段英文，按右 ⌥ ⇧。
-  5. 把 DeepSeek 的地址改回来，“备用模型”改回“无”。
+  5. 把 DeepSeek 的地址改回来，“翻译先问”改回“无”。
 - **应看到**：
-  - “备用模型”的下拉里有“无”和设置好的语言模型，默认是“无”；只设置了一个服务时不能选。
+  - 语言模型页的“翻译先问”下拉里有“无”和设置好的语言模型，默认是“无”；只设置了一个服务时不显示；翻译页不再有“备用模型”。
   - 第 4 步：译文照常替换选中的文字（比平时慢一点：先等 DeepSeek 失败）；历史详情的“语言模型”一项是 Ollama。
 - **不对时看**：日志面板里 `asking the fallback` 那一行。
 
@@ -972,6 +972,33 @@
   - 第 9 步：Auralink 停止时声音就回来了（Voxt 没有接管 Auralink 做的静音，也不会再静音）；两边都停止后设备没有静音。
 - **不对时看**：日志页来源 `audio` 的行（muted / unmuted output device N），`helper.log` 里的 `output:` 行；`~/Library/Caches/VoxtNew/output-mute/` 里平时应该是空的。
 
+**9.3c 蓝牙耳机连着录音（约 5 分钟，需要 AirPods，或别的录音采样率在 44.1 kHz 及以上的蓝牙耳机）**
+- **准备**：戴好 AirPods，在系统设置中把它选为默认输入，在 Voxt 设置 → 音频 中清空麦克风优先列表（先记下原来的顺序，测完恢复）。先停 30 秒不录音。留意菜单栏右侧的橙色麦克风指示。
+- **做**：
+  1. 按右 ⌥，马上连续数数（“一、二、三、四……”），数 3 秒左右再按右 ⌥ 停止。
+  2. 停止后 5 秒内再按右 ⌥，同样马上数数，再停止；隔约 15 秒再做一次。
+  3. 最后一次停止后，盯着菜单栏的橙色麦克风指示看 30 秒。
+  4. 停 30 秒以上再录一次，同样马上数数。
+  5. 把输入换成内置麦克风（或 USB 麦克风），隔 5 秒连录两次。
+  6. 换回 AirPods，录一次、停止，5 秒内再开始录音；录音中在 系统设置 → 声音 把输入换成内置麦克风，接着对内置麦说一句再停止。
+  7. 把系统输入换回 AirPods，并把 AirPods 加到 Voxt 麦克风优先列表首位。重复第 6 步，在切换系统默认输入后对 AirPods 说话。
+  8. 保持 AirPods 为 Voxt 首选，先听写一次，再在 5 秒内开始一次听写并立即停止或取消；紧接着重新听写一句。
+  9. 把系统默认输入切回 AirPods，听写一次并停止，在 5 秒内开始会议，用同一副 AirPods 说一句，结束会议。
+  10. 清空 Voxt 麦克风优先列表，听写一次并停止；5 秒内再开始录音，录音中把系统输入换成内置麦克风，对内置麦说一句，再换回 AirPods，对 AirPods 说一句，停止。
+  11. 听写一次并停止；5 秒内把系统输入换成内置麦克风，紧接着开始听写，对内置麦说一句，停止。
+- **应看到**：
+  - 第 2 步：两次的文字都从“一”开始，开头不丢字（没有这一项时，开头约半秒是静音，头一两个字会丢）。
+  - 第 3 步：一停止橙色指示就熄灭，之后 30 秒内不再亮起。
+  - 第 4 步：停了 20 秒以上，这一次开头仍可能丢 1–2 秒（#4893，不属于这一项）。
+  - 第 5 步：和以前一样；`helper.log` 里没有 `is not held` 的行。
+  - 第 6 步：录音跟随系统默认输入，能正常停止并得到切换前后的两句话。查看 helper 协议事件时，应收到 `capture.restarted`（`configurationChange`），设备为内置麦，且 `capture.stop` 能返回。
+  - 第 7 步：录音继续使用明确选中的 AirPods，切换系统默认输入不会把录音移到内置麦。
+  - 第 8 步：停止或取消后麦克风指示熄灭，不会自行重新亮起；下一次听写能正常开始、停止并得到文字。
+  - 第 9 步：会议从头到尾都有麦克风的声音（直接读取保持中的耳机，不会大段静音），能正常结束；结束后不再保持链路。
+  - 第 10 步：三句话都在文字里，能正常停止；收到两次 `capture.restarted`（先内置麦，后 AirPods）。
+  - 第 11 步：录音从内置麦开始，有声音，能正常停止。
+- **不对时看**：`helper.log` 里 `capture:` 开头、带 `held` 或 `hold` 的行。`input N is not held: …` 表示这个耳机不能在所有流都关掉的情况下保持运行，Voxt 就不保持它，麦克风不会因此一直开着。`…: recording through an engine` 表示保持期间或换输入后没能直接读声音（同一行会说是哪项检查不过），这次录音改用录音引擎。
+
 **9.4 设置 → 浮窗样式**
 - **做**：开始一次转录，录音中按 ⌘, 打开 设置 → 浮窗样式（或先打开设置再按右 ⌥），拖动“离屏幕边缘”、不透明度和圆角滑块，切换“顶部居中”和“显示录音时长”。做完改回“底部居中”。
 - **应看到**：右边的预览跟着变（预览里的胶囊放在一半浅一半深的窗口上，能看出半透明）；正在显示的浮窗跟着移动和变化；有刘海的屏幕上，“顶部居中”不会被刘海挡住。
@@ -1174,7 +1201,7 @@ MAC_DIR=code/VoxtNew-mt scripts/mac.sh scripts/mac-e2e.sh        # 辅助进程�
 MAC_DIR=code/VoxtNew-xyz scripts/mac.sh scripts/mac-regress.sh   # 真实模型的回归（10.6），约 5 分钟
 ```
 
-单独跑某一项：`VOXTNEW_MAC_E2E=1 VOXTNEW_HELPER=<辅助进程路径> go test -run 'TestMacHelperReadOnly' -v .`（在 Mac 上执行；辅助进程用 `scripts/build-helper.sh --out DIR` 编译）。真实模型上的单项（`TestMacE2EOmni`、`TestEval*`）的命令见 `mac_e2e_omni_test.go` 的文件头和 [eval.md](eval.md)。
+单独跑某一项：`VOXTNEW_MAC_E2E=1 VOXTNEW_HELPER=<辅助进程路径> go test -run 'TestMacHelperReadOnly' -v ./app`（在 Mac 上执行；辅助进程用 `scripts/build-helper.sh --out DIR` 编译）。真实模型上的单项（`TestMacE2EOmni`、`TestEval*`）的命令见 `mac_e2e_omni_test.go` 的文件头和 [eval.md](eval.md)。
 
 **10.2 `mac-e2e.sh` 覆盖了什么**（`mac_e2e_test.go`、`helper/Tests/VoxtNewHelperKitTests/CaptureFileTests.swift`）
 
@@ -1328,9 +1355,9 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 **做**：在尚未授权时，从菜单栏菜单选「开始会议」。
 
-**应看到**：macOS 弹出 **系统音频录制** 或等价提示，英文/中文说明里含 “meeting” /「会议」；不应出现 **屏幕录制** 用途说明（`NSScreenCaptureUsageDescription` 不存在）。
+**应看到**：macOS 弹出 **系统音频录制** 或等价提示，说明只有一种语言：中文时含「会议」，英文时含 “meeting”，不会中英文挤在一起；不应出现 **屏幕录制** 用途说明（`NSScreenCaptureUsageDescription` 不存在）。
 
-**不对时看**：`Voxt/mygo.json` 与 `Voxt/helper/Support/Info.plist` 里的 `NSAudioCaptureUsageDescription`、`NSMicrophoneUsageDescription`；helper 日志里 `capture.system` 的 `permission_denied`。
+**不对时看**：`Voxt/mygo.json`（英文）、`Voxt/resources/darwin/zh-Hans.lproj/InfoPlist.strings`（中文）与 `Voxt/helper/Support/Info.plist` 里的 `NSAudioCaptureUsageDescription`、`NSMicrophoneUsageDescription`；包里的 `Contents/Resources/zh-Hans.lproj/InfoPlist.strings`；helper 日志里 `capture.system` 的 `permission_denied`。
 
 ---
 
@@ -1350,7 +1377,7 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 **做**：设置 → 隐私 打开「保存录音」。不戴耳机，用 Mac 的扬声器外放声音，同时用内建麦克风开一场 **会议**；中间可以暂停再继续，也可以切换采集模式（会议 → 录音 → 会议），然后结束会议。
 
-**应看到**：在会议记录里回放这场会议，音频没有回音；`meetings/<id>/` 里的 `mic.wav` 和 `system.wav` 一样长。
+**应看到**：在会议记录里回放这场会议，音频没有回音，拖动进度条能跳到对应的句子；转录完成后 `meetings/<id>/` 里是 `mic.m4a` 和 `system.m4a`（没有 WAV），两个一样长（`afinfo` 看 duration）。
 
 **做**：再开一场，说一句话后立刻点 **结束**，不等浮窗出字。
 
@@ -1368,7 +1395,7 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 **应看到**：Zoom 的会议进程确认后立即（其他非聊天会议 App 开始用麦克风约一秒后；飞书等聊天 App 从首次使用麦克风起约两分钟后），屏幕左侧出现卡片“检测到会议 · Zoom”和“开始记录”按钮，期间没有任何录音开始；卡片不抢前台（Zoom 仍是当前 App）。鼠标移到卡片上，左上角出现 ×；点按钮旁的箭头，菜单向上展开（2 分钟后再提醒、自动开始记录、不再提醒、检测设置），卡片的下边缘不动。约 8 秒不碰，卡片缩成一行，鼠标移上去再展开。点“开始记录”就开始 Voxt 的会议（同“开始会议”）；点 × 卡片消失，这场会议不再问；选“2 分钟后再提醒”，两分钟后会议还在就再出现；选“不再提醒”，卡片立即消失，重启 Voxt 仍不弹出；到“会议 → 设置 → 检测会议”重新开启后恢复。离开会议后卡片自己消失。Voxt 正在记录时离开 Zoom 的会议，不再说话（开着风扇、空调这类持续的声音也行）：约 5 分钟后卡片问“会议结束了？”，第二行“5 分钟没人说话”，点“结束记录”结束 Voxt 的会议，不点则继续录；卡片在时说句话，它就消失。Chrome 在 Meet 页面上用麦克风时卡片写“Google Meet”，在别的网页（如 ChatGPT 的语音输入）上用麦克风时不出现。点过 × 后，同一场会议里静音再取消静音不重问；没点卡片就静音、App 放开麦克风时，卡片收起，取消静音约 3 秒后再出现；在微信里发语音消息不问；关掉会议 → 设置 →“检测会议”后不再出现；打开“自动开始记录”后，非聊天会议 App 检测到会议直接开始记录，不出卡片；飞书等聊天 App 仍须点“开始记录”。
 
-用真实辅助进程和 App 控制器自动断言当前场景（不安装事件 tap、不出窗口、不读取真实声音、不开始 Voxt 录音）：先 `scripts/build-helper.sh`，在上面的每个场景准备好以后，分别运行 `VOXTNEW_MAC_E2E=1 VOXTNEW_MEETING_CASE=zoom-test go test -count=1 -run '^TestMacE2EMeetingDetectLive$' -v .`；场景值还可以是 `zoom-meeting`、`chrome-other`、`chrome-meet`。测试要求目标 App 此时确实在用麦克风；前两个负例 `zoom-test`、`chrome-other` 至少观察 7 秒不出卡片，两个正例验证卡片的会议名称。Chrome 的无障碍回归还由 `BrowserActivationTests.testChromeActivationFallsBackFromElectronAttribute` 覆盖：拒绝 Electron 的属性后，必须请求 Chrome 的属性；Electron 已接受时不加额外请求。
+用真实辅助进程和 App 控制器自动断言当前场景（不安装事件 tap、不出窗口、不读取真实声音、不开始 Voxt 录音）：先 `scripts/build-helper.sh`，在上面的每个场景准备好以后，分别运行 `VOXTNEW_MAC_E2E=1 VOXTNEW_MEETING_CASE=zoom-test go test -count=1 -run '^TestMacE2EMeetingDetectLive$' -v ./app`；场景值还可以是 `zoom-meeting`、`chrome-other`、`chrome-meet`。测试要求目标 App 此时确实在用麦克风；前两个负例 `zoom-test`、`chrome-other` 至少观察 7 秒不出卡片，两个正例验证卡片的会议名称。Chrome 的无障碍回归还由 `BrowserActivationTests.testChromeActivationFallsBackFromElectronAttribute` 覆盖：拒绝 Electron 的属性后，必须请求 Chrome 的属性；Electron 已接受时不加额外请求。
 
 **做**：卡片出现后，按听写快捷键开始说话，说话过程中点卡片的“开始记录”，再结束听写。然后在会议 → 设置里把语音识别模型都隐藏或删掉（或在系统设置里关掉 Voxt 的麦克风权限），关掉主窗口，再让会议 App 用一次麦克风并点“开始记录”。最后打开“在屏幕共享中隐藏”，在 Zoom 里共享整个屏幕。
 

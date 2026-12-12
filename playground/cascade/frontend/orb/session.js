@@ -34,6 +34,9 @@ export function base64ToBytes(encoded) {
   return bytes;
 }
 
+// note (Haoling Pu): the server sums audio_ms chunk by chunk and the player divides its sample count once, so a reply's last point can sit a rounding error, about 1e-11 ms, past the played ms; 0.01 ms is under one 24 kHz sample.
+const PLAYED_ROUNDING_MS = 0.01;
+
 // How much of a reply's text the listener has heard: the largest text_end whose audio ends by playedMs.
 export function heardTextEnd(progress, playedMs) {
   let textEnd = 0;
@@ -121,6 +124,17 @@ export class DuplexSession {
     // Per response: its text, item, the server's sglang.response.progress points and how much of its audio has played.
     this.replies = new Map();
     this.lastReplyId = null;
+    this.image = null;
+    this.frameFeed = null;
+    this.framesInFlight = new Set();
+  }
+
+  get unitMs() {
+    return this.granted.native_unit_ms;
+  }
+
+  get inputClockMs() {
+    return ((this.sentSamples + this.pending.length) * 1000) / this.inputRate;
   }
 
   reply(responseId) {
@@ -130,7 +144,7 @@ export class DuplexSession {
   // Characters of a reply's text the listener has heard; fixed once the reply stops playing.
   heardEnd(responseId) {
     const reply = this.reply(responseId);
-    return reply ? Math.min(heardTextEnd(reply.progress, reply.playedMs), reply.text.length) : 0;
+    return reply ? Math.min(heardTextEnd(reply.progress, reply.playedMs + PLAYED_ROUNDING_MS), reply.text.length) : 0;
   }
 
   // What the caption shows of a reply: the heard part and the part still to play, without its screen
@@ -148,7 +162,7 @@ export class DuplexSession {
       end = codeUnitOffset(reply.text, reply.keptEnd);
     } else if (reply.progress.length) {
       // note (luojiaxuan): A playing reply's heard part moves word by word through the stretch being played; playedMs stops with a stopped reply, so its caption stays put until the kept prefix arrives.
-      end = playingTextEnd(reply.text, reply.progress, reply.playedMs);
+      end = playingTextEnd(reply.text, reply.progress, reply.playedMs + PLAYED_ROUNDING_MS);
     } else if (cut) {
       end = 0;
     } else {
@@ -160,21 +174,20 @@ export class DuplexSession {
   }
 
   // What the screen shows when the reply audio skips screen blocks: the played screen blocks of the latest reply
-  // that has any. A block has played once a progress point past its closing tag has played, or, after a cut, once
-  // its closing tag lies in the prefix the server's history kept, which is when that history keeps it whole, so a
-  // reply cut before or inside its block never shows it. A block the reply left open ends with the reply once it
-  // has completed.
+  // that has any, and whether a newer reply has started since. A block has played once a progress point past its
+  // closing tag has played, or, after a cut, once its closing tag lies in the prefix the server's history kept, which
+  // is when that history keeps it whole, so a reply cut before or inside its block never shows it. A block the reply
+  // left open ends with the reply once it has completed.
   get screen() {
-    if (!this.skipsScreenBlocks) return "";
-    for (const reply of [...this.replies.values()].reverse()) {
+    if (!this.skipsScreenBlocks) return { text: "", earlier: false };
+    for (const [responseId, reply] of [...this.replies.entries()].reverse()) {
       const cut = (reply.status !== null && reply.status !== "completed") || reply.stopped;
       let reachedEnd;
       if (cut && reply.keptEnd !== null) {
         reachedEnd = reply.keptEnd;
       } else {
         // note (Haoling Pu): the caption runs ahead of the audio, over the whole reply before the first progress event and word by word between two points, so the card waits for a point that has played.
-        // note (Haoling Pu): the server sums audio_ms chunk by chunk and the player divides its sample count once, so a reply's last point can sit a rounding error, about 1e-11 ms, past the played ms; 0.01 ms is under one 24 kHz sample.
-        reachedEnd = heardTextEnd(reply.progress, reply.playedMs + 0.01);
+        reachedEnd = heardTextEnd(reply.progress, reply.playedMs + PLAYED_ROUNDING_MS);
       }
       const reached = codeUnitOffset(reply.text, reachedEnd);
       // note (Haoling Pu): the server reports a progress point at each line of a block, so a block is matched in the whole text, not in the played prefix, where a block cut short would match as one ending there.
@@ -182,9 +195,9 @@ export class DuplexSession {
         .filter((match) => (match[2] !== undefined || reply.status === "completed") && match.index + match[0].length <= reached)
         .map((match) => match[1].trim())
         .filter(Boolean);
-      if (blocks.length) return blocks.join("\n\n");
+      if (blocks.length) return { text: blocks.join("\n\n"), earlier: responseId !== this.lastReplyId };
     }
-    return "";
+    return { text: "", earlier: false };
   }
 
   // The player's count of a reply's audio; a cut reply tells the server how much was heard.
@@ -244,9 +257,9 @@ export class DuplexSession {
     this.trace.push({ direction, time_s: this.now() / 1000, event, ...extra });
   }
 
-  send(type, payload = {}) {
+  send(type, payload = {}, traced = null) {
     const event = { type, event_id: `web-${++this.eventSequence}`, ...payload };
-    this.record("send", event);
+    this.record("send", traced ? traced(event) : event);
     this.transport(event);
     return event;
   }
@@ -267,7 +280,20 @@ export class DuplexSession {
     }
     this.pending = merged.slice(offset);
     this.pump();
+    this.maybeCaptureFrame();
     return sent;
+  }
+
+  maybeCaptureFrame() {
+    if (!this.image || !this.frameFeed || this.inputPaused || this.state !== "ready") return;
+    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs) => frame && this.sendFrame(frame, tMs), (error) => this.emit("warning", `camera frame: ${error.message}`));
+  }
+
+  sendFrame(frame, tMs) {
+    const unit = Math.floor(tMs / this.unitMs);
+    if (this.state !== "ready" || this.inputClockMs >= (unit + 1) * this.unitMs) return;
+    const event = this.send("sglang.input_image.append", { image: frame.base64, sglang: { t_ms: tMs } }, (sent) => ({ ...sent, image: `<${frame.bytes} bytes>` }));
+    this.framesInFlight.add(event.event_id);
   }
 
   queuePacket(pcm) {
@@ -357,6 +383,10 @@ export class DuplexSession {
           break;
         }
         if (this.state === "negotiating") this.state = "ready";
+        if (this.granted.input_modalities?.includes("image")) {
+          const format = this.granted.input_image_format;
+          this.image = { format: format.types[0], maxBytes: format.max_bytes };
+        }
         this.emit("granted", this.granted);
         break;
       }
@@ -369,6 +399,9 @@ export class DuplexSession {
         }
         break;
       }
+      case "sglang.input_image.accepted":
+        this.framesInFlight.delete(event.client_event_id);
+        break;
       case "input_audio_buffer.speech_started":
       case "input_audio_buffer.speech_stopped":
         this.userSpeaking = event.type === "input_audio_buffer.speech_started";
@@ -490,6 +523,11 @@ export class DuplexSession {
     const error = event.error || {};
     const extension = event.sglang || {};
     if (!extension.fatal && error.event_id && this.abandoned.has(error.event_id)) return;
+    if (!extension.fatal && this.framesInFlight.delete(error.event_id)) {
+      // note (wenyao): a frame too late or one too many for its unit is dropped and the audio goes on; a warning for each would cover the page, as frames come five times a second.
+      this.errors.push(error);
+      return;
+    }
     const packet = error.event_id ? this.packetFor(error.event_id) : null;
     if (!extension.fatal && packet && error.code === "buffer_overflow") {
       // pressure_policy "reject": rewind to the first unacked packet and resend

@@ -38,6 +38,13 @@ type Generation struct {
 	// PromptCache marks the system prompt for the service's prompt cache
 	// (the Messages API).
 	PromptCache bool
+	// OutputPerInput caps a request's output at this many times its input
+	// (the last user message, EstimateTokens), at least minOutputTokens;
+	// 0: no cap. A smaller MaxOutputTokens wins.
+	OutputPerInput float64
+	// WarmUp: Prefill sends the prompt for one output token when a
+	// recording starts, so that the service's prompt cache has it.
+	WarmUp bool
 	// ExtraBody is applied to the body last as a JSON merge patch (RFC
 	// 7386): its keys win, an object merges into the body's, null removes.
 	ExtraBody map[string]any
@@ -59,8 +66,13 @@ type Thinking struct {
 }
 
 // thinksOff says whether p's own settings turn thinking off or keep it
-// below low.
+// below low. The user's ExtraBody goes into every body last, so where it
+// turns thinking off that holds whatever the mode; the preset's own
+// ExtraBody counts only in Voxt's default mode, which sends it.
 func thinksOff(p Preset) bool {
+	if extraThinksOff(p.Generation.ExtraBody) {
+		return true
+	}
 	switch p.Generation.Thinking.Mode {
 	case ThinkOff:
 		return true
@@ -68,16 +80,21 @@ func thinksOff(p Preset) bool {
 		e := p.Generation.Thinking.Effort
 		return e == "none" || e == "minimal"
 	case ThinkDefault:
-		if t, _ := p.ExtraBody["thinking"].(map[string]any); t["type"] == "disabled" {
-			return true
-		}
-		if p.ExtraBody["reasoning_effort"] == "none" { // Gemini's
-			return true
-		}
-		on, ok := p.ExtraBody["enable_thinking"].(bool)
-		return ok && !on
+		return extraThinksOff(p.ExtraBody)
 	}
 	return false
+}
+
+// extraThinksOff says whether an ExtraBody turns thinking off.
+func extraThinksOff(extra map[string]any) bool {
+	if t, _ := extra["thinking"].(map[string]any); t["type"] == "disabled" {
+		return true
+	}
+	if extra["reasoning_effort"] == "none" { // Gemini's
+		return true
+	}
+	on, ok := extra["enable_thinking"].(bool)
+	return ok && !on
 }
 
 // Thinking modes and response formats.

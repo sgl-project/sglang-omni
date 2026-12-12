@@ -5,8 +5,9 @@ on:
     types: [closed, synchronize, unlabeled]
 
 concurrency:
-  group: cancel-pr-workflow-runs-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # note (fengxiaohu): subsequent label edits must not interrupt approval revocation.
+  group: cancel-pr-workflow-runs-${{ github.event.pull_request.number }}-${{ github.event.action == 'unlabeled' && github.event.label.name == 'ci-approved' && 'revoked' || 'default' }}
+  cancel-in-progress: ${{ !(github.event.action == 'unlabeled' && github.event.label.name == 'ci-approved') }}
 
 permissions:
   actions: write
@@ -29,9 +30,14 @@ jobs:
         if: github.event.action == 'unlabeled'
         id: opt_out
         env:
+          REMOVED_LABEL: ${{ github.event.label.name }}
           LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
-          workflows="$(python .github/scripts/resolve_ci_labels.py workflows-to-cancel --labels-json "${LABELS_JSON}")"
+          if [ "${REMOVED_LABEL}" = "ci-approved" ]; then
+            workflows='["Omni CI", "CPU CI", "XPU CI", "Mac CI", "Mac Metal CI"]'
+          else
+            workflows="$(python .github/scripts/resolve_ci_labels.py workflows-to-cancel --labels-json "${LABELS_JSON}")"
+          fi
           echo "Workflows to cancel: ${workflows}"
           echo "workflows=${workflows}" >> "${GITHUB_OUTPUT}"
 
@@ -55,6 +61,7 @@ jobs:
               '.github/workflows/omni-ci.yaml': 'Omni CI',
               '.github/workflows/omni-cpu-ci.yaml': 'CPU CI',
               '.github/workflows/omni-xpu-ci.yaml': 'XPU CI',
+              '.github/workflows/mac-ci.yaml': 'Mac CI',
               '.github/workflows/mac-metal-ci.yaml': 'Mac Metal CI',
             };
             const normalizeWorkflowPath = (workflowPath) =>

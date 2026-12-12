@@ -18,6 +18,10 @@ from sglang_omni.models.whisper_asr.request_builders import (
     decoder_token_budgets,
     make_whisper_scheduler_adapters,
 )
+from sglang_omni.models.whisper_asr.start_of_transcript import (
+    StartOfTranscriptPrompt,
+    WhisperStartOfTranscript,
+)
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import BeamHypothesis
 from sglang_omni.serve.openai_errors import generation_error_status_code
@@ -553,7 +557,44 @@ def test_request_builder_pre_lm_cache_hit_skips_mel(monkeypatch) -> None:
             {"beam_width": 5, "beam_search_diversity_rate": "wide"},
             "beam_search_diversity_rate must be a number, got 'wide'",
         ),
+        (
+            {"beam_width": 5, "beam_search_diversity_mode": "sibling"},
+            'beam_search_diversity_mode must be "parent" or "rank", got \'sibling\'',
+        ),
+        (
+            {"beam_width": 5, "beam_search_diversity_mode": 1},
+            'beam_search_diversity_mode must be "parent" or "rank", got 1',
+        ),
+        (
+            {"beam_width": 5, "beam_search_length_penalty": "long"},
+            "beam_search_length_penalty must be a number, got 'long'",
+        ),
+        (
+            {"beam_width": 5, "beam_search_length_penalty": True},
+            "beam_search_length_penalty must be a number, got True",
+        ),
+        (
+            {"beam_width": 5, "beam_search_early_stopping": "sometimes"},
+            "beam_search_early_stopping must be true, false or \"never\", got 'sometimes'",
+        ),
+        (
+            {"beam_width": 5, "beam_search_early_stopping": 1},
+            'beam_search_early_stopping must be true, false or "never", got 1',
+        ),
         ({"beam_width": 5, "temperature": 0.7}, "needs temperature 0"),
+        ({"repetition_penalty": 0}, r"repetition_penalty must be in \(0, 2\], got 0"),
+        (
+            {"repetition_penalty": 2.5},
+            r"repetition_penalty must be in \(0, 2\], got 2.5",
+        ),
+        (
+            {"repetition_penalty": True},
+            r"repetition_penalty must be in \(0, 2\], got True",
+        ),
+        (
+            {"repetition_penalty": "high"},
+            r"repetition_penalty must be in \(0, 2\], got 'high'",
+        ),
         ({"beam_width": 5, "detect_language": True}, "detect_language"),
         ({"beam_width": 5, "stream": True}, "final transcripts only"),
     ],
@@ -565,6 +606,71 @@ def test_request_builder_rejects_beam_options_it_cannot_honor(
         build(monkeypatch, params)
 
     assert generation_error_status_code(raised.value) == 400
+
+
+@pytest.mark.parametrize(
+    "diversity_mode,expected",
+    [
+        (None, "parent"),
+        ("parent", "parent"),
+        ("rank", "rank"),
+        # The transcription form sends it as typed.
+        (" RANK ", "rank"),
+    ],
+)
+def test_beam_request_takes_a_diversity_mode(
+    monkeypatch, diversity_mode: str | None, expected: str
+) -> None:
+    params: dict[str, object] = {"beam_width": 5, "beam_search_diversity_rate": 0.3}
+    if diversity_mode is not None:
+        params["beam_search_diversity_mode"] = diversity_mode
+    else:
+        pass
+
+    data = build(monkeypatch, params)
+
+    assert data.beam_search.diversity_mode == expected
+
+
+@pytest.mark.parametrize(
+    "length_penalty,early_stopping,expected",
+    [
+        (0, True, (0.0, True)),
+        (0.5, "never", (0.5, "never")),
+        # The transcription form sends both as strings.
+        (2, "TRUE", (2.0, True)),
+        (1.0, " false ", (1.0, False)),
+        (1.0, "never", (1.0, "never")),
+    ],
+)
+def test_beam_request_takes_a_length_penalty_and_early_stopping(
+    monkeypatch, length_penalty: float, early_stopping: object, expected: tuple
+) -> None:
+    data = build(
+        monkeypatch,
+        {
+            "beam_width": 5,
+            "beam_search_length_penalty": length_penalty,
+            "beam_search_early_stopping": early_stopping,
+        },
+    )
+
+    assert (
+        data.beam_search.length_penalty,
+        data.beam_search.early_stopping,
+    ) == expected
+
+
+def test_repetition_penalty_reaches_greedy_and_beam_requests(monkeypatch) -> None:
+    """Greedy requests take it through SGLang's sampler; beam requests through their group, with the decoder prompt it also counts."""
+    greedy = build(monkeypatch, {"repetition_penalty": 1.2})
+    beam = build(monkeypatch, {"repetition_penalty": 1.2, "beam_width": 5})
+    unset = build(monkeypatch, {"beam_width": 5})
+
+    assert greedy.req.sampling_params.repetition_penalty == 1.2
+    assert beam.beam_search.repetition_penalty == 1.2
+    assert beam.beam_search.prompt_token_ids == tuple(beam.prompt_token_ids)
+    assert unset.beam_search.repetition_penalty == 1.0
 
 
 def test_beam_request_carries_whisper_rules_for_its_beams(monkeypatch) -> None:
@@ -603,6 +709,9 @@ def test_beam_request_carries_whisper_rules_for_its_beams(monkeypatch) -> None:
     assert greedy.beam_search is None
     assert data.beam_search.beam_width == 5
     assert data.beam_search.diversity_rate == 0.3
+    # Hugging Face's defaults.
+    assert data.beam_search.length_penalty == 1.0
+    assert data.beam_search.early_stopping is False
     rules = data.beam_search.logit_rules
     assert rules.suppress_token_ids == [7, 9]
     assert rules.begin_suppress_token_ids == [220, FakeTokenizer.eos_token_id]
@@ -626,12 +735,14 @@ def test_result_adapter_returns_the_n_best_in_score_order() -> None:
     data.beam_hypotheses = [
         BeamHypothesis(
             token_ids=[50364, 7, 8, 50414],
+            token_logprobs=[-0.2, -0.4, -0.5, -0.4],
             cumulative_logprob=-1.5,
             score=-0.3,
             finish_reason="stop",
         ),
         BeamHypothesis(
             token_ids=[50364, 7, 9],
+            token_logprobs=[-0.3, -0.7, -1.0],
             cumulative_logprob=-2.0,
             score=-0.6,
             finish_reason="length",
@@ -647,11 +758,139 @@ def test_result_adapter_returns_the_n_best_in_score_order() -> None:
             "cum_logprob": -1.5,
             "score": -0.3,
             "finish_reason": "stop",
+            "token_ids": [50364, 7, 8, 50414],
+            "token_logprobs": [-0.2, -0.4, -0.5, -0.4],
         },
         {
             "text": "<|0.00|>7 9",
             "cum_logprob": -2.0,
             "score": -0.6,
             "finish_reason": "length",
+            "token_ids": [50364, 7, 9],
+            "token_logprobs": [-0.3, -0.7, -1.0],
         },
     ]
+
+
+def make_start_of_transcript_adapters(monkeypatch):
+    monkeypatch.setattr(
+        transcription,
+        "load_audio",
+        lambda source, **kwargs: np.zeros(1600, dtype=np.float32),
+    )
+    start_of_transcript = WhisperStartOfTranscript(
+        no_speech_token_id=50362,
+        language_token_ids=[50260, 50259],
+        device=torch.device("cpu"),
+    )
+    request_builder, result_adapter = make_whisper_scheduler_adapters(
+        processor=SimpleNamespace(
+            feature_extractor=lambda audio, *, sampling_rate, return_tensors: (
+                SimpleNamespace(input_features=torch.zeros((1, 128, 3000)))
+            )
+        ),
+        tokenizer=FakeTokenizer(),
+        generation_config=generation_config(),
+        encoder_token_count=ENCODER_TOKEN_COUNT,
+        max_new_tokens=32,
+        start_of_transcript=start_of_transcript,
+    )
+    return start_of_transcript, request_builder, result_adapter
+
+
+def test_cached_prefix_reports_the_probabilities_its_first_prefill_computed(
+    monkeypatch,
+) -> None:
+    """A repeat of an upload whose prefill takes <|startoftranscript|> from the prefix cache still reports both probabilities."""
+    start_of_transcript, request_builder, result_adapter = (
+        make_start_of_transcript_adapters(monkeypatch)
+    )
+    first = request_builder(make_payload({"prompt": "ab"}, request_id="first"))
+    repeat = request_builder(make_payload({"prompt": "ab"}, request_id="repeat"))
+    prompt_length = len(first.prompt_token_ids)
+    start_position = first.prompt_token_ids.index(50258)
+    assert start_position == 3
+
+    first_rows = start_of_transcript.extend_rows(
+        SimpleNamespace(
+            rids=["first"],
+            extend_prefix_lens_cpu=[0],
+            extend_seq_lens_cpu=[prompt_length],
+        )
+    )
+    assert first_rows.hidden_rows == [start_position]
+    scores = torch.tensor([[-6.0, -3.0, -0.05]])
+    start_of_transcript.record(first_rows.prompt_keys, scores)
+    repeat_rows = start_of_transcript.extend_rows(
+        SimpleNamespace(
+            rids=["repeat"],
+            extend_prefix_lens_cpu=[prompt_length - 1],
+            extend_seq_lens_cpu=[1],
+        )
+    )
+    assert repeat_rows.prompt_keys == []
+
+    repeat.output_ids = [7]
+    result = result_adapter(repeat).data
+
+    # The prompt names <|en|>, token 50259, the second language column once the ids are sorted.
+    assert result["no_speech_prob"] == pytest.approx(np.exp(-6.0))
+    assert result["language_probability"] == pytest.approx(np.exp(-3.0))
+
+
+@pytest.mark.parametrize(
+    ("params", "output_ids", "recorded", "expected"),
+    [
+        ({"detect_language": True}, [50260], True, (np.exp(-6.0), np.exp(-0.05))),
+        ({}, [7], False, (None, None)),
+    ],
+)
+def test_result_adapter_reports_the_language_a_request_decodes_in(
+    monkeypatch,
+    params: dict,
+    output_ids: list[int],
+    recorded: bool,
+    expected: tuple[float | None, float | None],
+) -> None:
+    """Language detection reports the detected language; a request whose scores were never computed reports neither probability."""
+    start_of_transcript, request_builder, result_adapter = (
+        make_start_of_transcript_adapters(monkeypatch)
+    )
+    data = request_builder(make_payload(params))
+    if recorded:
+        start_of_transcript.record(
+            [data.start_of_transcript_prompt.prompt_key],
+            torch.tensor([[-6.0, -3.0, -0.05]]),
+        )
+    else:
+        pass
+    data.output_ids = output_ids
+
+    result = result_adapter(data).data
+
+    assert (result["no_speech_prob"], result["language_probability"]) == (
+        pytest.approx(expected[0]),
+        pytest.approx(expected[1]),
+    )
+
+
+def test_a_reused_prompt_keeps_its_scores_past_newer_ones(monkeypatch) -> None:
+    """A request served from the prefix cache computes no scores, so using a prompt keeps the stored ones."""
+    monkeypatch.setattr(
+        "sglang_omni.models.whisper_asr.start_of_transcript.SCORE_CAPACITY", 2
+    )
+    start_of_transcript = WhisperStartOfTranscript(
+        no_speech_token_id=1, language_token_ids=[2], device=torch.device("cpu")
+    )
+    reused_prompt_key = ("reused-audio", (3,))
+    other_prompt_key = ("other-audio", (3,))
+    start_of_transcript.record([reused_prompt_key, other_prompt_key], torch.zeros(2, 2))
+
+    start_of_transcript.expect(
+        "later-request",
+        StartOfTranscriptPrompt(prompt_key=reused_prompt_key, decoder_position=0),
+    )
+    start_of_transcript.record([("new-audio", (3,))], torch.zeros(1, 2))
+
+    assert start_of_transcript.read(reused_prompt_key) == [0.0, 0.0]
+    assert start_of_transcript.read(other_prompt_key) is None

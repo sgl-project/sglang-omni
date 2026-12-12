@@ -225,36 +225,20 @@ def runner_on(
     )
 
 
-def record_sdpa_pin(monkeypatch, log: list[str]) -> None:
-    @contextlib.contextmanager
-    def pin():
-        log.append("sdpa:enter")
-        yield
-        log.append("sdpa:exit")
-
-    monkeypatch.setattr(
-        encoder_cuda_graph.current_platform, "graph_capture_attention", pin
-    )
-
-
 def test_a_bucket_is_declined_when_the_card_is_below_the_headroom(monkeypatch) -> None:
     runner = runner_on(FakeDeviceModule([]), monkeypatch, free_gb=1.0)
 
     assert runner.run(torch.zeros(1, 17, 560), [17]) is None
 
 
-def test_capture_warms_up_and_records_under_the_platform_sdpa_context(
-    monkeypatch,
-) -> None:
+def test_capture_warms_up_then_records_with_thread_local_errors(monkeypatch) -> None:
     log: list[str] = []
     module = FakeDeviceModule(log)
     runner = runner_on(module, monkeypatch)
-    record_sdpa_pin(monkeypatch, log)
 
     runner.run(torch.zeros(1, 17, 560), [17])
 
-    assert log.index("sdpa:enter") < log.index("warmup-stream:enter")
-    assert log.index("capture:exit") < log.index("sdpa:exit")
+    assert log.index("warmup-stream:enter") < log.index("capture:enter")
     assert module.capture_kwargs == [
         {"pool": "pool-token", "thread_local_errors": True}
     ]
@@ -264,7 +248,6 @@ def test_replay_pads_the_bucket_and_captures_once(monkeypatch) -> None:
     log: list[str] = []
     module = FakeDeviceModule(log)
     runner = runner_on(module, monkeypatch)
-    record_sdpa_pin(monkeypatch, log)
     xs = torch.zeros(1, 17, 560)
 
     first = runner.run(xs, [17])
@@ -284,7 +267,6 @@ def test_a_failed_capture_restores_the_stream_it_was_entered_on(monkeypatch) -> 
     runner = runner_on(
         module, monkeypatch, backend=FakeGraphBackend(log, [], fail=True)
     )
-    record_sdpa_pin(monkeypatch, log)
 
     assert runner.run(torch.zeros(1, 17, 560), [17]) is None
 

@@ -24,16 +24,17 @@ type rootFile struct {
 	syntax *ast.File
 }
 
-// viewFile reports whether path is a root view file. MyGo UI imports catch
+// viewFile reports whether path is a view file of the app. MyGo UI imports catch
 // dialogs, cards and shell views; the name patterns keep view files covered
 // when they contain only layout or view state and import no MyGo UI package.
 func viewFile(path string, syntax *ast.File) bool {
-	if strings.Contains(path, "/") || strings.HasSuffix(path, "_test.go") {
+	name, ok := strings.CutPrefix(path, appDir+"/")
+	if !ok || strings.Contains(name, "/") || strings.HasSuffix(name, "_test.go") {
 		return false
 	}
-	if strings.HasPrefix(path, "ui_") || strings.HasPrefix(path, "overlay_") ||
-		strings.HasSuffix(path, "_page.go") || strings.HasSuffix(path, "_view.go") ||
-		strings.HasSuffix(path, "_dialog.go") || strings.HasSuffix(path, "_dialogs.go") {
+	if strings.HasPrefix(name, "ui_") || strings.HasPrefix(name, "overlay_") ||
+		strings.HasSuffix(name, "_page.go") || strings.HasSuffix(name, "_view.go") ||
+		strings.HasSuffix(name, "_dialog.go") || strings.HasSuffix(name, "_dialogs.go") {
 		return true
 	}
 	for _, spec := range syntax.Imports {
@@ -49,7 +50,7 @@ func parseRootFiles(t *testing.T) []rootFile {
 	t.Helper()
 	var files []rootFile
 	for _, f := range goFiles(t) {
-		if f.dir() != "." || f.test() {
+		if f.dir() != appDir || f.test() {
 			continue
 		}
 		fset := token.NewFileSet()
@@ -547,7 +548,7 @@ func (b *appAlias) paint(c *ui.Context) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := rootFile{goFile{path: "probe_page.go", data: []byte(source)}, fset, syntax}
+	f := rootFile{goFile{path: "app/probe_page.go", data: []byte(source)}, fset, syntax}
 	aliases := appAliases([]rootFile{f})
 	logic := map[string]string{"settingsName": "settings_filter.go", "logic": "logic.go"}
 	got := viewViolations(f, module, logic, aliases, true)
@@ -560,10 +561,10 @@ func (b *appAlias) paint(c *ui.Context) {
 	if len(got) != 23 {
 		t.Errorf("got %d violations, want 23 (actions, local dialog state and Invalidate are allowed):\n%s", len(got), violations)
 	}
-	if !viewFile("probe_page.go", syntax) {
+	if !viewFile("app/probe_page.go", syntax) {
 		t.Error("a MyGo import must mark a root file as a view")
 	}
-	if viewFile("probe_page_test.go", syntax) {
+	if viewFile("app/probe_page_test.go", syntax) {
 		t.Error("a test file is not a view")
 	}
 }

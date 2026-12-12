@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import torch
+from sglang.srt.utils import async_h2d
 
 from sglang_omni.models.whisper_asr.timestamp_logit_processor import (
     WhisperTimestampParams,
@@ -30,20 +31,30 @@ class WhisperBeamLogitRules:
         self.begin_suppress_token_ids = begin_suppress_token_ids
         self.timestamp_params = timestamp_params
         self.suppress_index: torch.Tensor | None = None
+        self.begin_suppress_index: torch.Tensor | None = None
         self.last_token_ids: torch.Tensor | None = None
         self.penultimate_token_ids: torch.Tensor | None = None
         self.last_timestamp_ids: torch.Tensor | None = None
 
     def mask_scores(self, scores: torch.Tensor, step_index: int) -> None:
+        # note (zhumengzhiren): index_fill_ passes -inf to the kernel, where an indexed assignment of a Python float, or a list index, copies it to the device and waits for the stream.
         if self.suppress_index is None:
-            self.suppress_index = torch.tensor(
+            self.suppress_index = async_h2d(
                 self.suppress_token_ids, dtype=torch.int64, device=scores.device
             )
         else:
             pass
-        scores[:, self.suppress_index] = -float("inf")
+        scores.index_fill_(1, self.suppress_index, -float("inf"))
         if step_index == 0:
-            scores[:, self.begin_suppress_token_ids] = -float("inf")
+            if self.begin_suppress_index is None:
+                self.begin_suppress_index = async_h2d(
+                    self.begin_suppress_token_ids,
+                    dtype=torch.int64,
+                    device=scores.device,
+                )
+            else:
+                pass
+            scores.index_fill_(1, self.begin_suppress_index, -float("inf"))
             if self.timestamp_params is not None:
                 for row in range(scores.shape[0]):
                     apply_timestamp_rules(scores[row], [], self.timestamp_params)
