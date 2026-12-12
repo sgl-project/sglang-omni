@@ -10,10 +10,11 @@ const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").rep
 const workletSource = readFileSync(new URL("./worklet.js", import.meta.url), "utf8");
 
 // elements receives the page's elements by id, so a test can read a control's state or label; microphone grants a fake microphone whose capture node a test feeds frames; the clock is performance.now, advanced by advance(ms); pageConfig adds the window.DEMO_* settings a deployment's config.js sets.
-function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptions = {}, elements = new Map(), microphone = false, pageConfig = {} } = {}) {
+function createApp({ actualSampleRate, loadModule = async () => {}, closeCaptureContext = async () => {}, sessionOptions = {}, elements = new Map(), microphone = false, pageConfig = {} } = {}) {
   const nodes = [];
   const sockets = [];
   const clock = { now: 12345 };
+  const captureReady = Promise.withResolvers();
   let microphoneRequests = 0;
   const context = vm.createContext({
     DuplexSession,
@@ -57,13 +58,14 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
     AudioContext: class {
       constructor({ sampleRate }) {
         this.sampleRate = actualSampleRate || sampleRate;
+        this.captureContext = false;
         this.audioWorklet = { addModule: () => loadModule(sampleRate) };
         this.destination = {};
       }
       async resume() {}
-      async close() {}
+      async close() { if (this.captureContext) await closeCaptureContext(this); }
       createAnalyser() { return {}; }
-      createMediaStreamSource() { return { connect: (node) => node }; }
+      createMediaStreamSource() { this.captureContext = true; return { connect: (node) => node }; }
       createGain() { return { gain: {} }; }
     },
     AudioWorkletNode: class {
@@ -73,25 +75,39 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
         this.messages = [];
         const node = this;
         const processors = new Map();
-        vm.runInNewContext(workletSource, {
+        const renderClock = vm.createContext({
           sampleRate: audioContext.sampleRate,
+          currentFrame: 0,
+          currentTime: 0,
           AudioWorkletProcessor: class {
             constructor() { this.port = { postMessage: (status) => node.port.onmessage?.({ data: status }) }; }
           },
           registerProcessor: (name, processor) => processors.set(name, processor),
         });
+        vm.runInContext(workletSource, renderClock);
         this.processor = new (processors.get("playback-processor"))({});
-        this.port = { onmessage: null, postMessage: (message) => {
-          this.messages.push(message);
-          this.processor.port.onmessage({ data: message });
-        } };
+        this.renderClock = renderClock;
+        let messageHandler = null;
+        this.port = {
+          get onmessage() { return messageHandler; },
+          set onmessage(handler) {
+            messageHandler = handler;
+            if (name === "capture-processor" && handler) captureReady.resolve();
+          },
+          postMessage: (message) => {
+            this.messages.push(message);
+            this.processor.port.onmessage({ data: message });
+          },
+        };
         nodes.push(this);
       }
       connect() { return this; }
       render(sampleCount) {
         const output = new Float32Array(sampleCount);
         for (let offset = 0; offset < sampleCount; offset += 128) {
+          this.renderClock.currentTime = this.renderClock.currentFrame / this.context.sampleRate;
           this.processor.process([], [[output.subarray(offset, offset + 128)]]);
+          this.renderClock.currentFrame += 128;
         }
         return output;
       }
@@ -107,10 +123,10 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
       }
       addEventListener(name, listener) { this.listeners[name] = listener; }
       send(text) { this.sent.push(JSON.parse(text)); }
-      open() {
+      open(sglang = {}) {
         this.readyState = 1;
         this.listeners.open();
-        this.receive({ type: "session.created", session: { id: "test-session" } });
+        this.receive({ type: "session.created", session: { id: "test-session", sglang } });
       }
       receive(event) { this.listeners.message({ data: JSON.stringify(event) }); }
       async close() { this.readyState = 3; await this.listeners.close({ code: 1000 }); }
@@ -123,6 +139,7 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
     nodes,
     sockets,
     get microphoneRequests() { return microphoneRequests; },
+    captureReady: captureReady.promise,
     get session() { return vm.runInContext("session", context); },
     connect: () => vm.runInContext("connect()", context),
     settled: () => vm.runInContext("eventChain", context),
@@ -130,13 +147,73 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
   };
 }
 
-function grant(socket, unitMilliseconds, outputSampleRate = 24000, interaction = "native") {
-  socket.receive({ type: "session.updated", session: { sglang: { granted: {
+function grant(socket, unitMilliseconds, outputSampleRate = 24000, interaction = "native", extension = {}) {
+  const { granted: grantedOverrides = {}, ...sessionExtension } = extension;
+  socket.receive({ type: "session.updated", session: { sglang: { ...sessionExtension, granted: {
     native_unit_ms: unitMilliseconds,
     interaction,
     input_audio_format: { rate: 16000 },
     output_audio_format: { rate: outputSampleRate },
+    ...grantedOverrides,
   } } } });
+}
+
+const CONTROLLED_GRANT = {
+  priority_output_control: true,
+  granted: {
+    supports_cancel: true,
+    supports_priority_output_control: true,
+    tentative_barge_in: true,
+  },
+};
+
+const CONTROLLED_SUPPORT = {
+  supports_priority_output_control: true,
+  supports_tentative_barge_in: true,
+};
+
+async function connectTurnBased(app, controlled = true) {
+  await app.connect();
+  const socket = app.sockets.at(-1);
+
+  socket.open(controlled ? CONTROLLED_SUPPORT : {});
+  grant(
+    socket,
+    1000,
+    24000,
+    "turn_based",
+    controlled ? CONTROLLED_GRANT : { granted: { supports_cancel: true } },
+  );
+
+  await app.settled();
+  return socket;
+}
+
+async function appWithDelayedCaptureClose(controlled = true) {
+  const closeStarted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let delayedContext;
+  const app = createApp({
+    microphone: true,
+    pageConfig: { DEMO_TENTATIVE_PLAYBACK: true },
+    closeCaptureContext: (context) => {
+      if (context !== delayedContext) return;
+      closeStarted.resolve();
+      return release.promise;
+    },
+  });
+  const socket = await connectTurnBased(app, controlled);
+  await app.captureReady;
+
+  delayedContext = app.nodes.find((node) => node.name === "capture-processor").context;
+  const node = app.nodes.find((node) => node.name === "playback-processor");
+  return {
+    app,
+    socket,
+    node,
+    closeStarted: closeStarted.promise,
+    releaseClose: release.resolve,
+  };
 }
 
 function status(generation) {
@@ -373,6 +450,112 @@ test("the mute button shows the slashed microphone only while muted", () => {
   assert.deepEqual(micIcons(), [false, true]);
 });
 
+test("controlled local End rejects presentation while capture cleanup is pending", async () => {
+  const { app, socket, node, closeStarted, releaseClose } = await appWithDelayedCaptureClose();
+  const speech = Buffer.alloc(48000, 32).toString("base64");
+  socket.receive({ type: "response.created", response: { id: "old-reply" } });
+  socket.receive({ type: "response.output_audio.delta", response_id: "old-reply", delta: speech });
+  await app.settled();
+  assert.ok(node.processor.queuedSamples > 0);
+
+  const closeRequest = app.run("closeNow()");
+  await closeStarted;
+  assert.equal(socket.readyState, 1);
+  assert.equal(app.session.state, "closing");
+  assert.equal(node.processor.controlPlayback, false);
+  assert.equal(node.processor.activeResponseId, null);
+  const messageCount = node.messages.length;
+  grant(socket, 1000, 24000, "turn_based", CONTROLLED_GRANT);
+  socket.receive({ type: "response.created", response: { id: "late-reply" } });
+  socket.receive({ type: "response.output_audio.delta", response_id: "late-reply", delta: speech });
+  socket.receive({ type: "sglang.output.pause", response_id: "late-reply" });
+  socket.receive({ type: "sglang.output.resume", response_id: "late-reply" });
+  socket.receive({ type: "sglang.output.stop", response_id: "late-reply" });
+  await app.settled();
+  assert.equal(node.messages.length, messageCount);
+  assert.ok(node.render(512).every((sample) => sample === 0));
+
+  releaseClose();
+  await closeRequest;
+  await socket.close();
+});
+
+for (const [name, localEnd] of [
+  ["a transport disconnect cannot reset replacement controlled playback", false],
+  ["legacy local End cannot clear or close a replacement session", true],
+]) {
+  test(name, async () => {
+    const {
+      app,
+      socket: oldSocket,
+      node,
+      closeStarted,
+      releaseClose,
+    } = await appWithDelayedCaptureClose(!localEnd);
+    const speech = Buffer.alloc(48000, 32).toString("base64");
+    oldSocket.receive({ type: "response.created", response: { id: "old-reply" } });
+    oldSocket.receive({ type: "response.output_audio.delta", response_id: "old-reply", delta: speech });
+    await app.settled();
+    assert.ok(node.render(512).some((sample) => sample !== 0));
+
+    const oldCleanup = localEnd ? app.run("closeNow()") : oldSocket.close();
+    await closeStarted;
+    if (localEnd) await oldSocket.close();
+
+    const newSocket = await connectTurnBased(app);
+    newSocket.receive({ type: "response.created", response: { id: "new-reply" } });
+    newSocket.receive({ type: "response.output_audio.delta", response_id: "new-reply", delta: speech });
+    await app.settled();
+    assert.equal(node.processor.activeResponseId, "new-reply");
+    assert.ok(node.render(512).some((sample) => sample !== 0));
+    const messageCount = node.messages.length;
+
+    releaseClose();
+    await oldCleanup;
+    assert.equal(node.messages.length, messageCount);
+    assert.equal(node.processor.activeResponseId, "new-reply");
+    assert.equal(newSocket.readyState, 1);
+    assert.equal(app.session.state, "ready");
+    assert.equal(newSocket.sent.some((event) => event.type === "session.close"), false);
+    assert.ok(node.render(512).some((sample) => sample !== 0));
+    await newSocket.close();
+  });
+}
+
+test("controlled playback drains held PCM after input EOS", async () => {
+  const app = createApp({ microphone: true, pageConfig: { DEMO_TENTATIVE_PLAYBACK: true } });
+  const socket = await connectTurnBased(app);
+  await app.captureReady;
+  const node = app.nodes.find((candidate) => candidate.name === "playback-processor");
+  const first = new Float32Array(512).fill(8224 / 32768);
+  const second = new Float32Array(512).fill(16448 / 32768);
+  const pcm = (samples, byteValue) => Buffer.alloc(samples * 2, byteValue).toString("base64");
+
+  socket.receive({ type: "response.created", response: { id: "draining" } });
+  socket.receive({ type: "response.output_audio.delta", response_id: "draining", delta: pcm(first.length, 32) });
+  await app.settled();
+  socket.receive({ type: "sglang.output.pause", response_id: "draining" });
+  await app.settled();
+  assert.equal(node.processor.paused, true);
+
+  app.run("session.endInput()");
+  assert.equal(app.session.state, "ending");
+  assert.ok(socket.sent.some((event) => event.type === "sglang.input_audio.end"));
+  grant(socket, 1000, 24000, "turn_based", CONTROLLED_GRANT);
+  await app.settled();
+  assert.equal(app.nodes.filter((candidate) => candidate.name === "capture-processor").length, 1);
+
+  socket.receive({ type: "sglang.output.resume", response_id: "draining" });
+  socket.receive({ type: "response.output_audio.delta", response_id: "draining", delta: pcm(second.length, 64) });
+  socket.receive({ type: "response.done", response: { id: "draining", status: "completed" } });
+  await app.settled();
+  const applied = app.session.trace.filter((row) => row.event.type === "playback.control.applied");
+  assert.deepEqual(applied.map((row) => row.event.command), ["pause", "resume"]);
+  assert.ok(applied.every((row) => row.event.accepted));
+  assert.deepEqual(node.render(first.length + second.length), Float32Array.from([...first, ...second]));
+  await socket.close();
+});
+
 test("the first session.update carries what the settings panel chose, turn detection included", async () => {
   const app = createApp({ sessionOptions: {
     instructions: "Answer briefly.",
@@ -392,27 +575,162 @@ test("the first session.update carries what the settings panel chose, turn detec
   });
 });
 
-// The stop button follows the grant: it stops the reply on the server where supports_cancel is true and only mutes playback
-// elsewhere. Either way the mute outlives the response id, since a stopped model may continue its answer under a new one, and
-// lifts only when the user speaks again: the server's speech_started on a turn-based deployment, the microphone on a native one.
-test("the stop button cancels only where granted, mutes every response id until the user speaks again, and reports Stopped only after the cancelled response.done", async () => {
+test("the Playground requests recovery only with advertised support, audio output, and automatic turns", async () => {
+  const cases = [
+    { enabled: true, outputModalities: ["audio"], turnDetection: undefined, supported: true, expected: true },
+    { enabled: true, outputModalities: ["audio"], turnDetection: undefined, supported: false, expected: false },
+    { enabled: false, outputModalities: ["audio"], turnDetection: undefined, supported: true, expected: false },
+    { enabled: true, outputModalities: ["text"], turnDetection: undefined, supported: true, expected: false },
+    { enabled: true, outputModalities: ["audio"], turnDetection: null, supported: true, expected: false },
+  ];
+  for (const entry of cases) {
+    const extension = { sampling: { temperature: 0.5 } };
+    const app = createApp({
+      sessionOptions: { outputModalities: entry.outputModalities, extension, turnDetection: entry.turnDetection },
+      pageConfig: { DEMO_TENTATIVE_PLAYBACK: entry.enabled },
+    });
+    await app.connect();
+    const socket = app.sockets[0];
+    socket.open(entry.supported ? CONTROLLED_SUPPORT : {});
+    await app.settled();
+    const update = socket.sent.find((event) => event.type === "session.update").session;
+    assert.equal(update.sglang?.priority_output_control === true, entry.expected);
+    assert.equal(update.sglang?.tentative_barge_in === true, entry.expected);
+    assert.deepEqual(update.sglang.sampling, { temperature: 0.5 });
+    assert.deepEqual(extension, { sampling: { temperature: 0.5 } });
+    if (entry.turnDetection === null) {
+      assert.deepEqual(update.audio, { input: { turn_detection: null } });
+    } else {
+      assert.equal("audio" in update, false);
+    }
+    if (entry.expected) assert.deepEqual(update.sglang, { sampling: { temperature: 0.5 }, priority_output_control: true, tentative_barge_in: true });
+  }
+});
+
+test("priority playback controls retain adaptive jitter state and correlate actual wire events", async () => {
+  const app = createApp({ pageConfig: { DEMO_TENTATIVE_PLAYBACK: true } });
+  await app.connect();
+  const socket = app.sockets[0];
+  socket.open(CONTROLLED_SUPPORT);
+  await app.settled();
+
+  grant(socket, 200, 24000, "turn_based", {
+    priority_output_control: true,
+    granted: {
+      supports_priority_output_control: true,
+      tentative_barge_in: false,
+    },
+  });
+  await app.settled();
+  assert.equal(app.session.controlledPlayback, true);
+  const node = app.nodes[0];
+  assert.equal(node.messages.find((message) => message.type === "config").controlPlayback, true);
+
+  socket.receive({ type: "response.created", response: { id: "reply" } });
+  const initialSamples = 9600;
+  const firstPcmValue = 8224 / 32768;
+  socket.receive({ type: "response.output_audio.delta", response_id: "reply", delta: Buffer.alloc(initialSamples * 2, 32).toString("base64") });
+  await app.settled();
+  const underrun = node.render(initialSamples + 128);
+  assert.ok(underrun.subarray(0, initialSamples).every((sample) => sample === Math.fround(firstPcmValue)));
+  assert.ok(underrun.subarray(initialSamples).every((sample) => sample === 0));
+  assert.equal(node.processor.underruns, 1);
+  assert.equal(node.processor.target, initialSamples + 2400);
+  node.render(128);
+  const adaptedTarget = node.processor.target;
+  const adaptationClock = node.processor.sinceUnderrun;
+  const resetCount = node.messages.filter((message) => message.type === "reset").length;
+  const configCount = node.messages.filter((message) => message.type === "config").length;
+  app.advance(7);
+  socket.receive({ type: "sglang.output.pause", response_id: "reply" });
+  app.advance(2);
+  await app.settled();
+  assert.equal(node.processor.paused, true);
+
+  const held = new Float32Array(12288).fill(16448 / 32768);
+  socket.receive({ type: "response.output_audio.delta", response_id: "reply", delta: Buffer.alloc(held.length * 2, 64).toString("base64") });
+  await app.settled();
+  assert.equal(node.processor.queuedSamples, held.length);
+  socket.receive({ type: "session.updated", session: { instructions: "unrelated update", sglang: {
+    priority_output_control: true,
+    granted: {
+      interaction: "turn_based",
+      native_unit_ms: 200,
+      input_audio_format: { rate: 16000 },
+      output_audio_format: { rate: 24000 },
+      supports_priority_output_control: true,
+      tentative_barge_in: false,
+    },
+  } } });
+  await app.settled();
+  const playedWhilePaused = node.processor.playedSamples;
+  assert.ok(node.render(256).every((sample) => sample === 0));
+  assert.equal(node.processor.paused, true);
+  assert.equal(node.processor.playedSamples, playedWhilePaused);
+  assert.equal(node.processor.queuedSamples, held.length);
+  assert.equal(node.processor.target, adaptedTarget);
+  assert.equal(node.processor.sinceUnderrun, adaptationClock);
+  assert.equal(node.messages.filter((message) => message.type === "reset").length, resetCount);
+  assert.equal(node.messages.filter((message) => message.type === "config").length, configCount);
+
+  socket.receive({ type: "sglang.output.resume", response_id: "reply" });
+  app.advance(3);
+  await app.settled();
+  assert.deepEqual(node.render(held.length), held);
+  app.advance(3);
+  socket.receive({ type: "sglang.output.stop", response_id: "reply" });
+  app.advance(2);
+  await app.settled();
+  socket.receive({ type: "response.done", response: { id: "reply", status: "cancelled" } });
+  await app.settled();
+
+  assert.deepEqual(
+    node.messages
+      .filter((message) => ["open", "push", "pause", "resume", "stop"].includes(message.type))
+      .map((message) => message.type),
+    ["open", "push", "pause", "push", "resume", "stop"],
+  );
+  assert.equal(socket.sent.filter((event) => event.type === "response.cancel").length, 0);
+  const received = app.session.trace.filter((row) => row.event.type === "playback.control.received");
+  assert.deepEqual(received.map((row) => row.event.received_time_ms), [12352, 12354, 12360]);
+  assert.deepEqual(received.map((row) => row.event.forwarded_time_ms), [12354, 12357, 12362]);
+  const receivedIds = received.map((row) => row.event.control_id);
+  assert.ok(receivedIds.every((id) => typeof id === "string" && id.length > 0));
+  assert.equal(new Set(receivedIds).size, receivedIds.length);
+  const applied = app.session.trace.filter((row) => row.event.type === "playback.control.applied");
+  assert.deepEqual(applied.map((row) => row.event.command), ["pause", "resume", "stop"]);
+  assert.ok(applied.every((row) => row.event.accepted === true));
+  assert.deepEqual(applied.map((row) => row.event.control_id), receivedIds);
+  assert.deepEqual(applied.map((row) => row.event.acknowledged_time_ms), [12354, 12357, 12362]);
+  assert.ok(applied.every((row) => Number.isInteger(row.event.worklet_frame) && Number.isFinite(row.event.worklet_time_s)));
+});
+
+// Legacy playback keeps its cross-response mute; controlled playback stops only the named local owner.
+test("Stop preserves legacy muting and uses response-scoped local stop when playback is controlled", async () => {
   const speech = Buffer.alloc(48000, 32).toString("base64");
   const quiet = Buffer.alloc(48000, 0).toString("base64");
-  for (const [interaction, supportsCancel] of [["turn_based", true], ["native", false]]) {
+  for (const [interaction, supportsCancel, controlled] of [["turn_based", true, false], ["native", false, false], ["turn_based", true, true]]) {
     const elements = new Map();
-    const app = createApp({ elements, microphone: true });
+    const app = createApp({ elements, microphone: true, pageConfig: { DEMO_TENTATIVE_PLAYBACK: controlled } });
     await app.connect();
     const socket = app.sockets.at(-1);
-    socket.open();
-    socket.receive({ type: "session.updated", session: { sglang: { granted: { interaction, native_unit_ms: 1000, input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, supports_cancel: supportsCancel } } } });
+    socket.open(controlled ? CONTROLLED_SUPPORT : {});
+    grant(socket, 1000, 24000, interaction, {
+      ...(controlled ? { priority_output_control: true } : {}),
+      granted: {
+        supports_cancel: supportsCancel,
+        ...(controlled ? { supports_priority_output_control: true, tentative_barge_in: true } : {}),
+      },
+    });
     await app.settled();
-    // The microphone starts after the grant, outside the event chain.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await app.captureReady;
     const capture = app.nodes.find((node) => node.name === "capture-processor");
     const playback = app.nodes[0];
     const button = elements.get("interruptBtn");
     const cancels = () => socket.sent.filter((event) => event.type === "response.cancel").length;
     const pushes = () => playback.messages.filter((message) => message.type === "push").length;
+    const localStops = () => playback.messages.filter((message) => message.type === "stop");
+    const localClears = () => playback.messages.filter((message) => message.type === "clear");
     const line = () => app.run("mood(0, 0, performance.now()).line");
     const microphone = (rms) => capture.port.onmessage({ data: { type: "frame", frame: new Int16Array(1280).buffer, rms } });
     assert.equal(button.title, supportsCancel ? "Stop the current answer" : "Mute the current answer here (the model keeps talking)");
@@ -426,14 +744,41 @@ test("the stop button cancels only where granted, mutes every response id until 
     socket.receive({ type: "response.output_audio.delta", response_id: "first", delta: speech });
     await app.settled();
     assert.equal(pushes(), 1);
+    if (controlled) assert.ok(playback.render(512).some((sample) => sample !== 0));
     app.advance(100);
     button.listeners.click();
     button.listeners.click();
     assert.equal(cancels(), supportsCancel ? 1 : 0);
+    assert.equal(localStops().length > 0, controlled);
+    assert.equal(localClears().length > 0, !controlled);
     assert.equal(line(), supportsCancel ? "Stopping…" : "Muted until you speak");
+    if (controlled) {
+      assert.ok(playback.render(512).every((sample) => sample === 0));
+      socket.receive({ type: "response.output_audio.delta", response_id: "first", delta: speech });
+      await app.settled();
+      assert.equal(playback.processor.queuedSamples, 0);
+      assert.ok(playback.render(512).every((sample) => sample === 0));
+      const messageCount = playback.messages.length;
+      socket.receive({ type: "response.done", response: { id: "old", status: "cancelled" } });
+      await app.settled();
+      assert.equal(app.session.responseOpen, true);
+      assert.equal(app.session.responseId, "first");
+      assert.equal(app.session.stopPending, true);
+      assert.equal(line(), "Stopping…");
+      assert.equal(playback.messages.length, messageCount);
+      assert.equal(cancels(), 1);
+    }
     socket.receive({ type: "response.done", response: { id: "first", status: supportsCancel ? "cancelled" : "completed" } });
     await app.settled();
     assert.equal(line(), supportsCancel ? "Stopped" : "Muted until you speak");
+    if (controlled) {
+      assert.equal(app.session.responseOpen, false);
+      assert.equal(app.session.stopPending, false);
+      const received = app.session.trace.filter((row) => row.event.type === "playback.control.received");
+      const applied = app.session.trace.filter((row) => row.event.type === "playback.control.applied");
+      assert.equal(applied.length, localStops().length);
+      assert.equal(new Set(received.map((row) => row.event.control_id)).size, localStops().length);
+    }
 
     // The model goes on under a new response id while the microphone carries only silence: nothing is played.
     app.advance(1200);
@@ -443,6 +788,13 @@ test("the stop button cancels only where granted, mutes every response id until 
     socket.receive({ type: "response.output_audio.delta", response_id: "continued", delta: quiet });
     socket.receive({ type: "response.output_audio.delta", response_id: "continued", delta: speech });
     await app.settled();
+    if (controlled) {
+      socket.receive({ type: "response.done", response: { id: "continued", status: "completed" } });
+      await app.settled();
+      assert.ok(playback.render(2048).some((sample) => sample !== 0));
+      await socket.close();
+      continue;
+    }
     assert.equal(pushes(), 1);
     app.advance(2000);
     assert.equal(line(), "Muted until you speak");

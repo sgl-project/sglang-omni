@@ -178,7 +178,15 @@ class SessionRuntime:
         self.admission_deadline_seconds = (
             time.monotonic() + self.limits.session_update_timeout_s
         )
-        self.notify(Created(self.session_id, self.model, "realtime"))
+        self.notify(
+            Created(
+                self.session_id,
+                self.model,
+                "realtime",
+                self.capabilities.supports_priority_output_control,
+                self.capabilities.supports_tentative_barge_in,
+            )
+        )
         self.watchdog_task = asyncio.create_task(self.watch_activity())
 
     def expire_admission_if_due(self) -> bool:
@@ -292,9 +300,20 @@ class SessionRuntime:
                 self.state = "OPEN"
                 self.mark_activity()
                 self.pump_task = asyncio.create_task(self.pump())
+                effective_tentative_barge_in = adapter.tentative_barge_in_enabled
+                if "tentative_barge_in" in candidate.get("sglang", {}):
+                    candidate["sglang"][
+                        "tentative_barge_in"
+                    ] = effective_tentative_barge_in
+                else:
+                    pass
+                granted["tentative_barge_in"] = effective_tentative_barge_in
             else:
                 assert self.adapter is not None
                 await self.adapter.update_at_input(candidate, self.accepted_samples)
+                granted["tentative_barge_in"] = self.granted.get(
+                    "tentative_barge_in", False
+                )
                 self.mark_activity()
             self.config, self.granted = candidate, granted
             public_config = {

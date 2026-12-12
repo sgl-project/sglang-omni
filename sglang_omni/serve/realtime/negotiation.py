@@ -35,7 +35,10 @@ def admission_fields(
     """Fields fixed once the session is OPEN; everything else may be hot-updated."""
     admission_config = copy.deepcopy(config)
     admission_config.pop("output_modalities", None)
-    admission_config.get("audio", {}).get("input", {}).pop("turn_detection", None)
+    if not admission_config.get("sglang", {}).get("tentative_barge_in", False):
+        admission_config.get("audio", {}).get("input", {}).pop("turn_detection", None)
+    else:
+        pass
     admission_config.pop("tools", None)
     admission_config.pop("tool_choice", None)
     if capabilities.supports_instruction_updates:
@@ -122,6 +125,24 @@ class SessionNegotiation:
         else:
             pass
         self.validate_extension(candidate)
+        extension = candidate.get("sglang", {})
+        if extension.get("tentative_barge_in", False):
+            if not extension.get("priority_output_control", False):
+                raise ProtocolError(
+                    "invalid_request",
+                    "tentative barge-in requires priority output control",
+                    "session.sglang.tentative_barge_in",
+                )
+            elif "audio" not in granted_modalities:
+                raise ProtocolError(
+                    "invalid_request",
+                    "tentative barge-in requires granted audio output",
+                    "session.sglang.tentative_barge_in",
+                )
+            else:
+                pass
+        else:
+            pass
         return self.grant(candidate, requested_modalities, granted_modalities)
 
     def validate_audio(self, candidate: SessionConfiguration) -> None:
@@ -202,6 +223,17 @@ class SessionNegotiation:
                 "not_applicable",
                 "priority output control is unavailable",
                 "session.sglang.priority_output_control",
+            )
+        else:
+            pass
+        if (
+            extension.get("tentative_barge_in", False)
+            and not self.capabilities.supports_tentative_barge_in
+        ):
+            raise ProtocolError(
+                "not_applicable",
+                "tentative barge-in is unavailable",
+                "session.sglang.tentative_barge_in",
             )
         else:
             pass

@@ -304,6 +304,14 @@ class CoordinatorSessions:
         else:
             graph.output_control_sink = sink
 
+    def tentative_barge_in_enabled(self, session_identity: SessionIdentity) -> bool:
+        graph = self.graphs.get(session_identity.id)
+        return bool(
+            graph is not None
+            and graph.session_identity == session_identity
+            and graph.tentative_barge_in_policy is not None
+        )
+
     def observe_graph_output(
         self,
         graph: SessionGraphRuntime,

@@ -195,6 +195,9 @@ class Client:
     ) -> None:
         self.coordinator.set_output_control_sink(session_identity, sink)
 
+    def tentative_barge_in_enabled(self, session_identity: SessionIdentity) -> bool:
+        return self.coordinator.tentative_barge_in_enabled(session_identity)
+
     async def close_session(self, session_identity: SessionIdentity) -> None:
         await self.coordinator.close_session(session_identity)
 

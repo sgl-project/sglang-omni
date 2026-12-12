@@ -139,6 +139,7 @@ class Capabilities:
     supports_priority_output_control: bool = False
     input_channels: tuple[int, ...] = (1,)
     output_channels: tuple[int, ...] = (1,)
+    supports_tentative_barge_in: bool = False
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -215,6 +216,7 @@ class Capabilities:
             supports_cancel=self.supports_cancel,
             supports_resume=False,
             supports_priority_output_control=self.supports_priority_output_control,
+            supports_tentative_barge_in=self.supports_tentative_barge_in,
             partial_style=self.partial_style,
             pressure_policy="reject",
             strict_order=True,
@@ -301,6 +303,8 @@ PlaybackControlSink = Callable[[PlaybackControl], None]
 
 class InteractionAdapter:
     """Adapters override what they support; the runtime never probes for methods."""
+
+    tentative_barge_in_enabled: bool = False
 
     def set_limits(self, limits: RuntimeLimits) -> None:
         pass

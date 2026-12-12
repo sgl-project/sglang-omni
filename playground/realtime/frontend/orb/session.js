@@ -45,17 +45,19 @@ export class DuplexSession {
   // transport(event) sends one JSON-serialisable client event; now() returns ms.
   // extension is sent as session.sglang (sampling, reference_audio, max_slice_nums, ...);
   // turnDetection as session.audio.input.turn_detection.
-  constructor({ transport, now, outputModalities = ["audio"], instructions = "", extension = null, turnDetection = null, listeners = {} }) {
+  constructor({ transport, now, outputModalities = ["audio"], instructions = "", extension = null, turnDetection = undefined, tentativePlayback = false, listeners = {} }) {
     this.transport = transport;
     this.now = now;
     this.outputModalities = outputModalities;
     this.instructions = instructions;
     this.extension = extension;
     this.turnDetection = turnDetection;
+    this.tentativePlayback = tentativePlayback;
     this.listeners = listeners;
     this.state = "connecting";
     this.sessionId = null;
     this.granted = null;
+    this.controlledPlayback = false;
     this.eventSequence = 0;
     this.trace = [];
     this.packets = [];
@@ -250,7 +252,7 @@ export class DuplexSession {
     if (["closing", "closed"].includes(this.state)) return;
     this.send("session.close");
     this.state = "closing";
-    this.emit("state", this.state);
+    return this.emit("state", this.state);
   }
 
   // Everything this session sent and received, audio included, for replaying a report offline.
@@ -272,7 +274,7 @@ export class DuplexSession {
     return found;
   }
 
-  async handle(event) {
+  async handle(event, receivedAtMs = this.now()) {
     this.record("receive", event);
     const extension = event.sglang || {};
     switch (event.type) {
@@ -281,13 +283,29 @@ export class DuplexSession {
         this.state = "negotiating";
         const session = { output_modalities: this.outputModalities };
         if (this.instructions) session.instructions = this.instructions;
-        if (this.turnDetection) session.audio = { input: { turn_detection: this.turnDetection } };
-        if (this.extension && Object.keys(this.extension).length) session.sglang = this.extension;
+        if (this.turnDetection !== undefined) session.audio = { input: { turn_detection: this.turnDetection } };
+        const extension = { ...(this.extension || {}) };
+        const sglang = (event.session && event.session.sglang) || {};
+        if (
+          this.tentativePlayback &&
+          this.outputModalities.includes("audio") &&
+          this.turnDetection !== null &&
+          sglang.supports_priority_output_control === true &&
+          sglang.supports_tentative_barge_in === true
+        ) {
+          extension.priority_output_control = true;
+          extension.tentative_barge_in = true;
+        }
+        if (Object.keys(extension).length) session.sglang = extension;
         this.send("session.update", { session });
         break;
       }
       case "session.updated": {
-        this.granted = event.session.sglang.granted;
+        const sessionExtension = event.session.sglang || {};
+        this.granted = sessionExtension.granted;
+        this.controlledPlayback =
+          this.granted.supports_priority_output_control === true &&
+          sessionExtension.priority_output_control === true;
         for (const rejection of this.granted.rejections || []) {
           this.emit("warning", `setting ${rejection.field} not applied: ${rejection.reason}`);
         }
@@ -353,13 +371,34 @@ export class DuplexSession {
         this.emit("text", event.delta || "");
         break;
       case "response.done": {
+        const responseId = event.response && event.response.id;
         const status = event.response && event.response.status;
+        if (this.controlledPlayback && responseId !== this.responseId) break;
         const stopConfirmed = this.stopPending && status === "cancelled";
         this.stopPending = false;
         this.responseOpen = false;
         this.responseId = null;
         if (this.transcript && !this.transcript.endsWith("\n")) this.transcript += "\n";
-        this.emit("response", { open: false, id: event.response && event.response.id, status, stopConfirmed });
+        this.emit("response", { open: false, id: responseId, status, stopConfirmed });
+        break;
+      }
+      case "sglang.output.pause":
+      case "sglang.output.resume":
+      case "sglang.output.stop": {
+        const responseId = event.response_id;
+        if (this.controlledPlayback && typeof responseId === "string") {
+          const command = {
+            "sglang.output.pause": "pause",
+            "sglang.output.resume": "resume",
+            "sglang.output.stop": "stop",
+          }[event.type];
+          this.emit("playbackControl", {
+            command,
+            responseId,
+            eventId: event.event_id || null,
+            receivedAtMs,
+          });
+        }
         break;
       }
       case "sglang.output_chunk": {
