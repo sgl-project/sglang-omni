@@ -69,6 +69,21 @@ def session_params(session: SessionConfiguration) -> dict[str, object]:
     return params
 
 
+def check_style_sources(
+    session: SessionConfiguration, params: dict[str, object]
+) -> None:
+    reference_audio = session.get("sglang", {}).get("reference_audio")
+    model_controls = params["sampling"].get("magenta_rt3", {})
+    if reference_audio is not None and "style_tokens" in model_controls:
+        raise ProtocolError(
+            "invalid_request",
+            "set style_tokens or style prompts, not both",
+            "session.sglang.reference_audio",
+        )
+    else:
+        pass
+
+
 class MagentaRT3OutputConverter:
     """The accompaniment of a session is one response, audio only, finished when the input ends."""
 
@@ -131,15 +146,10 @@ class MagentaRT3RealtimeAdapter(CoordinatorAdapter):
             **self.params,
             "output_channels": session["audio"]["output"]["format"].get("channels", 1),
         }
+        check_style_sources(session, self.params)
         reference_audio = session.get("sglang", {}).get("reference_audio")
         if reference_audio is None:
             return OmniRequest(inputs=None, params=request_params)
-        elif "style_tokens" in self.params["sampling"].get("magenta_rt3", {}):
-            raise ProtocolError(
-                "invalid_request",
-                "set style_tokens or style prompts, not both",
-                "session.sglang.reference_audio",
-            )
         else:
             return OmniRequest(
                 inputs=None,
@@ -156,6 +166,7 @@ class MagentaRT3RealtimeAdapter(CoordinatorAdapter):
         """
         assert self.session_identity is not None
         params = session_params(config)
+        check_style_sources(config, params)
         if params != self.params:
             await self.client.control_session(
                 self.session_identity,
