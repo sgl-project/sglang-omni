@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import heapq
 import logging
+import math
 from collections import Counter
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from types import MethodType
 from typing import Literal
@@ -243,6 +244,9 @@ def gib(num_bytes: int) -> float:
     return float(num_bytes) / float(1 << 30)
 
 
+PoolTensorSpecs = dict[str, tuple[tuple[int, ...], torch.dtype]]
+
+
 @dataclass(frozen=True)
 class AcousticPoolMemoryEstimate:
     """Eager acoustic-tail pool byte budget matching allocate_pools shapes."""
@@ -256,10 +260,64 @@ class AcousticPoolMemoryEstimate:
     patch_capacity: int
     nfe: int
     dtype: torch.dtype
+    tensor_specs: PoolTensorSpecs = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     @property
     def bytes_per_slot(self) -> int:
         return self.total_bytes // max(int(self.num_slots), 1)
+
+
+def pool_tensor_specs(
+    *,
+    spec: DotsTtsTailSpec,
+    dit_layers: int,
+    dit_heads: int,
+    dit_head_dim: int,
+    encoder_layers: int,
+    encoder_heads: int,
+    encoder_head_dim: int,
+    encoder_block: int,
+    encoder_conv_channels: int,
+    encoder_conv_padding: int,
+    mods_width: int,
+    dtype: torch.dtype,
+) -> PoolTensorSpecs:
+    """Reserve a padding slot for persistent state, not for batch workspaces."""
+    slots = spec.num_slots
+    state_slots = slots + int(slots > 1)
+    rows = slots * spec.branch_count
+    state_rows = state_slots * spec.branch_count
+    dit_tokens = spec.dit_cache_tokens + spec.unit_len
+    encoder_tokens = spec.patch_capacity * encoder_block
+    dit_shape = (dit_heads, dit_tokens, dit_head_dim)
+    encoder_shape = (encoder_heads, encoder_tokens, encoder_head_dim)
+    tensors: PoolTensorSpecs = {
+        "encoder_conv_tail": (
+            (state_slots, encoder_conv_channels, encoder_conv_padding),
+            dtype,
+        ),
+        "window": ((state_rows, spec.unit_len, spec.fm_hidden_size), dtype),
+        "all_mods": ((spec.nfe, state_rows, mods_width), dtype),
+        "dit_mask": ((rows, 1, 2 * spec.unit_len, dit_tokens), torch.bool),
+        "encoder_mask": ((slots, 1, encoder_block, encoder_tokens), torch.bool),
+    }
+    for suffix in ("k", "v"):
+        tensors[f"dit_{suffix}"] = (
+            (spec.nfe, dit_layers, state_rows, *dit_shape),
+            dtype,
+        )
+        tensors[f"encoder_{suffix}"] = (
+            (encoder_layers, state_slots, *encoder_shape),
+            dtype,
+        )
+        tensors[f"dit_scratch_{suffix}"] = ((dit_layers, rows, *dit_shape), dtype)
+        tensors[f"encoder_scratch_{suffix}"] = (
+            (encoder_layers, slots, *encoder_shape),
+            dtype,
+        )
+    return tensors
 
 
 def estimate_acoustic_pool_bytes(
@@ -278,71 +336,39 @@ def estimate_acoustic_pool_bytes(
     dtype: torch.dtype,
 ) -> AcousticPoolMemoryEstimate:
     """Sum pool tensor bytes; excludes weights, backbone KV, and graph workspace."""
-    elem = dtype_nbytes(dtype)
-    bool_elem = dtype_nbytes(torch.bool)
-    slots = int(spec.num_slots)
-    nfe = int(spec.nfe)
-    dit_tokens = int(spec.dit_cache_tokens) + int(spec.unit_len)
-    dit_query = 2 * int(spec.unit_len)
-    encoder_tokens = int(spec.patch_capacity) * int(encoder_block)
-
-    dit_rows = slots * spec.branch_count
-    dit_kv = (
-        2
-        * nfe
-        * int(dit_layers)
-        * dit_rows
-        * int(dit_heads)
-        * dit_tokens
-        * int(dit_head_dim)
-        * elem
+    tensors = pool_tensor_specs(
+        spec=spec,
+        dit_layers=dit_layers,
+        dit_heads=dit_heads,
+        dit_head_dim=dit_head_dim,
+        encoder_layers=encoder_layers,
+        encoder_heads=encoder_heads,
+        encoder_head_dim=encoder_head_dim,
+        encoder_block=encoder_block,
+        encoder_conv_channels=encoder_conv_channels,
+        encoder_conv_padding=encoder_conv_padding,
+        mods_width=mods_width,
+        dtype=dtype,
     )
-    encoder_kv = (
-        2
-        * int(encoder_layers)
-        * slots
-        * int(encoder_heads)
-        * encoder_tokens
-        * int(encoder_head_dim)
-        * elem
-    )
-    dit_scratch = (
-        2
-        * int(dit_layers)
-        * dit_rows
-        * int(dit_heads)
-        * dit_tokens
-        * int(dit_head_dim)
-        * elem
-    )
-    encoder_scratch = (
-        2
-        * int(encoder_layers)
-        * slots
-        * int(encoder_heads)
-        * encoder_tokens
-        * int(encoder_head_dim)
-        * elem
-    )
-    dit_mask = dit_rows * 1 * dit_query * dit_tokens * bool_elem
-    encoder_mask = slots * 1 * int(encoder_block) * encoder_tokens * bool_elem
-    window = dit_rows * spec.unit_len * int(spec.fm_hidden_size) * elem
-    all_mods = nfe * dit_rows * int(mods_width) * elem
-    conv_tail = slots * int(encoder_conv_channels) * int(encoder_conv_padding) * elem
-
-    scratch = dit_scratch + encoder_scratch
-    aux = dit_mask + encoder_mask + window + all_mods + conv_tail
-    total = dit_kv + encoder_kv + scratch + aux
+    sizes = {
+        name: math.prod(shape) * dtype_nbytes(tensor_dtype)
+        for name, (shape, tensor_dtype) in tensors.items()
+    }
+    dit_kv = sizes["dit_k"] + sizes["dit_v"]
+    encoder_kv = sizes["encoder_k"] + sizes["encoder_v"]
+    scratch = sum(size for name, size in sizes.items() if "_scratch_" in name)
+    total = sum(sizes.values())
     return AcousticPoolMemoryEstimate(
         dit_kv_bytes=dit_kv,
         encoder_kv_bytes=encoder_kv,
         scratch_bytes=scratch,
-        aux_bytes=aux,
+        aux_bytes=total - dit_kv - encoder_kv - scratch,
         total_bytes=total,
-        num_slots=slots,
-        patch_capacity=int(spec.patch_capacity),
-        nfe=nfe,
+        num_slots=spec.num_slots,
+        patch_capacity=spec.patch_capacity,
+        nfe=spec.nfe,
         dtype=dtype,
+        tensor_specs=tensors,
     )
 
 
@@ -443,7 +469,12 @@ class DotsTtsAcousticTail:
         optimize: bool = False,
         null_hidden_row: torch.Tensor | None = None,
     ) -> None:
+        if spec.mode == "flow_matching" and null_hidden_row is None:
+            raise ValueError("dots.tts flow matching requires null_hidden_row")
+        else:
+            pass
         self.null_hidden_row = null_hidden_row
+        self.scratch_slot_id = spec.num_slots if spec.num_slots > 1 else None
         self.spec = spec
         self.device = device
         self.dtype = dtype
@@ -478,6 +509,8 @@ class DotsTtsAcousticTail:
         if spec.mode == "flow_matching":
             self.times = torch.arange(spec.nfe, device=device, dtype=dtype) / spec.nfe
             self.durations = torch.full_like(self.times, 1.0 / spec.nfe)
+            with torch.no_grad():
+                self.unconditional_mods = self.dit.build_mods(self.times)
         else:
             grid = torch.linspace(0.0, 1.0, spec.nfe + 1, device=device, dtype=dtype)
             self.durations = grid[1:] - grid[:-1]
@@ -488,8 +521,8 @@ class DotsTtsAcousticTail:
         self.encoder_seq_len = [0] * spec.num_slots
         self.generators: list[torch.Generator | None] = [None] * spec.num_slots
         self.free_slots = list(range(spec.num_slots))
-        self.dit_graphs: dict[tuple[int, int, bool], CapturedTailGraph] = {}
-        self.encoder_graphs: dict[tuple[int, int, bool], CapturedTailGraph] = {}
+        self.dit_graphs: dict[tuple[int, int], CapturedTailGraph] = {}
+        self.encoder_graphs: dict[tuple[int, int], CapturedTailGraph] = {}
         self.graph_pool: tuple[int, int] | None = None
         self.capture_stream: torch.cuda.Stream | None = None
         self.graph_replays: Counter[str] = Counter()
@@ -502,23 +535,6 @@ class DotsTtsAcousticTail:
             self.capture_cuda_graphs()
         else:
             pass
-
-    def pool_tensors(self) -> tuple[torch.Tensor, ...]:
-        return (
-            self.dit_k,
-            self.dit_v,
-            self.encoder_k,
-            self.encoder_v,
-            self.encoder_conv_tail,
-            self.window,
-            self.all_mods,
-            self.dit_scratch_k,
-            self.dit_scratch_v,
-            self.dit_mask,
-            self.encoder_scratch_k,
-            self.encoder_scratch_v,
-            self.encoder_mask,
-        )
 
     def pool_memory_estimate(self, mods_width: int) -> AcousticPoolMemoryEstimate:
         return estimate_acoustic_pool_bytes(
@@ -537,11 +553,9 @@ class DotsTtsAcousticTail:
         )
 
     def allocated_pool_bytes(self) -> int:
-        return sum(int(tensor.nbytes) for tensor in self.pool_tensors())
+        return sum(int(tensor.nbytes) for tensor in self.pool_tensors)
 
     def allocate_pools(self, mods_width: int) -> None:
-        # note (guozhihao-224): pools are num_slots x full patch_capacity; log the
-        # formula then fail fast if free VRAM cannot cover pools + headroom.
         spec = self.spec
         estimate = self.pool_memory_estimate(mods_width)
         free_bytes = total_bytes = None
@@ -563,76 +577,13 @@ class DotsTtsAcousticTail:
         )
         validate_acoustic_pool_memory(estimate, device=self.device)
 
-        zeros = partial(torch.zeros, device=self.device, dtype=self.dtype)
-        dit_rows = spec.num_slots * spec.branch_count
-        self.dit_k = zeros(
-            spec.nfe,
-            self.dit_layers,
-            dit_rows,
-            self.dit_heads,
-            spec.dit_cache_tokens + spec.unit_len,
-            self.dit_head_dim,
-        )
-        self.dit_v = torch.zeros_like(self.dit_k)
-        self.encoder_k = zeros(
-            self.encoder_layers,
-            spec.num_slots,
-            self.encoder_heads,
-            spec.patch_capacity * self.encoder_block,
-            self.encoder_head_dim,
-        )
-        self.encoder_v = torch.zeros_like(self.encoder_k)
-        self.encoder_conv_tail = zeros(
-            spec.num_slots,
-            int(self.encoder.ds_proj.in_channels),
-            int(self.encoder.ds_proj.left_padding),
-        )
-        self.window = zeros(dit_rows, spec.unit_len, spec.fm_hidden_size)
-        self.all_mods = zeros(spec.nfe, dit_rows, mods_width)
-
-        dit_query = 2 * spec.unit_len
-        self.dit_scratch_k = zeros(
-            self.dit_layers,
-            dit_rows,
-            self.dit_heads,
-            spec.dit_cache_tokens + spec.unit_len,
-            self.dit_head_dim,
-        )
-        self.dit_scratch_v = torch.zeros_like(self.dit_scratch_k)
-        self.dit_mask = torch.zeros(
-            (dit_rows, 1, dit_query, spec.dit_cache_tokens + spec.unit_len),
-            device=self.device,
-            dtype=torch.bool,
-        )
-        encoder_tokens = spec.patch_capacity * self.encoder_block
-        self.encoder_scratch_k = zeros(
-            self.encoder_layers,
-            spec.num_slots,
-            self.encoder_heads,
-            encoder_tokens,
-            self.encoder_head_dim,
-        )
-        self.encoder_scratch_v = torch.zeros_like(self.encoder_scratch_k)
-        self.encoder_mask = torch.zeros(
-            (
-                spec.num_slots,
-                1,
-                self.encoder_block,
-                encoder_tokens,
-            ),
-            device=self.device,
-            dtype=torch.bool,
-        )
-        pool_tensors = self.pool_tensors()
-        allocated = sum(int(tensor.nbytes) for tensor in pool_tensors)
-        if allocated != estimate.total_bytes:
-            logger.warning(
-                f"dots.tts acoustic pool nbytes mismatch: estimated={estimate.total_bytes} allocated={allocated}"
-            )
-        else:
-            pass
+        self.pool_tensors: list[torch.Tensor] = []
+        for name, (shape, dtype) in estimate.tensor_specs.items():
+            tensor = torch.zeros(shape, device=self.device, dtype=dtype)
+            setattr(self, name, tensor)
+            self.pool_tensors.append(tensor)
         logger.info(
-            f"dots.tts acoustic pools allocated: {gib(allocated):.2f} GiB across {len(pool_tensors)} tensors "
+            f"dots.tts acoustic pools allocated: {gib(self.allocated_pool_bytes()):.2f} GiB across {len(self.pool_tensors)} tensors "
             f"(slots={spec.num_slots} patch_capacity={spec.patch_capacity})"
         )
 
@@ -726,9 +677,12 @@ class DotsTtsAcousticTail:
                 self.times, duration=self.durations, g_cond=speaker_conditioning
             )
         else:
-            conditional = self.dit.build_mods(self.times, g_cond=speaker_conditioning)
-            unconditional = self.dit.build_mods(self.times)
-            return torch.stack((conditional, unconditional), dim=1)
+            conditional = (
+                self.unconditional_mods
+                if speaker_conditioning is None
+                else self.dit.build_mods(self.times, g_cond=speaker_conditioning)
+            )
+            return torch.stack((conditional, self.unconditional_mods), dim=1)
 
     def expand_solver_branches(self, projected: torch.Tensor) -> torch.Tensor:
         if self.spec.mode == "flow_matching":
@@ -807,7 +761,6 @@ class DotsTtsAcousticTail:
         branch_rows = self.branch_indices([slot])
         history = fm_rows.unsqueeze(0)
         if spec.mode == "flow_matching":
-            assert self.null_hidden_row is not None
             unconditional = fm_rows.clone()
             unconditional[:: spec.unit_len] = self.null_hidden_row
             history = torch.stack((fm_rows, unconditional))
@@ -868,7 +821,6 @@ class DotsTtsAcousticTail:
         slots: list[int],
         *,
         fm_hidden_rows: torch.Tensor,
-        noise_patches: torch.Tensor | None = None,
         guidance_scales: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Sample normalized patches and advance each slot's flow history."""
@@ -881,42 +833,23 @@ class DotsTtsAcousticTail:
             raise RuntimeError("dots.tts flow history exceeded patch capacity")
         else:
             pass
-        noise = (
-            self.sample_noise(slots)
-            if noise_patches is None
-            else noise_patches.to(device=self.device, dtype=self.dtype)
+        rows = len(slots)
+        noise = self.sample_noise(slots)
+        start_slot = contiguous_slot_start(slots)
+        graph = self.select_graph(
+            spec.mode, self.dit_graphs, rows, capacity, start_slot
         )
-        slot_index = self.branch_indices(slots)
-        persistent_index = torch.tensor(
-            persistent, device=self.device, dtype=torch.long
-        )
+        input_slots, starts = self.pad_graph_rows(graph, slots, persistent)
+        persistent_index = torch.tensor(starts, device=self.device, dtype=torch.long)
         if spec.mode == "flow_matching":
             assert guidance_scales is not None
             guidance_scales = guidance_scales.to(noise)
             persistent_index = persistent_index.repeat_interleave(spec.branch_count)
         else:
             pass
-        start_slot = contiguous_slot_start(slots)
-        reorder = (
-            start_slot is None
-            and spec.mode == "meanflow"
-            and len(slots) == spec.num_slots
-            and sorted(slots) == list(range(spec.num_slots))
-        )
-        if reorder:
-            start_slot = 0
-            order = torch.argsort(slot_index)
-            persistent_index = persistent_index.index_select(0, order)
-            fm_hidden_rows = fm_hidden_rows.index_select(0, order)
-            noise = noise.index_select(0, order)
-        else:
-            pass
-        graph = self.select_graph(
-            spec.mode, self.dit_graphs, len(slots), capacity, start_slot
-        )
         if graph is None:
             latent = self.sample_patches_core(
-                slot_index,
+                self.branch_indices(slots),
                 persistent_index,
                 capacity,
                 fm_hidden_rows,
@@ -926,29 +859,25 @@ class DotsTtsAcousticTail:
                 aligned=min(persistent) == capacity,
             )
         else:
-            if start_slot != 0:
-                graph.inputs["slots"].copy_(slot_index)
+            if self.spec.num_slots > 1:
+                graph.inputs["slots"].copy_(self.branch_indices(input_slots))
             else:
                 pass
             graph.inputs["starts"].copy_(persistent_index)
-            graph.inputs["hidden"].copy_(fm_hidden_rows)
-            graph.inputs["noise"].copy_(noise)
+            graph.inputs["hidden"][:rows].copy_(fm_hidden_rows)
+            graph.inputs["noise"][:rows].copy_(noise)
             if "guidance_scales" in graph.inputs:
                 assert guidance_scales is not None
-                graph.inputs["guidance_scales"].copy_(guidance_scales)
+                graph.inputs["guidance_scales"][:rows].copy_(guidance_scales)
             else:
                 pass
             graph.graph.replay()
-            latent = graph.output.clone()
+            latent = graph.output[:rows].clone()
             self.graph_replays[spec.mode] += 1
             if self.graph_replays[spec.mode] == 1:
                 logger.info(f"dots.tts batched {spec.mode} CUDA graph replay is active")
             else:
                 pass
-        if reorder:
-            latent = latent.index_select(0, slot_index)
-        else:
-            pass
         for slot in slots:
             self.fm_sequence_lengths[slot] += spec.unit_len
         return latent
@@ -970,7 +899,8 @@ class DotsTtsAcousticTail:
         unit = spec.unit_len
         query_len = 2 * unit
         if spec.mode == "flow_matching":
-            assert self.null_hidden_row is not None
+            assert guidance_scales is not None
+            scale = guidance_scales.reshape(-1, 1, 1)
             fm_hidden_rows = torch.stack(
                 (fm_hidden_rows, self.null_hidden_row.expand_as(fm_hidden_rows)), dim=1
             ).flatten(0, 1)
@@ -1050,9 +980,7 @@ class DotsTtsAcousticTail:
                     value[:, latent_slice], final_mods
                 )
                 if spec.mode == "flow_matching":
-                    assert guidance_scales is not None
                     conditional, unconditional = velocity[0::2], velocity[1::2]
-                    scale = guidance_scales.to(velocity).reshape(-1, 1, 1)
                     velocity = conditional + scale * (conditional - unconditional)
                 else:
                     pass
@@ -1112,7 +1040,6 @@ class DotsTtsAcousticTail:
     def encode_feedback(
         self, slots: list[int], latent_patches: torch.Tensor
     ) -> torch.Tensor:
-        slot_index = torch.tensor(slots, device=self.device, dtype=torch.long)
         rows = len(slots)
         block = self.encoder_block
         starts = [self.encoder_seq_len[slot] for slot in slots]
@@ -1121,14 +1048,15 @@ class DotsTtsAcousticTail:
             raise RuntimeError("dots.tts patch-encoder cache overflow")
         else:
             pass
-        start_index = torch.tensor(starts, device=self.device, dtype=torch.long)
         start_slot = contiguous_slot_start(slots)
         graph = self.select_graph(
             "semantic_encoder", self.encoder_graphs, rows, capacity, start_slot
         )
+        input_slots, starts = self.pad_graph_rows(graph, slots, starts)
+        start_index = torch.tensor(starts, device=self.device, dtype=torch.long)
         if graph is None:
             embeddings = self.encode_feedback_core(
-                slot_index,
+                torch.tensor(slots, device=self.device, dtype=torch.long),
                 start_index,
                 capacity,
                 latent_patches,
@@ -1136,14 +1064,16 @@ class DotsTtsAcousticTail:
                 aligned=min(starts) == capacity,
             )
         else:
-            if start_slot != 0:
-                graph.inputs["slots"].copy_(slot_index)
+            if self.spec.num_slots > 1:
+                graph.inputs["slots"].copy_(
+                    torch.tensor(input_slots, device=self.device, dtype=torch.long)
+                )
             else:
                 pass
             graph.inputs["starts"].copy_(start_index)
-            graph.inputs["latent"].copy_(latent_patches)
+            graph.inputs["latent"][:rows].copy_(latent_patches)
             graph.graph.replay()
-            embeddings = graph.output.clone()
+            embeddings = graph.output[:rows].clone()
             self.graph_replays["semantic_encoder"] += 1
             if self.graph_replays["semantic_encoder"] == 1:
                 logger.info(
@@ -1221,23 +1151,26 @@ class DotsTtsAcousticTail:
             self.encoder_conv_tail[active].copy_(conv_tail)
         return embeddings.reshape(rows, -1)
 
+    def pad_graph_rows(
+        self, graph: CapturedTailGraph | None, slots: list[int], starts: list[int]
+    ) -> tuple[list[int], list[int]]:
+        if graph is None or graph.output.size(0) == len(slots):
+            return slots, starts
+        else:
+            assert self.scratch_slot_id is not None
+            padding = graph.output.size(0) - len(slots)
+            return slots + [self.scratch_slot_id] * padding, starts + [0] * padding
+
     def select_graph(
         self,
         stage: str,
-        graphs: dict[tuple[int, int, bool], CapturedTailGraph],
+        graphs: dict[tuple[int, int], CapturedTailGraph],
         rows: int,
         capacity: int,
         start_slot: int | None,
     ) -> CapturedTailGraph | None:
-        direct = start_slot == 0
         bucket = min(
-            (
-                bucket_capacity
-                for batch_size, bucket_capacity, uses_view in graphs
-                if batch_size == rows
-                and bucket_capacity >= capacity
-                and uses_view == direct
-            ),
+            (key for key in graphs if key[0] >= rows and key[1] >= capacity),
             default=None,
         )
         shape = (stage, rows, capacity)
@@ -1246,7 +1179,7 @@ class DotsTtsAcousticTail:
             self.misses_by_shape[shape] += 1
         else:
             pass
-        if direct or (bucket is None and start_slot is not None):
+        if self.spec.num_slots == 1 or (bucket is None and start_slot is not None):
             self.direct_by_shape[shape] += 1
             if stage == self.spec.mode:
                 self.dit_contiguous_view_steps += self.spec.nfe
@@ -1254,7 +1187,7 @@ class DotsTtsAcousticTail:
                 pass
         else:
             pass
-        return None if bucket is None else graphs[(rows, bucket, direct)]
+        return None if bucket is None else graphs[bucket]
 
     @torch.no_grad()
     def capture_cuda_graphs(self) -> None:
@@ -1277,22 +1210,19 @@ class DotsTtsAcousticTail:
         self.graph_pool = torch.cuda.graph_pool_handle()
         with torch.cuda.stream(self.capture_stream):
             for batch_size in reversed(batch_buckets):
-                for direct in (True,) if self.spec.num_slots == 1 else (True, False):
-                    for patches in reversed(context_buckets):
-                        self.capture_graph(
-                            self.dit_graphs,
-                            batch_size,
-                            patches * self.spec.unit_len,
-                            kind="dit",
-                            direct=direct,
-                        )
-                        self.capture_graph(
-                            self.encoder_graphs,
-                            batch_size,
-                            patches * self.encoder_block,
-                            kind="semantic_encoder",
-                            direct=direct,
-                        )
+                for patches in reversed(context_buckets):
+                    self.capture_graph(
+                        self.dit_graphs,
+                        batch_size,
+                        patches * self.spec.unit_len,
+                        kind="dit",
+                    )
+                    self.capture_graph(
+                        self.encoder_graphs,
+                        batch_size,
+                        patches * self.encoder_block,
+                        kind="semantic_encoder",
+                    )
         current_stream.wait_stream(self.capture_stream)
         torch.cuda.synchronize(self.device)
         logger.info(
@@ -1303,24 +1233,14 @@ class DotsTtsAcousticTail:
 
     def capture_graph(
         self,
-        destination: dict[tuple[int, int, bool], CapturedTailGraph],
+        destination: dict[tuple[int, int], CapturedTailGraph],
         batch_size: int,
         capacity: int,
         *,
         kind: Literal["dit", "semantic_encoder"],
-        direct: bool,
     ) -> None:
-        # Full-pool MeanFlow reorders DiT rows, but not encoder rows, into slot order.
-        if (
-            kind == "dit"
-            and not direct
-            and self.spec.mode == "meanflow"
-            and batch_size == self.spec.num_slots
-        ):
-            return
-        else:
-            pass
-        key = (batch_size, capacity, direct)
+        direct = self.spec.num_slots == 1
+        key = (batch_size, capacity)
         slots = (
             self.branch_indices(list(range(batch_size)))
             if kind == "dit"
