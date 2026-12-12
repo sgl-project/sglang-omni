@@ -414,9 +414,10 @@ public final class VoiceSession: ObservableObject {
             language = feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
         }
         let engine = env.speech(settings, env.keys)
+        let prepared = await cleanForSpeech(recording)
         let text: String
         do {
-            text = try await engine.transcribe(SpeechInput(recording: recording, language: language, terms: settings.activeTerms))
+            text = try await engine.transcribe(SpeechInput(recording: prepared, language: language, terms: settings.activeTerms))
         } catch {
             finish(problem: Self.problem(speech: error))
             return
@@ -425,6 +426,26 @@ public final class VoiceSession: ObservableObject {
         speech = text
         state = .composing
         await compose(speech: text, settings: settings)
+    }
+
+    /// Applies the shared Go adaptive audio front-end (95 Hz high-pass + quiet/whisper
+    /// soft gain + limiter) before ASR without altering the raw archived take on disk.
+    private func cleanForSpeech(_ recording: Recording) async -> Recording {
+        guard !recording.samples.isEmpty else { return recording }
+        let pcm = WAV.encodePCM16(recording.samples[...])
+        do {
+            let res = try await env.core.cleanAudio(AudioCleanRequest(
+                pcmBase64: pcm.base64EncodedString(),
+                sampleRate: Recording.sampleRate
+            ))
+            guard let outData = Data(base64Encoded: res.pcmBase64), !outData.isEmpty else {
+                return recording
+            }
+            let samples = WAV.decodePCM16(outData)
+            return samples.isEmpty ? recording : Recording(samples: samples)
+        } catch {
+            return recording
+        }
     }
 
     private func compose(speech text: String, settings: AppSettings) async {

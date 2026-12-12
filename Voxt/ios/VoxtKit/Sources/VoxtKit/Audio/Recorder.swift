@@ -155,8 +155,23 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
         #else
         options.insert(.allowBluetooth)
         #endif
-        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: options)
-        try AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
+        let session = AVAudioSession.sharedInstance()
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            var hqOptions = options
+            hqOptions.insert(.bluetoothHighQualityRecording)
+            do {
+                try session.setCategory(.playAndRecord, mode: .default, options: hqOptions)
+            } catch {
+                try session.setCategory(.playAndRecord, mode: .default, options: options)
+            }
+        } else {
+            try session.setCategory(.playAndRecord, mode: .default, options: options)
+        }
+        #else
+        try session.setCategory(.playAndRecord, mode: .default, options: options)
+        #endif
+        try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         #endif
     }
 
@@ -268,6 +283,57 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         case rearmRecording
         case interruptRecording
         case rearmHeld
+    }
+
+    /// Describes a candidate built-in microphone capsule and its supported polar patterns.
+    struct BuiltInMicCandidate: Equatable, Sendable {
+        enum Orientation: Int, Equatable, Sendable {
+            case bottom = 0
+            case front = 1
+            case back = 2
+            case other = 3
+        }
+
+        enum PolarPattern: Int, Equatable, Sendable {
+            case cardioid = 0
+            case subcardioid = 1
+            case omnidirectional = 2
+            case other = 3
+        }
+
+        var id: Int
+        var orientation: Orientation
+        var supportedPatterns: [PolarPattern]
+    }
+
+    struct BuiltInMicChoice: Equatable, Sendable {
+        var id: Int
+        var pattern: BuiltInMicCandidate.PolarPattern
+    }
+
+    /// Picks the best directional built-in microphone capsule and polar pattern
+    /// for automatic close-talk whisper and off-axis noise rejection: prefers
+    /// `.bottom` (closest to mouth) then `.front`, and `.cardioid` then `.subcardioid`.
+    /// Returns `nil` when no directional polar pattern is supported.
+    static func preferredBuiltInMicChoice(from candidates: [BuiltInMicCandidate]) -> BuiltInMicChoice? {
+        let directional = candidates.compactMap { candidate -> (BuiltInMicCandidate, BuiltInMicCandidate.PolarPattern)? in
+            if candidate.supportedPatterns.contains(.cardioid) {
+                return (candidate, .cardioid)
+            }
+            if candidate.supportedPatterns.contains(.subcardioid) {
+                return (candidate, .subcardioid)
+            }
+            return nil
+        }
+        guard !directional.isEmpty else { return nil }
+        let sorted = directional.sorted { lhs, rhs in
+            if lhs.0.orientation.rawValue != rhs.0.orientation.rawValue {
+                return lhs.0.orientation.rawValue < rhs.0.orientation.rawValue
+            }
+            return lhs.1.rawValue < rhs.1.rawValue
+        }
+        guard let best = sorted.first else { return nil }
+        return BuiltInMicChoice(id: best.0.id, pattern: best.1)
     }
 
     private let session: AudioSessionDriver
@@ -407,6 +473,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         try setCategory(mixing: mixing)
         try session.setActive(true)
         sessionActive = true
+        configurePreferredBuiltInMic()
         installObservers()
         try startEngine()
     }
@@ -414,6 +481,45 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     private func setCategory(mixing: Bool) throws {
         try session.configure(mixWithOthers: mixing)
         self.mixing = mixing
+    }
+
+    /// Automatically selects a directional built-in microphone capsule (cardioid /
+    /// subcardioid on the bottom or front mic) when using the iPhone's built-in
+    /// microphone, rejecting off-axis ambient noise in hardware before DSP.
+    private func configurePreferredBuiltInMic() {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        guard let currentPort = session.currentRoute.inputs.first, currentPort.portType == .builtInMic,
+              let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }),
+              let sources = builtIn.dataSources, !sources.isEmpty else {
+            return
+        }
+        let candidates: [BuiltInMicCandidate] = sources.enumerated().map { idx, source in
+            let orientation: BuiltInMicCandidate.Orientation = switch source.orientation {
+            case .bottom: .bottom
+            case .front: .front
+            case .back: .back
+            default: .other
+            }
+            let patterns: [BuiltInMicCandidate.PolarPattern] = (source.supportedPolarPatterns ?? []).map { pattern in
+                switch pattern {
+                case .cardioid: .cardioid
+                case .subcardioid: .subcardioid
+                case .omnidirectional: .omnidirectional
+                default: .other
+                }
+            }
+            return BuiltInMicCandidate(id: idx, orientation: orientation, supportedPatterns: patterns)
+        }
+        guard let choice = Self.preferredBuiltInMicChoice(from: candidates),
+              sources.indices.contains(choice.id) else {
+            return
+        }
+        let chosen = sources[choice.id]
+        let avPattern: AVAudioSession.PolarPattern = choice.pattern == .cardioid ? .cardioid : .subcardioid
+        try? chosen.setPreferredPolarPattern(avPattern)
+        try? builtIn.setPreferredDataSource(chosen)
+        #endif
     }
 
     /// On the queue: installs the hardware tap and starts the engine.

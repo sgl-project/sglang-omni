@@ -38,6 +38,13 @@ public protocol CoreService: Sendable {
     func presets() async throws -> [Preset]
     func speechPresets() async throws -> [SpeechPreset]
     func languages() async throws -> [Language]
+    func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult
+}
+
+public extension CoreService {
+    func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult {
+        AudioCleanResult(pcmBase64: request.pcmBase64)
+    }
 }
 
 /// The Go core over its C ABI. A call runs on a background queue (the C
@@ -73,6 +80,10 @@ public struct VoxtCore: CoreService {
 
     public func languages() async throws -> [Language] {
         try await call("languages", Empty())
+    }
+
+    public func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult {
+        try await call("audio.clean", request)
     }
 
     struct Empty: Encodable {}

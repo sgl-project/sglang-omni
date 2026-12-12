@@ -220,3 +220,57 @@ public struct Language: Codable, Equatable, Hashable, Identifiable, Sendable {
 public struct TestResult: Codable, Equatable, Sendable {
     public var latencyMillis: Int
 }
+
+/// Request to run the shared Go noise-floor-adaptive audio front-end over 16 kHz mono PCM16.
+public struct AudioCleanRequest: Codable, Equatable, Sendable {
+    public var pcmBase64: String
+    public var sampleRate: Int?
+
+    public init(pcmBase64: String, sampleRate: Int? = Recording.sampleRate) {
+        self.pcmBase64 = pcmBase64
+        self.sampleRate = sampleRate
+    }
+}
+
+/// Acoustic metrics reported by the shared Go audio front-end.
+public struct AudioCleanReport: Codable, Equatable, Sendable {
+    public var highPassHz: Double
+    public var floorDB: Double
+    public var speechDB: Double
+    public var peakDB: Double
+    public var gainDB: Double
+    public var maxUpGainDB: Double
+    public var limited: Int
+    public var clipped: Int
+
+    public init(
+        highPassHz: Double = 95,
+        floorDB: Double = -120,
+        speechDB: Double = -120,
+        peakDB: Double = -120,
+        gainDB: Double = 0,
+        maxUpGainDB: Double = 0,
+        limited: Int = 0,
+        clipped: Int = 0
+    ) {
+        self.highPassHz = highPassHz
+        self.floorDB = floorDB
+        self.speechDB = speechDB
+        self.peakDB = peakDB
+        self.gainDB = gainDB
+        self.maxUpGainDB = maxUpGainDB
+        self.limited = limited
+        self.clipped = clipped
+    }
+}
+
+/// Cleaned PCM16 output and report from `audio.clean`.
+public struct AudioCleanResult: Codable, Equatable, Sendable {
+    public var pcmBase64: String
+    public var report: AudioCleanReport
+
+    public init(pcmBase64: String, report: AudioCleanReport = AudioCleanReport()) {
+        self.pcmBase64 = pcmBase64
+        self.report = report
+    }
+}
