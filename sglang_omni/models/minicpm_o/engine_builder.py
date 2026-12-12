@@ -3,6 +3,7 @@
 
 from typing import ClassVar
 
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.mem_cache.allocator.base import BaseTokenToKVPoolAllocator
@@ -20,6 +21,7 @@ from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
 from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_WINDOW_SETTINGS,
     DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
+    SILENCE_HYPOTHESIS_ALGORITHM,
     THINKER_CONTEXT_LENGTH,
     MiniCPMODuplexWindow,
 )
@@ -64,11 +66,14 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
     tokenizer: PreTrainedTokenizerBase
     adapter: ThinkerAdapter
     window: MiniCPMODuplexWindow
+    random_seed: int
+    is_draft_enabled: bool
 
     def __init__(
         self, *, window: MiniCPMODuplexWindow = DEFAULT_WINDOW_SETTINGS
     ) -> None:
         self.window = window
+        self.is_draft_enabled = False
 
     def generation_defaults(
         self, *, dtype: str
@@ -94,12 +99,30 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             ),
         )
 
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        # note (bianyutong): the thinker drafts in its own code, so its algorithm leaves before SGLang's server args.
+        if overrides.get("speculative_algorithm") == SILENCE_HYPOTHESIS_ALGORITHM:
+            overrides.pop("speculative_algorithm")
+            self.is_draft_enabled = True
+        else:
+            self.is_draft_enabled = False
+
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        """With drafts on, refuse a chunked prefill, which would split a unit's prefill, before loading weights."""
         validate_generation_batch_policy(
             model_name=self.model_name,
             server_args=server_args,
             allowed_prefill_backends=self.allowed_prefill_cuda_graph_backends(),
         )
+        chunked_prefill_size = resolved_view(server_args).chunked_prefill_size
+        if self.is_draft_enabled and chunked_prefill_size > 0:
+            raise ValueError(
+                "MiniCPM-o draft verification needs the whole unit in one prefill; "
+                "set thinker.engine.chunked_prefill_size=-1 "
+                f"(got {chunked_prefill_size})"
+            )
+        else:
+            pass
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         register_minicpm_o_hf_config()
@@ -117,6 +140,8 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             model.config.vocab_size,
             window=self.window,
             rotary_embedding=model.model.layers[0].self_attn.rotary_emb,
+            random_seed=self.random_seed,
+            is_draft_enabled=self.is_draft_enabled,
         )
         return None, None
 
@@ -135,6 +160,7 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         server_args: ServerArgs,
         model_config: ModelConfig,
     ) -> tuple[OmniScheduler, MiniCPMOThinkerModelRunner]:
+        self.random_seed = resolved_view(server_args).random_seed
         check_window_kv_cache(self.window, token_to_kv_pool_allocator.get_kvcache())
         output_proc = SGLangOutputProcessor(capture_hidden=True)
         return super().build_runtime(

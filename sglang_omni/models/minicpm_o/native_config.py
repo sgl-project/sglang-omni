@@ -25,6 +25,8 @@ DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS = 512
 FORWARD_FLOOR_MS = 45
 # note (wenyao): The thinker writes text faster than the talker speaks it, so a turn the model ends can still owe speech; at most this many more units speak it.
 MAX_DRAIN_UNITS = 3
+# note (bianyutong): the thinker drafts its next unit as if that unit is silent, in its own code; no SGLang draft worker serves this algorithm.
+SILENCE_HYPOTHESIS_ALGORITHM = "SILENCE_HYPOTHESIS"
 
 
 def stages() -> list[StageConfig]:
@@ -47,8 +49,11 @@ def stages() -> list[StageConfig]:
             # note (Junnan Li): Compiling every decode graph batch size adds minutes to startup.
             # note (wilsonzheng0327): the duplex thinker's engine builder serves no draft, so the
             # registry's default MiniCPM-o draft must stay off this stage.
+            # note (bianyutong): the stage names its own draft algorithm, so turning speculative decoding on serves that draft and the registry adds none.
             engine=EngineArgs(
-                enable_torch_compile=False, disable_speculative_decoding=True
+                enable_torch_compile=False,
+                disable_speculative_decoding=True,
+                speculative_algorithm=SILENCE_HYPOTHESIS_ALGORITHM,
             ),
         ),
         EngineStageConfig(
