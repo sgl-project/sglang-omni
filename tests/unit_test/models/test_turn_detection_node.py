@@ -45,6 +45,7 @@ from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.models.vad.session import SileroSpeechDetector, VADHooks
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_METADATA_KEY,
     SessionGraph,
     SessionIdentity,
     SessionNode,
@@ -59,6 +60,7 @@ from sglang_omni.proto.streams import (
     SEMANTIC_VAD,
     SERVER_VAD,
     SESSION_CONTROL_INTERNAL,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     TURN_INTERRUPTED,
@@ -162,6 +164,7 @@ class Node:
         vad_config: VADConfig | None = None,
         hooks: TurnDetectionHooks | None = None,
         identity: SessionIdentity | None = None,
+        tentative_barge_in: bool = False,
     ) -> None:
         self.model = FakeEndOfTurn(probabilities)
         if hooks is None:
@@ -191,7 +194,23 @@ class Node:
             emit=self.outputs.append,
         )
         self.sequence = 0
-        self.hooks.open(self.identity, OmniRequest(None, initial_settings))
+        self.hooks.open(
+            self.identity,
+            OmniRequest(
+                None,
+                initial_settings,
+                metadata=(
+                    {
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {
+                            "reply_owner": "dialog",
+                            "transcript_source": "asr",
+                        }
+                    }
+                    if tentative_barge_in
+                    else {}
+                ),
+            ),
+        )
 
     @property
     def session(self):
@@ -246,7 +265,7 @@ def replay_partitioned_audio(pcm: bytes, partition_samples: Sequence[int]) -> No
 def test_resumption_before_or_in_the_deadline_frame_keeps_the_turn_open(
     resume_in_deadline_frame: bool,
 ) -> None:
-    node = Node([0.85], eagerness="high")
+    node = Node([0.85], eagerness="high", tentative_barge_in=True)
     node.frames(0, [True] * 29)
     node.frames(928, [False] * 8)
     assert node.session.pause_start_ms == 928
@@ -258,11 +277,24 @@ def test_resumption_before_or_in_the_deadline_frame_keeps_the_turn_open(
     else:
         node.frames(1184, [True])
     assert node.boundaries() == [(SPEECH_STARTED, 0)]
+    assert [
+        chunk.payload[SPEECH_ID]
+        for chunk in node.outputs
+        if control_type(chunk) == SPEECH_STARTED
+    ] == [1]
     assert node.session.is_open
 
 
+def test_a_default_fused_detector_does_not_attach_speech_identity() -> None:
+    node = Node([0.1], eagerness="high")
+    node.frames(0, [True] * 29)
+    starts = [chunk for chunk in node.outputs if control_type(chunk) == SPEECH_STARTED]
+    assert len(starts) == 1
+    assert SPEECH_ID not in starts[0].payload
+
+
 def test_deadline_commits_before_later_resumption_inside_one_200_ms_append() -> None:
-    node = Node([0.85], eagerness="high")
+    node = Node([0.85], eagerness="high", tentative_barge_in=True)
     node.frames(0, [True] * 29)
     node.frames(928, [False] * 8)
     silence_and_resumption = pcm_frames([False] * 2 + [True] * 4) + pcm_samples(
@@ -276,6 +308,11 @@ def test_deadline_commits_before_later_resumption_inside_one_200_ms_append() -> 
         (SPEECH_STARTED, 1248),
         (SPEECH_STOPPED, 1376),
     ]
+    assert [
+        chunk.payload[SPEECH_ID]
+        for chunk in node.outputs
+        if control_type(chunk) == SPEECH_STARTED
+    ] == [1, 2]
     assert len(node.model.scored_pcm) == 1
 
 

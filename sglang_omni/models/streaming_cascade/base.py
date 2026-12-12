@@ -23,6 +23,7 @@ from sglang_omni.proto.streams import (
     PCM16,
     PCM_F32,
     SESSION_CONTROL,
+    TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TEXT,
     TEXT_DELTA,
     TRANSCRIPT,
@@ -182,12 +183,17 @@ def messages_chunk(
     turn: int,
     language: str | None = None,
     tool_choice: str | None = None,
+    origin_group_id: int | None = None,
 ) -> TimedChunk:
     payload = with_language(
         {"messages": [message_dict(message) for message in messages]}, language
     )
     if tool_choice is not None:
         payload["tool_choice"] = tool_choice
+    else:
+        pass
+    if origin_group_id is not None:
+        payload[TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID] = origin_group_id
     else:
         pass
     return TimedChunk(
