@@ -45,6 +45,20 @@ python -m sglang_omni.cli serve \
 
 The [MiniCPM-o installation notes](../other_platforms/installation_npu.md#minicpm-o) list the tested software versions and explain how the encoders use NPU streams.
 
+For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech and graph-compatible Host queues in the Speech worker; queue level 2 is only for eager Speech. The performance measurements use the default five Flow steps.
+
+```bash
+env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
+  sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 \
+    --variant session --enable-realtime --port 8000 \
+    --speech.dtype float32 --speech.n_timesteps 5 \
+    --speech.enable_chunk_npu_graph true \
+    --speech.env.PER_STREAM_QUEUE 1 --speech.env.TASK_QUEUE_ENABLE 1 \
+    --speech.env.ASCEND_LAUNCH_BLOCKING 0
+```
+
+Speech records graphs at startup for a single stream with a history no longer than the default voice's prompt plus the bounded streaming tail. Longer histories and wider batches run eagerly. The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, omit the flag or set it to false and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.
+
 ### Send a chat request
 
 ```bash
