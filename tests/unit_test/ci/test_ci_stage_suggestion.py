@@ -9,6 +9,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MODELS = "sglang_omni/models"
@@ -72,10 +73,9 @@ class RecordingGithub:
     ) -> None:
         self.comments = comments
         self.labels = labels if labels is not None else []
-        self.changed_paths = (
-            changed_paths if changed_paths is not None else [MINICPM_PATH]
-        )
-        self.file_count = len(self.changed_paths)
+        paths = changed_paths if changed_paths is not None else [MINICPM_PATH]
+        self.changed_files = [[path] for path in paths]
+        self.file_count = len(self.changed_files)
         self.head_repository_full_name = head_repository_full_name
         self.author_login = author_login
         self.state = state
@@ -125,7 +125,7 @@ class RecordingGithub:
         else:
             self.reads.append(endpoint)
         if endpoint.endswith("/files"):
-            return "".join(f"{json.dumps([path])}\n" for path in self.changed_paths)
+            return "".join(f"{json.dumps(paths)}\n" for paths in self.changed_files)
         elif endpoint.endswith("/comments"):
             return "".join(f"{json.dumps(comment)}\n" for comment in self.comments)
         else:
@@ -717,6 +717,11 @@ def test_conflicting_model_labels_on_fork_report_conflict_instead_of_all_set(
     ("paths", "expected_labels"),
     [
         ([DOCS_ONLY_PATH], {"run-lint-only"}),
+        (["playground/README.md"], {"run-unit-test-ci-only"}),
+        (
+            ["tests/unit_test/qwen3_asr/test_encoder_cuda_graph.py"],
+            {"run-unit-test-ci-only"},
+        ),
         (["docs/notes\nsglang_omni/models/qwen3_asr/config.py"], {"run-lint-only"}),
         (["sglang_omni/platforms/cpu.py"], {"run-intel-cpu-ci"}),
         ([INTEL_CPU_TEST_PATH], {"run-intel-cpu-ci"}),
@@ -758,6 +763,88 @@ def test_unapproved_fork_gets_only_a_comment_with_manual_label_choices(
     assert ("H100" in body) == bool(
         expected_labels - {"run-lint-only", "run-mac-ci", "run-mac-metal-ci"}
     )
+
+
+@pytest.mark.parametrize("platform", ["cpu", "xpu"])
+def test_intel_recommendations_cover_dedicated_workflow_paths(
+    suggester: ModuleType, platform: str
+) -> None:
+    workflow_path = f".github/workflows/omni-{platform}-ci.yaml"
+    workflow = yaml.safe_load((REPO_ROOT / workflow_path).read_text())
+    steps = workflow["jobs"]["check-changes"]["steps"]
+    path_filter = next(step for step in steps if step.get("id") == "filter")
+    patterns = yaml.safe_load(path_filter["with"]["filters"])[platform]
+    dedicated_paths = {
+        f"tests/unit_test/{platform}/**",
+        f"scripts/{platform}/**",
+        f"pyproject_{platform}.toml",
+        f"docker/{platform}.Dockerfile",
+        workflow_path,
+    }
+    assert dedicated_paths.issubset(patterns)
+    for pattern in dedicated_paths:
+        path = pattern.replace("**", "example.py")
+        body = suggester.build_comment_body(
+            [path], frozenset(), PULL_REQUEST_NUMBER, False
+        )
+        assert body and f"`run-intel-{platform}-ci`" in body, path
+
+
+@pytest.mark.parametrize("platform", ["cpu", "xpu"])
+def test_intel_approval_prompt_is_independent_of_pr_test(
+    suggester: ModuleType,
+    resolver: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+) -> None:
+    monkeypatch.setattr(resolver, "should_run_pr_test", lambda stages: False)
+    body = suggester.build_comment_body(
+        [f"scripts/{platform}/build.sh"],
+        frozenset({f"run-intel-{platform}-ci"}),
+        PULL_REQUEST_NUMBER,
+        False,
+    )
+    assert body and "/approve-ci" in body
+
+
+@pytest.mark.parametrize(
+    ("filename", "previous_filename"),
+    [(WHISPER_PATH, DOCS_ONLY_PATH), (DOCS_ONLY_PATH, WHISPER_PATH)],
+)
+def test_rename_counts_as_one_file_and_keeps_model_coverage(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    previous_filename: str,
+) -> None:
+    github = RecordingGithub([], changed_paths=[filename])
+    github.changed_files[0].append(previous_filename)
+    patch_github(monkeypatch, suggester, approval_module, github)
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    [(_, _, body)] = github.writes
+    assert "`run-whisper-large-v3`" in body
+    assert "run-lint-only" not in body
+
+
+def test_empty_diff_only_clears_stale_suggestions(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    github = RecordingGithub([], changed_paths=[])
+    patch_github(monkeypatch, suggester, approval_module, github)
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+    assert github.writes == []
+
+    github.comments.append(
+        {"id": 1, "body": f"{MARKER}\nstale", "login": "github-actions[bot]"}
+    )
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+    [(method, endpoint, body)] = github.writes
+    assert (method, endpoint) == ("PATCH", f"repos/{REPOSITORY}/issues/comments/1")
+    assert "All set." in body
 
 
 def test_incomplete_file_list_cannot_recommend_skipping_hardware(

@@ -158,7 +158,10 @@ def build_comment_body(
     is_ci_approved: bool,
 ) -> str | None:
     """Return the outstanding choices for a maintainer, or None when none remain."""
-    selected_workflows = select_workflows(labels)
+    if not changed_paths:
+        return None
+    else:
+        selected_workflows = select_workflows(labels)
     has_any_ci_label = bool(selected_workflows) or RUN_LINT_ONLY_LABEL in labels
     if has_any_ci_label:
         try:
@@ -188,7 +191,10 @@ def build_comment_body(
     mac_selected = runs_mac_ci_jobs and "Mac CI" in selected_workflows
     metal_selected = touches_mac_metal_paths and "Mac Metal CI" in selected_workflows
     has_selected_approval_workflow = (
-        (runs_omni_ci and "Omni CI" in selected_workflows)
+        (
+            runs_omni_ci
+            and not selected_workflows.isdisjoint({"Omni CI", "CPU CI", "XPU CI"})
+        )
         or mac_selected
         or metal_selected
     )
@@ -212,7 +218,7 @@ def build_comment_body(
     else:
         pass
     needs_target = not voxt_docs_only and not has_any_ci_label
-    docs_only = bool(changed_paths) and all(
+    docs_only = all(
         path.startswith("docs/") or path in {"README.md", "CONTRIBUTING.md"}
         for path in changed_paths
     )
@@ -342,7 +348,7 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     else:
         is_ci_approved = False
 
-    if not changed_files or len(changed_files) != pull_request["changed_files"]:
+    if len(changed_files) != pull_request["changed_files"]:
         body = f"{COMMENT_HEADER}\n\nThe changed file list is incomplete. Review the diff manually before selecting CI labels."
     else:
         body = build_comment_body(

@@ -342,6 +342,17 @@ def test_draft_receives_triage_only() -> None:
     assert result["added"] == ["bug", "documentation"]
 
 
+def test_subdirectory_readme_is_outside_documentation_paths() -> None:
+    result = run_labeler(
+        title="Update example",
+        branch="feature",
+        files=[{"filename": "playground/README.md"}],
+        existing_labels=["run-lint-only"],
+    )
+    assert result["added"] == []
+    assert result["removed"] == ["run-lint-only"]
+
+
 def test_rename_from_code_removes_stale_lint_label() -> None:
     result = run_labeler(
         title="Move example",
