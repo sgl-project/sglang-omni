@@ -91,8 +91,16 @@ func Locate(exe string) (string, error) {
 		return "", fmt.Errorf("omni: %s=%s has no %s", EnvRuntime, env, ServerBinary)
 	}
 	if exe != "" {
-		if p, ok := try(filepath.Join(filepath.Dir(exe), "..", "Resources", "omni")); ok {
-			return filepath.Clean(p), nil
+		dir := filepath.Dir(exe)
+		for _, cand := range []string{
+			filepath.Join(dir, "..", "Resources", "omni"),
+			filepath.Join(dir, "omni"),
+			filepath.Join(dir, "cuda-runtime"),
+			filepath.Join(dir, "..", "share", "voxt", "omni"),
+		} {
+			if p, ok := try(cand); ok {
+				return filepath.Clean(p), nil
+			}
 		}
 	}
 	return "", fmt.Errorf("omni: no runtime (looked in %s; set %s)", strings.Join(tried, ", "), EnvRuntime)

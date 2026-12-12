@@ -2,6 +2,16 @@
 
 All notable changes to Voxt. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Each version's section is its release notes: English first, then the same in Chinese under `### 中文`, with `####` headings below it (docs/release.md §2.1).
 
+## [Unreleased]
+
+### Added
+- Experimental dictation on Fedora 43 with GNOME, Toshy and NVIDIA CUDA. See [Fedora setup](docs/fedora.md) for requirements and limitations.
+
+### 中文
+
+#### 新增
+- 实验性支持在 Fedora 43 上使用 GNOME、Toshy 和 NVIDIA CUDA 进行语音转录。环境要求和限制见 [Fedora 设置](docs/fedora.md)。
+
 ## [2.2.0] - 2026-12-09
 
 ### Added

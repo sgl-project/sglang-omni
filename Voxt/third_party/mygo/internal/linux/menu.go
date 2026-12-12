@@ -280,7 +280,9 @@ func (b *Backend) SetApplicationMenu(m *platform.Menu) {
 
 // hasAppMenu tells whether the window shows the application menu in its
 // menu bar: flyouts and panels show none.
-func (w *window) hasAppMenu() bool { return w.opts.Flyout == nil && !w.opts.Panel }
+func (w *window) hasAppMenu() bool {
+	return w.opts.Flyout == nil && !w.opts.Panel && !w.opts.SkipApplicationMenu
+}
 
 func (w *window) SetMenu(m *platform.Menu) {
 	w.ownMenu = m != nil
