@@ -513,7 +513,6 @@ class NativeDotsTalkerBackend:
             num_steps=self.ode_steps,
             max_audio_patches=self.max_patches,
             max_running_requests=self.max_running_requests,
-            guidance_scale=self.guidance_scale,
             dit_patch_capacity=self.max_dit_patches,
             max_total_tokens=max_total_tokens,
             enable_streaming_session=True,

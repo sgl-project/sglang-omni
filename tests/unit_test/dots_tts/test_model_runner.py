@@ -13,7 +13,7 @@ import torch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from torch import nn
 
-from sglang_omni.models.dots_tts.flow_head import DotsFlowStep
+from sglang_omni.models.dots_tts.flow_head import DotsFlowStep, DotsTTSFlowHead
 from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
 from sglang_omni.models.dots_tts.payload_types import DotsTTSState
 from sglang_omni.models.dots_tts.request_builders import (
@@ -21,6 +21,7 @@ from sglang_omni.models.dots_tts.request_builders import (
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 
 def make_runner() -> DotsTTSModelRunner:
@@ -46,6 +47,7 @@ def test_dots_abort_callback_clears_flow_state() -> None:
     runner.reset_request("req-1")
 
     assert not request_data.pending_feedback_queue
+    assert not runner.request_data
     assert request_data.flow_state is None
     assert released == [flow_state]
 
@@ -67,6 +69,7 @@ def test_dots_finish_callback_releases_flow_state_once() -> None:
     runner.on_request_finished("req-1", request_data)
     runner.reset_request("req-1")
 
+    assert not runner.request_data
     assert request_data.flow_state is None
     assert released == [flow_state]
 
@@ -404,11 +407,12 @@ def test_dots_post_decode_resolve_uses_step_finished_for_single_request() -> Non
 HIDDEN_SIZE = 4
 
 
-class SessionFlow(nn.Module):
+class SessionFlow(DotsTTSFlowHead):
     """Batched flow head stand-in: the EOS probability is sigmoid(hidden[0])."""
 
     def __init__(self) -> None:
-        super().__init__()
+        nn.Module.__init__(self)
+        self.prepare_batched_eos_staging(2, torch.device("cpu"))
         self.eos_proj = nn.Linear(HIDDEN_SIZE, 2)
         with torch.no_grad():
             self.eos_proj.weight.zero_()
@@ -523,7 +527,7 @@ def prefill_unit(
 def decode_unit(
     runner: DotsTTSModelRunner, request: SimpleNamespace, *, eos_logit: float
 ) -> SimpleNamespace:
-    hidden = torch.zeros(1, HIDDEN_SIZE)
+    hidden = runner.model.flow.eos_proj.weight.new_zeros((1, HIDDEN_SIZE))
     hidden[0, 0] = eos_logit
     result = SimpleNamespace(
         logits_output=SimpleNamespace(hidden_states=hidden), next_token_ids=None
@@ -658,8 +662,19 @@ def test_decode_rejects_mixed_request_modes(session_first: bool) -> None:
         runner.post_decode_launch(result, None, requests)
 
 
-def test_incremental_batch_only_projects_and_reads_eos_when_requested() -> None:
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.accelerator)]
+)
+def test_incremental_batch_only_projects_and_reads_eos_when_requested(
+    device: str,
+) -> None:
+    if device == "cuda":
+        require_cuda()
+    else:
+        pass
     runner, flow = session_runner()
+    flow.to(device)
+    flow.prepare_batched_eos_staging(2, torch.device(device))
     units = [
         session_unit(name, [1], [1], session_id=name) for name in ("first", "second")
     ]
@@ -670,7 +685,9 @@ def test_incremental_batch_only_projects_and_reads_eos_when_requested() -> None:
     )
     runner.before_prefill(batch, None, units)
     result = SimpleNamespace(
-        logits_output=SimpleNamespace(hidden_states=torch.ones(2, HIDDEN_SIZE))
+        logits_output=SimpleNamespace(
+            hidden_states=torch.ones(2, HIDDEN_SIZE, device=device)
+        )
     )
     with patch.object(flow.eos_proj, "forward", wraps=flow.eos_proj.forward) as project:
         with (
@@ -688,11 +705,33 @@ def test_incremental_batch_only_projects_and_reads_eos_when_requested() -> None:
             runner.post_decode(result, None, None, units)
         project.assert_not_called()
         assert [unit.data.eos_reached for unit in units] == [False, False]
+        units[0].data.state.guidance_scale = 1.5
         units[1].data.check_eos = True
-        runner.post_decode(result, None, None, units)
+        with (
+            patch.object(
+                torch.Tensor,
+                "cpu",
+                side_effect=AssertionError("unexpected host transfer"),
+            ),
+            patch.object(flow, "sample_patches", wraps=flow.sample_patches) as sample,
+        ):
+            launch = runner.post_decode_launch(result, None, units)
+        assert sample.call_args.kwargs["guidance_scales"] == [1.5, 1.0]
         project.assert_called_once()
+        assert flow.has_pending_batched_eos
+        assert all(not unit.data.eos_reached for unit in units)
+        assert all(unit.data.req.finished_reason is None for unit in units)
+        with pytest.raises(RuntimeError, match="overwritten"):
+            runner.post_decode_launch(result, None, units)
+        runner.post_decode_resolve(launch, result, None, None, units)
+    assert not flow.has_pending_batched_eos
+    assert units[0].data.req.finished_reason is None
+    assert units[1].data.req.finished_reason is not None
     assert [unit.data.eos_reached for unit in units] == [False, True]
     assert result.next_token_ids.tolist() == [9, 9]
+    units[0].data.check_eos = True
+    decode_unit(runner, units[0], eos_logit=0.0)
+    assert units[0].data.req.finished_reason is None
 
 
 @pytest.mark.parametrize("width", [1, 2], ids=["repeat", "push"])

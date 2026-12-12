@@ -34,7 +34,6 @@ class DotsFlowLaunchBuf:
     data_rows: list[DotsTTSSGLangRequestData]
     steps: list[DotsFlowStep]
     batched: bool
-    finished_flags: list[bool] | None = None
 
 
 class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
@@ -305,7 +304,6 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         *,
         is_lookahead: bool = False,
     ) -> None:
-        del schedule_batch, is_lookahead
         if not requests:
             return
         else:
@@ -480,7 +478,6 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        del result, forward_batch, schedule_batch, requests
         self.resolve_flow_finish(launch_buf)
 
     def launch_flow_batch(
@@ -530,26 +527,12 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         result: GenerationBatchResult,
         requests: list[SchedulerRequest],
         hidden: torch.Tensor,
-    ) -> DotsFlowLaunchBuf:
+    ) -> DotsFlowLaunchBuf | None:
         """Sample one patch per session unit, swapping in preroll patches before commit."""
         data_rows: list[DotsTTSSGLangRequestData] = [
             request.data for request in requests
         ]
         flow = self.model.flow
-        if any(data.check_eos for data in data_rows):
-            eos_weight_dtype = next(flow.eos_proj.parameters()).dtype
-            probabilities = (
-                flow.eos_proj(hidden.to(dtype=eos_weight_dtype))
-                .float()
-                .softmax(dim=-1)[:, 1]
-            )
-            eos_probabilities = probabilities.detach().cpu().tolist()
-            finished_flags = [
-                data.check_eos and probability > data.state.eos_threshold
-                for data, probability in zip(data_rows, eos_probabilities, strict=True)
-            ]
-        else:
-            finished_flags = [False] * len(data_rows)
         slots: list[int] = []
         for data in data_rows:
             if (
@@ -560,6 +543,31 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                 raise RuntimeError("dots.tts session unit is missing its tail slot")
             else:
                 slots.append(data.flow_state.slot)
+        if flow.has_pending_batched_eos:
+            raise RuntimeError(
+                "dots.tts batched EOS staging overwritten before resolve_batched_eos"
+            )
+        else:
+            pass
+        check_eos = any(data.check_eos for data in data_rows)
+        if check_eos:
+            eos_weight_dtype = next(flow.eos_proj.parameters()).dtype
+            probabilities = (
+                flow.eos_proj(hidden.to(dtype=eos_weight_dtype))
+                .float()
+                .softmax(dim=-1)[:, 1]
+            )
+            thresholds = torch.tensor(
+                [
+                    data.state.eos_threshold if data.check_eos else 1.0
+                    for data in data_rows
+                ],
+                dtype=probabilities.dtype,
+                device="cpu",
+            ).to(probabilities.device, non_blocking=True)
+            flow.stage_batched_eos(probabilities.gt(thresholds))
+        else:
+            pass
         raw_patches = flow.sample_patches(
             slots,
             hidden_states=hidden,
@@ -617,28 +625,17 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             result.next_token_ids = torch.tensor(
                 next_token_ids, dtype=torch.long, device=hidden.device
             )
-        return DotsFlowLaunchBuf(
-            data_rows=data_rows,
-            steps=[],
-            batched=True,
-            finished_flags=finished_flags,
-        )
+        if check_eos:
+            return DotsFlowLaunchBuf(data_rows=data_rows, steps=[], batched=True)
+        else:
+            return None
 
     def resolve_flow_finish(self, launch_buf: DotsFlowLaunchBuf | None) -> None:
         if launch_buf is None:
             return
         else:
             pass
-        if launch_buf.finished_flags is not None:
-            finished_flags = launch_buf.finished_flags
-            for data, finished in zip(
-                launch_buf.data_rows, finished_flags, strict=True
-            ):
-                if finished:
-                    data.eos_reached = True
-                else:
-                    pass
-        elif launch_buf.batched:
+        if launch_buf.batched:
             finished_flags = self.model.flow.resolve_batched_eos()
             if len(finished_flags) != len(launch_buf.data_rows):
                 raise RuntimeError(
@@ -651,6 +648,10 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             finished_flags = [bool(step.finished) for step in launch_buf.steps]
         for data, finished in zip(launch_buf.data_rows, finished_flags, strict=True):
             if finished:
+                if data.is_incremental_session:
+                    data.eos_reached = True
+                else:
+                    pass
                 data.req.finished_reason = FINISH_MATCHED_TOKEN(data.control_token_id)
             else:
                 pass

@@ -14,7 +14,6 @@ from torch import nn
 
 from sglang_omni.models.dots_tts.compat import import_dots_tts
 from sglang_omni.models.dots_tts.tail import (
-    DEFAULT_GUIDANCE_SCALE,
     DotsTtsAcousticTail,
     DotsTtsTailSpec,
     fuse_dit_for_inference,
@@ -191,7 +190,6 @@ class DotsTTSFlowHead(nn.Module):
         nfe: int,
         max_audio_patches: int,
         optimize: bool = False,
-        guidance_scale: float = DEFAULT_GUIDANCE_SCALE,
         dit_patch_capacity: int | None = None,
     ) -> None:
         parameter = next(self.parameters())
@@ -209,7 +207,6 @@ class DotsTTSFlowHead(nn.Module):
                 latent_dim=self.latent_dim,
                 fm_hidden_size=self.fm_hidden_size,
                 mode=self.mode,
-                guidance_scale=guidance_scale,
                 dit_patch_capacity=dit_patch_capacity,
             ),
             device=parameter.device,
@@ -435,6 +432,10 @@ class DotsTTSFlowHead(nn.Module):
                 torch.any(positions <= 0)
             ):
                 raise RuntimeError("dots.tts prompt spans do not match prompt latents")
+            else:
+                pass
+            if not positions.numel() and not decoded_count:
+                return
             else:
                 pass
             hidden_rows = self.hidden_proj(hidden_states[0, positions - 1])
@@ -717,8 +718,8 @@ class DotsTTSFlowHead(nn.Module):
         slots: list[int],
         *,
         hidden_states: torch.Tensor,
+        guidance_scales: list[float],
         noise_patches: torch.Tensor | None = None,
-        guidance_scales: list[float] | None = None,
     ) -> torch.Tensor:
         """Return normalized DiT samples before preroll substitution."""
         assert self.tail is not None
@@ -728,8 +729,10 @@ class DotsTTSFlowHead(nn.Module):
             fm_hidden_rows=self.hidden_proj(hidden),
             noise_patches=noise_patches,
             guidance_scales=(
-                hidden.new_tensor(guidance_scales)
-                if guidance_scales is not None
+                torch.tensor(guidance_scales, dtype=hidden.dtype, device="cpu").to(
+                    hidden.device, non_blocking=True
+                )
+                if self.mode == "flow_matching"
                 else None
             ),
         )

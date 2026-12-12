@@ -95,6 +95,7 @@ def test_weight_loader_routes_every_checkpoint_namespace() -> None:
 class TransformerOnlyBackbone(nn.Module):
     def __init__(self, hidden: torch.Tensor | None) -> None:
         super().__init__()
+        self.received_proxy_tensors: PPProxyTensors | None = None
         self.hidden = hidden
         self.received_embeddings: torch.Tensor | None = None
 
@@ -106,6 +107,7 @@ class TransformerOnlyBackbone(nn.Module):
         input_embeds: torch.Tensor,
         pp_proxy_tensors: PPProxyTensors | None,
     ) -> torch.Tensor:
+        self.received_proxy_tensors = pp_proxy_tensors
         self.received_embeddings = input_embeds
         return input_embeds if self.hidden is None else self.hidden
 
@@ -127,7 +129,9 @@ def test_forward_prefill_skips_lm_head_and_keeps_full_hidden_rows() -> None:
         extend_seq_lens=torch.tensor([4, 2]),
     )
 
+    proxy_tensors = PPProxyTensors({"hidden_states": hidden})
     output = model.forward(
+        pp_proxy_tensors=proxy_tensors,
         input_ids=torch.zeros(6, dtype=torch.long),
         positions=torch.arange(6),
         forward_batch=batch,
@@ -137,6 +141,7 @@ def test_forward_prefill_skips_lm_head_and_keeps_full_hidden_rows() -> None:
     torch.testing.assert_close(output.hidden_states, hidden)
     assert output.next_token_logits.shape == (2, 1)
     assert model.qwen2.received_embeddings is embeds
+    assert model.qwen2.received_proxy_tensors is proxy_tensors
 
 
 def test_forward_decode_skips_lm_head_and_returns_per_request_rows() -> None:

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
+from sglang_omni.models.dots_tts.flow_head import DotsFlowStep, DotsTTSFlowHead
 from sglang_omni.platforms import current_platform
 from tests.unit_test.fixtures.accelerator import require_device_streams
 
@@ -60,7 +60,7 @@ def flow_head(tmp_path: Path, *, meanflow: bool = True) -> DotsTTSFlowHead:
     return flow.eval()
 
 
-def test_single_stream_decode_batch_accepts_2d_hidden(tmp_path) -> None:
+def test_single_stream_decode_batch_accepts_2d_hidden(tmp_path: Path) -> None:
     torch.manual_seed(1234)
     flow = flow_head(tmp_path)
     state, prompt_embeddings = flow.new_request(
@@ -73,7 +73,7 @@ def test_single_stream_decode_batch_accepts_2d_hidden(tmp_path) -> None:
     assert prompt_embeddings is None
     flow.append_hidden(state, torch.randn(1, 1, LLM_HIDDEN))
 
-    def decode(*, append_hidden: bool):
+    def decode(*, append_hidden: bool) -> list[DotsFlowStep]:
         # The model runner passes rank-2 [batch, hidden] rows for decode.
         return flow.decode_batch(
             [state],
@@ -96,7 +96,7 @@ def test_single_stream_decode_batch_accepts_2d_hidden(tmp_path) -> None:
     assert state.decoded_patches == 2
 
 
-def test_append_hidden_uses_bias_for_null_projection(tmp_path) -> None:
+def test_append_hidden_uses_bias_for_null_projection(tmp_path: Path) -> None:
     flow = flow_head(tmp_path)
     state, _ = flow.new_request(
         max_audio_patch_count=2,
@@ -237,7 +237,7 @@ def assert_single_stream_seed_survives_rematerialization(
     ids=["float32", "bfloat16"],
 )
 def test_flow_rematerialization_matches_uninterrupted_next_step(
-    tmp_path, dtype: torch.dtype
+    tmp_path: Path, dtype: torch.dtype
 ) -> None:
     torch.manual_seed(1618)
     flow = flow_head(tmp_path).to(dtype=dtype)
@@ -399,7 +399,7 @@ def test_validate_request_batched_gates_prompt_and_span_budget() -> None:
 
 @pytest.mark.parametrize("cuda_alias", [False, True])
 def test_flow_matching_checkpoint_runs_the_single_request_solver(
-    tmp_path, monkeypatch, cuda_alias: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cuda_alias: bool
 ) -> None:
     torch.save(
         {"mean": torch.zeros(LATENT_DIM), "var": torch.ones(LATENT_DIM)},
@@ -472,7 +472,9 @@ def test_flow_matching_checkpoint_runs_the_single_request_solver(
         assert step.finished is expected_finished
 
 
-def test_batched_eos_ignores_cuda_compatibility_alias(tmp_path, monkeypatch) -> None:
+def test_batched_eos_ignores_cuda_compatibility_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     flow = flow_head(tmp_path)
     flow.prepare_batched_eos_staging(2, torch.device("cpu"))
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda tensor: True))
@@ -483,7 +485,7 @@ def test_batched_eos_ignores_cuda_compatibility_alias(tmp_path, monkeypatch) -> 
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(not current_platform.is_npu(), reason="requires NPU")
-def test_batched_eos_staging_on_npu(tmp_path) -> None:
+def test_batched_eos_staging_on_npu(tmp_path: Path) -> None:
     flow = flow_head(tmp_path)
     device = torch.device("npu")
     flow.prepare_batched_eos_staging(2, device)
@@ -492,7 +494,7 @@ def test_batched_eos_staging_on_npu(tmp_path) -> None:
         assert flow.resolve_batched_eos() == flags
 
 
-def test_batched_eos_resolve_reads_staged_flags(tmp_path) -> None:
+def test_batched_eos_resolve_reads_staged_flags(tmp_path: Path) -> None:
     torch.manual_seed(7)
     flow = flow_head(tmp_path)
     flow.init_batched_tail(num_slots=2, nfe=NFE, max_audio_patches=8)
@@ -520,7 +522,7 @@ def test_batched_eos_resolve_reads_staged_flags(tmp_path) -> None:
     denormalize_shapes = []
     denormalize = flow.io.denormalize
 
-    def record_denormalize(value):
+    def record_denormalize(value: torch.Tensor) -> torch.Tensor:
         denormalize_shapes.append(tuple(value.shape))
         return denormalize(value)
 
@@ -542,7 +544,7 @@ def test_batched_eos_resolve_reads_staged_flags(tmp_path) -> None:
     assert flow.resolve_batched_eos() == []
 
 
-def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path) -> None:
+def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path: Path) -> None:
     torch.manual_seed(8)
     flow = flow_head(tmp_path)
     flow.init_batched_tail(num_slots=1, nfe=NFE, max_audio_patches=8)
@@ -574,7 +576,7 @@ def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path) -> None:
     slot = state.slot
     assert slot is not None
     tail = flow.tail
-    fm_seq_len = tail.fm_seq_len(slot)
+    fm_seq_len = tail.fm_sequence_lengths[slot]
     encoder_seq_len = tail.encoder_seq_len[slot]
     rng_state = tail.slot_rng_state(slot)
     assert rng_state is not None
@@ -590,7 +592,7 @@ def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path) -> None:
             eos_thresholds=[2.0],
             append_hidden=True,
         )
-    assert tail.fm_seq_len(slot) == fm_seq_len
+    assert tail.fm_sequence_lengths[slot] == fm_seq_len
     assert tail.encoder_seq_len[slot] == encoder_seq_len
     actual_rng_state = tail.slot_rng_state(slot)
     assert actual_rng_state is not None
@@ -599,7 +601,7 @@ def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path) -> None:
     assert flow.resolve_batched_eos() == [False]
 
 
-def test_batched_eos_suppresses_first_check_until_resolve(tmp_path) -> None:
+def test_batched_eos_suppresses_first_check_until_resolve(tmp_path: Path) -> None:
     torch.manual_seed(9)
     flow = flow_head(tmp_path)
     flow.init_batched_tail(num_slots=1, nfe=NFE, max_audio_patches=8)
