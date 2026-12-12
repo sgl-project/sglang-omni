@@ -47,7 +47,7 @@ _MING_OMNI_TTS_ARCHITECTURE = "BailingMMNativeForConditionalGeneration"
 ZONOS3_ARCHITECTURE = "Zonos3ForCausalLM"
 ZONOS3_LAYOUT_MARKER = "lm/zonos3_mini/params.json"
 MAGENTA_RT3_ARCHITECTURE = "MagentaRT3"
-MAGENTA_RT3_LAYOUT_MARKER = "checkpoints/mrt3_base.safetensors"
+MAGENTA_RT3_LAYOUT_MARKER = "resources/musiccoca/spm.model"
 
 
 def architecture_from_hf_config(hf_config: PretrainedConfig) -> str | None:
