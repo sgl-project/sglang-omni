@@ -8,7 +8,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
 from dataclasses import asdict, dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
 
 import httpx
 import numpy as np
@@ -491,6 +491,9 @@ class ComponentConfig(BaseModel):
     """Common base for component options; `kind` selects the implementation."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    # Options a realtime session may set on this node, so addresses and credentials stay with the server; None leaves every option open
+    session_fields: ClassVar[frozenset[str] | None] = None
 
     kind: str
     timeout_s: float = Field(default=120, gt=0)
