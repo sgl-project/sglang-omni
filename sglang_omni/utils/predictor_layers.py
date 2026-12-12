@@ -89,6 +89,9 @@ QKV_SMALL_BLOCK_WARPS = 2
 NUM_STAGES = 3
 # note (ratish): a launch whose tiles over NUM_STAGES exceed the GPU's shared memory per block, as the 64-row qkv and gate_up blocks do on SM 8.6, 8.9 and 12.x, pipelines this many.
 REDUCED_NUM_STAGES = 2
+CODEBOOK_SAMPLE_BLOCK_K = 64
+CODEBOOK_SAMPLE_VOCAB_SIZE = 2048
+UINT32_MASK = 0xFFFFFFFF
 
 
 if HAS_TRITON:
@@ -553,7 +556,38 @@ if HAS_TRITON:
         tl.store(OUT + offsets, activated.to(tl.bfloat16), mask=row_mask[:, None])
 
     @triton.jit
-    def codebook_step_kernel(
+    def rotl32_triton(value, shift: tl.constexpr):
+        value_u64 = value.to(tl.uint64)
+        return ((value_u64 << shift) | (value_u64 >> (32 - shift))) & 0xFFFFFFFF
+
+    @triton.jit
+    def murmur3_mix_triton(hash_value: tl.uint32, key_word: tl.uint32) -> tl.uint32:
+        key_word = (key_word * 0xCC9E2D51) & 0xFFFFFFFF
+        key_word = rotl32_triton(key_word, 15)
+        key_word = (key_word * 0x1B873593) & 0xFFFFFFFF
+        hash_value ^= key_word
+        hash_value = rotl32_triton(hash_value, 13)
+        return (hash_value * 5 + 0xE6546B64) & 0xFFFFFFFF
+
+    @triton.jit
+    def fmix32_triton(hash_value: tl.uint32) -> tl.uint32:
+        hash_value ^= hash_value >> 16
+        hash_value = (hash_value * 0x85EBCA6B) & 0xFFFFFFFF
+        hash_value ^= hash_value >> 13
+        hash_value = (hash_value * 0xC2B2AE35) & 0xFFFFFFFF
+        return hash_value ^ (hash_value >> 16)
+
+    @triton.jit
+    def gumbel_from_hash_triton(hash_value: tl.uint32):
+        # note (sglang-omni): matches SGLang multinomial_with_seed float64 endpoint clamping.
+        uniform = hash_value.to(tl.float64) / 4294967295.0
+        log_uniform = tl.log(uniform)
+        log_uniform = tl.maximum(log_uniform, -1.7976931348623157e308)
+        log_uniform = tl.minimum(log_uniform, -2.3283064365386963e-10)
+        return -tl.log(-log_uniform)
+
+    @triton.jit
+    def codebook_sample_step_kernel(
         LOGITS,
         logits_stride,
         EMBEDDING,
@@ -562,21 +596,94 @@ if HAS_TRITON:
         CODEBOOK_INPUT,
         SUMMED,
         summed_stride,
+        TOP_KS,
+        TOP_PS,
+        SEEDS,
+        POSITIONS,
         VOCAB: tl.constexpr,
         HIDDEN: tl.constexpr,
+        BLOCK_K: tl.constexpr,
         USE_GDC: tl.constexpr,
     ):
-        """One program per row: the code torch.argmax picks (the first NaN, else the first
-        maximum) into the row's code slot, its embedding row as the next pass's input, and
-        that row added into the summed embedding with one bf16 rounding of the fp32 sum.
-        """
+        """One program per row: select a code by argmax (when top_k <= 1) or seeded
+        top-k/top-p sampling, write it, gather its embedding as the next pass input,
+        and accumulate into the summed embedding."""
         row = tl.program_id(0)
         vocab = tl.arange(0, VOCAB)
         logits = tl.load(LOGITS + row * logits_stride + vocab).to(tl.float32)
         is_nan = logits != logits
-        best = tl.max(tl.where(is_nan, float("-inf"), logits), 0)
-        picked = tl.where(tl.max(is_nan.to(tl.int32), 0) > 0, is_nan, logits == best)
-        code = tl.min(tl.where(picked, vocab, VOCAB), 0)
+        score_bits = tl.where(is_nan, 0x7FC00000, logits.to(tl.uint32, bitcast=True))
+        one_vocab = tl.full(vocab.shape, 1, tl.uint32)
+        high_bit_vocab = one_vocab << 31
+        all_ones_vocab = high_bit_vocab | (high_bit_vocab - one_vocab)
+        ordered_score_bits = score_bits ^ tl.where(
+            (score_bits >> 31) != 0,
+            all_ones_vocab,
+            high_bit_vocab,
+        )
+        packed = (ordered_score_bits.to(tl.uint64) << 32) | (
+            all_ones_vocab - vocab.to(tl.uint32)
+        ).to(tl.uint64)
+        top_packed = tl.topk(packed, k=BLOCK_K)
+
+        ranks = tl.arange(0, BLOCK_K)
+        one_rank = tl.full(ranks.shape, 1, tl.uint32)
+        high_bit_rank = one_rank << 31
+        all_ones_rank = high_bit_rank | (high_bit_rank - one_rank)
+        ordered_top_score_bits = (top_packed >> 32).to(tl.uint32)
+        top_score_bits = ordered_top_score_bits ^ tl.where(
+            (ordered_top_score_bits >> 31) != 0,
+            high_bit_rank,
+            all_ones_rank,
+        )
+        sorted_scores = top_score_bits.to(tl.float32, bitcast=True)
+        sorted_token_ids = all_ones_rank - (
+            top_packed & all_ones_rank.to(tl.uint64)
+        ).to(tl.uint32)
+        first_token_id = tl.max(
+            tl.where(ranks == 0, sorted_token_ids.to(tl.int64), 0),
+            axis=0,
+        )
+
+        top_k = tl.load(TOP_KS + row)
+        keep_top_k = ranks < top_k
+        masked_scores = tl.where(keep_top_k, sorted_scores, -float("inf"))
+        max_score = tl.max(masked_scores, axis=0)
+        probs = tl.exp(masked_scores - max_score)
+        probs = probs / tl.sum(probs, axis=0)
+
+        top_p = tl.load(TOP_PS + row).to(tl.float32)
+        active_top_p = (top_p > 0.0) & (top_p < 1.0)
+        cdf = tl.cumsum(probs, axis=0)
+        remove = (cdf - probs >= top_p) & active_top_p & (ranks != 0)
+        keep_top_k = keep_top_k & ~remove
+        logprobs = tl.where(keep_top_k, tl.log(probs), -float("inf"))
+
+        seed = tl.load(SEEDS + row).to(tl.uint64)
+        position = tl.load(POSITIONS + row).to(tl.uint32)
+        column = ranks.to(tl.uint32)
+
+        hash_value: tl.uint32 = 0
+        hash_value = murmur3_mix_triton(hash_value, (seed & 0xFFFFFFFF).to(tl.uint32))
+        hash_value = murmur3_mix_triton(
+            hash_value, ((seed >> 32) & 0xFFFFFFFF).to(tl.uint32)
+        )
+        hash_value = murmur3_mix_triton(hash_value, position)
+        hash_value = murmur3_mix_triton(hash_value, column)
+        hash_value ^= 16
+        hash_value = fmix32_triton(hash_value)
+
+        gumbel = gumbel_from_hash_triton(hash_value)
+        sampled_scores = logprobs.to(tl.float64) + gumbel
+        max_sampled_score = tl.max(sampled_scores, axis=0)
+        candidates = tl.where(sampled_scores == max_sampled_score, ranks, BLOCK_K)
+        sampled_rank = tl.min(candidates, axis=0)
+        sampled_token_id = tl.max(
+            tl.where(ranks == sampled_rank, sorted_token_ids.to(tl.int64), 0),
+            axis=0,
+        )
+        code = tl.where(top_k <= 1, first_token_id, sampled_token_id)
+
         tl.store(CODES + row * codes_stride, code.to(tl.int64))
         hidden = tl.arange(0, HIDDEN)
         embedding = tl.load(EMBEDDING + code * HIDDEN + hidden)
@@ -1035,21 +1142,126 @@ def down_add(
             break
 
 
-def codebook_step(
+def rotl32_pytorch(value: torch.Tensor, shift: int) -> torch.Tensor:
+    value = value & UINT32_MASK
+    return ((value << shift) | (value >> (32 - shift))) & UINT32_MASK
+
+
+def murmur3_mix_pytorch(
+    hash_value: torch.Tensor, key_word: torch.Tensor
+) -> torch.Tensor:
+    key_word = (key_word * 0xCC9E2D51) & UINT32_MASK
+    key_word = rotl32_pytorch(key_word, 15)
+    key_word = (key_word * 0x1B873593) & UINT32_MASK
+    hash_value = hash_value ^ key_word
+    hash_value = rotl32_pytorch(hash_value, 13)
+    return (hash_value * 5 + 0xE6546B64) & UINT32_MASK
+
+
+def fmix32_pytorch(hash_value: torch.Tensor) -> torch.Tensor:
+    hash_value = hash_value ^ (hash_value >> 16)
+    hash_value = (hash_value * 0x85EBCA6B) & UINT32_MASK
+    hash_value = hash_value ^ (hash_value >> 13)
+    hash_value = (hash_value * 0xC2B2AE35) & UINT32_MASK
+    return (hash_value ^ (hash_value >> 16)) & UINT32_MASK
+
+
+def sample_codebook_tokens(
+    logits: torch.Tensor,
+    *,
+    top_ks: torch.Tensor,
+    top_ps: torch.Tensor,
+    seeds: torch.Tensor,
+    positions: torch.Tensor,
+    max_top_k: int,
+) -> torch.Tensor:
+    """Select codebook tokens by argmax (where top_ks <= 1) or seeded top-k/top-p sampling."""
+    scores = logits.float()
+    argmax_codes = torch.argmax(scores, dim=-1).to(dtype=torch.long)
+    vocab_size = int(scores.shape[-1])
+    k = min(int(max_top_k), vocab_size)
+    if k <= 1:
+        return argmax_codes
+    else:
+        pass
+
+    sorted_scores, sorted_indices = torch.topk(
+        scores, k=k, dim=-1, largest=True, sorted=True
+    )
+    ranks = torch.arange(k, device=scores.device, dtype=torch.long).unsqueeze(0)
+    keep_top_k = ranks < top_ks.unsqueeze(1)
+    masked_scores = sorted_scores.masked_fill(~keep_top_k, float("-inf"))
+    probs = torch.softmax(masked_scores, dim=-1)
+
+    active_top_p = (top_ps > 0.0) & (top_ps < 1.0)
+    cdf = torch.cumsum(probs, dim=-1)
+    remove = ((cdf - probs) >= top_ps.unsqueeze(1)) & active_top_p.unsqueeze(1)
+    remove[:, 0] = False
+    keep_top_k = keep_top_k & ~remove
+    logprobs = torch.where(keep_top_k, torch.log(probs), float("-inf"))
+
+    seed_col = seeds.to(dtype=torch.int64).view(-1, 1)
+    position_col = positions.to(dtype=torch.int64).view(-1, 1)
+    columns = torch.arange(k, device=scores.device, dtype=torch.int64).view(1, -1)
+    hash_value = torch.zeros(
+        (scores.shape[0], k), device=scores.device, dtype=torch.int64
+    )
+    hash_value = murmur3_mix_pytorch(hash_value, seed_col & UINT32_MASK)
+    hash_value = murmur3_mix_pytorch(hash_value, (seed_col >> 32) & UINT32_MASK)
+    hash_value = murmur3_mix_pytorch(hash_value, position_col & UINT32_MASK)
+    hash_value = murmur3_mix_pytorch(hash_value, columns)
+    hash_value = fmix32_pytorch(hash_value ^ 16)
+
+    uniform = hash_value.to(dtype=torch.float64) / 4294967295.0
+    log_uniform = torch.log(uniform)
+    log_uniform = torch.clamp(
+        log_uniform,
+        min=-1.7976931348623157e308,
+        max=-2.3283064365386963e-10,
+    )
+    gumbel = -torch.log(-log_uniform)
+    sampled_rank = torch.argmax(logprobs.to(dtype=torch.float64) + gumbel, dim=-1)
+    sampled_codes = sorted_indices.gather(1, sampled_rank.unsqueeze(1)).squeeze(1)
+    return torch.where(top_ks <= 1, argmax_codes, sampled_codes.to(dtype=torch.long))
+
+
+def supports_codebook_sample_step(
+    logits: torch.Tensor, embedding_weight: torch.Tensor
+) -> bool:
+    """True when logits and bf16 embedding table fit the fused codebook sampler."""
+    return (
+        HAS_TRITON
+        and hasattr(tl, "topk")
+        and current_platform.is_cuda()
+        and logits.is_cuda
+        and logits.ndim == 2
+        and logits.dtype == torch.bfloat16
+        and logits.shape[1] == CODEBOOK_SAMPLE_VOCAB_SIZE
+        and embedding_weight.is_cuda
+        and embedding_weight.dtype == torch.bfloat16
+        and embedding_weight.shape == (CODEBOOK_SAMPLE_VOCAB_SIZE, HIDDEN_SIZE)
+    )
+
+
+def codebook_sample_step(
     logits: torch.Tensor,
     embedding_weight: torch.Tensor,
     codes: torch.Tensor,
     summed: torch.Tensor,
+    *,
+    top_ks: torch.Tensor,
+    top_ps: torch.Tensor,
+    seeds: torch.Tensor,
+    positions: torch.Tensor,
 ) -> torch.Tensor:
-    """codes = argmax(logits) as torch.argmax picks it, summed += embedding[codes] in
-    place, in one launch; returns the next pass's input rows (rows, 1, hidden). logits is
-    (rows, vocab), codes a (rows,) int64 view; bf16 tables, power-of-two widths."""
+    """Select a code per row (argmax when top_ks <= 1, else seeded top-k/top-p),
+    write it to codes, accumulate into summed, and return the next pass input."""
     rows, vocab_size = logits.shape
     hidden_size = embedding_weight.shape[1]
     codebook_input = torch.empty(
         (rows, 1, hidden_size), device=summed.device, dtype=summed.dtype
     )
-    codebook_step_kernel[(rows,)](
+    codebook_sample_step_kernel[(rows,)](
         logits,
         logits.stride(0),
         embedding_weight,
@@ -1058,8 +1270,13 @@ def codebook_step(
         codebook_input,
         summed,
         summed.stride(0),
+        top_ks,
+        top_ps,
+        seeds,
+        positions,
         VOCAB=vocab_size,
         HIDDEN=hidden_size,
+        BLOCK_K=CODEBOOK_SAMPLE_BLOCK_K,
         # note (ratish): it releases the next pass's first layer but launches as usual
         # after the lm_head GEMM, which never releases its dependents.
         USE_GDC=is_arch_support_pdl(),

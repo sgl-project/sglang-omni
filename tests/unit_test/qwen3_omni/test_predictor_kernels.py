@@ -32,11 +32,12 @@ from sglang_omni.utils.predictor_layers import (
     HIDDEN_SIZE,
     MAX_FUSED_ROWS,
     add_rmsnorm_rounded,
-    codebook_step,
+    codebook_sample_step,
     decode_attention,
     is_plain_bf16_linear,
     resolve_fused_predictor_layers,
     resolve_predictor_layer_shape,
+    sample_codebook_tokens,
     split_count,
     supports_decode_attention,
     supports_exact_add_rmsnorm,
@@ -682,7 +683,7 @@ def test_decode_attention_applies_to_bf16_caches_on_cuda_where_the_pair_fits_a_t
 
 @accelerator
 @pytest.mark.accelerator
-def test_codebook_step_matches_argmax_gather_and_add() -> None:
+def test_codebook_sample_step_matches_argmax_and_sampled_reference() -> None:
     device = torch.device("cuda")
     vocab, rows, column = 2048, 8, 5
     generator = torch.Generator(device=device).manual_seed(7)
@@ -694,12 +695,38 @@ def test_codebook_step_matches_argmax_gather_and_add() -> None:
     weight = torch.randn(vocab, HIDDEN, device=device, generator=generator).to(DTYPE)
     summed = torch.randn(rows, HIDDEN, device=device, generator=generator).to(DTYPE)
     codes = torch.full((rows, NUM_CODE_GROUPS), -1, device=device, dtype=torch.long)
-    expected_codes = torch.argmax(logits, dim=-1)
+
+    top_ks = torch.tensor([1, 1, 1, 1, 50, 50, 50, 50], device=device, dtype=torch.long)
+    top_ps = torch.tensor(
+        [1.0, 1.0, 1.0, 1.0, 0.8, 0.8, 0.8, 0.8], device=device, dtype=torch.float32
+    )
+    seeds = torch.tensor(
+        [0, 0, 0, 0, 101, 202, 303, 404], device=device, dtype=torch.long
+    )
+    positions = torch.tensor([0, 1, 2, 3, 4, 5, 6, 7], device=device, dtype=torch.long)
+
+    expected_codes = sample_codebook_tokens(
+        logits,
+        top_ks=top_ks,
+        top_ps=top_ps,
+        seeds=seeds,
+        positions=positions,
+        max_top_k=50,
+    )
     expected_matrix = codes.clone()
     expected_matrix[:, column] = expected_codes
     expected_summed = summed.clone()
     expected_summed.add_(weight[expected_codes])
-    codebook_input = codebook_step(logits, weight, codes[:, column], summed)
+    codebook_input = codebook_sample_step(
+        logits,
+        weight,
+        codes[:, column],
+        summed,
+        top_ks=top_ks,
+        top_ps=top_ps,
+        seeds=seeds,
+        positions=positions,
+    )
     assert expected_codes[:4].tolist() == [9, 4, 0, 11]
     assert torch.equal(codes, expected_matrix)
     assert torch.equal(codebook_input[:, 0], weight[expected_codes])
@@ -787,6 +814,21 @@ def test_captured_predictor_step_replays_fresh_inputs_as_the_torch_codebook_ops_
         MAX_BS, NUM_CODE_GROUPS, device=device, dtype=torch.long
     )
     talker.output_embeds = torch.zeros(MAX_BS, HIDDEN, device=device, dtype=DTYPE)
+    talker.predictor_top_ks = torch.tensor(
+        [1, 50, 50, 1], device=device, dtype=torch.long
+    )
+    talker.predictor_top_ps = torch.tensor(
+        [1.0, 0.8, 0.8, 1.0], device=device, dtype=torch.float32
+    )
+    talker.predictor_seeds = torch.tensor(
+        [11, 22, 33, 44], device=device, dtype=torch.long
+    )
+    talker.predictor_step_positions = torch.zeros(
+        MAX_BS, device=device, dtype=torch.long
+    )
+    talker.predictor_layer_offsets = torch.arange(
+        NUM_CODE_GROUPS - 1, device=device, dtype=torch.long
+    )
     layer0_codes = torch.zeros(rows, 1, device=device, dtype=torch.long)
     talker_hidden = torch.zeros(rows, 1, HIDDEN, device=device, dtype=DTYPE)
 
@@ -809,15 +851,28 @@ def test_captured_predictor_step_replays_fresh_inputs_as_the_torch_codebook_ops_
         embedding_weight: torch.Tensor,
         codes: torch.Tensor,
         summed: torch.Tensor,
+        *,
+        top_ks: torch.Tensor,
+        top_ps: torch.Tensor,
+        seeds: torch.Tensor,
+        positions: torch.Tensor,
     ) -> torch.Tensor:
-        code = torch.argmax(logits, dim=-1)
+        code = sample_codebook_tokens(
+            logits,
+            top_ks=top_ks,
+            top_ps=top_ps,
+            seeds=seeds,
+            positions=positions,
+            max_top_k=50,
+        )
         codes.copy_(code)
         embedding = embedding_weight[code]
         summed.add_(embedding)
         return embedding[:, None, :]
 
     generator = torch.Generator(device=device).manual_seed(33)
-    for _ in range(2):
+    for step_index in range(2):
+        talker.predictor_step_positions[:rows].fill_(step_index)
         layer0_codes.copy_(
             torch.randint(0, 3072, (rows, 1), device=device, generator=generator)
         )
@@ -827,7 +882,7 @@ def test_captured_predictor_step_replays_fresh_inputs_as_the_torch_codebook_ops_
         graph.replay()
         replayed = (captured_codes.clone(), captured_embeds.clone())
         with monkeypatch.context() as patch, torch.no_grad():
-            patch.setattr(talker_module, "codebook_step", torch_codebook_ops)
+            patch.setattr(talker_module, "codebook_sample_step", torch_codebook_ops)
             expected_codes, expected_embeds = step()
         assert torch.equal(replayed[0], expected_codes)
         assert torch.equal(replayed[1], expected_embeds)

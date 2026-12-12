@@ -37,6 +37,8 @@ import sglang_omni.models.qwen3_omni.components.talker as talker_module
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
 from sglang_omni.models.qwen3_omni.components.talker import (
+    CODE_PREDICTOR_TOP_K,
+    CODE_PREDICTOR_TOP_P,
     Qwen3OmniTalker,
     bind_default_weight_loaders,
 )
@@ -44,13 +46,18 @@ from sglang_omni.models.qwen3_omni.components.talker_input import build_assistan
 from sglang_omni.models.qwen3_omni.components.talker_prefill import TalkerPrefillBuilder
 from sglang_omni.models.qwen3_omni.config import TALKER_START_MIN_CHUNKS
 from sglang_omni.models.qwen3_omni.payload_types import NO_SPEECH
-from sglang_omni.models.qwen3_omni.request_builders import build_sglang_talker_request
+from sglang_omni.models.qwen3_omni.request_builders import (
+    build_sglang_talker_request,
+    make_talker_scheduler_adapters,
+)
 from sglang_omni.models.qwen3_omni.talker_model_runner import QwenTalkerModelRunner
 from sglang_omni.models.qwen3_omni.talker_scheduler import (
     QwenTalkerScheduler,
     configure_talker_server_args,
 )
+from sglang_omni.models.qwen3_omni.talker_session import QwenTalkerSessionAdapter
 from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.pending_text_queue import (
@@ -58,6 +65,7 @@ from sglang_omni.scheduling.pending_text_queue import (
     coerce_pending_text_queue,
 )
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
+from sglang_omni.utils.predictor_layers import sample_codebook_tokens
 from tests.unit_test.fixtures.qwen_fakes import FakeQwenTokenizer, RecordingOutbox
 from tests.unit_test.fixtures.qwen_predictor import (
     build_real_step_predictor_graph_talker,
@@ -582,6 +590,11 @@ def build_fake_predictor_graph_talker(device: torch.device) -> Qwen3OmniTalker:
     talker.predictor_decode_graph_disabled = set()
     talker.predictor_decode_graph_batch_sizes = (1, 2, 4)
     talker.predictor_fused_layers = None
+    talker.predictor_top_ks = torch.ones(4, dtype=torch.long, device=device)
+    talker.predictor_top_ps = torch.ones(4, dtype=torch.float32, device=device)
+    talker.predictor_seeds = torch.zeros(4, dtype=torch.long, device=device)
+    talker.predictor_step_positions = torch.zeros(4, dtype=torch.long, device=device)
+    talker.predictor_layer_offsets = torch.arange(3, dtype=torch.long, device=device)
     layer0_embedding = nn.Embedding(16, 8).to(device)
     talker.get_input_embeddings = lambda: layer0_embedding
     talker.code_predictor = SimpleNamespace(
@@ -2322,6 +2335,7 @@ def test_post_prefill_preserves_prefill_embeds_for_retract() -> None:
 
     runner.feedback_enabled = True
     runner.model = SimpleNamespace(
+        prepare_prefill_predictor_buffers=lambda requests, forward_batch: None,
         code_predictor_forward=lambda layer0_codes, talker_hidden: None,
         output_codes=torch.tensor([[3, 4]]),
         output_embeds=torch.ones(1, 8),
@@ -2474,20 +2488,25 @@ def talker_seed_self(
         sampling_top_ks=torch.ones(max_bs, dtype=torch.long, device=device),
         sampling_min_ps=torch.zeros(max_bs, device=device),
         sampling_seeds=torch.zeros(max_bs, dtype=torch.long, device=device),
+        predictor_top_ks=torch.ones(max_bs, dtype=torch.long, device=device),
+        predictor_top_ps=torch.ones(max_bs, dtype=torch.float32, device=device),
+        predictor_seeds=torch.zeros(max_bs, dtype=torch.long, device=device),
+        predictor_step_positions=torch.zeros(max_bs, dtype=torch.long, device=device),
         sampling_staging_cpu=torch.zeros(
-            6,
+            8,
             max_bs,
             dtype=torch.int64,
             device="cpu",
             pin_memory=device.type == "cuda",
         ),
-        sampling_staging_gpu=torch.zeros(6, max_bs, dtype=torch.int64, device=device),
+        sampling_staging_gpu=torch.zeros(8, max_bs, dtype=torch.int64, device=device),
         sampling_staging_event=(torch.cuda.Event() if device.type == "cuda" else None),
         sampled_token_ids=torch.zeros(max_bs, dtype=torch.long, device=device),
         decode_prep_rids=None,
         decode_prep_out_lens=[],
         decode_prep_rep_rows=None,
     )
+    fake.resolve_request_sampling_seed = Qwen3OmniTalker.resolve_request_sampling_seed
     fake.reuse_decode_buffers = Qwen3OmniTalker.reuse_decode_buffers.__get__(fake)
     fake.invalidate_decode_buffers = Qwen3OmniTalker.invalidate_decode_buffers.__get__(
         fake
@@ -2507,7 +2526,11 @@ def talker_seed_req(seed: int | None, rid: str) -> SimpleNamespace:
     req = SimpleNamespace(
         sampling_params=sp, output_ids=[], _codec_suppress_tokens=None, rid=rid
     )
-    return SimpleNamespace(data=SimpleNamespace(req=req, suppress_tokens=None))
+    return SimpleNamespace(
+        data=SimpleNamespace(
+            req=req, suppress_tokens=None, code_predictor_do_sample=True
+        )
+    )
 
 
 def test_talker_prepare_decode_buffers_unseeded_seed_is_rank_shared() -> None:
@@ -2567,7 +2590,11 @@ def talker_prep_req(
         rid=rid,
     )
     return SimpleNamespace(
-        data=SimpleNamespace(req=req, suppress_tokens=list(suppress or []) or None)
+        data=SimpleNamespace(
+            req=req,
+            suppress_tokens=list(suppress or []) or None,
+            code_predictor_do_sample=True,
+        )
     )
 
 
@@ -2858,7 +2885,7 @@ def test_talker_prefill_forward_invalidates_next_decode_reuse() -> None:
         positions=positions,
     )
     decode_batch = SimpleNamespace(
-        forward_mode=FakeForwardMode(is_extend=False),
+        forward_mode=SimpleNamespace(is_extend=lambda: False, is_decode=lambda: True),
         mrope_positions=None,
         positions=positions,
     )
@@ -3082,3 +3109,305 @@ def test_partial_start_default_keeps_configured_threshold(monkeypatch) -> None:
     assert not scheduler.is_request_build_ready(
         make_payload(prefetched_chunks=[object()]), pending_stream_done=False
     )
+
+
+def test_sample_codebook_tokens_greedy_sampled_and_mixed_batches() -> None:
+    """Greedy rows match argmax, sampled rows obey top-k/top-p and seed/position, and mixed batches match single-row results."""
+    torch.manual_seed(0)
+    logits = torch.randn(2, 128, dtype=torch.float32)
+    logits[0, 5] = float("nan")
+    logits[0, 12] = float("nan")
+    logits[1, :3] = torch.tensor([10.0, 9.8, 9.6])
+
+    greedy_only = sample_codebook_tokens(
+        logits[0:1],
+        top_ks=torch.tensor([1], dtype=torch.long),
+        top_ps=torch.tensor([1.0], dtype=torch.float32),
+        seeds=torch.tensor([42], dtype=torch.long),
+        positions=torch.tensor([0], dtype=torch.long),
+        max_top_k=CODE_PREDICTOR_TOP_K,
+    )
+    assert greedy_only.tolist() == [5]
+
+    sampled_row_a = sample_codebook_tokens(
+        logits[1:2],
+        top_ks=torch.tensor([CODE_PREDICTOR_TOP_K], dtype=torch.long),
+        top_ps=torch.tensor([CODE_PREDICTOR_TOP_P], dtype=torch.float32),
+        seeds=torch.tensor([7], dtype=torch.long),
+        positions=torch.tensor([3], dtype=torch.long),
+        max_top_k=CODE_PREDICTOR_TOP_K,
+    )
+    sampled_row_a_repeat = sample_codebook_tokens(
+        logits[1:2],
+        top_ks=torch.tensor([CODE_PREDICTOR_TOP_K], dtype=torch.long),
+        top_ps=torch.tensor([CODE_PREDICTOR_TOP_P], dtype=torch.float32),
+        seeds=torch.tensor([7], dtype=torch.long),
+        positions=torch.tensor([3], dtype=torch.long),
+        max_top_k=CODE_PREDICTOR_TOP_K,
+    )
+    assert sampled_row_a.tolist() == sampled_row_a_repeat.tolist()
+
+    mixed = sample_codebook_tokens(
+        logits,
+        top_ks=torch.tensor([1, CODE_PREDICTOR_TOP_K], dtype=torch.long),
+        top_ps=torch.tensor([1.0, CODE_PREDICTOR_TOP_P], dtype=torch.float32),
+        seeds=torch.tensor([7, 7], dtype=torch.long),
+        positions=torch.tensor([3, 3], dtype=torch.long),
+        max_top_k=CODE_PREDICTOR_TOP_K,
+    )
+    assert mixed.tolist() == [5, sampled_row_a[0].item()]
+
+    draws_across_positions = [
+        sample_codebook_tokens(
+            torch.linspace(1.0, -1.0, 128, dtype=torch.float32).unsqueeze(0),
+            top_ks=torch.tensor([CODE_PREDICTOR_TOP_K], dtype=torch.long),
+            top_ps=torch.tensor([CODE_PREDICTOR_TOP_P], dtype=torch.float32),
+            seeds=torch.tensor([11], dtype=torch.long),
+            positions=torch.tensor([step_index], dtype=torch.long),
+            max_top_k=CODE_PREDICTOR_TOP_K,
+        ).item()
+        for step_index in range(15)
+    ]
+    assert len(set(draws_across_positions)) > 1
+    assert all(0 <= code < 50 for code in draws_across_positions)
+
+
+def test_cp_sampling_follows_talker_temperature() -> None:
+    """Talker temperature > 0 (even when thinker temperature is 0) enables sampled CP with derived child seeds; temperature == 0 stays greedy."""
+    fake = talker_seed_self(max_bs=4)
+    sampled_req = talker_seed_req(seed=0, rid="sampled-req")
+    sampled_req.data.req.sampling_params.temperature = 0.9
+    sampled_req.data.req.sampling_params.top_k = 1
+    sampled_req.data.code_predictor_do_sample = True
+    greedy_req = talker_seed_req(seed=0, rid="greedy-req")
+    greedy_req.data.req.sampling_params.temperature = 1.0
+    greedy_req.data.req.sampling_params.top_k = 1
+    greedy_req.data.code_predictor_do_sample = False
+
+    Qwen3OmniTalker.prepare_prefill_predictor_buffers(
+        fake,
+        [sampled_req, greedy_req],
+        SimpleNamespace(extend_prefix_lens_cpu=[10, 4], extend_seq_lens_cpu=[5, 3]),
+    )
+    assert fake.predictor_top_ks[:2].tolist() == [CODE_PREDICTOR_TOP_K, 1]
+    assert fake.predictor_top_ps[:2].tolist() == pytest.approx(
+        [CODE_PREDICTOR_TOP_P, 1.0]
+    )
+    assert fake.predictor_seeds[0].item() != 0
+    assert fake.predictor_seeds[0].item() == fake.predictor_seeds[1].item()
+    assert fake.predictor_step_positions[:2].tolist() == [14, 6]
+
+    fake.predictor_top_ks.zero_()
+    fake.predictor_top_ps.zero_()
+    fake.predictor_seeds.zero_()
+    Qwen3OmniTalker.prepare_decode_buffers(fake, [sampled_req, greedy_req])
+    assert fake.predictor_top_ks[:2].tolist() == [CODE_PREDICTOR_TOP_K, 1]
+    assert fake.predictor_top_ps[:2].tolist() == pytest.approx(
+        [CODE_PREDICTOR_TOP_P, 1.0]
+    )
+    assert fake.predictor_seeds[0].item() != 0
+
+    fake.uses_mrope = False
+    fake.model = lambda **_: torch.zeros(2, 2)
+    fake.manual_decode_logits = lambda hidden_states: SimpleNamespace(
+        next_token_logits=torch.zeros(2, 8), hidden_states=hidden_states
+    )
+    fake.sample_decode_tokens = lambda logits, forward_batch: torch.tensor([3, 4])
+    fake.code_predictor_forward = lambda token_ids, hidden_states: None
+    decode_positions = torch.tensor([15, 7], dtype=torch.long)
+    Qwen3OmniTalker.forward(
+        fake,
+        input_ids=torch.zeros(2, dtype=torch.long),
+        positions=decode_positions,
+        forward_batch=SimpleNamespace(
+            forward_mode=SimpleNamespace(
+                is_extend=lambda: False, is_decode=lambda: True
+            ),
+            mrope_positions=None,
+            positions=decode_positions,
+        ),
+    )
+    assert fake.predictor_step_positions[:2].tolist() == [15, 7]
+
+
+def test_thinker_greedy_uses_default_talker_temperature_for_code_predictor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thinker temperature=0 leaves talker at default 0.9 so CP still samples; explicit talker_temperature=0 keeps CP greedy."""
+    monkeypatch.setattr(
+        "sglang_omni.models.qwen3_omni.request_builders.TalkerPrefillBuilder",
+        lambda **kwargs: SimpleNamespace(
+            codec_bos_id=kwargs["codec_bos_id"],
+            build_prompt_prefill=lambda payload, chunks, thinker_done: {
+                "input_embeds": torch.zeros(2, 4),
+                "input_ids": torch.tensor([1, 2], dtype=torch.long),
+                "pending_text_queue": None,
+                "tts_pad_embed": torch.zeros(4),
+                "tts_eos_embed": torch.zeros(4),
+                "prompt_model_inputs": {},
+            },
+            append_text_chunk=lambda req_data, item: None,
+            mark_thinker_done=lambda req_data: None,
+        ),
+    )
+    request_builder, _, _, _ = make_talker_scheduler_adapters(
+        tokenizer=FakeQwenTokenizer(),
+        codec_vocab_size=3072,
+        model=SimpleNamespace(config=SimpleNamespace(codec_eos_token_id=2150)),
+        model_path="dummy",
+        thinker_config=None,
+    )
+    default_talker_payload = SimpleNamespace(
+        request_id="req-thinker-greedy",
+        request=SimpleNamespace(params={"temperature": 0.0, "seed": 0}),
+        prefetched_chunks=[SimpleNamespace()],
+        prefetched_stream_done=True,
+        data={},
+    )
+    greedy_talker_payload = SimpleNamespace(
+        request_id="req-talker-greedy",
+        request=SimpleNamespace(
+            params={"temperature": 0.0, "talker_temperature": 0.0, "seed": 0}
+        ),
+        prefetched_chunks=[SimpleNamespace()],
+        prefetched_stream_done=True,
+        data={},
+    )
+    sampled_sched_req = SimpleNamespace(data=request_builder(default_talker_payload))
+    greedy_sched_req = SimpleNamespace(data=request_builder(greedy_talker_payload))
+    assert sampled_sched_req.data.req.sampling_params.temperature == pytest.approx(0.9)
+    assert greedy_sched_req.data.req.sampling_params.top_k == 1
+
+    fake = talker_seed_self(max_bs=4)
+    Qwen3OmniTalker.prepare_prefill_predictor_buffers(
+        fake, [sampled_sched_req, greedy_sched_req], None
+    )
+    assert fake.predictor_top_ks[:2].tolist() == [CODE_PREDICTOR_TOP_K, 1]
+    assert fake.predictor_top_ps[:2].tolist() == pytest.approx(
+        [CODE_PREDICTOR_TOP_P, 1.0]
+    )
+    fake.predictor_top_ks.zero_()
+    fake.predictor_top_ps.zero_()
+    Qwen3OmniTalker.prepare_decode_buffers(fake, [sampled_sched_req, greedy_sched_req])
+    assert fake.predictor_top_ks[:2].tolist() == [CODE_PREDICTOR_TOP_K, 1]
+    assert fake.predictor_top_ps[:2].tolist() == pytest.approx(
+        [CODE_PREDICTOR_TOP_P, 1.0]
+    )
+
+
+def test_session_talker_adapter_sets_code_predictor_do_sample(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Session talker build sets code_predictor_do_sample from talker_temperature before normalize()."""
+    prefill_builder = SimpleNamespace(
+        codec_bos_id=2149,
+        build_prompt_prefill=lambda payload, chunks, thinker_done: {
+            "input_embeds": torch.zeros(2, 4),
+            "input_ids": torch.tensor([1, 2], dtype=torch.long),
+            "pending_text_queue": None,
+            "tts_pad_embed": torch.zeros(4),
+            "tts_eos_embed": torch.zeros(4),
+            "prompt_model_inputs": {},
+        },
+    )
+    adapter = QwenTalkerSessionAdapter(
+        prefill_builder=prefill_builder,
+        tokenizer=FakeQwenTokenizer(),
+        codec_vocab_size=3072,
+        codec_eos_id=2150,
+        thinker_config=SimpleNamespace(
+            audio_token_id=1, image_token_id=2, video_token_id=3
+        ),
+    )
+    adapter.outbox = RecordingOutbox()
+    session_id = SessionIdentity("s0")
+    chunk = TimedChunk("audio", 0, 0, 0, {}, turn=0)
+    sampled_payload = StagePayload(
+        request_id="sess-sampled",
+        request=OmniRequest(
+            inputs=[],
+            params={
+                "temperature": 0.0,
+                "talker_temperature": 0.9,
+                "talker_top_k": 1,
+                "talker_top_p": 1.0,
+                "talker_repetition_penalty": 1.05,
+                "talker_max_new_tokens": 64,
+                "seed": 0,
+            },
+        ),
+        data={},
+    )
+    greedy_payload = StagePayload(
+        request_id="sess-greedy",
+        request=OmniRequest(
+            inputs=[],
+            params={
+                "temperature": 0.0,
+                "talker_temperature": 0.0,
+                "talker_top_k": 50,
+                "talker_top_p": 1.0,
+                "talker_repetition_penalty": 1.05,
+                "talker_max_new_tokens": 64,
+                "seed": 0,
+            },
+        ),
+        data={},
+    )
+    for payload in (sampled_payload, greedy_payload):
+        payload.prefetched_chunks = [SimpleNamespace(metadata={"token_id": 1})]
+        payload.prefetched_stream_done = True
+    monkeypatch.setattr(adapter, "take_thinker_truncation", lambda payload: False)
+    sampled_data = adapter.build(session_id, chunk, sampled_payload)
+    greedy_data = adapter.build(session_id, chunk, greedy_payload)
+    assert sampled_data.code_predictor_do_sample is True
+    assert greedy_data.code_predictor_do_sample is False
+
+
+def test_sample_codebook_topk_topp_distribution() -> None:
+    """Sampling matches top-k=50, top-p=0.8 renormalized probabilities and never picks truncated tokens."""
+    from sglang_omni.utils.predictor_layers import sample_codebook_tokens
+
+    vocab = 80
+    # Construct logits with >50 active tokens and a clear top-p=0.8 cutoff.
+    torch.manual_seed(42)
+    base_logits = torch.linspace(2.5, -4.0, vocab, dtype=torch.float32)
+    # Shuffle order so top-k/top-p must sort rather than rely on index order.
+    perm = torch.randperm(vocab)
+    logits = base_logits[perm]
+
+    # Compute exact theoretical top-k=50, top-p=0.8 distribution in float64.
+    probs = torch.softmax(logits.to(torch.float64), dim=-1)
+    top_k = 50
+    top_p = 0.8
+    topk_vals, topk_idx = torch.topk(probs, top_k)
+    cumulative = torch.cumsum(topk_vals, dim=-1)
+    keep = (cumulative - topk_vals) < top_p
+    keep[0] = True
+    theo = torch.zeros_like(probs)
+    theo[topk_idx[keep]] = topk_vals[keep]
+    theo = theo / theo.sum()
+    allowed_mask = theo > 0
+
+    n_samples = 16384
+    logits_batch = logits.unsqueeze(0).expand(n_samples, vocab).contiguous()
+    top_ks = torch.full((n_samples,), top_k, dtype=torch.int32)
+    top_ps = torch.full((n_samples,), top_p, dtype=torch.float32)
+    seeds = torch.arange(n_samples, dtype=torch.int64) + 1000
+    positions = (torch.arange(n_samples, dtype=torch.int64) * 7) % 128
+
+    sampled = sample_codebook_tokens(
+        logits_batch,
+        top_ks=top_ks,
+        top_ps=top_ps,
+        seeds=seeds,
+        positions=positions,
+        max_top_k=top_k,
+    )
+    assert sampled.shape == (n_samples,)
+    assert bool(allowed_mask[sampled].all()), "Truncated tokens must never be sampled"
+
+    counts = torch.bincount(sampled, minlength=vocab).to(torch.float64)
+    empirical = counts / float(n_samples)
+    tvd = 0.5 * float(torch.abs(empirical - theo).sum())
+    assert tvd < 0.03, f"Total variation distance {tvd:.4f} exceeds 0.03"
