@@ -14,7 +14,11 @@ from sglang_omni.models.magenta_rt3.components.musiccoca import (
 from sglang_omni.models.magenta_rt3.components.musiccoca import load_musiccoca
 from sglang_omni.models.magenta_rt3.controls import StyleResolver
 from sglang_omni.models.magenta_rt3.engine import load_engine, resolve_model_directory
-from sglang_omni.models.magenta_rt3.offline import generate_batch, prepare_request
+from sglang_omni.models.magenta_rt3.offline import (
+    REQUEST_ERROR_PREFIX,
+    generate_batch,
+    prepare_request,
+)
 from sglang_omni.models.magenta_rt3.session_hooks import IngestHooks, MagentaRT3Hooks
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.session import SessionScheduler
@@ -53,12 +57,15 @@ def load_style_resolver(
 def create_preprocessing_executor(
     model_path: str, *, device: str | None = None, gpu_id: int | None = None
 ) -> SimpleScheduler[StagePayload, StagePayload]:
-    return SimpleScheduler(
-        partial(
-            prepare_request,
-            style_resolver=load_style_resolver(model_path, device, gpu_id),
-        )
-    )
+    style_resolver = load_style_resolver(model_path, device, gpu_id)
+
+    def preprocess(payload: StagePayload) -> StagePayload:
+        try:
+            return prepare_request(payload, style_resolver)
+        except ValueError as exc:
+            raise ValueError(f"{REQUEST_ERROR_PREFIX} {exc}") from exc
+
+    return SimpleScheduler(preprocess)
 
 
 def create_generate_executor(

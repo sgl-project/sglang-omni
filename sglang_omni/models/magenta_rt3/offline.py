@@ -40,6 +40,7 @@ DEFAULT_OUTPUT_ALIGNMENT: OutputAlignment = "content"
 # Note (Junnan Li): Delaying the output this many frames lines its musical content up with the input, the offset the official notebook and app use for file input.
 CONTENT_LEAD_FRAMES = 6
 SAMPLING_KEYS = ("temperature", "top_k", "seed")
+REQUEST_ERROR_PREFIX = "Magenta RT3 request:"
 PCM16_SCALE = 32768.0
 
 
@@ -135,6 +136,10 @@ def prepare_request(
         raise ValueError(
             f"Magenta RT3 takes mono or stereo audio, got {channels.shape[0]} channels"
         )
+    elif channels.shape[1] < SAMPLES_PER_FRAME:
+        raise ValueError(
+            f"Magenta RT3 needs at least one 40 ms frame of audio, got {channels.shape[1]} samples at 48 kHz"
+        )
     else:
         pass
     input_frames = math.ceil(channels.shape[1] / SAMPLES_PER_FRAME)
@@ -183,15 +188,15 @@ def generate_batch(
     ]
     rows: list[int] = []
     try:
+        for payload in payloads:
+            rows.append(
+                engine.open_row(MagentaRT3Controls.from_dict(payload.data["controls"]))
+            )
         for frame in range(max(frame_counts)):
             positions = [
                 position
                 for position, frame_count in enumerate(frame_counts)
                 if frame_count > frame
-        for payload in payloads:
-            rows.append(
-                engine.open_row(MagentaRT3Controls.from_dict(payload.data["controls"]))
-            )
             ]
             frame_input = torch.stack(
                 [waveforms[position][frame] for position in positions]
