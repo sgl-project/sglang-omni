@@ -55,7 +55,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-interrupted",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "System audio only",
           "status_code": "interrupted",
           "status_label": "Interrupted",
@@ -89,7 +89,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-finishing",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "finishing",
           "status_label": "Finishing",
@@ -119,7 +119,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-failed",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone only",
           "status_code": "failed",
           "status_label": "Failed",

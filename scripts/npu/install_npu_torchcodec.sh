@@ -42,7 +42,7 @@ PTA_URL="https://gitcode.com/Ascend/pytorch/releases/download/v26.1.0-pytorch2.1
 pip install ${PTA_URL}
 
 # Install sgl-kernel-npu
-SGLANG_KERNEL_NPU_TAG="2026.8.10"
+SGLANG_KERNEL_NPU_TAG="2026.11.0.post8"
 git clone https://github.com/sgl-project/sgl-kernel-npu.git
 (cd sgl-kernel-npu && git checkout $SGLANG_KERNEL_NPU_TAG && bash build.sh && pip install ./output/deep_ep*.whl ./output/sgl_kernel_npu*.whl)
 

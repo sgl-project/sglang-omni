@@ -99,13 +99,9 @@ func WorkingTextFor(translator *i18n.Translator, s session.Snapshot) string {
 	return translator.T("Recognising…")
 }
 
-// WaitText says what a session waits for (session.Snapshot.Waiting): the
-// starting icon's accessibility label, and the pill's line for WaitMic
-// until the live text comes; "" for nothing.
-func WaitText(s session.Snapshot) string {
-	return WaitTextFor(i18n.CurrentTranslator(), s)
-}
-
+// WaitTextFor says what a session waits for (session.Snapshot.Waiting):
+// the starting icon's accessibility label, and the pill's line for
+// WaitMic until the live text comes; "" for nothing.
 func WaitTextFor(translator *i18n.Translator, s session.Snapshot) string {
 	switch {
 	case s.Waiting == session.WaitMic && s.State == session.Recording:

@@ -1,0 +1,216 @@
+MyGo patch 0025 (VoxtNew): no toolbar in full screen.
+
+A window with an inset title bar (TitleBarHiddenInset) gets an empty
+NSToolbar that moves the traffic lights in from the corner. In full
+screen MyGo asked AppKit to hide that toolbar with the menu bar
+(NSApplicationPresentationAutoHideToolbar), but AppKit then shows it
+with the menu bar: whenever the pointer reveals the menu bar, an opaque
+band of nothing, as high as the toolbar, slides down over the top of the
+page, and VoxtNew's sidebar lost its search field and first item under
+it.
+
+The window now takes the toolbar off as it enters full screen and puts a
+new one back once it has left full screen, as Electron does for the same
+title bar style. With no toolbar, full screen reveals only the menu bar
+and the thin title bar of the traffic lights. TestFullScreenToolbar now
+checks that the toolbar goes and comes back.
+
+diff --git a/internal/darwin/testhooks.go b/internal/darwin/testhooks.go
+index b7f3753..0dcc3a7 100644
+--- a/internal/darwin/testhooks.go
++++ b/internal/darwin/testhooks.go
+@@ -398,16 +398,16 @@ func TestRecentDocuments() []string {
+ 	return paths
+ }
+ 
+-// TestFullScreenHidesToolbar reports whether a window asks to hide its
+-// toolbar with the menu bar when it enters full screen.
+-func TestFullScreenHidesToolbar(handle uintptr) bool {
++// TestFullScreenHidesToolbar reports whether a window takes its toolbar
++// off as it enters full screen, and whether it has one again once it has
++// left full screen, as AppKit tells its delegate.
++func TestFullScreenHidesToolbar(handle uintptr) (hidden, back bool) {
+ 	win := id(handle)
+ 	delegate := send(win, "delegate")
+-	if !respondsTo(delegate, "window:willUseFullScreenPresentationOptions:") {
+-		return false
+-	}
+-	options := send(delegate, "window:willUseFullScreenPresentationOptions:", uintptr(win), presentationFullScreen|presentationAutoHideMenuBar)
+-	return options&presentationAutoHideToolbar != 0
++	send(delegate, "windowWillEnterFullScreen:", 0)
++	hidden = send(win, "toolbar") == 0
++	send(delegate, "windowDidExitFullScreen:", 0)
++	return hidden, send(win, "toolbar") != 0
+ }
+ 
+ var (
+diff --git a/internal/darwin/window.go b/internal/darwin/window.go
+index c613a6f..9b41f21 100644
+--- a/internal/darwin/window.go
++++ b/internal/darwin/window.go
+@@ -41,7 +41,6 @@ const (
+ 	// NSApplicationPresentationOptions
+ 	presentationAutoHideMenuBar = 1 << 2
+ 	presentationFullScreen      = 1 << 10
+-	presentationAutoHideToolbar = 1 << 11
+ )
+ 
+ var (
+@@ -172,11 +171,8 @@ func (w *window) create() {
+ 			send(send(w.win, "standardWindowButton:", i), "setHidden:", 1)
+ 		}
+ 	}
+-	if o.TitleBarStyle == "hiddenInset" && !o.Frameless {
+-		tb := send(send(class("NSToolbar"), "alloc"), "initWithIdentifier:", uintptr(nsString("mygo.titlebar")))
+-		send(tb, "setShowsBaselineSeparator:", 0)
+-		send(w.win, "setToolbar:", uintptr(tb))
+-		release(tb)
++	if w.insetTitleBar() {
++		w.setInsetToolbar(true)
+ 	}
+ 	if o.MinSize.Width > 0 || o.MinSize.Height > 0 {
+ 		w.SetMinimumSize(o.MinSize)
+@@ -984,6 +980,28 @@ func (w *window) StartDrag() {
+ 	}
+ }
+ 
++// insetTitleBar reports the inset title bar, whose traffic lights an empty
++// toolbar moves in from the corner (setInsetToolbar).
++func (w *window) insetTitleBar() bool {
++	return !w.opts.Frameless && w.opts.TitleBarStyle == "hiddenInset"
++}
++
++// setInsetToolbar gives the window the empty toolbar of an inset title
++// bar, or takes it away. Full screen has no room for it: AppKit shows a
++// window's toolbar with the menu bar there, an opaque band of nothing over
++// the top of the page, so the window takes it off for full screen and puts
++// it back after, as Electron does.
++func (w *window) setInsetToolbar(on bool) {
++	if !on {
++		send(w.win, "setToolbar:", 0)
++		return
++	}
++	tb := send(send(class("NSToolbar"), "alloc"), "initWithIdentifier:", uintptr(nsString("mygo.titlebar")))
++	send(tb, "setShowsBaselineSeparator:", 0)
++	send(w.win, "setToolbar:", uintptr(tb))
++	release(tb)
++}
++
+ // hiddenTitleBar reports a TitleBarStyle that hides the title bar but keeps
+ // the traffic lights.
+ func (w *window) hiddenTitleBar() bool {
+@@ -1601,15 +1619,10 @@ func registerWindowClasses() {
+ 					w.h.Restored()
+ 				}
+ 			}),
+-			// The toolbar that insets the traffic lights holds no items: in
+-			// full screen it hides with the menu bar instead of covering the
+-			// top of the page.
+-			method("window:willUseFullScreenPresentationOptions:", func(self id, _ objc.SEL, win id, proposed uint) uint {
+-				const autoHide = presentationFullScreen | presentationAutoHideMenuBar
+-				if send(win, "toolbar") != 0 && proposed&autoHide == autoHide {
+-					return proposed | presentationAutoHideToolbar
++			method("windowWillEnterFullScreen:", func(self id, _ objc.SEL, n id) {
++				if w := b().windowFor(self); w != nil && w.insetTitleBar() {
++					w.setInsetToolbar(false)
+ 				}
+-				return proposed
+ 			}),
+ 			method("windowDidEnterFullScreen:", func(self id, _ objc.SEL, n id) {
+ 				if w := b().windowFor(self); w != nil {
+@@ -1621,6 +1634,9 @@ func registerWindowClasses() {
+ 			}),
+ 			method("windowDidExitFullScreen:", func(self id, _ objc.SEL, n id) {
+ 				if w := b().windowFor(self); w != nil {
++					if w.insetTitleBar() {
++						w.setInsetToolbar(true)
++					}
+ 					w.layoutTrafficLights()
+ 					w.h.LeftFullScreen()
+ 					if w.hiddenTitleBar() {
+diff --git a/internal/e2e/e2e_test.go b/internal/e2e/e2e_test.go
+index 3fbf4ad..bbad814 100644
+--- a/internal/e2e/e2e_test.go
++++ b/internal/e2e/e2e_test.go
+@@ -757,17 +757,21 @@ func TestVibrancyWindowControls(t *testing.T) {
+ 	}
+ }
+ 
+-// The toolbar that insets the traffic lights holds no items: in full screen
+-// it must hide with the menu bar instead of covering the top of the page.
++// The toolbar that insets the traffic lights holds no items: full screen
++// has no room for it, where AppKit shows it with the menu bar, a band of
++// nothing over the top of the page. The window has it again after.
+ func TestFullScreenToolbar(t *testing.T) {
+ 	w := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, TitleBarStyle: mygo.TitleBarHiddenInset})
+-	hides, ok := fullScreenHidesToolbar(w)
++	hidden, back, ok := fullScreenHidesToolbar(w)
+ 	if !ok {
+ 		t.Skip("only macOS windows have a toolbar")
+ 	}
+-	if !hides {
++	if !hidden {
+ 		t.Error("the toolbar of an inset title bar stays in full screen")
+ 	}
++	if !back {
++		t.Error("the toolbar of an inset title bar did not come back after full screen")
++	}
+ }
+ 
+ // AppKit lays the title bar out again when the title or the appearance,
+diff --git a/internal/e2e/hooks_darwin_test.go b/internal/e2e/hooks_darwin_test.go
+index 1b09465..ad92d0a 100644
+--- a/internal/e2e/hooks_darwin_test.go
++++ b/internal/e2e/hooks_darwin_test.go
+@@ -143,9 +143,9 @@ func usePortalShortcuts() (func(), bool) { return nil, false }
+ 
+ func pressKeys(...string) bool { return false }
+ 
+-func fullScreenHidesToolbar(w *mygo.Window) (hides bool, supported bool) {
+-	mygo.RunOnMain(func() { hides = darwin.TestFullScreenHidesToolbar(w.NativeHandle()) })
+-	return hides, true
++func fullScreenHidesToolbar(w *mygo.Window) (hidden, back, supported bool) {
++	mygo.RunOnMain(func() { hidden, back = darwin.TestFullScreenHidesToolbar(w.NativeHandle()) })
++	return hidden, back, true
+ }
+ 
+ func trafficLights(w *mygo.Window) (x, y float64, supported bool) {
+diff --git a/internal/e2e/hooks_linux_test.go b/internal/e2e/hooks_linux_test.go
+index 9bebab5..a703fd5 100644
+--- a/internal/e2e/hooks_linux_test.go
++++ b/internal/e2e/hooks_linux_test.go
+@@ -120,7 +120,7 @@ func pressKeys(keys ...string) bool {
+ }
+ 
+ // Only macOS windows have a toolbar.
+-func fullScreenHidesToolbar(*mygo.Window) (bool, bool) { return false, false }
++func fullScreenHidesToolbar(*mygo.Window) (bool, bool, bool) { return false, false, false }
+ 
+ // Only macOS windows have traffic lights.
+ func trafficLights(*mygo.Window) (float64, float64, bool) { return 0, 0, false }
+diff --git a/internal/e2e/hooks_other_test.go b/internal/e2e/hooks_other_test.go
+index 75c75fd..9173b05 100644
+--- a/internal/e2e/hooks_other_test.go
++++ b/internal/e2e/hooks_other_test.go
+@@ -59,7 +59,7 @@ func usePortalShortcuts() (func(), bool) { return nil, false }
+ func pressKeys(...string) bool { return false }
+ 
+ // Only macOS windows have a toolbar.
+-func fullScreenHidesToolbar(*mygo.Window) (bool, bool) { return false, false }
++func fullScreenHidesToolbar(*mygo.Window) (bool, bool, bool) { return false, false, false }
+ 
+ // Only macOS windows have traffic lights.
+ func trafficLights(*mygo.Window) (float64, float64, bool) { return 0, 0, false }
+diff --git a/internal/e2e/hooks_windows_test.go b/internal/e2e/hooks_windows_test.go
+index 961cc4b..3745432 100644
+--- a/internal/e2e/hooks_windows_test.go
++++ b/internal/e2e/hooks_windows_test.go
+@@ -100,7 +100,7 @@ func usePortalShortcuts() (func(), bool) { return nil, false }
+ func pressKeys(...string) bool { return false }
+ 
+ // Only macOS windows have a toolbar.
+-func fullScreenHidesToolbar(*mygo.Window) (bool, bool) { return false, false }
++func fullScreenHidesToolbar(*mygo.Window) (bool, bool, bool) { return false, false, false }
+ 
+ // Only macOS windows have traffic lights.
+ func trafficLights(*mygo.Window) (float64, float64, bool) { return 0, 0, false }
