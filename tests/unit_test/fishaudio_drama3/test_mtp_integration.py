@@ -89,6 +89,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
 from sglang_omni.scheduling.message import OutgoingMessage
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
@@ -365,6 +366,55 @@ def test_unset_max_new_tokens_with_no_context_left_is_a_bad_request() -> None:
 
     with pytest.raises(ValueError, match="leaves no room") as rejection:
         builder(unset_max_new_tokens_payload(MAX_PROMPT_ROWS))
+
+    assert is_bad_request_error(rejection.value)
+
+
+def context_edge_builder() -> Drama3RequestBuilder:
+    return Drama3RequestBuilder(
+        config=FishOmniConfig(**fish_config_dict()),
+        context_length=CONTEXT_LENGTH,
+        max_prompt_rows=MAX_PROMPT_ROWS,
+        max_new_tokens_cap=CONTEXT_LENGTH,
+    )
+
+
+@pytest.mark.parametrize("max_new_tokens", [None, CONTEXT_LENGTH - 4])
+def test_builder_context_edge_matches_the_scheduler_limit(
+    max_new_tokens: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scheduler admits the request the builder sizes to the context edge, and refuses one more row."""
+    payload = unset_max_new_tokens_payload(4)
+    payload.data = replace(payload.data, max_new_tokens=max_new_tokens)
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.draft_worker = None
+    scheduler.model_config = SimpleNamespace(context_len=CONTEXT_LENGTH)
+    scheduler.max_req_len = CONTEXT_LENGTH - 1
+    scheduler.max_total_num_tokens = 4 * CONTEXT_LENGTH
+    scheduler.page_size = 1
+    scheduler.token_to_kv_pool_allocator = Mock()
+    monkeypatch.setattr(
+        "sglang.srt.runtime_context.get_schedule",
+        lambda: SimpleNamespace(max_total_tokens=None, mem_fraction_static=0.65),
+    )
+
+    request_data = context_edge_builder()(payload)
+
+    assert request_data.req is not None
+    assert request_data.prompt_row_count + request_data.max_new_tokens == (
+        CONTEXT_LENGTH
+    )
+    assert scheduler.request_kv_capacity_error(request_data.req) is None
+    request_data.req.sampling_params.max_new_tokens += 1
+    assert scheduler.request_kv_capacity_error(request_data.req) is not None
+
+
+def test_max_new_tokens_one_row_past_the_context_is_a_bad_request() -> None:
+    payload = unset_max_new_tokens_payload(4)
+    payload.data = replace(payload.data, max_new_tokens=CONTEXT_LENGTH - 4 + 1)
+
+    with pytest.raises(ValueError, match="context length") as rejection:
+        context_edge_builder()(payload)
 
     assert is_bad_request_error(rejection.value)
 
