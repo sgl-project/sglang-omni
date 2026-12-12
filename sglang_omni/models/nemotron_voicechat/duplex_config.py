@@ -85,6 +85,7 @@ class NemotronVoiceChatDuplexPipelineConfig(PipelineConfig):
         "talker": EngineStageConfig,
     }
     max_sessions: int = Field(default=DEFAULT_MAX_SESSIONS, ge=1)
+    enable_session_partial_page_append: bool = False
     stages: list[StageConfig] = Field(default_factory=stages)
     placement: PlacementConfig = Field(
         default_factory=lambda: PlacementConfig(
@@ -118,7 +119,19 @@ class NemotronVoiceChatDuplexPipelineConfig(PipelineConfig):
                 )
             else:
                 pass
-            return {"server_args_overrides": server_args_overrides}
+            if self.enable_session_partial_page_append:
+                if self.max_sessions != 1:
+                    raise ValueError("Partial-page append requires max_sessions=1")
+                else:
+                    pass
+                # Keep the retained KV row separate from the single incoming row.
+                server_args_overrides["prefill_max_requests"] = 1
+                return {
+                    "enable_session_partial_page_append": True,
+                    "server_args_overrides": server_args_overrides,
+                }
+            else:
+                return {"server_args_overrides": server_args_overrides}
         else:
             return dict(super().stage_factory_kwargs(stage_name))
 

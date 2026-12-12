@@ -1,0 +1,330 @@
+diff --git a/python/sglang/srt/hardware_backend/npu/allocator_npu.py b/python/sglang/srt/hardware_backend/npu/allocator_npu.py
+index 3e15d21fb61a516b49e065098be58a2be282d342..7a2007b654041182254b5b25c93ee1c801b55c0a 100644
+--- a/python/sglang/srt/hardware_backend/npu/allocator_npu.py
++++ b/python/sglang/srt/hardware_backend/npu/allocator_npu.py
+@@ -4,4 +4,5 @@ import torch
+
+ from sglang.srt.mem_cache.allocator import (
++    BaseTokenToKVPoolAllocator,
+     PagedTokenToKVPoolAllocator,
+     alloc_extend_naive,
+@@ -151,2 +152,22 @@ class NPUPagedTokenToKVPoolAllocator(PagedTokenToKVPoolAllocator):
+         if self.debug_mode:
+             assert len(torch.unique(self.free_pages)) == len(self.free_pages)
++
++
++def supports_session_kv_layout(
++    allocator: BaseTokenToKVPoolAllocator, *, page_size: int, is_mamba: bool
++) -> bool:
++    """Only one paged KV pool may own the private tail."""
++    from sglang.srt.hardware_backend.npu.memory_pool_npu import NPUMHATokenToKVPool
++    from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool
++
++    if (
++        type(allocator) is not NPUPagedTokenToKVPoolAllocator
++        or allocator.page_size != page_size
++    ):
++        return False
++    pool = allocator.get_kvcache()
++    if is_mamba:
++        if type(pool) is not HybridLinearKVPool:
++            return False
++        pool = pool.full_kv_pool
++    return type(pool) is NPUMHATokenToKVPool and pool.page_size == page_size
+diff --git a/python/sglang/srt/hardware_backend/npu/attention/ascend_hybrid_linear_attn_backend.py b/python/sglang/srt/hardware_backend/npu/attention/ascend_hybrid_linear_attn_backend.py
+index 58aeeeb580e5ad7649f4ac323d7834402de3c8c6..4b804680f675fd08fabfe92d843dde8f732b28cf 100644
+--- a/python/sglang/srt/hardware_backend/npu/attention/ascend_hybrid_linear_attn_backend.py
++++ b/python/sglang/srt/hardware_backend/npu/attention/ascend_hybrid_linear_attn_backend.py
+@@ -12,4 +12,5 @@ from sglang.srt.layers.attention.base_attn_backend import AttentionBackend
+ from sglang.srt.layers.attention.hybrid_linear_attn_backend import (
+     HybridLinearAttnBackend,
++    Mamba2AttnBackend,
+     MambaAttnBackendBase,
+ )
+@@ -248,5 +249,5 @@ class AscendMambaAttnBackendBase(MambaAttnBackendBase):
+
+
+-class AscendMamba2AttnBackend(AscendMambaAttnBackendBase):
++class AscendMamba2AttnBackend(AscendMambaAttnBackendBase, Mamba2AttnBackend):
+     pass
+
+diff --git a/python/sglang/srt/layers/attention/hybrid_linear_attn_backend.py b/python/sglang/srt/layers/attention/hybrid_linear_attn_backend.py
+index 9373938ce490fa0e88194ac0f4512553e3eceeda..d0d674c7ecd20f2f5329abfcca70ce367d1216ad 100644
+--- a/python/sglang/srt/layers/attention/hybrid_linear_attn_backend.py
++++ b/python/sglang/srt/layers/attention/hybrid_linear_attn_backend.py
+@@ -51,5 +51,5 @@ from sglang.srt.runtime_context import get_exec, get_memory, get_spec
+ from sglang.srt.speculative.eagle_info import EagleDraftInput, EagleVerifyInput
+ from sglang.srt.speculative.spec_info import SpecInput
+-from sglang.srt.utils import is_pin_memory_available
++from sglang.srt.utils import is_npu, is_pin_memory_available
+
+ if TYPE_CHECKING:
+@@ -1187,4 +1187,11 @@ class Mamba2AttnBackend(MambaAttnBackendBase):
+         super().__init__(model_runner)
+         self.conv_states_shape = self.state_pool.mamba_cache.conv[0].shape
++        if is_npu():
++            # The NPU pool stores window before channels; metadata uses window last.
++            self.conv_states_shape = (
++                *self.conv_states_shape[:-2],
++                self.conv_states_shape[-1],
++                self.conv_states_shape[-2],
++            )
+
+         if get_exec().mamba.enable_mamba_extra_buffer:
+diff --git a/python/sglang/srt/layers/attention/mamba/mamba.py b/python/sglang/srt/layers/attention/mamba/mamba.py
+index d4d5de7ba0b7586931567d62dbf300d7891c40e7..a598ccc677c605d1762a32f7939dea9f65326a43 100644
+--- a/python/sglang/srt/layers/attention/mamba/mamba.py
++++ b/python/sglang/srt/layers/attention/mamba/mamba.py
+@@ -465,4 +465,7 @@ class MambaMixer2(torch.nn.Module):
+         state_indices_tensor = metadata.mamba_cache_indices
+         conv_state = layer_cache.conv[0]
++        if is_npu():
++            # The NPU pool stores [slot, window, channels].
++            conv_state = conv_state.transpose(-1, -2)
+         ssm_state = layer_cache.temporal
+         intermediate_states = None
+diff --git a/python/sglang/srt/mem_cache/unified_radix_cache.py b/python/sglang/srt/mem_cache/unified_radix_cache.py
+index e156d3c772a1dae343cce63664ed920cba39be05..7aae8a8aa07bf9a2fd592732957d61a2d41188ed 100644
+--- a/python/sglang/srt/mem_cache/unified_radix_cache.py
++++ b/python/sglang/srt/mem_cache/unified_radix_cache.py
+@@ -133,8 +133,11 @@ from sglang.srt.runtime_context import (
+     get_model,
+     get_observability,
++    get_parallel,
++    get_schedule,
++    get_spec,
+ )
+ from sglang.srt.session.streaming_session import StreamingSession, is_virtual_node
+ from sglang.srt.utils.common import ceil_align
+-from sglang.srt.utils.device import get_device_module
++from sglang.srt.utils.device import get_device_module, is_npu
+ from sglang.srt.utils.poll_timer import PollTimer
+
+@@ -4796,4 +4799,50 @@ class UnifiedRadixCache(BasePrefixCache):
+         self.session.release_session(session_id)
+
++    def enable_session_partial_page_append(self) -> None:
++        """Opt this private cache into single-step continuation before serving."""
++        if not is_npu() or not self.disable or self.page_size != 128:
++            raise ValueError("Expected a private Ascend cache with 128-token pages")
++        if self.session.slots:
++            raise RuntimeError("Enable partial-page append before opening sessions")
++
++        # A single-step runner can only switch the whole batch to decode.
++        schedule = get_schedule()
++        parallel = get_parallel()
++        if not (
++            parallel.tp_size == parallel.pp_size == parallel.dp_size == 1
++            and parallel.attn_dcp_size == 1
++            and get_disagg().disaggregation_mode == "null"
++            and get_spec().speculative_algorithm is None
++            and schedule.disable_overlap_schedule
++            and schedule.prefill_max_requests == 1
++            and not schedule.enable_mixed_chunk
++            and (schedule.chunked_prefill_size or 0) <= 0
++        ):
++            raise ValueError(
++                "Partial-page append requires single-device, serial prefill"
++            )
++        if (
++            self.enable_mamba_extra_buffer
++            or self.req_to_token_pool._aux_cache is not None
++        ):
++            raise ValueError("Partial-page append requires private, unbuffered state")
++        if self.tree_components not in (
++            (ComponentType.FULL,),
++            (ComponentType.FULL, ComponentType.MAMBA),
++        ):
++            raise ValueError("Unsupported session cache components")
++
++        from sglang.srt.hardware_backend.npu.allocator_npu import (
++            supports_session_kv_layout,
++        )
++
++        if not supports_session_kv_layout(
++            self.token_to_kv_pool_allocator,
++            page_size=self.page_size,
++            is_mamba=self.is_mamba_enabled,
++        ):
++            raise ValueError("Unsupported Ascend session allocator or KV pool layout")
++        self.session.partial_page_append = True
++
+     def session_records(self) -> dict[str, ReqKvInfo]:
+         return {sid: slot.kv for sid, slot in self.session.slots.items()}
+diff --git a/python/sglang/srt/models/nemotron_h.py b/python/sglang/srt/models/nemotron_h.py
+index 459e7b7c555fdf873e1a9de3dac134dfbe7b0115..0eb52aea5a52c358da3a1451e88fadb373053859 100644
+--- a/python/sglang/srt/models/nemotron_h.py
++++ b/python/sglang/srt/models/nemotron_h.py
+@@ -93,4 +93,5 @@ from sglang.srt.utils import (
+     get_current_device_stream_fast,
+     is_cuda,
++    is_npu,
+     is_sm120,
+ )
+@@ -100,4 +101,5 @@ logger = logging.getLogger(__name__)
+
+ _is_cuda = is_cuda()
++_is_npu = is_npu()
+
+ if _is_cuda:
+@@ -662,5 +664,5 @@ class NemotronHMambaDecoderLayer(NemotronHAttnLikeDecoderLayer):
+             output=None,
+             forward_batch=forward_batch,
+-            use_triton_causal_conv=True,
++            use_triton_causal_conv=not _is_npu,
+         )
+
+diff --git a/python/sglang/srt/session/streaming_session.py b/python/sglang/srt/session/streaming_session.py
+index f6a6fc7750cf8c557b06ed692f46f44ed4560dd7..d4bf1b77bfeddc1da6e8791db5dc594809a0bb83 100644
+--- a/python/sglang/srt/session/streaming_session.py
++++ b/python/sglang/srt/session/streaming_session.py
+@@ -46,4 +46,7 @@ class SessionSlot:
+     # the prompt into the tree and move the lock onto the deepest published node.
+     publishes_prompt: bool = False
++    # Number of consumed positions certified by a completed one-token turn.
++    # A rewind invalidates this until a fresh slot computes the prompt again.
++    single_token_commit_len: Optional[int] = None
+
+
+@@ -71,4 +74,5 @@ class StreamingSession:
+     def __init__(self, cache: UnifiedRadixCache):
+         self.cache = cache
++        self.partial_page_append = False
+         self.slots: Dict[str, SessionSlot] = {}
+
+@@ -114,18 +118,51 @@ class StreamingSession:
+         req = params.req
+
+-        # [NPU] Below one aligned page, drop the slot's KV and fully prefill.
+-        if is_npu() and self.cache.page_size > 1:
+-            expected_prefix_len = min(slot.kv.kv_committed_len, len(params.key))
+-            aligned_prefix_len = (
+-                expected_prefix_len // self.cache.page_size
+-            ) * self.cache.page_size
+-            if (
+-                aligned_prefix_len < slot.kv.cache_protected_len
+-                or aligned_prefix_len == 0
+-            ):
+-                # Release KV to avoid leak and fallback to full prefill.
+-                # req remains unassigned, so alloc_for_extend treats it as new.
+-                self.release_session(req.session.session_id)
+-                return None
++        prefix_len = min(slot.kv.kv_committed_len, len(params.key))
++        paged_npu = is_npu() and self.cache.page_size > 1
++        private_state = self.partial_page_append and self._has_private_state(req, slot)
++
++        # An aligned extend can consume multiple inputs. Only a partial page
++        # needs the runner's guarantee that the forward is a single decode.
++        if paged_npu and prefix_len % self.cache.page_size:
++            append_one = (
++                private_state
++                and prefix_len == slot.kv.kv_committed_len
++                and prefix_len + 1 == len(req.full_untruncated_fill_ids)
++                and req.sampling_params.max_new_tokens == 1
++            )
++            if not append_one:
++                prefix_len -= prefix_len % self.cache.page_size
++
++        # When the NPU paged path rewinds, the slot must still cover the
++        # replayed queries' left windows and have recurrent state at the cut.
++        npu_rewind = paged_npu and prefix_len < slot.kv.kv_committed_len
++        missing_window_history = (
++            npu_rewind
++            and slot.kv.max_evicted_seqlen > 0
++            and any(
++                slot.kv.get_evicted_seqlen(sub_pool) > max(0, prefix_len - window)
++                for sub_pool, window in self.cache.window_sub_pools()
++            )
++        )
++
++        # A slot holds the recurrent state at its committed length. Rematch
++        # before lending the record if replay cannot start from this prefix.
++        if (
++            (
++                self.partial_page_append
++                and self.cache.is_mamba_enabled
++                and not private_state
++            )
++            or missing_window_history
++            or (npu_rewind and slot.kv.holds_mamba)
++            or (
++                paged_npu
++                and (prefix_len < slot.kv.cache_protected_len or prefix_len == 0)
++            )
++        ):
++            if req.kv is slot.kv:
++                req.detach_kv()
++            self.release_session(req.session.session_id)
++            return None
+
+         # Lend the record; the slot keeps the tree lock. A rejected chunked
+@@ -134,9 +171,4 @@ class StreamingSession:
+         req.kv = slot.kv
+
+-        # token_ids = get_fill_ids()[:input_len-1] (1-token logit reserve
+-        # already applied). min handles retract retry where committed_len
+-        # can exceed len(token_ids) by 1.
+-        prefix_len = min(req.kv.kv_committed_len, len(params.key))
+-
+         # Streaming sessions are append-only (session_controller rollback
+         # ensures turns always points to the last successful req).
+@@ -146,13 +178,10 @@ class StreamingSession:
+         )
+
+-        # NPU requires page-aligned KV reuse; a rewind below the SWA eviction
+-        # cursor must also land on a page boundary -- free_kv_row_segments
+-        # splits dead/alive at the cursor, and a mid-page cut frees a page twice.
+-        if self.cache.page_size > 1 and (
+-            is_npu() or req.kv.max_evicted_seqlen > prefix_len
+-        ):
++        # Rewinds below the SWA eviction cursor must free whole pages.
++        if self.cache.page_size > 1 and req.kv.max_evicted_seqlen > prefix_len:
+             prefix_len = (prefix_len // self.cache.page_size) * self.cache.page_size
+-            req.kv.truncate_committed(prefix_len)
+
++        if slot.single_token_commit_len not in (None, prefix_len):
++            slot.single_token_commit_len = None
+         self._free_tail(req.kv, prefix_len)
+
+@@ -165,4 +194,19 @@ class StreamingSession:
+         )
+
++    def _has_private_state(self, req: Req, slot: SessionSlot) -> bool:
++        """Check the previous turn independently of the next turn's input size."""
++        kv = slot.kv
++        return (
++            slot.single_token_commit_len == kv.kv_committed_len == kv.kv_allocated_len
++            and kv.kv_committed_len > 0
++            and req.retraction_count == 0
++            and kv.cache_protected_len == kv.max_evicted_seqlen == 0
++            and kv.holds_mamba == self.cache.is_mamba_enabled
++            and kv.mamba_ping_pong_track_buffer is None
++            and not kv.mamba_needs_clear
++            and kv.mamba_cow_src_index is None
++            and kv.retraction_backup is None
++        )
++
+     def try_cache_finished_req(self, req: Req) -> bool:
+         """Keeps a finished or retracted turn's record in the session slot.
+@@ -193,4 +237,21 @@ class StreamingSession:
+             req.finished_len if req.finished_len is not None else len(req.output_ids)
+         )
++        if self.partial_page_append:
++            consumed_len = len(req.origin_input_ids)
++            kv = slot.kv
++            # A one-token turn samples its output from the last prompt row.
++            # The sampled token is consumed by the next turn, so it has no KV yet.
++            if (
++                (slot.publishes_prompt or slot.single_token_commit_len is not None)
++                and req.finished()
++                and req.sampling_params.max_new_tokens == 1
++                and finished_len == len(req.output_ids) == 1
++                and req.retraction_count == 0
++                and consumed_len == kv.kv_allocated_len == kv.kv_committed_len
++            ):
++                slot.single_token_commit_len = consumed_len
++            else:
++                slot.single_token_commit_len = None
++
+         target = len(req.origin_input_ids) + finished_len
+         self._trim_overshoot(req, finished_len)

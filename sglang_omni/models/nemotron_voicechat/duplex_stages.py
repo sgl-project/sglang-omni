@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Protocol
 
 import torch
@@ -65,6 +66,7 @@ class OfflineResultAdapter(Protocol):
 class DuplexSessionBuilderMixin:
     adapter: ARSessionAdapter
     scheduler_class = OmniScheduler
+    enable_session_partial_page_append = False
     # note (Junnan Li): an eager thinker unit leaves no room in the 80 ms frame for a second session.
     disable_cuda_graph = False
 
@@ -79,6 +81,17 @@ class DuplexSessionBuilderMixin:
             "page_size": 1,
             "cuda_graph_backend_prefill": CudaGraphBackend.DISABLED,
         }
+
+    def post_scheduler_setup(
+        self,
+        scheduler: OmniScheduler,
+        model_runner: DuplexThinkerRunner | DuplexTalkerRunner,
+    ) -> None:
+        super().post_scheduler_setup(scheduler, model_runner)
+        if self.enable_session_partial_page_append:
+            scheduler.tree_cache.enable_session_partial_page_append()
+        else:
+            pass
 
     def extra_scheduler_kwargs(self) -> dict[str, ARSessionAdapter | int]:
         return {
@@ -122,6 +135,26 @@ class TalkerBuilder(DuplexSessionBuilderMixin, NemotronVoiceChatTalkerEngineBuil
     runner: DuplexTalkerRunner
     adapter: TalkerAdapter
 
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if (
+            not self.enable_session_partial_page_append
+            or self.device.split(":")[0] != "npu"
+        ):
+            return
+        else:
+            config = json.loads((Path(self.checkpoint_dir) / "config.json").read_text())
+        window = config["sliding_window"]
+        if not isinstance(window, int) or self.context_length > window:
+            raise ValueError(
+                f"Talker partial-page append requires a context no longer than "
+                f"the attention window ({self.context_length} vs {window}). "
+                "Disable partial-page append for longer contexts."
+            )
+        elif overrides.get("disable_hybrid_swa_memory") is False:
+            raise ValueError("Talker partial-page append requires a single KV pool")
+        else:
+            pass
+
     def make_model_runner(
         self, model_worker: ModelWorker, output_proc: SGLangOutputProcessor
     ) -> DuplexTalkerRunner:
@@ -143,6 +176,7 @@ def create_thinker(
     device: str | None = None,
     gpu_id: int | None = None,
     tool_definitions: list[ToolDefinition] | None = None,
+    enable_session_partial_page_append: bool = False,
     server_args_overrides: dict[str, EngineOverrideValue] | None = None,
     **overrides: EngineOverrideValue,
 ) -> OmniScheduler:
@@ -150,7 +184,9 @@ def create_thinker(
     system_prompt = (
         tool_system_prompt(tool_definitions) if tool_definitions else SYSTEM_PROMPT
     )
-    return ThinkerBuilder(system_prompt=system_prompt).build(
+    builder = ThinkerBuilder(system_prompt=system_prompt)
+    builder.enable_session_partial_page_append = enable_session_partial_page_append
+    return builder.build(
         model_path,
         dtype=dtype,
         device=device,
@@ -165,10 +201,13 @@ def create_talker(
     dtype: str = "bfloat16",
     device: str | None = None,
     gpu_id: int | None = None,
+    enable_session_partial_page_append: bool = False,
     server_args_overrides: dict[str, EngineOverrideValue] | None = None,
     **overrides: EngineOverrideValue,
 ) -> OmniScheduler:
-    return TalkerBuilder().build(
+    builder = TalkerBuilder()
+    builder.enable_session_partial_page_append = enable_session_partial_page_append
+    return builder.build(
         model_path,
         dtype=dtype,
         device=device,
@@ -216,7 +255,7 @@ def create_codec(
     )
     hooks = CodecHooks(codec_executor.decoder, codec_executor.device)
     # Capture before serving to keep its startup cost off live audio processing.
-    if torch.device(codec_executor.device).type == "cuda":
+    if torch.device(codec_executor.device).type in ("cuda", "npu"):
         hooks.decode(
             torch.zeros(
                 DECODE_WINDOW_FRAMES,
