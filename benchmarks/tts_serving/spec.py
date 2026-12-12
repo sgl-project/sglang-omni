@@ -22,7 +22,6 @@ VALID_TEXT_CORPORA = {"seedtts-en"}
 DEFAULT_ENDPOINTS = ("speech", "speech_stream", "voices", "batch", "websocket")
 SCHEDULED_WORKLOAD_ENDPOINTS = {
     "speech_normal": "speech",
-    "rest_stream": "speech_stream",
     "batch_32_all_valid": "batch",
     "long_prefill_decode": "speech",
     "ws_normal": "websocket",
