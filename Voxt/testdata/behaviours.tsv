@@ -5,6 +5,53 @@ Transcribe	M	TestMacHelperCaptureFile	none
 Transcript clean-up by the language model	L	TestStopAnswerEndToEnd	No check of a real model's answer format
 Transcript clean-up by the language model	L	TestSkipLLMEndToEnd	none
 Transcript clean-up while the user speaks	L	TestLivePolishLeavesNothingAfterStop	The wait after Stop with a real speech model and a remote language model is measured by hand on a Mac
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningRows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanTuning	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPieces	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTuning	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningPictures	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentence	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionBatchesAlone	none
+Tuning the meeting summary, also while it records	L	TestSummaryWhileRecording	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionKeepsWhatWasSaid	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionLargeGlossaryInUserMessage	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestEveryTuningRowTested	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPieceTuningTakesEffect	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestEarlyPieceTuningTakesEffect	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPartsTogetherTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveBlockCharsTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveContextCharsTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestHeadPauseTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestHeadAsksTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestHeadKeepTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveMaxTermsTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveOnLocalLLMTuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentenceOff	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionUntuned	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummarySmallWindowEnds	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTogether	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionBatchesTogether	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsTogether	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPlanPiecesAsDictation	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalizeCutsAsDictation	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSystemTrackLiveWithoutMTD	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecePunctuationOnlyDropped	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalPassLogsItsSteps	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveSystemTrackSkipsMTD	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesForMeetings	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesLeaveTheRestToTheFinalPass	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePieceLines	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTrackPiecesReachTheMeeting	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesPlacedInTheArchive	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesStopAtAGap	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesOff	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestFeedCorrection	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningTextInTips	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanWhenShortNames	none
+Language model output limit and warm-up	L	TestOutputPerInput	none
+Language model output limit and warm-up	L	TestWarmUpPrefill	Whether a real service's prompt cache hits after the warm-up is not checked
+Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestFeatureCleanWhenChoices	none
+Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestHeadStartNothingEarly	none
 Spoken translation	L	TestTranslateSpeechCard	none
 Selection translation, both directions	L	TestTranslateSelectionEndToEnd	No check that the result is in the target language
 Translation follow-up and fallback model	L	TestTranslateContinue	none
@@ -20,6 +67,7 @@ Answer card	L	TestRewriteNoCard	none
 Recording overlay and live text	L	TestSessionEscapeAndFailures	Overlay position within a display and full-screen Space behavior are checked by hand only
 Recording overlay and live text	L	TestOverlayHidesWhileInserting	none
 Recording overlay and live text	L	TestOverlayDisplayPrefersFocusedWindow	none
+Overlay colours: light by default, dark on Settings → Overlay style → Colours	L	TestOverlayColours	How the light and dark materials look over a real desktop is checked by hand only
 Shortcuts	L	TestStrictShortcuts	Real key events run only in the Mac script
 Shortcuts	L	TestTranscribeMouseButton	none
 Shortcuts	M	scripts/mac-hotkey-coexist.sh	none
@@ -39,10 +87,28 @@ Notes	L	TestSessionNote	none
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
 Meeting live captions	L	TestDedupeOverlapText	none
+Meeting started by mistake	L	TestFewWordsAskAndKeep	none
+Meeting started by mistake	L	TestMeetingMistakeEndToEnd	none
 Meeting speakers and clean-up	L	TestDiarizeTrackChunksAndCarriesSpeakers	none
 Meeting speakers and clean-up	L	TestCorrectTranscript	none
+Meeting speakers and clean-up	L	TestMeetingSpeakerLabelsOffByDefault	none
 Meeting speakers and clean-up	E	TestEvalMTDSpeakers	none
+Meeting detection	L	TestMeetingDetectedAsksOnce	Which real apps hold the microphone during a meeting is checked by hand only
+Meeting detection	L	TestMeetingDetectedInBrowser	Reading a real browser's tab is checked by hand only
+Meeting detection	L	TestMeetingAskMenu	none
+Meeting detection	L	TestMeetingChatClipsRequireConfirmation	Real chat apps and long voice messages require the manual checks in docs/manual-test.md
+Meeting detection	L	TestMeetingDetectReadsTheTabAgain	Real Chrome accessibility restoration and window-manager interactions require the manual checks in docs/manual-test.md
+Meeting detection	L	TestMeetingAskCompact	The card's window (its place, staying behind the app in front, the pointer over it) is checked by hand only
+Meeting detection	L	TestMeetingDetectEndToEnd	none
+Meeting detection	L	TestMeetingDetectDuringDictationEndToEnd	none
+Meeting detection	L	TestMeetingEndedAsks	Whether an app lets go of the microphone when muted is checked by hand only
+Meeting detection	L	TestMeetingDetectedInArc	A real Arc or Dia tab is checked by hand only
+Meeting detection	M	TestMacHelperMicWatch	none
+Meeting detection	M	TestMacE2EMeetingDetect	none
+Meeting detection	manual	docs/manual-test.md	A real meeting app joining a call is checked by hand only
 Meeting permissions	manual	docs/manual-test.md	System permission state can only be checked on a Mac
+Meeting recordings line up	L	TestArchivePlacesFramesByCaptureTime	The devices' latencies and the speakers-to-microphone lag are measured by hand on a Mac
+Kept meeting recordings become M4A	L	TestFinalizeCompressesKeptRecording	The real afconvert and ExtAudioFile run only in TestAACRoundTrip on a Mac (internal/macx), and playback of an .m4a is checked by hand
 History	L	TestHistoryTabs	No real-app check that each session leaves one entry
 History	L	TestHistoryAllTab	none
 Reopen a card from the menu bar, history for other programs	L	TestHistoryAccessOff	none
@@ -60,6 +126,15 @@ Remote language models	L	TestRemoteErrorKeepsNoKey	none
 Remote language models	L	TestMessagesRequest	Anthropic's own answers and its cache reads are checked by hand (docs/manual-test.md 8.9)
 Audio settings	L	TestSessionMutesOutput	A changed microphone setting is checked on a real device only
 Audio settings	M	TestMacHelperMicrophoneSelection	none
+A Bluetooth headset gives sound from the start of a recording soon after another	L	testAParkedBluetoothInputIsHeldUntilItsDeadline	Whether the next recording then starts with sound, and whether the microphone indicator stays off, shows only on a Mac with the headset (docs/manual-test.md, 9.3c)
+A Bluetooth headset gives sound from the start of a recording soon after another	manual	docs/manual-test.md	Needs AirPods, or another Bluetooth headset that records at 44.1 kHz or more
+A recording soon after another on a Bluetooth headset starts sooner	L	testARecordingClaimsOnlyAHeldInputThatStillRunsHigh	Startup latency needs a Mac and headset (docs/manual-test.md, 9.3c)
+A headset that gives a direct read no audio is not held again	L	testAnInputThatGaveNothingToADirectReadIsNotHeldAgain	The watchdog's move to an engine on a real headset that delivers no buffers is not reproduced: the AirPods here always deliver
+A warm dictation follows the system default or stays on the chosen microphone	L	testDirectInputRechecksTheCurrentRouteAndRate	Actual Core Audio notifications, audio from the new input and a responding stop are checked in docs/manual-test.md, 9.3c
+A recording moved from AirPods to the built-in microphone and back keeps recording	manual	docs/manual-test.md	Needs AirPods; no unit test reaches Capture.swift's take-over reads (9.3c step 10)
+A dictation started after the default input changed during the hold records from the new input	manual	docs/manual-test.md	Needs AirPods; no unit test reaches Capture.swift's take-over reads (9.3c step 11)
+Stopping or cancelling a warm dictation while it starts releases the microphone	L	testStopAndCancelDuringPreferredInputStartNeverOpenAnotherInput	The microphone indicator during a fast stop or cancel needs a Mac (docs/manual-test.md, 9.3c)
+A meeting started just after a dictation reads the held headset and leaves no hold	L	testAMeetingAfterADictationReadsTheHeldInputAndLeavesNoHold	Meeting audio from the real microphone is checked in docs/manual-test.md, 9.3c
 Command-line transcription	L	TestTranscribeCLIWritesSRTAndText	none
 Command-line transcription	L	TestTranscribeCLIFailures	none
 Command-line dictionary import	L	TestDictionaryCLIImports	none
@@ -75,7 +150,7 @@ Opening at each start of the app	L	TestOpeningLength	none
 Settings and appearance	L	TestWindowTransparencySettings	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
-Feature settings navigation	L	TestFeaturesMovedToSettings	none
+Feature settings navigation	L	TestFeaturePagesInSidebar	none
 Announcements and release notes	L	TestAnnouncements	none
 Privacy and where data goes	L	TestRemoteErrorKeepsNoKey	none
 Privacy and where data goes	L	TestDefaultSessionContactsNoRemoteHost	Only HTTP requests through the default transport are recorded
@@ -92,7 +167,7 @@ Hover a preview's buttons while another app is in front	L	TestFloatingWindowOpti
 Return finishes a recording of any feature, switched in Settings → Shortcuts	L	TestReturnFinishPlanScope	The helper's event tap consuming Return in another app is seen on a Mac only
 Snippets page	L	TestSnippetsPage	none
 Snippets in a dictation	L	TestSnippets	none
-Home mascot and its holiday outfits	L	TestMascotOutfitOn	The moves and how the outfits look are checked by hand only
+Home mascot and its holiday outfits	L	TestMascotPieces	The moves and how the outfits look are checked by hand only
 Share card of Voxt and a sentence said to it, copied as a picture	L	TestShareCardTakesItsTry	How the card looks and pasting it into a chat app are checked by hand only
 Hat studio: draw, erase, undo, the wardrobe, put on	L	TestShareStudioDrawsUndoesAndWears	Drawing with a real pointer is checked by hand only
 Home Insights	L	TestInsightsNumbers	none
@@ -101,3 +176,23 @@ Home Looking back folds to its title row and stays folded	L	TestLookingBackFolds
 Session list: switch sessions on the card, each keeping its card and conversation	L	TestSessionSlotSwitchKeepsConversations	A real-app pass over the session row and the parked cards is checked by hand only
 Sessions come back after a restart while history is kept	L	TestSessionsSurviveRestart	none
 Sidebar update control (bar and icon-rail button) and menu bar tray update action	L	TestSidebarUpdateControlAndTray	none
+Meeting detection	M	TestMacE2EMeetingDetectLive	Requires a prepared real Zoom microphone test or meeting, or Chrome using its microphone on the chosen tab (docs/manual-test.md, 15.3a)
+Meeting detection	L	TestChatHoldSurvivesMute	Real Lark microphone ownership while muted and a shorter hold still require a joined call in docs/manual-test.md
+Meeting detection	L	TestMeetingsHintWithPendingCard	none
+Meeting detection	L	TestMeetingDetectOff	none
+Meeting summary shows as it is written	L	TestMeetingSummaryDraftShows	The fade-in is checked on screenshots only
+Meeting summary types out	L	TestSummaryReadsTheMeetingInOrder	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryPendingShowsTheTimer	The spinner and the ticking are checked on screenshots only
+Meeting detail shows the work left and how long it has taken	L	TestMeetingViewStateGolden	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingFinishingTimerStart	none
+Meeting detail shows the work left and how long it has taken	L	TestSummaryStreamsItsDraft	none
+Meeting detail shows the work left and how long it has taken	L	TestPartialSummary	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryDraftShows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWholeMeetingInOneRequest	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryFallsBackToWindows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryJoinReadsPartsAsText	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLocalModelGoesByWindows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryTakesTheLastWord	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryDropsRepeatedTodos	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLengthFollowsTheMeeting	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsWriteShort	none

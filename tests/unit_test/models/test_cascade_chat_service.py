@@ -7,6 +7,7 @@ import runpy
 from types import SimpleNamespace
 
 import pytest
+from sglang.srt.entrypoints.openai.chat_encoding_adapters import OPENAI_CHAT_WIRE
 from sglang.srt.entrypoints.openai.protocol import ChatCompletionRequest, Function, Tool
 from sglang.srt.entrypoints.openai.serving_chat import OpenAIServingChat
 from sglang.srt.function_call.function_call_parser import FunctionCallParser
@@ -31,6 +32,15 @@ TOOLS = [
                     "count": {"type": "integer"},
                     "loud": {"type": "boolean"},
                     "tags": {"type": "array", "items": {"type": "string"}},
+                    "style": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {"mood": {"type": "string"}},
+                            },
+                        ]
+                    },
                 },
             },
         ),
@@ -73,6 +83,7 @@ COMPLETIONS = [
             ("tags", '["a", "b"]'),
         ],
     ),
+    call("tts_start", [("style", '{"mood": "calm"}'), ("text", "After a union.")]),
     call("tts_start", [("text", "first"), ("unknown", "not in the schema")]),
     call("get_weather", [("city", "a tool that was not offered")]),
     call("silent", []),
@@ -225,6 +236,7 @@ async def test_a_completion_continues_the_call_its_assistant_message_left_open(
             {},
             created=0,
             flush=position == len(completion),
+            wire=OPENAI_CHAT_WIRE,
         )
         async for event in events:
             delta = json.loads(event.removeprefix("data: "))["choices"][0]["delta"]

@@ -274,12 +274,19 @@ class SessionGraph:
     publish: dict[str, tuple[str, ...]]
     # note (Junnan Li): Reply components may emit untimed chunks; the coordinator gives their published outputs one shared media clock.
     shared_timeline: bool = False
+    # Note (Junnan Li): (node, format) of the published plugin streams, which their node stamps on the input timeline; a shared timeline keeps their stamps and moves no clock by them.
+    plugin_streams: frozenset[tuple[str, str]] = frozenset()
+    reply_owner: str | None = None
 
     def __post_init__(self) -> None:
         if not self.nodes or GRAPH_INPUT in self.nodes:
             raise ValueError(
                 f"a graph names at least one node, none called {GRAPH_INPUT!r}"
             )
+        else:
+            pass
+        if self.reply_owner is not None and self.reply_owner not in self.nodes:
+            raise ValueError(f"reply owner {self.reply_owner!r} is not a graph node")
         else:
             pass
         for name, node in self.nodes.items():
