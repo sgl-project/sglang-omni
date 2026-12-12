@@ -1,13 +1,13 @@
 // Voice page for a /v1/realtime session (native full duplex or turn based), proxied by playground/realtime/app.py.
 import { DuplexSession, registerPluginRenderer } from "./session.js";
-import { Camera } from "./camera.js";
+import { Camera, CameraControl } from "./camera.js";
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
 import { SMPLX_MOTION, SkeletonView } from "./smplx_motion.js";
 
 const JITTER_MS = 300;
 const STATUS_POLL_MS = 5000;
-const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || 600;
+const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || null;
 // RMS below the floor reads as silence; above it the level rises to 1 at about -14 dBFS.
 const LEVEL_FLOOR = 0.008;
 const LEVEL_GAIN = 5;
@@ -36,7 +36,7 @@ function wsUrl() {
 
 const CLOSE_MESSAGES = {
   4401: "This demo needs an access link with a token.",
-  4408: "The 10-minute limit was reached. Thanks for trying the demo!",
+  4408: "The session time limit was reached. Thanks for trying the demo!",
   4429: "Someone else is talking to the model right now, please try again in a minute.",
 };
 
@@ -77,8 +77,7 @@ let warnTimer = null;
 // The camera is offered only when the server declares image input in
 // session.updated; window.DEMO_CAMERA = false hides it even then.
 const OFFER_CAMERA = window.DEMO_CAMERA !== false;
-const camera = new Camera(ui.cameraPreview);
-let startingCamera = false;
+const camera = new CameraControl(new Camera(ui.cameraPreview), ui);
 const orb = new Orb(ui.orbCanvas);
 // /v1/realtime/capabilities next to the WebSocket endpoint, unless config.js names it.
 const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "").replace(/^ws/, "http").replace(/\/v1\/realtime.*$/, "/v1/realtime/capabilities");
@@ -128,21 +127,14 @@ function setButtons() {
   ui.muteBtn.setAttribute("aria-pressed", String(muted));
   ui.muteBtn.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
   ui.muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
-  ui.micOn.hidden = muted;
-  ui.micOff.hidden = !muted;
+  // note (wenyao): hidden is an HTML property that SVG elements do not reflect, so the icons toggle the attribute.
+  ui.micOn.toggleAttribute("hidden", muted);
+  ui.micOff.toggleAttribute("hidden", !muted);
   // Note (ruoyu): The button stops the reply on the server only where the grant says so; elsewhere it mutes playback and the model keeps talking.
   const stopLabel = session && session.cancellable ? "Stop the current answer" : "Mute the current answer here (the model keeps talking)";
   ui.interruptBtn.title = stopLabel;
   ui.interruptBtn.setAttribute("aria-label", stopLabel);
-  const offerCamera = OFFER_CAMERA && Boolean(session && session.imageGranted && isReady());
-  ui.cameraBtn.hidden = !offerCamera;
-  ui.cameraBtn.disabled = startingCamera;
-  ui.cameraBtn.setAttribute("aria-pressed", String(camera.active));
-  ui.cameraBtn.setAttribute("aria-label", camera.active ? "Turn camera off" : "Turn camera on");
-  ui.cameraBtn.title = camera.active ? "Turn camera off" : "Turn camera on";
-  ui.cameraOn.hidden = !camera.active;
-  ui.cameraOff.hidden = camera.active;
-  ui.selfView.hidden = !camera.active;
+  camera.render(OFFER_CAMERA && Boolean(session && session.imageGranted && isReady()));
   settings.lock(call);
 }
 
@@ -221,10 +213,11 @@ function tick() {
   let label;
   let pill;
   if (isOpen() && sessionStart !== null) {
-    const left = Math.max(0, SESSION_CAP_S - Math.floor((performance.now() - sessionStart) / 1000));
-    label = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    const elapsedSeconds = Math.floor((performance.now() - sessionStart) / 1000);
+    const shownSeconds = SESSION_CAP_S === null ? elapsedSeconds : Math.max(0, SESSION_CAP_S - elapsedSeconds);
+    label = `${Math.floor(shownSeconds / 60)}:${String(shownSeconds % 60).padStart(2, "0")}`;
     pill = "live";
-    if (window.DEMO_SESSION_CAP_S && left === 0) {
+    if (SESSION_CAP_S !== null && shownSeconds === 0) {
       sessionStart = null;
       closeNow().catch((error) => warn(error.message));
       warn("Session time limit reached. Start a new conversation to continue.");
@@ -301,27 +294,18 @@ function setSheet(open) {
 }
 
 async function startCamera() {
-  if (startingCamera || camera.active || !session || !session.imageGranted) return;
-  startingCamera = true;
+  if (!session || !session.imageGranted) return;
   const activeSession = session;
+  const started = camera.start(activeSession, () => session === activeSession && isReady());
   setButtons();
   try {
-    await camera.start();
-    if (session !== activeSession || !isReady()) {
-      camera.stop();
-      return;
-    }
-    const params = activeSession.image;
-    activeSession.setFrameSource(() => camera.grab(params));
-    renderFrames();
+    if (await started) renderFrames();
   } finally {
-    startingCamera = false;
     setButtons();
   }
 }
 
 function stopCamera() {
-  if (session) session.setFrameSource(null);
   camera.stop();
   setButtons();
 }
@@ -590,7 +574,7 @@ async function startMic() {
 async function stopInput() {
   micGeneration += 1;
   // Frames ride on the microphone clock; drop any grab still in flight.
-  if (session) session.stopFrames();
+  camera.dropGrab();
   if (captureStream) captureStream.getTracks().forEach((track) => track.stop());
   captureStream = null;
   captureNode = null;

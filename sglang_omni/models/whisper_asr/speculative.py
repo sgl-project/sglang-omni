@@ -17,7 +17,6 @@ from tempfile import TemporaryDirectory
 from typing import Protocol
 
 import torch
-from huggingface_hub import snapshot_download
 from safetensors import safe_open
 from sglang.srt.layers.moe.utils import draft_model_build_scope
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
@@ -65,6 +64,10 @@ from sglang_omni.models.whisper_asr.timestamp_logit_processor import (
     apply_timestamp_rules_on_device,
     timestamp_state_after,
 )
+from sglang_omni.speculative.draft_checkpoint import (
+    resolve_draft_directory,
+    write_draft_checkpoint,
+)
 from sglang_omni.speculative.target_worker import SpeculativeTargetWorker
 
 if is_flashinfer_available():
@@ -97,11 +100,7 @@ def materialize_draft_checkpoint(
 
     WhisperForConditionalGeneration stays as a second architecture, so SGLang still serves the draft as an encoder-decoder model, and the config drops the encoder layers, which the draft does not load. The caller releases the copy once the engine has loaded.
     """
-    source_dir = (
-        draft_model_path
-        if os.path.isdir(draft_model_path)
-        else snapshot_download(draft_model_path, revision=revision)
-    )
+    source_dir = resolve_draft_directory(draft_model_path, revision)
     with open(os.path.join(source_dir, "config.json")) as config_file:
         draft_config = json.load(config_file)
     if draft_config.get("model_type") != "whisper":
@@ -113,18 +112,16 @@ def materialize_draft_checkpoint(
         "WhisperForConditionalGeneration",
     ]
     draft_config["encoder_layers"] = 0
-    draft_checkpoint = TemporaryDirectory(prefix="whisper-draft-")
-    with open(os.path.join(draft_checkpoint.name, "config.json"), "w") as config_file:
-        json.dump(draft_config, config_file, indent=2)
-    for file_name in os.listdir(source_dir):
-        if file_name.endswith(".safetensors") or file_name.startswith("tokenizer"):
-            os.symlink(
-                os.path.realpath(os.path.join(source_dir, file_name)),
-                os.path.join(draft_checkpoint.name, file_name),
-            )
-        else:
-            pass
-    return draft_checkpoint
+    return write_draft_checkpoint(
+        source_dir,
+        draft_config,
+        [
+            file_name
+            for file_name in os.listdir(source_dir)
+            if file_name.endswith(".safetensors") or file_name.startswith("tokenizer")
+        ],
+        prefix="whisper-draft-",
+    )
 
 
 class AudioEncoder(Protocol):
