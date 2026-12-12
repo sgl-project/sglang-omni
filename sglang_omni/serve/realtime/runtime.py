@@ -566,9 +566,12 @@ class SessionRuntime:
                 )
                 has_partial_unit = bool(partial_bytes)
             if has_partial_unit:
+                self.mark_ready_units(
+                    next_ready_index + pending_unit_count,
+                    2 if self.capabilities.separate_audio_eos else 1,
+                )
+            elif not pending_unit_count or self.capabilities.separate_audio_eos:
                 self.mark_ready_units(next_ready_index + pending_unit_count, 1)
-            elif not pending_unit_count:
-                self.mark_ready_units(next_ready_index, 1)
             else:
                 pass
             self.end_event_id = event_id
@@ -596,7 +599,11 @@ class SessionRuntime:
         pcm = bytes(self.pending_pcm[:unit_pcm_bytes])
         del self.pending_pcm[:unit_pcm_bytes]
         real_samples = len(pcm) // self.bytes_per_sample
-        is_eos = self.is_input_ended and not self.pending_pcm
+        is_eos = (
+            self.is_input_ended
+            and not self.pending_pcm
+            and not (self.capabilities.separate_audio_eos and real_samples > 0)
+        )
         if self.open_unit_samples:
             unit_start_sample = self.open_unit_start_sample
         else:
@@ -642,7 +649,9 @@ class SessionRuntime:
             ),
             ready_observation=ready_observation,
         )
-        if ends_unit:
+        if self.capabilities.separate_audio_eos and is_eos:
+            receipt = None
+        elif ends_unit:
             self.next_unit_index += 1
             self.open_unit_samples = 0
             receipt = replace(
@@ -799,18 +808,10 @@ class SessionRuntime:
                     pass
                 self.consumed_samples += consumed_samples
                 self.discarded_samples += discarded_samples
-                if self.close_task is not None:
-                    pass
-                elif receipt is not None:
+                receipt = receipt or self.cleared_unit_receipt
+                if self.close_task is None and receipt is not None:
                     self.output_buffer.enqueue(
                         Envelope(event=UnitCompleted(receipt.unit_id), unit=receipt)
-                    )
-                elif self.cleared_unit_receipt is not None:
-                    self.output_buffer.enqueue(
-                        Envelope(
-                            event=UnitCompleted(self.cleared_unit_receipt.unit_id),
-                            unit=self.cleared_unit_receipt,
-                        )
                     )
                 else:
                     pass

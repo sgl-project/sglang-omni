@@ -6,7 +6,7 @@ SGLang-Omni serves live voice conversations on `/v1/realtime` with three interac
 
 | Strategy | How the conversation works | Reference system | GPUs | Launch | Benchmark `ENGINE` | CI label |
 | --- | --- | --- | --- | --- | --- | --- |
-| Native full duplex | One model listens and speaks at the same time and decides itself when to talk | MiniCPM-o 4.5; also PersonaPlex, Nemotron VoiceChat, and Haru | 1 (4 for Haru-122B) | [MiniCPM-o](#native-full-duplex-minicpm-o), [Haru](#native-full-duplex-haru) | `minicpmo` (default) | `run-native-duplex` |
+| Native full duplex | One model listens and speaks at the same time and decides itself when to talk | MiniCPM-o 4.5; also PersonaPlex, Nemotron VoiceChat, Haru, and AmphionLive-1.0 | 1 (4 for Haru-122B) | [MiniCPM-o](#native-full-duplex-minicpm-o), [Haru](#native-full-duplex-haru), [AmphionLive-1.0](#native-full-duplex-amphionlive) | `minicpmo` (default) | `run-native-duplex` |
 | Turn-based | One omni model answers each user turn; the server's VAD ends the turn, and speaking over a reply interrupts it | Qwen3-Omni-30B-A3B-Instruct | 2 H100 or 1 H200 | [Qwen3-Omni](#turn-based-qwen3-omni) | `qwen3-omni` | `run-turn-based-duplex` |
 | Cascaded | Separate ASR, LLM and TTS services, composed by the server with VAD, conversation history, turn taking and interruption | Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS-12Hz-1.7B-Base | 1 or 2, by profile | [Streaming cascade](#streaming-cascade) | `cascade` | `run-cascaded-duplex` |
 
@@ -24,6 +24,7 @@ Then add what the strategy needs:
 | Native: PersonaPlex | `pyloudnorm`, only for recorded voice prompts | `hf download nvidia/personaplex-7b-v1` (gated: accept the license and `hf auth login` first) |
 | Native: Nemotron VoiceChat | None | `hf download nvidia/NVIDIA-NemotronLabs-VoiceChat-11B` (the tokenizer comes from `nvidia/NVIDIA-Nemotron-Nano-9B-v2`; see [Nemotron VoiceChat](../cookbook/nemotron_voicechat.md)) |
 | Native: Haru | `haru-speech==0.1.1` (the `haru` extra) | `hf download higurashi-ai/Haru-4B` or `hf download higurashi-ai/Haru-122B-A10B-Preview` (see [Haru](../cookbook/haru.md)) |
+| Native: AmphionLive-1.0 | None | `hf download AmphionLive/AmphionLive-1.0-9B` (or `4B`, `1.7B`) and `AmphionLive/AmphionLive-1.0-Talker`, exported with `scripts/export_amphionlive.py` (see [AmphionLive-1.0](../cookbook/amphionlive.md)) |
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
 | Cascaded | `uv pip install websockets httpx`, the dependencies of [Qwen3-ASR](../cookbook/qwen3_asr.md) and [Qwen3-TTS](../cookbook/qwen3_tts.md), and a separate venv for the {ref}`forced-alignment worker <the-forced-alignment-worker>` | The profile's models; see [Streaming Cascade](#streaming-cascade) |
 
@@ -230,6 +231,24 @@ The server warms up `max_sessions` sessions before reporting ready. The WebSocke
 Set a character prompt in `session.instructions` and upload a reference voice as a base64 PCM16 WAV in `session.sglang.reference_audio`. `session.sglang.sampling` accepts `temperature`, `top_k`, `top_p`, `guidance_scale`, `seed`, `speak_first`, `eop_bias`, and `dry`. With `speak_first` enabled, the server sends the initial audio frame after `session.updated`.
 
 `response.cancel` ends the current response. The next input frame continues the same model session and starts a new response.
+
+### Native Full Duplex: AmphionLive
+
+[AmphionLive-1.0](https://github.com/AmphionTeam/AmphionLive) (`9B`, `4B`, and `1.7B`) serves native 80 ms full-duplex conversations on `/v1/realtime` via a three-stage pipeline (`Perception -> Thinker -> Talker`); [AmphionLive-1.0](../cookbook/amphionlive.md) covers exporting a bundle from the published Hugging Face repositories, options, and benchmarks.
+
+```bash
+python scripts/export_amphionlive.py \
+  --thinker AmphionLive/AmphionLive-1.0-9B \
+  --output /path/to/exported-amphionlive-9b
+
+sgl-omni serve \
+  --config examples/configs/amphionlive_9b.yaml \
+  --model-path /path/to/exported-amphionlive-9b \
+  --enable-realtime \
+  --port 8080
+```
+
+The WebSocket at `/v1/realtime` accepts 16 kHz mono PCM16 in 80 ms (1,280-sample) units and streams 48 kHz mono PCM16 speech with text deltas and `sglang.unit.done` receipts. Ending input pads any trailing partial unit with silence. Clients may pass `session.instructions`, a packaged `voice` (when bundled with `--voices-dir`), or a custom `session.sglang.reference_audio` PCM16 WAV clip in `session.update`. `sgl-omni serve` exposes `/v1/realtime` only; applications needing AmphionLive's native `/ws/amphionlive` (`livecode.pcm.v1`) endpoint wire `mount_amphion_ws` or `create_amphion_ws_app` from `sglang_omni.models.amphionlive.amphion_ws` manually.
 
 ### Turn-Based: Qwen3-Omni
 

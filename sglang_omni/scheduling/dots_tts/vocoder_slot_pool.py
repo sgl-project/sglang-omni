@@ -3,16 +3,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import torch
 
-from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
 
-if TYPE_CHECKING:
-    from dots_tts.modules.vocoder.vocoder_inference import VocoderInference
-else:
-    pass
+import_dots_tts()
+
+from dots_tts.modules.vocoder.vocoder_inference import VocoderInference
 
 
 def append_decoder_input_per_row(
@@ -125,6 +123,11 @@ class DotsVocoderSlotPool:
         self.emitted_frames = [0] * self.num_slots
         self.free_slots = list(reversed(range(self.num_slots)))
         self.in_use: set[int] = set()
+
+    def slot_bytes(self) -> int:
+        return (
+            self.lstm_h.nbytes + self.lstm_c.nbytes + self.window.nbytes
+        ) // self.num_slots
 
     @property
     def device(self) -> torch.device:

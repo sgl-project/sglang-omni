@@ -896,6 +896,57 @@ def test_speculative_request_outside_a_session_leaves_the_draft_reserve(
         assert request.sampling_params.max_new_tokens == expected_new_tokens
 
 
+@pytest.mark.parametrize("failure_stage", ["open", "prefill", "close_during_prefill"])
+def test_failed_ar_open_releases_session_for_reopen(
+    failure_stage: Literal["open", "prefill", "close_during_prefill"],
+) -> None:
+    """An opening failure left the session id and the only native slot occupied."""
+    identity = SessionIdentity("session-1")
+    scheduler = Mock(spec=OmniScheduler)
+    scheduler.max_running_requests = 1
+    scheduler.session_controller = Mock()
+    scheduler.session_controller.open.return_value = SimpleNamespace(success=True)
+    scheduler.session_controller.get.return_value = None
+    scheduler.tree_cache = SimpleNamespace(session_records=lambda: {})
+    scheduler.deferred_request_payloads = {}
+    scheduler.active_session_unit = MethodType(
+        OmniScheduler.active_session_unit, scheduler
+    )
+    adapter = Mock(spec=ARSessionAdapter)
+    bridge = ARSessionBridge(scheduler, adapter)
+    scheduler.session_bridge = bridge
+    opening = operation_payload("open-1", "open", identity)
+    opening_chunk = TimedChunk("audio", 0, 0, 0, b"")
+    if failure_stage == "open":
+        adapter.open.side_effect = ValueError("invalid prompt")
+        with pytest.raises(ValueError, match="invalid prompt"):
+            OmniScheduler.route_session_input(scheduler, opening)
+        adapter.open.side_effect = None
+    else:
+        adapter.open.return_value = opening_chunk
+        assert OmniScheduler.route_session_input(scheduler, opening)
+        if failure_stage == "close_during_prefill":
+            scheduler.abort.side_effect = bridge.release_append_unit
+            scheduler.outbox = queue.Queue()
+            scheduler.aborted_request_ids = set()
+            closing = operation_payload("close-1", "close", identity)
+            assert not OmniScheduler.route_session_input(scheduler, closing)
+            assert scheduler.outbox.get_nowait().data.data == {"closed": True}
+        else:
+            error = ValueError("prefill rejected")
+            bridge.create_session_request = Mock(side_effect=error)
+            OmniScheduler.enqueue_built_request(scheduler, opening, False, Mock())
+            scheduler.emit_request_error.assert_called_once_with("open-1", error)
+    adapter.close.assert_called_once_with(identity)
+    scheduler.session_controller.close.assert_called_once()
+    assert not bridge.units_by_request_id
+    adapter.open.return_value = opening_chunk
+    reopened = operation_payload("open-2", "open", replace(identity, open_index=2))
+    assert OmniScheduler.route_session_input(scheduler, reopened)
+    bridge.complete("open-2")
+    assert bridge.sessions[identity.id].session_identity.open_index == 2
+
+
 def test_an_ar_stage_holds_the_read_takes_a_control_and_answers_the_read_at_close():
     identity = SessionIdentity("session-1")
     scheduler = Mock(spec=OmniScheduler)

@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Generation budgets, incremental request state, and streamed output."""
 
 import pytest
 import torch
 
-from sglang_omni.models.dots_tts.payload_types import DotsTTSState
-from sglang_omni.models.dots_tts.request_builders import (
+from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState
+from sglang_omni.scheduling.dots_tts.request_builders import (
     apply_latent_result,
+    build_incremental_dots_tts_request,
     build_sglang_dots_tts_request,
     build_stream_output,
 )
-from sglang_omni.proto import OmniRequest, StagePayload
 
 
 def make_payload(state: DotsTTSState) -> StagePayload:
@@ -66,7 +68,7 @@ def test_prompt_schedule_requires_a_patch_after_regeneration() -> None:
         build_sglang_dots_tts_request(make_payload(state))
 
 
-def test_result_and_stream_use_pipeline_state(monkeypatch) -> None:
+def test_result_and_stream_use_pipeline_state(monkeypatch: pytest.MonkeyPatch) -> None:
     state = DotsTTSState(
         stream=True,
         generation_schedule=torch.tensor([[1, 99]]),
@@ -79,7 +81,7 @@ def test_result_and_stream_use_pipeline_state(monkeypatch) -> None:
     data.latent_patches = [patch]
     data.engine_start_s = 10.0
     monkeypatch.setattr(
-        "sglang_omni.models.dots_tts.request_builders.time.perf_counter",
+        "sglang_omni.scheduling.dots_tts.request_builders.time.perf_counter",
         lambda: 12.5,
     )
 
@@ -96,3 +98,35 @@ def test_result_and_stream_use_pipeline_state(monkeypatch) -> None:
     assert restored.prompt_tokens == 1
     assert restored.completion_tokens == 1
     assert restored.engine_time_s == 2.5
+
+
+@pytest.mark.parametrize("input_ids", [[42], []], ids=["push", "repeat"])
+def test_incremental_unit_carries_session_fields(input_ids: list[int]) -> None:
+    state = DotsTTSState(vocab_size=128, seed=73)
+    preroll = (torch.full((2, 3), 7.0),)
+
+    data = build_incremental_dots_tts_request(
+        make_payload(state),
+        session_id="session-1",
+        input_ids=input_ids,
+        vocab_size=128,
+        control_token_id=99,
+        max_new_tokens=3,
+        state=state,
+        max_audio_patches=64,
+        check_eos=True,
+        preroll_patches=preroll,
+    )
+
+    assert data.is_incremental_session is True
+    assert data.session_id == "session-1"
+    assert data.req.origin_input_ids == input_ids
+    assert data.req.sampling_params.max_new_tokens == 3
+    assert not data.req.sampling_params.stop_token_ids
+    assert tuple(data.input_ids.shape) == (1, len(input_ids))
+    assert data.control_token_id == 99
+    assert data.max_audio_patches == 64
+    assert data.state.seed == 73
+    assert data.check_eos is True
+    assert data.preroll_patches == preroll
+    assert data.input_embeds_are_projected is True

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# AmphionLive-1.0 9B (Qwen3.5 hybrid) native 80 ms full-duplex serving config.
+# Override model_path on the CLI with --model-path /path/to/exported-amphionlive-9b.
+# Set SGLANG_CACHE_DIR, HF_HOME, and TRITON_CACHE_DIR (or per-stage env) to place caches on shared storage.
+config_cls: AmphionLive9BPipelineConfig
+name: amphionlive-1.0-9b
+model_path: AmphionLive/AmphionLive-1.0-9B
+max_sessions: 8
+talker_backend: native_dots
+ode_steps: 10
+quantization: null
+idle_pause: false
+default_voice: serena
+output_sample_rate_hz: 48000
+lead_trim_ms: 160
+enable_cuda_graph: true
+
+stages:
+  perception:
+    gpu: 0
+    gpu_memory_fraction: 0.10
+  thinker:
+    gpu: 0
+    gpu_memory_fraction: 0.55
+    engine:
+      enable_torch_compile: false
+  talker:
+    gpu: 0
+    gpu_memory_fraction: 0.25

@@ -1,33 +1,50 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Codec loading, silence normalization, and waveform decoding."""
 
 from __future__ import annotations
 
 import asyncio
 import threading
+from importlib.util import find_spec
 from pathlib import Path
 from types import MethodType, SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
+from safetensors.torch import save_file
 
-import sglang_omni.models.dots_tts.codec as codec_module
-from sglang_omni.models.dots_tts.codec import (
-    adapt_audio_vae_upsampling,
-    decoder_forward,
-)
-from sglang_omni.models.dots_tts.compat import import_dots_tts
-from sglang_omni.models.dots_tts.payload_types import DotsTTSState
+if find_spec("dots_tts") is None:
+    pytest.skip("requires dots.tts", allow_module_level=True)
+else:
+    pass
+
+import sglang_omni.scheduling.dots_tts.codec as codec_module
+from sglang_omni.config.runtime import apply_typed_stage_kwargs
 from sglang_omni.models.dots_tts.vocoder import (
     DotsTTSBatchVocoder,
     DotsTTSStreamingVocoder,
 )
 from sglang_omni.platforms import current_platform
-from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.scheduling.dots_tts.codec import (
+    DotsAudioCodec,
+    adapt_audio_vae_upsampling,
+    decoder_forward,
+    load_latent_statistics,
+    load_module,
+)
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState
 from sglang_omni.scheduling.message import IncomingMessage
 
 import_dots_tts()
 
+from dots_tts.models.dots_tts import config as dots_config
+from dots_tts.modules.speaker import encoder as speaker_encoder
+from dots_tts.modules.vocoder import bigvgan, vocoder_inference
 from dots_tts.modules.vocoder.alias_free_resample import UpSample1d
 
 
@@ -110,6 +127,121 @@ def test_npu_native_upsampling_preserves_long_waveforms(
     actual = module(waveform.to(module.filter.device)).cpu()
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected, rtol=1e-3, atol=3e-4)
+
+
+def test_vocoder_loads_legacy_weight_norm_and_plain_parameters(tmp_path: Path) -> None:
+    retained = torch.nn.utils.weight_norm(torch.nn.Conv1d(1, 2, 2))
+    convolution = torch.nn.Sequential(torch.nn.Conv1d(1, 2, 2), retained)
+    checkpoint = tmp_path / "vocoder.safetensors"
+    save_file(
+        {
+            "0.weight_g": torch.tensor([2.0, 3.0]).reshape(2, 1, 1),
+            "0.weight_v": torch.tensor([[[3.0, 4.0]], [[0.0, -9.0]]]),
+            "0.bias": torch.tensor([1.0, -1.0]),
+            "1.weight_g": torch.tensor([5.0, 1.0]).reshape(2, 1, 1),
+            "1.weight_v": torch.tensor([[[3.0, 4.0]], [[1.0, 0.0]]]),
+            "1.bias": torch.tensor([0.25, -0.5]),
+        },
+        checkpoint,
+    )
+    load_module(convolution, checkpoint, fold_weight_norm=True)
+    torch.testing.assert_close(
+        convolution[0].weight, torch.tensor([[[1.2, 1.6]], [[0.0, -3.0]]])
+    )
+    torch.testing.assert_close(convolution[0].bias, torch.tensor([1.0, -1.0]))
+    torch.testing.assert_close(
+        convolution[1].weight_g, torch.tensor([5.0, 1.0]).reshape(2, 1, 1)
+    )
+    torch.testing.assert_close(
+        convolution[1].weight_v, torch.tensor([[[3.0, 4.0]], [[1.0, 0.0]]])
+    )
+    torch.testing.assert_close(convolution[1].bias, torch.tensor([0.25, -0.5]))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_load_latent_statistics_supports_numpy_arrays(
+    tmp_path: Path, dtype: type[np.float32] | type[np.float64]
+) -> None:
+    stats_path = tmp_path / "latent_stats.pt"
+    mean = np.array([1.5, -2.5], dtype=dtype)
+    var = np.array([4.0, 9.0], dtype=dtype)
+    torch.save({"mean": mean, "var": var}, stats_path)
+    with patch.object(torch, "load", wraps=torch.load) as load:
+        loaded_mean, loaded_std = load_latent_statistics(stats_path)
+    load.assert_called_once_with(stats_path, map_location="cpu", weights_only=True)
+    torch.testing.assert_close(loaded_mean, torch.tensor([1.5, -2.5]))
+    torch.testing.assert_close(loaded_std, torch.tensor([2.0, 3.0]))
+
+
+def test_initial_silence_patches_use_normalized_distribution_means() -> None:
+    codec = DotsAudioCodec.__new__(DotsAudioCodec)
+    codec.device = torch.device("cpu")
+    codec.lock = threading.RLock()
+    codec.patch_size = 2
+    codec.hop_size = 4
+    codec.latent_mean = torch.tensor([1.0, 10.0])
+    codec.latent_std = torch.tensor([2.0, 4.0])
+    frames = torch.arange(20, dtype=torch.float32)
+    distribution = torch.stack([frames * 2 + 1, frames * 4 + 14, -frames, -frames])
+    codec.inference = Mock()
+    codec.inference.extract_latents.return_value = distribution.unsqueeze(0)
+    assert codec.compute_initial_silence_patches(0) == ()
+    first, second = codec.compute_initial_silence_patches(2)
+    (silence,) = codec.inference.extract_latents.call_args.args
+    torch.testing.assert_close(silence, torch.zeros(1, 1, 80))
+    torch.testing.assert_close(first, torch.tensor([[[0.0, 1.0], [1.0, 2.0]]]))
+    torch.testing.assert_close(second, torch.tensor([[[2.0, 3.0], [3.0, 4.0]]]))
+
+
+def test_codec_loads_statistics_at_first_silence_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.json").write_text("{}")
+    config = SimpleNamespace(
+        vocoder=None,
+        campplus_embedding_size=2,
+        xvec_max_audio_seconds=1,
+        patch_size=2,
+        latent_dim=1,
+    )
+    monkeypatch.setattr(
+        dots_config.ModelConfig, "model_validate", Mock(return_value=config)
+    )
+    vocoder = MagicMock(sample_rate=48000, hop_size=4)
+    vocoder.eval.return_value = vocoder
+    vocoder.to.return_value = vocoder
+    monkeypatch.setattr(bigvgan, "AudioVAE", Mock(return_value=vocoder))
+    monkeypatch.setattr(speaker_encoder, "SpeakerXVectorFeatures", MagicMock())
+    monkeypatch.setattr(codec_module, "load_module", Mock())
+
+    def extract_latents(silence: torch.Tensor) -> torch.Tensor:
+        torch.testing.assert_close(silence, torch.zeros(1, 1, 96))
+        return torch.arange(48.0).reshape(1, 2, 24)
+
+    monkeypatch.setattr(
+        vocoder_inference,
+        "VocoderInference",
+        Mock(return_value=SimpleNamespace(extract_latents=extract_latents)),
+    )
+    with patch.object(
+        codec_module, "load_latent_statistics", wraps=load_latent_statistics
+    ) as load:
+        codec = DotsAudioCodec(str(tmp_path), device="cpu")
+        load.assert_not_called()
+        with pytest.raises(
+            FileNotFoundError, match="Silence patch normalization requires"
+        ):
+            codec.compute_initial_silence_patches(12)
+        path = tmp_path / "latent_stats.pt"
+        torch.save({"mean": torch.tensor([1.0]), "var": torch.tensor([4.0])}, path)
+        patches = codec.compute_initial_silence_patches(12)
+        assert len(patches) == 12
+        torch.testing.assert_close(patches[-1], torch.tensor([[[10.5], [11.0]]]))
+        torch.testing.assert_close(
+            codec.compute_initial_silence_patches(12)[0],
+            torch.tensor([[[-0.5], [0.0]]]),
+        )
+        load.assert_called_once_with(path)
 
 
 class FakeInference:
@@ -285,21 +417,16 @@ def test_non_streaming_batch_isolates_invalid_payload() -> None:
         ({"stream_slots": 0}, "stream_slots"),
     ],
 )
-def test_invalid_batch_config_is_rejected(kwargs: dict, message: str) -> None:
+def test_invalid_batch_config_is_rejected(kwargs: dict[str, int], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         DotsTTSStreamingVocoder(make_codec(), optimize=False, **kwargs)
 
 
 class TestVocoderFactorySignature:
-    """The vocoder factory declares every kwarg it accepts.
-
-    With a ``**kwargs`` catch-all, a mistyped ``factory.*`` key -- or a
-    correctly spelled one the factory never reads -- would be swallowed
-    silently; without it, the typed-kwargs check refuses it."""
+    """Vocoder stage configuration accepts only declared factory arguments."""
 
     def test_an_unknown_factory_key_is_refused(self) -> None:
         stages = pytest.importorskip("sglang_omni.models.dots_tts.stages")
-        from sglang_omni.config.runtime import apply_typed_stage_kwargs
 
         with pytest.raises(ValueError, match="stream_slotz"):
             apply_typed_stage_kwargs(
@@ -311,7 +438,6 @@ class TestVocoderFactorySignature:
 
     def test_declared_kwargs_still_pass(self) -> None:
         stages = pytest.importorskip("sglang_omni.models.dots_tts.stages")
-        from sglang_omni.config.runtime import apply_typed_stage_kwargs
 
         out = apply_typed_stage_kwargs(
             stages.create_vocoder_executor,

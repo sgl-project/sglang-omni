@@ -325,7 +325,7 @@ ENGINE_FACTORIES = {
     ),
     "dots_tts": (
         "sglang_omni.models.dots_tts.stages.create_sglang_latent_engine_executor",
-        "sglang_omni.models.dots_tts.engine_builder",
+        "sglang_omni.scheduling.dots_tts.engine_builder",
         "DotsTTSEngineBuilder",
     ),
     "moss_tts": (

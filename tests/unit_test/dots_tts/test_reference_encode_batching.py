@@ -1,23 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests exact-length batching parity for dots.tts reference encoding.
-
-Padding perturbs both speaker embeddings and AudioVAE latents, so batching must
-group only identical lengths. These stubs are intentionally padding-sensitive so
-any regression to padded batching fails loudly.
-"""
+"""Exact-length batching, deterministic cropping, and speaker cache behavior."""
 
 from __future__ import annotations
 
+import concurrent.futures
 import math
 import random
 import threading
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import torch
+from numpy.typing import NDArray
 
 from sglang_omni.models.dots_tts import stages
-from sglang_omni.models.dots_tts.codec import DotsAudioCodec
 from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.dots_tts.codec import DotsAudioCodec, DotsReferenceEncoder
+from sglang_omni.utils.audio import ResampleOptions
 from tests.unit_test.fixtures.torch_backend_flags import (  # noqa: F401  # fixture
     CublasFlagSetter,
     cublas_flags,
@@ -30,7 +30,7 @@ SAMPLES_PER_PATCH = HOP_SIZE * PATCH_SIZE
 
 
 class PaddingSensitiveSpeaker:
-    """Padding-sensitive speaker stub; accepts but ignores ``audio_lengths``."""
+    """Padding-sensitive speaker stub; accepts but ignores audio_lengths."""
 
     max_audio_seconds = 0.0
     sample_rate = 48000
@@ -47,7 +47,9 @@ class PaddingSensitiveSpeaker:
 class RandomCroppingSpeaker(PaddingSensitiveSpeaker):
     """Mirrors upstream random crop beyond the duration cap."""
 
-    def __init__(self, max_audio_seconds: float = 1.0, sample_rate: int = 48000):
+    def __init__(
+        self, max_audio_seconds: float = 1.0, sample_rate: int = 48000
+    ) -> None:
         self.max_audio_seconds = max_audio_seconds
         self.sample_rate = sample_rate
 
@@ -59,6 +61,8 @@ class RandomCroppingSpeaker(PaddingSensitiveSpeaker):
         if total > limit:
             start = random.randint(0, total - limit)
             audio = audio[..., start : start + limit]
+        else:
+            pass
         return super().__call__(audio, audio_lengths)
 
 
@@ -96,10 +100,20 @@ def make_waveform(patches: int, seed: int) -> torch.Tensor:
 def install_waveforms(
     monkeypatch: pytest.MonkeyPatch, waveforms: dict[str, torch.Tensor]
 ) -> None:
-    def fake_load_audio(path: str, **_: object):
+    def fake_load_audio(
+        path: str,
+        *,
+        source_name: str,
+        target_sample_rate: int,
+        mono: bool,
+        trim_top_db: int,
+        resample_kwargs: ResampleOptions,
+    ) -> NDArray[np.float32]:
         return waveforms[path].reshape(-1).numpy()
 
-    monkeypatch.setattr("sglang_omni.models.dots_tts.codec.load_audio", fake_load_audio)
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.dots_tts.codec.load_audio", fake_load_audio
+    )
 
 
 def set_tf32(
@@ -183,6 +197,74 @@ def test_consumed_prompt_latents_are_identical(
         assert torch.equal(expected, actual)
 
 
+@pytest.mark.parametrize(
+    ("sample_rate_hz", "expected_samples", "silent_sample", "voiced_sample"),
+    [(16000, 240, 20, 180), (48000, 207, 20, 100)],
+)
+def test_speaker_only_preserves_silence_and_returns_unscaled_embedding(
+    sample_rate_hz: int, expected_samples: int, silent_sample: int, voiced_sample: int
+) -> None:
+    codec = make_codec()
+    expected_embedding = torch.tensor([[2.0, -3.0]])
+    speaker = Mock(
+        sample_rate=48000, max_audio_seconds=0.005, return_value=expected_embedding
+    )
+    codec.speaker = speaker
+    codec.inference = Mock(spec=[])
+    waveform = torch.zeros(207)
+    waveform[37:173] = 1.0
+    embedding = codec.encode_speaker_waveform(waveform, sample_rate_hz=sample_rate_hz)
+    (audio,) = speaker.call_args.args
+    assert audio.shape == (1, 1, expected_samples)
+    assert speaker.call_args.kwargs["audio_lengths"].tolist() == [expected_samples]
+    assert audio[0, 0, silent_sample].item() == pytest.approx(0.0, abs=0.005)
+    assert audio[0, 0, voiced_sample].item() == pytest.approx(1.0, abs=0.005)
+    torch.testing.assert_close(embedding, expected_embedding)
+
+
+def test_cached_speaker_loader_skips_waveform_io_and_returns_clones() -> None:
+    codec = make_codec()
+    waveform = make_waveform(1, seed=19)
+    expected = codec.encode_speaker_waveform(waveform, codec.sample_rate)
+    loader = Mock(return_value=(waveform, codec.sample_rate))
+    encoder = DotsReferenceEncoder(codec, model_id="speaker")
+    try:
+        first = encoder.encode_speaker_from_loader("voice", loader)
+        loader.assert_called_once_with()
+        torch.testing.assert_close(first, expected)
+        first.zero_()
+        cached = encoder.encode_speaker_from_loader("voice", loader)
+        torch.testing.assert_close(cached, expected)
+        cached.zero_()
+        torch.testing.assert_close(
+            encoder.encode_speaker_from_loader("voice", loader), expected
+        )
+        loader.assert_called_once_with()
+    finally:
+        encoder.close()
+
+
+def test_speaker_only_cache_reuses_unscaled_embedding_and_evicts_least_recent() -> None:
+    codec = make_codec()
+    waveform = make_waveform(1, seed=73)
+    extract = Mock(wraps=codec.encode_speaker_waveform)
+    codec.encode_speaker_waveform = extract
+    encoder = DotsReferenceEncoder(codec, model_id="speaker")
+    try:
+        first = encoder.encode_speaker(waveform, codec.sample_rate, cache_key="0")
+        for index in range(1, 256):
+            encoder.encode_speaker(waveform, codec.sample_rate, cache_key=str(index))
+        cached = encoder.encode_speaker(waveform, codec.sample_rate, cache_key="0")
+        torch.testing.assert_close(cached, first)
+        encoder.encode_speaker(waveform, codec.sample_rate, cache_key="256")
+        encoder.encode_speaker(waveform, codec.sample_rate, cache_key="0")
+        assert extract.call_count == 257
+        encoder.encode_speaker(waveform, codec.sample_rate, cache_key="1")
+        assert extract.call_count == 258
+    finally:
+        encoder.close()
+
+
 def test_length_groups_are_exact_not_bucketed() -> None:
     waveforms = [
         torch.zeros(1, 100),
@@ -219,9 +301,6 @@ def test_hop_misaligned_latents_are_rejected() -> None:
 def test_encoder_coalesces_equal_length_references_into_one_forward(
     monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
-    import concurrent.futures
-
-    from sglang_omni.models.dots_tts.codec import DotsReferenceEncoder
 
     set_tf32(monkeypatch, cublas_flags, enabled=False)
     codec = make_codec()
@@ -234,11 +313,11 @@ def test_encoder_coalesces_equal_length_references_into_one_forward(
     calls: list[int] = []
     original = codec.encode_waveforms
 
-    def counting(batch):
+    def counting(batch: list[torch.Tensor]) -> list[dict[str, torch.Tensor]]:
         calls.append(len(batch))
         return original(batch)
 
-    codec.encode_waveforms = counting  # type: ignore[method-assign]
+    monkeypatch.setattr(codec, "encode_waveforms", counting)
 
     encoder = DotsReferenceEncoder(
         codec,
@@ -266,9 +345,6 @@ def test_encoder_handles_all_distinct_lengths_without_padding(
     monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
     """Worst case for grouping: every group is size one, results still correct."""
-    import concurrent.futures
-
-    from sglang_omni.models.dots_tts.codec import DotsReferenceEncoder
 
     set_tf32(monkeypatch, cublas_flags, enabled=False)
     codec = make_codec()
@@ -305,7 +381,6 @@ def test_encoder_handles_all_distinct_lengths_without_padding(
 def test_cuda_reference_batching_is_disabled_with_default_cudnn_tf32(
     monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
-    from sglang_omni.models.dots_tts.codec import DotsReferenceEncoder
 
     set_tf32(monkeypatch, cublas_flags, enabled=False)
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", True)
@@ -321,11 +396,10 @@ def test_cuda_reference_batching_is_disabled_with_default_cudnn_tf32(
 def test_reference_executor_defaults_to_per_request(
     monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
-    from sglang_omni.models.dots_tts import stages
 
     set_tf32(monkeypatch, cublas_flags, enabled=False)
     codec = make_codec()
-    monkeypatch.setattr(stages, "load_dots_audio_codec", lambda *args, **_kwargs: codec)
+    monkeypatch.setattr(stages, "load_dots_audio_codec", Mock(return_value=codec))
 
     scheduler = stages.create_reference_encode_executor("stub", device="cpu")
     try:
@@ -338,11 +412,10 @@ def test_reference_executor_defaults_to_per_request(
 def test_reference_executor_stop_closes_batch_worker(
     monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
-    from sglang_omni.models.dots_tts import stages
 
     set_tf32(monkeypatch, cublas_flags, enabled=False)
     codec = make_codec()
-    monkeypatch.setattr(stages, "load_dots_audio_codec", lambda *args, **_kwargs: codec)
+    monkeypatch.setattr(stages, "load_dots_audio_codec", Mock(return_value=codec))
     scheduler = stages.create_reference_encode_executor(
         "stub", device="cpu", max_batch_size=2
     )
@@ -421,9 +494,6 @@ def test_reference_precision_is_configured_before_codec_loading(
         scheduler.stop()
 
 
-# --------------------------------------------------------------------------
-# Deterministic speaker cropping (upstream _crop_audio non-determinism)
-# --------------------------------------------------------------------------
 def cropping_codec(max_audio_seconds: float = 1.0) -> DotsAudioCodec:
     codec = make_codec()
     codec.speaker = RandomCroppingSpeaker(
@@ -507,7 +577,7 @@ def test_no_cropping_when_encoder_has_no_duration_cap() -> None:
 
 
 def test_cropping_limit_uses_the_encoders_own_sample_rate() -> None:
-    """`_crop_audio` measures against the encoder's rate, not the codec's."""
+    """_crop_audio measures against the encoder's rate, not the codec's."""
     codec = cropping_codec()
     codec.speaker.sample_rate = 16000
     codec.speaker.max_audio_seconds = 10.0

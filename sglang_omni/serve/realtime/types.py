@@ -137,6 +137,8 @@ class Capabilities:
     # Note (Junnan Li): Only the ports the protocol does not interpret; reply audio is the granted output format above.
     plugin_output_ports: tuple[PluginPort, ...] = ()
     supports_priority_output_control: bool = False
+    # Only real audio earns a unit receipt; a separate empty EOS triggers the drain.
+    separate_audio_eos: bool = False
     input_channels: tuple[int, ...] = (1,)
     output_channels: tuple[int, ...] = (1,)
 
@@ -151,6 +153,10 @@ class Capabilities:
             raise ValueError("positive rates and cadence required")
         elif self.input_sample_rate_hz * self.native_unit_ms % MS_PER_SECOND:
             raise ValueError("native cadence must contain whole samples")
+        elif self.separate_audio_eos and (
+            self.interaction != "native" or self.native_input_frame_samples is not None
+        ):
+            raise ValueError("separate_audio_eos requires whole native units")
         elif self.native_input_frame_samples is not None and (
             self.interaction != "native"
             or self.input_modalities != ("audio",)

@@ -9,33 +9,36 @@ from pathlib import Path
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.models.qwen2 import Qwen2ForCausalLM
 from torch import nn
-from transformers import PretrainedConfig
 
-from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
 from sglang_omni.models.weight_loader import default_weight_loader
+from sglang_omni.scheduling.dots_tts.flow_head import DotsTTSFlowHead
+from sglang_omni.scheduling.dots_tts.hf_config import (
+    EMBED_TOKENS_WEIGHT_NAME,
+    DotsTTSConfig,
+)
 
 
 class DotsTTSSGLangModel(nn.Module):
     """Keep AR execution in SGLang; add only dots-specific model operators."""
 
-    # note (luojiaxuan): class-level default so partially-constructed instances (tests build via
-    # __new__) resolve the graph-feedback probe to "disabled".
-    _graph_feedback_buffer: torch.Tensor | None = None
+    allow_short_embed_padding: bool = False
+    graph_feedback_buffer: torch.Tensor | None = None
 
     def __init__(
         self,
-        config: PretrainedConfig,
+        config: DotsTTSConfig,
         quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
         self.config = config
-        llm_config = getattr(config, "llm_config", None)
-        dots_config = getattr(config, "dots_tts_config", None)
-        checkpoint = str(getattr(config, "name_or_path", ""))
+        llm_config = config.llm_config
+        dots_config = config.dots_tts_config
+        checkpoint = config.name_or_path
         if llm_config is None or not isinstance(dots_config, dict) or not checkpoint:
             raise ValueError(
                 "dots.tts requires its top-level config and checkpoint path"
@@ -53,36 +56,19 @@ class DotsTTSSGLangModel(nn.Module):
             latent_stats_path=str(Path(checkpoint) / "latent_stats.pt"),
             optimize=False,
         )
-        self._graph_feedback_buffer: torch.Tensor | None = (
-            None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-        )
+        self.allow_short_embed_padding = config.allow_short_embed_padding
 
-    def get_input_embeddings(self):
+    def get_input_embeddings(self) -> VocabParallelEmbedding:
         return self.qwen2.get_input_embeddings()
 
-    @property
-    def graph_feedback_buffer(self) -> torch.Tensor | None:
-        return (
-            self._graph_feedback_buffer
-        )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-
     def enable_graph_feedback(self, max_batch_size: int) -> None:
-        """Route decode feedback embeddings through a persistent buffer.
-
-        SGLang's decode CUDA graph only stages ``forward_batch
-        .input_embeds`` into a static buffer for dFlash draft workers, so a
-        graph replay would silently ignore the per-step latent feedback and
-        decode from the control-token embeddings instead. Owning the static
-        buffer model-side makes capture bake this address into the graph;
-        ``before_decode`` copies each step's feedback into it, and the same
-        read path serves eager decode, so graph and eager stay equivalent.
-        """
+        """Use the same persistent feedback address for eager decode and graph replay."""
         if max_batch_size <= 0:
             raise ValueError("dots.tts graph feedback buffer needs a positive size")
         else:
             pass
         parameter = next(self.qwen2.parameters())
-        self._graph_feedback_buffer = torch.zeros(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        self.graph_feedback_buffer = torch.zeros(
             (int(max_batch_size), int(self.qwen2.config.hidden_size)),
             device=parameter.device,
             dtype=parameter.dtype,
@@ -93,6 +79,29 @@ class DotsTTSSGLangModel(nn.Module):
         flow_params = dict(self.flow.named_parameters())
         loaded: set[str] = set()
         for name, tensor in weights:
+            if name == "llm.lm_head.weight":
+                # note (yutong): forward() stops at qwen2.model and the LM head is tied.
+                continue
+            else:
+                pass
+            if name == EMBED_TOKENS_WEIGHT_NAME:
+                org_vocab_size = int(
+                    getattr(self.config, "org_vocab_size", 0)
+                    or self.qwen2.config.vocab_size
+                )
+                missing_rows = org_vocab_size - tensor.shape[0]
+                if missing_rows > 0 and not self.allow_short_embed_padding:
+                    raise ValueError(
+                        f"Embedding has {tensor.shape[0]} rows; expected {org_vocab_size}"
+                    )
+                elif missing_rows > 0:
+                    tensor = torch.cat(
+                        (tensor, tensor.new_zeros((missing_rows, *tensor.shape[1:])))
+                    )
+                else:
+                    pass
+            else:
+                pass
             if name.startswith("llm."):
                 qwen_weights.append((name.removeprefix("llm."), tensor))
                 continue
@@ -130,19 +139,15 @@ class DotsTTSSGLangModel(nn.Module):
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
         input_embeds: torch.Tensor | None = None,
-        **kwargs: object,
+        pp_proxy_tensors: PPProxyTensors | None = None,
+        input_embeds_are_projected: bool | None = None,
+        omni_prefill_rids: list[str] | None = None,
     ) -> LogitsProcessorOutput:
-        del kwargs
         if (
-            self._graph_feedback_buffer
-            is not None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+            self.graph_feedback_buffer is not None
             and forward_batch.forward_mode.is_decode()
         ):
-            # note (luojiaxuan): same source for capture, replay, and eager decode; rows beyond
-            # the live batch are padding and their outputs are discarded.
-            input_embeds = self._graph_feedback_buffer[
-                : input_ids.shape[0]
-            ]  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+            input_embeds = self.graph_feedback_buffer[: input_ids.shape[0]]
         elif input_embeds is None:
             input_embeds = forward_batch.input_embeds
         else:
@@ -152,11 +157,12 @@ class DotsTTSSGLangModel(nn.Module):
             positions=positions,
             forward_batch=forward_batch,
             input_embeds=input_embeds,
+            pp_proxy_tensors=pp_proxy_tensors,
         )
         # note (db-ol): dots consumes hidden states only and the runner
         # overwrites next_token_ids, dummy logits just satisfy the contract.
         if forward_batch.forward_mode.is_extend():
-            extend_seq_lens = getattr(forward_batch, "extend_seq_lens", None)
+            extend_seq_lens = forward_batch.extend_seq_lens
             request_count = (
                 int(extend_seq_lens.numel()) if extend_seq_lens is not None else 1
             )

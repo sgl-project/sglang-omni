@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import pytest
 
 from sglang_omni.models.dots_tts import stages
-from sglang_omni.models.dots_tts.compat import import_dots_tts
-from sglang_omni.models.dots_tts.payload_types import DotsTTSState
 from sglang_omni.models.dots_tts.stages import preprocess_dots_tts_payload
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.dots_tts.compat import import_dots_tts
+from sglang_omni.scheduling.dots_tts.payload_types import DotsTTSState
 
 
 class RecordingTokenizer:
