@@ -52,6 +52,7 @@ from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 def isolate_platform_attention_defaults_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: False)
     monkeypatch.setattr(
         platforms.current_platform, "get_attention_defaults", lambda gpu_id: {}
     )
@@ -1334,3 +1335,97 @@ def test_early_request_builds_default_on_only_with_a_draft(
         builder.draft_checkpoint.cleanup()
     else:
         pass
+
+
+@pytest.mark.parametrize(
+    ("is_rocm", "device", "gfx95_supported", "hip_version", "expected_backend"),
+    [
+        (True, "cuda:0", True, (7, 2, 0), "triton"),
+        (True, "cpu", True, (7, 2, 0), None),
+        (False, "cuda:0", True, (7, 2, 0), None),
+        (True, "cuda:0", False, (7, 2, 0), None),
+        (True, "cuda:0", True, (7, 1, 0), None),
+        (True, "cuda:0", True, (7, 3, 0), None),
+    ],
+)
+def test_moss_td_defaults_prefill_to_triton_only_on_rocm_72_gfx95(
+    monkeypatch: pytest.MonkeyPatch,
+    is_rocm: bool,
+    device: str,
+    gfx95_supported: bool,
+    hip_version: tuple[int, int, int],
+    expected_backend: str | None,
+) -> None:
+    monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: False)
+    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: is_rocm)
+    monkeypatch.setattr(
+        engine_builder,
+        "is_gfx95_supported",
+        (
+            (lambda: pytest.fail("CPU stage must not probe gfx95 support"))
+            if device == "cpu"
+            else (lambda: gfx95_supported)
+        ),
+    )
+    monkeypatch.setattr(engine_builder, "get_hip_version", lambda: hip_version)
+    builder = make_moss_engine_builder()
+    builder.device = device
+
+    defaults = builder.generation_defaults(dtype="bfloat16")
+
+    if expected_backend is None:
+        assert "prefill_attention_backend" not in defaults
+    else:
+        assert defaults["prefill_attention_backend"] == expected_backend
+
+
+def test_moss_td_explicit_prefill_backend_overrides_rocm_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: False)
+    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: True)
+    monkeypatch.setattr(engine_builder, "is_gfx95_supported", lambda: True)
+    monkeypatch.setattr(engine_builder, "get_hip_version", lambda: (7, 2, 0))
+    builder = make_moss_engine_builder()
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={"prefill_attention_backend": "aiter"},
+    )
+
+    assert overrides["prefill_attention_backend"] == "aiter"
+
+
+@pytest.mark.parametrize(
+    ("extra_overrides", "device", "expected_compile"),
+    [
+        ({}, "cuda:0", False),
+        ({"attention_backend": "auto"}, "cuda:0", False),
+        ({"attention_backend": "aiter"}, "cuda:0", False),
+        ({"prefill_attention_backend": "triton"}, "cuda:0", False),
+        ({"attention_backend": "triton"}, "cuda:0", True),
+        (
+            {"attention_backend": "triton", "decode_attention_backend": None},
+            "cuda:0",
+            True,
+        ),
+        ({"decode_attention_backend": "triton"}, "cuda:0", True),
+        ({}, "cpu", True),
+    ],
+)
+def test_moss_td_disables_torch_compile_only_for_aiter_decode_on_rocm(
+    monkeypatch: pytest.MonkeyPatch,
+    extra_overrides: dict[str, object],
+    device: str,
+    expected_compile: bool,
+) -> None:
+    monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: False)
+    monkeypatch.setattr(engine_builder.current_platform, "is_npu", lambda: False)
+    monkeypatch.setattr(engine_builder.current_platform, "is_rocm", lambda: True)
+    builder = make_moss_engine_builder()
+    builder.device = device
+    overrides: dict[str, object] = {"enable_torch_compile": True, **extra_overrides}
+
+    builder.adjust_overrides(overrides)
+
+    assert overrides["enable_torch_compile"] is expected_compile

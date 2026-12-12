@@ -347,10 +347,11 @@ def test_host_chunks_match_reference_graph_and_keep_consumed_output(
 
 
 @pytest.mark.skipif(
-    not HAS_DEVICE_GRAPH or DEVICE.type != "cuda", reason="needs CUDA graphs"
+    not HAS_DEVICE_GRAPH or not current_platform.is_cuda(),
+    reason="PackedWhisperEncoder is NVIDIA CUDA-only",
 )
 def test_packed_encoder_graph_matches_loaded_bf16_encoder(
-    encoder_bundle: tuple[WhisperEncoder, int, WhisperEncoderCudaGraphRunner]
+    encoder_bundle: tuple[WhisperEncoder, int, WhisperEncoderCudaGraphRunner],
 ) -> None:
     """Packed projections must preserve the loaded encoder's BF16 graph output."""
     encoder, num_mel_bins, _ = encoder_bundle
@@ -371,7 +372,8 @@ def test_packed_encoder_graph_matches_loaded_bf16_encoder(
 
 
 @pytest.mark.skipif(
-    not HAS_DEVICE_GRAPH or DEVICE.type != "cuda", reason="needs CUDA graphs"
+    not HAS_DEVICE_GRAPH or not current_platform.is_cuda(),
+    reason="PackedWhisperEncoder is NVIDIA CUDA-only",
 )
 def test_production_audio_embeddings_survive_next_encoder_replay(
     encoder_bundle: tuple[WhisperEncoder, int, WhisperEncoderCudaGraphRunner],
