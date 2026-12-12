@@ -526,6 +526,8 @@ import Testing
 
 @MainActor
 final class FakeInput: TextInput {
+    var isReadyForInput = true
+    var dropInserts = false
     var typed: [String] = []
     var deleted = 0
     var text = ""
@@ -535,19 +537,24 @@ final class FakeInput: TextInput {
     var reportsContext = true
     var reportedBefore: String?
 
-    var documentIdentifier: UUID? { id }
+    var documentIdentifier: UUID? { isReadyForInput ? id : nil }
     var documentContextBeforeInput: String? {
-        reportsContext ? (reportedBefore ?? String(text.prefix(selection?.lowerBound ?? caret))) : nil
+        guard isReadyForInput else { return nil }
+        return reportsContext ? (reportedBefore ?? String(text.prefix(selection?.lowerBound ?? caret))) : nil
     }
     var documentContextAfterInput: String? {
-        reportsContext ? String(text.dropFirst(selection?.upperBound ?? caret)) : nil
+        guard isReadyForInput else { return nil }
+        return reportsContext ? String(text.dropFirst(selection?.upperBound ?? caret)) : nil
     }
     var selectedText: String? {
-        selection.map { String(text.dropFirst($0.lowerBound).prefix($0.count)) }
+        guard isReadyForInput else { return nil }
+        return selection.map { String(text.dropFirst($0.lowerBound).prefix($0.count)) }
     }
 
     func insertText(_ text: String) {
+        guard isReadyForInput else { return }
         typed.append(text)
+        guard !dropInserts else { return }
         replace(selection ?? (caret..<caret), with: text)
     }
 
