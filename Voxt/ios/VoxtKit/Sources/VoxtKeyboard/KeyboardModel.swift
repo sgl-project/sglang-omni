@@ -85,6 +85,7 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var status: Status = .off
     /// A warning beside the last answer typed (the app's words).
     @Published public private(set) var note = ""
+    @Published public private(set) var recoveryText: String?
     /// The take saved for this failure, or for a cancel just now.
     @Published public private(set) var saved: UUID?
     /// Recording for this keyboard, nil when not.
@@ -260,6 +261,8 @@ public final class KeyboardModel: ObservableObject {
     }
 
     /// Cancels an active recording with its chosen feature.
+    public func dismissRecovery() { recoveryText = nil }
+
     public func cancel() {
         guard stage != nil else { return }
         stage = nil
