@@ -35,6 +35,7 @@ struct HistoryView: View {
                         .deleteDisabled(model.retryingID == take.id)
                     }
                     .onDelete { offsets in
+                        // Background keyboard dictations/retries can mutate `unsent` while swipe-to-delete finishes.
                         let ids = Set(offsets.compactMap { model.unsent.indices.contains($0) ? model.unsent[$0].id : nil })
                         if !ids.isEmpty { model.deleteUnsent(ids) }
                     }
@@ -62,6 +63,7 @@ struct HistoryView: View {
                 }
             }
             .onDelete { offsets in
+                // Background keyboard dictations can prepend to `history` while swipe-to-delete finishes.
                 let ids = Set(offsets.compactMap { model.history.indices.contains($0) ? model.history[$0].id : nil })
                 if !ids.isEmpty { model.deleteHistory(ids) }
             }

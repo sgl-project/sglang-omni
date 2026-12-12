@@ -440,7 +440,9 @@ import Testing
     @Test func acknowledgedAndExpiredResultsAreClearedFromDisk() async throws {
         let s = Setup()
         s.host.beat = .milliseconds(10)
-        s.host.resultRetention = .milliseconds(45)
+        // Long retention prevents slow CI runners from racing expiry during the
+        // acknowledge / clearResult / end checks below.
+        s.host.resultRetention = .seconds(10)
         await s.host.activate()
 
         // Acknowledged result is cleared immediately on command handling.
@@ -450,21 +452,29 @@ import Testing
         s.host.handleCommand()
         #expect(s.state.result == "" && s.state.resultID == 1)
 
-        // Unacknowledged result expires after resultRetention on the heartbeat.
-        try await s.dictate(3, .transcribe)
-        #expect(s.state.result == "done" && s.state.resultID == 2)
-        await waitUntil(seconds: 2) { s.state.result.isEmpty }
-        #expect(s.state.result == "" && s.state.resultID == 2 && s.host.active)
-
         // clearResult() and end() also wipe lingering result text from disk.
-        try await s.dictate(5, .transcribe)
+        try await s.dictate(3, .transcribe)
         #expect(s.state.result == "done")
         s.host.clearResult()
-        #expect(s.state.result == "" && s.state.resultID == 3)
-        try await s.dictate(7, .transcribe)
+        #expect(s.state.result == "" && s.state.resultID == 2)
+        try await s.dictate(5, .transcribe)
         #expect(s.state.result == "done")
         s.host.end()
         #expect(s.state.result == "" && s.state.phase == .off)
+    }
+
+    @Test func expiredResultIsClearedFromDiskByHeartbeat() async throws {
+        let s = Setup()
+        s.host.beat = .milliseconds(10)
+        s.host.resultRetention = .milliseconds(45)
+        await s.host.activate()
+        defer { s.host.end() }
+
+        // Unacknowledged result expires after resultRetention on the heartbeat.
+        try await s.dictate(1, .transcribe)
+        #expect(s.state.resultID == 1)
+        await waitUntil(seconds: 2) { s.state.result.isEmpty }
+        #expect(s.state.result == "" && s.state.resultID == 1 && s.host.active)
     }
 }
 

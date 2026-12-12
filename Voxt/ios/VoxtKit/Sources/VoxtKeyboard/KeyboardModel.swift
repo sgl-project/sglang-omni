@@ -146,6 +146,10 @@ public final class KeyboardModel: ObservableObject {
     private var awaitingStop: Int?
     private var observation: DarwinObservation?
     private var polling: Task<Void, Never>?
+    private var disappearTimeout: Task<Void, Never>?
+    /// How long a recording keeps running after the keyboard leaves the screen
+    /// before auto-cancelling (the audio is kept as a take in History).
+    var disappearGrace: Duration = .seconds(45)
     /// Between appear and disappear: a notification that comes later
     /// types nothing.
     private var onScreen = false
@@ -168,6 +172,7 @@ public final class KeyboardModel: ObservableObject {
 
     deinit {
         polling?.cancel()
+        disappearTimeout?.cancel()
     }
 
     /// The keyboard is on screen: follows the app's state, re-attaches to any
@@ -175,6 +180,8 @@ public final class KeyboardModel: ObservableObject {
     /// while briefly dismissed if the user returned to the same text field.
     public func appear() {
         onScreen = true
+        disappearTimeout?.cancel()
+        disappearTimeout = nil
         let now = Date()
         if let state = channel?.state() {
             let alive = state.isAlive(at: now)
@@ -224,8 +231,9 @@ public final class KeyboardModel: ObservableObject {
     }
 
     /// The keyboard left the screen: pause local observers and polling while
-    /// letting any active host recording continue uninterrupted (just like
-    /// screen-lock background recording), so returning to the keyboard resumes seamlessly.
+    /// letting any active host recording continue for `disappearGrace` so brief
+    /// dismissals resume seamlessly, then cancel (keeping the take in History)
+    /// if the keyboard does not return.
     public func disappear() {
         onScreen = false
         observation = nil
@@ -235,6 +243,16 @@ public final class KeyboardModel: ObservableObject {
         if stage == .choosing {
             // Finger lifted or keyboard closed while choosing: keep listening in host.
             stage = .listening
+        }
+        disappearTimeout?.cancel()
+        disappearTimeout = nil
+        if stage != nil {
+            let grace = disappearGrace
+            disappearTimeout = Task { [weak self] in
+                try? await Task.sleep(for: grace)
+                guard let self, !Task.isCancelled, !self.onScreen, self.stage != nil else { return }
+                self.cancel()
+            }
         }
     }
 
