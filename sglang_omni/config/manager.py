@@ -104,9 +104,12 @@ def resolve_config_cls_for_model_path(model_path: str):
         ):
             raise ValueError(
                 "Fish Realtime1 Thinker is not a Drama 3 TTS checkpoint. "
-                "Use the Fish Realtime turn-based session config "
-                "examples/fish_realtime/session.yaml."
+                "Use the Fish Realtime turn-based session config instead."
             )
+        else:
+            pass
+    else:
+        pass
     return PIPELINE_CONFIG_REGISTRY.get_config(arch)
 
 

@@ -239,7 +239,7 @@ Start the Thinker chat service on `127.0.0.1:8003` (model name `fishaudio/realti
 
 ```bash
 # Single-GPU reference Thinker (no MTP, no cross-turn cache)
-HF_HUB_OFFLINE=1 python -m sglang_omni.models.fish_realtime.thinker --model-path /root/checkpoints/realtime1-mini-thinker --atd-path /root/checkpoints/reatime1-mini-atd --trust-checkpoint-code --port 8003
+HF_HUB_OFFLINE=1 python -m sglang_omni.models.fish_realtime.thinker --model-path /root/checkpoints/realtime1-mini-thinker --atd-path /root/checkpoints/realtime1-mini-atd --trust-checkpoint-code --port 8003
 # Speech backend (separate process/device)
 sgl-omni serve --config examples/configs/s2pro_tts.yaml --model-path /root/checkpoints/s2-pro --model-name fishaudio/s2-pro --port 8005
 # Session server (the ATD stage executes code from its configured, trusted local checkpoint)
@@ -249,7 +249,7 @@ curl --fail http://127.0.0.1:8000/v1/realtime/capabilities
 
 Expect `interaction: turn_based`, `native_full_duplex: false`, `semantic_vad` and `supports_cancel: true`. Select `{"type":"semantic_vad"}` without extra VAD thresholds, or explicitly select `null` and send `input_audio_buffer.commit` for manual turns. The 40 ms Session input unit is not the 320 ms detector hop. The assistant-playing flag follows a committed reply until the graph hands off its terminal event, not a browser playback acknowledgment. A client must drop already-buffered audio for a cancelled response. Interrupted assistant text is conservatively omitted from history; sample-accurate history truncation and tool execution are not supported.
 
-To check just the ATD adapter on a GPU before loading the Thinker or S2-Pro, run `HF_HUB_OFFLINE=1 FISH_ATD_TRUST_CHECKPOINT_CODE=1 FISH_ATD_CHECKPOINT_DIR=/root/checkpoints/reatime1-mini-atd python -m pytest -q tests/test_model/test_fish_realtime_atd_golden.py`. This opt-in test executes the local checkpoint code, compares every decoded event and timestamp to the bundled sample's reference trace, and checks that the dialog receives the original PCM including the tail.
+To check just the ATD adapter on a GPU before loading the Thinker or S2-Pro, run `HF_HUB_OFFLINE=1 FISH_ATD_TRUST_CHECKPOINT_CODE=1 FISH_ATD_CHECKPOINT_DIR=/root/checkpoints/realtime1-mini-atd python -m pytest -q tests/test_model/test_fish_realtime_atd_golden.py`. This opt-in test executes the local checkpoint code, compares every decoded event and timestamp to the bundled sample's reference trace, and checks that the dialog receives the original PCM including the tail.
 
 ### Turn-Based: Qwen3-Omni
 

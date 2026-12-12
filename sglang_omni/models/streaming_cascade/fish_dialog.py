@@ -68,17 +68,25 @@ def spoken_reply(choice: dict) -> str:
     message = choice["message"]
     if message.get("role", "assistant") != "assistant":
         raise ValueError("expected an assistant message from Fish Thinker")
+    else:
+        pass
     if (
         choice.get("finish_reason") not in ("stop", "length")
         or message.get("tool_calls")
         or message.get("function_call")
     ):
         return ""
+    else:
+        pass
     text = message.get("content")
     if text is None:
         return ""
+    else:
+        pass
     if not isinstance(text, str) or len(text) > 65536:
         raise ValueError("invalid Fish reply")
+    else:
+        pass
     # The raw Fish prompt can prefill <think>, leaving only the closing delimiter in content.
     _, closed, final = text.rpartition("</think>")
     if (
@@ -87,12 +95,16 @@ def spoken_reply(choice: dict) -> str:
         and message.get("reasoning_content") is None
     ):
         return ""
+    else:
+        pass
     tags = ("think", "tool", "function", "parameter")
     lowered = final.lower()
     if "<|" in lowered or any(
         prefix + tag in lowered for prefix in ("<", "</") for tag in tags
     ):
         return ""
+    else:
+        pass
     return final.strip()
 
 
@@ -157,6 +169,8 @@ class FishDialog(StreamComponent):
             messages.append(exchange.user_message())
             if exchange.answer:
                 messages.append({"role": "assistant", "content": exchange.answer})
+            else:
+                pass
         messages.append(user.user_message())
         return asyncio.create_task(self.complete(messages))
 
@@ -183,6 +197,8 @@ class FishDialog(StreamComponent):
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        else:
+            pass
 
     async def interrupt(self) -> None:
         if self.active:
@@ -192,6 +208,8 @@ class FishDialog(StreamComponent):
             self.internal("fish.playback", playing=False)
             self.emit(control_chunk(INTERRUPT, turn=self.turn))
             self.emit(control_chunk(TURN_INTERRUPTED, turn=self.turn))
+        else:
+            pass
         await self.discard_work()
 
     async def control(self, event: TimedChunk) -> None:
@@ -199,6 +217,8 @@ class FishDialog(StreamComponent):
             event.turn is None or (self.active and event.turn == self.turn)
         ):
             await self.interrupt()
+        else:
+            pass
 
     async def publish(self, turn: int, request: asyncio.Task[str]) -> None:
         reply = await request
@@ -207,18 +227,28 @@ class FishDialog(StreamComponent):
             self.reply = reply
             if reply:
                 self.emit(text_chunk(reply, turn))
+            else:
+                pass
             self.internal(TURN_DONE)
+        else:
+            pass
 
     async def commit(self) -> None:
         if not self.pcm or not self.speaking:
             return
+        else:
+            pass
         if self.active:
             await self.interrupt()
+        else:
+            pass
         assert self.emit is not None
         self.emit(control_chunk(SPEECH_STOPPED, self.end_ms, t_ms=self.end_ms))
         user = Exchange(encode_audio(self.pcm))
         if self.request is None:
             self.request = self.start_request(user)
+        else:
+            pass
         # Keep the entire committed utterance even when barge-in cancels the HTTP request.
         # Leave its answer blank until the TTS owner confirms delivery.
         self.history.append(user)
@@ -235,6 +265,8 @@ class FishDialog(StreamComponent):
             assert self.emit is not None
             self.speaking = True
             self.emit(control_chunk(SPEECH_STARTED, t_ms, t_ms=t_ms))
+        else:
+            pass
 
     async def handle(self, chunk: TimedChunk) -> None:
         event = control_type(chunk)
@@ -243,10 +275,14 @@ class FishDialog(StreamComponent):
             self.end_ms = chunk.t_start_ms + chunk.duration_ms
             if not self.automatic and pcm:
                 self.start_speech(chunk.t_start_ms)
+            else:
+                pass
             limit = self.config.max_utterance_seconds * 1000 * BYTES_PER_MS
             if self.speaking:
                 if len(self.pcm) + len(pcm) > limit:
                     raise ValueError("Fish utterance exceeds max_utterance_seconds")
+                else:
+                    pass
                 self.pcm.extend(pcm)
             else:
                 keep = min(limit, self.config.lookback_ms * BYTES_PER_MS)
@@ -256,17 +292,27 @@ class FishDialog(StreamComponent):
             enabled = chunk.payload["enabled"]
             if not isinstance(enabled, bool):
                 raise ValueError("segmentation.mode requires boolean enabled")
+            else:
+                pass
             if self.automatic != enabled:
                 if enabled and self.speaking:
                     await self.commit()
                 elif not self.active:
                     await self.discard_work()
+                else:
+                    pass
                 if not self.speaking:
                     self.pcm.clear()
+                else:
+                    pass
                 self.automatic = enabled
+            else:
+                pass
         elif event == COMMIT:
             if self.pcm and not self.speaking:
                 self.start_speech(max(0, self.end_ms - len(self.pcm) / BYTES_PER_MS))
+            else:
+                pass
             await self.commit()
         elif (
             event == TURN_DONE
@@ -278,6 +324,8 @@ class FishDialog(StreamComponent):
             # The graph delivered this turn, not necessarily every word if synthesis failed.
             if SPEECH_ERROR not in chunk.payload:
                 self.history[-1].answer = self.reply
+            else:
+                pass
             self.internal("fish.playback", playing=False)
             self.active = False
             self.reply = None
@@ -306,6 +354,10 @@ class FishDialog(StreamComponent):
             elif token == "<|user_turn_end|>":
                 self.end_ms = chunk.payload["t_ms"]
                 await self.commit()
+            else:
+                pass
+        else:
+            pass
 
     async def process(
         self, inputs: AsyncIterator[TimedChunk], emit: ChunkEmitter
@@ -317,23 +369,37 @@ class FishDialog(StreamComponent):
                 watched = {pending}
                 if self.publication is not None:
                     watched.add(self.publication)
+                else:
+                    pass
                 await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
                 if self.publication is not None and self.publication.done():
                     self.publication.result()
                     self.publication = None
+                else:
+                    pass
                 if pending.done():
                     chunk = pending.result()
                     if chunk is None:
                         break
+                    else:
+                        pass
                     await self.handle(chunk)
                     pending = asyncio.ensure_future(anext(inputs, None))
+                else:
+                    pass
             if self.speaking:
                 await self.commit()
+            else:
+                pass
             if self.publication is not None:
                 # A concurrent client interrupt cancels the publication, not the input processor.
                 await asyncio.wait({self.publication})
                 if self.publication is not None and not self.publication.cancelled():
                     self.publication.result()
+                else:
+                    pass
+            else:
+                pass
         finally:
             pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)

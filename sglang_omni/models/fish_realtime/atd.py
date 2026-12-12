@@ -57,13 +57,19 @@ class FishAtdHooks(SessionHooks):
         mode = settings.get("turn_detection", {"type": SEMANTIC_VAD})
         if mode is None:
             return False
+        else:
+            pass
         if mode != {"type": SEMANTIC_VAD}:
             raise ValueError("Fish ATD accepts semantic_vad without overrides, or null")
+        else:
+            pass
         return True
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         if self.identity is not None:
             raise ValueError("Fish ATD is already in use")
+        else:
+            pass
         self.enabled = self.automatic(request.params)
         self.playing = False
         self.turn = -1
@@ -81,10 +87,14 @@ class FishAtdHooks(SessionHooks):
             self.engine.reset()
             self.clear_audio()
             self.identity = None
+        else:
+            pass
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         if self.identity != session_identity:
             return
+        else:
+            pass
         kind = control_type(event)
         if kind == INTERRUPT and event.turn is not None:
             playing = False
@@ -98,9 +108,13 @@ class FishAtdHooks(SessionHooks):
             raise ValueError(
                 "fish.playback requires a nonnegative turn and boolean playing"
             )
+        else:
+            pass
         # A stop retires its turn; a delayed start cannot reopen it.
         if turn > self.turn or (turn == self.turn and not playing):
             self.turn, self.playing = turn, playing
+        else:
+            pass
 
     def emit_mode(self, chunk: TimedChunk, context: SessionContext) -> None:
         context.emit(
@@ -120,9 +134,13 @@ class FishAtdHooks(SessionHooks):
     ) -> StagePayload:
         if self.identity != context.session_identity:
             raise ValueError("unknown Fish ATD session")
+        else:
+            pass
         if chunk.modality == AUDIO and chunk.format == PCM16:
             if not self.announced:
                 self.emit_mode(chunk, context)
+            else:
+                pass
             self.audio(chunk, context)
             if chunk.eos:
                 self.flush(chunk, context)
@@ -134,6 +152,8 @@ class FishAtdHooks(SessionHooks):
                         payload=b"",
                     )
                 )
+            else:
+                pass
         elif chunk.modality == CONTROL and chunk.format == SESSION_CONTROL:
             event = control_type(chunk)
             if event == CONFIGURE:
@@ -145,17 +165,25 @@ class FishAtdHooks(SessionHooks):
                         self.engine.reset()
                         self.clear_audio()
                         self.enabled = enabled
+                    else:
+                        pass
+                else:
+                    pass
                 self.emit_mode(chunk, context)
                 context.emit(replace(chunk, format=SESSION_CONTROL_INTERNAL))
             elif event == COMMIT:
                 if not self.announced:
                     self.emit_mode(chunk, context)
+                else:
+                    pass
                 self.flush(chunk, context)
                 self.engine.reset()
                 self.clear_audio()
                 context.emit(replace(chunk, format=SESSION_CONTROL_INTERNAL))
             elif event != INTERRUPT:
                 raise ValueError("expected a commit or configure control")
+            else:
+                pass
         else:
             raise ValueError("expected 16 kHz PCM16 or a session control")
         payload.data = {"accepted": True}
@@ -169,18 +197,30 @@ class FishAtdHooks(SessionHooks):
             or len(pcm) / BYTES_PER_MS != chunk.duration_ms
         ):
             raise ValueError("invalid 16 kHz PCM16 duration")
+        else:
+            pass
         if not self.enabled:
             if pcm:
                 context.emit(replace(chunk, eos=False))
+            else:
+                pass
             return
+        else:
+            pass
         if not pcm:
             return
+        else:
+            pass
         if self.start_ms is None:
             self.start_ms = chunk.t_start_ms
         elif pcm:
             expected_ms = self.start_ms + len(self.pending) / BYTES_PER_MS
             if abs(chunk.t_start_ms - expected_ms) > 0.001:
                 raise ValueError("Fish ATD requires contiguous input")
+            else:
+                pass
+        else:
+            pass
 
         # Keep exactly the outstanding media interval and its 15 ms STFT lookahead.
         # The engine consumes the lookahead now; the dialog hears it *after* this token.
@@ -193,6 +233,8 @@ class FishAtdHooks(SessionHooks):
             offset += take
             if len(self.pending) < FRAME_BYTES + LOOKAHEAD_BYTES:
                 break
+            else:
+                pass
             new_offset = 0 if self.first_frame else LOOKAHEAD_BYTES
             samples = np.frombuffer(
                 self.pending, dtype="<i2", offset=new_offset
@@ -240,6 +282,8 @@ class FishAtdHooks(SessionHooks):
                 )
             )
             self.pending.clear()
+        else:
+            pass
 
 
 def create_scheduler(
@@ -253,16 +297,22 @@ def create_scheduler(
         raise ValueError(
             "set factory.trust_checkpoint_code=true only for a trusted local Fish checkpoint"
         )
+    else:
+        pass
     if not checkpoint_dir or not Path(checkpoint_dir).is_absolute():
         raise ValueError(
             "factory.checkpoint_dir must be an absolute local Fish checkpoint directory"
         )
+    else:
+        pass
     directory = str(Path(checkpoint_dir).resolve(strict=True))
     package = atd_package(directory, trust_checkpoint_code)
     from huggingface_hub import is_offline_mode
 
     if not is_offline_mode():
         raise RuntimeError("Fish ATD requires HF_HUB_OFFLINE=1 before worker startup")
+    else:
+        pass
     engine_cls = atd_module(package, "streaming_engine").AtdStreamingEngine
     engine = engine_cls(directory, device=device or f"cuda:{gpu_id}")
     return SessionScheduler(

@@ -8,7 +8,7 @@ max_output_lead_ms: 160
 stages:
   fish_atd:
     factory:
-      checkpoint_dir: /root/checkpoints/reatime1-mini-atd
+      checkpoint_dir: /root/checkpoints/realtime1-mini-atd
 
 session_nodes:
   fish_atd:

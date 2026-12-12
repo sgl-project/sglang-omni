@@ -29,7 +29,7 @@ from sglang_omni.proto.streams import (
     is_interrupted_reply,
 )
 from sglang_omni.scheduling.session import SessionContext
-from tests.unit_test.models.test_fish_realtime_profile import PROFILE
+from tests.unit_test.fish_realtime.test_fish_realtime_profile import PROFILE
 
 
 @pytest.mark.asyncio
