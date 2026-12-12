@@ -102,6 +102,8 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var levels: [Float] = []
     /// When the recording started, for its timer.
     @Published public private(set) var startedAt: Date?
+    /// Live streaming partial transcript mirrored from the host while recording.
+    @Published public private(set) var liveTranscript = ""
 
     public var isRecording: Bool { stage != nil }
 
@@ -297,6 +299,7 @@ public final class KeyboardModel: ObservableObject {
             stage = .choosing
             choice = preferredChoice
             note = ""
+            liveTranscript = ""
             levels = []
             startedAt = Date()
             show(.recording(0))
@@ -326,6 +329,7 @@ public final class KeyboardModel: ObservableObject {
     public func finish() {
         guard stage != nil else { return }
         stage = nil
+        liveTranscript = ""
         show(.processing(translating: choice == .translate))
         awaitingStop = send(.stop, feature: choice)
     }
@@ -334,6 +338,7 @@ public final class KeyboardModel: ObservableObject {
     public func cancel() {
         guard stage != nil else { return }
         stage = nil
+        liveTranscript = ""
         recordingDocumentID = nil
         cancelled = send(.cancel, feature: choice).map { ($0, Date()) }
         show(.ready)
@@ -535,13 +540,17 @@ public final class KeyboardModel: ObservableObject {
                         levels.removeFirst(levels.count - Self.levelCount + 1)
                     }
                     levels.append(state.level)
+                    let partial = state.partial ?? ""
+                    if liveTranscript != partial { liveTranscript = partial }
                     show(.recording(state.level))
                 } else {
+                    if !liveTranscript.isEmpty { liveTranscript = "" }
                     show(.recording(0))
                 }
                 return
             }
             stage = nil // the app ended it (an interruption, a failure): show what it says
+            if !liveTranscript.isEmpty { liveTranscript = "" }
         }
         if let id = awaitingStop {
             if state.command < id {
