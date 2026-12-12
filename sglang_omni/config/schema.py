@@ -20,6 +20,7 @@ from sglang_omni.proto.session import (
     DataEdge,
     SessionGraph,
     SessionNode,
+    TentativeBargeInSourcesResolver,
 )
 from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
 
@@ -195,13 +196,13 @@ class EngineArgs(BaseModel):
             pass
         if self.kv_cache_bytes is not None and self.mem_fraction_static is not None:
             raise ValueError(
-                "engine.kv_cache_bytes cannot be set together with engine.mem_fraction_static; if the fraction comes from the pipeline's built-in defaults, set mem_fraction_static: null on the same stage"
+                "engine.kv_cache_bytes cannot be set together with engine.mem_fraction_static; keep exactly one (set the other to null on the same stage if it comes from the pipeline's built-in defaults)"
             )
         else:
             pass
         if self.kv_cache_bytes is not None and self.max_total_tokens is not None:
             raise ValueError(
-                "engine.kv_cache_bytes cannot be set together with engine.max_total_tokens; both pin the generation stage's KV capacity, and the lower token cap silently shrinks the byte-derived pool"
+                "engine.kv_cache_bytes cannot be set together with engine.max_total_tokens; both pin the generation stage's KV capacity, and the lower token cap silently shrinks the byte-derived pool; keep exactly one (set the other to null on the same stage if it comes from the pipeline's built-in defaults)"
             )
         else:
             pass
@@ -673,6 +674,7 @@ class ResolvedAudioChunking:
     max_concurrent_chunks: int = 8
     max_concurrent_long_audio_requests: int = DEFAULT_MAX_CONCURRENT_LONG_AUDIO_REQUESTS
     condition_on_previous_text: bool = False
+    probe_wav_flac_duration_on_event_loop: bool = False
 
     @classmethod
     def disabled(cls) -> "ResolvedAudioChunking":
@@ -798,6 +800,7 @@ class PipelineConfig(BaseModel):
     max_native_clip_s: ClassVar[float | None] = None
     min_tail_s: ClassVar[float] = 0.5
     condition_on_previous_text: ClassVar[bool] = False
+    probe_wav_flac_duration_on_event_loop: ClassVar[bool] = False
     max_speech_input_chars: ClassVar[int | None] = MAX_SPEECH_INPUT_CHARS
     # None accepts every speech request field and ignores unknown ones.
     supported_speech_fields: ClassVar[frozenset[str] | None] = None
@@ -833,8 +836,12 @@ class PipelineConfig(BaseModel):
         default=DEFAULT_IDLE_TIMEOUT_S, gt=0, allow_inf_nan=False
     )
     "Seconds without input or output before a shared realtime session closes."
+    ws_per_message_deflate: bool = False
+    "Whether the server offers permessage-deflate to websocket clients."
     services: list[ServiceConfig] = Field(default_factory=list)
-    "The services started in this order before the pipeline, each waited for until its /v1/models answers."
+    "The services started before the pipeline, with readiness dependencies from the startup policy."
+    service_startup_policy: Literal["sequential", "gpu_aware"] = "sequential"
+    "Whether services may start concurrently when their GPU resources are disjoint."
 
     def model_dump(self, **kwargs: Unpack[ModelDumpOptions]) -> dict[str, object]:
         """Dump with each stage serialized by its runtime class.
@@ -942,6 +949,7 @@ class PipelineConfig(BaseModel):
             max_concurrent_chunks=policy.max_concurrent_chunks,
             max_concurrent_long_audio_requests=long_audio_requests,
             condition_on_previous_text=cls.condition_on_previous_text,
+            probe_wav_flac_duration_on_event_loop=cls.probe_wav_flac_duration_on_event_loop,
         )
 
     @classmethod
@@ -1006,6 +1014,12 @@ class PipelineConfig(BaseModel):
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
         )
+
+    def tentative_barge_in_sources_resolver(
+        self,
+    ) -> TentativeBargeInSourcesResolver | None:
+        """Return the per-open resolver for an opt-in graph capability."""
+        return None
 
     @classmethod
     def process_local_edges(cls) -> frozenset[tuple[str, str]]:

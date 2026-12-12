@@ -797,6 +797,9 @@ class MultiProcessPipelineRunner:
                 ),
                 session_graph=session_graph,
                 max_output_lead_ms=self.config.max_output_lead_ms,
+                tentative_barge_in_sources_resolver=(
+                    self.config.tentative_barge_in_sources_resolver()
+                ),
                 replica_binding=self.config.replica_binding,
             )
             if prep.logical_process_plan.has_replicas():

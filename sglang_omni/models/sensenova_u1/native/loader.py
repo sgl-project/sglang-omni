@@ -9,6 +9,9 @@ import os
 import torch
 from safetensors import safe_open
 from sglang.multimodal_gen.runtime.distributed import get_local_torch_device
+from sglang.multimodal_gen.runtime.managers.memory_managers.component_residency import (
+    LAYERWISE_OFFLOAD,
+)
 from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
 from sglang.multimodal_gen.runtime.utils.precision_types import PRECISION_TO_TYPE
@@ -223,6 +226,14 @@ def load_model_and_tokenizer(
     tokenizer = AutoTokenizer.from_pretrained(model_path, **load_options)
     model_device = get_local_torch_device()
     current_platform.set_device(model_device)
+    if server_args.residency_mode("model") == LAYERWISE_OFFLOAD:
+        # The layerwise offload manager places the non-layer weights and streams the layers.
+        model = AutoModel.from_pretrained(
+            model_path, torch_dtype=model_dtype, **load_options
+        ).eval()
+        return {"model": model, "tokenizer": tokenizer}
+    else:
+        pass
     checkpoint_config = AutoConfig.from_pretrained(model_path, **load_options)
     device_map = build_spanning_device_map(
         model_path,

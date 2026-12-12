@@ -41,7 +41,11 @@ from sglang_omni.proto import (
     is_update_action,
 )
 from sglang_omni.proto.admin import AdminResponse
-from sglang_omni.proto.session import DEFAULT_MAX_OUTPUT_LEAD_MS, SessionGraph
+from sglang_omni.proto.session import (
+    DEFAULT_MAX_OUTPUT_LEAD_MS,
+    SessionGraph,
+    TentativeBargeInSourcesResolver,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +151,9 @@ class Coordinator(SessionGraphRunner):
         session_route: Callable[[], list[str]] | None = None,
         session_graph: SessionGraph | None = None,
         max_output_lead_ms: float = DEFAULT_MAX_OUTPUT_LEAD_MS,
+        tentative_barge_in_sources_resolver: (
+            TentativeBargeInSourcesResolver | None
+        ) = None,
         replica_binding: ReplicaBinding = "round_robin",
     ) -> None:
         """Initialize coordinator.
@@ -174,7 +181,10 @@ class Coordinator(SessionGraphRunner):
                 reply's audio.
             replica_binding: Replica choice for a new request when no binding_policy is given. least_in_flight picks the replica with the fewest admission-counted requests this coordinator still tracks; a new Session's replicas stay round robin.
         """
-        super().__init__(max_output_lead_ms)
+        super().__init__(
+            max_output_lead_ms,
+            tentative_barge_in_sources_resolver,
+        )
         if session_route is not None and session_graph is not None:
             raise ValueError(
                 "pass session_route or session_graph, not both: a pipeline's "
