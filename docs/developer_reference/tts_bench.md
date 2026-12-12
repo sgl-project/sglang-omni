@@ -389,6 +389,8 @@ Each load runs this timeline:
 
 A summary counts the requests whose response completed inside the window, and every throughput divides by the window length. Both classes walk the sample pool that `--max-samples` and `--sample-offset` select, in dataset order, non streaming from the first row and streaming from the middle row, and start over at the end. Request ids get a `#n<k>` or `#s<k>` suffix, so every saved WAV and `generated.json` entry is unique.
 
+Audio is encoded and saved to WAVs in worker threads as responses finish. These writes do not hold benchmark request slots or enter latency and RTF measurements. The run waits for all writes before publishing speed results and generated-audio metadata.
+
 One load writes to `--output-dir` and then scores WER on every request in `generated.json`, as a normal run does:
 
 ```bash

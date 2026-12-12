@@ -139,6 +139,7 @@ from benchmarks.tasks.asr import (
     DEFAULT_ASR_TRANSCRIBE_CONCURRENCY,
     QWEN3_ASR_MODEL_PATH,
 )
+from benchmarks.tasks.audio_artifacts import TtsAudioArtifacts
 from benchmarks.tasks.tts import (
     MOSS_TTS_TOKEN_COUNT_AUTO,
     build_base_url,
@@ -487,9 +488,12 @@ async def run_tts_seedtts_benchmark(
         pass
     logger.info(f"Prepared {len(samples)} requests (offset {config.sample_offset})")
 
-    save_audio_dir = None
+    audio_artifacts = None
     if save_audio:
         save_audio_dir = os.path.abspath(os.path.join(config.output_dir, "audio"))
+        audio_artifacts = TtsAudioArtifacts(
+            output_directory=Path(save_audio_dir),
+        )
         os.makedirs(save_audio_dir, exist_ok=True)
     else:
         os.makedirs(config.output_dir, exist_ok=True)
@@ -505,7 +509,7 @@ async def run_tts_seedtts_benchmark(
         voice=config.voice,
         task_type=config.task_type,
         instructions=config.instructions,
-        save_audio_dir=save_audio_dir,
+        audio_artifacts=audio_artifacts,
     )
     if config.subtalker_dosample_ratio is None:
         send_fn = make_tts_send_fn(
@@ -537,12 +541,25 @@ async def run_tts_seedtts_benchmark(
                 outputs = await runner.run(samples, send_fn, after_send=collect)
         else:
             outputs = await runner.run(samples, send_fn)
+    except BaseException:
+        if audio_artifacts is not None:
+            try:
+                await audio_artifacts.flush()
+            except BaseException:
+                pass
+        else:
+            pass
+        raise
     finally:
         resources = monitor.stop() if monitor is not None else None
         if memory_monitor is not None:
             save_json_results(memory_monitor.stop(), config.output_dir, "memory.json")
         else:
             pass
+    if audio_artifacts is not None:
+        await audio_artifacts.flush()
+    else:
+        pass
     warn_if_tail_percentile_is_thin(len(outputs))
 
     metrics = compute_speed_metrics(outputs, wall_clock_s=runner.wall_clock_s)
@@ -607,11 +624,14 @@ async def run_tts_mixture_benchmark(
     else:
         pass
 
+    audio_artifacts = None
     if save_audio:
         save_audio_dir = os.path.abspath(os.path.join(config.output_dir, "audio"))
+        audio_artifacts = TtsAudioArtifacts(
+            output_directory=Path(save_audio_dir),
+        )
         os.makedirs(save_audio_dir, exist_ok=True)
     else:
-        save_audio_dir = None
         os.makedirs(config.output_dir, exist_ok=True)
     generation_kwargs = _build_generation_kwargs(config)
     common_send_kwargs = dict(
@@ -622,7 +642,7 @@ async def run_tts_mixture_benchmark(
         voice=config.voice,
         task_type=config.task_type,
         instructions=config.instructions,
-        save_audio_dir=save_audio_dir,
+        audio_artifacts=audio_artifacts,
     )
     send_fns: dict[RequestClass, SendFn] = {
         "non_streaming": make_tts_send_fn(
@@ -669,8 +689,22 @@ async def run_tts_mixture_benchmark(
                 timeout_s=RunConfig().timeout_s,
                 after_send=after_send,
             )
+    except BaseException:
+        if audio_artifacts is not None:
+            try:
+                await audio_artifacts.flush()
+            except BaseException:
+                pass
+        else:
+            pass
+        raise
     finally:
         resources = monitor.stop() if monitor is not None else None
+
+    if audio_artifacts is not None:
+        await audio_artifacts.flush()
+    else:
+        pass
 
     summaries = compute_mixture_summaries(
         run.results,

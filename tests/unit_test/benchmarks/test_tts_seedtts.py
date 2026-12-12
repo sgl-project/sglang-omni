@@ -14,6 +14,7 @@ import threading
 import wave
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import BinaryIO
@@ -24,6 +25,7 @@ import pytest
 import requests
 from aiohttp import web
 
+from benchmarks.benchmarker import runner as runner_module
 from benchmarks.benchmarker.data import FinishReason
 from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig
 from benchmarks.dataset.seedtts import SampleInput
@@ -51,6 +53,8 @@ from benchmarks.metrics.wer import (
     calculate_wer_metrics,
 )
 from benchmarks.tasks import asr
+from benchmarks.tasks import tts as tts_tasks
+from benchmarks.tasks.audio_artifacts import TtsAudioArtifacts
 from benchmarks.tasks.tts import (
     _build_tts_payload,
     make_tts_send_fn,
@@ -81,8 +85,8 @@ def test_cli_defaults_follow_checkpoint_name(monkeypatch, model, is_auk):
     monkeypatch.setattr(sys, "argv", ["benchmark", "--model", model])
     args, profile = tts._parse_args(
         tts._build_arg_parser()
-    )  # noqa: leading-underscore  # production name
-    config = tts._config_from_args(args)  # noqa: leading-underscore  # production name
+    )  # noqa: LOU001  # production name
+    config = tts._config_from_args(args)  # noqa: LOU001  # production name
     assert profile.forward_sglang_engine is not is_auk
     if is_auk:
         assert config.concurrency == config.warmup == 1
@@ -186,8 +190,8 @@ def test_explicit_cli_overrides_model_profile_defaults(monkeypatch):
 
     args, _ = tts._parse_args(
         tts._build_arg_parser()
-    )  # noqa: leading-underscore  # production name
-    config = tts._config_from_args(args)  # noqa: leading-underscore  # production name
+    )  # noqa: LOU001  # production name
+    config = tts._config_from_args(args)  # noqa: LOU001  # production name
     assert config.concurrency == 3
     assert config.warmup == 0
     assert config.seed == 7
@@ -211,9 +215,7 @@ def test_max_new_tokens_default_applies_without_cli(model, max_new_tokens):
     payload = _build_tts_payload(
         SEEDTTS_SAMPLE,
         model,
-        **tts._build_generation_kwargs(
-            config
-        ),  # noqa: leading-underscore  # production name
+        **tts._build_generation_kwargs(config),  # noqa: LOU001  # production name
     )
     assert payload.get("max_new_tokens") == max_new_tokens
 
@@ -360,7 +362,7 @@ def test_wer_fanout_preserves_all_twenty_samples_at_long_audio_admission_cap(
             response = requests.Response()
             response.url = url
             response.status_code = 200 if admitted else 503
-            response._content = json.dumps(  # noqa: leading-underscore  # upstream name
+            response._content = json.dumps(  # noqa: LOU001  # upstream name
                 {"text": "hello world"}
                 if admitted
                 else {
@@ -1548,3 +1550,202 @@ def test_similarity_after_a_mixture_run_scores_each_repeat_against_its_row(
         )
         for sample_id in expected_ids
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("concurrency", [1, 2])
+@pytest.mark.parametrize("save_audio", [False, True])
+async def test_audio_persistence_is_outside_generation_timing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stream: bool,
+    concurrency: int,
+    save_audio: bool,
+) -> None:
+    """Writing WAVs previously delayed requests and inflated benchmark timing."""
+    clock_seconds = 0.0
+    received_requests = 0
+    output_directory = tmp_path / "results"
+    pcm_bytes = bytes(range(8))
+    wav_buffer = io.BytesIO()
+    with wave.open(wav_buffer, "wb") as audio_file:
+        audio_file.setparams((1, 2, 4, 4, "NONE", "not compressed"))
+        audio_file.writeframes(pcm_bytes)
+    wav_bytes = wav_buffer.getvalue()
+
+    def perf_counter() -> float:
+        return clock_seconds
+
+    clock = SimpleNamespace(perf_counter=perf_counter)
+    monkeypatch.setattr(tts_tasks, "time", clock)
+    monkeypatch.setattr(runner_module, "time", clock)
+    real_flush = TtsAudioArtifacts.flush
+
+    async def flush(artifacts: TtsAudioArtifacts) -> None:
+        nonlocal clock_seconds
+        assert received_requests == 4
+        assert not (output_directory / "speed_results.json").exists()
+        assert not (output_directory / "generated.json").exists()
+        clock_seconds += 14.0
+        await real_flush(artifacts)
+
+    monkeypatch.setattr(TtsAudioArtifacts, "flush", flush)
+
+    async def speech(request: web.Request) -> web.Response:
+        nonlocal clock_seconds, received_requests
+        payload = await request.json()
+        assert payload["response_format"] == ("pcm" if stream else "wav")
+        received_requests += 1
+        clock_seconds += 1.0
+        return web.Response(
+            body=pcm_bytes if stream else wav_bytes,
+            content_type="audio/pcm" if stream else "audio/wav",
+            headers={"x-sample-rate": "4", "x-channels": "1", "x-bit-depth": "16"},
+        )
+
+    application = web.Application()
+    application.router.add_post("/v1/audio/speech", speech)
+    server = web.AppRunner(application)
+    await server.setup()
+    site = web.TCPSite(server, "127.0.0.1", 0)
+    await site.start()
+    config = TtsSeedttsBenchmarkConfig(
+        model="tts",
+        meta="unused",
+        base_url=f"http://127.0.0.1:{server.addresses[0][1]}",
+        output_dir=str(output_directory),
+        stream=stream,
+        collect_stream_outcomes=False,
+        voice_clone=False,
+        concurrency=concurrency,
+        warmup=2,
+        subtalker_dosample_ratio=0.5,
+        disable_tqdm=True,
+    )
+    samples = [replace(SEEDTTS_SAMPLE, sample_id=str(index)) for index in range(2)]
+    try:
+        results = await tts.run_tts_seedtts_benchmark(
+            config, samples=samples, save_audio=save_audio
+        )
+    finally:
+        await server.cleanup()
+    assert received_requests == 4
+    assert results["summary"]["wall_clock_s"] == 2.0
+    generated = json.loads((output_directory / "generated.json").read_text())
+    for entry in generated:
+        assert entry["is_success"]
+        assert entry["latency_s"] <= 2.0
+        if save_audio:
+            assert Path(entry["wav_path"]).read_bytes() == wav_bytes
+        else:
+            assert not entry["wav_path"]
+    for result in results["per_request"]:
+        assert result["latency_s"] == result["rtf"]
+    assert (output_directory / "speed_results.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_artifact_write_failure_does_not_publish_benchmark_results(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An incomplete audio cohort must not publish speed or quality metadata."""
+
+    async def iter_pcm_chunks() -> AsyncIterator[tuple[bytes, bool]]:
+        yield bytes(8), True
+
+    session = MagicMock()
+    session.post.return_value.__aenter__.return_value = MagicMock(
+        status=200,
+        headers={"Content-Type": "audio/pcm", "x-sample-rate": "4"},
+        content=MagicMock(iter_chunks=iter_pcm_chunks),
+    )
+    session_factory = MagicMock()
+    session_factory.return_value.__aenter__.return_value = session
+    monkeypatch.setattr(runner_module.aiohttp, "ClientSession", session_factory)
+    real_open = wave.open
+
+    def open_audio(path: str, mode: str) -> wave.Wave_write:
+        if mode == "wb":
+            raise OSError("disk full")
+        else:
+            return real_open(path, mode)
+
+    config = TtsSeedttsBenchmarkConfig(
+        model="tts",
+        meta="unused",
+        output_dir=str(tmp_path),
+        stream=True,
+        collect_stream_outcomes=False,
+        warmup=0,
+        disable_tqdm=True,
+    )
+    monkeypatch.setattr(wave, "open", open_audio)
+    with pytest.raises(OSError, match="disk full"):
+        await tts.run_tts_seedtts_benchmark(config, samples=[SEEDTTS_SAMPLE])
+    assert not (tmp_path / "speed_results.json").exists()
+    assert not (tmp_path / "generated.json").exists()
+    assert not (tmp_path / "results.csv").exists()
+
+
+@pytest.mark.asyncio
+async def test_audio_artifact_writes_pcm_frame_boundaries(
+    tmp_path: Path,
+) -> None:
+    """Split PCM frames survive asynchronous WAV persistence."""
+    artifacts = TtsAudioArtifacts(output_directory=tmp_path)
+    artifacts.stage("warmup", (b"a", b"bcd"), (4, 1, 2))
+    artifacts.stage("second", (bytes(4),), (4, 1, 2))
+    await artifacts.flush()
+    with wave.open(str(tmp_path / "warmup.wav"), "rb") as audio_file:
+        assert audio_file.getnframes() == 2
+        assert audio_file.readframes(2) == b"abcd"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_request_latency_ends_at_body_completion(
+    monkeypatch: pytest.MonkeyPatch, stream: bool
+) -> None:
+    """Response cleanup previously made latency disagree with the RTF timer."""
+    clock_seconds = 10.0
+    wav_buffer = io.BytesIO()
+    with wave.open(wav_buffer, "wb") as audio_file:
+        audio_file.setparams((1, 2, 4, 4, "NONE", "not compressed"))
+        audio_file.writeframes(bytes(8))
+
+    def perf_counter() -> float:
+        return clock_seconds
+
+    async def iter_pcm_chunks() -> AsyncIterator[tuple[bytes, bool]]:
+        nonlocal clock_seconds
+        clock_seconds = 11.0
+        yield bytes(8), True
+        clock_seconds = 12.0
+
+    async def read() -> bytes:
+        nonlocal clock_seconds
+        clock_seconds = 12.0
+        return wav_buffer.getvalue()
+
+    async def exit_response(
+        *exceptions: BaseException | type[BaseException] | None,
+    ) -> None:
+        nonlocal clock_seconds
+        assert exceptions == (None, None, None)
+        clock_seconds = 100.0
+
+    session = MagicMock()
+    session.post.return_value.__aenter__.return_value = MagicMock(
+        status=200,
+        headers={"Content-Type": "audio/pcm", "x-sample-rate": "4"},
+        content=MagicMock(iter_chunks=iter_pcm_chunks),
+        read=read,
+    )
+    session.post.return_value.__aexit__.side_effect = exit_response
+    monkeypatch.setattr(tts_tasks, "time", SimpleNamespace(perf_counter=perf_counter))
+    send = make_tts_send_fn("tts", "http://host/v1/audio/speech", stream=stream)
+    result = asyncio.run(send(session, SEEDTTS_SAMPLE))
+    assert result.is_success
+    assert result.audio_duration_s == 1.0
+    assert result.latency_s == 2.0
+    assert result.rtf == 2.0
