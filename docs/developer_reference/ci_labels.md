@@ -120,7 +120,7 @@ The two jobs share no data and run side by side. `run-asr-ci` runs both, and See
 | --- | --- |
 | SeedTTS voice cloning | Voice cloning on SeedTTS English at concurrency 16, behind a two-worker router. A non-streaming run checks speed, word error rate, speaker similarity and UTMOS; a streaming run then checks speed and word error rate. Last, a consistency check compares the two runs: both cover all 1088 SeedTTS English samples, every streaming request finished, and streaming and non-streaming audio durations agree. |
 | streaming first audio | Median time to first playable audio under Poisson arrivals, with one worker alone on the GPU. Runs only on the two Qwen3-TTS checkpoints. |
-| Higgs serving stress | A mixed production workload over the REST, streaming and WebSocket endpoints through a two-worker router, always on Higgs-TTS. |
+| Higgs serving stress | A mixed production workload over the REST, streaming and WebSocket endpoints through a two-worker router, always on Higgs-TTS. The streaming REST load arrives open-loop from the stream stress tool, gated on first audio, chunk gaps, playback underrun and WER. |
 
 The first two jobs, the model jobs, test the selected model. `run-tts-ci` runs all three jobs, and the model jobs draw their model at random unless a model label pins it. A TTS model label alone runs the model jobs on its model, and `run-higgs-tts-3-4b` also runs Higgs serving stress. A TTS model label never selects MPS (see [MPS](#mps)).
 
