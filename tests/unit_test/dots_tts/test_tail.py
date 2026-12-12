@@ -23,6 +23,10 @@ from dots_tts.modules.backbone.encoder import VAESemanticEncoder
 
 from sglang_omni.models.dots_tts import tail
 from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
+from tests.unit_test.fixtures.torch_backend_flags import (  # noqa: F401  # fixture
+    CublasFlagSetter,
+    cublas_flags,
+)
 
 FM_HIDDEN = 32
 LATENT_DIM = 6
@@ -508,17 +512,33 @@ def test_npu_eager_feedback_matches_full_encoder() -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.parametrize("mode", ["meanflow", "flow_matching"])
+@pytest.mark.parametrize(
+    "mode,dtype,patch_tolerance,feedback_tolerance",
+    [
+        pytest.param("meanflow", torch.bfloat16, 2e-2, 2e-2, id="meanflow"),
+        pytest.param(
+            "flow_matching", torch.float32, 1e-4, 1e-4, id="flow_matching_fp32"
+        ),
+        # note (bianyutong): BF16 bucket padding and recurrent commits peaked at 0.0486 (patch) and 0.0206 (feedback) for abs(error) / (1 + abs(eager)) on A100.
+        pytest.param("flow_matching", torch.bfloat16, 5e-2, 2.5e-2, id="flow_matching"),
+    ],
+)
 def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
     mode: Literal["meanflow", "flow_matching"],
+    dtype: torch.dtype,
+    patch_tolerance: float,
+    feedback_tolerance: float,
+    monkeypatch: pytest.MonkeyPatch,
+    cublas_flags: CublasFlagSetter,
 ) -> None:
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required")
     else:
         pass
+    cublas_flags("allow_tf32", False)
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
     torch.manual_seed(1234)
     device = torch.device("cuda")
-    dtype = torch.bfloat16
     eager_model = TailModel(mode).eval().to(device=device, dtype=dtype)
     graph_model = copy.deepcopy(eager_model)
     null_row = torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
@@ -589,12 +609,19 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
         graph_latent = graph.sample_patches(
             slots, fm_hidden_rows=hidden, guidance_scales=guidance
         )
-        torch.testing.assert_close(graph_latent, eager_latent, rtol=2e-2, atol=2e-2)
+        torch.testing.assert_close(
+            graph_latent, eager_latent, rtol=patch_tolerance, atol=patch_tolerance
+        )
         eager.commit_patches(slots, eager_latent)
         graph.commit_patches(slots, graph_latent)
         eager_feedback = eager.encode_feedback(slots, eager_latent)
         graph_feedback = graph.encode_feedback(slots, graph_latent)
-        torch.testing.assert_close(graph_feedback, eager_feedback, rtol=2e-2, atol=2e-2)
+        torch.testing.assert_close(
+            graph_feedback,
+            eager_feedback,
+            rtol=feedback_tolerance,
+            atol=feedback_tolerance,
+        )
 
     assert graph.graph_replays == {mode: 8, "semantic_encoder": 8}
     assert graph.graph_misses == {mode: 1, "semantic_encoder": 1}
