@@ -230,6 +230,7 @@ class AsyncTalkerBackend:
         mailbox.needs_abort = True
         mailbox.eos_drain_requested = False
         mailbox.eos_drain_done.set()
+        mailbox.eos_drain_done = threading.Event()
         self.wakeup.notify_all()
 
     def close_session(self, session_key: str) -> None:
@@ -338,7 +339,7 @@ class AsyncTalkerBackend:
         """Queue frames for the worker; an EOS frame waits for its tail drain unless cancel_event fires."""
         step_start = time.perf_counter()
         outputs = [TalkerStepOutput() for _ in batch]
-        eos_wait_mailboxes: list[tuple[int, AsyncSessionMailbox]] = []
+        eos_wait_mailboxes: list[tuple[int, AsyncSessionMailbox, threading.Event]] = []
 
         with self.lock:
             self.require_running_worker_locked()
@@ -361,14 +362,7 @@ class AsyncTalkerBackend:
                     and mailbox.active_reply_id is not None
                     and mailbox.active_reply_id != frame_input.reply_id
                 ):
-                    mailbox.abort_generation += 1
-                    mailbox.pending_events.clear()
-                    mailbox.ready_patches.clear()
-                    mailbox.ready_done_reason = None
-                    mailbox.ready_done_reply_id = None
-                    mailbox.ready_micro_timings.clear()
-                    mailbox.playout_until_frame = -1
-                    mailbox.needs_abort = True
+                    self.abort_mailbox_locked(mailbox)
                 else:
                     pass
 
@@ -378,12 +372,10 @@ class AsyncTalkerBackend:
                     and not frame_input.reply_text.strip()
                     and not frame_input.reply_text_delta.strip()
                 )
-                if (
-                    frame_input.reply_started
-                    and frame_input.reply_id is not None
-                    and not is_immediate_empty_reply
-                ):
-                    mailbox.active_reply_id = frame_input.reply_id
+                if frame_input.reply_started and frame_input.reply_id is not None:
+                    mailbox.active_reply_id = (
+                        None if is_immediate_empty_reply else frame_input.reply_id
+                    )
                     mailbox.playout_until_frame = -1
                 else:
                     pass
@@ -393,7 +385,9 @@ class AsyncTalkerBackend:
                     mailbox.pending_events.append(drain_frame)
                     mailbox.eos_drain_requested = True
                     mailbox.eos_drain_done.clear()
-                    eos_wait_mailboxes.append((session_index, mailbox))
+                    eos_wait_mailboxes.append(
+                        (session_index, mailbox, mailbox.eos_drain_done)
+                    )
                 else:
                     mailbox.pending_events.append(frame_input)
                     self.drain_mailbox_locked(mailbox, outputs[session_index])
@@ -415,12 +409,12 @@ class AsyncTalkerBackend:
         is_cancelled = False
         if eos_wait_mailboxes:
             deadline = time.perf_counter() + self.eos_drain_timeout_seconds
-            for session_index, mailbox in eos_wait_mailboxes:
-                while not is_cancelled and not mailbox.eos_drain_done.is_set():
+            for session_index, mailbox, drain_done in eos_wait_mailboxes:
+                while not is_cancelled and not drain_done.is_set():
                     remaining = deadline - time.perf_counter()
                     if remaining <= 0.0:
                         with self.lock:
-                            is_timed_out = not mailbox.eos_drain_done.is_set()
+                            is_timed_out = not drain_done.is_set()
                             if is_timed_out:
                                 output = outputs[session_index]
                                 output.reply_done_reason = "eos_drain_timeout"
@@ -430,25 +424,24 @@ class AsyncTalkerBackend:
                                 pass
                         break
                     elif cancel_event is None:
-                        mailbox.eos_drain_done.wait(timeout=remaining)
+                        drain_done.wait(timeout=remaining)
                     elif cancel_event.is_set():
                         is_cancelled = True
                     else:
-                        mailbox.eos_drain_done.wait(
+                        drain_done.wait(
                             timeout=min(EOS_DRAIN_CANCEL_POLL_SECONDS, remaining)
                         )
         else:
             pass
 
-        if is_cancelled:
-            for session_index, mailbox in eos_wait_mailboxes:
-                self.abort_session(mailbox.session_key)
-                outputs[session_index].talker_speaking = False
-        elif eos_wait_mailboxes:
+        if eos_wait_mailboxes:
             with self.lock:
                 self.require_running_worker_locked()
-                for session_index, mailbox in eos_wait_mailboxes:
-                    if outputs[session_index].reply_done_reason == "eos_drain_timeout":
+                for session_index, mailbox, drain_done in eos_wait_mailboxes:
+                    if drain_done is not mailbox.eos_drain_done:
+                        continue
+                    elif is_cancelled:
+                        self.abort_mailbox_locked(mailbox)
                         continue
                     else:
                         pass
@@ -638,7 +631,7 @@ class AsyncTalkerBackend:
             for session_key in generation_snapshot:
                 usage_snapshot[session_key] = self.inner.usage_bytes(session_key)
 
-            completed_drains: list[str] = []
+            completed_drains: set[str] = set()
             for session_key in force_drain_sessions:
                 if (
                     not self.inner.has_active_turn(session_key)
@@ -646,18 +639,24 @@ class AsyncTalkerBackend:
                 ):
                     self.inner.abort_session(session_key)
                     usage_snapshot[session_key] = self.inner.usage_bytes(session_key)
-                    completed_drains.append(session_key)
+                    completed_drains.add(session_key)
                 else:
                     pass
 
             with self.lock:
-                for session_key, step_output in stepped_outputs.items():
+                for session_key, generation in generation_snapshot.items():
                     mailbox = self.mailboxes.get(session_key)
-                    if mailbox is None:
+                    if mailbox is None or mailbox.abort_generation != generation:
                         continue
                     else:
+                        mailbox.cached_usage_bytes = usage_snapshot[session_key]
+                    if session_key in completed_drains and not mailbox.pending_events:
+                        mailbox.eos_drain_requested = False
+                        mailbox.eos_drain_done.set()
+                    else:
                         pass
-                    if mailbox.abort_generation != generation_snapshot.get(session_key):
+                    step_output = stepped_outputs.get(session_key)
+                    if step_output is None:
                         continue
                     else:
                         pass
@@ -682,21 +681,6 @@ class AsyncTalkerBackend:
                             mailbox.ready_micro_timings.get(timing_key, 0.0)
                             + timing_value
                         )
-
-                for session_key, usage_value in usage_snapshot.items():
-                    mailbox = self.mailboxes.get(session_key)
-                    if mailbox is not None:
-                        mailbox.cached_usage_bytes = usage_value
-                    else:
-                        pass
-
-                for session_key in completed_drains:
-                    mailbox = self.mailboxes.get(session_key)
-                    if mailbox is not None and not mailbox.pending_events:
-                        mailbox.eos_drain_requested = False
-                        mailbox.eos_drain_done.set()
-                    else:
-                        pass
 
                 made_progress = bool(stepped_outputs) or bool(commands) or bool(aborts)
                 if not made_progress and not self.has_pending_work_locked():

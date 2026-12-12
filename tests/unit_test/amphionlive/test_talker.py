@@ -1032,6 +1032,87 @@ def test_async_talker_new_reply_preempts_previous_tail() -> None:
         backend.shutdown()
 
 
+@pytest.mark.parametrize("during_playout", [False, True])
+def test_async_talker_empty_replacement_stops_speaking(during_playout: bool) -> None:
+    """An empty replacement left the previous reply speaking on subsequent idle frames."""
+    step_gate = threading.Event()
+    step_started = threading.Event()
+    inner = SlowFakeSteppableBackend(
+        patches_per_reply=1,
+        step_gate=step_gate,
+        step_started=step_started,
+        playout_end_frame_override=8,
+    )
+    backend = AsyncTalkerBackend(inner)
+    session_key = "empty-replacement"
+    try:
+        backend.open_session(session_key, "serena", None)
+        first = backend.step_session(
+            session_key,
+            TalkerFrameInput(
+                frame_index=0,
+                reply_id=1,
+                reply_started=True,
+                reply_text="First reply.",
+                reply_finished=True,
+            ),
+        )
+        assert first.talker_speaking
+        assert step_started.wait(timeout=5)
+        if during_playout:
+            step_gate.set()
+            wait_for_synthesized_reply(inner, backend)
+            playing = backend.step_session(session_key, TalkerFrameInput(frame_index=1))
+            assert playing.pcm_patches and playing.talker_speaking
+        else:
+            pass
+        replacement = backend.step_session(
+            session_key,
+            TalkerFrameInput(
+                frame_index=2, reply_id=2, reply_started=True, reply_finished=True
+            ),
+        )
+        assert not replacement.talker_speaking and not replacement.pcm_patches
+        step_gate.set()
+        assert inner.empty_reply_ingested.wait(timeout=5)
+        idle = backend.step_session(session_key, TalkerFrameInput(frame_index=3))
+        assert not idle.talker_speaking and not idle.pcm_patches
+        assert idle.reply_done_reason is None
+        assert idle.micro_timings["dots_engine_ms"] == 0.0
+    finally:
+        step_gate.set()
+        backend.shutdown()
+
+
+def test_async_talker_replacement_preserves_its_own_eos_drain() -> None:
+    """A superseded EOS waiter must not consume the replacement reply's audio."""
+    backend = AsyncTalkerBackend(SlowFakeSteppableBackend(patches_per_reply=1))
+    session_key = "replaced-drain"
+    try:
+        backend.open_session(session_key, "serena", None)
+        previous, replacement = backend.step_sessions(
+            [
+                (
+                    session_key,
+                    TalkerFrameInput(
+                        frame_index=frame_index,
+                        reply_id=reply_id,
+                        reply_started=True,
+                        reply_text="Hello.",
+                        eos=True,
+                    ),
+                )
+                for frame_index, reply_id in enumerate((1, 2))
+            ]
+        )
+        assert not previous.pcm_patches and previous.reply_done_reason is None
+        assert replacement.reply_done_reply_id == 2
+        assert replacement.reply_done_reason == "eos"
+        assert len(replacement.pcm_patches) == 1
+    finally:
+        backend.shutdown()
+
+
 def test_async_talker_eos_drain_and_empty_reply() -> None:
     inner = SlowFakeSteppableBackend(patches_per_reply=2)
     backend = AsyncTalkerBackend(inner, run_ahead_ms=1000)
