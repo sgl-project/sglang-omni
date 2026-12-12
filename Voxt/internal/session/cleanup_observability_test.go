@@ -1,14 +1,51 @@
 package session
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
+
+// A proxy can stream its error as the answer, complete with usage (#5187).
+func TestCleanupErrorEnvelope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, part := range []string{`{"error":`, `{"type":"insufficient_quota","code":"429","message":"private detail"}}`} {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", part)
+		}
+		fmt.Fprint(w, `data: {"choices":[],"usage":{"prompt_tokens":1158,"completion_tokens":69}}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	preset := llm.Preset{ID: "ollama", BaseURL: server.URL, DefaultModel: "local", KeyOptional: true}
+	model := &llm.Client{Backend: llm.NewOpenAI(preset, "", server.Client())}
+	const spoken = "send the report to Anna"
+	h := newHarness(t, &fakeFile{text: spoken}, model, nil)
+	h.speak(h.start(), 3)
+	end := h.rec.wait(t)
+	if pasted := h.text.pastes(); len(pasted) != 1 || pasted[0] != spoken || end.Result != spoken {
+		t.Fatalf("result %q, pasted %q", end.Result, pasted)
+	}
+	if end.Problem == nil || end.Problem.Code != ProblemLLM || !end.Problem.Degraded {
+		t.Fatalf("problem %+v", end.Problem)
+	}
+	if entries := h.hist.all(); len(entries) != 1 || entries[0].Result != spoken || !strings.Contains(entries[0].Error, llm.CodeRateLimited) || strings.Contains(entries[0].Error, "private detail") {
+		t.Fatalf("history %+v", entries)
+	}
+	if !h.logged("language model request failed") || !h.logged("69 output tokens") || !h.logged("cleanup outcome=llm_error") ||
+		!h.logged("warning session") || !h.logged("insufficient_quota") || h.logged("language model request ok") || h.logged("private detail") {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		t.Errorf("expected a failed request, usage and a warning without the error body, logs %q", h.logs)
+	}
+}
 
 func TestCleanupCancellationLoggingOnlyDuringCleanup(t *testing.T) {
 	t.Run("recording", func(t *testing.T) {
