@@ -528,14 +528,20 @@ def _scheduled_workload_scenario(
     raise ValueError(f"unsupported scheduled workload: {workload}")
 
 
+def shuffled_text_corpus(seed: int, stage_id: str, text_corpus: str) -> list[str]:
+    """Return a stage's corpus in the order its scheduled workloads draw from."""
+    texts = list(_load_text_corpus(text_corpus))
+    random.Random(f"{seed}:{stage_id}:{text_corpus}").shuffle(texts)
+    return texts
+
+
 def _assign_text_corpus(
     spec: BenchmarkSpec,
     stage: LoadStage,
     resolved: list[tuple[float, int, int, Scenario]],
 ) -> list[tuple[float, int, int, Scenario]]:
     assert stage.text_corpus is not None
-    texts = list(_load_text_corpus(stage.text_corpus))
-    random.Random(f"{spec.seed}:{stage.id}:{stage.text_corpus}").shuffle(texts)
+    texts = shuffled_text_corpus(spec.seed, stage.id, stage.text_corpus)
     required_text_count = 0
     for _, _, _, scenario in resolved:
         if scenario.workload in TEXT_CORPUS_SINGLE_REQUEST_WORKLOADS:

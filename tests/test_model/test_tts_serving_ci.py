@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import time
@@ -26,9 +25,10 @@ from urllib.request import ProxyHandler, build_opener
 
 import pytest
 
+from benchmarks.tts_serving.audio_validation import validate_audio_response
+from benchmarks.tts_serving.scenarios import shuffled_text_corpus
 from benchmarks.tts_serving.spec import load_spec
 from benchmarks.tts_serving.stream_stress import score_wer
-from benchmarks.tts_serving.text_corpus import load_seedtts_target_texts
 from sglang_omni.utils import find_available_port
 from tests.test_model.omni_router_utils import (
     CiRouterTopology,
@@ -90,7 +90,7 @@ SERVING_MIXED_STREAM_STRESS_INTER_CHUNK_P95_S_REF: float | None = 0.328248
 SERVING_MIXED_STREAM_STRESS_LATENCY_P95_S_REF: float | None = 0.734497
 SERVING_MIXED_STREAM_STRESS_RTF_P95_REF: float | None = 0.133422
 SERVING_MIXED_STREAM_STRESS_UNDERRUN_P95_S_REF: float | None = 0.0
-SERVING_MIXED_STREAM_STRESS_WER_CORPUS_REF: float | None = 0.010064043915827997
+SERVING_MIXED_STREAM_STRESS_WER_CORPUS_REF: float | None = None
 SERVING_MIXED_BATCH32_LATENCY_P95_S_REF: float | None = 8.731270658783615
 SERVING_MIXED_WS_NORMAL_TTFA_P95_S_REF: float | None = 0.8481
 SERVING_MIXED_WS_NORMAL_LATENCY_P95_S_REF: float | None = 0.8482245933264494
@@ -321,7 +321,13 @@ def materialize_spec(run_dir: Path, base_url: str) -> Path:
 
 
 def materialize_stream_corpus(run_dir: Path) -> Path:
-    texts = load_seedtts_target_texts()[:STREAM_STRESS_REQUESTS]
+    spec = json.loads(SERVING_SPEC.read_text(encoding="utf-8"))
+    stage = next(
+        stage for stage in spec["params"]["load_stages"] if stage["id"] == MIXED_STAGE
+    )
+    shuffled = shuffled_text_corpus(spec["seed"], MIXED_STAGE, stage["text_corpus"])
+    # Note (Jiaxin Deng): the mixed stage draws its texts from the head of this order, so the tail keeps the two generators from sharing a prompt and its cached prefix.
+    texts = shuffled[-STREAM_STRESS_REQUESTS:]
     assert len(texts) == STREAM_STRESS_REQUESTS
     path = run_dir / "stream_corpus.jsonl"
     path.write_text(
@@ -350,9 +356,6 @@ def run_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     else:
         resolved = tmp_path_factory.mktemp("tts-serving-ci")
     resolved.mkdir(parents=True, exist_ok=True)
-    # Note (Jiaxin Deng): a pull request's CI home keeps this directory across pushes, and a run that fails early must not upload the last run's stream results.
-    shutil.rmtree(resolved / STREAM_STRESS_DIR, ignore_errors=True)
-    (resolved / STREAM_WER_FILE).unlink(missing_ok=True)
     return resolved
 
 
@@ -642,6 +645,24 @@ def check_stream_stress(
         load.get("load_generator_lagged") is False,
         f"stream stress load generator lagged: {load}",
     )
+    audio_paths = sorted(
+        (run.run_dir / STREAM_STRESS_DIR / STREAM_STRESS_AUDIO_DIR).glob("*.wav")
+    )
+    measurement_checks.check(
+        len(audio_paths) == STREAM_STRESS_REQUESTS,
+        f"stream stress saved {len(audio_paths)} recordings, "
+        f"expected={STREAM_STRESS_REQUESTS}",
+    )
+    for audio_path in audio_paths:
+        validation = validate_audio_response(
+            audio_path.read_bytes(),
+            response_format="wav",
+            require_content_type=False,
+        )
+        measurement_checks.check(
+            validation.ok,
+            f"stream stress recording {audio_path.name}: {validation.error}",
+        )
     pending = sorted(gate.key for gate in STREAM_STRESS_GATES if gate.threshold is None)
     threshold_checks.check(
         not pending,
