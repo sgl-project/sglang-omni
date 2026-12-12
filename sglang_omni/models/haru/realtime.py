@@ -229,10 +229,16 @@ class HaruRealtimeAdapter(CoordinatorAdapter):
                     await self.output_sink(event)
 
 
+# note (Haoling Pu): About 300 tokens, like a persona card. A prompt this long prefilled beside four or more frames makes the GDN conv1d use its block table, whose Triton kernel variants would otherwise compile on every tensor-parallel rank after ready on a cold cache, stalling every open call for about 400 ms.
+WARM_UP_INSTRUCTIONS = " ".join(
+    ["You are a friendly voice assistant who answers briefly."] * 30
+)
+
+
 async def warm_up(
     client: Client, pipeline_config: HaruPipelineConfig, timeout_seconds: float
 ) -> None:
-    """Step every frame batch size up to max_sessions, and prompts beside the frames of open conversations, before admission."""
+    """Step every frame batch size up to max_sessions, and card-length prompts beside the frames of open conversations, before admission."""
     max_sessions = pipeline_config.max_sessions
 
     async def discard_output(event: OutputEvent, unit: Unit | None = None) -> None:
@@ -249,6 +255,7 @@ async def warm_up(
         reference_wav.setframerate(SAMPLE_RATE_HZ)
         reference_wav.writeframes(b"\x00\x40\x00\xc0" * (SAMPLE_RATE_HZ // 2))
     session: SessionConfiguration = {
+        "instructions": WARM_UP_INSTRUCTIONS,
         "audio": {"input": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE_HZ}}},
         "sglang": {
             "reference_audio": AudioReference(
