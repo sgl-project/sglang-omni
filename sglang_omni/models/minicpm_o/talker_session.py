@@ -142,6 +142,7 @@ class TalkerAdapter(ARSessionAdapter):
         else:
             unit_kind = None
         thinker_result["codec_tokens"] = []
+        thinker_result["audio_tokens"] = 0
         thinker_result["speech_turn_start"] = state.is_turn_start
         thinker_result["end_of_turn"] = is_turn_end
         thinker_result["ends_previous_turn"] = ends_previous_turn
@@ -279,6 +280,8 @@ class TalkerAdapter(ARSessionAdapter):
         else:
             is_turn_end = state.drain_units_left == 0
         payload.data["codec_tokens"] = codec_tokens
+        # note (panxyz123): The codec EOS counts like any sampled token, as the thinker's turn stop does in its text count and the codec EOS does in Qwen3-TTS's speech_output_tokens.
+        payload.data["audio_tokens"] = len(codec_tokens)
         payload.data["end_of_turn"] = is_turn_end
         payload.data["is_speech_cut"] = is_turn_end and owes_speech
         state.is_turn_start = False
