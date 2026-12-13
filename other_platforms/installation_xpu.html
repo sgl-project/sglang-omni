@@ -1229,18 +1229,18 @@ All three checkpoints were validated on one 24 GB Intel Arc Pro B60 with bf16,
 <span class="w">  </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p>For SOAR, use its single-request config:</p>
+<p>SOAR and base support continuous batching and their config defaults to 8 request slots. On the 24 GB B60 used for validation, reduce the config to the tested single request:</p>
 <p><strong>Launch</strong></p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">ZE_AFFINITY_MASK</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>dots-studio/dots.tts-soar<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--config<span class="w"> </span>examples/configs/dots_tts_soar.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--latent_engine.engine.max_running_requests<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--latent_engine.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--allowed-local-media-path<span class="w"> </span>docs/_static/audio<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p>For base, use the same command with
-<code class="docutils literal notranslate"><span class="pre">--model-path</span> <span class="pre">dots-studio/dots.tts-base</span></code>. Base and SOAR require
-<code class="docutils literal notranslate"><span class="pre">max_running_requests=1</span></code>; continuous batching is MF-only.</p>
+<p>For base, use the same command with <code class="docutils literal notranslate"><span class="pre">--model-path</span> <span class="pre">dots-studio/dots.tts-base</span></code>. At the default 8 slots and 500 generation patches, the SOAR acoustic pools require 35.38 GiB on the fallback backend, plus 15% admission headroom; use a larger device or lower the slot count or generation length.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">disable_cuda_graph</span></code> and <code class="docutils literal notranslate"><span class="pre">cuda_graph_max_bs</span></code> config names also control
 SGLang backbone decode graphs on XPU. The configs enable them; use
 <code class="docutils literal notranslate"><span class="pre">--latent_engine.engine.disable_cuda_graph</span> <span class="pre">true</span></code> for eager backbone decode.
