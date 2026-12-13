@@ -90,6 +90,38 @@ class PipelineRuntimePrep:
     runtime_dir_created_here: bool
     replica_topology: ReplicaTopology
     logical_process_plan: LogicalProcessPlan
+    pd_pair: tuple[str, str] | None = None
+
+
+def resolve_pd_pair(
+    stages: list[StageConfig],
+    placement: StagePlacementPlan,
+    processes: ProcessTopologyPlan,
+) -> tuple[str, str] | None:
+    prefill = [stage for stage in stages if stage.pd_role == "prefill"]
+    decode = [stage for stage in stages if stage.pd_role == "decode"]
+    if not prefill and not decode:
+        return None
+    elif len(prefill) != 1 or len(decode) != 1:
+        raise ValueError("PD requires one Prefill and one Decode instance")
+    else:
+        pass
+    source, target = prefill[0], decode[0]
+    if source.route_fn or source.next not in (target.name, [target.name]):
+        raise ValueError("Prefill must route statically to its Decode stage")
+    elif any(
+        stage.tp_size != 1 or len(placement.stages[stage.name].gpu_ids) != 1
+        for stage in (source, target)
+    ):
+        raise ValueError("PD stages require TP1 on a single GPU each")
+    elif (
+        placement.stages[source.name].gpu_ids == placement.stages[target.name].gpu_ids
+        or processes.stage_to_process[source.name]
+        == processes.stage_to_process[target.name]
+    ):
+        raise ValueError("PD requires distinct GPUs and processes")
+    else:
+        return source.name, target.name
 
 
 def create_ipc_runtime_dir(
@@ -148,6 +180,7 @@ def prepare_pipeline_runtime(
             placement_plan,
             stages_cfg=stages_cfg,
         )
+        pd_pair = resolve_pd_pair(stages_cfg, placement_plan, process_plan)
         endpoints = allocate_endpoints(
             stages=stages_cfg,
             ipc_base_dir=runtime_dir.path,
@@ -169,6 +202,7 @@ def prepare_pipeline_runtime(
         runtime_dir_created_here=runtime_dir_created_here,
         replica_topology=replica_topology,
         logical_process_plan=logical_plan,
+        pd_pair=pd_pair,
     )
 
 

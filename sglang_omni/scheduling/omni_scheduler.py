@@ -338,6 +338,10 @@ class OmniIpcChannels(Generic[RequestDataT]):
         self.send_to_detokenizer = scheduler.send_to_detokenizer
 
 
+class SchedulerExecutionError(RuntimeError):
+    """Scheduler state cannot safely resume after an execution failure."""
+
+
 class NoOpGrammarManager:
     """Stub — OmniScheduler never uses constrained decoding."""
 
@@ -460,6 +464,7 @@ class OmniScheduler(Generic[RequestDataT]):
     model_runner: ModelRunner[RequestDataT] | None = None
     session_bridge: ARSessionBridge | None = None
     scheduler_thread_id: int | None = None
+    stop_requested: bool = False
     previous_pending_decode: PendingDecode | None = None
     async_decode_resolve_before_prefill: bool = False
     early_request_builds: bool = False
@@ -4271,7 +4276,7 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def start(self) -> None:
         with self.shutdown_lock:
-            if self.enable_overlap and self.stop_requested:
+            if self.stop_requested:
                 return
             else:
                 self.scheduler_thread_id = threading.get_ident()
@@ -4683,7 +4688,13 @@ class OmniScheduler(Generic[RequestDataT]):
                     pass
                 self.answer_tp_admin_waiters()
             else:
-                response_queue.put(self.run_admin_action_safely(action, payload))
+                try:
+                    response_queue.put(self.run_admin_action_safely(action, payload))
+                except SchedulerExecutionError as error:
+                    response_queue.put(
+                        {"success": False, "message": str(error), "error": str(error)}
+                    )
+                    raise
             processed += 1
         return processed
 
@@ -4692,6 +4703,8 @@ class OmniScheduler(Generic[RequestDataT]):
     ) -> AdminActionResult:
         try:
             return self.run_admin_action(action, payload)
+        except SchedulerExecutionError:
+            raise
         except Exception as exc:
             logger.exception(f"OmniScheduler admin operation failed: {action}")
             if self.enable_overlap and action in (

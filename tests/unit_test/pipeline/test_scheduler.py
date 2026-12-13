@@ -104,6 +104,7 @@ from sglang_omni.scheduling.omni_scheduler import (
     PendingDecode,
 )
 from sglang_omni.scheduling.pd_scheduler import OmniPrefillScheduler
+from sglang_omni.scheduling.pd_utils import SGLangKVLease
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
@@ -561,7 +562,9 @@ def test_idle_scheduler_refreshes_drained_request_metrics(
     scheduler.request_receiver = SimpleNamespace(has_pending=lambda: False)
     scheduler.uocr_runtime = None
     scheduler.grammar_manager = omni_scheduler_module.NoOpGrammarManager()
+    scheduler.disagg_prefill_transfer_queue = IndexedReqList(ListKind.PD_SENDING)
     scheduler.request_lists = lambda: {
+        ListKind.PD_SENDING: scheduler.disagg_prefill_transfer_queue,
         ListKind.WAITING: scheduler.waiting_queue,
         ListKind.GRAMMAR: scheduler.grammar_manager.grammar_queue,
         ListKind.CHUNKED: scheduler.chunked_reqs,
@@ -582,12 +585,17 @@ def test_idle_scheduler_refreshes_drained_request_metrics(
         )
     elif pending_work == "pd_lease":
         scheduler.pd_due_releases = SimpleQueue()
-        scheduler.pd_outstanding_releases = set()
-        scheduler.request_retirer = Mock()
-        lease = scheduler.lease_pd_kv(make_abortable_req("pending-release"))
+        scheduler.inbox = Queue()
+        pending_request = make_abortable_req("pending-release")
+        move([pending_request], scheduler.disagg_prefill_transfer_queue)
+        scheduler.tree_cache = Mock()
+        bind_request_retirer(scheduler)
+        lease = SGLangKVLease(
+            pending_request, scheduler.pd_due_releases, scheduler.inbox
+        )
 
         def update_pool_stats(stats: SchedulerStats) -> None:
-            has_retained_tokens = bool(scheduler.pd_outstanding_releases)
+            has_retained_tokens = bool(scheduler.disagg_prefill_transfer_queue)
             stats.num_used_tokens = 8 if has_retained_tokens else 0
             stats.token_usage = 0.25 if has_retained_tokens else 0.0
 

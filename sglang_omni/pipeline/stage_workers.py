@@ -77,6 +77,7 @@ class StageLaunchConfig:
 
     # Identity
     stage_name: str
+    pd_role: Literal["prefill", "decode"] | None = None
     role: Literal["single", "leader", "follower"] = "single"
     tp_rank: int = 0
     tp_size: int = 1
@@ -203,6 +204,15 @@ class StageWorkerProcessSpec:
         default=None, repr=False, compare=False
     )
     failure_event: Event | None = field(default=None, repr=False, compare=False)
+    prefill_exit: Event | None = field(default=None, repr=False, compare=False)
+
+    def wait_for_decode_exit(self) -> None:
+        if self.prefill_exit is not None and not self.prefill_exit.is_set():
+            # Reaching cleanup before the parent's permit means the worker failed.
+            self.failure_event.set()
+            self.prefill_exit.wait()
+        else:
+            pass
 
 
 def get_worker_process_env(spec: StageWorkerProcessSpec) -> dict[str, str]:
@@ -649,12 +659,15 @@ class StageGroup:
                 else:
                     pass
         finally:
-            self.close_control_channels()
-            self._processes.clear()  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-            self.failure_events.clear()
-            self.ready_events.clear()
-            self.startup_error_channels.clear()
-            self.startup_progress.clear()
+            if not any(process.is_alive() for process in self.processes):
+                self.close_control_channels()
+                self._processes.clear()  # noqa: leading-underscore  # internal process list
+                self.failure_events.clear()
+                self.ready_events.clear()
+                self.startup_error_channels.clear()
+                self.startup_progress.clear()
+            else:
+                pass
 
 
 # Set by the parent when it narrows a stage that owns native child processes
@@ -877,6 +890,10 @@ def run_process(
             report_failure(exc)
             raise
         finally:
+            if spec.prefill_exit is not None:
+                await asyncio.to_thread(spec.wait_for_decode_exit)
+            else:
+                pass
             for task in tasks:
                 task.cancel()
             if tasks:
@@ -905,11 +922,22 @@ def run_process(
                     startup_lock_wait_callback=on_startup_lock_wait,
                 )
             )
+            if stage_spec.pd_role == "prefill":
+                stage = stages[-1]
+                stage.wait_for_decode_exit = spec.wait_for_decode_exit
+                stage.scheduler.wait_for_decode_exit = spec.wait_for_decode_exit
+            else:
+                pass
             report_startup_progress(spec)
         local_dispatcher.register_many(stages)
         asyncio.run(_start_and_run())
+        if spec.failure_event is not None and spec.failure_event.is_set():
+            raise RuntimeError(f"Worker {spec.process_name} reported a stage failure")
+        else:
+            pass
     except BaseException as exc:
         report_failure(exc)
+        spec.wait_for_decode_exit()
         cleanup_constructed_stages(
             stages,
             log,
@@ -1219,6 +1247,7 @@ def construct_stage(
     # --- Construct Stage ---
     stage = Stage(
         process_failure_callback=process_failure_callback,
+        pd_role=spec.pd_role,
         name=spec.stage_name,
         role=spec.role,
         get_next=get_next,
@@ -1251,6 +1280,22 @@ def construct_stage(
         http_socket_path=spec.http_socket_path,
     )
 
+    role = getattr(type(scheduler), "scheduler_role", None)
+    if role != spec.pd_role and (
+        spec.pd_role is not None or role in ("prefill", "decode")
+    ):
+        raise ValueError(f"PD scheduler role mismatch for {spec.stage_name}")
+    elif role == "prefill":
+        target = (
+            spec.next_stages
+            if isinstance(spec.next_stages, str)
+            else spec.next_stages[0]
+        )
+        scheduler.bind_transfer(
+            target, stage.submit_kv_transfer, stage.comm.ack_timeout_s
+        )
+    else:
+        pass
     if spec.is_stream_receiver:
         stage.stream_queue = StreamQueue()
     else:

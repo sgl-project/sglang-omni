@@ -5,12 +5,18 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import Mock
 
 import pytest
 
-from sglang_omni.config.schema import EndpointsConfig, PipelineConfig, ProcessConfig
+from sglang_omni.config.schema import (
+    EndpointsConfig,
+    EngineStageConfig,
+    PipelineConfig,
+    ProcessConfig,
+    StageConfig,
+)
 from sglang_omni.pipeline.mp_runner import (
     apply_cpu_thread_plan,
     build_stage_groups,
@@ -27,6 +33,69 @@ from sglang_omni.pipeline.stage_workers import (
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from tests.unit_test.fixtures.pipeline_fakes import FakeMpContext, fake_factory_path
 from tests.unit_test.pipeline.helpers import stage
+
+
+class PrefillStage(EngineStageConfig):
+    pd_role = "prefill"
+
+
+class DecodeStage(EngineStageConfig):
+    pd_role = "decode"
+
+
+class PairedPipeline(PipelineConfig):
+    stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
+        "left": PrefillStage,
+        "right": DecodeStage,
+    }
+
+
+def test_pd_pair_uses_typed_roles_and_static_placement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "sglang_omni.pipeline.runtime_config.visible_device_count", lambda: 2
+    )
+    path = fake_factory_path("make_scheduler")
+    config = PairedPipeline(
+        model_path="model",
+        endpoints=EndpointsConfig(base_path=str(tmp_path)),
+        stages=[
+            dict(
+                name="left", gpu=0, process="producer", next="right", factory_path=path
+            ),
+            dict(
+                name="right", gpu=1, process="consumer", next="post", factory_path=path
+            ),
+            dict(name="post", process="output", terminal=True, factory_path=path),
+        ],
+    )
+    config = PairedPipeline.model_validate(config.model_dump())
+    prep = prepare_pipeline_runtime(config)
+    try:
+        assert prep.pd_pair == ("left", "right")
+        groups = build_stage_groups(
+            config,
+            ctx=FakeMpContext(),
+            stages_cfg=prep.stages_cfg,
+            endpoints=prep.endpoints,
+            placement_plan=prep.placement_plan,
+            process_plan=prep.process_plan,
+            replica_topology=prep.replica_topology,
+        )
+        specs = {spec.stage_name: spec for group in groups for spec in group.specs}
+        assert (
+            specs["left"].pd_role == "prefill" and specs["left"].next_stages == "right"
+        )
+        assert specs["right"].pd_role == "decode"
+        assert specs["post"].pd_role is None
+    finally:
+        prep.runtime_dir.close()
+    config.stages[0].gpu_memory_fraction = 0.35
+    config.stages[1].gpu_memory_fraction = 0.35
+    config.stages[1].gpu = 0
+    with pytest.raises(ValueError, match="distinct GPUs"):
+        prepare_pipeline_runtime(config)
 
 
 @pytest.mark.parametrize(("process_count", "threads"), [(1, 72), (8, 18)])

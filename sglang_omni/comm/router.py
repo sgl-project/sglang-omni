@@ -411,11 +411,18 @@ class CommRouter:
             with suppress(Exception):
                 relay.cleanup(request_id)
 
-    def close(self) -> None:
+    def close(self, *, strict: bool = False) -> None:
+        errors = []
         for relay in self.active_relays():
-            with suppress(Exception):
+            try:
                 relay.close()
+            except Exception as error:
+                errors.append(error)
         self.relays.clear()
+        if strict and errors:
+            raise RuntimeError("KV relay close failed") from errors[0]
+        else:
+            pass
 
     def active_relays(self) -> list[Relay]:
         if self.injected_relay is not None:

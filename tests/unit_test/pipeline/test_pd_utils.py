@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import queue
 from array import array
-from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
 import torch
 from sglang.srt.managers.schedule_batch import CaptureHiddenMode, Req
-from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.proto import (
@@ -23,8 +20,6 @@ from sglang_omni.proto import (
 from sglang_omni.proto.session import SessionIdentity, SessionOperation
 from sglang_omni.scheduling.pd_utils import (
     DecodeContinuation,
-    DecodeKVReceiver,
-    ReservedKV,
     continuation_from_req,
     defer_first_token_finish,
     req_from_continuation,
@@ -32,55 +27,9 @@ from sglang_omni.scheduling.pd_utils import (
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
 
-class ReqPool:
-    def __init__(self, capacity: int = 4) -> None:
-        self.capacity = capacity
-        self.req_to_token = torch.zeros((capacity, 32), dtype=torch.int64)
-        self.active: dict[int, Req] = {}
-
-    @property
-    def size(self) -> int:
-        return self.capacity
-
-    def alloc(self, reqs):
-        if len(self.active) + len(reqs) > self.capacity:
-            return None
-        indices = []
-        for req in reqs:
-            index = next(i for i in range(self.capacity) if i not in self.active)
-            req.kv.req_pool_idx = index
-            self.active[index] = req
-            indices.append(index)
-        return indices
-
-    def write(self, key, value) -> None:
-        self.req_to_token[key] = value
-
-    def free(self, req) -> None:
-        assert req.kv.req_pool_idx is not None
-        self.active.pop(req.kv.req_pool_idx, None)
-        req.kv.req_pool_idx = None
-
-
-class KVAllocator:
-    def __init__(self) -> None:
-        self.next_slot = 7
-        self.freed = []
-
-    def available_size(self) -> int:
-        return 32
-
-    def alloc(self, count: int):
-        slots = torch.arange(self.next_slot, self.next_slot + count)
-        self.next_slot += count
-        return slots
-
-    def free(self, slots) -> None:
-        self.freed.append(slots)
-
-
 def prefill_req(
     *,
+    request_id: str = "request-1",
     max_new_tokens: int = 16,
     custom_params: dict | None = None,
     return_hidden_states: bool | str = False,
@@ -95,7 +44,7 @@ def prefill_req(
     )
     sampling.normalize(None)
     req = Req(
-        rid="request-1",
+        rid=request_id,
         origin_input_text="",
         origin_input_ids=array("q", [10, 11, 12]),
         sampling_params=sampling,
@@ -122,17 +71,22 @@ def state_builder(req):
     return req.omni_data.stage_payload.to_dict(), None, list(req.origin_input_ids)
 
 
-def make_continuation() -> DecodeContinuation:
-    return continuation_from_req(prefill_req(), "transfer-1", state_builder)
+def make_continuation(
+    *,
+    request_id: str = "request-1",
+    transfer_id: str = "transfer-1",
+    max_new_tokens: int = 3,
+) -> DecodeContinuation:
+    req = prefill_req(request_id=request_id, max_new_tokens=max_new_tokens)
+    return continuation_from_req(req, transfer_id, state_builder)
 
 
-def make_allocation() -> ReservedKV:
-    slots = torch.tensor([7, 8, 9], dtype=torch.int64)
-    return ReservedKV(slots=slots, page_indices=(7, 8, 9), seq_len=3)
-
-
-def make_message(*, transfer_id="transfer-1", **metadata):
-    continuation = replace(make_continuation(), transfer_id=transfer_id)
+def make_message(
+    continuation: DecodeContinuation | None = None,
+    *,
+    source_page_indices: tuple[int, ...] = (1, 2, 3),
+) -> KVTransferPrepareMessage:
+    continuation = continuation or make_continuation()
     return KVTransferPrepareMessage(
         request_id=continuation.request_id,
         transfer_id=continuation.transfer_id,
@@ -140,18 +94,9 @@ def make_message(*, transfer_id="transfer-1", **metadata):
         to_stage="decode",
         source_pool_id="prefill:kv",
         target_pool_id="decode:kv",
-        source_page_indices=(1, 2, 3),
+        source_page_indices=source_page_indices,
         source_layout=KVPoolLayout("test", 1, (KVBufferSpec("kv", 4),)),
-        metadata={"decode_continuation": continuation.encode(), **metadata},
-    )
-
-
-def make_receiver(admissions=None):
-    return DecodeKVReceiver(
-        pool_id="decode:kv",
-        allocator=KVAllocator(),
-        admissions=admissions if admissions is not None else queue.SimpleQueue(),
-        resume_schema="test-v1",
+        metadata={"decode_continuation": continuation.encode()},
     )
 
 
@@ -159,44 +104,18 @@ def test_continuation_round_trip_rebuilds_prebuilt_request() -> None:
     """Rebuild against SGLang's real request-row ownership contract."""
 
     continuation = DecodeContinuation.decode(make_continuation().encode())
-    req_to_token_pool = ReqToTokenPool(
-        size=4,
-        max_context_len=32,
-        device="cpu",
-        enable_memory_saver=False,
-    )
-    req = req_from_continuation(
-        continuation,
-        make_allocation(),
-        req_to_token_pool=req_to_token_pool,
-        state_restorer=lambda req, data, _resume: setattr(req, "tokenizer", None),
-    )
-
+    req = req_from_continuation(continuation)
+    assert req.kv.req_pool_idx is None
     assert list(req.origin_input_ids) == [10, 11, 12]
     assert list(req.output_ids) == [42]
     assert req.sampling_params.stop_token_ids == {2}
-    assert req.prefix_len == 3
-    assert req.extend_end == 3
-    assert req.kv.req_pool_idx is not None
-    assert req_to_token_pool.req_to_token[req.kv.req_pool_idx, :3].tolist() == [7, 8, 9]
-    assert req.kv.kv_committed_len == 3
-    assert req.kv.kv_allocated_len == 3
-
-    req_to_token_pool.free(req)
-    assert req.kv.req_pool_idx is None
-    assert req_to_token_pool.available_size() == req_to_token_pool.size
 
 
 def rebuilt_req(source):
     continuation = DecodeContinuation.decode(
         continuation_from_req(source, "transfer-1", state_builder).encode()
     )
-    return req_from_continuation(
-        continuation,
-        make_allocation(),
-        req_to_token_pool=ReqPool(),
-        state_restorer=lambda req, data, _resume: setattr(req, "tokenizer", None),
-    )
+    return req_from_continuation(continuation)
 
 
 def test_continuation_preserves_the_hidden_state_mode() -> None:
@@ -217,19 +136,6 @@ def test_continuation_strips_the_live_req_out_of_custom_params() -> None:
     assert req.sampling_params.custom_params["segment_timestamps"] is True
     assert "__req__" not in req.sampling_params.custom_params
     assert source.sampling_params.custom_params["__req__"] is source
-
-
-def test_decode_receiver_commits_directly_to_admission_queue() -> None:
-    admissions = queue.SimpleQueue()
-    receiver = make_receiver(admissions)
-    message = make_message()
-
-    destination = receiver.reserve(message)
-    receiver.commit(message, destination)
-
-    admission = admissions.get_nowait()
-    assert admission.continuation.request_id == "request-1"
-    assert admission.allocation.page_indices == destination.page_indices
 
 
 def test_prefill_defers_first_token_stop_policy_to_decode() -> None:

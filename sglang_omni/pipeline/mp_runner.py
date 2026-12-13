@@ -12,8 +12,9 @@ import asyncio
 import logging
 import multiprocessing
 import os
+import time
 from collections.abc import Mapping
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from sglang_omni.config.placement import (
     StagePlacementPlan,
@@ -81,6 +82,7 @@ def group_gpu_ids(group: StageGroup) -> set[int]:
 
 class StageLaunchKwargs(TypedDict):
     stage_name: str
+    pd_role: Literal["prefill", "decode"] | None
     factory: str
     allow_child_processes: bool
     next_stages: str | list[str] | None
@@ -186,6 +188,7 @@ def build_stage_groups(
 
         stage_kwargs: StageLaunchKwargs = dict(
             stage_name=stage_cfg.name,
+            pd_role=stage_cfg.pd_role,
             factory=stage_cfg.factory_path,
             allow_child_processes=stage_cfg.allow_child_processes,
             next_stages=stage_cfg.next,
@@ -674,6 +677,7 @@ class MultiProcessPipelineRunner:
         self.started = False
         self.mps: MpsPipelineRuntime | None = None
         self.weight_share: WeightSharePlan | None = None
+        self.prefill_group: StageGroup | None = None
 
     @property
     def coordinator(self) -> Coordinator:
@@ -786,6 +790,7 @@ class MultiProcessPipelineRunner:
                 completion_endpoint=prep.endpoints["completion"],
                 abort_endpoint=prep.endpoints["abort"],
                 entry_stage=prep.entry_stage,
+                pd_pair=prep.pd_pair,
                 terminal_stages=self.config.terminal_stages or None,
                 terminal_stages_resolver=terminal_stages_resolver,
                 replica_topology=prep.replica_topology,
@@ -818,6 +823,15 @@ class MultiProcessPipelineRunner:
             )
 
             self.groups = groups
+            if prep.pd_pair is not None:
+                self.prefill_group = next(
+                    group
+                    for group in groups
+                    if prep.pd_pair[0] in group.stage_control_endpoints
+                )
+                self.prefill_group.process_specs[0].prefill_exit = ctx.Event()
+            else:
+                pass
             if self.config.env_defaults:
                 env_names = ", ".join(sorted(self.config.env_defaults))
                 logger.info(f"Configured stage process env defaults: {env_names}")
@@ -1066,17 +1080,19 @@ class MultiProcessPipelineRunner:
         # process, so a leader that exits first turns an ordinary shutdown into
         # the follower's liveness-monitor abort.
         """
+        groups = [group for group in self.groups if group is not self.prefill_group]
         if self.weight_share is None:
-            return [list(self.groups)]
+            waves = [groups]
+        else:
+            followers = [
+                group for group in groups if self.is_weight_share_follower(group)
+            ]
+            waves = [followers, [group for group in groups if group not in followers]]
+        if self.prefill_group is not None:
+            waves.append([self.prefill_group])
         else:
             pass
-        followers = [
-            group for group in self.groups if self.is_weight_share_follower(group)
-        ]
-        leaders_and_rest = [
-            group for group in self.groups if not self.is_weight_share_follower(group)
-        ]
-        return [followers, leaders_and_rest]
+        return waves
 
     async def monitor_children(self) -> None:
         while self.started:
@@ -1128,7 +1144,7 @@ class MultiProcessPipelineRunner:
             )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         else:
             pass
-        if self.mps is None:
+        if self.mps is None or self.prefill_group is not None:
             if self.fatal_event is not None:
                 self.fatal_event.set()
             else:
@@ -1197,31 +1213,149 @@ class MultiProcessPipelineRunner:
         # the MPS lease, its flock and the state dir for the next serve.
         await finish_despite_cancellation(self.teardown())
 
+    async def drain_prefill(self) -> None:
+        # The regular monitor has stopped. A worker waiting for its exit permit
+        # can still be alive after leaving the control loop.
+        def check_workers() -> None:
+            for group in self.groups:
+                if group.failure_summary() or group.any_dead():
+                    raise RuntimeError(f"Unclean PD shutdown: {group.group_name}")
+                else:
+                    pass
+
+        check_workers()
+        timeout_s = 60.0
+        async with asyncio.timeout(timeout_s):
+            pause = asyncio.create_task(
+                self.coordinator.admin(
+                    "pause_generation",
+                    {
+                        "mode": "in_place",
+                        "pd_drain_deadline": time.monotonic() + timeout_s,
+                        "_admin_timeout_s": timeout_s,
+                    },
+                    stages=[self.prep.pd_pair[0]],
+                    timeout_s=timeout_s,
+                )
+            )
+            try:
+                while not pause.done():
+                    await asyncio.wait({pause}, timeout=STARTUP_SUPERVISION_POLL_S)
+                    check_workers()
+                result = pause.result()
+            finally:
+                pause.cancel()
+                await asyncio.gather(pause, return_exceptions=True)
+            if not result["success"]:
+                raise RuntimeError(result["message"])
+            else:
+                pass
+
     async def teardown(self) -> None:
-        before_signal = self.retire_mps_clients if self.mps is not None else None
+        pd = self.prefill_group is not None
+        failure = self.fatal_error
+        if pd:
+            self.coordinator.draining = True
+            if failure is None:
+                try:
+                    await self.drain_prefill()
+                except Exception as error:
+                    failure = error
+                    await self.coordinator.fail_pending_requests(error)
+            else:
+                pass
+        else:
+            pass
+
+        forced: set[str] = set()
+
+        async def before_signal(process_name: str) -> None:
+            forced.add(process_name)
+            if self.mps is not None:
+                await self.retire_mps_clients(process_name)
+            else:
+                pass
+
         waves = self.shutdown_waves()
-        partitioned = len(waves) > 1
         for wave in waves:
             if not wave:
                 continue
             else:
                 pass
-            # Send shutdown to stages via coordinator
+            processes = (
+                [process for group in wave for process in group.processes] if pd else []
+            )
+            events = (
+                [event for group in wave for event in group.failure_events]
+                if pd
+                else []
+            )
+            if pd and self.prefill_group in wave:
+                self.prefill_group.process_specs[0].prefill_exit.set()
+            else:
+                pass
+            if pd and (
+                not processes or any(not process.is_alive() for process in processes)
+            ):
+                failure = failure or RuntimeError(
+                    f"PD process already exited: {wave_stage_names(wave)}"
+                )
+            else:
+                pass
             try:
-                if partitioned:
-                    await self._coordinator.shutdown_stages(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+                if len(waves) > 1:
+                    await self.coordinator.shutdown_stages(
                         stage_names=wave_stage_names(wave)
                     )
                 else:
-                    await self._coordinator.shutdown_stages()  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-            except Exception as e:
-                logger.warning("shutdown_stages error: %s", e)
-
-            # Shutdown this wave's groups
-            await asyncio.gather(
-                *(g.shutdown(before_signal=before_signal) for g in wave),
+                    await self.coordinator.shutdown_stages()
+            except Exception as error:
+                logger.warning(f"shutdown_stages error: {error}")
+                if pd:
+                    failure = failure or error
+                else:
+                    pass
+            results = await asyncio.gather(
+                *(
+                    group.shutdown(
+                        before_signal=(
+                            before_signal if pd or self.mps is not None else None
+                        )
+                    )
+                    for group in wave
+                ),
                 return_exceptions=True,
             )
+            if pd:
+                failure = failure or next(
+                    (result for result in results if isinstance(result, BaseException)),
+                    None,
+                )
+                if (
+                    forced
+                    or any(event.is_set() for event in events)
+                    or any(process.exitcode != 0 for process in processes)
+                ):
+                    failure = failure or RuntimeError(
+                        f"Unclean PD shutdown: {wave_stage_names(wave)}"
+                    )
+                else:
+                    pass
+                if failure is not None and self.coordinator.running:
+                    await self.coordinator.fail_pending_requests(failure)
+                else:
+                    pass
+                if any(
+                    process.is_alive() or process.exitcode is None
+                    for process in processes
+                ):
+                    raise RuntimeError(
+                        f"Could not confirm process exit: {wave_stage_names(wave)}"
+                    ) from failure
+                else:
+                    pass
+            else:
+                pass
 
         mps_error: BaseException | None = None
         if self.mps is not None:
@@ -1240,6 +1374,12 @@ class MultiProcessPipelineRunner:
         self._coordinator = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
         self.close_runtime_dir()
+        self.prefill_group = None
+        if pd and failure is not None and self.fatal_error is None:
+            self.fatal_error = failure
+            raise failure from mps_error
+        else:
+            pass
         if mps_error is not None:
             if isinstance(mps_error, Exception) and self.fatal_error is not None:
                 self.fatal_error.__cause__ = mps_error
@@ -1253,6 +1393,10 @@ class MultiProcessPipelineRunner:
     async def cleanup_on_failure(self) -> None:
         """Best-effort cleanup after a failed start()."""
         for group in [g for wave in self.shutdown_waves() for g in wave]:
+            if group is self.prefill_group:
+                group.process_specs[0].prefill_exit.set()
+            else:
+                pass
             for spec, p in zip(group.process_specs, group.processes):
                 if p.is_alive():
                     if self.mps is not None:
@@ -1269,7 +1413,16 @@ class MultiProcessPipelineRunner:
                     p.join(timeout=2)
                 else:
                     pass
+            if self.prefill_group is not None and any(
+                p.is_alive() or p.exitcode is None for p in group.processes
+            ):
+                raise RuntimeError(
+                    f"Could not confirm process exit: {group.group_name}"
+                )
+            else:
+                pass
             group.close_control_channels()
+        self.prefill_group = None
         self.groups.clear()
 
         await self.cancel_completion_task()

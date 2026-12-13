@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -115,27 +115,29 @@ class KVPageDestination:
     page_indices: tuple[int, ...]
 
 
+class KVReadUnconfirmed(RuntimeError):
+    """A peer read may still be accessing both KV pools."""
+
+
+@dataclass(frozen=True)
+class KVReservation:
+    request: KVTransferPrepareMessage
+    deadline: float
+    reply: Callable[[KVPageDestination | Exception], None]
+
+
+@dataclass(frozen=True)
+class KVReceiveResult:
+    transfer_id: str
+    committed: bool
+
+
 class KVReceiver(Protocol):
-    """Request-scoped allocation lifecycle owned by the receiving stage.
+    """Submit work without blocking the rank control loop."""
 
-    A successful ``commit`` transfers responsibility for releasing the pages
-    from the transfer engine to the receiver's normal request lifecycle.
-    """
+    def reserve(self, reservation: KVReservation) -> None: ...
 
-    def reserve(self, request: KVTransferPrepareMessage) -> KVPageDestination: ...
-
-    def commit(
-        self,
-        request: KVTransferPrepareMessage,
-        destination: KVPageDestination,
-    ) -> None: ...
-
-    def abort(
-        self,
-        request: KVTransferPrepareMessage,
-        destination: KVPageDestination | None,
-        error: BaseException,
-    ) -> None: ...
+    def finish(self, result: KVReceiveResult) -> None: ...
 
 
 class KVPageLease(Protocol):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -10,12 +11,16 @@ from uuid import uuid4
 import pytest
 import torch
 
+from sglang_omni.admission import AdminDroppedRequestError
 from sglang_omni.comm.engine import CommEngine, KVTransferCancelled, KVTransferRejected
 from sglang_omni.comm.kv_transfer import (
     KVBufferRegion,
     KVPageDestination,
     KVPageTransfer,
     KVPool,
+    KVReadUnconfirmed,
+    KVReceiveResult,
+    KVReservation,
 )
 from sglang_omni.comm.router import CommRouter
 from sglang_omni.pipeline.control_plane import (
@@ -115,52 +120,47 @@ class PagedRelay(FakeRelay):
 class Receiver:
     def __init__(self, page_indices: tuple[int, ...]) -> None:
         self.page_indices = page_indices
+        self.requests: dict[str, str] = {}
         self.committed: list[str] = []
         self.aborted: list[str] = []
 
-    def reserve(self, request: KVTransferPrepareMessage) -> KVPageDestination:
-        return KVPageDestination(request.target_pool_id, self.page_indices)
+    def reserve(self, reservation: KVReservation) -> None:
+        self.requests[reservation.request.transfer_id] = reservation.request.request_id
+        reservation.reply(
+            KVPageDestination(reservation.request.target_pool_id, self.page_indices)
+        )
 
-    def commit(
-        self,
-        request: KVTransferPrepareMessage,
-        destination: KVPageDestination,
-    ) -> None:
-        del destination
-        self.committed.append(request.request_id)
-
-    def abort(
-        self,
-        request: KVTransferPrepareMessage,
-        destination: KVPageDestination | None,
-        error: BaseException,
-    ) -> None:
-        del destination, error
-        self.aborted.append(request.request_id)
+    def finish(self, result: KVReceiveResult) -> None:
+        target = self.committed if result.committed else self.aborted
+        target.append(self.requests.pop(result.transfer_id))
 
 
 class FailingReceiver(Receiver):
-    def reserve(self, request: KVTransferPrepareMessage) -> KVPageDestination:
-        del request
-        raise RuntimeError("rank-local reserve failed")
+    def reserve(self, reservation: KVReservation) -> None:
+        self.requests[reservation.request.transfer_id] = reservation.request.request_id
+        reservation.reply(RuntimeError("rank-local reserve failed"))
 
 
 class BlockingOp(FakeOp):
-    def __init__(self, request_id: str, started: asyncio.Queue[str]) -> None:
+    def __init__(
+        self, request_id: str, started: asyncio.Queue[str], finished: asyncio.Event
+    ) -> None:
         super().__init__({"transfer_info": {"size": 0}, "key": "blocking-get"})
         self.request_id = request_id
         self.started = started
+        self.finished = finished
 
     async def wait_for_completion(self, timeout: float = 30.0) -> None:
         del timeout
         self.started.put_nowait(self.request_id)
-        await asyncio.Future()
+        await self.finished.wait()
 
 
 class BlockingPagedRelay(PagedRelay):
     def __init__(self) -> None:
         super().__init__()
         self.copy_started: asyncio.Queue[str] = asyncio.Queue()
+        self.finished = asyncio.Event()
 
     async def get_kv_pages(
         self,
@@ -176,11 +176,11 @@ class BlockingPagedRelay(PagedRelay):
         self.get_calls.append(
             (destination_pool_id, source_page_indices, destination_page_indices)
         )
-        return BlockingOp(request_id, self.copy_started)
+        return BlockingOp(request_id, self.copy_started, self.finished)
 
 
 def make_pool(pool_id: str, *, buffer_name: str = "layer.0.kv") -> KVPool:
-    tensor = torch.zeros((6, 4), dtype=torch.uint8)
+    tensor = torch.zeros((9, 4), dtype=torch.uint8)
     return KVPool(
         pool_id=pool_id,
         layout_id="NHD",
@@ -511,7 +511,7 @@ def test_kv_transfer_rejects_layout_mismatch() -> None:
                     lease=lease,
                 )
 
-            assert receiver.aborted == ["request"]
+            assert not receiver.requests and not receiver.aborted
             lease.release.assert_called_once_with()
             assert not relay.put_ops
         finally:
@@ -519,6 +519,153 @@ def test_kv_transfer_rejects_layout_mismatch() -> None:
             await destination.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+async def test_ack_before_send_error_preserves_reused_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, source, destination = await start_pair()
+    stage = make_stage(name="source")
+    stage.comm = source
+    stage.active_requests.add("request")
+    source.register_kv_pool(make_pool("source"))
+    destination.register_kv_pool(make_pool("destination"))
+    destination.register_kv_receiver("destination", Receiver((1,)))
+    lease = Mock()
+    transfer = KVPageTransfer(
+        "request", "old", "source", "destination", (1,), "destination", lease=lease
+    )
+
+    async def publish(sockets, endpoint, message):
+        await send_to_endpoint(sockets, endpoint, message)
+        if isinstance(message, DataReadyMessage):
+            assert "request" not in stage.active_requests
+            stage.active_requests.add("request")
+            stage.record_replica_bindings("request", {"next": 1})
+            await asyncio.shield(source.pending["old"].ack)
+            raise RuntimeError("late send failure")
+
+    monkeypatch.setattr("sglang_omni.comm.engine.send_to_endpoint", publish)
+    try:
+        await asyncio.wait_for(stage.send_kv_transfer(transfer), 2)
+        lease.release.assert_called_once()
+        assert not stage.control_plane.completions
+        assert "request" in stage.active_requests
+        assert stage.replica_bindings["request"] == {"next": 1}
+        assert not source.pending and not source.retained_pending_kv_transfers
+    finally:
+        await source.close()
+        await destination.close()
+
+
+@pytest.mark.asyncio
+async def test_admin_revoke_after_ready_skips_late_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    relay, source, destination = await start_pair()
+    stage = make_stage(name="source")
+    stage.comm = source
+    stage.active_requests.add("request")
+    source.register_kv_pool(make_pool("source"))
+    destination.register_kv_pool(make_pool("destination"))
+    receiver = Receiver((1,))
+    destination.register_kv_receiver("destination", receiver)
+    lease = Mock()
+    transfer = KVPageTransfer(
+        "request", "transfer", "source", "destination", (1,), "destination", lease=lease
+    )
+    ready = []
+
+    async def publish(sockets, endpoint, message):
+        if isinstance(message, KVTransferReadyMessage):
+            ready.append(message.success)
+            state = destination.inbound_kv["transfer"]
+            destination.resolve_kv(state, AdminDroppedRequestError())
+            destination.cleanup("request")
+        await send_to_endpoint(sockets, endpoint, message)
+
+    monkeypatch.setattr("sglang_omni.comm.engine.send_to_endpoint", publish)
+    try:
+        await asyncio.wait_for(stage.send_kv_transfer(transfer), 2)
+        assert ready == [True]
+        assert not relay.get_calls
+        assert receiver.aborted == ["request"]
+        lease.release.assert_called_once()
+        assert not stage.control_plane.completions
+        assert not destination.revoked_kv_transfers
+    finally:
+        await source.close()
+        await destination.close()
+
+
+@pytest.mark.asyncio
+async def test_expired_prepare_releases_without_publishing() -> None:
+    relay, source, destination = await start_pair()
+    source.register_kv_pool(make_pool("source"))
+    lease = Mock()
+    try:
+        with pytest.raises(TimeoutError):
+            await source.send_kv_pages(
+                request_id="request",
+                source_pool_id="source",
+                source_page_indices=(1,),
+                target_pool_id="destination",
+                to_stage="destination",
+                lease=lease,
+                metadata={"prepare_deadline": time.monotonic()},
+            )
+        lease.release.assert_called_once()
+        assert not relay.put_ops and not destination.inbound_kv
+    finally:
+        await source.close()
+        await destination.close()
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_copy_retains_both_sides_and_sends_no_ack(
+    monkeypatch,
+) -> None:
+    relay, source, destination = await start_pair()
+    stage = make_stage(name="destination")
+    stage.running = True
+    destination.task_done_callback = stage.on_background_task_done
+    source.ack_timeout_s = 0.1
+    source.register_kv_pool(make_pool("source"))
+    destination.register_kv_pool(make_pool("destination"))
+    receiver = Receiver((1,))
+    destination.register_kv_receiver("destination", receiver)
+    relay.get_kv_pages = AsyncMock(side_effect=KVReadUnconfirmed("sync failed"))
+    publish = AsyncMock(wraps=send_to_endpoint)
+    monkeypatch.setattr("sglang_omni.comm.engine.send_to_endpoint", publish)
+    lease = Mock()
+    try:
+        with pytest.raises(TimeoutError):
+            await source.send_kv_pages(
+                request_id="r",
+                transfer_id="tx",
+                source_pool_id="source",
+                source_page_indices=(1,),
+                target_pool_id="destination",
+                to_stage="destination",
+                lease=lease,
+            )
+        assert isinstance(stage.background_task_error, KVReadUnconfirmed)
+        assert not any(
+            isinstance(call.args[2], DataAckMessage) for call in publish.await_args_list
+        )
+        lease.release.assert_not_called()
+        assert len(source.retained_pending_kv_transfers) == 1
+        destination.cleanup("r")
+        with pytest.raises(KVReadUnconfirmed):
+            await destination.drain_kv()
+        assert destination.inbound_kv["tx"].copy_started
+        assert not receiver.aborted and not receiver.committed
+    finally:
+        # Simulate process exit only after verifying that shutdown kept the destination.
+        destination.inbound_kv.clear()
+        await source.close()
+        await destination.close()
 
 
 def test_kv_ack_timeout_retains_pending_sender_resources(
@@ -753,9 +900,16 @@ def test_rank_endpoint_dispatches_concurrent_kv_copies_and_aborts_once() -> None
             transfers.append(start_transfer(2))
             assert await asyncio.wait_for(relay.copy_started.get(), 5.0) == "request-2"
 
-            await destination.close()
+            closing = asyncio.create_task(destination.close())
+            await asyncio.sleep(0)
+            assert not closing.done() and not receiver.aborted
+            destination.cleanup("request-1")
+            destination.cleanup("request-2")
+            relay.finished.set()
+            await closing
             assert sorted(receiver.aborted) == ["request-1", "request-2"]
         finally:
+            relay.finished.set()
             await destination.close()
             await source.close()
             await asyncio.gather(*transfers, return_exceptions=True)
@@ -763,34 +917,85 @@ def test_rank_endpoint_dispatches_concurrent_kv_copies_and_aborts_once() -> None
     asyncio.run(run())
 
 
+def test_pending_prepare_does_not_block_another_transfer() -> None:
+    async def run() -> None:
+        relay, source, destination = await start_pair()
+        waiting = asyncio.Queue()
+
+        class WaitingReceiver(Receiver):
+            def reserve(self, reservation: KVReservation) -> None:
+                request = reservation.request
+                self.requests[request.transfer_id] = request.request_id
+                waiting.put_nowait(reservation)
+
+        pending = WaitingReceiver((1,))
+        destination.register_kv_pool(make_pool("pending"))
+        destination.register_kv_receiver("pending", pending)
+        destination.register_kv_pool(make_pool("ready"))
+        immediate = Receiver((2,))
+        destination.register_kv_receiver("ready", immediate)
+        source.register_kv_pool(make_pool("source"))
+
+        async def send(name: str) -> None:
+            await source.send_kv_pages(
+                request_id=name,
+                transfer_id=name,
+                source_pool_id="source",
+                source_page_indices=(1,),
+                target_pool_id=name,
+                to_stage="destination",
+            )
+
+        try:
+            first = asyncio.create_task(send("pending"))
+            reservation = await asyncio.wait_for(waiting.get(), 2)
+            with pytest.raises(RuntimeError, match="duplicate KV transfer"):
+                await send("pending")
+            await send("ready")
+            assert not first.done() and waiting.empty()
+            assert immediate.committed == ["ready"]
+            reservation.reply(KVPageDestination("pending", (1,)))
+            await first
+            assert pending.committed == ["pending"]
+            assert len(relay.get_calls) == 2
+        finally:
+            await source.close()
+            await destination.close()
+
+    asyncio.run(run())
+
+
 def test_kv_cleanup_aborts_reserved_destination() -> None:
-    relay = PagedRelay()
-    destination = engine("destination", relay)
-    destination_pool = make_pool("destination_pool")
-    destination.register_kv_pool(destination_pool)
-    receiver = Receiver((2,))
-    destination.register_kv_receiver("destination_pool", receiver)
-    prepare = KVTransferPrepareMessage(
-        request_id="request",
-        transfer_id="transfer",
-        from_stage="source",
-        to_stage="destination",
-        source_pool_id="source_pool",
-        target_pool_id="destination_pool",
-        source_page_indices=(0,),
-        source_layout=destination_pool.layout,
-    )
+    async def run() -> None:
+        _, source, destination = await start_pair()
+        receiver = Receiver((2,))
+        destination.register_kv_pool(make_pool("destination_pool"))
+        destination.register_kv_receiver("destination_pool", receiver)
+        source.register_kv_pool(make_pool("source_pool"))
+        try:
+            transfer = asyncio.create_task(
+                source.send_kv_pages(
+                    request_id="request",
+                    transfer_id="transfer",
+                    source_pool_id="source_pool",
+                    source_page_indices=(0,),
+                    target_pool_id="destination_pool",
+                    to_stage="destination",
+                )
+            )
+            async with asyncio.timeout(2):
+                while "transfer" not in destination.inbound_kv:
+                    await asyncio.sleep(0)
+            destination.cleanup("request")
+            with pytest.raises(KVTransferRejected):
+                await transfer
+            assert receiver.aborted == ["request"]
+            assert not receiver.committed
+        finally:
+            await source.close()
+            await destination.close()
 
-    assert destination.prepare_kv_receive(prepare).success
-    destination.cleanup("request")
-
-    assert receiver.aborted == ["request"]
-
-
-# --- trace events on the paged KV path -------------------------------------
-#
-# These tests use the fake relay, so they cover the engine-side events only.
-# `cuda_ipc_kv_put` and `cuda_ipc_kv_get` live in CudaIpcRelay and need a GPU.
+    asyncio.run(run())
 
 
 def kv_events(events: list[dict]) -> list[str]:
