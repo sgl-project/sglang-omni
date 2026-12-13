@@ -314,3 +314,70 @@ def test_capture_completes_when_a_collection_runs_while_an_earlier_pool_is_dead(
 
     assert len(collections_during_capture) == 1
     assert pool.graph_runner.captured_keys == ALL_KEYS
+
+
+@pytest.mark.parametrize(
+    ("streaming_graph", "incremental", "expect_incremental", "expect_step_graph"),
+    [
+        (True, True, True, False),
+        (True, False, False, True),
+        (False, True, False, False),
+    ],
+)
+def test_incremental_defaults_on_cuda_and_respects_opt_out(
+    monkeypatch: pytest.MonkeyPatch,
+    streaming_graph: bool,
+    incremental: bool,
+    expect_incremental: bool,
+    expect_step_graph: bool,
+) -> None:
+    vocoder = make_streaming_vocoder(
+        torch.device("cpu"),
+        enable_streaming_audio_vae_cuda_graph=streaming_graph,
+        enable_incremental_audio_vae=incremental,
+    )
+    monkeypatch.setattr(
+        DotsVocoderSlotPool, "device", property(lambda self: torch.device("cuda"))
+    )
+
+    def enable_fake_incremental(
+        self: DotsVocoderSlotPool, step_batch_max: int, patch_size: int
+    ) -> None:
+        del step_batch_max, patch_size
+        self.incremental = SimpleNamespace(graph_count=16)
+
+    monkeypatch.setattr(
+        DotsVocoderSlotPool, "enable_incremental", enable_fake_incremental
+    )
+    monkeypatch.setattr(
+        DotsTTSStreamingVocoder,
+        "capture_step_graphs",
+        lambda self, pool: SimpleNamespace(captured_keys=ALL_KEYS),
+    )
+
+    pool = vocoder.ensure_slot_pool()
+
+    assert (pool.incremental is not None) is expect_incremental
+    assert (pool.graph_runner is not None) is expect_step_graph
+
+
+@pytest.mark.parametrize("device_type", ["cpu", "xpu", "npu"])
+def test_incremental_keeps_non_cuda_eager(
+    device_type: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vocoder = make_streaming_vocoder(torch.device("cpu"))
+    monkeypatch.setattr(
+        DotsVocoderSlotPool,
+        "device",
+        property(lambda self: SimpleNamespace(type=device_type)),
+    )
+    pool = vocoder.ensure_slot_pool()
+    assert pool.graph_runner is None and pool.incremental is None
+
+
+def test_intake_does_not_grow_capture_budget() -> None:
+    vocoder = make_streaming_vocoder(
+        torch.device("cpu"), max_batch_size=2, stream_intake_max=8, stream_slots=4
+    )
+    assert vocoder.stream_chunk_batch_max == 8
+    assert max(batch for batch, _ in vocoder.cuda_graph_capture_keys()) == 2
