@@ -438,6 +438,7 @@ install(TARGETS qwen3_tts_server qwen3_tts_synthesize RUNTIME DESTINATION bin)
 add_library(cosyvoice3 STATIC src/cosyvoice3/cosyvoice3_vocoder.cpp
   src/cosyvoice3/cosyvoice3_audio.cpp
   src/cosyvoice3/cosyvoice3_speech_tokenizer.cpp
+  src/cosyvoice3/cosyvoice3_dspark.cpp
   src/cosyvoice3/cosyvoice3_model.cpp)
 target_link_libraries(cosyvoice3 PUBLIC common)
 target_compile_options(cosyvoice3 PRIVATE -Wall -Wextra -ffp-contract=off)
@@ -551,6 +552,12 @@ add_executable(reference_cache_test EXCLUDE_FROM_ALL tests/reference_cache_test.
 target_link_libraries(reference_cache_test PRIVATE common)
 target_compile_options(reference_cache_test PRIVATE -Wall -Wextra)
 set_target_properties(reference_cache_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+add_executable(cosyvoice3_dspark_test EXCLUDE_FROM_ALL tests/cosyvoice3_dspark_test.cpp)
+target_link_libraries(cosyvoice3_dspark_test PRIVATE cosyvoice3)
+target_compile_options(cosyvoice3_dspark_test PRIVATE -Wall -Wextra)
+set_target_properties(cosyvoice3_dspark_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
 
 add_executable(tokenizer_preference_test EXCLUDE_FROM_ALL tests/tokenizer_preference_test.cpp)

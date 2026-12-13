@@ -574,7 +574,8 @@ SpeakerWeights(const omni_common::Checkpoint &checkpoint) {
 
 } // namespace
 
-CosyVoice3Model::CosyVoice3Model(const std::filesystem::path &model_directory)
+CosyVoice3Model::CosyVoice3Model(const std::filesystem::path &model_directory,
+                                 const omni_common::DraftOptions &draft)
     : checkpoint_(LoadCheckpoint(model_directory)),
       decoder_(checkpoint_, "model",
                {kLayerCount, kAttentionHeadCount, kKeyValueHeadCount,
@@ -582,7 +583,16 @@ CosyVoice3Model::CosyVoice3Model(const std::filesystem::path &model_directory)
       tokenizer_(std::make_unique<omni_common::Tokenizer>(model_directory)),
       flow_(checkpoint_), hift_(checkpoint_),
       speaker_encoder_(SpeakerWeights(checkpoint_)),
-      speech_tokenizer_directory_(model_directory / "speech_tokenizer") {
+      speech_tokenizer_directory_(model_directory / "speech_tokenizer"),
+      draft_(
+          draft.directory.empty()
+              ? nullptr
+              : std::make_unique<CosyVoice3DSparkDraft>(
+                    draft, DSparkTargetSpec{
+                               kHiddenSize, kLayerCount, kSpeechTokenSize,
+                               kTotalSpeechVocabularySize, kUnifiedSpeechOffset,
+                               kMaxPositionEmbeddings, kRepetitionWindow,
+                               kRmsNormEpsilon, kGreedyTemperature})) {
   CheckSpeechTokenizer(speech_tokenizer_directory_);
 }
 
@@ -759,6 +769,26 @@ CosyVoice3Model::Generate(const std::vector<int> &prompt_text_ids,
   std::vector<int> text_ids = prompt_text_ids;
   text_ids.insert(text_ids.end(), target_text_ids.begin(),
                   target_text_ids.end());
+  if (draft_ != nullptr) {
+    DSparkSamplingConfig sampling;
+    sampling.temperature = options.temperature;
+    sampling.top_p = options.top_p;
+    sampling.top_k = options.top_k;
+    sampling.repetition_penalty = options.repetition_penalty;
+    sampling.seed = options.seed;
+    sampling.min_tokens = min_tokens;
+    sampling.max_tokens = max_tokens;
+    DSparkDecodeResult decoded =
+        draft_->Decode(decoder_, checkpoint_,
+                       BuildPromptEmbeddings(text_ids, prompt_speech_tokens),
+                       sampling, cancel, on_token);
+    GeneratedSpeech generated;
+    generated.speech_tokens = std::move(decoded.speech_tokens);
+    generated.finish_reason = decoded.finish_reason;
+    generated.draft_statistics = decoded.statistics;
+    return generated;
+  } else {
+  }
   std::vector<omni_common::KVCache> caches = NewCaches();
   mx::array logits = ForwardEmbeddings(
       BuildPromptEmbeddings(text_ids, prompt_speech_tokens), caches);

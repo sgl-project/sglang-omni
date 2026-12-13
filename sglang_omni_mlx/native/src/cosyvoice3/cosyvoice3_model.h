@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common/campplus.h"
+#include "common/dflash_draft.h"
 #include "common/generation.h"
 #include "common/kv_cache.h"
 #include "common/layers.h"
@@ -21,6 +22,7 @@
 #include "common/text.h"
 #include "common/tokenizer.h"
 #include "cosyvoice3/cosyvoice3_audio.h"
+#include "cosyvoice3/cosyvoice3_dspark.h"
 #include "cosyvoice3/cosyvoice3_vocoder.h"
 #include "mlx/mlx.h"
 
@@ -77,11 +79,13 @@ struct GeneratedSpeech {
   // As sampled, before silent runs are trimmed.
   std::vector<int> speech_tokens;
   omni_common::FinishReason finish_reason = omni_common::FinishReason::kStop;
+  omni_common::DraftStatistics draft_statistics;
 };
 
 class CosyVoice3Model {
 public:
-  explicit CosyVoice3Model(const std::filesystem::path &model_directory);
+  explicit CosyVoice3Model(const std::filesystem::path &model_directory,
+                           const omni_common::DraftOptions &draft = {});
   CosyVoice3Model(const CosyVoice3Model &) = delete;
   CosyVoice3Model &operator=(const CosyVoice3Model &) = delete;
 
@@ -143,6 +147,7 @@ private:
   // each EncodeReference and freed after it, so a server that clones no new
   // voice does not hold them.
   std::filesystem::path speech_tokenizer_directory_;
+  std::unique_ptr<CosyVoice3DSparkDraft> draft_;
 };
 
 // The reference recording in WAV bytes at both encoders' rates; throws

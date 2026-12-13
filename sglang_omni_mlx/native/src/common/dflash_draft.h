@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,9 +20,69 @@
 
 namespace omni_common {
 
+inline constexpr int kDraftQuantizationGroupSize = 64;
+// note (ZaneZhang-67): warm one useful plain token, then time four pipelined
+// steps.
+inline constexpr int kDraftPlainProbeTokenCount = 5;
+
 enum class DraftPolicy { kAdaptive, kFixed };
 
 DraftPolicy ParseDraftPolicy(const std::string &value);
+
+// Validated geometry shared by Speculators DFlash and DSpark checkpoints.
+struct SpeculatorsDraftConfig {
+  int hidden_size = 0;
+  int block_size = 0;
+  int draft_vocab_size = 0;
+  int mask_token_id = 0;
+  std::vector<int> aux_layers;
+};
+
+std::string ShapeText(const mlx::core::Shape &shape);
+
+// Validates the common Speculators draft config fields against the target's
+// hidden size and layer count.
+SpeculatorsDraftConfig
+ValidateSpeculatorsDraftConfig(const nlohmann::json &config,
+                               const std::string &draft_label,
+                               int target_hidden_size, int target_layer_count);
+
+// Throws std::runtime_error unless weights holds name with shape expected.
+void ExpectDraftWeightShape(const WeightMap &weights,
+                            const std::string &draft_label,
+                            const std::string &name,
+                            const mlx::core::Shape &expected);
+
+// Verifies target and draft KV caches hold the exact same expected_offset.
+void CheckDraftCacheAlignment(const std::vector<KVCache> &target_caches,
+                              const std::vector<KVCache> &draft_caches,
+                              int expected_offset);
+
+// Projects committed target aux hidden states through fc + hidden_norm and
+// appends keys and values to each row's draft caches. Casts sliced aux states
+// to input_dtype when set (for example, a float16 target feeding a bfloat16
+// draft).
+void AppendDraftContext(
+    const Checkpoint &checkpoint, const Qwen3Decoder &decoder,
+    const std::vector<mlx::core::array> &aux_hidden_states,
+    const std::vector<int> &row_starts, const std::vector<int> &token_counts,
+    const std::vector<std::vector<KVCache> *> &row_caches,
+    std::optional<mlx::core::Dtype> input_dtype = std::nullopt);
+
+void AppendDraftContext(
+    const Checkpoint &checkpoint, const Qwen3Decoder &decoder,
+    const std::vector<mlx::core::array> &aux_hidden_states, int token_count,
+    std::vector<KVCache> &draft_caches,
+    std::optional<mlx::core::Dtype> input_dtype = std::nullopt);
+
+// Runs one causal draft block per row through decoder, trims each block's own
+// KV entries from row_caches, and returns lm_head logits [rows, proposal_count,
+// vocab] for the proposal positions after each anchor.
+mlx::core::array
+DraftBlockLogits(const Checkpoint &checkpoint, const Qwen3Decoder &decoder,
+                 const mlx::core::array &block_embeddings, int block_size,
+                 int proposal_count,
+                 const std::vector<std::vector<KVCache> *> &row_caches);
 
 // A DFlash draft as every server and CLI that takes one reads it, from
 // --draft-model-path DIR, --draft-bits 4|6|8 and --draft-policy

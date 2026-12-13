@@ -28,10 +28,6 @@ struct LoadedDraft {
 
 namespace {
 
-constexpr int kQuantizationGroupSize = 64;
-// note (ZaneZhang-67): warm one useful plain token, then time four pipelined
-// steps.
-constexpr int kPlainProbeTokenCount = 5;
 // Note (XXXXRT666): the prompt's pass checks this many guesses and, as every
 // row after a mismatch is wasted, no more than fill its last tile of
 // kProductTileRows rows (MLX's matrix products take rows a tile at a time, so
@@ -71,83 +67,32 @@ std::optional<int> RealignGuesses(const std::vector<int> &guessed_ids,
   return best;
 }
 
-std::string ShapeText(const mx::Shape &shape) {
-  std::string text = "[";
-  for (size_t i = 0; i < shape.size(); ++i) {
-    text += (i > 0 ? ", " : "") + std::to_string(shape[i]);
-  }
-  return text + "]";
-}
-
 // The draft's config and weights once they are known to fit the target, whose
 // hidden states it reads and whose tokens it embeds and predicts.
 LoadedDraft CheckedDraft(const std::filesystem::path &directory,
                          const Qwen3DecoderConfig &target) {
   const std::string draft = "the draft at " + directory.string();
   nlohmann::json config = omni_common::ReadJson(directory / "config.json");
-  const int hidden_size =
-      config.at("transformer_layer_config").at("hidden_size").get<int>();
-  const int mask_token_id = config.at("mask_token_id").get<int>();
-  const int block_size = config.at("block_size").get<int>();
-  const int draft_vocab_size = config.at("draft_vocab_size").get<int>();
-  const std::vector<int> aux_layers =
-      config.at("aux_hidden_state_layer_ids").get<std::vector<int>>();
-  if (hidden_size != target.hidden_size) {
-    throw std::runtime_error(
-        draft + " has hidden size " + std::to_string(hidden_size) +
-        ", the target's is " + std::to_string(target.hidden_size));
-  } else if (mask_token_id >= target.vocab_size) {
+  const SpeculatorsDraftConfig validated = ValidateSpeculatorsDraftConfig(
+      config, draft, target.hidden_size, target.num_hidden_layers);
+  if (validated.mask_token_id >= target.vocab_size) {
     throw std::runtime_error(draft + " masks with token " +
-                             std::to_string(mask_token_id) +
+                             std::to_string(validated.mask_token_id) +
                              ", past the target's vocabulary of " +
                              std::to_string(target.vocab_size));
-  } else if (config.at("sample_from_anchor").get<bool>()) {
-    throw std::runtime_error(draft + " samples from the anchor");
-  } else if (config.at("sliding_window_non_causal").get<bool>()) {
-    throw std::runtime_error(
-        draft + " was trained with a bidirectional block; blocks are decoded "
-                "causally");
-  } else if (block_size < 2) {
-    throw std::runtime_error(draft + " has block size " +
-                             std::to_string(block_size) +
-                             ", the anchor needs a proposal after it");
-  } else if (aux_layers.empty()) {
-    throw std::runtime_error(draft + " reads no target layer");
-  } else if (std::adjacent_find(aux_layers.begin(), aux_layers.end(),
-                                std::greater_equal<int>()) !=
-             aux_layers.end()) {
-    // note (wilsonzheng0327): the target captures hidden states in layer
-    // order, which is the order fc was trained on.
-    throw std::runtime_error(draft + " lists its target layers out of order");
   } else {
   }
-  for (const int layer : aux_layers) {
-    if (layer < 0 || layer >= target.num_hidden_layers) {
-      throw std::runtime_error(draft + " reads target layer " +
-                               std::to_string(layer) + " of " +
-                               std::to_string(target.num_hidden_layers));
-    } else {
-    }
-  }
   omni_common::WeightMap weights = omni_common::LoadSafetensors(directory);
-  const auto expect_shape = [&](const std::string &name,
-                                const mx::Shape &expected) {
-    const auto found = weights.find(name);
-    if (found == weights.end()) {
-      throw std::runtime_error(draft + " lacks " + name);
-    } else if (found->second.shape() != expected) {
-      throw std::runtime_error(draft + " stores " + name + " as " +
-                               ShapeText(found->second.shape()) +
-                               ", the target needs " + ShapeText(expected));
-    } else {
-    }
-  };
-  expect_shape("fc.weight", {hidden_size, static_cast<int>(aux_layers.size()) *
-                                              hidden_size});
-  expect_shape("lm_head.weight", {draft_vocab_size, hidden_size});
-  expect_shape("d2t", {draft_vocab_size});
+  ExpectDraftWeightShape(
+      weights, draft, "fc.weight",
+      {validated.hidden_size,
+       static_cast<int>(validated.aux_layers.size()) * validated.hidden_size});
+  ExpectDraftWeightShape(weights, draft, "lm_head.weight",
+                         {validated.draft_vocab_size, validated.hidden_size});
+  ExpectDraftWeightShape(weights, draft, "d2t", {validated.draft_vocab_size});
   const mx::array target_ids = mx::astype(
-      mx::add(weights.at("d2t"), mx::arange(draft_vocab_size)), mx::int32);
+      mx::add(weights.at("d2t"), mx::arange(validated.draft_vocab_size)),
+      mx::int32);
   mx::eval(target_ids);
   const auto [lowest, highest] =
       std::minmax_element(target_ids.data<int32_t>(),
@@ -191,15 +136,91 @@ VerifiedBlock AcceptVerified(const int32_t *proposed, const uint32_t *predicted,
   return block;
 }
 
+} // namespace
+
+std::string ShapeText(const mx::Shape &shape) {
+  std::string text = "[";
+  for (size_t i = 0; i < shape.size(); ++i) {
+    text += (i > 0 ? ", " : "") + std::to_string(shape[i]);
+  }
+  return text + "]";
+}
+
+SpeculatorsDraftConfig
+ValidateSpeculatorsDraftConfig(const nlohmann::json &config,
+                               const std::string &draft_label,
+                               int target_hidden_size, int target_layer_count) {
+  SpeculatorsDraftConfig validated;
+  validated.hidden_size =
+      config.at("transformer_layer_config").at("hidden_size").get<int>();
+  validated.mask_token_id = config.at("mask_token_id").get<int>();
+  validated.block_size = config.at("block_size").get<int>();
+  validated.draft_vocab_size = config.at("draft_vocab_size").get<int>();
+  validated.aux_layers =
+      config.at("aux_hidden_state_layer_ids").get<std::vector<int>>();
+  if (validated.hidden_size != target_hidden_size) {
+    throw std::runtime_error(draft_label + " has hidden size " +
+                             std::to_string(validated.hidden_size) +
+                             ", the target's is " +
+                             std::to_string(target_hidden_size));
+  } else if (config.at("sample_from_anchor").get<bool>()) {
+    throw std::runtime_error(draft_label + " samples from the anchor");
+  } else if (config.at("sliding_window_non_causal").get<bool>()) {
+    throw std::runtime_error(
+        draft_label + " was trained with a bidirectional block; blocks are "
+                      "decoded causally");
+  } else if (validated.block_size < 2) {
+    throw std::runtime_error(draft_label + " has block size " +
+                             std::to_string(validated.block_size) +
+                             ", the anchor needs a proposal after it");
+  } else if (validated.draft_vocab_size <= 0) {
+    throw std::runtime_error(draft_label + " has empty draft vocabulary");
+  } else if (validated.aux_layers.empty()) {
+    throw std::runtime_error(draft_label + " reads no target layer");
+  } else if (std::adjacent_find(
+                 validated.aux_layers.begin(), validated.aux_layers.end(),
+                 std::greater_equal<int>()) != validated.aux_layers.end()) {
+    // note (wilsonzheng0327): the target captures hidden states in layer
+    // order, which is the order fc was trained on.
+    throw std::runtime_error(draft_label +
+                             " lists its target layers out of order");
+  } else {
+  }
+  for (const int layer : validated.aux_layers) {
+    if (layer < 0 || layer >= target_layer_count) {
+      throw std::runtime_error(draft_label + " reads target layer " +
+                               std::to_string(layer) + " of " +
+                               std::to_string(target_layer_count));
+    } else {
+    }
+  }
+  return validated;
+}
+
+void ExpectDraftWeightShape(const WeightMap &weights,
+                            const std::string &draft_label,
+                            const std::string &name,
+                            const mx::Shape &expected) {
+  const auto found = weights.find(name);
+  if (found == weights.end()) {
+    throw std::runtime_error(draft_label + " lacks " + name);
+  } else if (found->second.shape() != expected) {
+    throw std::runtime_error(draft_label + " stores " + name + " as " +
+                             ShapeText(found->second.shape()) +
+                             ", the target needs " + ShapeText(expected));
+  } else {
+  }
+}
+
 // note (wilsonzheng0327): both caches hold the prompt and every committed
 // token but the last; a miscounted trim need not show in the outputs.
-void CheckAlignment(const std::vector<KVCache> &caches,
-                    const std::vector<KVCache> &draft_caches,
-                    int expected_offset) {
-  if (caches[0].offset() != expected_offset ||
+void CheckDraftCacheAlignment(const std::vector<KVCache> &target_caches,
+                              const std::vector<KVCache> &draft_caches,
+                              int expected_offset) {
+  if (target_caches[0].offset() != expected_offset ||
       draft_caches[0].offset() != expected_offset) {
-    throw std::runtime_error("DFlash caches out of step: the target's at " +
-                             std::to_string(caches[0].offset()) +
+    throw std::runtime_error("draft caches out of step: the target's at " +
+                             std::to_string(target_caches[0].offset()) +
                              ", the draft's at " +
                              std::to_string(draft_caches[0].offset()) +
                              ", expected " + std::to_string(expected_offset));
@@ -207,7 +228,73 @@ void CheckAlignment(const std::vector<KVCache> &caches,
   }
 }
 
-} // namespace
+void AppendDraftContext(const Checkpoint &checkpoint,
+                        const Qwen3Decoder &decoder,
+                        const std::vector<mx::array> &aux_hidden_states,
+                        const std::vector<int> &row_starts,
+                        const std::vector<int> &token_counts,
+                        const std::vector<std::vector<KVCache> *> &row_caches,
+                        std::optional<mx::Dtype> input_dtype) {
+  std::vector<mx::array> committed;
+  committed.reserve(aux_hidden_states.size());
+  for (const mx::array &hidden_states : aux_hidden_states) {
+    std::vector<mx::array> rows;
+    rows.reserve(row_starts.size());
+    for (size_t row = 0; row < row_starts.size(); ++row) {
+      mx::array slice = mx::slice(
+          hidden_states, {0, row_starts[row], 0},
+          {1, row_starts[row] + token_counts[row], hidden_states.shape(2)});
+      if (input_dtype.has_value()) {
+        slice = mx::astype(slice, *input_dtype);
+      } else {
+      }
+      rows.push_back(std::move(slice));
+    }
+    committed.push_back(mx::concatenate(rows, 1));
+  }
+  const mx::array context = checkpoint.RmsNorm(
+      checkpoint.Linear(mx::concatenate(committed, -1), "fc"), "hidden_norm",
+      decoder.config().rms_norm_eps);
+  decoder.AppendKeysValuesRows(context, token_counts, row_caches);
+}
+
+void AppendDraftContext(const Checkpoint &checkpoint,
+                        const Qwen3Decoder &decoder,
+                        const std::vector<mx::array> &aux_hidden_states,
+                        int token_count, std::vector<KVCache> &draft_caches,
+                        std::optional<mx::Dtype> input_dtype) {
+  AppendDraftContext(checkpoint, decoder, aux_hidden_states, {0}, {token_count},
+                     {&draft_caches}, input_dtype);
+}
+
+mx::array
+DraftBlockLogits(const Checkpoint &checkpoint, const Qwen3Decoder &decoder,
+                 const mx::array &block_embeddings, int block_size,
+                 int proposal_count,
+                 const std::vector<std::vector<KVCache> *> &row_caches) {
+  const int row_count = static_cast<int>(row_caches.size());
+  // note (wilsonzheng0327): the block attends causally, as the pinned drafts
+  // were trained (sliding_window_non_causal is false, checked at load). A
+  // bidirectional block, as in the DFlash reference, lowers the acceptance on
+  // the 392-clip corpus: 4.86 to 4.42 a round on the 0.6B draft and 5.50 to
+  // 4.95 on the 1.7B (measured by Jiaxin Deng), with the same transcripts.
+  const mx::array hidden = decoder.ForwardRows(
+      block_embeddings, std::vector<int>(row_count, block_size), row_caches);
+  // note (wilsonzheng0327): only context keys and values stay in the draft
+  // caches; the block's own are dropped once it has been proposed.
+  for (std::vector<KVCache> *caches : row_caches) {
+    for (KVCache &cache : *caches) {
+      cache.Trim(block_size);
+    }
+  }
+  const mx::array blocks =
+      mx::reshape(hidden, {row_count, block_size, hidden.shape(2)});
+  const mx::array proposals = mx::slice(
+      blocks, {0, 1, 0}, {row_count, 1 + proposal_count, blocks.shape(2)});
+  return checkpoint.Linear(
+      checkpoint.RmsNorm(proposals, "norm", decoder.config().rms_norm_eps),
+      "lm_head");
+}
 
 std::map<std::string, std::function<void(const std::string &)>>
 DraftOptions::Flags() {
@@ -242,7 +329,7 @@ DFlashDraft::DFlashDraft(LoadedDraft draft, int quantization_bits,
                          DraftPolicy policy)
     : checkpoint_(omni_common::QuantizedCheckpoint(
           std::move(draft.weights), nlohmann::json::object(),
-          kQuantizationGroupSize,
+          kDraftQuantizationGroupSize,
           [quantization_bits](const std::string &) {
             return quantization_bits;
           })),
@@ -262,27 +349,16 @@ DFlashDraft::DFlashDraft(LoadedDraft draft, int quantization_bits,
 void DFlashDraft::AppendContext(const std::vector<mx::array> &aux_hidden_states,
                                 int token_count,
                                 std::vector<KVCache> &caches) const {
-  AppendContext(aux_hidden_states, {0}, {token_count}, {&caches});
+  AppendDraftContext(checkpoint_, decoder_, aux_hidden_states, token_count,
+                     caches);
 }
 
 void DFlashDraft::AppendContext(
     const std::vector<mx::array> &aux_hidden_states,
     const std::vector<int> &row_starts, const std::vector<int> &token_counts,
     const std::vector<std::vector<KVCache> *> &row_caches) const {
-  std::vector<mx::array> committed;
-  for (const mx::array &hidden_states : aux_hidden_states) {
-    std::vector<mx::array> rows;
-    for (size_t row = 0; row < row_starts.size(); ++row) {
-      rows.push_back(mx::slice(
-          hidden_states, {0, row_starts[row], 0},
-          {1, row_starts[row] + token_counts[row], hidden_states.shape(2)}));
-    }
-    committed.push_back(mx::concatenate(rows, 1));
-  }
-  const mx::array context = checkpoint_.RmsNorm(
-      checkpoint_.Linear(mx::concatenate(committed, -1), "fc"), "hidden_norm",
-      decoder_.config().rms_norm_eps);
-  decoder_.AppendKeysValuesRows(context, token_counts, row_caches);
+  AppendDraftContext(checkpoint_, decoder_, aux_hidden_states, row_starts,
+                     token_counts, row_caches);
 }
 
 mx::array DFlashDraft::ProposeBlocks(
@@ -294,30 +370,12 @@ mx::array DFlashDraft::ProposeBlocks(
     block_ids.push_back(anchor_id);
     block_ids.insert(block_ids.end(), block_size_ - 1, mask_token_id_);
   }
-  // note (wilsonzheng0327): the block attends causally, as the pinned drafts
-  // were trained (sliding_window_non_causal is false, checked at load). A
-  // bidirectional block, as in the DFlash reference, lowers the acceptance on
-  // the 392-clip corpus: 4.86 to 4.42 a round on the 0.6B draft and 5.50 to
-  // 4.95 on the 1.7B (measured by Jiaxin Deng), with the same transcripts.
-  const mx::array hidden = decoder_.ForwardRows(
-      target.EmbedTokens(
-          mx::array(block_ids.data(), {1, row_count * block_size_}, mx::int32)),
-      std::vector<int>(row_count, block_size_), row_caches);
-  // note (wilsonzheng0327): only context keys and values stay in the draft
-  // caches; the block's own are dropped once it has been proposed.
-  for (std::vector<KVCache> *caches : row_caches) {
-    for (KVCache &cache : *caches) {
-      cache.Trim(block_size_);
-    }
-  }
-  const mx::array blocks =
-      mx::reshape(hidden, {row_count, block_size_, hidden.shape(2)});
-  const mx::array draft_ids = mx::argmax(
-      checkpoint_.Linear(
-          checkpoint_.RmsNorm(mx::slice(blocks, {0, 1, 0}, blocks.shape()),
-                              "norm", decoder_.config().rms_norm_eps),
-          "lm_head"),
-      -1);
+  const mx::array block_embeddings = target.EmbedTokens(
+      mx::array(block_ids.data(), {1, row_count * block_size_}, mx::int32));
+  const mx::array draft_ids =
+      mx::argmax(DraftBlockLogits(checkpoint_, decoder_, block_embeddings,
+                                  block_size_, block_size_ - 1, row_caches),
+                 -1);
   // note (wilsonzheng0327): the draft predicts a reduced vocabulary; d2t
   // holds each draft id's offset to its target id.
   return mx::astype(
@@ -479,8 +537,9 @@ void DFlashDraft::DecodeGreedyBatch(
     AppendContext(aux_hidden_states, row_starts, context_token_counts,
                   context_caches);
     for (const size_t i : still_active) {
-      CheckAlignment(sequences[i].target.caches, sequences[i].draft_caches,
-                     entry_offsets[i] + committed_token_counts[i] - 1);
+      CheckDraftCacheAlignment(
+          sequences[i].target.caches, sequences[i].draft_caches,
+          entry_offsets[i] + committed_token_counts[i] - 1);
     }
     active = std::move(still_active);
   }
@@ -541,9 +600,9 @@ DraftStatistics DFlashDraft::Decode(
   // The tokens committed so far, to realign the guesses on.
   std::vector<int> committed_ids;
   const auto check_alignment = [&]() {
-    CheckAlignment(caches, draft_caches,
-                   entry_offset + embeddings.shape(1) + committed_token_count -
-                       1);
+    CheckDraftCacheAlignment(caches, draft_caches,
+                             entry_offset + embeddings.shape(1) +
+                                 committed_token_count - 1);
   };
   {
     mx::array prompt =
@@ -684,7 +743,7 @@ DraftStatistics DFlashDraft::Decode(
                             std::chrono::steady_clock::now() - round_started)
                             .count());
     if (!backoff.ShouldMeasurePlain() ||
-        max_new_tokens - committed_token_count <= kPlainProbeTokenCount) {
+        max_new_tokens - committed_token_count <= kDraftPlainProbeTokenCount) {
       continue;
     } else {
     }
@@ -724,7 +783,7 @@ DraftStatistics DFlashDraft::Decode(
       ++guess_cursor;
       ++measured_token_count;
       ++committed_token_count;
-      return finished || measured_token_count == kPlainProbeTokenCount - 1;
+      return finished || measured_token_count == kDraftPlainProbeTokenCount - 1;
     };
     const auto probe_started = std::chrono::steady_clock::now();
     target.DecodePlain(next_token, caches, 1.0f, probe_commit, cancel,
