@@ -52,7 +52,7 @@ WINDOW_STARTED = re.compile(
 )
 COMM_TRACE = re.compile(r"COMM_TRACE (\{.*\})")
 SCHEDULER_WAIT = re.compile(
-    r"resumed after waiting [\d.]+s for its stream consumers: total_wait=([\d.]+)s"
+    r"resumed after waiting ([\d.]+)s for its stream consumers: total_wait=[\d.]+s peak_unconsumed_chunks=(\d+)"
 )
 ACOUSTIC_STAGE = "dit_dav"
 BYTES_PER_GIB = 2**30
@@ -65,6 +65,7 @@ class LoadOptions:
     lyric_repeats: int
     seed_base: int
     timeout_s: float
+    save_dir: Path | None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -102,7 +103,9 @@ class BacklogSummary:
     gpu_used_mib_before_load: int
     gpu_used_mib_max: int
     out_of_memory_lines: int
+    scheduler_waits: int
     scheduler_wait_seconds: float
+    peak_unconsumed_chunks: int
 
 
 def send_request(index: int, options: LoadOptions) -> RequestRecord:
@@ -127,6 +130,10 @@ def send_request(index: int, options: LoadOptions) -> RequestRecord:
         status, payload = error.code, error.read()
     except OSError as error:
         status, payload = -1, repr(error).encode()
+    if options.save_dir is not None and status == 200:
+        (options.save_dir / f"seed{options.seed_base + index}.wav").write_bytes(payload)
+    else:
+        pass
     return RequestRecord(
         index=index,
         started_s=started_s,
@@ -183,7 +190,9 @@ def summarize(
     window_bytes = 0
     sent_transports: set[str] = set()
     out_of_memory_lines = 0
+    scheduler_waits = 0
     scheduler_wait_seconds = 0.0
+    peak_unconsumed_chunks = 0
     with server_log.open(errors="replace") as lines:
         for line in lines:
             if "CUDA out of memory" in line:
@@ -195,8 +204,10 @@ def summarize(
             trace = COMM_TRACE.search(line)
             waited = SCHEDULER_WAIT.search(line)
             if waited is not None:
-                # Each line carries the running total since the server started.
-                scheduler_wait_seconds = float(waited.group(1))
+                scheduler_waits += 1
+                scheduler_wait_seconds += float(waited.group(1))
+                # The peak is the producer's own count since the server started.
+                peak_unconsumed_chunks = int(waited.group(2))
             elif emitted is not None:
                 events.append(
                     WindowEvent(
@@ -292,7 +303,9 @@ def summarize(
         gpu_used_mib_before_load=gpu_samples[0][1],
         gpu_used_mib_max=max(used_mib for _, used_mib in gpu_samples),
         out_of_memory_lines=out_of_memory_lines,
-        scheduler_wait_seconds=scheduler_wait_seconds,
+        scheduler_waits=scheduler_waits,
+        scheduler_wait_seconds=round(scheduler_wait_seconds, 2),
+        peak_unconsumed_chunks=peak_unconsumed_chunks,
     )
 
 
@@ -308,12 +321,17 @@ def main() -> None:
     load.add_argument("--seed-base", type=int, default=1000)
     load.add_argument("--timeout-s", type=float, default=7200.0)
     load.add_argument("--port", type=int, default=8000)
+    load.add_argument("--save-dir", type=Path, help="Keep each returned WAV here.")
     analyze = commands.add_parser("analyze", help="rebuild the backlog of one run")
     analyze.add_argument("server_log", type=Path)
     analyze.add_argument("gpu_csv", type=Path)
     analyze.add_argument("--series", type=Path, help="Write the time series here.")
     arguments = parser.parse_args()
     if arguments.command == "load":
+        if arguments.save_dir is not None:
+            arguments.save_dir.mkdir(parents=True, exist_ok=True)
+        else:
+            pass
         run_load(
             arguments.requests,
             LoadOptions(
@@ -322,6 +340,7 @@ def main() -> None:
                 lyric_repeats=arguments.lyric_repeats,
                 seed_base=arguments.seed_base,
                 timeout_s=arguments.timeout_s,
+                save_dir=arguments.save_dir,
             ),
         )
     else:
