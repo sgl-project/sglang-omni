@@ -401,7 +401,7 @@ def test_producer_stage_counts_chunks_until_the_consumer_scheduler_takes_them(
 
 
 def test_producer_stage_uncounts_an_ended_request() -> None:
-    """An aborted request stops counting at once, a request the producer finished keeps counting until its chunks are taken, and a late report for either changes nothing else."""
+    """An aborted request stops counting at once and a chunk sent after the abort is not counted, a request the producer finished keeps counting until its chunks are taken, and a late report for either changes nothing else."""
 
     async def run() -> None:
         producer, consumer = make_stream_pair(
@@ -416,6 +416,8 @@ def test_producer_stage_uncounts_an_ended_request() -> None:
 
         producer.on_abort("request-aborted")
         producer.clear_request_state("request-finished")
+        # A send scheduled before the abort numbers its chunk after it.
+        producer.number_stream_chunk("request-aborted", CONSUMER_STAGE, None)
 
         assert backlog_limit.unconsumed_chunks == {CONSUMER_STAGE: 3}
 

@@ -2312,7 +2312,8 @@ class Stage:
         key = (request_id, target)
         chunk_id = self.stream_chunk_counters.get(key, 0)
         self.stream_chunk_counters[key] = chunk_id + 1
-        if self.stream_backlog_limit is not None:
+        if self.stream_backlog_limit is not None and request_id not in self.aborted:
+            # An abort uncounts the request, and a send already scheduled can still reach here after it; counted, that chunk would never be uncounted.
             self.stream_backlog_limit.chunk_sent(
                 self.replica_topology.logical_name(target), request_id
             )
