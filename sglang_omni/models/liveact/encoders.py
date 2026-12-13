@@ -35,49 +35,58 @@ T5_NAMES = {
 }
 
 
-def text_context(snapshot: Path, prompt: str) -> torch.Tensor:
-    weights = torch.load(snapshot / T5_FILE, map_location="cpu", weights_only=True)
-    embedding = weights.pop("token_embedding.weight")
-    state = {
-        "shared.weight": embedding,
-        "encoder.embed_tokens.weight": embedding,
-        "encoder.final_layer_norm.weight": weights.pop("norm.weight"),
-    }
-    for key, value in weights.items():
-        _, layer, rest = key.split(".", 2)
-        state[
-            f"encoder.block.{layer}.{T5_NAMES[rest.removesuffix('.weight')]}.weight"
-        ] = value
-    config = UMT5Config(
-        vocab_size=embedding.shape[0],
-        d_model=embedding.shape[1],
-        d_kv=64,
-        d_ff=state["encoder.block.0.layer.1.DenseReluDense.wo.weight"].shape[1],
-        num_layers=1 + max(int(key.split(".")[1]) for key in weights),
-        num_heads=64,
-        relative_attention_num_buckets=32,
-        feed_forward_proj="gated-gelu",
-        layer_norm_epsilon=1e-6,
-    )
-    with torch.device("meta"):
-        encoder = UMT5EncoderModel(config)
-    encoder.load_state_dict(state, assign=True)
-    tokenizer = AutoTokenizer.from_pretrained(snapshot / T5_TOKENIZER)
-    # Note (Junnan Li): Wan also runs the prompt through ftfy, which only repairs mis-decoded text.
-    prompt = re.sub(r"\s+", " ", html.unescape(html.unescape(prompt)).strip()).strip()
-    tokens = tokenizer(
-        [prompt],
-        return_tensors="pt",
-        padding="max_length",
-        truncation=True,
-        max_length=TEXT_LEN,
-    )
-    # Note (Junnan Li): T5 encodes the fixed prompt once on the CPU, as the authors' streaming demo does, and is freed.
-    with torch.no_grad():
-        hidden = encoder.eval()(
-            input_ids=tokens.input_ids, attention_mask=tokens.attention_mask
+class PromptEncoder:
+    """umt5-xxl's encoder, on the CPU as the authors' streaming demo runs it, or on a GPU."""
+
+    def __init__(self, snapshot: Path, device: torch.device) -> None:
+        weights = torch.load(snapshot / T5_FILE, map_location="cpu", weights_only=True)
+        embedding = weights.pop("token_embedding.weight")
+        state = {
+            "shared.weight": embedding,
+            "encoder.embed_tokens.weight": embedding,
+            "encoder.final_layer_norm.weight": weights.pop("norm.weight"),
+        }
+        for key, value in weights.items():
+            _, layer, rest = key.split(".", 2)
+            state[
+                f"encoder.block.{layer}.{T5_NAMES[rest.removesuffix('.weight')]}.weight"
+            ] = value
+        config = UMT5Config(
+            vocab_size=embedding.shape[0],
+            d_model=embedding.shape[1],
+            d_kv=64,
+            d_ff=state["encoder.block.0.layer.1.DenseReluDense.wo.weight"].shape[1],
+            num_layers=1 + max(int(key.split(".")[1]) for key in weights),
+            num_heads=64,
+            relative_attention_num_buckets=32,
+            feed_forward_proj="gated-gelu",
+            layer_norm_epsilon=1e-6,
+        )
+        with torch.device("meta"):
+            encoder = UMT5EncoderModel(config)
+        encoder.load_state_dict(state, assign=True)
+        self.device = device
+        self.encoder = encoder.to(device).eval()
+        self.tokenizer = AutoTokenizer.from_pretrained(snapshot / T5_TOKENIZER)
+
+    @torch.no_grad()
+    def encode(self, prompt: str) -> torch.Tensor:
+        # Note (Junnan Li): Wan also runs the prompt through ftfy, which only repairs mis-decoded text.
+        prompt = re.sub(
+            r"\s+", " ", html.unescape(html.unescape(prompt)).strip()
+        ).strip()
+        tokens = self.tokenizer(
+            [prompt],
+            return_tensors="pt",
+            padding="max_length",
+            truncation=True,
+            max_length=TEXT_LEN,
+        )
+        hidden = self.encoder(
+            input_ids=tokens.input_ids.to(self.device),
+            attention_mask=tokens.attention_mask.to(self.device),
         ).last_hidden_state
-    return hidden[0, : int(tokens.attention_mask.sum())]
+        return hidden[0, : int(tokens.attention_mask.sum())].cpu()
 
 
 class VisionBlock(nn.Module):
@@ -121,38 +130,54 @@ class VisionTransformer(nn.Module):
         return self.transformer(self.pre_norm(x + self.pos_embedding))
 
 
-def clip_features(snapshot: Path, image: torch.Tensor) -> torch.Tensor:
-    weights = torch.load(snapshot / CLIP_FILE, map_location="cpu", weights_only=True)
-    # Note (Junnan Li): Wan reads the features before the last of the 32 blocks.
-    layers = max(
-        int(key.split(".")[2])
-        for key in weights
-        if key.startswith("visual.transformer.")
-    )
-    state = {
-        key.removeprefix("visual."): value
-        for key, value in weights.items()
-        if key.startswith("visual.")
-        and not key.startswith(("visual.post_norm", "visual.head"))
-        and not key.startswith(f"visual.transformer.{layers}.")
-    }
-    patch = state["patch_embedding.weight"]
-    with torch.device("meta"):
-        model = VisionTransformer(patch.shape[0], patch.shape[-1], layers)
-    model.load_state_dict(state, assign=True)
-    model = model.to(image.device, dtype=torch.bfloat16).eval()
-    pixels = F.interpolate(
-        image[0].transpose(0, 1),
-        size=(CLIP_SIZE, CLIP_SIZE),
-        mode="bicubic",
-        align_corners=False,
-    )
-    pixels = pixels.mul_(0.5).add_(0.5)
-    mean = torch.tensor(CLIP_MEAN, dtype=pixels.dtype, device=pixels.device)
-    std = torch.tensor(CLIP_STD, dtype=pixels.dtype, device=pixels.device)
-    pixels = pixels.sub_(mean[:, None, None]).div_(std[:, None, None])
-    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-        return model(pixels)
+class PortraitEncoder:
+    """The CLIP image encoder; with offload it waits on the CPU and moves to the GPU only to encode, as the authors' generate.py does."""
+
+    def __init__(self, snapshot: Path, device: torch.device, offload: bool) -> None:
+        weights = torch.load(
+            snapshot / CLIP_FILE, map_location="cpu", weights_only=True
+        )
+        # Note (Junnan Li): Wan reads the features before the last of the 32 blocks.
+        layers = max(
+            int(key.split(".")[2])
+            for key in weights
+            if key.startswith("visual.transformer.")
+        )
+        state = {
+            key.removeprefix("visual."): value
+            for key, value in weights.items()
+            if key.startswith("visual.")
+            and not key.startswith(("visual.post_norm", "visual.head"))
+            and not key.startswith(f"visual.transformer.{layers}.")
+        }
+        patch = state["patch_embedding.weight"]
+        with torch.device("meta"):
+            model = VisionTransformer(patch.shape[0], patch.shape[-1], layers)
+        model.load_state_dict(state, assign=True)
+        self.device = device
+        self.offload = offload
+        self.model = model.to(device, dtype=torch.bfloat16).eval()
+
+    @torch.no_grad()
+    def encode(self, image: torch.Tensor) -> torch.Tensor:
+        pixels = F.interpolate(
+            image[0].transpose(0, 1),
+            size=(CLIP_SIZE, CLIP_SIZE),
+            mode="bicubic",
+            align_corners=False,
+        )
+        pixels = pixels.mul_(0.5).add_(0.5)
+        mean = torch.tensor(CLIP_MEAN, dtype=pixels.dtype, device=pixels.device)
+        std = torch.tensor(CLIP_STD, dtype=pixels.dtype, device=pixels.device)
+        pixels = pixels.sub_(mean[:, None, None]).div_(std[:, None, None])
+        self.model.to(self.device)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            features = self.model(pixels)
+        if self.offload:
+            self.model.to("cpu")
+        else:
+            pass
+        return features
 
 
-__all__ = ["clip_features", "text_context"]
+__all__ = ["PortraitEncoder", "PromptEncoder"]

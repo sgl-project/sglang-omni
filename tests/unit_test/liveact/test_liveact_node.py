@@ -8,9 +8,11 @@ import pytest
 import torch
 import yaml
 from PIL import Image, UnidentifiedImageError
+from pydantic import ValidationError
 
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.liveact import renderer
+from sglang_omni.models.liveact.model import AvatarEncoding
 from sglang_omni.models.liveact.node import (
     LIVEACT_STAGE,
     LiveActFactoryArgs,
@@ -168,9 +170,26 @@ def test_the_output_changing_options_are_factory_arguments_on_by_default():
     }
 
 
-@pytest.mark.parametrize("fp8, prime", [(True, True), (False, False)])
-def test_the_model_is_loaded_with_the_stages_fp8_and_prime_options(
-    monkeypatch, tmp_path, fp8, prime
+def test_the_encoder_options_keep_t5_on_the_cpu_and_clip_on_the_gpu_by_default():
+    """t5_device and clip_offload reach create_scheduler under their own names, and a t5_device other than cpu or gpu is refused."""
+    parameters = inspect.signature(create_scheduler).parameters
+    assert parameters["t5_device"].default == "cpu"
+    assert parameters["clip_offload"].default is False
+    for option in ("t5_device", "clip_offload"):
+        assert LiveActFactoryArgs.model_fields[option].default is None
+    assert LiveActFactoryArgs(t5_device="gpu", clip_offload=True).model_dump(
+        exclude_none=True
+    ) == {"t5_device": "gpu", "clip_offload": True}
+    with pytest.raises(ValidationError):
+        LiveActFactoryArgs(t5_device="cuda")
+
+
+@pytest.mark.parametrize(
+    "fp8, prime, t5_device, clip_offload",
+    [(True, True, "cpu", False), (False, False, "gpu", True)],
+)
+def test_the_model_is_loaded_with_the_stages_options(
+    monkeypatch, tmp_path, fp8, prime, t5_device, clip_offload
 ):
     class Model:
         def __init__(self, device, image, **kwargs) -> None:
@@ -183,10 +202,21 @@ def test_the_model_is_loaded_with_the_stages_fp8_and_prime_options(
     image = tmp_path / "portrait.png"
     Image.new("RGB", (64, 64)).save(image)
     model = load_model(
-        torch.device("cpu"), None, str(image), 64, 64, "prompt", fp8, prime
+        torch.device("cpu"),
+        None,
+        str(image),
+        64,
+        64,
+        "prompt",
+        fp8,
+        prime,
+        t5_device,
+        clip_offload,
     )
     assert model.kwargs["fp8"] is fp8
     assert model.kwargs["prime"] is prime
+    assert model.kwargs["t5_device"] == t5_device
+    assert model.kwargs["clip_offload"] is clip_offload
 
 
 def test_a_sessions_first_state_is_drawn_from_its_seed_or_42():
@@ -196,7 +226,7 @@ def test_a_sessions_first_state_is_drawn_from_its_seed_or_42():
         def __init__(self) -> None:
             self.seeds: list[int] = []
 
-        def first_state(self, seed: int) -> int:
+        def first_state(self, seed: int, avatar: AvatarEncoding | None) -> int:
             self.seeds.append(seed)
             return seed
 
@@ -205,3 +235,57 @@ def test_a_sessions_first_state_is_drawn_from_its_seed_or_42():
     assert liveact.prepare_state(SessionSettings(seed=7)).result() == 7
     assert liveact.prepare_state(SessionSettings()).result() == 42
     assert model.seeds == [7, 42]
+
+
+class AvatarModel:
+    """Stands in for LiveActModel on the first GPU: encode_avatar encodes a prompt or fails as told."""
+
+    device = torch.device("cpu")
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.encoded: list[tuple[bytes | None, str | None]] = []
+        self.avatars: list[AvatarEncoding | None] = []
+
+    def encode_avatar(self, image: bytes | None, prompt: str | None) -> AvatarEncoding:
+        self.encoded.append((image, prompt))
+        if self.error is not None:
+            raise self.error
+        else:
+            return AvatarEncoding(text=torch.zeros(3, 4096), clip=None, pixels=None)
+
+    def first_state(self, seed: int, avatar: AvatarEncoding | None) -> int:
+        self.avatars.append(avatar)
+        return seed
+
+
+class Pipe:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, int, AvatarEncoding | None]] = []
+
+    def send(self, message: tuple[str, int, AvatarEncoding | None]) -> None:
+        self.sent.append(message)
+
+
+def test_a_sessions_avatar_is_encoded_on_the_first_gpu_and_the_other_gets_its_encoding():
+    """The other GPU is sent the prompt's encoding, not the context made from it, and a Session that sets nothing sends none."""
+    model, pipe = AvatarModel(), Pipe()
+    liveact = LiveActRenderer(model, [(None, pipe)])
+    assert liveact.prepare_state(SessionSettings(prompt="smile", seed=7)).result() == 7
+    assert liveact.prepare_state(SessionSettings()).result() == 42
+    assert model.encoded == [(None, "smile")]
+    assert [(method, seed) for method, seed, _ in pipe.sent] == [
+        ("first_state", 7),
+        ("first_state", 42),
+    ]
+    assert pipe.sent[0][2] is model.avatars[0]
+    assert pipe.sent[1][2] is None and model.avatars[1] is None
+
+
+def test_a_session_whose_avatar_fails_to_encode_fails_its_first_state_alone():
+    model, pipe = AvatarModel(ValueError("broken portrait")), Pipe()
+    liveact = LiveActRenderer(model, [(None, pipe)])
+    prepared = liveact.prepare_state(SessionSettings(image=b"png"))
+    assert str(prepared.exception(timeout=5)) == "broken portrait"
+    assert pipe.sent == [] and model.avatars == []
+    assert liveact.prepare_state(SessionSettings()).result() == 42

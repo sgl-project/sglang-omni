@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+from typing import Literal
+
 from PIL import Image
 from pydantic import Field
 
@@ -24,6 +26,7 @@ LOOKAHEAD_FRAMES = 2
 LOOKAHEAD_MS = LOOKAHEAD_FRAMES * 1000 / FPS
 DEFAULT_WIDTH = 416
 DEFAULT_HEIGHT = 720
+T5Device = Literal["cpu", "gpu"]
 
 
 def render_lead_or_chunk_ms(render_lead_ms: float | None) -> float:
@@ -41,6 +44,8 @@ class LiveActFactoryArgs(FactoryArgs):
     tail_ms: float | None = Field(default=None, ge=0)
     fp8: bool | None = None
     prime: bool | None = None
+    t5_device: T5Device | None = None
+    clip_offload: bool | None = None
 
 
 class LiveActStageConfig(ChunkRendererStageConfig):
@@ -93,5 +98,6 @@ __all__ = [
     "LIVEACT_STAGE",
     "LiveActFactoryArgs",
     "LiveActStageConfig",
+    "T5Device",
     "liveact_stage",
 ]

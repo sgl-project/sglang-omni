@@ -21,6 +21,7 @@ from sglang_omni.models.liveact.model import (
     SAMPLE_RATE_HZ,
     SEED,
     WINDOW_FRAMES,
+    AvatarEncoding,
     LiveActModel,
     LiveActState,
 )
@@ -31,6 +32,7 @@ from sglang_omni.models.liveact.node import (
     DEFAULT_WIDTH,
     FPS,
     LOOKAHEAD_FRAMES,
+    T5Device,
     render_lead_or_chunk_ms,
 )
 from sglang_omni.models.speech_video_common.session import (
@@ -70,6 +72,8 @@ def load_model(
     prompt: str,
     fp8: bool,
     prime: bool,
+    t5_device: T5Device,
+    clip_offload: bool,
 ) -> LiveActModel:
     with device_guard(device):
         model = LiveActModel(
@@ -81,6 +85,8 @@ def load_model(
             group=group,
             fp8=fp8,
             prime=prime,
+            t5_device=t5_device,
+            clip_offload=clip_offload,
         )
         model.compile()
     return model
@@ -108,13 +114,26 @@ def follow(
     prompt: str,
     fp8: bool,
     prime: bool,
+    t5_device: T5Device,
+    clip_offload: bool,
     conn: Connection,
 ) -> None:
     device = torch.device("cuda", gpu)
     init_group(rank, world, port, device)
     model = load_model(
-        device, dist.group.WORLD, image, width, height, prompt, fp8, prime
+        device,
+        dist.group.WORLD,
+        image,
+        width,
+        height,
+        prompt,
+        fp8,
+        prime,
+        t5_device,
+        clip_offload,
     )
+    # Note (Junnan Li): This GPU drops the encoders it loaded for the stage's prompt and portrait, so their memory goes back.
+    torch.cuda.empty_cache()
     while (message := conn.recv()) is not None:
         method, *args = message
         getattr(model, method)(*args)
@@ -155,13 +174,40 @@ class LiveActRenderer(ChunkRenderer):
             data[start:end].tobytes() for start, end in zip(offsets[:-1], offsets[1:])
         ]
 
-    def first_state(self, seed: int) -> LiveActState:
+    def encode_avatar(self, image: bytes | None, prompt: str | None) -> AvatarEncoding:
         with device_guard(self.model.device):
-            return self.model.first_state(seed)
+            return self.model.encode_avatar(image, prompt)
+
+    def first_state(self, seed: int, avatar: AvatarEncoding | None) -> LiveActState:
+        with device_guard(self.model.device):
+            return self.model.first_state(seed, avatar)
 
     def prepare_state(self, settings: SessionSettings) -> Future[LiveActState]:
         seed = SEED if settings.seed is None else settings.seed
-        return self.on_gpus("first_state", self.first_state, seed)
+        if settings.image is None and settings.prompt is None:
+            return self.on_gpus("first_state", self.first_state, seed, None)
+        else:
+            prepared: Future[LiveActState] = Future()
+
+            def pass_on(first: Future[LiveActState]) -> None:
+                if first.exception() is not None:
+                    prepared.set_exception(first.exception())
+                else:
+                    prepared.set_result(first.result())
+
+            # Note (Junnan Li): Only this GPU encodes avatars, so the others are sent the first-state step after the encoding, in order with the steps sent meanwhile.
+            def first_state_on_gpus(encoded: Future[AvatarEncoding]) -> None:
+                if encoded.exception() is not None:
+                    prepared.set_exception(encoded.exception())
+                else:
+                    self.on_gpus(
+                        "first_state", self.first_state, seed, encoded.result()
+                    ).add_done_callback(pass_on)
+
+            self.device_thread.submit(
+                self.encode_avatar, settings.image, settings.prompt
+            ).add_done_callback(first_state_on_gpus)
+            return prepared
 
     def render(
         self, state: RendererState, speech: np.ndarray
@@ -198,6 +244,8 @@ def create_scheduler(
     runtime_gpu_ids: list[int] | None = None,
     fp8: bool = True,
     prime: bool = True,
+    t5_device: T5Device = "cpu",
+    clip_offload: bool = False,
 ) -> SessionScheduler:
     device = torch.device(resolve_device_spec(None, gpu_id))
     gpus = runtime_gpu_ids or [device.index]
@@ -226,6 +274,8 @@ def create_scheduler(
                     prompt,
                     fp8,
                     prime,
+                    t5_device,
+                    clip_offload,
                     child,
                 ),
                 daemon=True,
@@ -234,10 +284,30 @@ def create_scheduler(
             followers.append((process, parent))
         init_group(0, len(gpus), port, device)
         model = load_model(
-            device, dist.group.WORLD, image, width, height, prompt, fp8, prime
+            device,
+            dist.group.WORLD,
+            image,
+            width,
+            height,
+            prompt,
+            fp8,
+            prime,
+            t5_device,
+            clip_offload,
         )
     else:
-        model = load_model(device, None, image, width, height, prompt, fp8, prime)
+        model = load_model(
+            device,
+            None,
+            image,
+            width,
+            height,
+            prompt,
+            fp8,
+            prime,
+            t5_device,
+            clip_offload,
+        )
     renderer = LiveActRenderer(model, followers)
     silence = np.zeros(GEOMETRY.window_samples, dtype=np.float32)
     state = renderer.prepare_state(SessionSettings()).result()

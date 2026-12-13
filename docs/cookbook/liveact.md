@@ -82,9 +82,9 @@ Set these under `stages.liveact` in `launch.yaml`, or on the command line as `--
 
 | Option | Default | Bundled profile | Effect |
 |---|---|---|---|
-| `image` | required | none | The portrait; it is scaled to cover `width` x `height` and cropped around its center. |
+| `image` | required | none | The portrait of a Session that sets none; it is scaled to cover `width` x `height` and cropped around its center. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
-| `prompt` | `一个人在说话` | default | The text prompt, encoded once at start. |
+| `prompt` | `一个人在说话` | default | The text prompt of a Session that sets none, encoded at start. |
 | `render_lead_ms` | `1600` | `1200` | How far past the current frame a reply starts, which gives its first chunk time to render. |
 | `tail_ms` | `0` | `400` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
 | `width`, `height` | `416`, `720` | `416`, `720` | Output frame size, multiples of 16; the authors use 416x720 and 512x512. |
@@ -92,6 +92,10 @@ Set these under `stages.liveact` in `launch.yaml`, or on the command line as `--
 | `runtime_gpu_ids` | the stage GPU | `[2, 3]` | One or two GPUs, starting with `gpu`; on two, with `allow_child_processes: true`, the transformer splits its attention heads over them. |
 | `fp8` | `true` | default | On H100, runs the transformer blocks' linear layers in FP8; `false` keeps them in bf16. |
 | `prime` | `true` | default | Runs a Session's first block on silence when the Session opens, so its first chunk runs one block; `false` runs it on the Session's first chunk, on its speech, as `generate.py` does. |
+| `t5_device` | `cpu` | default | Where the T5 text encoder lives; `gpu` keeps it on the stage GPU in bf16, about 11 GB more, and encodes a Session's new prompt well under a second instead of about 5 s on the CPU. |
+| `clip_offload` | `false` | default | `true` keeps CLIP on the CPU and moves it to the GPU only to encode a Session's picture, about 1.1 GiB less GPU memory; a new picture takes slightly longer. |
+
+A Session can bring its own avatar, fixed for the Session, as `avatar` in the `params` of its `/v1/session` open frame. It takes `image`, a PNG or JPEG picture of at most 8 MiB as `{"media_type": "image/png", "data": ...}` with `data` as bytes or base64 text, scaled to cover `width` x `height` and cropped around its center; `prompt`, the text prompt; and `seed`, where the Session's noise starts, 42 by default. A field it leaves out is the stage's. The stage encodes a Session's own picture and prompt when the Session opens, so its first chunk comes that much later.
 
 The pipeline option `max_output_lead_ms` bounds how far ahead of real time a reply's audio is delivered and its chunks render; the stage renders a chunk from `render_lead_ms` before its first frame is due, so it raises the bound to the chunk plus `render_lead_ms` where it is less (2800 ms in the bundled profile, with `render_lead_ms` 1200). The `jpeg_frame` port advertises `reply_media_wait_ms = 1600 + 100 + render_lead_ms` (2900 ms in the bundled profile), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
 
