@@ -16,6 +16,10 @@ from sglang_omni.models.dots_tts.stages import (
 )
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
+from sglang_omni.scheduling.generation_batch_policy import (
+    CudaGraphBackend,
+    build_generation_batch_overrides,
+)
 
 
 def test_dots_engine_uses_shared_tts_builder() -> None:
@@ -24,6 +28,62 @@ def test_dots_engine_uses_shared_tts_builder() -> None:
     assert isinstance(builder, TtsEngineBuilder)
     assert builder.optimize is True
     assert builder.generation_defaults(dtype="bfloat16")["max_running_requests"] == 16
+
+
+@pytest.mark.parametrize(
+    ("is_cuda", "deployment", "expected_backend", "expected_cap"),
+    [
+        (True, {"disable_cuda_graph": False}, CudaGraphBackend.BREAKABLE, 2048),
+        (
+            True,
+            {"disable_cuda_graph": False, "cuda_graph_max_bs_prefill": 384},
+            CudaGraphBackend.BREAKABLE,
+            384,
+        ),
+        (
+            True,
+            {
+                "disable_cuda_graph": False,
+                "cuda_graph_backend_prefill": CudaGraphBackend.DISABLED,
+            },
+            CudaGraphBackend.DISABLED,
+            None,
+        ),
+        (True, {"disable_cuda_graph": True}, CudaGraphBackend.DISABLED, None),
+        (False, {"disable_cuda_graph": False}, CudaGraphBackend.DISABLED, None),
+    ],
+)
+def test_breakable_prefill_defaults_on_cuda_and_respects_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cuda: bool,
+    deployment: dict[str, object],
+    expected_backend: str,
+    expected_cap: int | None,
+) -> None:
+    monkeypatch.setattr(
+        engine_builder,
+        "current_platform",
+        SimpleNamespace(is_cuda=lambda: is_cuda),
+    )
+    builder = DotsTTSEngineBuilder()
+
+    overrides = build_generation_batch_overrides(
+        server_args_overrides=deployment,
+        **builder.generation_defaults(dtype="bfloat16"),
+    )
+    builder.adjust_overrides(overrides)
+
+    assert builder.supports_breakable_prefill_cuda_graph
+    assert overrides["chunked_prefill_size"] == 0
+    assert overrides["disable_radix_cache"]
+    assert bool(overrides.get("enable_return_hidden_states")) is (
+        not bool(deployment["disable_cuda_graph"])
+    )
+    assert overrides["cuda_graph_backend_prefill"] == expected_backend
+    if expected_cap is not None:
+        assert max(overrides["cuda_graph_bs_prefill"]) == expected_cap
+    else:
+        pass
 
 
 def test_dots_engine_accepts_continuous_batching() -> None:

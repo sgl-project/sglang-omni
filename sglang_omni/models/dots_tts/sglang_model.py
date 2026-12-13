@@ -88,6 +88,11 @@ class DotsTTSSGLangModel(nn.Module):
             dtype=parameter.dtype,
         )
 
+    @property
+    def language_model(self) -> Qwen2ForCausalLM:
+        """Expose Qwen2 layers to the prefill graph runner without registering them twice."""
+        return self.qwen2
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         qwen_weights: list[tuple[str, torch.Tensor]] = []
         flow_params = dict(self.flow.named_parameters())
