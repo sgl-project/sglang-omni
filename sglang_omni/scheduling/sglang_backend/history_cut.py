@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Drop whole units of retained history from an idle SGLang streaming session, in place.
-
-This module is the only code that edits SGLang's streaming session for a history cut: its committed
-token arrays and lengths, and the session's KV row, as the pinned SGLang lays them out. After a cut,
-ARSessionBridge checks that SGLang put exactly the expected history ahead of the next unit.
-"""
+"""Drop whole units from an idle streaming session while preserving its KV slot layout."""
 
 from __future__ import annotations
 
@@ -16,7 +11,9 @@ from sglang.srt.session.session_controller import Session
 from sglang.srt.utils.common import ceil_align
 
 from sglang_omni.scheduling.sglang_backend.history_cut_kernels import (
+    LayerKVBuffers,
     LayerKVCache,
+    layer_kv_buffers,
     try_move_retained_kv_triton,
 )
 
@@ -52,16 +49,14 @@ def shift_neox_key_positions(
     keys: torch.Tensor,
     distances: torch.Tensor,
     cos_sin_cache: torch.Tensor,
-    *,
-    rotary_dim: int | None = None,
 ) -> torch.Tensor:
-    """Re-encode each cached Neox RoPE key distances[i] positions earlier; dims past rotary_dim stay as cached."""
-    effective_rotary_dim = int(keys.shape[-1]) if rotary_dim is None else rotary_dim
+    """Shift Neox keys backwards, leaving the unrotated tail intact."""
+    rotary_dimension = cos_sin_cache.shape[1]
     cosine, sine = (
         cos_sin_cache[distances].to(torch.float32).unsqueeze(1).chunk(2, dim=-1)
     )
     first_half, second_half = (
-        keys[..., :effective_rotary_dim].to(torch.float32).chunk(2, dim=-1)
+        keys[..., :rotary_dimension].to(torch.float32).chunk(2, dim=-1)
     )
     rotated_keys = torch.cat(
         (
@@ -70,28 +65,25 @@ def shift_neox_key_positions(
         ),
         dim=-1,
     ).to(keys.dtype)
-    if effective_rotary_dim == int(keys.shape[-1]):
+    if rotary_dimension == keys.shape[-1]:
         return rotated_keys
     else:
-        return torch.cat((rotated_keys, keys[..., effective_rotary_dim:]), dim=-1)
+        return torch.cat((rotated_keys, keys[..., rotary_dimension:]), dim=-1)
 
 
 @dataclass(frozen=True)
 class NeoxKeyPositionShifter:
-    """A Neox RoPE key shift whose cos_sin_cache the fused history cut kernel can read directly."""
+    """Neox RoPE with a cache shaped [positions, rotary_dimension]."""
 
     cos_sin_cache: torch.Tensor
-    rotary_dim: int | None = None
 
     def __call__(self, keys: torch.Tensor, distances: torch.Tensor) -> torch.Tensor:
-        return shift_neox_key_positions(
-            keys, distances, self.cos_sin_cache, rotary_dim=self.rotary_dim
-        )
+        return shift_neox_key_positions(keys, distances, self.cos_sin_cache)
 
 
 @dataclass(frozen=True)
 class DraftSessionKV:
-    """A static draft pool sharing the target's token slots and using full Neox RoPE."""
+    """A draft pool sharing the target's slots with its own Neox RoPE cache."""
 
     cache: LayerKVCache
     cos_sin_cache: torch.Tensor
@@ -99,7 +91,7 @@ class DraftSessionKV:
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
-        return shift_neox_key_positions(keys, distances, self.cos_sin_cache)
+        return self.key_position_shifter()(keys, distances)
 
     def key_position_shifter(self) -> NeoxKeyPositionShifter:
         return NeoxKeyPositionShifter(self.cos_sin_cache)
@@ -107,7 +99,7 @@ class DraftSessionKV:
 
 @dataclass(frozen=True)
 class HistoryCut:
-    """Retained session positions to drop before the next unit: [start, end) ranges, ascending and apart."""
+    """Ascending, separated [start, end) token ranges to drop."""
 
     ranges: tuple[tuple[int, int], ...]
 
@@ -133,7 +125,7 @@ class HistoryCut:
         )
 
     def drops(self, start: int, end: int) -> bool:
-        """Whether [start, end) goes with the cut; it may not straddle a cut bound."""
+        """Return whether the cut drops an entire span and reject partial overlaps."""
         for cut_start, cut_end in self.ranges:
             if cut_start <= start and end <= cut_end:
                 return True
@@ -145,7 +137,7 @@ class HistoryCut:
 
 
 def retained_history_length(native_session: Session) -> int:
-    """Tokens Session.create_req puts ahead of the next request: the committed ids, then the last outputs up to max_new_tokens."""
+    """Count the committed ids and capped outputs prepended to the next request."""
     if not native_session.turns:
         return 0
     else:
@@ -180,10 +172,10 @@ def cut_token_ids(native_session: Session, cut: HistoryCut) -> None:
     native_session.committed_fill_len -= cut.length
 
 
-def max_key_shift_distance(cut: HistoryCut, kv_committed_len: int) -> int:
-    """The farthest a kept key moves down: every cut range ahead of it, so the last range counts only when keys follow it."""
+def max_key_shift_distance(cut: HistoryCut, committed_token_count: int) -> int:
+    """A trailing cut range shifts no keys."""
     last_start, last_end = cut.ranges[-1]
-    if last_end < kv_committed_len:
+    if last_end < committed_token_count:
         return cut.length
     else:
         return cut.length - (last_end - last_start)
@@ -194,7 +186,7 @@ def session_kv_pools(
     shift_key_positions: KeyPositionShifter,
     draft_kv: DraftSessionKV | None,
 ) -> list[tuple[LayerKVCache, KeyPositionShifter]]:
-    """Each pool a cut moves with its key shift; a draft pool shares the target's token slots."""
+    """Pair each pool sharing the session row with its own key shift."""
     if draft_kv is None:
         return [(kv_cache, shift_key_positions)]
     else:
@@ -211,8 +203,8 @@ def check_retained_kv_cut(
     shift_key_positions: KeyPositionShifter,
     *,
     draft_kv: DraftSessionKV | None = None,
-) -> None:
-    """Check cut bounds and each pool's RoPE cache and rotary dimensions before any edit."""
+) -> list[tuple[LayerKVBuffers, KeyPositionShifter]]:
+    """Validate both pools before editing and return the exact buffers checked."""
     first_start = cut.ranges[0][0]
     assert (
         first_start >= kv.cache_protected_len
@@ -221,46 +213,34 @@ def check_retained_kv_cut(
         cut.ranges[-1][1] <= kv.kv_committed_len
     ), f"history cut {cut.ranges} passes the committed KV of {kv.kv_committed_len} tokens"
     max_shift_distance = max_key_shift_distance(cut, kv.kv_committed_len)
+    checked_pools: list[tuple[LayerKVBuffers, KeyPositionShifter]] = []
     for pool, shifter in session_kv_pools(kv_cache, shift_key_positions, draft_kv):
-        key_buffers = [
-            pool.get_key_buffer(layer_id)
-            for layer_id in range(pool.start_layer, pool.start_layer + pool.layer_num)
-        ]
+        buffers = layer_kv_buffers(pool)
         assert all(
-            key_buffer.shape[0] == pool.size + pool.page_size
-            for key_buffer in key_buffers
+            keys.shape[0] == values.shape[0] == pool.size + pool.page_size
+            for keys, values in buffers
         ), "history cut needs one KV row per token slot"
+        checked_pools.append((buffers, shifter))
         if not isinstance(shifter, NeoxKeyPositionShifter):
             continue
-        elif (
-            shifter.cos_sin_cache.dim() != 2
-            or shifter.cos_sin_cache.shape[0] <= max_shift_distance
-        ):
+        else:
+            cos_sin_cache = shifter.cos_sin_cache
+        if cos_sin_cache.ndim != 2 or cos_sin_cache.shape[0] <= max_shift_distance:
             raise ValueError(
                 f"history cut {cut.ranges} needs a 2-D RoPE cache with a row for shift "
-                f"{max_shift_distance}, got shape {tuple(shifter.cos_sin_cache.shape)}"
+                f"{max_shift_distance}, got shape {tuple(cos_sin_cache.shape)}"
             )
         else:
-            for key_buffer in key_buffers:
-                head_dim = key_buffer.shape[-1]
-                effective_rotary_dim = (
-                    head_dim if shifter.rotary_dim is None else shifter.rotary_dim
+            rotary_dimension = cos_sin_cache.shape[1]
+            head_dimension = min(keys.shape[-1] for keys, _ in buffers)
+            if not 0 < rotary_dimension <= head_dimension or rotary_dimension % 2:
+                raise ValueError(
+                    f"history cut rotary dimension {rotary_dimension} must be positive, "
+                    f"even and at most the head dimension {head_dimension}"
                 )
-                if (
-                    not 0 < effective_rotary_dim <= head_dim
-                    or effective_rotary_dim % 2 != 0
-                ):
-                    raise ValueError(
-                        f"history cut rotary_dim {effective_rotary_dim} must be positive, "
-                        f"even and at most the head dimension {head_dim}"
-                    )
-                elif shifter.cos_sin_cache.shape[1] != effective_rotary_dim:
-                    raise ValueError(
-                        f"history cut RoPE cache width {shifter.cos_sin_cache.shape[1]} "
-                        f"must match rotary_dim {effective_rotary_dim}"
-                    )
-                else:
-                    pass
+            else:
+                pass
+    return checked_pools
 
 
 def cut_retained_kv(
@@ -271,18 +251,18 @@ def cut_retained_kv(
     shift_key_positions: KeyPositionShifter,
     *,
     draft_kv: DraftSessionKV | None = None,
-    validated: bool = False,
+    native_session: Session | None = None,
 ) -> None:
-    """Move the KV kept after the cut down the session row, with each key re-encoded at its new position, and free the row tail.
-
-    The row keeps its slots, so pages stay whole and captured graphs keep reading the same buffers.
-    """
-    if not validated:
-        check_retained_kv_cut(kv, cut, kv_cache, shift_key_positions, draft_kv=draft_kv)
+    """Check both KV pools, cut the native ids if present, then compact KV and free whole tail pages."""
+    checked_pools = check_retained_kv_cut(
+        kv, cut, kv_cache, shift_key_positions, draft_kv=draft_kv
+    )
+    if native_session is not None:
+        cut_token_ids(native_session, cut)
     else:
         pass
     first_start = cut.ranges[0][0]
-    kept_length = kv.kv_committed_len - cut.length
+    kept_token_count = kv.kv_committed_len - cut.length
     row = rows.req_to_token_pool.req_to_token[kv.req_pool_idx]
     kept_ends = [start for start, _ in cut.ranges[1:]] + [kv.kv_committed_len]
     kept_positions = torch.cat(
@@ -292,50 +272,40 @@ def cut_retained_kv(
         ]
     )
     distances = kept_positions - torch.arange(
-        first_start, kept_length, device=row.device
+        first_start, kept_token_count, device=row.device
     )
     source_slots = row[kept_positions].to(torch.int64)
-    target_slots = row[first_start:kept_length].to(torch.int64)
-    max_shift_distance = max_key_shift_distance(cut, kv.kv_committed_len)
-    for pool, shifter in session_kv_pools(kv_cache, shift_key_positions, draft_kv):
+    target_slots = row[first_start:kept_token_count].to(torch.int64)
+    for buffers, shifter in checked_pools:
         if isinstance(shifter, NeoxKeyPositionShifter) and try_move_retained_kv_triton(
-            pool,
+            buffers,
             source_slots,
             target_slots,
             distances,
             shifter.cos_sin_cache,
-            rotary_dim=shifter.rotary_dim,
-            chunk_size=cut.ranges[0][1] - cut.ranges[0][0],
-            max_shift_distance=max_shift_distance,
+            chunk_size=cut.ranges[0][1] - first_start,
         ):
-            pass
+            continue
         else:
-            move_retained_kv(pool, source_slots, target_slots, distances, shifter)
-    tail_start = ceil_align(kept_length, rows.page_size)
+            move_retained_kv(buffers, source_slots, target_slots, distances, shifter)
+    tail_start = ceil_align(kept_token_count, rows.page_size)
     if tail_start < kv.kv_allocated_len:
         rows.free_kv_row(kv, [(tail_start, kv.kv_allocated_len)])
     else:
         pass
-    kv.set_row_len(kept_length)
+    kv.set_row_len(kept_token_count)
 
 
 def move_retained_kv(
-    kv_cache: LayerKVCache,
+    buffers: LayerKVBuffers,
     source_slots: torch.Tensor,
     target_slots: torch.Tensor,
     distances: torch.Tensor,
     shift_key_positions: KeyPositionShifter,
 ) -> None:
     """Move one model's retained keys and values without releasing shared slots."""
-    for layer_id in range(
-        kv_cache.start_layer, kv_cache.start_layer + kv_cache.layer_num
-    ):
-        key_buffer = kv_cache.get_key_buffer(layer_id)
-        value_buffer = kv_cache.get_value_buffer(layer_id)
-        assert (
-            key_buffer.shape[0] == kv_cache.size + kv_cache.page_size
-        ), "history cut needs one KV row per token slot"
-        # note (0xtoward): An FP8 cache is uint8 storage behind float8 views, and index_copy_ has no float8 kernel, so its rows move as bytes.
+    for key_buffer, value_buffer in buffers:
+        # note (0xtoward): FP8 rows move as bytes because index_copy_ lacks a float8 kernel.
         key_rows, value_rows = (
             (key_buffer.view(torch.uint8), value_buffer.view(torch.uint8))
             if key_buffer.dtype.itemsize == 1

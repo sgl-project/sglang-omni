@@ -3,14 +3,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import torch
 
 from sglang_omni.audio.vad import StatelessVAD
 from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexSampling
-from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
     SGLangARRequestData,
@@ -58,49 +56,6 @@ class MiniCPMOThinkerSessionState:
     is_delegate_malformed: bool = False
     # note (cuzmi): The client ran the task whatever became of the reply, so its result waits for the model's next idle unit through any stop.
     backend_token_ids: list[int] = field(default_factory=list)
-
-    def drop_units(
-        self, drop_order: Iterable[int], next_unit_start: int, target_start: int
-    ) -> HistoryCut | None:
-        """Drop finished units in drop_order until the next unit starts at or below target_start.
-
-        The newest finished unit stays: its outputs join the session ids only with the next unit.
-        """
-        dropped: set[int] = set()
-        for index in drop_order:
-            if next_unit_start <= target_start:
-                break
-            elif index + 1 < len(self.unit_starts):
-                dropped.add(index)
-                next_unit_start -= self.unit_starts[index + 1] - self.unit_starts[index]
-            else:
-                pass
-        ranges: list[tuple[int, int]] = []
-        for index in sorted(dropped):
-            start, end = self.unit_starts[index], self.unit_starts[index + 1]
-            if ranges and ranges[-1][1] == start:
-                ranges[-1] = (ranges[-1][0], end)
-            else:
-                ranges.append((start, end))
-        if not ranges:
-            return None
-        else:
-            cut = HistoryCut(tuple(ranges))
-            self.unit_starts = [
-                cut.new_position(unit_start)
-                for index, unit_start in enumerate(self.unit_starts)
-                if index not in dropped
-            ]
-            self.reply_units = [
-                unit
-                for unit in self.reply_units
-                if not any(
-                    start < unit.kept_token_count <= end for start, end in cut.ranges
-                )
-            ]
-            for unit in self.reply_units:
-                unit.kept_token_count = cut.new_position(unit.kept_token_count)
-            return cut
 
 
 @dataclass(kw_only=True)

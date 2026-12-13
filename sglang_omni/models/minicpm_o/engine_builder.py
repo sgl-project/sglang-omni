@@ -149,7 +149,7 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         )
         if (
             self.window.sliding_window_mode != "off"
-            and scheduler.session_bridge is not None
+            and not server_args.skip_server_warmup
         ):
             scheduler.session_bridge.warmup_history_cut()
         else:
