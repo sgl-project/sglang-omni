@@ -117,6 +117,48 @@ public struct VoxtElapsedTimer: View {
 
 /// Silky 60/120 fps Apple sci-fi optical light-field wave driven by
 /// `TimelineView(.animation)` and single-pass `Canvas` (zero filled blobs or kinks).
+/// Native SwiftUI Gaussian-tapered harmonic wave filament (CoreAnimation-backed,
+/// guaranteed visible in iOS Keyboard Extensions and Low Power Mode — never blank).
+private struct VoxtHarmonicWaveShape: Shape {
+    var phase: Double
+    var amplitude: CGFloat
+    var frequency: Double
+
+    var animatableData: AnimatablePair<Double, CGFloat> {
+        get { AnimatablePair(phase, amplitude) }
+        set {
+            phase = newValue.first
+            amplitude = newValue.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        guard rect.width > 4, rect.height > 4 else { return path }
+        let steps = 64
+        let midY = rect.midY
+        let twoPi = Double.pi * 2.0
+        for i in 0...steps {
+            let u = Double(i) / Double(steps)
+            let x = CGFloat(u) * rect.width
+            let centered = u - 0.5
+            // Seamless Gaussian bell taper to zero at both capsule edges.
+            let envelope = exp(-13.5 * centered * centered)
+            let yOffset = envelope * Double(amplitude) * sin(u * twoPi * frequency + phase)
+            let pt = CGPoint(x: x, y: midY + CGFloat(yOffset))
+            if i == 0 {
+                path.move(to: pt)
+            } else {
+                path.addLine(to: pt)
+            }
+        }
+        return path
+    }
+}
+
+/// Sleek monochrome 3-filament harmonic Siri wave rendered strictly with native
+/// SwiftUI `Shape` strokes (zero `Canvas` / `drawLayer(.plusLighter)`), so it stays
+/// razor-sharp and live in iOS Keyboard Extensions, Dark/Light Mode, and Low Power Mode.
 public struct VoxtSiriWave: View {
     public let level: Float
     public var foregroundColor: Color?
@@ -136,123 +178,133 @@ public struct VoxtSiriWave: View {
         let baseColor = foregroundColor ?? theme.colors.onInk.color
         let target = level.isFinite ? Double(min(max(level, 0), 1)) : 0
 
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
+        TimelineView(.periodic(from: .now, by: reduceMotion ? 1.0 : (1.0 / 30.0))) { timeline in
             let t = reduceMotion ? 0.65 : timeline.date.timeIntervalSinceReferenceDate
             let smooth = smoother.advance(target: target, time: reduceMotion ? 0 : t)
+            let active = pow(smooth, 0.55)
 
-            Canvas { context, size in
-                guard size.width > 8, size.height > 8 else { return }
-                let midY = size.height * 0.5
-                let maxAmp = size.height * 0.30
-                let active = pow(smooth, 0.55)
-                let amp = maxAmp * (0.12 + 0.88 * active)
-                let steps = 72
+            GeometryReader { geo in
+                let w = max(geo.size.width, 1)
+                let h = max(geo.size.height, 1)
+                let amp = h * 0.30 * CGFloat(0.14 + 0.86 * active)
 
-                // Layer 1: Subtle sci-fi luminous core aura behind the filaments (fits cleanly inside capsule).
-                let auraRadius = min(size.width * 0.42, size.height * 0.48)
-                let auraCenter = CGPoint(x: size.width * 0.5, y: midY)
-                let aura = Gradient(colors: [
-                    baseColor.opacity(0.14 + 0.16 * active),
-                    baseColor.opacity(0.04 + 0.05 * active),
-                    baseColor.opacity(0.0),
-                ])
-                context.fill(
-                    Path(ellipseIn: CGRect(
-                        x: auraCenter.x - auraRadius * 1.45,
-                        y: auraCenter.y - auraRadius,
-                        width: auraRadius * 2.9,
-                        height: auraRadius * 2.0
-                    )),
-                    with: .radialGradient(aura, center: auraCenter, startRadius: 1, endRadius: auraRadius)
-                )
-
-                // Layer 2: Precision optical horizon thread (always sleek during quiet pauses).
-                var axis = Path()
-                axis.move(to: CGPoint(x: 0, y: midY))
-                axis.addLine(to: CGPoint(x: size.width, y: midY))
-                let axisGrad = Gradient(colors: [
-                    baseColor.opacity(0.0),
-                    baseColor.opacity(0.24),
-                    baseColor.opacity(0.32),
-                    baseColor.opacity(0.24),
-                    baseColor.opacity(0.0),
-                ])
-                context.stroke(
-                    axis,
-                    with: .linearGradient(axisGrad, startPoint: CGPoint(x: 0, y: midY), endPoint: CGPoint(x: size.width, y: midY)),
-                    style: StrokeStyle(lineWidth: 0.7, lineCap: .round)
-                )
-
-                // Layer 3: 3 pure Gaussian-tapered harmonic light filaments with additive optical blending.
-                struct Filament {
-                    let freq: Double
-                    let speed: Double
-                    let phase: Double
-                    let scale: Double
-                    let coreOpacity: Double
-                    let glowOpacity: Double
-                    let coreWidth: CGFloat
-                    let glowWidth: CGFloat
-                }
-
-                let filaments: [Filament] = [
-                    Filament(freq: 1.5, speed: 2.6, phase: 0.0, scale: 0.76, coreOpacity: 0.48, glowOpacity: 0.16, coreWidth: 1.1, glowWidth: 5.5),
-                    Filament(freq: 2.2, speed: -3.4, phase: 2.1, scale: 0.92, coreOpacity: 0.74, glowOpacity: 0.22, coreWidth: 1.35, glowWidth: 6.0),
-                    Filament(freq: 1.85, speed: 3.9, phase: 4.2, scale: 1.00, coreOpacity: 0.96, glowOpacity: 0.28, coreWidth: 1.55, glowWidth: 6.5),
-                ]
-
-                context.drawLayer { layerCtx in
-                    layerCtx.blendMode = useAdditiveBlending ? .plusLighter : .normal
-                    let twoPi = Double.pi * 2.0
-
-                    for f in filaments {
-                        var path = Path()
-                        for i in 0...steps {
-                            let u = Double(i) / Double(steps)
-                            let x = CGFloat(u) * size.width
-                            // Smooth Gaussian bell envelope: seamless featherlight taper to zero at both ends.
-                            let centered = u - 0.5
-                            let envelope = exp(-14.5 * centered * centered)
-                            let theta = u * twoPi * f.freq + t * f.speed + f.phase
-                            let yOffset = envelope * amp * f.scale * sin(theta)
-                            let pt = CGPoint(x: x, y: midY + CGFloat(yOffset))
-                            if i == 0 {
-                                path.move(to: pt)
-                            } else {
-                                path.addLine(to: pt)
-                            }
-                        }
-
-                        let glowGrad = Gradient(colors: [
-                            baseColor.opacity(0.0),
-                            baseColor.opacity(f.glowOpacity),
-                            baseColor.opacity(f.glowOpacity * 1.15),
-                            baseColor.opacity(f.glowOpacity),
-                            baseColor.opacity(0.0),
-                        ])
-                        layerCtx.stroke(
-                            path,
-                            with: .linearGradient(glowGrad, startPoint: CGPoint(x: 0, y: midY), endPoint: CGPoint(x: size.width, y: midY)),
-                            style: StrokeStyle(lineWidth: f.glowWidth, lineCap: .round, lineJoin: .round)
+                ZStack {
+                    // Subtle monochrome core aura behind the filaments.
+                    Ellipse()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    baseColor.opacity(0.12 + 0.14 * active),
+                                    baseColor.opacity(0.03),
+                                    Color.clear,
+                                ],
+                                center: .center,
+                                startRadius: 1,
+                                endRadius: min(w * 0.36, h * 0.45)
+                            )
                         )
+                        .frame(width: w * 0.72, height: h * 0.78)
+                        .blur(radius: 6)
 
-                        let coreGrad = Gradient(colors: [
-                            baseColor.opacity(0.0),
-                            baseColor.opacity(f.coreOpacity * 0.75),
-                            baseColor.opacity(f.coreOpacity),
-                            baseColor.opacity(f.coreOpacity * 0.75),
-                            baseColor.opacity(0.0),
-                        ])
-                        layerCtx.stroke(
-                            path,
-                            with: .linearGradient(coreGrad, startPoint: CGPoint(x: 0, y: midY), endPoint: CGPoint(x: size.width, y: midY)),
-                            style: StrokeStyle(lineWidth: f.coreWidth, lineCap: .round, lineJoin: .round)
+                    // Precision optical horizon thread (stays calm and sleek during pauses).
+                    Rectangle()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    baseColor.opacity(0.0),
+                                    baseColor.opacity(0.22),
+                                    baseColor.opacity(0.32),
+                                    baseColor.opacity(0.22),
+                                    baseColor.opacity(0.0),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
                         )
-                    }
+                        .frame(width: w, height: 0.75)
+
+                    // 3 Gaussian-tapered harmonic light filaments (pure native SwiftUI Shapes).
+                    Self.filamentLayer(
+                        baseColor: baseColor,
+                        phase: t * 2.6,
+                        amplitude: amp * 0.76,
+                        frequency: 1.5,
+                        coreOpacity: 0.48,
+                        glowOpacity: 0.18,
+                        coreWidth: 1.1,
+                        glowWidth: 4.5
+                    )
+                    Self.filamentLayer(
+                        baseColor: baseColor,
+                        phase: -t * 3.4 + 2.1,
+                        amplitude: amp * 0.92,
+                        frequency: 2.2,
+                        coreOpacity: 0.74,
+                        glowOpacity: 0.24,
+                        coreWidth: 1.35,
+                        glowWidth: 5.0
+                    )
+                    Self.filamentLayer(
+                        baseColor: baseColor,
+                        phase: t * 3.9 + 4.2,
+                        amplitude: amp,
+                        frequency: 1.85,
+                        coreOpacity: 0.96,
+                        glowOpacity: 0.30,
+                        coreWidth: 1.55,
+                        glowWidth: 5.5
+                    )
                 }
+                .frame(width: w, height: h)
             }
         }
         .accessibilityHidden(true)
+    }
+
+    private static func filamentLayer(
+        baseColor: Color,
+        phase: Double,
+        amplitude: CGFloat,
+        frequency: Double,
+        coreOpacity: Double,
+        glowOpacity: Double,
+        coreWidth: CGFloat,
+        glowWidth: CGFloat
+    ) -> some View {
+        let shape = VoxtHarmonicWaveShape(phase: phase, amplitude: amplitude, frequency: frequency)
+        return ZStack {
+            shape
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            baseColor.opacity(0.0),
+                            baseColor.opacity(glowOpacity),
+                            baseColor.opacity(glowOpacity * 1.15),
+                            baseColor.opacity(glowOpacity),
+                            baseColor.opacity(0.0),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    style: StrokeStyle(lineWidth: glowWidth, lineCap: .round, lineJoin: .round)
+                )
+                .blur(radius: 2.2)
+            shape
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            baseColor.opacity(0.0),
+                            baseColor.opacity(coreOpacity * 0.75),
+                            baseColor.opacity(coreOpacity),
+                            baseColor.opacity(coreOpacity * 0.75),
+                            baseColor.opacity(0.0),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    style: StrokeStyle(lineWidth: coreWidth, lineCap: .round, lineJoin: .round)
+                )
+        }
     }
 
     private final class LevelSmoother {
@@ -438,83 +490,32 @@ public struct VoxtVoiceCaptureCapsule: View {
             }
             return 0
         }()
-        let haloScaleX: CGFloat = reduceMotion ? 1.0 : 1.0 + CGFloat(liveLevel) * 0.075
-        let haloScaleY: CGFloat = reduceMotion ? 1.0 : 1.0 + CGFloat(liveLevel) * 0.14
-
-        // Always render the active capture/processing stage as a deep obsidian pearl-glass
-        // capsule with luminous silver-white Siri filaments so additive optical blending
-        // stays razor-sharp in BOTH Light and Dark Mode (never white-on-white).
-        let capsuleTop = theme.isDark ? Color(white: 0.13) : theme.colors.orbTop.color
-        let capsuleBottom = theme.isDark ? Color(white: 0.06) : theme.colors.orbBottom.color
+        // Flat, weightless monochrome capsule with a single hairline border
+        // (no heavy double-bezel or thick drop shadow) and our clean 3-filament wave.
+        let capsuleFill = theme.isDark ? Color(white: 0.08) : Color(white: 0.09)
         let capsuleForeground = Color.white
 
         Button(action: action) {
             ZStack {
-                if case .recording = mode {
-                    // Fixed-frame pearl-glass outer aura scaled purely on GPU (zero layout re-measure).
-                    Capsule()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    Color.white.opacity(theme.isDark ? 0.16 : 0.12),
-                                    theme.colors.orbHalo.color.opacity(0.04),
-                                ],
-                                center: .center,
-                                startRadius: height * 0.35,
-                                endRadius: width * 0.62
-                            )
-                        )
-                        .overlay(
-                            Capsule().strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(theme.isDark ? 0.28 : 0.65),
-                                        Color.white.opacity(0.05),
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ),
-                                lineWidth: 1
-                            )
-                        )
-                        .frame(width: width + 14, height: height + 14)
-                        .scaleEffect(x: haloScaleX, y: haloScaleY)
-                        .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.82), value: liveLevel)
-                }
-
                 Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [capsuleTop, capsuleBottom],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
+                    .fill(capsuleFill)
                     .frame(width: width, height: height)
                     .overlay(
-                        // Subtle top pearl-glass rim highlight.
                         Capsule().strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(theme.isDark ? 0.34 : 0.24),
-                                    Color.white.opacity(theme.isDark ? 0.10 : 0.08),
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: VoxtBorder.standard
+                            Color.white.opacity(theme.isDark ? 0.14 : 0.10),
+                            lineWidth: 0.75
                         )
                     )
                     .shadow(
-                        color: Color.black.opacity(theme.isDark ? 0.55 : 0.16),
-                        radius: 12,
-                        y: 5
+                        color: Color.black.opacity(theme.isDark ? 0.18 : 0.08),
+                        radius: 3,
+                        y: 1
                     )
 
                 switch mode {
                 case .recording:
                     VoxtSiriWave(level: liveLevel, foregroundColor: capsuleForeground, useAdditiveBlending: true)
-                        .frame(width: width - 18, height: height - 4)
+                        .frame(width: width - 16, height: height - 4)
                         .clipShape(Capsule())
                 case .processing(let label):
                     HStack(spacing: VoxtSpacing.sp2) {
@@ -529,7 +530,9 @@ public struct VoxtVoiceCaptureCapsule: View {
                     .padding(.horizontal, VoxtSpacing.sp3)
                 }
             }
-            .frame(width: width + 24, height: height + 22)
+            .frame(width: width, height: height)
+            .scaleEffect(x: reduceMotion ? 1.0 : 1.0 + CGFloat(liveLevel) * 0.012, y: 1.0)
+            .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.85), value: liveLevel)
             .contentShape(Capsule())
         }
         .buttonStyle(VoxtTactilePressStyle())

@@ -420,8 +420,8 @@ public struct KeyboardView: View {
 
                     VoxtVoiceCaptureCapsule(
                         mode: .recording(levels: model.levels, level: level),
-                        width: 176,
-                        height: 64,
+                        width: 184,
+                        height: 50,
                         accessibilityLabel: K("Finish")
                     ) {
                         VoxtHaptics.mediumImpact()
@@ -459,8 +459,8 @@ public struct KeyboardView: View {
 
                     VoxtVoiceCaptureCapsule(
                         mode: .processing(label: translating ? K("Translating…") : K("Transcribing…")),
-                        width: 164,
-                        height: 72,
+                        width: 172,
+                        height: 50,
                         accessibilityLabel: K("Tap to cancel")
                     ) {
                         VoxtHaptics.lightImpact()
