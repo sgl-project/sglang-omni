@@ -23,6 +23,8 @@ from sglang_omni.scheduling.stage_residency import offload_environment
 from .constants import DEFAULT_DIT_CFG_SCALE, DEFAULT_DIT_STEPS
 
 _PKG = "sglang_omni.models.minimax_music3"
+# note (Minyi Tang): one window is 12.5 MiB of device memory that stays allocated in the AR process until the DiT takes it, and the DiT takes about one a second, so 32 keeps it supplied while holding 400 MiB.
+AR_MAX_UNCONSUMED_WINDOWS = 32
 
 
 def visible_gpu_count() -> int:
@@ -72,6 +74,7 @@ def stages(*, acoustic_gpu: int) -> list[StageConfig]:
             gpu=0,
             next="dit_dav",
             stream_to=["dit_dav"],
+            max_unconsumed_stream_chunks={"dit_dav": AR_MAX_UNCONSUMED_WINDOWS},
         ),
         DitDavStageConfig(
             name="dit_dav",
@@ -169,6 +172,10 @@ class MiniMaxMusic3PipelineConfig(PipelineConfig):
         else:
             pass
         configuration = self.model_dump()
+        # note (Minyi Tang): the AR finishes a request before the DiT starts on it, so a window limit would hold the AR on windows nothing can take yet.
+        ConfigPath.parse(
+            f"stages.{ar_stage.name}.max_unconsumed_stream_chunks", type(self)
+        ).write(configuration, {})
         process = ar_stage.process or ar_stage.name
         for stage in (ar_stage, dit_stage):
             for field_name, value in (
