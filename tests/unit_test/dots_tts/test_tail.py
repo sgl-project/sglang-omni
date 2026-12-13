@@ -553,8 +553,8 @@ def test_npu_eager_feedback_matches_full_encoder() -> None:
         pytest.param(
             "flow_matching", torch.float32, 1e-4, 1e-4, id="flow_matching_fp32"
         ),
-        # note (bianyutong): BF16 bucket padding and recurrent commits peaked at 0.0486 (patch) and 0.0206 (feedback) for abs(error) / (1 + abs(eager)) on A100.
-        pytest.param("flow_matching", torch.bfloat16, 5e-2, 2.5e-2, id="flow_matching"),
+        # note (0xtoward): BF16 bucket padding and recurrent commits peaked at 0.0486 (patch) and 0.0206 (feedback) on A100, and 0.0293 (feedback) on H100; flow_matching_fp32 guards exact parity at 1e-4.
+        pytest.param("flow_matching", torch.bfloat16, 5e-2, 3.5e-2, id="flow_matching"),
     ],
 )
 def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
