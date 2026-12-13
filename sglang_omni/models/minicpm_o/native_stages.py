@@ -331,7 +331,7 @@ class SpeechHooks(BatchedSessionHooks):
         end_of_turn: bool,
         is_speech_cut: bool,
         eos: bool,
-        unit_usage: dict[str, int] | None,
+        unit_usage: dict[str, int | None] | None,
         is_partial_unit: bool = False,
     ) -> None:
         chunk, context = append.chunk, append.context

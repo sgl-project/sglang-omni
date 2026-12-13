@@ -291,6 +291,9 @@ class ThinkerAdapter(ARSessionAdapter):
             is_interrupted=self.states[session_identity].is_interrupt_pending,
             hears_user=False,
             delegates=[],
+            # note (panxyz123): The thinker reads no context for an input end, so the reply keeps the context of the unit before it.
+            context_tokens=None,
+            text_tokens=0,
         )
         return payload
 
@@ -709,9 +712,12 @@ class Reply:
     text_tokens: int = 0
     audio_tokens: int = 0
 
-    def count(self, unit_usage: dict[str, int]) -> None:
+    def count(self, unit_usage: dict[str, int | None]) -> None:
         """Add one unit's generated text and audio tokens; the input is the context the reply's latest unit read."""
-        self.input_tokens = unit_usage["context_tokens"]
+        if unit_usage["context_tokens"] is not None:
+            self.input_tokens = unit_usage["context_tokens"]
+        else:
+            pass
         self.text_tokens += unit_usage["text_tokens"]
         self.audio_tokens += unit_usage["audio_tokens"]
 
