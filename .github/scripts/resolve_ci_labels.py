@@ -3,14 +3,14 @@
 
 A stage runs with its own stage label. A model label picks its model for every
 selected stage that accepts it. When no stage that accepts it is selected, an
-ASR, TTS or Omni model label selects the stages that test its model:
-run-asr-ci covers two stages (MOSS-TD multi-speaker and SeedTTS), and a model
-label alone runs only its own. TTS runs Higgs serving stress with run-tts-ci,
-or when the Higgs label selects it. A model label never selects MPS, so Higgs
-and MOSS labels, shared by TTS and MPS, select only TTS. Every stage except
-Mac and Mac Metal also runs PR Test on H100. run-lint-only satisfies the gate
-and runs no self-hosted job. A selected stage without a model label draws its
-model at random.
+ASR, TTS or Omni model label selects the stages that test its model: run-asr-ci
+covers three stages (MOSS-TD multi-speaker, SeedTTS and realtime
+transcription), and a model label alone runs only its own. TTS runs Higgs
+serving stress with run-tts-ci, or when the Higgs label selects it. A model
+label never selects MPS, so Higgs and MOSS labels, shared by TTS and MPS,
+select only TTS. Every stage except Mac and Mac Metal also runs PR Test on
+H100. run-lint-only satisfies the gate and runs no self-hosted job. A selected
+stage without a model label draws its model at random.
 """
 
 from __future__ import annotations
@@ -74,6 +74,18 @@ CI_STAGES: tuple[CiStage, ...] = (
             "run-whisper-large-v3": "whisper",
         },
         random_presets=("ark", "fun", "qwen3", "whisper"),
+        is_selected_by_model_label=True,
+    ),
+    CiStage(
+        name="asr_realtime",
+        label=ASR_STAGE_LABEL,
+        workflow=OMNI_CI_WORKFLOW,
+        runs_pr_test=True,
+        preset_by_model_label={
+            "run-fun-asr-nano-2512": "fun",
+            "run-qwen3-asr-1.7b": "qwen3",
+        },
+        random_presets=("fun", "qwen3"),
         is_selected_by_model_label=True,
     ),
     CiStage(
