@@ -2,6 +2,16 @@
 
 All notable changes to Voxt. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Each version's section is its release notes: English first, then the same in Chinese under `### 中文`, with `####` headings below it (docs/release.md §2.1).
 
+## [Unreleased]
+
+### Fixed
+- **Voxt reads more streaming replies** (#4796): a service that starts a reply with a UTF-8 byte order mark or separates lines with a carriage return alone no longer loses the first words or the whole answer.
+
+### 中文
+
+#### 修复
+- **流式回答不再丢失开头或整段文字**（#4796）：Voxt 现在能读懂以 UTF-8 字节顺序标记开头、或只用回车换行的回复。
+
 ## [2.2.0] - 2026-12-09
 
 ### Added
