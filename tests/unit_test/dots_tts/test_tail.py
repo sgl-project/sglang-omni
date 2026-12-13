@@ -1324,8 +1324,35 @@ def test_fused_modulation_matches_eager_blocks_exactly(dtype: torch.dtype) -> No
     actual = tail.run_modulated_blocks(
         dit, x=hidden, all_mods=mods, attention=attention
     )
+    with patch.object(
+        tail, "run_modulated_blocks", wraps=tail.run_modulated_blocks
+    ) as modulated:
+        acoustic = build_tail(
+            model,
+            mode="flow_matching",
+            slots=1,
+            device=device,
+            dtype=dtype,
+            optimize=True,
+        )
+        slot = acoustic.acquire_slot()
+        acoustic.seed_fm_history(
+            slot,
+            fm_rows=torch.randn(
+                acoustic.spec.unit_len, FM_HIDDEN, device=device, dtype=dtype
+            ),
+            all_mods=acoustic.build_slot_modulations(
+                torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
+            ),
+        )
+        acoustic.initialize_slot_rng(slot, 7)
+        row = torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
+        acoustic.sample_patches(
+            [slot], fm_hidden_rows=row, guidance_scales=row.new_ones(1)
+        )
 
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert modulated.call_count == acoustic.spec.nfe
 
 
 @pytest.mark.accelerator

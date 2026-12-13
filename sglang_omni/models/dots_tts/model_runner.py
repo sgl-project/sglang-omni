@@ -27,6 +27,7 @@ from sglang_omni.models.dots_tts.request_builders import (
     DotsTTSSGLangRequestData,
 )
 from sglang_omni.models.dots_tts.tail import PinnedHostRing
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
 
@@ -421,7 +422,7 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         try:
             if launch.eos is not None:
                 self.model.flow.retire_batched_eos(launch.eos)
-            elif failed and self.device.type == "cuda":
+            elif failed and self.device.type == "cuda" and current_platform.is_cuda():
                 torch.cuda.current_stream(self.device).synchronize()
             else:
                 pass

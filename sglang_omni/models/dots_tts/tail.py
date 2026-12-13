@@ -39,11 +39,17 @@ HISTORY_TOKEN_BUDGET = 8192
 STAGING_SLOTS = 2
 
 
+@cache
+def is_cuda_platform() -> bool:
+    from sglang_omni.platforms import current_platform
+
+    return bool(current_platform.is_cuda())
+
+
 class PinnedHostRing:
     """Stage one metadata tensor per launch, including partial graph batches."""
 
     def __init__(self, capacity: int, dtype: torch.dtype, device: torch.device) -> None:
-        from sglang_omni.platforms import current_platform
         from sglang_omni.utils.cuda_staging import PinnedTransferSlot
 
         self.device = device
@@ -53,7 +59,7 @@ class PinnedHostRing:
                 PinnedTransferSlot(device, dtype, initial_capacity=capacity)
                 for _ in range(STAGING_SLOTS)
             ]
-            if device.type == "cuda" and current_platform.is_cuda()
+            if device.type == "cuda" and is_cuda_platform()
             else []
         )
         self.index = 0
@@ -137,6 +143,7 @@ def project_attention(
     if (
         cache_rows is not None
         and query.device.type == "cuda"
+        and is_cuda_platform()
         and query.is_contiguous()
         and key.is_contiguous()
         and rotary_cos is not None
@@ -1122,7 +1129,9 @@ class DotsTtsAcousticTail:
             promote = slice(capacity, capacity + unit)
         run_blocks = (
             partial(run_modulated_blocks, self.dit)
-            if cache_rows is not None and self.device.type == "cuda"
+            if cache_rows is not None
+            and self.device.type == "cuda"
+            and is_cuda_platform()
             else self.dit.run_modulated_blocks
         )
         with attention_context(self.device):

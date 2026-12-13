@@ -169,12 +169,12 @@ class DotsAudioCodec:
         ).eval()
         load_module(vocoder, root / "vocoder.safetensors")
         load_module(speaker, root / "speaker_encoder.safetensors")
-        # note (0xtoward): vocoder.remove_weight_norm() only folds the decoder.
-        fold_weight_norm(vocoder.audio_encoder)
-        fold_weight_norm(speaker)
         self.vocoder = vocoder.to(device=torch.device(device)).eval()
+        # note (0xtoward): vocoder.remove_weight_norm() only folds the decoder.
+        fold_weight_norm(self.vocoder.audio_encoder)
         adapt_audio_vae_upsampling(self.vocoder.decoder)
         self.speaker = speaker.to(device=torch.device(device)).eval()
+        fold_weight_norm(self.speaker)
         self.inference = VocoderInference(self.vocoder)
         self.patch_size = int(config.patch_size)
         self.latent_dim = int(config.latent_dim)
