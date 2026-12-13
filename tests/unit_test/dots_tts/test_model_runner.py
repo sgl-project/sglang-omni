@@ -9,6 +9,7 @@ import pytest
 import torch
 from torch import nn
 
+from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
 
 
@@ -127,8 +128,6 @@ def test_dots_prefill_batches_request_embeddings_in_scheduler_order() -> None:
     )
 
     runner.retain_prefill_input_embeds = True
-
-    from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 
     def forward(batch: SimpleNamespace) -> SimpleNamespace:
         assert batch.input_embeds is None

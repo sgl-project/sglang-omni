@@ -56,7 +56,7 @@ def test_dots_engine_uses_shared_tts_builder() -> None:
 def test_breakable_prefill_defaults_on_cuda_and_respects_overrides(
     monkeypatch: pytest.MonkeyPatch,
     is_cuda: bool,
-    deployment: dict[str, object],
+    deployment: dict[str, bool | int | str],
     expected_backend: str,
     expected_cap: int | None,
 ) -> None:
