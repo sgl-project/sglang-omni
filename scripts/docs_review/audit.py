@@ -271,17 +271,17 @@ def anchored_finding(
     impact: str,
     suggested_fix: str,
 ) -> Finding:
-    file_path, quote = citation_anchor(bundle)
+    file_path, line_number, quote = citation_anchor(bundle)
     return Finding(
         rule_id=rule_id,
         file_path=file_path,
-        line_start=1,
-        line_end=1,
+        line_start=line_number,
+        line_end=line_number,
         quote=quote,
         claim=claim,
         evidence_file_path=file_path,
-        evidence_line_start=1,
-        evidence_line_end=1,
+        evidence_line_start=line_number,
+        evidence_line_end=line_number,
         evidence_quote=quote,
         impact=impact,
         suggested_fix=suggested_fix,
@@ -290,18 +290,20 @@ def anchored_finding(
     )
 
 
-def citation_anchor(bundle: ReviewBundle) -> tuple[str, str]:
+def citation_anchor(bundle: ReviewBundle) -> tuple[str, int, str]:
     for collected in bundle.files:
         if (
             collected.file_path in bundle.reviewed_paths
+            and collected.change != "trusted_base"
             and collected.content.splitlines()
         ):
-            return collected.file_path, collected.content.splitlines()[0]
+            start = collected.excerpts[0].line_start if collected.excerpts else 1
+            return collected.file_path, start, collected.content.splitlines()[0]
         else:
             pass
     for collected in bundle.files:
         if collected.file_path == "scope.txt" and collected.content.splitlines():
-            return collected.file_path, collected.content.splitlines()[0]
+            return collected.file_path, 1, collected.content.splitlines()[0]
         else:
             pass
-    return "scope.txt", "No documentation files in scope."
+    return "scope.txt", 1, "No documentation files in scope."

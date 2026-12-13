@@ -23,6 +23,7 @@ from scripts.docs_review.collect import (
     collect_review_bundle,
     review_input_sha256,
 )
+from scripts.docs_review.context import is_documentation
 from scripts.docs_review.ledger import ReviewLedger
 from scripts.docs_review.models import (
     BundlePayload,
@@ -35,8 +36,10 @@ from scripts.docs_review.models import (
 )
 from scripts.docs_review.policy import (
     CONTRIBUTOR_CHECKLIST,
-    KNOWN_RULE_IDS,
+    DOCS_GUIDE,
+    NO_DUPLICATED_SHARED_CONTENT,
     TOOL_USE_INSTRUCTIONS,
+    cites_base_rule,
     read_prompt,
 )
 from scripts.docs_review.reporting import render_bundle
@@ -48,6 +51,10 @@ from scripts.docs_review.transport import (
 )
 
 FINDING_LIST = TypeAdapter(list[Finding])
+
+
+class BudgetExhausted(RuntimeError):
+    """Stop the review before dispatching an unaffordable model request."""
 
 
 class SystemClock:
@@ -201,34 +208,45 @@ def review_findings(
     reservation_id: str,
     reviewed_at: datetime,
 ) -> tuple[list[Finding], str, int]:
-    assert request.budget is not None
-    max_attempts = request.retry_count + 1
-    for attempt in range(1, max_attempts + 1):
+    budget = request.budget
+    assert budget is not None
+    dispatched = 0
+
+    def reserve_request() -> None:
+        nonlocal dispatched
         authorization = ledger.reserve_attempt(
             reservation_id,
-            attempt == 1,
+            dispatched == 0,
             request.pull_request_number,
-            request.budget,
+            budget,
             request.follow_up_authorized,
-            max_attempts - attempt,
+            remaining_retries,
             reviewed_at,
         )
         if not authorization.allowed:
-            return [], authorization.reason, attempt - 1
+            raise BudgetExhausted(authorization.reason)
         else:
-            pass
+            dispatched += 1
+
+    for remaining_retries in range(request.retry_count, -1, -1):
         try:
-            output = reviewer.review(bundle_text)
+            if isinstance(reviewer, OpenAICompatibleReviewer):
+                output = reviewer.review(bundle_text, before_request=reserve_request)
+            else:
+                reserve_request()
+                output = reviewer.review(bundle_text)
+        except BudgetExhausted as error:
+            return [], str(error), dispatched
         except ReviewerError:
             continue
         else:
             try:
                 findings = FINDING_LIST.validate_python(json.loads(output))
             except (json.JSONDecodeError, ValidationError):
-                return [], "model output was not a finding list", attempt
+                return [], "model output was not a finding list", dispatched
             else:
-                return findings, "", attempt
-    return [], "model request failed", max_attempts
+                return findings, "", dispatched
+    return [], "model request failed", dispatched
 
 
 def assemble_report(
@@ -241,15 +259,10 @@ def assemble_report(
     tool_calls_used: int,
     tool_files_read: list[str],
 ) -> Report:
-    combined = audit_bundle(bundle) + [
-        finding
-        for finding in model_findings
-        if bundle.pull_request_text is not None
-        or finding.rule_id != CONTRIBUTOR_CHECKLIST
-    ]
     kept, pre_existing, dropped_citations, dropped_absence = validate_findings(
-        combined, bundle
+        model_findings, bundle
     )
+    kept = audit_bundle(bundle) + kept
     check_results = interpret_checks(bundle.checks, bundle.head_commit_sha)
     coverage_limitations = [
         f"{collected.file_path}: {'missing' if collected.missing else 'truncated'}"
@@ -308,13 +321,25 @@ def validate_findings(
     pre_existing: list[Finding] = []
     dropped_citations = 0
     dropped_absence = 0
+    rules_by_path = {
+        scope.file_path: scope.rule_ids for scope in bundle.document_scopes
+    }
     for finding in findings:
-        if finding.rule_id not in KNOWN_RULE_IDS:
+        if (
+            finding.rule_id == CONTRIBUTOR_CHECKLIST
+            and bundle.pull_request_text is None
+        ):
+            continue
+        elif (
+            finding.rule_id not in rules_by_path.get(finding.file_path, [])
+            or finding.evidence_file_path == "scope.txt"
+        ):
             dropped_citations += 1
-        elif any(
-            scope.file_path == finding.file_path
-            and finding.rule_id not in scope.rule_ids
-            for scope in bundle.document_scopes
+        elif finding.rule_id == DOCS_GUIDE and not cites_base_rule(finding):
+            dropped_citations += 1
+        elif finding.rule_id == NO_DUPLICATED_SHARED_CONTENT and (
+            finding.evidence_file_path == finding.file_path
+            or not is_documentation(finding.evidence_file_path)
         ):
             dropped_citations += 1
         elif not citation_matches(
@@ -325,12 +350,13 @@ def validate_findings(
             finding.quote,
         ):
             dropped_citations += 1
-        elif finding.evidence_quote == "" or not citation_matches(
+        elif not citation_matches(
             bundle,
             finding.evidence_file_path,
             finding.evidence_line_start,
             finding.evidence_line_end,
             finding.evidence_quote,
+            trusted_base=cites_base_rule(finding),
         ):
             dropped_citations += 1
         elif finding.parameter_absence_from_text_search and parameter_defined(
@@ -351,14 +377,23 @@ def validate_findings(
 
 
 def citation_matches(
-    bundle: ReviewBundle, file_path: str, line_start: int, line_end: int, quote: str
+    bundle: ReviewBundle,
+    file_path: str,
+    line_start: int,
+    line_end: int,
+    quote: str,
+    *,
+    trusted_base: bool = False,
 ) -> bool:
-    if quote == "" or line_start < 1 or line_end < line_start:
+    if not quote.strip() or line_start < 1 or line_end < line_start:
         return False
     else:
         pass
     for collected in bundle.files:
-        if collected.file_path == file_path:
+        if (
+            collected.file_path == file_path
+            and (collected.change == "trusted_base") == trusted_base
+        ):
             if collected.excerpts:
                 for excerpt in collected.excerpts:
                     if (

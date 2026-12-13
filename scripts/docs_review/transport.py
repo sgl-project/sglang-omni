@@ -11,7 +11,7 @@ import urllib.request
 from concurrent.futures import Future
 from http.client import HTTPException
 from threading import Thread
-from typing import Literal
+from typing import Callable, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -105,7 +105,9 @@ class OpenAICompatibleReviewer:
         self.prompt_text = prompt_text
         self.toolbox = toolbox
 
-    def review(self, bundle_text: str) -> str:
+    def review(
+        self, bundle_text: str, *, before_request: Callable[[], None] | None = None
+    ) -> str:
         request = build_chat_request(bundle_text, self.settings, self.prompt_text)
         tool_rounds = self.settings.max_tool_rounds if self.toolbox is not None else 0
         deadline = (
@@ -122,6 +124,10 @@ class OpenAICompatibleReviewer:
             pass
 
         for round_index in range(tool_rounds + 1):
+            if before_request is not None:
+                before_request()
+            else:
+                pass
             try:
                 choice = self.request_choice(request, deadline)
             except urllib.error.HTTPError as error:

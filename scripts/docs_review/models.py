@@ -31,6 +31,7 @@ class CheckFreshness(Enum):
 
 
 class RuleKind(Enum):
+    REPOSITORY_GUIDANCE = "repository_guidance"
     IMPLEMENTATION_CONSISTENCY = "implementation_consistency"
     MISSING_EVIDENCE = "missing_evidence"
     DUPLICATED_CONTENT = "duplicated_content"
@@ -201,15 +202,6 @@ class Report(BaseModel):
     dropped_unsupported_absence_count: int = Field(ge=0)
     document_scopes: list[DocumentScope] = Field(default_factory=list)
     coverage_limitations: list[str] = Field(default_factory=list)
-
-
-class ReviewArtifact(BaseModel):
-    pull_request_number: int = Field(gt=0)
-    run_id: str = Field(pattern=r"^[1-9][0-9]*$")
-    run_attempt: int = Field(gt=0)
-    stale: bool
-    publishable: bool
-    report: Report
 
 
 @dataclass(frozen=True, kw_only=True)

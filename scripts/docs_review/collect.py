@@ -31,16 +31,22 @@ from scripts.docs_review.models import (
 )
 from scripts.docs_review.policy import (
     POLICY_VERSION,
+    RULE_SOURCE_PATHS,
     STYLE_GUIDE_PATH,
     classify_document,
 )
 from scripts.docs_review.reporting import render_bundle, render_collected_file
 
 MAX_COLLECTED_BYTES = 200_000
+MAX_CHANGED_CODE_PATHS = 100
 
 
 def collect_review_bundle(request: ReviewRequest) -> ReviewBundle:
     repository = request.repository.resolve()
+    use_tools = (
+        request.model_settings is not None
+        and request.model_settings.max_tool_rounds > 0
+    )
     request = replace(
         request,
         base_commit_sha=resolve_commit(repository, request.base_commit_sha),
@@ -80,8 +86,11 @@ def collect_review_bundle(request: ReviewRequest) -> ReviewBundle:
         else:
             pass
     for file_path in request.include_paths:
-        if any(collected.file_path == file_path for collected in files) or any(
-            code_path == file_path for status, code_path in changed_code_entries
+        if any(collected.file_path == file_path for collected in files) or (
+            not use_tools
+            and any(
+                code_path == file_path for status, code_path in changed_code_entries
+            )
         ):
             continue
         else:
@@ -97,18 +106,22 @@ def collect_review_bundle(request: ReviewRequest) -> ReviewBundle:
                 missing=shown is None,
             )
         )
-    style_content = git_show(repository, request.base_commit_sha, STYLE_GUIDE_PATH)
-    if style_content is None:
-        style_guide_limitation = (
-            f"{STYLE_GUIDE_PATH} was not found on the base commit. "
-            "No style standard was invented for this review."
-        )
-    else:
-        style_guide_limitation = ""
-        content, truncated = clip_content(style_content)
+    style_guide_limitation = ""
+    for rule_path in RULE_SOURCE_PATHS:
+        rule_text = git_show(repository, request.base_commit_sha, rule_path)
+        if rule_text is None and rule_path == STYLE_GUIDE_PATH:
+            style_guide_limitation = (
+                f"{STYLE_GUIDE_PATH} was not found on the base commit. "
+                "No style standard was invented for this review."
+            )
+            continue
+        elif rule_text is None:
+            continue
+        else:
+            content, truncated = clip_content(rule_text)
         files.append(
             CollectedFile(
-                file_path=STYLE_GUIDE_PATH,
+                file_path=rule_path,
                 change="trusted_base",
                 truncated=truncated,
                 content=content,
@@ -120,6 +133,13 @@ def collect_review_bundle(request: ReviewRequest) -> ReviewBundle:
         if reviewed_paths
         else "No documentation files in scope."
     )
+    if use_tools and changed_code_entries:
+        scope_body += "\nChanged code and config paths for lookup only:\n" + "\n".join(
+            f"{status} {path}"
+            for status, path in changed_code_entries[:MAX_CHANGED_CODE_PATHS]
+        )
+    else:
+        pass
     files.append(
         CollectedFile(
             file_path="scope.txt",
@@ -211,6 +231,22 @@ def collect_review_bundle(request: ReviewRequest) -> ReviewBundle:
     remaining = None
     if request.max_bundle_bytes is not None:
         remaining = request.max_bundle_bytes - len(render_bundle(bundle).encode())
+        if remaining < 0 and use_tools:
+            # The diff preserves deletions. The head text can still be read on demand.
+            for document in reviewed_files:
+                if (
+                    remaining < 0
+                    and document.change == "modified"
+                    and document.file_path in diffs
+                    and document.file_path not in RULE_SOURCE_PATHS
+                    and document.file_path not in request.include_paths
+                ):
+                    files.remove(document)
+                    remaining += len(render_collected_file(document).encode()) + 1
+                else:
+                    pass
+        else:
+            pass
         if remaining < 0:
             # Reserve each file header, then share space across the diff and head text.
             sizes = [len(render_collected_file(file).encode()) + 1 for file in files]
@@ -242,7 +278,7 @@ def collect_review_bundle(request: ReviewRequest) -> ReviewBundle:
             pass
     else:
         pass
-    if reviewed_files:
+    if not use_tools and reviewed_files:
         collect_code_context(
             repository,
             merge_base,

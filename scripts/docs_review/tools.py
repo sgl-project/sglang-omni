@@ -154,8 +154,6 @@ class GitReadOnlyToolbox:
     ) -> subprocess.CompletedProcess[str]:
         command = [
             *GIT_COMMAND_PREFIX,
-            "--no-replace-objects",
-            "--literal-pathspecs",
             "-C",
             str(self.repository),
             *arguments,
@@ -309,7 +307,7 @@ class GitReadOnlyToolbox:
             arguments.query,
             self.commit_sha,
         ]
-        if "\0" in arguments.query:
+        if any(character in arguments.query for character in "\0\r\n"):
             return "Invalid arguments for git_grep."
         elif prefix and not safe_path(prefix):
             return "Invalid path_prefix."
