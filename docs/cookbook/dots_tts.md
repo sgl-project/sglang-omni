@@ -53,9 +53,9 @@ sgl-omni serve \
   --port 8000
 ```
 
-Flow matching checkpoints require an explicit `num_steps`. The SOAR config sets `num_steps: 10` and `max_running_requests: 1`. Each request can set its own `guidance_scale`.
+Flow matching checkpoints require an explicit `num_steps`. SOAR supports continuous batching with classifier-free guidance; its config sets `num_steps: 10` and `max_running_requests: 8`. Each request can set its own `guidance_scale`.
 
-For continuous batching, set `cuda_graph_max_bs` to at least `max_running_requests` when backbone CUDA graphs are enabled. For example, to serve up to eight requests on a GPU with enough memory:
+For continuous batching, set `cuda_graph_max_bs` to at least `max_running_requests` when backbone CUDA graphs are enabled. The SOAR config sets both to 8; for example:
 
 ```bash
 sgl-omni serve \
@@ -95,7 +95,7 @@ The CUDA tail captures power-of-two batch sizes up to the slot count and include
 | `max_generate_length` | `patch_capacity` (and therefore DiT / encoder sequence length) |
 | `num_steps` | DiT KV is replicated per NFE step |
 
-On a full GPU the default `16 × 500` layout is intended. On tighter cards, lower `max_running_requests` and/or `max_generate_length` explicitly rather than hoping for automatic downsizing. A live request that needs a free slot when all are busy fails with `dots.tts acoustic tail admission failed: ran out of slots` — lower client concurrency or raise `max_running_requests` (if memory allows).
+The MeanFlow config defaults to `16 × 500`. The SOAR config defaults to `8 × 500` and its acoustic pools require 28.35 GiB on SM80+ CUDA with cached attention or 35.38 GiB on the fallback backend, plus 15% admission headroom for graphs and workspace. On tighter cards, lower `max_running_requests` and/or `max_generate_length` explicitly rather than hoping for automatic downsizing. A live request that needs a free slot when all are busy fails with `dots.tts acoustic tail admission failed: ran out of slots` — lower client concurrency or raise `max_running_requests` (if memory allows).
 
 Incremental / bucketed tail-KV allocation is not implemented yet; capacity is still the eager full-length pool.
 
