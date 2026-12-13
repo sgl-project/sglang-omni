@@ -131,6 +131,9 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	if err != nil {
 		return ProcessResult{}, err
 	}
+	if len(parts) == 0 {
+		return ProcessResult{Text: expandSnippets(text, text, list)}, nil
+	}
 	res := ProcessResult{Profile: parts[0].Profile()}
 	answers := make([]string, 0, len(parts))
 	for i, p := range parts {

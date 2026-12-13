@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -77,9 +79,20 @@ type Calls struct {
 
 // Call runs method with its JSON params and returns the JSON reply. id
 // names the call for Cancel ("" for a call that is not cancelled).
-func (c *Calls) Call(id, method string, params []byte) []byte {
+// Panics are recovered and returned as structured JSON errors so Go never
+// aborts the host iOS process across the cgo boundary.
+func (c *Calls) Call(id, method string, params []byte) (out []byte) {
 	ctx, done := c.start(id)
 	defer done()
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("voxtcore: recovered panic in %s: %v\n%s", method, rec, debug.Stack())
+			out, _ = json.Marshal(reply{Error: &Error{
+				Code:    CodeInternal,
+				Message: fmt.Sprintf("internal error: %v", rec),
+			}})
+		}
+	}()
 	var (
 		result any
 		err    error
@@ -95,7 +108,7 @@ func (c *Calls) Call(id, method string, params []byte) []byte {
 	} else {
 		r.Result = result
 	}
-	out, err := json.Marshal(r)
+	out, err = json.Marshal(r)
 	if err != nil {
 		out, _ = json.Marshal(reply{Error: &Error{Code: CodeParams, Message: err.Error()}}) // a reply of strings always marshals
 	}

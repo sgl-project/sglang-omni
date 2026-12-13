@@ -357,3 +357,24 @@ func TestCallTranscribeStreamsAliyunQwen3Realtime(t *testing.T) {
 		t.Fatalf("auth stream reply = %+v, want %s", authRes.Error, CodeConfig)
 	}
 }
+
+type panickingRoundTripper struct{}
+
+func (panickingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	panic("simulated transport panic")
+}
+
+func TestCallRecoversPanicAsStructuredInternalError(t *testing.T) {
+	c := &Calls{HTTP: &http.Client{Transport: panickingRoundTripper{}}}
+	r := call[json.RawMessage](t, c, "panic-1", MethodTestProvider, Provider{
+		Preset:  "custom",
+		BaseURL: "http://127.0.0.1:1/v1",
+		Model:   "m",
+	})
+	if r.Error == nil || r.Error.Code != CodeInternal || !strings.Contains(r.Error.Message, "simulated transport panic") {
+		t.Fatalf("panic reply = %+v, want %s error with panic message", r.Error, CodeInternal)
+	}
+	if len(c.running) != 0 {
+		t.Fatalf("%d calls still registered after panic recovery", len(c.running))
+	}
+}

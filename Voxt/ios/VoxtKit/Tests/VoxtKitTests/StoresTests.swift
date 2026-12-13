@@ -162,24 +162,24 @@ import Testing
         recorder.handleConfigurationChange(rearmRecording: { throw RecorderError.noInput }, rearmIdle: { idleRearms += 1 })
         #expect(interrupts.count == 1 && idleRearms == 1)
 
-        // After the grace window, a route change interrupts without re-arming the recording.
-        clock.now = 100.0 + MicRecorder.startupRouteChangeGrace + 0.01
+        // Later during a long recording, a route change still attempts to re-arm seamlessly.
+        clock.now = 100.0 + MicRecorder.startupRouteChangeGrace + 30.0
         recorder.handleConfigurationChange(rearmRecording: { recordingRearms += 1 }, rearmIdle: { idleRearms += 1 })
-        #expect(recordingRearms == 1 && interrupts.count == 2 && idleRearms == 1)
+        #expect(recordingRearms == 2 && interrupts.count == 1 && idleRearms == 1)
 
         // After stop(), recording state is cleared and configuration changes only re-arm idle.
         _ = recorder.stop()
         recorder.handleConfigurationChange(rearmRecording: { recordingRearms += 1 }, rearmIdle: { idleRearms += 1 })
-        #expect(idleRearms == 2 && recordingRearms == 1 && interrupts.count == 2)
+        #expect(idleRearms == 2 && recordingRearms == 2 && interrupts.count == 1)
     }
 
     @Test func configurationChangeActionBoundaries() {
         #expect(MicRecorder.configurationChangeAction(running: false, startedAt: 10, now: 10.1) == .rearmHeld)
-        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: nil, now: 10.1) == .interruptRecording)
-        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 9.9) == .interruptRecording)
+        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: nil, now: 10.1) == .rearmRecording)
+        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 9.9) == .rearmRecording)
         #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 10.0) == .rearmRecording)
         #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 11.0) == .rearmRecording)
-        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 11.01) == .interruptRecording)
+        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 55.0) == .rearmRecording)
     }
 
     @Test func remoteEngineSendsTheWAVThroughTheCore() async throws {
