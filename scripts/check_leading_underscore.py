@@ -101,7 +101,6 @@ ALLOWED_DEFS: frozenset[tuple[str, str]] = frozenset(
             "_lookup_cached_embedding",
         ),
         ("sglang_omni/models/ming_tts/sglang_model.py", "_is_layer_sparse"),
-        ("sglang_omni/models/dots_tts/tail.py", "_log_graph_counters"),
         (
             "sglang_omni/models/fishaudio_s2_pro/streaming_vocoder.py",
             "_build_stream_vocoder_chunk",
