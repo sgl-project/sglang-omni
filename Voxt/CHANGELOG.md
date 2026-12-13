@@ -2,6 +2,16 @@
 
 All notable changes to Voxt. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Each version's section is its release notes: English first, then the same in Chinese under `### 中文`, with `####` headings below it (docs/release.md §2.1).
 
+## [Unreleased]
+
+### Fixed
+- **A streamed refusal says why no answer came** (#4779): when a Chat Completions service refuses a request, Voxt now reports the refusal as it does without streaming, instead of saying the answer was empty.
+
+### 中文
+
+#### 修复
+- **流式拒答会说明没有回答的原因**（#4779）：Chat Completions 服务拒绝请求时，现在和非流式请求一样报告拒答，不再误报成空回答。
+
 ## [2.2.0] - 2026-12-09
 
 ### Added
