@@ -1249,6 +1249,66 @@ def test_performance_claim_overrides_na_only_for_comparisons(
     )
 
 
+def test_invalid_endpoint_does_not_charge_or_prevent_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository = tmp_path / "repo"
+    base = start_repository(repository)
+    write_file(repository, "docs/guide.md", "# Guide\n")
+    settings = ModelSettings(
+        model_name="reviewer",
+        endpoint_url="https://example.invalid/chat",
+        max_output_tokens=64,
+        api_key_environment_variable="TEST_REVIEW_KEY",
+    )
+    request = ReviewRequest(
+        repository=repository,
+        base_commit_sha=base,
+        head_commit_sha=commit_all(repository, "docs"),
+        pull_request_number=7,
+        pull_request_text=None,
+        model_settings=settings,
+        budget=sample_budget(),
+        ledger_path=tmp_path / "ledger.sqlite",
+        retry_count=1,
+    )
+    dispatched: list[str] = []
+
+    def respond(request: Request, timeout: int) -> BytesIO:
+        dispatched.append(request.full_url)
+        return BytesIO(b'{"choices":[{"message":{"content":"[]"}}]}')
+
+    monkeypatch.setenv("TEST_REVIEW_KEY", "fake")
+    monkeypatch.setattr("scripts.docs_review.transport.urllib.request.urlopen", respond)
+    ledger = ReviewLedger(request.ledger_path)
+    for endpoint in (
+        "https://example.invalid:bad/chat",
+        "https://example.invalid:65536/chat",
+        "https://example.invalid:0/chat",
+        "https://[broken/chat",
+        "https://example.invalid/bad path",
+        "https://example.invalid/chat\ninvalid",
+        "https:///chat",
+        "file:///chat",
+    ):
+        settings.endpoint_url = endpoint
+        report = run_review(request, None, FixedClock()).report
+        assert report.execution == "incomplete"
+        assert "endpoint" in report.incomplete_reason
+        assert report.usage_cost_cents == 0
+        assert ledger.fetch(report.review_input_sha256) is None
+    assert dispatched == []
+    assert ledger.round_count(7) == ledger.pull_request_spend_cents(7) == 0
+
+    settings.endpoint_url = "https://example.invalid:8443/chat"
+    result = run_review(request, None, FixedClock())
+    assert result.report.execution == "complete"
+    assert dispatched == [settings.endpoint_url]
+    assert ledger.round_count(7) == 1
+    assert ledger.pull_request_spend_cents(7) == result.report.usage_cost_cents == 10
+    ledger.close()
+
+
 def test_interrupted_dispatch_retains_estimated_cost(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
