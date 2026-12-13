@@ -61,6 +61,7 @@ class TurnDetectionConfig(TypedDict, total=False):
     threshold: float | None
     prefix_padding_ms: int | None
     silence_duration_ms: int | None
+    min_speech_duration_ms: Annotated[int, Field(ge=0)] | None
     eagerness: str | None
     interrupt_response: bool
 
