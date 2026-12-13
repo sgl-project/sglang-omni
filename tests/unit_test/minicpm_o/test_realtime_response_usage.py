@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """A MiniCPM-o reply reports its usage in response.done: the context its last unit read as input, and the text and audio tokens of all its units as output, stopped replies included."""
 
+import threading
 from types import SimpleNamespace
 
 import pytest
 import torch
 
 from sglang_omni.models.minicpm_o.components.tts_runtime import CODEC_CHUNK_SIZE
+from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexWindow
 from sglang_omni.models.minicpm_o.session_adapters import OutputConverter
 from sglang_omni.models.minicpm_o.talker_session import TalkerAdapter
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
+from sglang_omni.scheduling.session import SessionAppend, SessionContext
 from sglang_omni.serve.realtime.output import ResponseFinished, ResponseStarted
 from tests.unit_test.minicpm_o.test_cut_reply_status import (
     CODEC_VOCAB_SIZE,
@@ -17,6 +20,8 @@ from tests.unit_test.minicpm_o.test_cut_reply_status import (
     TALKER_MAX_REQUEST_LENGTH,
     talker_model,
 )
+from tests.unit_test.minicpm_o.test_thinker_window import IDENTITY as WINDOW_IDENTITY
+from tests.unit_test.minicpm_o.test_thinker_window import make_adapter
 from tests.unit_test.minicpm_o.test_vocoder_batch import (
     SPEAKING_TOKENS,
     open_runtime,
@@ -138,20 +143,125 @@ def test_a_reply_without_counts_leaves_usage_absent() -> None:
     assert finished_usage(events) is None
 
 
-def test_a_natural_finish_counts_the_tail_units_and_reports_a_capped_reply() -> None:
-    """finish_tail feeds silence after the input ends; what the model generates on it belongs to the open reply, also when the tail cap cuts it."""
+def run_natural_finish(*, owes_speech: bool, tail_cap_reached: bool) -> list:
+    """One speaking unit, then the empty EOS unit finish_tail ends a natural finish with, through the real stages.
+
+    The scheduler does not generate for that EOS unit: it relays ThinkerAdapter.finish_input(), and the talker either
+    drains the speech it still owes the reply or bypasses the unit.
+    """
+    thinker = make_adapter(MiniCPMODuplexWindow())
+    thinker.states[IDENTITY] = thinker.states.pop(WINDOW_IDENTITY)
+    talker = TalkerAdapter(talker_model(), max_request_length=TALKER_MAX_REQUEST_LENGTH)
+    talker.open(IDENTITY, None)
+    hooks = speech_hooks(open_runtime([]))
+    hooks.open(IDENTITY, SimpleNamespace(params={}))
     converter = OutputConverter()
-    converter(unit(" Hello", counts(100, 3, 25)))
-    converter(unit(" there", counts(110, 2, 25)))
-    converter.tail_cap_reached = True
-    events = converter(unit("", counts(120, 1, 0), eos=True))
+    request = SimpleNamespace(
+        params=dict(talker_temperature=0.8, talker_repetition_penalty=1.05)
+    )
+    events: list = []
+
+    def run_unit(chunk: TimedChunk, payload, codec_ids: list[int]) -> None:
+        if not talker.prepare_unit(IDENTITY, chunk, payload).bypass_generation:
+            request_data = talker.build(IDENTITY, chunk, payload)
+            request_data.output_ids = codec_ids
+            talker.result(IDENTITY, request_data)
+        else:
+            pass
+        emitted: list[TimedChunk] = []
+        hooks.append_batch(
+            [
+                SessionAppend(
+                    chunk=chunk,
+                    payload=payload,
+                    context=SessionContext(
+                        session_identity=IDENTITY,
+                        cancelled=threading.Event(),
+                        emit=emitted.append,
+                    ),
+                )
+            ]
+        )
+        for voice in emitted:
+            events.extend(
+                converter(
+                    OutputChunk(
+                        IDENTITY,
+                        voice.seq,
+                        chunk.seq,
+                        voice.modality,
+                        voice.t_start_ms,
+                        voice.duration_ms,
+                        voice.payload,
+                        None,
+                        eos=voice.eos,
+                        turn=voice.turn,
+                    )
+                )
+            )
+
+    # note (panxyz123): The speaking unit stands in for ThinkerAdapter.result(), which needs a scheduled SGLang request.
+    speaking = SimpleNamespace(
+        request_id="unit",
+        request=request,
+        data=dict(
+            text=" hello",
+            talker_conditions=[(2, torch.zeros(HIDDEN_SIZE), not owes_speech)],
+            is_listen=False,
+            end_of_turn=not owes_speech,
+            is_interrupted=False,
+            hears_user=False,
+            delegates=[],
+            context_tokens=100,
+            text_tokens=3,
+        ),
+    )
+    run_unit(
+        TimedChunk("audio", 0, 1000, 0, b"\x00\x00"),
+        speaking,
+        list(range(CODEC_CHUNK_SIZE)) if owes_speech else list(range(10)) + [CODEC_EOS],
+    )
+    converter.tail_cap_reached = tail_cap_reached
+    input_end = thinker.finish_input(
+        IDENTITY, SimpleNamespace(request_id="eos", request=request, data=None)
+    )
+    run_unit(
+        TimedChunk("audio", 1000, 0, 1, b"", eos=True),
+        input_end,
+        list(range(20)) + [CODEC_EOS],
+    )
+    return events
+
+
+@pytest.mark.parametrize("tail_cap_reached", [True, False])
+def test_a_natural_finish_counts_the_speech_drained_on_the_input_end(
+    tail_cap_reached: bool,
+) -> None:
+    """The input-end unit carried no counts, so the speech stage failed the session; the reply keeps its context and counts the drained speech."""
+    events = run_natural_finish(owes_speech=True, tail_cap_reached=tail_cap_reached)
     (finished,) = [event for event in events if isinstance(event, ResponseFinished)]
-    assert (finished.status, finished.reason) == ("incomplete", "max_output_tokens")
+    if tail_cap_reached:
+        assert (finished.status, finished.reason) == ("incomplete", "max_output_tokens")
+    else:
+        pass
     assert finished.usage == {
-        "input_tokens": 120,
-        "output_tokens": 56,
-        "total_tokens": 176,
-        "output_token_details": {"text_tokens": 6, "audio_tokens": 50},
+        "input_tokens": 100,
+        "output_tokens": 49,
+        "total_tokens": 149,
+        "output_token_details": {"text_tokens": 3, "audio_tokens": 46},
+    }
+
+
+def test_a_natural_finish_after_the_reply_ended_passes_the_input_end_through() -> None:
+    """The talker bypasses an input end after its turn ended; the closed reply's usage is unchanged."""
+    events = run_natural_finish(owes_speech=False, tail_cap_reached=True)
+    (finished,) = [event for event in events if isinstance(event, ResponseFinished)]
+    assert (finished.status, finished.reason) == ("completed", "stop")
+    assert finished.usage == {
+        "input_tokens": 100,
+        "output_tokens": 14,
+        "total_tokens": 114,
+        "output_token_details": {"text_tokens": 3, "audio_tokens": 11},
     }
 
 
