@@ -7185,33 +7185,60 @@ def stream_rows_sent(
     return sent
 
 
+def vocoder_decode_frames(
+    vocoder_kwargs: dict, metadata: dict, frames: int, few_streams: bool
+) -> list[int]:
+    """Generated-frame counts at which the real vocoder decodes a stream, up to ``frames``."""
+    scheduler = Qwen3TTSStreamingVocoderScheduler(
+        FakeQwen3TTSSpeechTokenizer(),
+        device="cpu",
+        suppress_bootstrap_max_streams=64 if few_streams else -1,
+        **vocoder_kwargs,
+    )
+    state = scheduler.create_stream_state("request")
+    scheduler.latch_stream_contract(
+        "request", state, {"num_quantizers": 2, **metadata}, origin="metadata"
+    )
+    decodes = []
+    while (threshold := scheduler.next_decode_threshold(state)) <= frames:
+        decodes.append(threshold)
+        state.emitted_generated_frames = threshold
+        state.decoded_chunks += 1
+        state.next_decode_generated_frames = threshold + scheduler.next_followup_stride(
+            state
+        )
+    return decodes
+
+
 @pytest.mark.parametrize(
-    ("params", "bootstrap", "one_by_one"),
+    ("vocoder_kwargs", "params", "bootstrap", "few_streams"),
     [
-        ({"stream": True}, False, 7),
-        ({"stream": True}, True, 8),
-        ({"stream": True, "initial_codec_chunk_frames": 4}, True, 11),
-        ({"stream": True, "initial_codec_chunk_frames": 0}, False, 22),
+        ({}, {}, False, True),
+        ({}, {}, True, True),
+        ({}, {}, True, False),
+        ({"suppress_bootstrap_silence": False}, {}, True, True),
+        ({"stream_chunk_ramp": [2, 4, 8]}, {}, True, True),
+        ({"stream_chunk_ramp": [4, 8]}, {}, True, False),
+        ({"initial_chunk_frames": 4}, {}, True, True),
+        ({}, {"initial_codec_chunk_frames": 4}, True, True),
+        ({}, {"initial_codec_chunk_frames": 0}, True, True),
+        ({"stream_followup_stride": 12}, {}, False, True),
     ],
 )
-def test_qwen3_tts_stream_output_batches_rows_after_the_vocoder_ramp(
-    params: dict, bootstrap: bool, one_by_one: int
+def test_qwen3_tts_stream_output_batches_rows_without_delaying_a_vocoder_decode(
+    vocoder_kwargs: dict, params: dict, bootstrap: bool, few_streams: bool
 ) -> None:
     from sglang_omni.models.qwen3_tts.request_builders import (
-        Qwen3TTSStreamCodeBatching,
         make_qwen3_tts_scheduler_adapters,
     )
+    from sglang_omni.models.qwen3_tts.stages import stream_code_batching_for
 
-    payload = make_payload(inputs="target", params=params)
+    frames = 61
+    payload = make_payload(inputs="target", params={"stream": True, **params})
     _, _, stream_output_builder = make_qwen3_tts_scheduler_adapters(
         model=None,
         wrapper=None,
-        stream_code_batching=Qwen3TTSStreamCodeBatching(
-            every_frames=8,
-            first_chunk_frames=1,
-            ramp_frames=6,
-            max_first_chunk_frames=16,
-        ),
+        stream_code_batching=stream_code_batching_for(vocoder_kwargs),
     )
     data = Qwen3TTSSGLangRequestData(
         stream_codec_output=True,
@@ -7219,14 +7246,30 @@ def test_qwen3_tts_stream_output_batches_rows_after_the_vocoder_ramp(
         stage_payload=payload,
     )
 
-    sent = stream_rows_sent(stream_output_builder, data, 45)
+    sent = stream_rows_sent(stream_output_builder, data, frames)
 
-    rest = 45 - one_by_one
-    tail = [rest % 8] if rest % 8 else []
-    assert [len(rows) for rows in sent] == [1] * one_by_one + [8] * (rest // 8) + tail
+    sent_at = set()
+    total = 0
+    for rows in sent:
+        total += len(rows)
+        sent_at.add(total)
+    metadata = dict(params)
+    if bootstrap:
+        metadata["bootstrap_silence_suppression"] = True
+    else:
+        pass
+    decodes = vocoder_decode_frames(vocoder_kwargs, metadata, frames, few_streams)
+    # Every frame count the vocoder decodes at reaches it in the step that sampled it.
+    assert set(decodes) <= sent_at
     assert [row for rows in sent for row in rows] == [
-        [frame, frame + 100] for frame in range(45)
+        [frame, frame + 100] for frame in range(frames)
     ]
+    # Past the ramp the rows go in batches, at most two sends per steady stride.
+    stride = vocoder_kwargs.get("stream_followup_stride", 8)
+    ramp_end = decodes[0] + sum(
+        vocoder_kwargs.get("stream_chunk_ramp", [1, 2, 4])[1:]
+    )
+    assert len(sent) <= ramp_end + 1 + 2 * (frames // stride) + 1
     assert data.held_stream_codes == []
 
 
@@ -7250,14 +7293,15 @@ def test_qwen3_tts_stream_output_sends_every_row_without_batching() -> None:
 @pytest.mark.parametrize(
     ("vocoder_factory", "expected"),
     [
-        ({}, (8, 1, 6, 16)),
-        ({"stream_chunk_ramp": [2, 4, 8]}, (8, 2, 12, 16)),
-        ({"stream_followup_stride": 12}, (12, 1, 6, 16)),
-        ({"initial_chunk_frames": 4}, (8, 4, 8, 16)),
+        ({}, (8, 1, 6, 16, True)),
+        ({"stream_chunk_ramp": [2, 4, 8]}, (8, 2, 12, 16, True)),
+        ({"stream_followup_stride": 12}, (12, 1, 6, 16, True)),
+        ({"initial_chunk_frames": 4}, (8, 4, 8, 16, True)),
+        ({"suppress_bootstrap_silence": False}, (8, 1, 6, 16, False)),
     ],
 )
 def test_qwen3_tts_stream_code_batching_follows_the_vocoder_schedule(
-    vocoder_factory: dict, expected: tuple[int, int, int, int]
+    vocoder_factory: dict, expected: tuple[int, int, int, int, bool]
 ) -> None:
     from sglang_omni.models.qwen3_tts.stages import stream_code_batching_for
 
@@ -7268,6 +7312,7 @@ def test_qwen3_tts_stream_code_batching_follows_the_vocoder_schedule(
         batching.first_chunk_frames,
         batching.ramp_frames,
         batching.max_first_chunk_frames,
+        batching.vocoder_suppresses_bootstrap,
     ) == expected
 
 

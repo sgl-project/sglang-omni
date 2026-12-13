@@ -114,7 +114,7 @@ def resolve_stream_chunk_schedule(
     """The streaming decode schedule from the vocoder's chunk settings: the first
     chunk, the follow-up strides before the steady one, and whether they form a
     ramp. The engine reads it too, to batch the code rows it sends a vocoder in
-    another process without holding a row the ramp is waiting for."""
+    another process without holding a row the vocoder is waiting for."""
     if stream_stride <= 0 or stream_followup_stride <= 0:
         raise ValueError("stream strides must be > 0")
     else:

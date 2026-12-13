@@ -40,6 +40,7 @@ _VOCODER_STREAM_CHUNK_SETTINGS = (
     "stream_initial_followup_stride",
     "initial_chunk_frames",
     "stream_chunk_ramp",
+    "suppress_bootstrap_silence",
 )
 # CPU has no accelerator placement id.
 _DEFAULT_STAGE_GPU: int | None = None if current_platform.is_cpu() else 0
@@ -187,7 +188,8 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             != stage_process_name(self.stage_named("tts_engine"))
         ):
             # note (Eric Li): each code row a stream sends crosses processes when the vocoder runs in its own, so the
-            # engine sends rows in the vocoder's steady stride once its first chunk and ramp have gone out.
+            # engine sends rows in the vocoder's steady stride once its first chunk and ramp have gone out. Deterministic
+            # decode takes every frame that has arrived, so batches there would move its chunk boundaries.
             vocoder_settings = resolve_stage_typed_kwargs(self.stage_named("vocoder"))
             kwargs["vocoder_stream_chunks"] = {
                 name: vocoder_settings[name]

@@ -472,6 +472,9 @@ def stream_code_batching_for(
         first_chunk_frames=schedule.initial_chunk_frames,
         ramp_frames=sum(schedule.followup_stride_ramp),
         max_first_chunk_frames=stream_stride,
+        vocoder_suppresses_bootstrap=bool(
+            vocoder_stream_chunks.get("suppress_bootstrap_silence", True)
+        ),
     )
 
 

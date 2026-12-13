@@ -2128,16 +2128,32 @@ class Qwen3TTSStreamCodeBatching:
     first_chunk_frames: int
     ramp_frames: int
     max_first_chunk_frames: int
+    vocoder_suppresses_bootstrap: bool
 
-    def one_by_one_frames(self, params: Mapping[str, object], bootstrap: bool) -> int:
+    def sends_at(
+        self, params: Mapping[str, object], bootstrap: bool, generated_frames: int
+    ) -> bool:
+        """Whether the row that brings a stream to ``generated_frames`` goes out now:
+        at every frame count where the vocoder may decode, and nowhere else."""
         first = resolve_initial_codec_chunk_frames(
             params,
             steady_chunk_frames=self.max_first_chunk_frames,
             default_frames=self.first_chunk_frames,
         )
-        # note (Eric Li): 0 asks for the steady stride from the start, and the vocoder widens a first chunk by the bootstrap frame it suppresses.
+        # note (Eric Li): 0 asks for the steady stride from the start.
+        first = first or self.max_first_chunk_frames
+        past_ramp = generated_frames - first - self.ramp_frames
+        if past_ramp <= 0 or past_ramp % self.every_frames == 0:
+            return True
+        else:
+            pass
+        # note (Eric Li): the vocoder widens a first chunk by a suppressed bootstrap frame only while it holds few
+        # streams, which the engine cannot see, so such a stream also goes out one frame later in every stride.
         return (
-            (first or self.max_first_chunk_frames) + int(bootstrap) + self.ramp_frames
+            bootstrap
+            and self.vocoder_suppresses_bootstrap
+            and first < self.max_first_chunk_frames
+            and past_ramp % self.every_frames == 1
         )
 
 
@@ -2198,12 +2214,9 @@ def make_qwen3_tts_scheduler_adapters(
         if stream_code_batching is not None:
             data.held_stream_codes.append(codes)
             data.stream_generated_frames += int(codes.shape[0])
-            past_ramp = data.stream_generated_frames - (
-                stream_code_batching.one_by_one_frames(
-                    params, data.suppress_bootstrap_silence
-                )
-            )
-            if past_ramp > 0 and past_ramp % stream_code_batching.every_frames != 0:
+            if not stream_code_batching.sends_at(
+                params, data.suppress_bootstrap_silence, data.stream_generated_frames
+            ):
                 return []
             else:
                 pass
