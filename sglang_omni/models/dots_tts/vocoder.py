@@ -14,12 +14,23 @@ from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunne
 from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.pipeline_state import build_usage
-from sglang_omni.scheduling.streaming_vocoder import StreamingVocoderBase
+from sglang_omni.scheduling.streaming_vocoder import (
+    StreamingVocoderBase,
+    vocoder_decode_stream_priority,
+)
 from sglang_omni.scheduling.vocoder_base import BatchVocoderBase
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
 LENGTH_BUCKET_FRAMES = 32
 logger = logging.getLogger(__name__)
+
+
+def record_latent_stream(latents: torch.Tensor) -> None:
+    # note (0xtoward): EOS orders the producer writes, but the allocator must also wait for the decoder's reads.
+    if latents.device.type == "cuda":
+        latents.record_stream(torch.cuda.current_stream(latents.device))
+    else:
+        pass
 
 
 class DotsTTSBatchVocoder(BatchVocoderBase[DotsTTSState, torch.Tensor]):
@@ -42,6 +53,7 @@ class DotsTTSBatchVocoder(BatchVocoderBase[DotsTTSState, torch.Tensor]):
         buckets: dict[int, list[tuple[int, torch.Tensor]]] = {}
         for index, (_state, latents) in enumerate(items):
             self.validate_latents(latents)
+            record_latent_stream(latents)
             frames = int(latents.shape[1])
             bucket = (frames + LENGTH_BUCKET_FRAMES - 1) // LENGTH_BUCKET_FRAMES
             buckets.setdefault(bucket, []).append((index, latents))
@@ -203,6 +215,13 @@ class DotsTTSStreamingVocoder(
         else:
             self.enable_incremental_audio_vae = bool(enable_incremental_audio_vae)
         self.codec = codec
+        self.decode_stream = (
+            torch.cuda.Stream(
+                device=codec.device, priority=vocoder_decode_stream_priority(torch.cuda)
+            )
+            if codec.device.type == "cuda"
+            else None
+        )
         self.optimize = bool(optimize)
         self.merge_steps = int(merge_steps) if optimize else 1
         self.stream_slots = int(stream_slots)
@@ -222,6 +241,24 @@ class DotsTTSStreamingVocoder(
             stream_source_hint="dots.tts",
             stream_input_modality="audio_latents",
         )
+
+    def start(self) -> None:
+        if self.decode_stream is None:
+            super().start()
+        else:
+            stream = self.decode_stream
+            stream.wait_stream(torch.cuda.default_stream(stream.device))
+            with torch.cuda.stream(stream):
+                logger.info(
+                    f"dots.tts AudioVAE decode stream priority={stream.priority}"
+                )
+                super().start()
+
+    def on_serving_stop(self) -> None:
+        if self.decode_stream is not None:
+            self.decode_stream.synchronize()
+        else:
+            pass
 
     def ensure_slot_pool(self) -> DotsVocoderSlotPool:
         """Allocate the slot pool at executor setup (not the first live chunk)."""
@@ -256,6 +293,7 @@ class DotsTTSStreamingVocoder(
             )
         else:
             pass
+        record_latent_stream(codes)
         return codes.to(self.codec.device)
 
     def ingest(
@@ -340,6 +378,7 @@ class DotsTTSStreamingVocoder(
             return None
         else:
             pass
+        record_latent_stream(tts_state.generated_latents)
         with self.codec.lock:
             return self.codec.inference.decode_latents(
                 tts_state.generated_latents.to(self.codec.device)
@@ -352,7 +391,13 @@ class DotsTTSStreamingVocoder(
         else:
             pass
         with self.codec.lock:
-            self.get_or_create_pool_locked().release(state.slot)
+            pool = self.get_or_create_pool_locked()
+            # note (0xtoward): Abort can run on another thread. Reset the slot before its next use on the decode stream.
+            if self.decode_stream is None:
+                pool.release(state.slot)
+            else:
+                with torch.cuda.stream(self.decode_stream):
+                    pool.release(state.slot)
         state.slot = None
 
     def select_step_participants(self) -> list[tuple[str, DotsStreamState]]:

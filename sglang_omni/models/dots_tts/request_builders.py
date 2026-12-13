@@ -183,7 +183,18 @@ def apply_latent_result(data: DotsTTSSGLangRequestData) -> StagePayload:
         raise RuntimeError("dots.tts generated no payload latent patches")
     else:
         pass
-    state.generated_latents = torch.cat(data.latent_patches, dim=1)
+    if len(data.latent_patches) == 1:
+        state.generated_latents = data.latent_patches[0]
+    else:
+        generated = torch.cat(data.latent_patches, dim=1)
+        # note (0xtoward): EOS orders the patches, but the concatenation runs after it.
+        if generated.device.type == "cuda":
+            ready = torch.cuda.Event()
+            ready.record(torch.cuda.current_stream(generated.device))
+            ready.synchronize()
+        else:
+            pass
+        state.generated_latents = generated
     state.prompt_tokens = int(data.input_ids.numel())
     state.completion_tokens = len(data.latent_patches)
     state.engine_time_s = time.perf_counter() - data.engine_start_s
