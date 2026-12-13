@@ -114,11 +114,19 @@ type Rechunk struct {
 func (r *Rechunk) Add(pcm []byte) [][]byte {
 	r.buf = append(r.buf, pcm...)
 	var out [][]byte
-	for r.Size > 0 && len(r.buf) >= r.Size {
+	off := 0
+	for r.Size > 0 && len(r.buf)-off >= r.Size {
 		f := make([]byte, r.Size)
-		copy(f, r.buf)
+		copy(f, r.buf[off:off+r.Size])
 		out = append(out, f)
-		r.buf = r.buf[r.Size:]
+		off += r.Size
+	}
+	if off == len(r.buf) {
+		// Reuse backing capacity once all buffered bytes are consumed.
+		r.buf = r.buf[:0]
+	} else if off > 0 {
+		n := copy(r.buf, r.buf[off:])
+		r.buf = r.buf[:n]
 	}
 	return out
 }

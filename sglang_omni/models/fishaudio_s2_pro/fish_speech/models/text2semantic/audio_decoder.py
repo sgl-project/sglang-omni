@@ -143,6 +143,45 @@ def npu_kvcache_attention(
     return out
 
 
+def sdpa_kvcache_attention(
+    *,
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    k: torch.Tensor | None,
+    v: torch.Tensor | None,
+    cache_position: int,
+) -> torch.Tensor:
+    """Run single-token Fast-AR attention on CPU and XPU with PyTorch's SDPA."""
+    if k is None or v is None:
+        raise ValueError("Fast-AR attention requires k and v")
+    else:
+        pass
+    if q.shape[0] != k.shape[0] or q.shape[0] != v.shape[0]:
+        raise ValueError("Fast-AR q, k, and v batch sizes must match")
+    else:
+        pass
+    if cache_position < 0:
+        raise ValueError("Fast-AR attention requires cache_position")
+    else:
+        pass
+    if q.shape[1] != 1 or k.shape[1] != 1 or v.shape[1] != 1:
+        raise ValueError("Fast-AR attention requires a single-token query/KV")
+    else:
+        pass
+
+    cache_end = cache_position + 1
+    k_cache[:, cache_position:cache_end].copy_(k)
+    v_cache[:, cache_position:cache_end].copy_(v)
+    output = F.scaled_dot_product_attention(
+        q.transpose(1, 2),
+        k_cache[:, :cache_end].transpose(1, 2),
+        v_cache[:, :cache_end].transpose(1, 2),
+        enable_gqa=True,
+    )
+    return output.transpose(1, 2)
+
+
 def fa3_kvcache_attention(
     *,
     q: torch.Tensor,
@@ -251,70 +290,6 @@ def musa_kvcache_attention(
     )
 
 
-def sdpa_kvcache_attention(
-    *,
-    q: torch.Tensor,
-    k_cache: torch.Tensor,
-    v_cache: torch.Tensor,
-    k: torch.Tensor | None,
-    v: torch.Tensor | None,
-    causal: bool,
-    cache_position: int,
-) -> torch.Tensor:
-    """Run Fast-AR attention with portable Torch SDPA on XPU."""
-    if k is None or v is None:
-        raise ValueError("SDPA Fast-AR attention requires k and v")
-    else:
-        pass
-    if q.shape[0] != k.shape[0] or q.shape[0] != v.shape[0]:
-        raise ValueError("Fast-AR q, k, and v batch sizes must match")
-    else:
-        pass
-    if cache_position < 0:
-        raise ValueError("SDPA Fast-AR attention requires cache_position")
-    else:
-        pass
-    if q.shape[1] != k.shape[1] or k.shape != v.shape:
-        raise ValueError("Fast-AR q, k, and v sequence shapes must match")
-    else:
-        pass
-
-    cache_end = cache_position + int(k.shape[1])
-    if cache_end > int(k_cache.shape[1]):
-        raise ValueError("Fast-AR attention exceeds the allocated KV cache")
-    else:
-        pass
-    k_cache[:, cache_position:cache_end].copy_(k)
-    v_cache[:, cache_position:cache_end].copy_(v)
-
-    query = q.transpose(1, 2)
-    key = k_cache[:, :cache_end].transpose(1, 2)
-    value = v_cache[:, :cache_end].transpose(1, 2)
-    if query.shape[1] % key.shape[1] != 0:
-        raise ValueError("Fast-AR query heads must be divisible by KV heads")
-    else:
-        pass
-    repeat = int(query.shape[1] // key.shape[1])
-    if repeat > 1:
-        key = key.repeat_interleave(repeat, dim=1)
-        value = value.repeat_interleave(repeat, dim=1)
-    else:
-        pass
-
-    if causal:
-        query_positions = torch.arange(
-            cache_position, cache_end, device=q.device
-        ).unsqueeze(1)
-        key_positions = torch.arange(cache_end, device=q.device).unsqueeze(0)
-        attention_mask = key_positions <= query_positions
-    else:
-        attention_mask = None
-    output = F.scaled_dot_product_attention(
-        query, key, value, attn_mask=attention_mask, dropout_p=0.0
-    )
-    return output.transpose(1, 2)
-
-
 @torch.library.custom_op(
     "mylib::flash_attn_kvcache", mutates_args=("k_cache", "v_cache")
 )
@@ -353,6 +328,15 @@ def flash_attn_kvcache_op(
             num_splits=num_splits,
             cache_position=cache_position,
         )
+    elif device_type in ("cpu", "xpu"):
+        output = sdpa_kvcache_attention(
+            q=q,
+            k_cache=k_cache,
+            v_cache=v_cache,
+            k=k,
+            v=v,
+            cache_position=cache_position,
+        )
     elif device_type == "cuda":
         output = cuda_kvcache_attention(
             q=q,
@@ -367,19 +351,9 @@ def flash_attn_kvcache_op(
             num_splits=num_splits,
             cache_position=cache_position,
         )
-    elif device_type == "xpu":
-        output = sdpa_kvcache_attention(
-            q=q,
-            k_cache=k_cache,
-            v_cache=v_cache,
-            k=k,
-            v=v,
-            causal=causal,
-            cache_position=cache_position,
-        )
     else:
         raise RuntimeError(
-            "FishAudio S2-Pro Fast-AR attention supports CUDA, NPU, MUSA and XPU, "
+            "FishAudio S2-Pro Fast-AR attention supports CUDA, NPU, MUSA, CPU and XPU, "
             f"but got device type {device_type!r}"
         )
     return output

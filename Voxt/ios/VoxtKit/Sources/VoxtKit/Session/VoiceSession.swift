@@ -2,7 +2,7 @@ import Combine
 import Foundation
 
 /// Why a session ended without a result.
-public enum SessionProblem: Equatable, Sendable {
+public enum SessionProblem: Codable, Equatable, Sendable {
     case microphoneDenied
     case microphoneBusy
     case speechNotAuthorized
@@ -46,6 +46,10 @@ public struct SessionEnvironment: Sendable {
     public var microphoneAllowed: @Sendable () async -> Bool
     /// The shortest recording that is speech.
     public var minimumSeconds: Double = 0.3
+    /// Where takes are kept until their text is delivered; nil keeps nothing.
+    public var takes: TakeStore?
+    /// How often a recording is appended to its take: at most this much is lost when the app is killed.
+    public var flushInterval: Duration = .seconds(2)
 
     public init(core: CoreService, recorder: AudioRecorder, keys: KeyStore, history: HistoryStore,
                 speech: @escaping @Sendable (AppSettings, KeyStore) -> SpeechEngine,
@@ -81,6 +85,8 @@ public struct SessionEnvironment: Sendable {
 @MainActor
 public final class VoiceSession: ObservableObject {
     @Published public private(set) var state = SessionState.idle
+    /// The take kept for the last failure or cancel, if it was written.
+    @Published public private(set) var kept: UUID?
     @Published public private(set) var level: Float = 0
     @Published public private(set) var speech = ""
     @Published public private(set) var result = ""
@@ -100,6 +106,11 @@ public final class VoiceSession: ObservableObject {
     public var onHistoryChange: (() -> Void)?
     private let env: SessionEnvironment
     private var work: Task<Void, Never>?
+    private var take: UUID?
+    private var newTake = false
+    private var written = 0
+    private var takeWritten = false
+    private var flushing: Task<Void, Never>?
     private var started = Date()
     /// Set from a tap on record until the recording runs: the microphone's
     /// prompt and opening the audio take a while.
@@ -129,6 +140,7 @@ public final class VoiceSession: ObservableObject {
     /// Starts recording, after the microphone permission.
     public func start() async {
         guard !isBusy, starting == nil else { return }
+        kept = nil
         if microphoneBusy?() == true {
             state = .failed(.microphoneBusy)
             return
@@ -167,7 +179,23 @@ public final class VoiceSession: ObservableObject {
                 return
             }
             started = Date()
+            if let takes = env.takes {
+                take = try? takes.begin(feature: feature, source: takeSource, turns: turns).id
+                newTake = take != nil
+                written = 0
+                takeWritten = take != nil
+            }
             state = .recording
+            if takeWritten {
+                let interval = env.flushInterval
+                flushing = Task { [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: interval)
+                        guard let self, !Task.isCancelled, self.state == .recording, self.takeWritten else { return }
+                        self.append(self.env.recorder.samples(from: self.written)[...])
+                    }
+                }
+            }
             if stopRequested {
                 stopRequested = false
                 stop()
@@ -198,11 +226,22 @@ public final class VoiceSession: ObservableObject {
         guard state == .recording else { return }
         recorderOwner = nil
         let recording = env.recorder.stop()
+        flushing?.cancel()
+        if take != nil { append(recording.samples[written...]) }
         level = 0
         guard recording.duration >= env.minimumSeconds else {
+            if let take { discard(take) }
+            take = nil
             state = .failed(.noSpeech)
             return
         }
+        if let take, takeWritten {
+            try? env.takes?.mark(take, .recording, feature: feature, source: takeSource, turns: turns)
+        }
+        recognize(recording)
+    }
+
+    private func recognize(_ recording: Recording) {
         let snapshot = settings()
         state = .recognizing
         work = Task { [weak self] in
@@ -213,6 +252,7 @@ public final class VoiceSession: ObservableObject {
     /// Translates the typed text, without speech.
     public func translateTyped() {
         guard !isBusy else { return }
+        kept = nil
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         reset(keepTurns: false)
         guard !text.isEmpty else {
@@ -227,18 +267,96 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
-    /// Ends the session where it is; nothing is kept.
+    /// Ends the session and keeps any undelivered recording.
     public func cancel() {
         starting = nil
         stopRequested = false
+        flushing?.cancel()
         if state == .recording {
             recorderOwner = nil
-            env.recorder.cancel()
+            if take != nil {
+                let recording = env.recorder.stop()
+                append(recording.samples[written...])
+            } else {
+                env.recorder.cancel()
+            }
         }
         work?.cancel()
         work = nil
         level = 0
+        keepTake(.cancelled)
         state = .idle
+    }
+
+    /// Runs a kept take without opening the microphone.
+    public func retry(_ id: UUID) async {
+        guard !isBusy, let takes = env.takes, takes.claim(id) else { return }
+        defer { takes.release(id) }
+        newTake = false
+        kept = nil
+        // A long take is tens of megabytes of audio: read it off the main
+        // actor so a retry does not freeze the interface while it loads.
+        let loaded: (take: Take, recording: Recording)? = await Task.detached(priority: .userInitiated) {
+            guard let saved = takes.takes().first(where: { $0.id == id }),
+                  let recording = try? takes.recording(id) else { return nil }
+            return (take: saved, recording: recording)
+        }.value
+        // The load awaited: the session may have started something else since.
+        guard !isBusy else { return }
+        guard let saved = loaded else {
+            state = .failed(.noSpeech)
+            return
+        }
+        reset(keepTurns: false)
+        take = id
+        takeWritten = true
+        written = saved.recording.samples.count
+        feature = saved.take.feature
+        source = saved.take.source
+        turns = saved.take.turns
+        started = Date().addingTimeInterval(-saved.recording.duration)
+        recognize(saved.recording)
+        await work?.value
+    }
+
+    /// Deletes a kept take.
+    @discardableResult
+    public func discard(_ id: UUID) -> Bool {
+        guard env.takes?.delete(id) == true else { return false }
+        forget(id)
+        return true
+    }
+
+    /// Stops offering a take handled elsewhere (History), without deleting it.
+    public func forget(_ id: UUID) {
+        if kept == id { kept = nil }
+    }
+
+    private var takeSource: String {
+        feature == .transcribe ? "" : source.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func append(_ samples: ArraySlice<Float>) {
+        guard let take, let takes = env.takes, takeWritten, !samples.isEmpty else { return }
+        do {
+            try takes.append(samples, to: take)
+            written += samples.count
+        } catch {
+            takeWritten = false
+        }
+    }
+
+    private func keepTake(_ status: Take.Status, problem: SessionProblem? = nil) {
+        kept = nil
+        guard let id = take, let takes = env.takes else { return }
+        take = nil
+        guard takeWritten, Double(written) / Double(Recording.sampleRate) >= env.minimumSeconds else {
+            if newTake { takes.delete(id) }
+            return
+        }
+        if (try? takes.mark(id, status, feature: feature, source: takeSource, turns: turns, problem: problem)) != nil {
+            kept = id
+        }
     }
 
     /// Forgets a Rewrite conversation.
@@ -304,12 +422,16 @@ public final class VoiceSession: ObservableObject {
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
             warningField = answer.degraded == true ? (answer.warningField ?? "") : ""
+            keep(speech: text, request: request)
+            if let take {
+                discard(take)
+                self.take = nil
+            }
             if feature == .rewrite {
                 turns.append(CoreTurn(instruction: text, source: request.text.isEmpty ? nil : request.text, title: answer.title, answer: answer.text))
                 source = ""
             }
             state = .done
-            keep(speech: text, request: request)
         } catch {
             finish(problem: Self.problem(core: error))
         }
@@ -318,14 +440,20 @@ public final class VoiceSession: ObservableObject {
     /// Ends in problem, unless the session was cancelled meanwhile.
     private func finish(problem: SessionProblem) {
         guard !Task.isCancelled else { return }
+        keepTake(.failed, problem: problem)
         state = .failed(problem)
     }
 
+    /// Records a delivered answer in the history.
     private func keep(speech text: String, request: ProcessRequest) {
         let entry = HistoryEntry(feature: feature, speech: text, source: feature == .transcribe ? "" : (request.typed == true || feature == .rewrite ? request.text : ""),
                                  result: result, title: title, warning: warning, seconds: Date().timeIntervalSince(started))
-        if (try? env.history.add(entry)) != nil { // the result is on screen even when the history cannot be written
+        do {
+            try env.history.add(entry)
             onHistoryChange?()
+        } catch {
+            // The answer is on screen, so it counts as delivered: a retry
+            // would type it twice. Only the history entry is lost.
         }
     }
 

@@ -5,6 +5,10 @@ import VoxtBridge
 /// extension's UITextDocumentProxy).
 @MainActor
 public protocol TextInput: AnyObject {
+    var documentIdentifier: UUID? { get }
+    var documentContextBeforeInput: String? { get }
+    var documentContextAfterInput: String? { get }
+    var selectedText: String? { get }
     func insertText(_ text: String)
     func deleteBackward()
 }
@@ -39,9 +43,50 @@ public final class KeyboardModel: ObservableObject {
         case listening
     }
 
+    /// What the caption under the hero shows. A warning keeps the Undo
+    /// pill beside it: an answer the app had to warn about is one the
+    /// user is likelier to take back.
+    public enum Caption: Equatable {
+        /// What releasing the button will do.
+        case choosing(DictationFeature)
+        /// The app's words, with the Undo pill when the last answer can
+        /// still be taken back.
+        case warning(String, undo: Bool)
+        /// The pill that takes back the last answer.
+        case undo
+        /// The idle hint.
+        case speak
+    }
+
+    private struct Field: Equatable {
+        let id: UUID?
+        let before: String?
+        let after: String?
+        let selected: String?
+
+        @MainActor init(_ input: TextInput) {
+            id = input.documentIdentifier
+            before = input.documentContextBeforeInput
+            after = input.documentContextAfterInput
+            selected = input.selectedText
+        }
+    }
+
+    private struct Insertion {
+        let text: String
+        let replaced: String?
+        let after: Field
+    }
+
+    private var insertion: Insertion? {
+        didSet { canUndo = insertion != nil }
+    }
+    @Published public private(set) var canUndo = false
     @Published public private(set) var status: Status = .off
     /// A warning beside the last answer typed (the app's words).
     @Published public private(set) var note = ""
+    /// The take saved for this failure, or for a cancel just now.
+    @Published public private(set) var saved: UUID?
     /// Recording for this keyboard, nil when not.
     @Published public private(set) var stage: Stage?
     /// The feature the recording is for (the view sets it as the finger slides).
@@ -56,7 +101,32 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var startedAt: Date?
 
     public var isRecording: Bool { stage != nil }
+
+    /// The caption under the hero, as the view shows it: a warning does
+    /// not hide the Undo pill.
+    public var caption: Caption {
+        if stage == .choosing { return .choosing(choice) }
+        if let alert = alertMessage { return .warning(alert, undo: canUndo) }
+        return canUndo ? .undo : .speak
+    }
+
+    /// The app's words for the caption: the failure it just reported, or
+    /// the warning that came with the last answer.
+    private var alertMessage: String? {
+        switch status {
+        case .failed(let message):
+            return message.isEmpty ? nil : message
+        case .ready:
+            return note.isEmpty ? nil : note
+        default:
+            return nil
+        }
+    }
+
     static let levelCount = 24
+    /// How long a saved take is shown after a cancel.
+    var keptNotice: TimeInterval = 4
+    private var cancelled: (command: Int, at: Date)?
 
     private let channel: DictationChannel?
     private let input: TextInput
@@ -113,12 +183,13 @@ public final class KeyboardModel: ObservableObject {
         }
     }
 
-    /// The keyboard left the screen: a recording for it is dropped.
+    /// The keyboard left the screen: cancel its recording.
     public func disappear() {
         onScreen = false
         observation = nil
         polling?.cancel()
         polling = nil
+        insertion = nil
         cancel()
     }
 
@@ -148,6 +219,9 @@ public final class KeyboardModel: ObservableObject {
             break // the app records for another keyboard
         default:
             guard let id = send(.start) else { return }
+            insertion = nil
+            saved = nil
+            cancelled = nil
             started = id
             stage = .choosing
             choice = preferredChoice
@@ -185,13 +259,32 @@ public final class KeyboardModel: ObservableObject {
         awaitingStop = send(.stop, feature: choice)
     }
 
-    /// Drops an active recording.
+    /// Cancels an active recording with its chosen feature.
     public func cancel() {
         guard stage != nil else { return }
         stage = nil
-        send(.cancel)
+        cancelled = send(.cancel, feature: choice).map { ($0, Date()) }
         show(.ready)
     }
+
+    /// Asks the app to run the saved take again.
+    public func retry() {
+        guard let take = saved else { return }
+        saved = nil
+        show(.processing(translating: false))
+        awaitingStop = send(.retry, take: take)
+    }
+
+    /// Asks the app to delete the saved take.
+    public func discardSaved() {
+        guard let take = saved else { return }
+        saved = nil
+        cancelled = nil
+        send(.discard, take: take)
+    }
+
+    /// Opens History in the app.
+    public func openHistory() { openApp(DictationChannel.historyURL) }
 
     /// Cancels an in-flight stop or processing request without ever starting a
     /// new recording or opening the app if processing already finished.
@@ -228,18 +321,63 @@ public final class KeyboardModel: ObservableObject {
     }
 
     public func type(_ text: String) {
+        insertion = nil
         input.insertText(text)
     }
 
     public func deleteBackward() {
+        insertion = nil
         input.deleteBackward()
     }
 
+    /// The host can report our own insertion as a change.
+    public func fieldChanged() {
+        if let insertion, Field(input) != insertion.after {
+            self.insertion = nil
+        }
+    }
+
+    /// Rechecks the caret because the host may not report a change.
+    /// Restores replaced text, but the keyboard cannot reselect it.
+    public func undo() {
+        guard let insertion else { return }
+        self.insertion = nil
+        let field = Field(input)
+        guard field.id == insertion.after.id, Self.answerAtCaret(readBack: field.before, answer: insertion.text),
+              field.selected?.isEmpty != false else { return }
+        for _ in 0..<insertion.text.count { input.deleteBackward() }
+        if let replaced = insertion.replaced { input.insertText(replaced) }
+    }
+
+    private func insert(_ text: String, at now: Field) {
+        input.insertText(text)
+        let post = Field(input)
+        if post.id == now.id, Self.answerAtCaret(readBack: post.before, answer: text), post.selected?.isEmpty != false {
+            insertion = Insertion(text: text, replaced: now.selected?.isEmpty == false ? now.selected : nil, after: post)
+        } else {
+            insertion = nil
+        }
+    }
+
+    /// True when the read-back puts the answer immediately before the
+    /// caret. A host often reports only the text after the last sentence
+    /// end or line break, so the read-back can be shorter than the
+    /// answer: the shorter of the two strings must be a suffix of the
+    /// longer one. A nil or empty read-back proves nothing and offers no
+    /// Undo.
+    static func answerAtCaret(readBack: String?, answer: String) -> Bool {
+        guard let readBack, !readBack.isEmpty else { return false }
+        if readBack.count >= answer.count {
+            return readBack.hasSuffix(answer)
+        }
+        return answer.hasSuffix(readBack)
+    }
+
     @discardableResult
-    private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil) -> Int? {
+    private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil, take: UUID? = nil) -> Int? {
         guard let channel else { return nil }
         let id = max(channel.command()?.id ?? 0, channel.state()?.command ?? 0) + 1
-        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature))) != nil else { return nil }
+        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take))) != nil else { return nil }
         return id
     }
 
@@ -268,6 +406,7 @@ public final class KeyboardModel: ObservableObject {
             language = preferredLanguage
         }
         guard let state = channel.state() else {
+            if saved != nil { saved = nil }
             show(.off)
             return
         }
@@ -277,12 +416,14 @@ public final class KeyboardModel: ObservableObject {
         if state.resultID > lastTyped {
             lastTyped = state.resultID
             if !state.result.isEmpty {
-                input.insertText(state.result)
+                let now = Field(input)
+                insert(state.result, at: now)
                 try? channel.acknowledge(state.resultID)
             }
             note = state.message
         }
         guard state.isAlive(at: Date()) else {
+            if saved != nil { saved = nil }
             stage = nil
             awaitingStop = nil
             show(state.phase == .off && !state.message.isEmpty ? .failed(state.message) : .off)
@@ -308,6 +449,11 @@ public final class KeyboardModel: ObservableObject {
             }
             awaitingStop = nil
         }
+        let showTake = state.phase == .failed || (state.phase == .ready && cancelled.map {
+            state.command >= $0.command && Date().timeIntervalSince($0.at) < keptNotice
+        } == true)
+        let take = showTake ? state.take : nil
+        if saved != take { saved = take }
         switch state.phase {
         case .off: show(.off)
         case .ready, .done: show(.ready)

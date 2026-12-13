@@ -202,7 +202,32 @@ public struct KeyboardView: View {
     /// Idle and press-to-choose: large centered monochrome hero orb and caption.
     private var readyStage: some View {
         VStack(spacing: 10) {
-            heroOrb
+            HStack(spacing: 18) {
+                if model.saved != nil {
+                    if case .failed = model.status {
+                        roundControl(symbol: "clock", prominent: false, label: K("History")) {
+                            Haptics.key()
+                            model.openHistory()
+                        }
+                    } else {
+                        roundControl(symbol: "trash", prominent: false, label: K("Delete")) {
+                            Haptics.key()
+                            model.discardSaved()
+                        }
+                    }
+                }
+                heroOrb
+                if model.saved != nil {
+                    if case .failed = model.status {
+                        roundControl(symbol: "arrow.clockwise", prominent: true, label: K("Retry")) {
+                            Haptics.key()
+                            model.retry()
+                        }
+                    } else {
+                        Color.clear.frame(width: 48, height: 48).accessibilityHidden(true)
+                    }
+                }
+            }
             captionArea
         }
         .padding(.horizontal, 16)
@@ -282,8 +307,9 @@ public struct KeyboardView: View {
 
     @ViewBuilder
     private var captionArea: some View {
-        if model.stage == .choosing {
-            Text(model.choice == .translate
+        switch model.caption {
+        case .choosing(let choice):
+            Text(choice == .translate
                  ? K("Release to translate · slide left to transcribe")
                  : K("Release to transcribe · slide right to translate"))
                 .font(.system(size: 12.5, weight: .medium))
@@ -291,29 +317,57 @@ public struct KeyboardView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
                 .frame(minHeight: 24)
-        } else if let alert = alertMessage {
-            HStack(spacing: 5) {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 12))
-                Text(alert)
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
+        case .warning(let alert, let undo):
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 12))
+                    Text(withSavedNotice(alert))
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(Color.orange)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule()
+                        .fill(Color.orange.opacity(scheme == .dark ? 0.16 : 0.11))
+                )
+                .frame(minHeight: 24)
+                if undo {
+                    undoPill
+                }
             }
-            .foregroundStyle(Color.orange)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(
-                Capsule()
-                    .fill(Color.orange.opacity(scheme == .dark ? 0.16 : 0.11))
-            )
-            .frame(minHeight: 24)
-        } else {
-            Text(K("Tap to speak"))
+        case .undo:
+            undoPill
+        case .speak:
+            Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Color.secondary)
                 .frame(minHeight: 24)
         }
+    }
+
+    /// The pill that takes back the last answer, alone or beside a warning.
+    private var undoPill: some View {
+        Button {
+            Haptics.key()
+            model.undo()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(K("Undo"))
+                    .font(.system(size: 12.5, weight: .medium))
+            }
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(pillTrackFill).overlay(Capsule().stroke(hairlineColor, lineWidth: 0.5)))
+            .frame(minHeight: 24)
+        }
+        .buttonStyle(.plain)
     }
 
     /// Recording hands-free: symmetric cancel, dead-center waveform pill, finish.
@@ -606,15 +660,13 @@ public struct KeyboardView: View {
         Self.localized(key, language: model.language)
     }
 
-    private var alertMessage: String? {
-        switch model.status {
-        case .failed(let message):
-            return message.isEmpty ? nil : message
-        case .ready:
-            return model.note.isEmpty ? nil : model.note
-        default:
-            return nil
+    /// A failure that kept its take says so beside the app's words: the
+    /// recording is in History, ready to retry.
+    private func withSavedNotice(_ alert: String) -> String {
+        if case .failed = model.status, model.saved != nil {
+            return alert + " " + K("Your recording is saved.")
         }
+        return alert
     }
 }
 

@@ -20,20 +20,27 @@ public struct DictationCommand: Codable, Equatable, Sendable {
         /// Stop recording and run the rest of the session for feature (the
         /// tap that finishes; the feature was chosen when the finger slid).
         case stop
-        /// Drop the recording or the answer in progress.
+        /// Cancel the recording or the answer in progress.
         case cancel
+        /// Runs the kept take again (take).
+        case retry
+        /// Deletes the kept take (take).
+        case discard
     }
 
     /// Increases with every command, so that the app handles each once.
     public var id: Int
     public var action: Action
-    /// For stop.
+    /// For stop or cancel.
     public var feature: DictationFeature?
+    /// For retry and discard.
+    public var take: UUID?
 
-    public init(id: Int, action: Action, feature: DictationFeature? = nil) {
+    public init(id: Int, action: Action, feature: DictationFeature? = nil, take: UUID? = nil) {
         self.id = id
         self.action = action
         self.feature = feature
+        self.take = take
     }
 }
 
@@ -69,9 +76,11 @@ public struct DictationState: Codable, Equatable, Sendable {
     /// The app's heartbeat: past this the session is gone (the app was
     /// closed or the system stopped it).
     public var aliveUntil: Date
+    /// The take the app kept on disk for the last failure or cancel; nil when it was not written.
+    public var take: UUID?
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
-                message: String = "", command: Int = 0, aliveUntil: Date = .distantPast) {
+                message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -80,6 +89,7 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.message = message
         self.command = command
         self.aliveUntil = aliveUntil
+        self.take = take
     }
 
     /// Whether the app is there to answer a command at now.
@@ -98,6 +108,13 @@ public final class DictationChannel: @unchecked Sendable {
     /// The app's link that turns the keyboard's session on (the keyboard
     /// opens it when no session is alive).
     public static let startURL = URL(string: "voxt://dictation")!
+    /// The keyboard's link that opens History.
+    public static let historyURL = URL(string: "voxt://history")!
+
+    /// Whether url is the keyboard's History link.
+    public static func isHistory(_ url: URL) -> Bool {
+        url.scheme == "voxt" && url.host == "history"
+    }
 
     /// Whether url is the keyboard's link.
     public static func isStart(_ url: URL) -> Bool {

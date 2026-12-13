@@ -3,28 +3,20 @@
 
 from __future__ import annotations
 
-import math
-
 import pytest
 import torch
 
-from sglang_omni import platforms
 from sglang_omni.models.fishaudio_s2_pro import engine_builder
 from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.text2semantic.audio_decoder import (
-    sdpa_kvcache_attention,
+    flash_attn_kvcache_op,
 )
-
-
-def mock_xpu_platform(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(platforms.current_platform, "is_cuda", lambda: False)
-    monkeypatch.setattr(platforms.current_platform, "is_xpu", lambda: True)
-    monkeypatch.setattr(platforms.current_platform, "device_type", "xpu", raising=False)
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 
 
 def test_s2pro_xpu_engine_defaults_skip_cuda_backend_detection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    mock_xpu_platform(monkeypatch)
+    monkeypatch.setattr(engine_builder, "current_platform", XPUOmniPlatform())
     monkeypatch.setattr(
         engine_builder,
         "get_visible_gpu_sm_version",
@@ -42,46 +34,38 @@ def test_s2pro_xpu_engine_defaults_skip_cuda_backend_detection(
     assert "attention_backend" not in overrides
 
 
-def test_fish_fast_ar_xpu_sdpa_matches_kv_cache_reference() -> None:
-    q = torch.tensor([[[[1.0, 0.0], [0.0, 1.0]]]])
-    first_k = torch.tensor([[[[1.0, 0.0]]]])
-    first_v = torch.tensor([[[[2.0, 3.0]]]])
-    second_k = torch.tensor([[[[0.0, 1.0]]]])
-    second_v = torch.tensor([[[[5.0, 7.0]]]])
-    k_cache = torch.zeros(1, 3, 1, 2)
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.xpu.is_available(), reason="XPU is required")
+@torch.inference_mode()
+def test_fish_fast_ar_xpu_kvcache_dispatch() -> None:
+    generator = torch.Generator().manual_seed(42)
+    q, k, v = [
+        torch.randn(2, 2, heads, 64, dtype=torch.bfloat16, generator=generator)
+        for heads in (8, 2, 2)
+    ]
+    k_cache = torch.zeros(2, 3, 2, 64, dtype=torch.bfloat16, device="xpu")
     v_cache = torch.zeros_like(k_cache)
-
-    first = sdpa_kvcache_attention(
-        q=q,
-        k_cache=k_cache,
-        v_cache=v_cache,
-        k=first_k,
-        v=first_v,
-        causal=True,
-        cache_position=0,
-    )
-    second = sdpa_kvcache_attention(
-        q=q,
-        k_cache=k_cache,
-        v_cache=v_cache,
-        k=second_k,
-        v=second_v,
-        causal=True,
-        cache_position=1,
-    )
-
-    expected_k = torch.cat((first_k, second_k), dim=1)
-    expected_v = torch.cat((first_v, second_v), dim=1)
-    repeated_k = expected_k.transpose(1, 2).repeat_interleave(2, dim=1)
-    repeated_v = expected_v.transpose(1, 2).repeat_interleave(2, dim=1)
-    query = q.transpose(1, 2)
-    weights = torch.softmax(
-        torch.matmul(query, repeated_k.transpose(-1, -2)) / math.sqrt(q.shape[-1]),
-        dim=-1,
-    )
-    expected_second = torch.matmul(weights, repeated_v).transpose(1, 2)
-
-    torch.testing.assert_close(first, first_v.repeat_interleave(2, dim=2))
-    torch.testing.assert_close(second, expected_second)
-    torch.testing.assert_close(k_cache[:, :2], expected_k)
-    torch.testing.assert_close(v_cache[:, :2], expected_v)
+    for position in range(2):
+        end = position + 1
+        output = flash_attn_kvcache_op(
+            q=q[:, position:end].xpu(),
+            k_cache=k_cache,
+            v_cache=v_cache,
+            k=k[:, position:end].xpu(),
+            v=v[:, position:end].xpu(),
+            causal=True,
+            cache_position=position,
+        )
+        expected = torch.nn.functional.scaled_dot_product_attention(
+            q[:, position:end].float().transpose(1, 2),
+            k[:, :end].float().transpose(1, 2),
+            v[:, :end].float().transpose(1, 2),
+            enable_gqa=True,
+        ).transpose(1, 2)
+        assert output.device.type == "xpu"
+        assert output.dtype == q.dtype
+        torch.testing.assert_close(
+            output.float().cpu(), expected, rtol=0.016, atol=0.005
+        )
+        torch.testing.assert_close(k_cache[:, :end].cpu(), k[:, :end], atol=0, rtol=0)
+        torch.testing.assert_close(v_cache[:, :end].cpu(), v[:, :end], atol=0, rtol=0)

@@ -344,6 +344,17 @@ def test_mtp_draft_fills_every_layer_parameter_from_the_checkpoint_inventory() -
     )
 
 
+def test_mtp_draft_takes_the_target_embedding_and_head_without_cuda() -> None:
+    """Taking the target's embedding and head synchronized CUDA, so the draft failed to start on any other device."""
+    draft = make_mtp_draft()
+    draft.load_weights(mtp_checkpoint_weights(MTP_CHECKPOINT_SHAPES))
+    embed = nn.Parameter(torch.ones(4, 2))
+    head = nn.Parameter(torch.zeros(4, 2))
+    draft.set_embed_and_head(embed, head)
+    assert draft.model.embed_tokens.weight is embed
+    assert draft.lm_head.weight is head
+
+
 @pytest.mark.parametrize(
     ("shapes", "message"),
     [
