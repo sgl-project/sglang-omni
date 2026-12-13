@@ -412,7 +412,7 @@ def make_fun_asr_scheduler_adapters(
         request_max_new_tokens = request_token_budget(
             params, audio_duration_s, max_new_tokens
         )
-        # note (luojiaxuan): the retained prefix is already transcribed, so a refresh
+        # note (jiaxuan030331): the retained prefix is already transcribed, so a refresh
         # only needs the rest of the context.
         if (
             streaming_prefix_token_ids

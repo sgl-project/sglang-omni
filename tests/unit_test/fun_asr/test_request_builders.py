@@ -528,7 +528,7 @@ def test_fun_asr_request_builder_rejects_prompt_overrun_of_context_length(
 def build_streaming_refresh(
     monkeypatch, params: dict[str, int]
 ) -> request_builders.FunASRRequestData:
-    # note (luojiaxuan): 3 s of audio has a 20-token default budget. 12 prompt/audio
+    # note (jiaxuan030331): 3 s of audio has a 20-token default budget. 12 prompt/audio
     # ids plus the 4 retained prefix ids leave 16 of the 32-token context.
     monkeypatch.setattr(
         transcription,
