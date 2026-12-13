@@ -23,6 +23,7 @@ from sglang_omni.models.dots_tts.compat import import_dots_tts
 from sglang_omni.models.dots_tts.tail_attention import (
     CacheRows,
     cached_block_attention,
+    rotate_cached_query_key,
     store_live_state,
     supports_cached_attention,
 )
@@ -132,7 +133,20 @@ def project_attention(
     query, key, item = qkv.permute(2, 0, 3, 1, 4)
     query = attn.q_norm(query)
     key = attn.k_norm(key)
-    if rotary_cos is not None:
+    if (
+        cache_rows is not None
+        and query.device.type == "cuda"
+        and query.is_contiguous()
+        and key.is_contiguous()
+        and rotary_cos is not None
+        and rotary_sin is not None
+        and rotary_cos.shape == rotary_sin.shape == (batch, seq_len, head_dim)
+        and rotary_cos.dtype == rotary_sin.dtype == torch.float32
+        and rotary_cos.is_contiguous()
+        and rotary_sin.is_contiguous()
+    ):
+        query, key = rotate_cached_query_key(query, key, rotary_cos, rotary_sin)
+    elif rotary_cos is not None:
         cos, sin = rotary_cos, rotary_sin
         if cos.ndim == 2:
             cos, sin = cos[None, None], sin[None, None]

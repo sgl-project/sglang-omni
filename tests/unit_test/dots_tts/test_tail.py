@@ -1239,6 +1239,65 @@ def test_triton_skips_allocated_scratch_and_masked_slots(
 
 @pytest.mark.accelerator
 @torch.no_grad()
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_cached_rotary_matches_separate_fp32_products_exactly(
+    dtype: torch.dtype,
+) -> None:
+    require_cuda()
+    device = torch.device("cuda")
+    batch, heads, tokens, width = 3, 2, 6, 16
+    if not supports_cached_attention(device, dtype, (width, width), tokens):
+        pytest.skip("Requires Ampere or newer and Triton")
+    else:
+        pass
+    with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+        torch.manual_seed(73)
+        model = TailModel().eval().to(device=device, dtype=dtype)
+        attn = tail.fuse_dit_for_inference(model).blocks[0].attn
+        hidden = torch.randn(batch, tokens, heads * width, device=device, dtype=dtype)
+        angles = torch.randn(batch, tokens, width, device=device)
+    cos, sin = angles.cos(), angles.sin()
+    starts = torch.tensor([130, 0, 23], device=device)
+    slots = torch.tensor([1, 2, 0], device=device)
+    rows = CacheRows(slots, starts, slots != 2, real_slots=2, previous_rows=3)
+    keys = torch.zeros(2, heads, 136, width, device=device, dtype=dtype)
+    qkv = attn.qkv_proj(hidden).view(batch, tokens, 3, heads, width)
+    query, key, _ = qkv.permute(2, 0, 3, 1, 4)
+    expected = []
+    for value in (attn.q_norm(query), attn.k_norm(key)):
+        left, right = value.chunk(2, dim=-1)
+        rotated = torch.cat((-right, left), dim=-1)
+        expected.append((value * cos[:, None] + rotated * sin[:, None]).to(dtype))
+
+    with (
+        patch.object(
+            tail, "cached_block_attention", wraps=cached_block_attention
+        ) as attend,
+        patch.object(
+            tail, "rotate_cached_query_key", wraps=tail.rotate_cached_query_key
+        ) as rotate,
+    ):
+        tail.project_attention(
+            attn,
+            hidden,
+            num_heads=heads,
+            head_dim=width,
+            rotary_cos=cos,
+            rotary_sin=sin,
+            kv_buffer=(keys, keys.clone()),
+            cache_rows=rows,
+        )
+
+    rotate.assert_called_once()
+    for actual, reference in zip(attend.call_args.args[:2], expected, strict=True):
+        torch.testing.assert_close(actual, reference, atol=0, rtol=0)
+    torch.testing.assert_close(
+        keys[1, :, 130:133], expected[1][0, :, :3], atol=0, rtol=0
+    )
+
+
+@pytest.mark.accelerator
+@torch.no_grad()
 @pytest.mark.parametrize("capacity, live_rows", [(8, 5), (16, 9)])
 def test_cached_cfg_replay_keeps_padding_state_untouched_past_128_patches(
     capacity: int, live_rows: int

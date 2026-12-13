@@ -46,6 +46,77 @@ def supports_cached_attention(
 
 
 @cache
+def rotary_kernel():
+    import triton
+    import triton.language as tl
+
+    @triton.jit
+    def rotate_query_key(
+        Q,
+        K,
+        Cos,
+        Sin,
+        OutQ,
+        OutK,
+        pairs,
+        heads: tl.constexpr,
+        rows: tl.constexpr,
+        width: tl.constexpr,
+        block: tl.constexpr,
+    ):
+        index = tl.program_id(0) * block + tl.arange(0, block)
+        valid = index < pairs
+        half: tl.constexpr = width // 2
+        token = index // half
+        lane = index % half
+        offset = token * width + lane
+        angle = (token // (heads * rows) * rows + token % rows) * width + lane
+        if tl.program_id(1) == 0:
+            source, target = Q, OutQ
+        else:
+            source, target = K, OutK
+        left = tl.load(source + offset, valid, 0.0).to(tl.float32)
+        right = tl.load(source + offset + half, valid, 0.0).to(tl.float32)
+        first = left * tl.load(Cos + angle, valid, 0.0) - right * tl.load(
+            Sin + angle, valid, 0.0
+        )
+        second = right * tl.load(Cos + angle + half, valid, 0.0) + left * tl.load(
+            Sin + angle + half, valid, 0.0
+        )
+        tl.store(target + offset, first, valid)
+        tl.store(target + offset + half, second, valid)
+
+    return rotate_query_key
+
+
+def rotate_cached_query_key(
+    query: torch.Tensor, key: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Rotate contiguous normalized Q and K using per-request FP32 angles."""
+    _, heads, rows, width = query.shape
+    pairs = query.numel() // 2
+    block = 256
+    output_query = torch.empty_like(query)
+    output_key = torch.empty_like(key)
+    # note (0xtoward): Eager RoPE rounds both FP32 products before adding them.
+    rotary_kernel()[((pairs + block - 1) // block, 2)](
+        query,
+        key,
+        cos,
+        sin,
+        output_query,
+        output_key,
+        pairs,
+        heads,
+        rows,
+        width,
+        block,
+        enable_fp_fusion=False,
+    )
+    return output_query, output_key
+
+
+@cache
 def attention_kernel():
     import triton
     import triton.language as tl
