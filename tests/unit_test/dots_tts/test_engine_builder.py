@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Acoustic tail setup and scheduler integration."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal, NoReturn
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -54,10 +58,11 @@ def test_single_request_compile_policy_matches_platform(
     )
     monkeypatch.setattr(
         "sglang.srt.arg_groups.model_override_base.resolved_view",
-        lambda _server_args: SimpleNamespace(max_running_requests=max_running_requests),
+        lambda server_args: SimpleNamespace(max_running_requests=max_running_requests),
     )
     monkeypatch.setattr(
-        "sglang_omni.models.dots_tts.stages.configure_optimized_kernels",
+        stages,
+        "configure_optimized_kernels",
         lambda: configured.append(True),
     )
 
@@ -96,13 +101,15 @@ def test_vocoder_decoder_precision_validation(
     monkeypatch.setattr(
         stages,
         "resolve_concrete_device",
-        lambda *_args: SimpleNamespace(type=device_type),
+        lambda device, gpu_id: SimpleNamespace(type=device_type),
     )
 
     class CodecReached(Exception):
         pass
 
-    def load_codec(model_path: str, *, device: str, decoder_dtype: torch.dtype | None):
+    def load_codec(
+        model_path: str, *, device: str, decoder_dtype: torch.dtype | None
+    ) -> NoReturn:
         assert model_path == "stub"
         assert decoder_dtype == expected_dtype
         raise CodecReached
@@ -131,7 +138,73 @@ def test_vocoder_decoder_precision_validation(
     ],
 )
 def test_dots_engine_rejects_unsupported_generation_modes(
-    overrides: dict, message: str
+    overrides: dict[str, int | bool], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
         DotsTTSEngineBuilder().adjust_overrides(overrides)
+
+
+@pytest.mark.parametrize(
+    "mode, slots, num_steps, expected_steps",
+    [
+        ("meanflow", 4, None, 4),
+        ("flow_matching", 1, 10, 10),
+        ("flow_matching", 4, 10, 10),
+    ],
+)
+def test_setup_model_configures_acoustic_tail(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    mode: Literal["meanflow", "flow_matching"],
+    slots: int,
+    num_steps: int | None,
+    expected_steps: int,
+) -> None:
+    builder = DotsTTSEngineBuilder(
+        max_running_requests=slots, num_steps=num_steps, max_audio_patches=64
+    )
+    model = SimpleNamespace(flow=Mock(mode=mode), eval=Mock())
+    worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
+    monkeypatch.setattr(
+        "sglang.srt.runtime_context.get_schedule",
+        lambda: SimpleNamespace(max_running_requests=slots),
+    )
+    monkeypatch.setattr(
+        "sglang.srt.runtime_context.get_exec",
+        lambda: SimpleNamespace(graph=SimpleNamespace(disable_cuda_graph=True)),
+    )
+    builder.setup_model(
+        model_worker=worker,
+        checkpoint_dir=str(tmp_path),
+        device="cpu",
+        gpu_id=0,
+        server_args=None,
+    )
+    model.eval.assert_called_once_with()
+    assert model.flow.optimize is (slots == 1)
+    if slots == 1:
+        assert builder.acoustic_tail is None
+        model.flow.init_batched_tail.assert_not_called()
+    else:
+        model.flow.init_batched_tail.assert_called_once_with(
+            num_slots=slots,
+            nfe=expected_steps,
+            max_audio_patches=64,
+            optimize=True,
+        )
+        builder.extra_scheduler_callbacks()["shutdown_callback"]()
+        model.flow.batched_tail.log_graph_counters.assert_called_once_with()
+
+
+def test_flow_matching_requires_explicit_num_steps(tmp_path: Path) -> None:
+    """A bare SOAR checkpoint must not inherit MeanFlow's four solver steps."""
+    model = SimpleNamespace(flow=SimpleNamespace(mode="flow_matching"))
+    worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
+    with pytest.raises(ValueError, match="num_steps.*dots_tts_soar.yaml"):
+        DotsTTSEngineBuilder().setup_model(
+            model_worker=worker,
+            checkpoint_dir=str(tmp_path),
+            device="cpu",
+            gpu_id=0,
+            server_args=None,
+        )

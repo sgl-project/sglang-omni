@@ -1,8 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Checkpoint weight routing and hidden-state forwarding."""
+
 from types import SimpleNamespace
 
 import pytest
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from torch import nn
 
 from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
@@ -83,20 +87,26 @@ def test_weight_loader_routes_every_checkpoint_namespace() -> None:
 
 
 class TransformerOnlyBackbone(nn.Module):
-    def __init__(self, hidden: torch.Tensor) -> None:
+    def __init__(self, hidden: torch.Tensor | None) -> None:
         super().__init__()
+        self.received_proxy_tensors: PPProxyTensors | None = None
         self.hidden = hidden
-        self.model_kwargs: dict | None = None
+        self.received_embeddings: torch.Tensor | None = None
 
-    def model(self, **kwargs) -> torch.Tensor:
-        self.model_kwargs = kwargs
-        return self.hidden
+    def model(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: ForwardBatch,
+        input_embeds: torch.Tensor,
+        pp_proxy_tensors: PPProxyTensors | None,
+    ) -> torch.Tensor:
+        self.received_proxy_tensors = pp_proxy_tensors
+        self.received_embeddings = input_embeds
+        return input_embeds if self.hidden is None else self.hidden
 
-    def forward(self, *args, **kwargs):
-        raise AssertionError("dots.tts must not enter the lm_head logits path")
 
-
-def forward_model(hidden: torch.Tensor) -> DotsTTSSGLangModel:
+def forward_model(hidden: torch.Tensor | None) -> DotsTTSSGLangModel:
     model = DotsTTSSGLangModel.__new__(DotsTTSSGLangModel)
     nn.Module.__init__(model)
     model.qwen2 = TransformerOnlyBackbone(hidden)
@@ -113,7 +123,9 @@ def test_forward_prefill_skips_lm_head_and_keeps_full_hidden_rows() -> None:
         extend_seq_lens=torch.tensor([4, 2]),
     )
 
+    proxy_tensors = PPProxyTensors({"hidden_states": hidden})
     output = model.forward(
+        pp_proxy_tensors=proxy_tensors,
         input_ids=torch.zeros(6, dtype=torch.long),
         positions=torch.arange(6),
         forward_batch=batch,
@@ -122,8 +134,8 @@ def test_forward_prefill_skips_lm_head_and_keeps_full_hidden_rows() -> None:
     assert isinstance(output, LogitsProcessorOutput)
     torch.testing.assert_close(output.hidden_states, hidden)
     assert output.next_token_logits.shape == (2, 1)
-    assert model.qwen2.model_kwargs is not None
-    assert model.qwen2.model_kwargs["input_embeds"] is embeds
+    assert model.qwen2.received_embeddings is embeds
+    assert model.qwen2.received_proxy_tensors is proxy_tensors
 
 
 def test_forward_decode_skips_lm_head_and_returns_per_request_rows() -> None:
@@ -148,24 +160,9 @@ def test_forward_decode_skips_lm_head_and_returns_per_request_rows() -> None:
 
 
 def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
-    class BufferBackbone(nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.config = SimpleNamespace(hidden_size=4)
-            self.weight = nn.Parameter(torch.zeros(1))
-            self.model_kwargs: dict | None = None
-
-        def model(self, **kwargs) -> torch.Tensor:
-            self.model_kwargs = kwargs
-            return kwargs["input_embeds"]
-
-        def forward(self, *args, **kwargs):
-            raise AssertionError("dots.tts must not enter the lm_head logits path")
-
-    model = DotsTTSSGLangModel.__new__(DotsTTSSGLangModel)
-    nn.Module.__init__(model)
-    model.qwen2 = BufferBackbone()
-
+    model = forward_model(None)
+    model.qwen2.config = SimpleNamespace(hidden_size=4)
+    model.qwen2.weight = nn.Parameter(torch.zeros(1))
     assert model.graph_feedback_buffer is None
     model.enable_graph_feedback(3)
     buffer = model.graph_feedback_buffer
@@ -178,7 +175,7 @@ def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
     )
     output = model.forward(torch.tensor([1, 2]), torch.tensor([0, 0]), decode_batch)
     torch.testing.assert_close(output.hidden_states, torch.full((2, 4), 8.0))
-    assert model.qwen2.model_kwargs["input_embeds"].data_ptr() == buffer.data_ptr()
+    assert model.qwen2.received_embeddings.data_ptr() == buffer.data_ptr()
 
     prefill_embeds = torch.full((1, 4), 2.0)
     prefill_batch = SimpleNamespace(
@@ -188,4 +185,4 @@ def test_graph_feedback_buffer_routes_decode_input_embeds() -> None:
     )
     output = model.forward(torch.tensor([3]), torch.tensor([0]), prefill_batch)
     torch.testing.assert_close(output.hidden_states, prefill_embeds)
-    assert model.qwen2.model_kwargs["input_embeds"] is prefill_embeds
+    assert model.qwen2.received_embeddings is prefill_embeds

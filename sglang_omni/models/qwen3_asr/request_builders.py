@@ -16,6 +16,7 @@ into those positions. So request_builder must:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import time
@@ -53,6 +54,40 @@ from .audio_lengths import (
 from .languages import resolve_language
 
 logger = logging.getLogger(__name__)
+
+# A realtime refresh re-sends its segment from the start. The encoder attends within
+# n_window_infer (800) mel-frame windows, so a completed window encodes the same alone
+# or in the whole segment; giving each its own item keyed by its mel bytes lets the
+# radix cache and the pre-LM encoder cache reuse it on the next refresh.
+_REFRESH_WINDOW_FRAMES = 800
+# The last frames' STFT reflects the segment end, so a window counts as completed only
+# once the audio runs this many frames past it.
+_REFRESH_WINDOW_MARGIN_FRAMES = 5
+
+
+def refresh_window_spans(num_frames: int) -> list[tuple[int, int]]:
+    completed = (
+        max(0, num_frames - _REFRESH_WINDOW_MARGIN_FRAMES) // _REFRESH_WINDOW_FRAMES
+    )
+    spans = [
+        (w * _REFRESH_WINDOW_FRAMES, (w + 1) * _REFRESH_WINDOW_FRAMES)
+        for w in range(completed)
+    ]
+    spans.append((completed * _REFRESH_WINDOW_FRAMES, num_frames))
+    return spans
+
+
+@dataclass(frozen=True)
+class AllEncoded:
+    futures: tuple[object, ...]
+
+    def done(self) -> bool:
+        return all(future.done() for future in self.futures)
+
+    def result(self, timeout: float | None = None) -> None:
+        for future in self.futures:
+            future.result(timeout)
+
 
 _SAMPLE_RATE = 16000
 
@@ -156,6 +191,7 @@ def make_qwen3_asr_scheduler_adapters(
     audio_encoder_service: Qwen3ASRPreLMEncoderService | None = None,
     should_wait_for_encode: Callable[[], bool] | None = None,
     greedy_only: bool = False,
+    split_refresh_windows: bool = True,
 ) -> tuple[
     Callable[
         [StagePayload], Qwen3ASRRequestData | DeferredAdmission[Qwen3ASRRequestData]
@@ -401,32 +437,74 @@ def make_qwen3_asr_scheduler_adapters(
         )
         _validate_context_budget(input_ids, request_max_new_tokens)
 
-        audio_item = MultimodalDataItem(
-            modality=Modality.AUDIO,
-            feature=features,
-            model_specific_data={
-                "feature_attention_mask": feature_attention_mask,
-                # note (luojiaxuan): the pre-LM encoder service reads these to
-                # split batched encoder output and key its embedding cache.
-                "num_audio_tokens": num_audio_tokens,
-                "audio_fingerprint": fingerprint,
-            },
+        spans = (
+            refresh_window_spans(features.shape[-1])
+            if is_streaming_refresh and split_refresh_windows and features is not None
+            else []
         )
-        # general_mm_embed_routine locates audio positions by matching each
-        # item's pad_value against input_ids. The omni scheduler does not run
-        # pad_input_ids for us, so compute the pad_value, replace the
-        # <|audio_pad|> placeholders with it, and record the placeholder span as
-        # item.offsets. SGLang treats offsets as inclusive.
-        audio_item.set_identity(audio_item_identity(fingerprint))
-        audio_start = input_ids.index(audio_pad_token_id)
-        input_ids = [
-            audio_item.pad_value if tok == audio_pad_token_id else tok
-            for tok in input_ids
-        ]
-        audio_item.offsets = [(audio_start, audio_start + num_audio_tokens - 1)]
+        if len(spans) > 1:
+            # The windows' 32-byte identities isolate them in the radix tree, so the
+            # whole-segment extra_key would only stop the next refresh from reusing them.
+            audio_start = input_ids.index(audio_pad_token_id)
+            window_ids = input_ids[:audio_start]
+            audio_items = []
+            for begin, end in spans:
+                window = features[:, :, begin:end].contiguous()
+                window_tokens = int(qwen3_asr_num_audio_tokens(end - begin))
+                digest = hashlib.blake2b(window.numpy().tobytes(), digest_size=32)
+                item = MultimodalDataItem(
+                    modality=Modality.AUDIO,
+                    feature=window,
+                    model_specific_data={
+                        "feature_attention_mask": torch.ones(
+                            (1, end - begin), dtype=feature_attention_mask.dtype
+                        ),
+                        "num_audio_tokens": window_tokens,
+                        "audio_fingerprint": f"window:{digest.hexdigest()}",
+                    },
+                )
+                item.set_identity(digest.digest())
+                item.offsets = [(len(window_ids), len(window_ids) + window_tokens - 1)]
+                window_ids.extend(item.padding_sequence(window_tokens))
+                audio_items.append(item)
+            if len(window_ids) - audio_start != num_audio_tokens:
+                raise RuntimeError(
+                    f"Qwen3-ASR refresh windows hold {len(window_ids) - audio_start} "
+                    f"audio tokens, expected {num_audio_tokens}"
+                )
+            else:
+                pass
+            input_ids = window_ids + input_ids[audio_start + num_audio_tokens :]
+            extra_key = None
+        else:
+            audio_item = MultimodalDataItem(
+                modality=Modality.AUDIO,
+                feature=features,
+                model_specific_data={
+                    "feature_attention_mask": feature_attention_mask,
+                    # note (luojiaxuan): the pre-LM encoder service reads these to
+                    # split batched encoder output and key its embedding cache.
+                    "num_audio_tokens": num_audio_tokens,
+                    "audio_fingerprint": fingerprint,
+                },
+            )
+            # general_mm_embed_routine locates audio positions by matching each
+            # item's pad_value against input_ids. The omni scheduler does not run
+            # pad_input_ids for us, so compute the pad_value, replace the
+            # <|audio_pad|> placeholders with it, and record the placeholder span as
+            # item.offsets. SGLang treats offsets as inclusive.
+            audio_item.set_identity(audio_item_identity(fingerprint))
+            audio_start = input_ids.index(audio_pad_token_id)
+            input_ids = [
+                audio_item.pad_value if tok == audio_pad_token_id else tok
+                for tok in input_ids
+            ]
+            audio_item.offsets = [(audio_start, audio_start + num_audio_tokens - 1)]
+            audio_items = [audio_item]
+            extra_key = fingerprint
 
         mm_inputs = MultimodalInputs(
-            mm_items=[audio_item],
+            mm_items=audio_items,
             num_image_tokens=num_audio_tokens,
         )
         mm_inputs.audio_token_id = audio_pad_token_id
@@ -456,7 +534,7 @@ def make_qwen3_asr_scheduler_adapters(
         sampling_params.normalize(tokenizer=None)
 
         if audio_encoder_service is not None and cached_embedding is not None:
-            audio_encoder_service.attach_embedding(audio_item, cached_embedding)
+            audio_encoder_service.attach_embedding(audio_items[0], cached_embedding)
         else:
             pass
 
@@ -466,7 +544,7 @@ def make_qwen3_asr_scheduler_adapters(
             origin_input_ids=input_ids,
             sampling_params=sampling_params,
             vocab_size=vocab_size,
-            extra_key=fingerprint,
+            extra_key=extra_key,
         )
         req.multimodal_inputs = mm_inputs
         req._codec_suppress_tokens = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -494,13 +572,22 @@ def make_qwen3_asr_scheduler_adapters(
         # and failed counting; otherwise return deferred admission so
         # other builds can overlap encode.
         if should_wait_for_encode is not None and should_wait_for_encode():
-            audio_encoder_service.encode_item(audio_item)
+            for item in audio_items:
+                audio_encoder_service.encode_item(item)
             return req_data
         else:
             pass
         return DeferredAdmission(
             value=req_data,
-            ready=audio_encoder_service.submit_item(audio_item),
+            ready=(
+                audio_encoder_service.submit_item(audio_items[0])
+                if len(audio_items) == 1
+                else AllEncoded(
+                    tuple(
+                        audio_encoder_service.submit_item(item) for item in audio_items
+                    )
+                )
+            ),
         )
 
     def result_adapter(data: Qwen3ASRRequestData) -> StagePayload:

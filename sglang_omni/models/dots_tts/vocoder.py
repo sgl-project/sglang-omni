@@ -18,7 +18,7 @@ from sglang_omni.scheduling.streaming_vocoder import StreamingVocoderBase
 from sglang_omni.scheduling.vocoder_base import BatchVocoderBase
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
-_LENGTH_BUCKET_FRAMES = 32
+LENGTH_BUCKET_FRAMES = 32
 logger = logging.getLogger(__name__)
 
 
@@ -43,16 +43,13 @@ class DotsTTSBatchVocoder(BatchVocoderBase[DotsTTSState, torch.Tensor]):
         for index, (_state, latents) in enumerate(items):
             self.validate_latents(latents)
             frames = int(latents.shape[1])
-            bucket = (frames + _LENGTH_BUCKET_FRAMES - 1) // _LENGTH_BUCKET_FRAMES
+            bucket = (frames + LENGTH_BUCKET_FRAMES - 1) // LENGTH_BUCKET_FRAMES
             buckets.setdefault(bucket, []).append((index, latents))
 
         bucket_sizes = [len(bucket_items) for bucket_items in buckets.values()]
         if not self.logged_batch and max(bucket_sizes, default=0) > 1:
             logger.info(
-                "dots.tts AudioVAE batched decode is active: requests=%d "
-                "bucket_sizes=%s",
-                len(items),
-                bucket_sizes,
+                f"dots.tts AudioVAE batched decode is active: requests={len(items)} bucket_sizes={bucket_sizes}"
             )
             self.logged_batch = True
         else:
@@ -276,10 +273,7 @@ class DotsTTSStreamingVocoder(
     def decode_delta(
         self, request_id: str, state: DotsStreamState, *, is_final: bool
     ) -> torch.Tensor | None:
-        """Stream-done drain: pending -> slot step, flush, release.
-
-        Steady chunks are emitted by the coalesced run_step pump.
-        """
+        """Drain pending patches, emit the decoder tail, and release the slot."""
         del request_id
         if not is_final:
             return None
