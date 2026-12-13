@@ -137,7 +137,48 @@
         "enhance": true,
         "cleanup": true,
         "structure": false,
-        "while_speaking": true
+        "when": {
+          "value": "Fastest: clean up at each pause",
+          "options": [
+            {
+              "label": "Fastest: clean up at each pause",
+              "value": "ahead",
+              "custom": false,
+              "note": "The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests.",
+              "short": "Fastest",
+              "effects": [
+                "After you stop: well under a second, however long you spoke.",
+                "Up to 20 requests a recording.",
+                "Past 45 s: about 12 times the input tokens, and some models leave more fillers in."
+              ]
+            },
+            {
+              "label": "Balanced: clean up finished sentences",
+              "value": "turns",
+              "custom": false,
+              "note": "Sends each sentence once you finish it. Fewer requests; the result comes a little later.",
+              "short": "Balanced",
+              "effects": [
+                "After you stop: about a second, however long you spoke.",
+                "Clean-up within 2 points of Fewest requests in the evaluation.",
+                "One request per block of sentences."
+              ]
+            },
+            {
+              "label": "Fewest requests: clean up once you stop",
+              "value": "stop",
+              "custom": false,
+              "note": "Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up.",
+              "short": "Fewest requests",
+              "effects": [
+                "One request: the fewest tokens.",
+                "The wait grows with the recording: about 7 s for 5 minutes, 50 s for 40 minutes, on a fast remote model.",
+                "The model reads the whole text at once and catches every correction: the best clean-up in the evaluation."
+              ]
+            }
+          ],
+          "disabled": false
+        }
       },
       "asr_status": {
         "key": "rw-asr-model",
@@ -156,6 +197,7 @@
     "prompt": {
       "target_warning": false,
       "cleanup": true,
+      "polish_instruction": true,
       "card": {
         "show": true,
         "size": 0

@@ -9,13 +9,16 @@ from copy import copy
 from typing import TYPE_CHECKING, Iterable, Literal, Optional, Sequence, Tuple
 
 import torch
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import (
     LogitsMetadata,
     LogitsProcessor,
     LogitsProcessorOutput,
+    should_apply_lm_head_quant_method,
 )
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.utils import PPMissingLayer, get_layer_id
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import (
     ParallelLMHead,
     VocabParallelEmbedding,
@@ -28,7 +31,7 @@ from sglang.srt.model_executor.forward_batch_info import (
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen3 import Qwen3Attention, Qwen3Model
 from sglang.srt.runtime_context import get_parallel, get_schedule
-from sglang.srt.utils import add_prefix
+from sglang.srt.utils.device import is_gfx1250_supported, is_hip, use_intel_amx_backend
 from transformers import PretrainedConfig, Qwen3Config
 
 from sglang_omni.models.moss_tts.channel_embedding import ChannelEmbeddingTables
@@ -114,7 +117,7 @@ class MossNPUAttention(Qwen3Attention):
         hidden_states: torch.Tensor,
         forward_batch: ForwardBatch,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        return self.forward_prepare_native(positions, hidden_states)
+        return self.forward_prepare_native(positions, hidden_states, forward_batch)
 
 
 def as_qwen3_config(
@@ -524,13 +527,9 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
     def audio_heads_use_plain_lm_head(self) -> bool:
         # Note (Jiaxin Deng): mirror of the pinned _compute_lm_head branch
         # order; the fused GEMM reproduces only its final plain-matmul arm.
-        try:
-            from sglang.srt.layers.logits_processor import (
-                should_apply_lm_head_quant_method,
-            )
-            from sglang.srt.utils.common import use_intel_amx_backend
-        except ImportError:
-            return False
+        uses_aiter_lm_head = (
+            is_hip() and envs.SGLANG_USE_AITER.get() and is_gfx1250_supported()
+        )
         for head in self.lm_heads[1:]:
             if hasattr(head, "set_lora") and hasattr(head, "apply_lora"):
                 return False
@@ -546,8 +545,16 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
                 return False
             else:
                 pass
+            if uses_aiter_lm_head and head.weight.dtype == torch.bfloat16:
+                return False
+            else:
+                pass
         for processor in self.logits_processors[1:]:
             if getattr(processor, "use_fp32_lm_head", False):
+                return False
+            else:
+                pass
+            if processor.use_fp32_lm_head_output:
                 return False
             else:
                 pass
@@ -833,10 +840,18 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
         text_logits: torch.Tensor,
         audio_logits: torch.Tensor,
         batch: DelayGraphBatch,
+        *,
+        text_rows: torch.Tensor | None = None,
     ) -> DelaySamplingOutput:
-        """Run one fixed-shape full-text-vocabulary sampling/FSM step."""
+        """Run one fixed-shape full-text-vocabulary sampling/FSM step.
 
-        return self.mixed_graph_sampler(text_logits, audio_logits, batch)
+        ``text_rows`` restricts the text draw to the rows that can still choose
+        a free token at this step; omitting it draws every row.
+        """
+
+        return self.mixed_graph_sampler(
+            text_logits, audio_logits, batch, text_rows=text_rows
+        )
 
     @torch.no_grad()
     def init_sampling_graphs(
@@ -915,8 +930,14 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
         text_logits: torch.Tensor,
         audio_logits: torch.Tensor,
         batch: DelayGraphBatch,
+        *,
+        text_rows: torch.Tensor | None = None,
     ) -> DelaySamplingOutput:
-        """Replay one full-text-vocabulary sampling/FSM CUDA graph."""
+        """Replay one full-text-vocabulary sampling/FSM CUDA graph.
+
+        ``text_rows`` selects a captured compacted text-draw graph when one
+        covers the live row count; otherwise the full-width graph runs.
+        """
 
         runner = self.mixed_sampling_graph_runner
         if runner is None:
@@ -925,7 +946,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
             )
         else:
             pass
-        return runner.replay(text_logits, audio_logits, batch)
+        return runner.replay(text_logits, audio_logits, batch, text_rows=text_rows)
 
     @torch.no_grad()
     def sample_delay_graphed(

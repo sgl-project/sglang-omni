@@ -172,7 +172,7 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 	e.SentMS = asr.Duration(upload, asr.SampleRate).Milliseconds()
 	r.asrLimit = cfg.asrLimit(asr.Duration(pcm, asr.SampleRate))
 	actx, acancel := context.WithTimeout(r.ctx, r.asrLimit)
-	res, err := ft.Transcribe(actx, asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20})
+	res, err := ft.Transcribe(actx, asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20, KeepSilence: r.settings.Audio.VAD.Off})
 	if err != nil && actx.Err() != nil {
 		err = r.ctxErr(actx)
 	}
@@ -208,7 +208,7 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 	var llmErr error
 	if e.Kind == store.KindTranscribe {
 		e.Result, _, llmErr = r.cleanUp(text, nil)
-		if r.useFallback(llmErr) && r.swapFallback(llmErr) {
+		for r.useFallback(llmErr) && r.swapFallback(llmErr) {
 			e.Result, _, llmErr = r.cleanUp(text, nil)
 		}
 		e.Result = r.expandSnippets(text, e.Result)
@@ -221,6 +221,9 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 		}
 	} else {
 		var ans compose.Answer
+		if e.Kind == store.KindRewrite {
+			text = r.polishInstruction(text) // as the first run did
+		}
 		ans, _, _, llmErr = r.askOrFallback(r.writeInput(text, e.SourceText)) // nothing is pasted: a cut-off answer only updates the entry
 		e.Result, e.Title = strings.TrimSpace(ans.Content), ans.Title
 		if llmErr == nil && e.Result == "" {

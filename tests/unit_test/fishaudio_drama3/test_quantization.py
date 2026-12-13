@@ -12,7 +12,10 @@ from sglang.srt.layers.linear import LinearBase
 from sglang.srt.layers.moe.fused_moe_triton import FusedMoE
 from sglang.srt.layers.moe.moe_runner.triton_utils import fused_moe_triton_config
 from sglang.srt.layers.quantization.fp8 import Fp8MoEMethod
-from sglang.srt.layers.quantization.gptq.gptq import GPTQMarlinLinearMethod
+from sglang.srt.layers.quantization.gptq.gptq import (
+    GPTQMarlinLinearMethod,
+    GPTQMarlinMoEMethod,
+)
 from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
 
 from sglang_omni.models.fishaudio_drama3 import moe_configs
@@ -20,7 +23,6 @@ from sglang_omni.models.fishaudio_drama3.quantization import (
     EXPERT_WEIGHT_BLOCK_SIZE,
     ExpertDenseInt4Config,
     ExpertFp8Config,
-    ExpertMarlinMoEMethod,
 )
 
 CHECKPOINT_QUANTIZATION = {
@@ -129,7 +131,7 @@ def test_int4_quantizes_experts_and_the_listed_dense_linears() -> None:
     expert_method = config.get_quant_method(ExpertLayer(), "model.layers.0.mlp.experts")
     other_method = config.get_quant_method(torch.nn.Module(), "model.embed_tokens")
 
-    assert isinstance(expert_method, ExpertMarlinMoEMethod)
+    assert isinstance(expert_method, GPTQMarlinMoEMethod)
     assert expert_method.quant_config.weight_bits == 4
     assert expert_method.quant_config.group_size == 128
     assert expert_method.quant_config.is_sym is True

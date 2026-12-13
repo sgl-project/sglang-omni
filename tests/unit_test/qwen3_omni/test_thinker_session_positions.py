@@ -273,7 +273,9 @@ def test_a_draft_verifies_a_session_turn_at_integer_positions(
     _, delta = one_shot(request.origin_input_ids, [4000], 1)
     prompt_length = len(request.origin_input_ids)
     verify_positions = torch.arange(prompt_length, prompt_length + 4)
-    forward_batch = SimpleNamespace(seq_lens=torch.tensor([prompt_length]))
+    forward_batch = SimpleNamespace(
+        seq_lens=torch.tensor([prompt_length]), ragged_verify_layout=None
+    )
 
     ForwardBatch.compute_spec_mrope_positions(
         forward_batch,

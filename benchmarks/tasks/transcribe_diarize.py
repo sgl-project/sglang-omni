@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import importlib
+import json
+import mimetypes
 import re
 import shutil
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, TypedDict
 
-from benchmarks.benchmarker.data import RequestResult
+import aiohttp
+import soundfile
+
+from benchmarks.benchmarker.data import RequestResult, is_capacity_rejection
+from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig, SendFn
 from benchmarks.metrics.performance import compute_speed_metrics
 from benchmarks.metrics.transcribe_diarize_metrics import (
     DiarizationRow,
@@ -20,6 +28,12 @@ from benchmarks.metrics.transcribe_diarize_metrics import (
 )
 
 MOVIES800_REPO_ID: Final[str] = "zhaochenyang20/movies800time"
+AISHELL4_REPO_ID: Final[str] = "zhaochenyang20/AISHELL4"
+GOOGLETIME_REPO_ID: Final[str] = "zhaochenyang20/googletime"
+MODEL_PATH: Final[str] = "OpenMOSS-Team/MOSS-Transcribe-Diarize"
+# note (wilsonzheng0327): the budget the multi-speaker CI sends for the long-meeting presets; for movies800times it sends none.
+LONG_AUDIO_MAX_NEW_TOKENS: Final[int] = 65536
+REQUEST_TIMEOUT_S: Final[int] = 1800
 EXPECTED_SAMPLE_COUNT: Final[int] = 800
 TIMESTAMP_RE: Final[re.Pattern[str]] = re.compile(r"\[\d+(?:\.\d+)?\]")
 SPEAKER_RE: Final[re.Pattern[str]] = re.compile(r"\[\s*s0*(\d+)\s*\]", re.IGNORECASE)
@@ -497,3 +511,189 @@ def _segment_text(segment: JSONValue) -> str | None:
         if isinstance(text, str) and text.strip():
             return text.strip()
     return None
+
+
+def make_send_fn(
+    api_url: str,
+    model_path: str,
+    language: str | None,
+    max_new_tokens: int | None,
+    *,
+    stream: bool = False,
+) -> SendFn:
+    async def send_fn(
+        session: aiohttp.ClientSession,
+        sample: Movies800Sample,
+    ) -> RequestResult:
+        result = RequestResult(request_id=sample.sample_id)
+        audio_path = Path(sample.audio_path)
+        try:
+            audio_bytes = audio_path.read_bytes()
+        except OSError as exc:
+            result.error = str(exc)
+            return result
+        result.audio_duration_s = audio_duration_s(audio_path)
+        start = time.perf_counter()
+        try:
+            async with session.post(
+                api_url,
+                data=request_form(
+                    audio_bytes,
+                    audio_path,
+                    model_path,
+                    language,
+                    max_new_tokens,
+                    stream=stream,
+                ),
+                headers=request_headers(stream=stream),
+            ) as response:
+                result.http_status = response.status
+                if response.status != 200:
+                    body = await response.text()
+                    result.is_rejected = is_capacity_rejection(response.status, body)
+                    result.error = f"HTTP {response.status}: {body}"
+                elif stream:
+                    result.text = await consume_transcription_stream(
+                        response, result, start
+                    )
+                    result.is_success = True
+                else:
+                    result.text = extract_prediction_text(await response.json())
+                    result.is_success = True
+        except (
+            aiohttp.ClientError,
+            asyncio.TimeoutError,
+            json.JSONDecodeError,
+            ValueError,
+        ) as exc:
+            result.error = str(exc)
+        finally:
+            result.latency_s = time.perf_counter() - start
+        if result.is_success and result.audio_duration_s > 0:
+            result.rtf = result.latency_s / result.audio_duration_s
+        return result
+
+    return send_fn
+
+
+async def consume_transcription_stream(
+    response: aiohttp.ClientResponse,
+    result: RequestResult,
+    start: float,
+) -> str:
+    """Read the SSE transcription stream, filling streaming latency metrics.
+
+    Records text_ttft_s on the first transcript.text.delta and the gaps
+    between subsequent deltas in inter_chunk_s. Returns the full text from
+    the terminal transcript.text.done event.
+    """
+    final_text: str | None = None
+    last_delta_t: float | None = None
+    seen_done = False
+    async for raw_line in response.content:
+        line = raw_line.decode("utf-8").strip()
+        if not line.startswith("data: "):
+            continue
+        payload = line[len("data: ") :]
+        if payload == "[DONE]":
+            seen_done = True
+            continue
+        event = json.loads(payload)
+        event_type = event.get("type")
+        if event_type == "transcript.text.delta":
+            now = time.perf_counter()
+            if result.text_ttft_s is None:
+                result.text_ttft_s = now - start
+            elif last_delta_t is not None:
+                result.inter_chunk_s.append(now - last_delta_t)
+            last_delta_t = now
+        elif event_type == "transcript.text.done":
+            final_text = event.get("text")
+        elif event_type == "error":
+            raise ValueError(f"Stream error event: {event.get('error')}")
+    if not isinstance(final_text, str):
+        raise ValueError("Stream ended without a transcript.text.done event")
+    if not seen_done:
+        raise ValueError("Stream ended without a [DONE] event")
+    return final_text.strip()
+
+
+async def run_eval(
+    samples: list[Movies800Sample],
+    *,
+    base_url: str,
+    model_path: str,
+    language: str | None,
+    concurrency: int,
+    warmup: int,
+    request_rate: float,
+    disable_tqdm: bool,
+    request_timeout_s: int,
+    max_new_tokens: int | None = None,
+    stream: bool = False,
+) -> tuple[list[RequestResult], float]:
+    runner = BenchmarkRunner(
+        RunConfig(
+            max_concurrency=concurrency,
+            request_rate=request_rate,
+            warmup=warmup,
+            disable_tqdm=disable_tqdm,
+            timeout_s=request_timeout_s,
+        )
+    )
+    outputs = await runner.run(
+        samples,
+        make_send_fn(
+            api_url=f"{base_url}/v1/audio/transcriptions",
+            model_path=model_path,
+            language=language,
+            max_new_tokens=max_new_tokens,
+            stream=stream,
+        ),
+    )
+    return outputs, runner.wall_clock_s
+
+
+def audio_duration_s(audio_path: Path) -> float:
+    try:
+        return float(soundfile.info(str(audio_path)).duration)
+    except RuntimeError:
+        return 0.0
+
+
+def request_form(
+    audio_bytes: bytes,
+    audio_path: Path,
+    model_path: str,
+    language: str | None,
+    max_new_tokens: int | None,
+    *,
+    stream: bool = False,
+) -> aiohttp.FormData:
+    form = aiohttp.FormData()
+    form.add_field("model", model_path)
+    if stream:
+        # note (guozhihao): verbose_json cannot stream; the plain text carries the same
+        # speaker/timestamp markup, which the metrics normalizer handles.
+        form.add_field("response_format", "json")
+        form.add_field("stream", "true")
+    else:
+        form.add_field("response_format", "verbose_json")
+    if language:
+        form.add_field("language", language)
+    if max_new_tokens is not None:
+        form.add_field("max_new_tokens", str(max_new_tokens))
+    form.add_field(
+        "file",
+        audio_bytes,
+        filename=audio_path.name,
+        content_type=mimetypes.guess_type(audio_path.name)[0]
+        or "application/octet-stream",
+    )
+    return form
+
+
+def request_headers(*, stream: bool = False) -> dict[str, str] | None:
+    if not stream:
+        return None
+    return {"x-sglang-omni-route-stream": "true"}

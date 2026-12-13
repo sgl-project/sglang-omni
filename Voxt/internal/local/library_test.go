@@ -3,8 +3,11 @@ package local
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hehehai/actnowkit/conformance"
 	fammodels "github.com/hehehai/actnowkit/models"
@@ -116,6 +119,57 @@ func TestLibrary(t *testing.T) {
 }
 
 // TestLibraryDelete: the runtime unloads a model before its files go.
+// A speech model brought from the previous Voxt is here without Silero
+// (its folders have none), so its long recordings found no pauses to cut
+// at and nothing gated its silence. Opening it asks the Hub for Silero;
+// one that has Silero asks for nothing.
+func TestLibraryFetchesMissingVAD(t *testing.T) {
+	asked := make(chan string, 64)
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case asked <- r.URL.Path:
+		default:
+		}
+		http.Error(w, "no Hub in this test", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(hub.Close)
+	open := func(ids ...string) (*Library, *models.Manager) {
+		fx := conformance.New(t)
+		if err := modelstest.Seed(fx.Hub, ids...); err != nil {
+			t.Fatal(err)
+		}
+		m := models.Open(models.Options{
+			Store: fx.Peer("dev.hehehai.voxtnew"), ReserveBytes: -1,
+			Network: models.Network{Endpoints: []string{hub.URL}, Client: hub.Client()},
+		})
+		t.Cleanup(m.Close)
+		return NewLibrary(m, Openers{ASR: func(context.Context, string, string) (asr.Provider, error) {
+			return fakeProvider{}, nil
+		}}, nil), m
+	}
+
+	whole, m := open(models.ASRFast, models.VADSilero)
+	if _, _, err := whole.ASR(context.Background(), models.ASRFast); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.Status(models.VADSilero); s.Downloading || s.Err != nil || len(asked) != 0 {
+		t.Fatalf("with Silero installed: status %+v, %d requests", s, len(asked))
+	}
+
+	brought, _ := open(models.ASRFast)
+	if _, _, err := brought.ASR(context.Background(), models.ASRFast); err != nil {
+		t.Fatalf("the model opens without its VAD: %v", err)
+	}
+	select {
+	case path := <-asked:
+		if !strings.Contains(path, "silero-vad-v6") {
+			t.Fatalf("asked the Hub for %s, want Silero", path)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("opening a speech model without Silero did not ask the Hub for it")
+	}
+}
+
 func TestLibraryDelete(t *testing.T) {
 	m, _ := openModels(t, models.ASRFast)
 	var unloaded []string

@@ -55,11 +55,11 @@ func TestParseErrorText(t *testing.T) {
 		"Option+K": "",
 	} {
 		_, err := hotkey.Parse(keys)
-		if got := ParseErrorText(err); got != want {
+		if got := ParseErrorTextFor(i18n.CurrentTranslator(), err); got != want {
 			t.Errorf("%q: %q, want %q", keys, got, want)
 		}
 	}
-	if ParseErrorText(errors.New("x")) == "" {
+	if ParseErrorTextFor(i18n.CurrentTranslator(), errors.New("x")) == "" {
 		t.Error("unknown error has no text")
 	}
 }

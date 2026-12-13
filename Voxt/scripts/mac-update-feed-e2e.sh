@@ -96,7 +96,9 @@ GOFLAGS="${GOFLAGS:-} -tags=updatecheck" MYGO_UPDATER_PRIVATE_KEY="" \
   { tail -30 "$WORK/build.log" >&2; exit 1; }
 fi
 
-curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=100" >"$WORK/releases.json"
+auth=()
+[[ -n "${GH_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $GH_TOKEN")
+curl -fsSL --retry 3 ${auth[@]+"${auth[@]}"} "https://api.github.com/repos/$REPO/releases?per_page=100" >"$WORK/releases.json"
 # offered CHANNEL: the version the channel's feed must offer.
 offered() {
   local v
@@ -114,6 +116,14 @@ update() {
   local channel="$1" want app="$WORK/inst-$1/Voxt.app" r="$WORK/report-$1.json"
   want="$(offered "$channel")"
   echo "== $channel: $V0 to ${want:-nothing offered}"
+  # The app asks the GitHub API without a token, whose answers are cached for up to 60 s.
+  local wait_seconds
+  wait_seconds="$(jq -r --arg tag "voxt-v$want" \
+    '[.[] | select(.tag_name == $tag) | (.published_at | fromdateiso8601) + 75 - now | ceil] | first // 0' "$WORK/releases.json")"
+  if ((wait_seconds > 0)); then
+    echo "== waiting ${wait_seconds}s: until then the API can still list the releases from before $want"
+    sleep "$wait_seconds"
+  fi
   mkdir -p "$WORK/inst-$channel"
   cp -R "$WORK/out/darwin-arm64/Voxt.app" "$WORK/inst-$channel/"
   "$app/Contents/MacOS/Voxt" --update-check "$r" --update-beta "$2"
@@ -125,7 +135,8 @@ update() {
   check "the bundle on disk says $want" test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$want"
   check "the old app sees the update" test "$(jq -r '"\(.diskVersion) \(.stale)"' "$r")" = "$want true"
   check "its signature verifies (deep, strict)" codesign --verify --deep --strict "$app"
-  check "nothing left next to the app" test -z "$(find "$WORK/inst-$channel" -maxdepth 1 -name '.Voxt.app.*' -print)"
+  # The old app's bundle stays until its next launch (MyGo patch 0024); a beta from before the patch keeps none.
+  check "nothing left next to the app but its old bundle" test -z "$(find "$WORK/inst-$channel" -maxdepth 1 -name '.Voxt.app.*' ! -name '.Voxt.app.old-*' -print)"
 }
 [[ -n "$FROM" ]] || update stable off
 update beta on
