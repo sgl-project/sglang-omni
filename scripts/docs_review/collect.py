@@ -18,6 +18,7 @@ from scripts.docs_review.context import (
     is_code_or_config,
     is_documentation,
     require_git,
+    resolve_commit,
     run_git,
 )
 from scripts.docs_review.models import (
@@ -40,11 +41,24 @@ MAX_COLLECTED_BYTES = 200_000
 
 def collect_review_bundle(request: ReviewRequest) -> ReviewBundle:
     repository = request.repository.resolve()
+    request = replace(
+        request,
+        base_commit_sha=resolve_commit(repository, request.base_commit_sha),
+        head_commit_sha=resolve_commit(repository, request.head_commit_sha),
+    )
     merge_base = require_git(
         repository, ["merge-base", request.base_commit_sha, request.head_commit_sha]
     ).strip()
     name_status = require_git(
-        repository, ["diff", "--name-status", "-z", merge_base, request.head_commit_sha]
+        repository,
+        [
+            "diff",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            merge_base,
+            request.head_commit_sha,
+        ],
     )
     changed = parse_name_status(name_status)
     reviewed_paths = select_reviewed_paths(changed, request.include_paths)
@@ -182,73 +196,65 @@ def collect_review_bundle(request: ReviewRequest) -> ReviewBundle:
             for collected in reviewed_files
         ],
     )
+    if diffs:
+        content, truncated = clip_content("".join(diffs.values()))
+        files.append(
+            CollectedFile(
+                file_path="documentation.diff",
+                change="review_input",
+                content=content,
+                truncated=truncated,
+            )
+        )
+    else:
+        pass
     remaining = None
     if request.max_bundle_bytes is not None:
         remaining = request.max_bundle_bytes - len(render_bundle(bundle).encode())
         if remaining < 0:
-            for index in sorted(
-                range(len(files)),
-                key=lambda i: len(files[i].content.encode()),
-                reverse=True,
-            ):
-                file = files[index]
-                size = len(render_collected_file(file).encode()) + 1
-                minimum = (
-                    len(
-                        render_collected_file(
-                            replace(file, content="", truncated=True)
-                        ).encode()
-                    )
-                    + 1
+            # Reserve each file header, then share space across the diff and head text.
+            sizes = [len(render_collected_file(file).encode()) + 1 for file in files]
+            headers = [
+                len(
+                    render_collected_file(
+                        replace(file, content="", truncated=True)
+                    ).encode()
                 )
-                fitted = bounded_file(
-                    file, max(minimum, size + remaining), [], mark_truncated=True
-                )
-                if fitted is not None:
-                    files[index] = fitted
-                    remaining += size - len(render_collected_file(fitted).encode()) - 1
-                else:
-                    pass
-                if remaining >= 0:
-                    break
-                else:
-                    pass
-        else:
-            pass
-    else:
-        pass
-    if diffs:
-        content, truncated = clip_content("".join(diffs.values()))
-        diff = CollectedFile(
-            file_path="documentation.diff",
-            change="review_input",
-            content=content,
-            truncated=truncated,
-        )
-        if remaining is not None:
-            diff = bounded_file(diff, remaining, [], mark_truncated=True)
-        else:
-            pass
-        if diff is not None:
-            files.append(diff)
-            if remaining is not None:
-                remaining -= len(render_collected_file(diff).encode()) + 1
+                + 1
+                for file in files
+            ]
+            remaining += sum(sizes) - sum(headers)
+            if remaining < 0:
+                raise ValueError("Review metadata exceeds the input byte limit")
             else:
                 pass
+            for offset, index in enumerate(
+                sorted(range(len(files)), key=sizes.__getitem__)
+            ):
+                budget = headers[index] + remaining // (len(files) - offset)
+                fitted = bounded_file(files[index], budget, [], mark_truncated=True)
+                assert fitted is not None
+                files[index] = fitted
+                remaining -= (
+                    len(render_collected_file(fitted).encode()) + 1 - headers[index]
+                )
         else:
             pass
     else:
         pass
-    collect_code_context(
-        repository,
-        merge_base,
-        request.head_commit_sha,
-        changed_code_entries,
-        reviewed_files,
-        diffs,
-        files,
-        remaining,
-    )
+    if reviewed_files:
+        collect_code_context(
+            repository,
+            merge_base,
+            request.head_commit_sha,
+            changed_code_entries,
+            reviewed_files,
+            diffs,
+            files,
+            remaining,
+        )
+    else:
+        pass
     return bundle
 
 

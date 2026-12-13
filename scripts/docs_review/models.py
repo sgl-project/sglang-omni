@@ -258,7 +258,7 @@ class ReviewRequest:
     follow_up_authorized: bool = False
     retry_count: int = 0
     include_paths: list[str] = field(default_factory=list)
-    max_bundle_bytes: int | None = None
+    max_bundle_bytes: int | None = 100_000
 
 
 class DocumentationReviewer(Protocol):

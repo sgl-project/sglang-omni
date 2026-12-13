@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Discover referenced code files and collect bounded code context from git."""
+"""Read pinned Git objects and prepare excerpts for reviews without tools."""
 
 from __future__ import annotations
 
@@ -16,52 +16,23 @@ DOCUMENTATION_SUFFIXES = {".md", ".rst", ".mdx"}
 CODE_SUFFIXES = {".py", ".yaml", ".yml", ".toml", ".json"}
 GIT_COMMAND_PREFIX = [
     "git",
+    "--literal-pathspecs",
+    "--no-replace-objects",
+    "--no-lazy-fetch",
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
     "core.quotePath=true",
 ]
 
+GIT_TOOL_TIMEOUT_SECONDS = 15
 MAX_FULL_CODE_FILE_BYTES = 16_000
 MAX_AUTO_CONTEXT_FILES = 8
+MAX_REFERENCE_CANDIDATES = 64
 MAX_AUTO_CONTEXT_FILE_BYTES = 12_000
 
 PATH_TOKEN_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_/@:-])(?:\.\.?/)*[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?:py|ya?ml|toml|json)(?=[#:\s`'\"(),;]|$)"
-)
-MODULE_TOKEN_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_./-])([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+)(?![A-Za-z0-9_./-])"
-)
-BACKTICK_IDENTIFIER_PATTERN = re.compile(r"`([A-Za-z0-9_./-]{3,80})`")
-GENERIC_DOCUMENT_STEMS = frozenset(
-    {
-        "api_reference",
-        "asr",
-        "basic_usage",
-        "benchmarks",
-        "companies",
-        "cookbook",
-        "developer_reference",
-        "docs",
-        "guide",
-        "index",
-        "installation",
-        "notes",
-        "omni",
-        "overview",
-        "platforms",
-        "quickstart",
-        "readme",
-        "reference",
-        "serving",
-        "tts",
-        "tuning",
-        "usage",
-        "user_guide",
-    }
-)
-HIGH_SIGNAL_CODE_NAMES = frozenset(
-    {"args.py", "cli.py", "config.py", "io.py", "schema.py", "schemas.py", "types.py"}
 )
 
 
@@ -87,11 +58,27 @@ def change_from_status(status: str) -> FileChange:
 
 
 def git_show(repository: Path, commit_sha: str, file_path: str) -> str | None:
-    completed = run_git(repository, ["show", f"{commit_sha}:{file_path}"])
+    completed = run_git(repository, ["cat-file", "blob", f"{commit_sha}:{file_path}"])
     if completed.returncode != 0:
         return None
     else:
         return completed.stdout
+
+
+def resolve_commit(repository: Path, revision: str) -> str:
+    if re.fullmatch(r"[0-9a-f]{40}", revision):
+        return revision
+    else:
+        completed = run_git(
+            repository,
+            ["rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"],
+            timeout_seconds=GIT_TOOL_TIMEOUT_SECONDS,
+        )
+        commit_sha = completed.stdout.strip()
+        if completed.returncode or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
+            raise ValueError("Invalid commit.")
+        else:
+            return commit_sha
 
 
 def require_git(repository: Path, arguments: list[str]) -> str:
@@ -103,7 +90,9 @@ def require_git(repository: Path, arguments: list[str]) -> str:
         return completed.stdout
 
 
-def run_git(repository: Path, arguments: list[str]) -> subprocess.CompletedProcess[str]:
+def run_git(
+    repository: Path, arguments: list[str], *, timeout_seconds: int | None = None
+) -> subprocess.CompletedProcess[str]:
     if arguments and arguments[0] == "diff":
         git_arguments = ["diff", "--no-ext-diff", "--no-textconv", *arguments[1:]]
     else:
@@ -113,21 +102,22 @@ def run_git(repository: Path, arguments: list[str]) -> subprocess.CompletedProce
         check=False,
         capture_output=True,
         text=True,
+        timeout=timeout_seconds,
     )
 
 
 def referenced_paths(
-    documents: list[CollectedFile], diffs: dict[str, str], tracked: set[str]
+    documents: list[CollectedFile], diffs: dict[str, str]
 ) -> list[str]:
-    stems: set[str] = set()
+    cookbook_configs: list[str] = []
     paths: list[str] = []
     for document in documents:
         path = PurePosixPath(document.file_path)
-        for raw_stem in (path.stem.lower(), path.parent.name.lower()):
-            if len(raw_stem) >= 3 and raw_stem not in GENERIC_DOCUMENT_STEMS:
-                stems.add(raw_stem)
-            else:
-                pass
+        if path.parts[:2] == ("docs", "cookbook"):
+            model_name = path.stem if len(path.parts) == 3 else path.parts[2]
+            cookbook_configs.append(f"sglang_omni/models/{model_name}/config.py")
+        else:
+            pass
         text = document.content + "\n" + diffs.get(document.file_path, "")
         for match in PATH_TOKEN_PATTERN.finditer(text):
             token = match.group()
@@ -137,29 +127,7 @@ def referenced_paths(
                     posixpath.normpath(token),
                 )
             )
-        for match in MODULE_TOKEN_PATTERN.finditer(text):
-            module = match.group().replace(".", "/")
-            paths.extend(
-                (
-                    module + ".py",
-                    module + "/__init__.py",
-                    posixpath.dirname(module) + ".py",
-                )
-            )
-    inferred: list[str] = []
-    for candidate in tracked:
-        path = PurePosixPath(candidate)
-        lower_parts = {part.lower() for part in path.parts[:-1]}
-        if {"tests", "benchmarks"} & lower_parts:
-            continue
-        elif path.stem.lower() in stems or stems.intersection(lower_parts):
-            inferred.append(candidate)
-        else:
-            pass
-    inferred.sort(
-        key=lambda name: (PurePosixPath(name).name not in HIGH_SIGNAL_CODE_NAMES, name)
-    )
-    return list(dict.fromkeys(name for name in [*paths, *inferred] if name in tracked))
+    return list(dict.fromkeys(paths + cookbook_configs))
 
 
 def bounded_file(
@@ -218,32 +186,23 @@ def collect_code_context(
     seen = {file.file_path for file in files}
     changed_entries = [(path, change_from_status(status)) for status, path in changed]
     seen.update(path for path, change in changed_entries)
+    references = [
+        path
+        for path in referenced_paths(documents, diffs)
+        if path not in seen and not path.startswith(("../", "/")) and len(path) <= 1024
+    ][:MAX_REFERENCE_CANDIDATES]
     included_entries: list[tuple[str, FileChange]] = []
-    if documents:
-        tracked = {
-            path
-            for path in require_git(
-                repository, ["ls-tree", "-rz", "--name-only", head]
+    if references:
+        tracked = set(
+            require_git(
+                repository, ["ls-tree", "-z", "--name-only", head, "--", *references]
             ).split("\0")
-            if is_code_or_config(path)
-        }
-        references = [
-            path
-            for path in referenced_paths(documents, diffs, tracked)
-            if path not in seen
-        ]
+        )
         included_entries = [
-            (path, "included") for path in references[:MAX_AUTO_CONTEXT_FILES]
-        ]
+            (path, "included") for path in references if path in tracked
+        ][:MAX_AUTO_CONTEXT_FILES]
     else:
         pass
-    keywords = {
-        match.lstrip("-").replace("-", "_")
-        for doc in documents
-        for match in BACKTICK_IDENTIFIER_PATTERN.findall(
-            doc.content + "\n" + diffs.get(doc.file_path, "")
-        )
-    }
     for group in (changed_entries, included_entries):
         for index, (path, change) in enumerate(group):
             budget = (
@@ -255,6 +214,10 @@ def collect_code_context(
                 budget = min(budget, remaining // (len(group) - index))
             else:
                 pass
+            if budget <= 0:
+                continue
+            else:
+                pass
             content = "" if change == "deleted" else git_show(repository, head, path)
             file = CollectedFile(
                 file_path=path,
@@ -263,37 +226,20 @@ def collect_code_context(
                 missing=content is None,
                 truncated=False,
             )
-            ranges: list[tuple[int, int]] = []
-            if len(render_collected_file(file).encode()) + 1 > budget:
-                lines = file.content.splitlines()
-                if change == "modified":
-                    diff = require_git(
-                        repository, ["diff", "-U0", base, head, "--", path]
-                    )
-                    for start, count in re.findall(
-                        r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.M
-                    ):
-                        first = max(1, int(start))
-                        ranges.append((first, first + max(1, int(count or 1)) - 1))
-                    context_radius = 16
-                else:
-                    ranges = [
-                        (i, i)
-                        for i, line in enumerate(lines, 1)
-                        if any(word in line for word in keywords)
-                    ]
-                    context_radius = 10
-                windows: list[tuple[int, int]] = []
-                for first, last in ranges:
-                    start = max(1, first - context_radius)
-                    end = min(len(lines), last + context_radius)
-                    if windows and start <= windows[-1][1] + 1:
-                        windows[-1] = (windows[-1][0], max(windows[-1][1], end))
-                    else:
-                        windows.append((start, end))
-                file = bounded_file(file, budget, windows)
+            windows: list[tuple[int, int]] = []
+            if (
+                change == "modified"
+                and len(render_collected_file(file).encode()) + 1 > budget
+            ):
+                diff = require_git(repository, ["diff", "-U16", base, head, "--", path])
+                for start, count in re.findall(
+                    r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.M
+                ):
+                    first = max(1, int(start))
+                    windows.append((first, first + int(count or 1) - 1))
             else:
                 pass
+            file = bounded_file(file, budget, windows)
             if file is not None:
                 files.append(file)
                 if remaining is not None:
