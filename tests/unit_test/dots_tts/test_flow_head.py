@@ -6,12 +6,29 @@ import copy
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
 
-from sglang_omni.models.dots_tts.flow_head import DotsFlowStep, DotsTTSFlowHead
+from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
+from sglang_omni.models.dots_tts.flow_head import (
+    DotsFlowState,
+    DotsFlowStep,
+    DotsTTSFlowHead,
+)
+from sglang_omni.models.dots_tts.model_runner import (
+    DotsFlowLaunchBuf,
+    DotsTTSModelRunner,
+)
+from sglang_omni.models.dots_tts.request_builders import (
+    DotsFlowResume,
+    DotsTTSSGLangRequestData,
+)
 from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
 from tests.unit_test.fixtures.accelerator import require_device_streams
 
 LLM_HIDDEN = 48
@@ -543,7 +560,9 @@ def test_batched_eos_resolve_reads_staged_flags(tmp_path: Path) -> None:
     assert flow.resolve_batched_eos() == []
 
 
-def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path: Path) -> None:
+def test_batched_eos_staging_supports_two_inflight_steps_and_blocks_third(
+    tmp_path: Path,
+) -> None:
     torch.manual_seed(8)
     flow = flow_head(tmp_path)
     flow.init_batched_tail(num_slots=1, nfe=NFE, max_audio_patches=8)
@@ -572,6 +591,15 @@ def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path: Path) -> No
         eos_thresholds=[2.0],
         append_hidden=False,
     )
+    flow.decode_batch(
+        [state],
+        hidden_states=torch.randn(1, LLM_HIDDEN),
+        num_steps=[NFE],
+        ode_methods=["euler"],
+        guidance_scales=[1.0],
+        eos_thresholds=[-1.0],
+        append_hidden=True,
+    )
     slot = state.slot
     assert slot is not None
     tail = flow.tail
@@ -598,6 +626,272 @@ def test_batched_eos_staging_requires_resolve_before_reuse(tmp_path: Path) -> No
     torch.testing.assert_close(actual_rng_state, rng_state, rtol=0, atol=0)
     assert state.decoded_patches == decoded_patches
     assert flow.resolve_batched_eos() == [False]
+    assert flow.has_pending_batched_eos
+    assert flow.resolve_batched_eos() == [True]
+    assert not flow.has_pending_batched_eos
+
+
+def test_batched_eos_handle_retire_preserves_earlier_launch_and_frees_slot(
+    tmp_path: Path,
+) -> None:
+    torch.manual_seed(10)
+    flow = flow_head(tmp_path)
+    flow.init_batched_tail(num_slots=2, nfe=NFE, max_audio_patches=8)
+
+    flow.stage_batched_eos(torch.tensor([True, False]))
+    first = flow.pending_eos[-1]
+    flow.stage_batched_eos(torch.tensor([False]))
+    second = flow.pending_eos[-1]
+    flow.retire_batched_eos(second)
+    flow.retire_batched_eos(second)
+
+    flow.stage_batched_eos(torch.tensor([False, True]))
+    third = flow.pending_eos[-1]
+
+    assert flow.resolve_batched_eos(first) == [True, False]
+    assert flow.resolve_batched_eos(third) == [False, True]
+    assert not flow.has_pending_batched_eos
+
+
+class AcousticBatch:
+    """Tiny real tail with deterministic prompt and scheduler inputs."""
+
+    def __init__(self, path: Path, slots: int, *, meanflow: bool = True) -> None:
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(17)
+            self.flow = flow_head(path, meanflow=meanflow)
+            self.flow.init_batched_tail(num_slots=slots, nfe=NFE, max_audio_patches=8)
+            self.prompt = torch.randn(1, 2 * PATCH_SIZE, LATENT_DIM)
+            self.hidden = torch.randn(1, 5, LLM_HIDDEN)
+        worker = SimpleNamespace(
+            gpu_id=0,
+            model_runner=SimpleNamespace(model=SimpleNamespace(flow=self.flow)),
+        )
+        with patch(
+            "sglang_omni.model_runner.base.current_platform.get_device",
+            return_value=torch.device("cpu"),
+        ):
+            self.runner = DotsTTSModelRunner(worker, Mock(spec=SGLangOutputProcessor))
+
+    def start(
+        self, rng: int | torch.Tensor = 42, history: list[torch.Tensor] | None = None
+    ) -> DotsFlowState:
+        patches = history or []
+        state, _ = self.flow.new_request(
+            max_audio_patch_count=6,
+            prompt_latents=self.prompt,
+            speaker_embedding=None,
+            speaker_scale=1.0,
+            rng=rng,
+        )
+        if patches:
+            self.flow.replay_feedback(state, patches)
+        else:
+            pass
+        self.flow.initialize_history(
+            state,
+            hidden_states=self.hidden[:, : 3 + len(patches)],
+            prompt_span_positions=torch.tensor([1, 2]),
+            audio_span_token_ids={1},
+            generation_schedule=torch.tensor([[0, 1, 1, 1, 1]]),
+            prefill_end=3,
+            decoded_latent_patches=patches,
+        )
+        return state
+
+    def request(self, token: int) -> SchedulerRequest:
+        request_id = str(token)
+        request = SimpleNamespace(
+            rid=request_id, is_retracted=False, finished_reason=None
+        )
+        request.finished = lambda: request.finished_reason is not None
+        data = DotsTTSSGLangRequestData(
+            req=request, flow_state=self.start(), control_token_id=token
+        )
+        data.state.num_steps = NFE
+        data.state.eos_threshold = 2.0
+        data.state.guidance_scale = 1.0
+        self.runner.request_data[request_id] = data
+        return SchedulerRequest(request_id, data=data)
+
+    def launch(self, requests: list[SchedulerRequest], index: int) -> DotsFlowLaunchBuf:
+        hidden = self.hidden[:, index].expand(len(requests), -1)
+        result = SimpleNamespace(logits_output=SimpleNamespace(hidden_states=hidden))
+        if index == 2:
+            launch = self.runner.launch_flow_batch(
+                result, requests, hidden, append_hidden=False
+            )
+        else:
+            launch = self.runner.post_decode_launch(result, None, requests)
+        assert self.runner.resolve_host_token_ids(result).tolist() == [
+            request.data.control_token_id for request in requests
+        ]
+        return launch
+
+    def decode(self, state: DotsFlowState, index: int, *, append: bool) -> DotsFlowStep:
+        [step] = self.flow.decode_batch(
+            [state],
+            hidden_states=self.hidden[:, index],
+            num_steps=[NFE],
+            ode_methods=["euler"],
+            guidance_scales=[1.0],
+            eos_thresholds=[2.0],
+            append_hidden=append,
+        )
+        assert self.flow.resolve_batched_eos() == [False]
+        return step
+
+
+@pytest.mark.parametrize("meanflow", [True, False])
+def test_async_retraction_reprefill_matches_uninterrupted_decode(
+    tmp_path: Path, meanflow: bool
+) -> None:
+    baseline = AcousticBatch(tmp_path, 2, meanflow=meanflow)
+    batch = AcousticBatch(tmp_path, 2, meanflow=meanflow)
+    state = baseline.start()
+    prefill = baseline.decode(state, 2, append=False)
+    first = baseline.decode(state, 3, append=True)
+    expected = baseline.decode(state, 4, append=True)
+    request = batch.request(7)
+    data = request.data
+    runner = batch.runner
+
+    runner.resolve_flow_finish(batch.launch([request], 2))
+    committed = batch.launch([request], 3)
+    retracted = batch.launch([request], 4)
+    runner.resolve_flow_finish(committed)
+    data.req.is_retracted = True
+    runner.resolve_flow_finish(retracted)
+
+    assert isinstance(data.flow_state, DotsFlowResume)
+    assert len(data.decoded_latent_patches) == 2
+    torch.testing.assert_close(
+        data.decoded_latent_patches[0], prefill.latent_patch, rtol=0, atol=0
+    )
+    torch.testing.assert_close(
+        data.decoded_latent_patches[1], first.latent_patch, rtol=0, atol=0
+    )
+    resumed = batch.start(data.flow_state.rng_state, data.decoded_latent_patches)
+    actual = batch.decode(resumed, 4, append=False)
+    torch.testing.assert_close(
+        actual.latent_patch, expected.latent_patch, rtol=1e-5, atol=1e-5
+    )
+    torch.testing.assert_close(
+        actual.feedback_embedding, expected.feedback_embedding, rtol=1e-5, atol=1e-5
+    )
+
+
+def test_async_eos_and_retraction_release_slots_after_the_last_reader(
+    tmp_path: Path,
+) -> None:
+    batch = AcousticBatch(tmp_path, 3)
+    runner, tail = batch.runner, batch.flow.tail
+    finished, continuing, retracted = map(batch.request, (7, 8, 9))
+    requests = [retracted, finished, continuing]
+    runner.resolve_flow_finish(batch.launch(requests, 2))
+    finished.data.state.eos_threshold = -1.0
+    initial_rng = tail.slot_rng_state(2)
+    committed = batch.launch(requests, 3)
+    ahead = batch.launch(requests, 4)
+    assert not any(request.data.latent_patches for request in requests)
+
+    retracted.data.req.is_retracted = True
+    runner.resolve_flow_finish(committed)
+    runner.on_request_finished(finished.request_id, finished.data)
+    assert not tail.free_slots
+    runner.resolve_flow_finish(ahead)
+
+    assert finished.data.req.finished_reason.matched == 7
+    assert len(finished.data.latent_patches) == 1
+    assert finished.data.latest_latent_patch is None
+    assert len(continuing.data.latent_patches) == 2
+    assert (
+        continuing.data.latent_patches[-1].data_ptr()
+        == ahead.steps[2].latent_patch.data_ptr()
+    )
+    assert len(retracted.data.decoded_latent_patches) == 1
+    assert not retracted.data.latent_patches
+    assert isinstance(retracted.data.flow_state, DotsFlowResume)
+    assert torch.equal(retracted.data.flow_state.rng_state, initial_rng)
+    assert sorted(tail.free_slots) == [0, 2]
+    assert batch.start().slot in (0, 2)
+    assert not batch.flow.has_pending_batched_eos
+
+
+def test_async_launch_failure_preserves_the_older_eos_and_reuses_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    batch = AcousticBatch(tmp_path, 2)
+    runner = batch.runner
+    first, second = batch.request(7), batch.request(9)
+    requests = [first, second]
+    runner.resolve_flow_finish(batch.launch(requests, 2))
+    second.data.state.eos_threshold = -1.0
+    older = batch.launch(requests, 3)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(
+            runner,
+            "stage_token_ids",
+            Mock(
+                spec=runner.stage_token_ids,
+                side_effect=RuntimeError("control token staging failed"),
+            ),
+        )
+        with pytest.raises(RuntimeError, match="control token staging failed"):
+            batch.launch(requests, 4)
+    assert batch.flow.pending_eos == [older.eos]
+    assert runner.active_launches == [older]
+
+    def fail_publish(runner: DotsTTSModelRunner, output: SchedulerOutput) -> None:
+        batch.launch(output.requests, 4)
+        raise RuntimeError("publish_next_tokens failed")
+
+    monkeypatch.setattr(ModelRunner, "execute_launch", fail_publish)
+    with pytest.raises(RuntimeError, match="publish_next_tokens failed"):
+        runner.execute_launch(SchedulerOutput(requests, None))
+    assert runner.active_launches == [older]
+    assert batch.flow.pending_eos == [older.eos]
+    runner.resolve_flow_finish(older)
+    assert not first.data.req.finished() and second.data.req.finished()
+    runner.on_request_finished(second.request_id, second.data)
+    assert batch.flow.tail.free_slots == [1]
+    runner.resolve_flow_finish(batch.launch([first], 4))
+    assert not first.data.req.finished()
+    assert len(first.data.latent_patches) == 2
+    assert not batch.flow.has_pending_batched_eos
+
+
+@pytest.mark.parametrize("suspend", [True, False])
+def test_shutdown_drains_outstanding_reads_after_suspend_or_abort(
+    tmp_path: Path, suspend: bool
+) -> None:
+    batch = AcousticBatch(tmp_path, 1)
+    runner, tail = batch.runner, batch.flow.tail
+    request = batch.request(7)
+    saved = tail.slot_rng_state(0)
+    batch.launch([request], 2)
+    assert not torch.equal(saved, tail.slot_rng_state(0))
+
+    if suspend:
+        runner.release_flow(request.data, resume=True)
+        assert torch.equal(request.data.flow_state.rng_state, saved)
+    else:
+        runner.reset_request(request.request_id)
+        assert request.data.flow_state is None
+    assert not tail.free_slots
+    with patch.object(
+        tail, "log_graph_counters", wraps=tail.log_graph_counters
+    ) as logged:
+        builder = DotsTTSEngineBuilder()
+        builder.model_runner = runner
+        builder.acoustic_tail = tail
+        builder.extra_scheduler_callbacks()["shutdown_callback"]()
+
+    assert tail.free_slots == [0]
+    assert not batch.flow.has_pending_batched_eos
+    assert not runner.active_launches
+    logged.assert_called_once_with()
 
 
 def test_batched_eos_suppresses_first_check_until_resolve(tmp_path: Path) -> None:

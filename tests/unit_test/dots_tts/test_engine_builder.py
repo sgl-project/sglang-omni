@@ -268,3 +268,40 @@ def test_flow_matching_requires_explicit_num_steps(tmp_path: Path) -> None:
             gpu_id=0,
             server_args=None,
         )
+
+
+@pytest.mark.parametrize(
+    ("optimize", "device_type", "expected"),
+    [
+        (True, "cuda", True),
+        (False, "cuda", False),
+        (True, "cpu", False),
+        (True, "npu", False),
+        (True, None, False),
+    ],
+)
+def test_extra_scheduler_kwargs_enables_async_decode_only_for_batched_cuda(
+    monkeypatch: pytest.MonkeyPatch,
+    optimize: bool,
+    device_type: str | None,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(
+        engine_builder,
+        "current_platform",
+        SimpleNamespace(is_cuda=lambda: device_type == "cuda"),
+    )
+    builder = DotsTTSEngineBuilder(optimize=optimize)
+    builder.acoustic_tail = (
+        SimpleNamespace(device=SimpleNamespace(type=device_type))
+        if device_type
+        else None
+    )
+
+    extras = builder.extra_scheduler_kwargs()
+
+    assert extras["enable_async_decode"] is expected
+    if expected:
+        assert extras["async_decode_min_batch_size"] == 1
+    else:
+        assert "async_decode_min_batch_size" not in extras

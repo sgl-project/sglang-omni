@@ -6,6 +6,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Protocol
 
+import torch
+
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
@@ -251,26 +253,55 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
             )
             return data
 
-        return build_request, apply_latent_result
+        if not self.enable_async_decode:
+            return build_request, apply_latent_result
+        else:
+            assert self.acoustic_tail is not None
+            finish_stream = torch.cuda.Stream(device=self.acoustic_tail.device)
+
+        def finish_request(data: DotsTTSSGLangRequestData) -> StagePayload:
+            # note (0xtoward): EOS has fenced the committed patches. The producer may already be decoding the next batch.
+            with torch.cuda.stream(finish_stream):
+                return apply_latent_result(data)
+
+        return build_request, finish_request
 
     def make_abort_callback(self) -> DotsAbortCallback:
         assert self.model_runner is not None
         return self.model_runner.reset_request
 
     def extra_scheduler_callbacks(self) -> dict[str, ShutdownCallback]:
-        if self.acoustic_tail is None:
-            return {}
+        if self.model_runner is not None:
+            return {"shutdown_callback": self.model_runner.on_shutdown}
+        elif self.acoustic_tail is not None:
+            return {"shutdown_callback": self.acoustic_tail.log_graph_counters}
         else:
-            pass
-        return {"shutdown_callback": self.acoustic_tail.log_graph_counters}
+            return {}
+
+    @property
+    def enable_async_decode(self) -> bool:
+        tail = self.acoustic_tail
+        return (
+            self.optimize
+            and tail is not None
+            and current_platform.is_cuda()
+            and tail.device.type == "cuda"
+        )
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[DotsTTSSGLangRequestData]:
         from sglang_omni.models.dots_tts.request_builders import build_stream_output
 
-        return {
-            "stream_output_builder": build_stream_output,
-            "enable_async_decode": False,
-        }
+        if self.enable_async_decode:
+            return {
+                "stream_output_builder": build_stream_output,
+                "enable_async_decode": True,
+                "async_decode_min_batch_size": 1,
+            }
+        else:
+            return {
+                "stream_output_builder": build_stream_output,
+                "enable_async_decode": False,
+            }
 
 
 __all__ = ["DotsTTSEngineBuilder"]

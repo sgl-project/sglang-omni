@@ -34,6 +34,52 @@ GRAPH_CONTEXT_PATCH_BUCKETS = (16, 32, 64, 128)
 TAIL_STEP_LOG_INTERVAL = 50
 # note (0xtoward): Caps batched history activations to 8192 tokens per chunk (~136 CFG prompt patches at 6 tokens/patch) without splitting CFG pairs.
 HISTORY_TOKEN_BUDGET = 8192
+STAGING_SLOTS = 2
+
+
+class PinnedHostRing:
+    """Stage one metadata tensor per launch, including partial graph batches."""
+
+    def __init__(self, capacity: int, dtype: torch.dtype, device: torch.device) -> None:
+        from sglang_omni.platforms import current_platform
+        from sglang_omni.utils.cuda_staging import PinnedTransferSlot
+
+        self.device = device
+        self.dtype = dtype
+        self.slots = (
+            [
+                PinnedTransferSlot(device, dtype, initial_capacity=capacity)
+                for _ in range(STAGING_SLOTS)
+            ]
+            if device.type == "cuda" and current_platform.is_cuda()
+            else []
+        )
+        self.index = 0
+
+    def upload(
+        self,
+        values: torch.Tensor | list[float] | list[list[int]],
+        target: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        source = torch.as_tensor(values, dtype=self.dtype, device="cpu")
+        if not self.slots:
+            return source.to(self.device) if target is None else target.copy_(source)
+        else:
+            slot = self.slots[self.index]
+            self.index = (self.index + 1) % STAGING_SLOTS
+        if slot.recorded and not slot.query():
+            slot.synchronize()
+        else:
+            pass
+        slot.ensure_capacity(source.numel())
+        host = slot.view(source.numel()).view_as(source)
+        host.copy_(source)
+        if target is None:
+            target = host.to(self.device, non_blocking=True)
+        else:
+            target.copy_(host, non_blocking=True)
+        slot.record(None)
+        return target
 
 
 def contiguous_slot_start(slots: list[int]) -> int | None:
@@ -472,6 +518,7 @@ class CapturedTailGraph:
     graph: torch.cuda.CUDAGraph
     inputs: dict[str, torch.Tensor]
     output: torch.Tensor
+    indices: torch.Tensor
     direct: bool
 
 
@@ -622,6 +669,10 @@ class DotsTtsAcousticTail:
         self.direct_by_shape: Counter[tuple[str, int, int]] = Counter()
         self.dit_contiguous_view_steps = 0
         self.tail_steps = 0
+        self.dit_index_ring = PinnedHostRing(
+            2 * spec.num_slots * spec.branch_count, torch.long, device
+        )
+        self.encoder_index_ring = PinnedHostRing(2 * spec.num_slots, torch.long, device)
         if capture_graphs:
             self.capture_cuda_graphs(batch_buckets, context_buckets)
         else:
@@ -785,12 +836,16 @@ class DotsTtsAcousticTail:
         else:
             return projected
 
-    def branch_indices(self, slots: list[int]) -> torch.Tensor:
+    def branch_slot_list(self, slots: list[int]) -> list[int]:
         if self.spec.branch_count == 2:
-            slots = [row for slot in slots for row in (2 * slot, 2 * slot + 1)]
+            return [row for slot in slots for row in (2 * slot, 2 * slot + 1)]
         else:
-            pass
-        return torch.tensor(slots, device=self.device, dtype=torch.long)
+            return list(slots)
+
+    def branch_indices(self, slots: list[int]) -> torch.Tensor:
+        return torch.tensor(
+            self.branch_slot_list(slots), device=self.device, dtype=torch.long
+        )
 
     @torch.no_grad()
     def encode_prompt_patches(
@@ -957,18 +1012,16 @@ class DotsTtsAcousticTail:
         graph = self.select_graph(
             spec.mode, self.dit_graphs, rows, capacity, start_slot
         )
-        input_slots, starts = self.pad_graph_rows(graph, slots, persistent)
-        persistent_index = torch.tensor(starts, device=self.device, dtype=torch.long)
         if spec.mode == "flow_matching":
             assert guidance_scales is not None
             guidance_scales = guidance_scales.to(noise)
-            persistent_index = persistent_index.repeat_interleave(spec.branch_count)
         else:
             pass
+        indices = self.stage_indices(graph, slots, persistent, is_dit=True)
         if graph is None:
             latent = self.sample_patches_core(
-                self.branch_indices(slots),
-                persistent_index,
+                indices[0],
+                indices[1],
                 capacity,
                 fm_hidden_rows,
                 noise,
@@ -977,11 +1030,6 @@ class DotsTtsAcousticTail:
                 aligned=min(persistent) == capacity,
             )
         else:
-            if not graph.direct:
-                graph.inputs["slots"].copy_(self.branch_indices(input_slots))
-            else:
-                pass
-            graph.inputs["starts"].copy_(persistent_index)
             graph.inputs["hidden"][:rows].copy_(fm_hidden_rows)
             graph.inputs["noise"][:rows].copy_(noise)
             if "guidance_scales" in graph.inputs:
@@ -1186,25 +1234,17 @@ class DotsTtsAcousticTail:
         graph = self.select_graph(
             "semantic_encoder", self.encoder_graphs, rows, capacity, start_slot
         )
-        input_slots, starts = self.pad_graph_rows(graph, slots, starts)
-        start_index = torch.tensor(starts, device=self.device, dtype=torch.long)
+        indices = self.stage_indices(graph, slots, starts, is_dit=False)
         if graph is None:
             embeddings = self.encode_feedback_core(
-                torch.tensor(slots, device=self.device, dtype=torch.long),
-                start_index,
+                indices[0],
+                indices[1],
                 capacity,
                 latent_patches,
                 start_slot=start_slot,
                 aligned=min(starts) == capacity,
             )
         else:
-            if not graph.direct:
-                graph.inputs["slots"].copy_(
-                    torch.tensor(input_slots, device=self.device, dtype=torch.long)
-                )
-            else:
-                pass
-            graph.inputs["starts"].copy_(start_index)
             graph.inputs["latent"][:rows].copy_(latent_patches)
             graph.graph.replay()
             embeddings = graph.output[:rows].clone()
@@ -1304,6 +1344,23 @@ class DotsTtsAcousticTail:
         else:
             self.encoder_conv_tail[active].copy_(conv_tail)
         return embeddings.reshape(rows, -1)
+
+    def stage_indices(
+        self,
+        graph: CapturedTailGraph | None,
+        slots: list[int],
+        starts: list[int],
+        *,
+        is_dit: bool,
+    ) -> torch.Tensor:
+        slots, starts = self.pad_graph_rows(graph, slots, starts)
+        if is_dit and self.spec.branch_count == 2:
+            slots = self.branch_slot_list(slots)
+            starts = [start for start in starts for _ in range(2)]
+        else:
+            pass
+        ring = self.dit_index_ring if is_dit else self.encoder_index_ring
+        return ring.upload([slots, starts], graph.indices if graph else None)
 
     def pad_graph_rows(
         self, graph: CapturedTailGraph | None, slots: list[int], starts: list[int]
@@ -1426,14 +1483,11 @@ class DotsTtsAcousticTail:
         key = (
             batch_size if self.use_cached_attention else (batch_size, capacity, direct)
         )
-        slots = (
-            self.branch_indices(list(range(batch_size)))
-            if kind == "dit"
-            else torch.arange(batch_size, device=self.device, dtype=torch.long)
-        )
-        starts = torch.full(
-            (int(slots.numel()),), capacity, device=self.device, dtype=torch.long
-        )
+        rows = batch_size * self.spec.branch_count if kind == "dit" else batch_size
+        indices = torch.empty((2, rows), device=self.device, dtype=torch.long)
+        torch.arange(rows, out=indices[0])
+        indices[1].fill_(capacity)
+        slots, starts = indices.unbind()
         latent = torch.zeros(
             batch_size,
             self.spec.latent_patch_size,
@@ -1486,7 +1540,7 @@ class DotsTtsAcousticTail:
                 capture_error_mode="thread_local",
             ):
                 output = run()
-            destination[key] = CapturedTailGraph(graph, inputs, output, direct)
+            destination[key] = CapturedTailGraph(graph, inputs, output, indices, direct)
         except Exception as exc:
             graph.reset()
             logger.warning(

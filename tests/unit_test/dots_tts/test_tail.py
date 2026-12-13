@@ -32,6 +32,7 @@ from dots_tts.modules.backbone.layers import RotaryEmbedding
 
 from sglang_omni.models.dots_tts import tail
 from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
+from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fixtures.torch_backend_flags import (  # noqa: F401  # fixture
     CublasFlagSetter,
     cublas_flags,
@@ -1301,3 +1302,32 @@ def test_cached_cfg_replay_keeps_padding_state_untouched_past_128_patches(
     torch.testing.assert_close(
         acoustic.window[2 * slots[0] + 1, 0], acoustic.null_hidden_row[0]
     )
+
+
+@pytest.mark.accelerator
+def test_pinned_metadata_survives_partial_batches_and_ring_reuse() -> None:
+    require_cuda()
+    device = torch.device("cuda")
+    indices = tail.PinnedHostRing(16, torch.long, device)
+    scalars = tail.PinnedHostRing(4, torch.bfloat16, device)
+    widths = (8, 4, 2, 12, 6)
+    batches = [torch.arange(2 * width).reshape(2, width) + width for width in widths]
+    targets = [torch.empty_like(batch, device=device) for batch in batches]
+    values = [[0.5, 1.5, 2.5], [3.0], [0.25, 0.75, 1.25, 1.75]]
+
+    for batch, target in zip(batches, targets, strict=True):
+        indices.upload(batch.tolist(), target)
+    results = [scalars.upload(row) for row in values]
+
+    for slot in indices.slots:
+        assert (
+            slot.view(slot.capacity).is_contiguous()
+            and slot.view(slot.capacity).is_pinned()
+        )
+    for batch, target in zip(batches, targets, strict=True):
+        assert torch.equal(target.cpu(), batch)
+    for row, result in zip(values, results, strict=True):
+        assert result.is_cuda and result.dtype == torch.bfloat16
+        torch.testing.assert_close(
+            result.float().cpu(), torch.tensor(row), atol=0, rtol=0
+        )

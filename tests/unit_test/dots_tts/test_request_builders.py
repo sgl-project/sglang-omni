@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Generation budgets and streamed output."""
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
-from sglang_omni.models.dots_tts.payload_types import DotsTTSState
+import sglang_omni.models.dots_tts.request_builders as request_builders
+from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
+from sglang_omni.models.dots_tts.payload_types import DotsTTSState, store_dots_tts_state
 from sglang_omni.models.dots_tts.request_builders import (
     apply_latent_result,
     build_sglang_dots_tts_request,
@@ -133,3 +137,40 @@ def test_concatenated_latents_are_ready_before_serialization(
         actual = data.state.generated_latents.cpu()
 
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("patch_count", [1, 2])
+def test_batched_result_copies_committed_patches_off_the_decode_stream(
+    monkeypatch: pytest.MonkeyPatch, patch_count: int
+) -> None:
+    require_cuda()
+    device = torch.device("cuda", torch.cuda.current_device())
+    builder = DotsTTSEngineBuilder()
+    builder.acoustic_tail = SimpleNamespace(device=device)
+    _, finish = builder.make_adapters(SimpleNamespace())
+    state = DotsTTSState(
+        generation_schedule=torch.tensor([[1, 99, 99]]),
+        audio_span_token_ids=[99],
+        vocab_size=128,
+    )
+    data = build_sglang_dots_tts_request(make_payload(state))
+    patches = torch.arange(24, dtype=torch.bfloat16, device=device).view(1, 8, 3)
+    data.latent_patches = list(patches.chunk(patch_count, dim=1))
+    producer = torch.cuda.current_stream()
+    producer.synchronize()
+    streams: list[torch.cuda.Stream] = []
+
+    def record_store(payload: StagePayload, state: DotsTTSState) -> StagePayload:
+        streams.append(torch.cuda.current_stream())
+        return store_dots_tts_state(payload, state)
+
+    monkeypatch.setattr(request_builders, "store_dots_tts_state", record_store)
+
+    result = DotsTTSState.from_dict(finish(data).data)
+
+    assert streams and producer not in streams
+    assert torch.cuda.current_stream() == producer
+    torch.testing.assert_close(
+        result.generated_latents, patches.float().cpu(), rtol=0, atol=0
+    )
