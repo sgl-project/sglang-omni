@@ -33,7 +33,7 @@ class ROCMOmniPlatform(RocmDeviceMixin, OmniPlatform):
     def _get_device_graph_backend(self) -> DeviceGraphBackend:
         from sglang_omni.platforms.device_graph import CudaDeviceGraphBackend
 
-        # note (shawnka1zhang): ROCm capture_begin registers generator state in place; open outside inference mode.
+        # note (shawnka1zhang): PyTorch builds before 2.11 lack the InferenceMode(false) guard around CUDA/HIP RNG-state allocation in capture_begin; drop this once ROCm moves past PyTorch 2.10.
         return CudaDeviceGraphBackend(opens_outside_inference_mode=True)
 
     def get_stage_process_env(

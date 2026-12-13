@@ -16,9 +16,11 @@ import sglang_omni.platforms.device_graph as device_graph_module
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import (
     CudaDeviceGraphBackend,
+    DeviceGraphBackend,
     NpuDeviceGraphBackend,
     XpuDeviceGraphBackend,
 )
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from tests.unit_test.fixtures.accelerator import require_device_streams
 
 
@@ -280,7 +282,7 @@ def test_each_backend_pools_through_its_own_module(
     "backend, graph_attr, module_name",
     [
         (
-            CudaDeviceGraphBackend(opens_outside_inference_mode=True),
+            ROCMOmniPlatform().get_device_graph_backend(torch.device("cuda", 0)),
             "CUDAGraph",
             "cuda",
         ),
@@ -290,13 +292,14 @@ def test_each_backend_pools_through_its_own_module(
 )
 @pytest.mark.parametrize("inference_mode_enabled", [False, True])
 def test_backend_opens_the_capture_outside_inference_mode(
-    backend: CudaDeviceGraphBackend | NpuDeviceGraphBackend | XpuDeviceGraphBackend,
+    backend: DeviceGraphBackend | None,
     graph_attr: str,
     module_name: str,
     inference_mode_enabled: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Capture setup must leave cached tensors mutable outside inference mode."""
+    assert backend is not None
     begin_modes: list[bool] = []
 
     class CaptureContext:

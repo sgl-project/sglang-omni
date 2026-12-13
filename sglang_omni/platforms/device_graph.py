@@ -133,7 +133,6 @@ class CudaDeviceGraphBackend:
             if self.opens_outside_inference_mode:
                 capture = torch.cuda.graph(cuda_graph=graph, **kwargs)
                 with ExitStack() as stack:
-                    # note (shawnka1zhang): ROCm capture_begin registers generator state in place; open outside inference mode.
                     with torch.inference_mode(False):
                         stack.enter_context(capture)
                     yield graph
@@ -158,7 +157,6 @@ class CudaDeviceGraphBackend:
                 capture_stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(capture_stream):
                 if self.opens_outside_inference_mode:
-                    # note (shawnka1zhang): ROCm capture_begin registers generator state in place; open outside inference mode.
                     with torch.inference_mode(False):
                         graph.capture_begin(**begin_kwargs)
                 else:

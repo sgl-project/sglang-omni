@@ -23,7 +23,7 @@ bf16 conversion after every step and is bitwise identical to eager:
     y  = bf16(f32(x) + f32(m))       # x + ...
 
 Triton is compiled with enable_reflect_ftz=False on NVIDIA CUDA so libdevice
-expf/sinf keep denormal handling identical to PyTorch's (nvcc default
+expf/sinf/div.rn keep denormal handling identical to PyTorch's (nvcc default
 -ftz=false), and with enable_fp_fusion=False so LLVM cannot contract mul + add
 across the intermediate bf16 roundings into an FMA (which would skip one
 rounding step and break exact ties). Both were validated exhaustively over all
@@ -34,8 +34,7 @@ bitwise identity there was validated over every finite bf16 encoding.
 AMD ROCm also omits enable_reflect_ftz and uses Triton's built-in tl.div_rn
 because hip.libdevice does not expose div_rn; bitwise identity across all
 65280 finite bf16 input encodings with selected alpha/beta values was
-validated on ROCm HIP while keeping the NVIDIA CUDA and Intel XPU paths
-unchanged.
+validated on ROCm HIP.
 
 This module must import on hosts without a GPU: Triton usage is guarded
 and every entry point degrades to None / the eager arithmetic.

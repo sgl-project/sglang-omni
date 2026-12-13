@@ -25,7 +25,6 @@ from sglang_omni.platforms.apple import AppleOmniPlatform
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.device_graph import (
-    CudaDeviceGraphBackend,
     NpuDeviceGraphBackend,
     XpuDeviceGraphBackend,
 )
@@ -255,10 +254,19 @@ def test_a_non_reclaiming_capture_leaves_both_caches_alone(
     assert NpuDeviceGraphBackend().supports_non_reclaiming_capture() is False
 
     for backend, module_name, inference_mode_at_begin in (
-        (CudaDeviceGraphBackend(), "cuda", True),
-        (CudaDeviceGraphBackend(opens_outside_inference_mode=True), "cuda", False),
+        (
+            CUDAOmniPlatform().get_device_graph_backend(torch.device("cuda", 0)),
+            "cuda",
+            True,
+        ),
+        (
+            ROCMOmniPlatform().get_device_graph_backend(torch.device("cuda", 0)),
+            "cuda",
+            False,
+        ),
         (XpuDeviceGraphBackend(), "xpu", False),
     ):
+        assert backend is not None
         module = getattr(torch, module_name)
         calls: list[str] = []
         begin_modes: list[bool] = []
@@ -619,18 +627,6 @@ def test_rocm_platform_attention_defaults_by_gcn_arch(
 
     assert defaults == expected_defaults
     assert queried_gpu_ids == [1]
-
-
-def test_rocm_graph_backend_opens_outside_inference_mode_while_cuda_keeps_default() -> (
-    None
-):
-    cuda_backend = CUDAOmniPlatform().get_device_graph_backend(torch.device("cuda", 0))
-    rocm_backend = ROCMOmniPlatform().get_device_graph_backend(torch.device("cuda", 0))
-
-    assert isinstance(cuda_backend, CudaDeviceGraphBackend)
-    assert isinstance(rocm_backend, CudaDeviceGraphBackend)
-    assert cuda_backend.opens_outside_inference_mode is False
-    assert rocm_backend.opens_outside_inference_mode is True
 
 
 @pytest.mark.parametrize(
