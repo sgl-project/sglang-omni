@@ -429,6 +429,7 @@ class SpeechResult:
     mime_type: str
     format: str
     sample_rate: int | None = None
+    duration_seconds: float | None = None
     usage: UsageInfo | None = None
     spec_tokens_details: SpecTokensDetailsDict | None = None
     finish_reason: str = UNKNOWN_FINISH_REASON
