@@ -12,7 +12,6 @@
 "Transcribing…" = "Transcribing…";
 "Translating…" = "Translating…";
 "Open Voxt" = "Open Voxt";
-"Open Voxt once to keep voice input ready in any app." = "Open Voxt once to keep voice input ready in any app.";
 "Allow Full Access" = "Allow Full Access";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Settings → General → Keyboard → Keyboards → Voxt";
 "Next keyboard" = "Next keyboard";
@@ -24,3 +23,7 @@
 "Your recording is saved." = "Your recording is saved.";
 "Saved in History" = "Saved in History";
 "Undo" = "Undo";
+"Copy last result" = "Copy last result";
+"Discard?" = "Discard?";
+"Wake Voxt" = "Wake Voxt";
+"Tap anywhere here to wake Voxt" = "Tap anywhere here to wake Voxt";
