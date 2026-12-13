@@ -120,14 +120,16 @@ public struct VoxtElapsedTimer: View {
 public struct VoxtSiriWave: View {
     public let level: Float
     public var foregroundColor: Color?
+    public var useAdditiveBlending: Bool
 
     @Environment(\.voxtTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var smoother = LevelSmoother()
 
-    public init(level: Float, foregroundColor: Color? = nil) {
+    public init(level: Float, foregroundColor: Color? = nil, useAdditiveBlending: Bool = true) {
         self.level = level
         self.foregroundColor = foregroundColor
+        self.useAdditiveBlending = useAdditiveBlending
     }
 
     public var body: some View {
@@ -200,7 +202,7 @@ public struct VoxtSiriWave: View {
                 ]
 
                 context.drawLayer { layerCtx in
-                    layerCtx.blendMode = .plusLighter
+                    layerCtx.blendMode = useAdditiveBlending ? .plusLighter : .normal
                     let twoPi = Double.pi * 2.0
 
                     for f in filaments {
@@ -439,6 +441,13 @@ public struct VoxtVoiceCaptureCapsule: View {
         let haloScaleX: CGFloat = reduceMotion ? 1.0 : 1.0 + CGFloat(liveLevel) * 0.075
         let haloScaleY: CGFloat = reduceMotion ? 1.0 : 1.0 + CGFloat(liveLevel) * 0.14
 
+        // Always render the active capture/processing stage as a deep obsidian pearl-glass
+        // capsule with luminous silver-white Siri filaments so additive optical blending
+        // stays razor-sharp in BOTH Light and Dark Mode (never white-on-white).
+        let capsuleTop = theme.isDark ? Color(white: 0.13) : theme.colors.orbTop.color
+        let capsuleBottom = theme.isDark ? Color(white: 0.06) : theme.colors.orbBottom.color
+        let capsuleForeground = Color.white
+
         Button(action: action) {
             ZStack {
                 if case .recording = mode {
@@ -447,7 +456,7 @@ public struct VoxtVoiceCaptureCapsule: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    theme.colors.ink.color.opacity(theme.isDark ? 0.24 : 0.13),
+                                    Color.white.opacity(theme.isDark ? 0.16 : 0.12),
                                     theme.colors.orbHalo.color.opacity(0.04),
                                 ],
                                 center: .center,
@@ -459,8 +468,8 @@ public struct VoxtVoiceCaptureCapsule: View {
                             Capsule().strokeBorder(
                                 LinearGradient(
                                     colors: [
-                                        Color.white.opacity(theme.isDark ? 0.24 : 0.65),
-                                        Color.white.opacity(0.04),
+                                        Color.white.opacity(theme.isDark ? 0.28 : 0.65),
+                                        Color.white.opacity(0.05),
                                     ],
                                     startPoint: .top,
                                     endPoint: .bottom
@@ -476,7 +485,7 @@ public struct VoxtVoiceCaptureCapsule: View {
                 Capsule()
                     .fill(
                         LinearGradient(
-                            colors: [theme.colors.orbTop.color, theme.colors.orbBottom.color],
+                            colors: [capsuleTop, capsuleBottom],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -487,8 +496,8 @@ public struct VoxtVoiceCaptureCapsule: View {
                         Capsule().strokeBorder(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(theme.isDark ? 0.30 : 0.24),
-                                    theme.colors.orbRim.color,
+                                    Color.white.opacity(theme.isDark ? 0.34 : 0.24),
+                                    Color.white.opacity(theme.isDark ? 0.10 : 0.08),
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -497,24 +506,24 @@ public struct VoxtVoiceCaptureCapsule: View {
                         )
                     )
                     .shadow(
-                        color: Color.black.opacity(theme.isDark ? 0.42 : 0.16),
+                        color: Color.black.opacity(theme.isDark ? 0.55 : 0.16),
                         radius: 12,
                         y: 5
                     )
 
                 switch mode {
                 case .recording:
-                    VoxtSiriWave(level: liveLevel, foregroundColor: theme.colors.onInk.color)
+                    VoxtSiriWave(level: liveLevel, foregroundColor: capsuleForeground, useAdditiveBlending: true)
                         .frame(width: width - 18, height: height - 4)
                         .clipShape(Capsule())
                 case .processing(let label):
                     HStack(spacing: VoxtSpacing.sp2) {
                         ProgressView()
-                            .tint(theme.colors.onInk.color)
+                            .tint(capsuleForeground)
                             .controlSize(.small)
                         Text(label)
                             .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(theme.colors.onInk.color)
+                            .foregroundStyle(capsuleForeground)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, VoxtSpacing.sp3)
