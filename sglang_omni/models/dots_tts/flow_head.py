@@ -12,6 +12,7 @@ import torch
 from einops import rearrange
 from torch import nn
 
+from sglang_omni.models.dots_tts.codec import LatentNormalizer
 from sglang_omni.models.dots_tts.compat import import_dots_tts
 
 if TYPE_CHECKING:
@@ -71,8 +72,6 @@ class DotsTTSFlowHead(nn.Module):
         from dots_tts.models.dots_tts.config import ModelConfig
         from dots_tts.modules.backbone.dit import DiT
         from dots_tts.modules.backbone.encoder import VAESemanticEncoder
-
-        from sglang_omni.models.dots_tts.codec import LatentNormalizer
 
         config = ModelConfig.model_validate(config_dict)
         self.config = config
