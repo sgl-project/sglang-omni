@@ -144,6 +144,7 @@
   "None": "无",
   "Not allowed": "未允许",
   "Not asked yet": "还没请求",
+  "Checking…": "正在检查…",
   "Not enough disk space. Free some space, then try again.": "磁盘空间不足，请先腾出一些空间再试。",
   "Not found": "未找到",
   "Nothing matches “%s”": "没有与“%s”匹配的记录",
@@ -368,7 +369,6 @@
   "%d match": "%d 处",
   "%d matches": "%d 处",
   "System audio recording": "系统音频录制",
-  "macOS does not let apps read this permission. Check it in System Settings.": "macOS 不让 App 读取这项权限，请在系统设置里查看。",
   "Lets Voxt record sound from other apps during a meeting. macOS asks the first time a meeting records system audio.": "让 Voxt 在会议中录制其他 App 播放的声音。第一次在会议里录系统音频时，macOS 会询问你。",
   "Meetings": "会议",
   "Start meeting": "开始会议",
@@ -466,5 +466,8 @@
   "Live translation": "实时翻译",
   "Custom %s (OpenAI-compatible)": "自定义 %s（OpenAI 兼容）",
   "Move %s down": "下移 %s",
-  "Move %s up": "上移 %s"
+  "Move %s up": "上移 %s",
+  "Summary": "摘要",
+  "%s: %s": "%s：%s",
+  "Fastest": "最快"
 }

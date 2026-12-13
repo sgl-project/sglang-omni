@@ -58,7 +58,6 @@
   "Voxt sends the language model the recognised or selected text, never your audio.": "Voxt 只把识别出的文字或选中的文字发给语言模型，不发送音频。",
   "Wait for the language model": "等待语言模型",
   "Switch models when one fails": "模型出错时依次换用其他模型",
-  "When a feature's language model fails or does not answer, Voxt asks the other language models in the order below, one after another, until one answers. Translate asks its own fallback model first. Each model asked, an external API too, receives the same request. A used-up plan does not switch.": "功能用的语言模型出错或没有回应时，Voxt 按下面的顺序依次换用其他语言模型，直到有一个回应。翻译会先用它自己的备用模型。换到的每个模型都会收到同样的请求，外部 API 也一样。套餐用完时不会换。",
   "Order to try, from first to last. Drag a model, or use its arrows:": "依次尝试的顺序（拖动模型，或用箭头调整）：",
   "Your recordings are sent to %s to be recognised.": "你的录音会发给 %s 识别。",
   "%s is not a number.": "%s 只能填数字。",
@@ -153,5 +152,12 @@
   "%d minute": "%d 分钟",
   "60 minutes": "60 分钟",
   "Add another custom service": "再添加一个自定义服务",
-  "Another OpenAI-compatible server, with its own address, model and key": "另一个 OpenAI 兼容服务，有自己的地址、模型和 API Key"
+  "Another OpenAI-compatible server, with its own address, model and key": "另一个 OpenAI 兼容服务，有自己的地址、模型和 API Key",
+  "Model Translate asks first when its language model fails": "翻译的语言模型失败时先问的模型",
+  "Output limit, times the input": "输出上限（输入的倍数）",
+  "Translate asks first": "翻译先问",
+  "Warm up when recording starts": "开始录音时预热",
+  "When a feature's language model fails or does not answer, Voxt asks the other language models in the order below, one after another, until one answers. Translate asks the model below first, even with this off. Each model asked, an external API too, receives the same request. A used-up plan does not switch.": "某个功能的语言模型失败或没有回应时，Voxt 按下面的顺序依次询问其他语言模型，直到有一个回答。翻译会先问下面选的模型，即使这里关着也一样。每个被问到的模型（包括外部 API）都会收到同样的请求。套餐用完不会切换。",
+  "Sends the clean-up's instructions with a one-token answer as you start recording, so that the service has them in its prompt cache. One more request a recording; in the evaluation, the wait after you stop did not get shorter.": "开始录音时先发送整理的指令，只要 1 个 Token 的回答，让服务把它们放进提示词缓存。每次录音多一次请求；评测里停止后的等待没有缩短。",
+  "Transcribe's clean-up and Translate only: an answer stops at this many times its input, so a runaway answer ends. Not while the model thinks, whose thinking counts in the output. A model that thinks by default with Thinking left at the service's default still gets the limit: leave it empty there, or turn Thinking off. In the evaluation, an answer without a limit was sometimes 2 to 3 times the text.": "只用于转录的整理和翻译：回答到输入的这么多倍就停，失控的回答会被截住。模型思考时不限制，因为思考也算在输出里。默认就思考的模型在“思考”保持服务默认时仍会被限制，这时留空，或者把“思考”关掉。评测里不设上限时，个别回答是原文的 2 到 3 倍。"
 }

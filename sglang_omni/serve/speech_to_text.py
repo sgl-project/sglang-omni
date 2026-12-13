@@ -66,8 +66,13 @@ class SpeechToTextForm:
     max_new_tokens: int | None
     stream: bool
     return_spec_tokens_details: bool
+    return_no_speech_prob: bool
+    return_language_probability: bool
     beam_width: int | None
     beam_search_diversity_rate: float | None
+    beam_search_diversity_mode: str | None = None
+    beam_search_length_penalty: float | None = None
+    beam_search_early_stopping: str | None = None
 
 
 async def parse_speech_to_text_form(
@@ -81,9 +86,16 @@ async def parse_speech_to_text_form(
     max_new_tokens: int | None = Form(default=None, ge=1),
     stream: bool = Form(default=False),
     return_spec_tokens_details: bool = Form(default=False),
+    return_no_speech_prob: bool = Form(default=False),
+    return_language_probability: bool = Form(default=False),
     # The upper bound is the endpoints' 400, not a form 422.
     beam_width: int | None = Form(default=None, ge=1),
     beam_search_diversity_rate: float | None = Form(default=None, allow_inf_nan=False),
+    # parent or rank; the Whisper request builder validates it.
+    beam_search_diversity_mode: str | None = Form(default=None),
+    beam_search_length_penalty: float | None = Form(default=None, allow_inf_nan=False),
+    # true, false or never; the Whisper request builder validates it.
+    beam_search_early_stopping: str | None = Form(default=None),
 ) -> SpeechToTextForm:
     return SpeechToTextForm(
         file=file,
@@ -96,8 +108,13 @@ async def parse_speech_to_text_form(
         max_new_tokens=max_new_tokens,
         stream=stream,
         return_spec_tokens_details=return_spec_tokens_details,
+        return_no_speech_prob=return_no_speech_prob,
+        return_language_probability=return_language_probability,
         beam_width=beam_width,
         beam_search_diversity_rate=beam_search_diversity_rate,
+        beam_search_diversity_mode=beam_search_diversity_mode,
+        beam_search_length_penalty=beam_search_length_penalty,
+        beam_search_early_stopping=beam_search_early_stopping,
     )
 
 
@@ -166,6 +183,9 @@ def build_speech_to_text_generate_request(
     segment_timestamps: bool = False,
     beam_width: int | None = None,
     beam_search_diversity_rate: float | None = None,
+    beam_search_diversity_mode: str | None = None,
+    beam_search_length_penalty: float | None = None,
+    beam_search_early_stopping: str | bool | None = None,
 ) -> GenerateRequest:
     """Keep endpoint policy out of model-neutral request construction."""
     params: dict[str, str | bool | int | float] = {"task": task}
@@ -192,6 +212,18 @@ def build_speech_to_text_generate_request(
         pass
     if beam_search_diversity_rate is not None:
         params["beam_search_diversity_rate"] = beam_search_diversity_rate
+    else:
+        pass
+    if beam_search_diversity_mode is not None:
+        params["beam_search_diversity_mode"] = beam_search_diversity_mode
+    else:
+        pass
+    if beam_search_length_penalty is not None:
+        params["beam_search_length_penalty"] = beam_search_length_penalty
+    else:
+        pass
+    if beam_search_early_stopping is not None:
+        params["beam_search_early_stopping"] = beam_search_early_stopping
     else:
         pass
     # note (ratish): 0.0 is the transcription API's own default temperature.

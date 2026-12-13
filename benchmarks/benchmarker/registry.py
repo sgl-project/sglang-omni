@@ -6,6 +6,7 @@ from __future__ import annotations
 from benchmarks.benchmarker.task import Benchmark, DatasetSpec
 from benchmarks.dataset.asr_longform import ASR_LONGFORM_DATASETS, ASR_LONGFORM_LANG
 from benchmarks.dataset.prepare import (
+    DATASETS,
     SEEDTTS_DATASET_ID,
     SEEDTTS_DATASET_REVISION,
     STT_BENCHMARK_DATASET_ID,
@@ -17,6 +18,8 @@ from benchmarks.dataset.stt_benchmark import (
     STT_BENCHMARK_SPLIT,
 )
 from benchmarks.tasks.asr_benchmark import ASR_TASK
+from benchmarks.tasks.audio_understanding import DEFAULT_PROMPT as MMSU_PROMPT
+from benchmarks.tasks.omni_benchmark import OMNI_UNDERSTANDING_TASK
 from benchmarks.tasks.transcribe_diarize import (
     AISHELL4_REPO_ID,
     GOOGLETIME_REPO_ID,
@@ -29,6 +32,11 @@ from benchmarks.tasks.transcribe_diarize_benchmark import TRANSCRIBE_DIARIZE_TAS
 LIBRISPEECH_DATASET_ID = "openslr/librispeech_asr"
 LIBRISPEECH_DATASET_REVISION = "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1"
 TRANSCRIBE_DIARIZE_SPLIT = "validation"
+OMNI_TIMEOUT_S = 300
+MMAU_MMAR_PROMPT = (
+    "Listen to the audio and answer the multiple-choice question. "
+    "Reply with only the option letter."
+)
 
 
 def stt_benchmark(
@@ -150,6 +158,41 @@ BENCHMARKS: dict[str, Benchmark] = {
                 ("movies800times", MOVIES800_REPO_ID, 800, None),
                 ("aishell4-long", AISHELL4_REPO_ID, 20, LONG_AUDIO_MAX_NEW_TOKENS),
                 ("googletime", GOOGLETIME_REPO_ID, 25, LONG_AUDIO_MAX_NEW_TOKENS),
+            )
+        ),
+        # note (wilsonzheng0327): the omni understanding sets keep their scripts' defaults and are unpinned, as they were.
+        *(
+            Benchmark(
+                id=f"omni/{name}",
+                family="omni",
+                task=OMNI_UNDERSTANDING_TASK,
+                dataset=DatasetSpec(
+                    loader=loader,
+                    source=DATASETS[name].partition(":")[0],
+                    revision=None,
+                    split=split,
+                    fingerprint_namespace=f"omni-{name}",
+                ),
+                concurrency=(concurrency,),
+                repeats=1,
+                warmup=None,
+                max_tokens=max_tokens,
+                timeout_s=OMNI_TIMEOUT_S,
+                temperature=0.0,
+                prompt=prompt,
+                monitor=False,
+            )
+            for name, loader, split, concurrency, max_tokens, prompt in (
+                ("mmsu", "mmsu", None, 32, 32, MMSU_PROMPT),
+                ("mmsu-ci-2000", "mmsu", None, 32, 32, MMSU_PROMPT),
+                # note (wilsonzheng0327): MMAU's full test split has no answers, so the benchmark is its test_mini split.
+                ("mmau", "mmau", "test_mini", 32, 32, MMAU_MMAR_PROMPT),
+                ("mmar", "mmar", "test", 32, 32, MMAU_MMAR_PROMPT),
+                ("mmmu", "mmmu", "validation", 1, 2048, None),
+                ("mmmu-ci-50", "mmmu", "validation", 1, 2048, None),
+                ("videomme", "videomme", "test", 1, 256, None),
+                ("videomme-ci-50", "videomme", "test", 1, 256, None),
+                ("videoamme-ci-50", "videoamme", "test", 1, 256, None),
             )
         ),
     )

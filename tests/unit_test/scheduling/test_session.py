@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Session value validation and stage state ownership without worker processes."""
 
+import json
 import queue
 import threading
 from array import array
 from collections import deque
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from types import MethodType, SimpleNamespace
 from typing import Literal
 from unittest.mock import Mock
@@ -13,17 +15,26 @@ from unittest.mock import Mock
 import msgpack
 import pytest
 import torch
+from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
 from sglang.srt.managers.schedule_batch import Req, ReqKvInfo
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    ListKind,
+)
+from sglang.srt.mem_cache.allocator.swa import SWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams, MatchResult
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
+from sglang.srt.mem_cache.swa_memory_pool import SWAKVPool
+from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import Session
 from sglang.srt.session.streaming_session import SessionSlot, StreamingSession
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.admission import ContextExhaustedError, QueueFullError
+from sglang_omni.profiler.event_recorder import get_recorder
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     MSGPACK_BIN32_HEADER_GROWTH,
@@ -60,6 +71,7 @@ from tests.unit_test.fixtures.session_pipeline import (
     compute_registered,
     operation_metadata,
 )
+from tests.unit_test.fixtures.tiny_speculative_session import run_tiny_engine
 
 
 @dataclass
@@ -691,46 +703,10 @@ def test_context_exhaustion_releases_append_unit() -> None:
     scheduler.session_controller.get.return_value.abort_req.assert_called_once()
 
 
-@pytest.mark.parametrize(
-    ("input_length", "requested_new_tokens", "expected_new_tokens"),
-    [
-        (7700, 2048, 474),
-        (8173, 2048, 1),
-        (8174, 2048, None),
-    ],
-)
-def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
-    monkeypatch: pytest.MonkeyPatch,
-    input_length: int,
-    requested_new_tokens: int,
-    expected_new_tokens: int | None,
-) -> None:
-    """Speculative session appends clamp max_new_tokens by the draft reserve and emit ContextExhaustedError once input plus reserve no longer fits."""
-    monkeypatch.setattr(
-        omni_scheduler_module, "get_alloc_reserve_per_decode", lambda: 16
-    )
-    request_id = "append-spec"
-    identity = SessionIdentity("session-spec")
-    sampling_params = SamplingParams(
-        temperature=0.0,
-        max_new_tokens=requested_new_tokens,
-        min_new_tokens=0,
-    )
-    request = Req(
-        rid=request_id,
-        origin_input_text="",
-        origin_input_ids=[1] * input_length,
-        sampling_params=sampling_params,
-        vocab_size=128,
-    )
-    request.tokenizer = None
-    unit = SessionUnit(
-        request_id=request_id,
-        session_identity=identity,
-        stages=("thinker",),
-        chunk=TimedChunk("audio", 0, 1000, 0, b""),
-        session_request=request,
-    )
+def speculative_admission_scheduler(
+    enable_plain_fallback: bool = False,
+) -> OmniScheduler[SGLangARRequestData]:
+    """An AR scheduler with a DFlash draft and an 8191-token request limit."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_overlap = False
     scheduler.scheduler_thread_id = None
@@ -749,11 +725,10 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
     scheduler.prefill_start_done = set()
     scheduler.prefill_end_done = set()
     scheduler.backlogged_request_build_payloads = deque()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.running_batch = SimpleNamespace(reqs=[], batch_is_full=False)
     scheduler.cur_batch = None
     scheduler.last_batch = None
-    scheduler.chunked_req = None
     scheduler._pending_chunked_abort_req = (
         None  # noqa: leading-underscore  # upstream scheduler contract
     )
@@ -777,7 +752,7 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
     scheduler.model_config = SimpleNamespace(context_len=8192, vocab_size=128)
     scheduler.draft_worker = SimpleNamespace()
     scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
-    scheduler.enable_plain_fallback = False
+    scheduler.enable_plain_fallback = enable_plain_fallback
     scheduler.model_runner = SimpleNamespace(
         speculative_verifies_repetition_penalty=False,
         speculative_ignores_request_seed=False,
@@ -787,10 +762,57 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         16384, torch.float32, "cpu", kv_pool, False
     )
     scheduler.req_to_token_pool = SimpleNamespace(free_slots=[0, 1, 2, 3])
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
     scheduler.tree_cache = SimpleNamespace(
-        session_records=lambda: {}, evictable_size=lambda: 0
+        session_records=lambda: {},
+        evictable_size=lambda: 0,
+        supports_prefix_sharing=lambda: True,
+        window_checkpoint_interval=lambda: 0,
     )
     scheduler.session_controller = Mock()
+    scheduler.session_bridge = None
+    return scheduler
+
+
+@pytest.mark.parametrize(
+    ("input_length", "requested_new_tokens", "expected_new_tokens"),
+    [
+        (7700, 2048, 476),
+        (8173, 2048, 3),
+        (8174, 2048, None),
+    ],
+)
+def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
+    monkeypatch: pytest.MonkeyPatch,
+    input_length: int,
+    requested_new_tokens: int,
+    expected_new_tokens: int | None,
+) -> None:
+    """Speculative session appends clamp max_new_tokens by the draft reserve and emit ContextExhaustedError once input plus reserve no longer fits."""
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    request_id = "append-spec"
+    identity = SessionIdentity("session-spec")
+    sampling_params = SamplingParams(
+        temperature=0.0,
+        max_new_tokens=requested_new_tokens,
+        min_new_tokens=0,
+    )
+    request = Req(
+        rid=request_id,
+        origin_input_text="",
+        origin_input_ids=[1] * input_length,
+        sampling_params=sampling_params,
+        vocab_size=128,
+    )
+    request.tokenizer = None
+    unit = SessionUnit(
+        request_id=request_id,
+        session_identity=identity,
+        stages=("thinker",),
+        chunk=TimedChunk("audio", 0, 1000, 0, b""),
+        session_request=request,
+    )
+    scheduler = speculative_admission_scheduler()
     bridge = ARSessionBridge(scheduler, Mock(), speculative_reserve_tokens=16)
     bridge.sessions[identity.id] = BridgeSession(session_identity=identity, unit=unit)
     bridge.units_by_request_id[request_id] = unit
@@ -802,12 +824,13 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         enforce_request_limits=True,
         max_new_tokens=requested_new_tokens,
     )
-    OmniScheduler.enqueue_built_request(
-        scheduler,
-        StagePayload(request_id, OmniRequest(None), {}),
-        False,
-        req_data,
-    )
+    with get_context().override_server_args():
+        OmniScheduler.enqueue_built_request(
+            scheduler,
+            StagePayload(request_id, OmniRequest(None), {}),
+            False,
+            req_data,
+        )
 
     if expected_new_tokens is None:
         assert not scheduler.waiting_queue
@@ -821,10 +844,56 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         scheduler.session_controller.get.return_value.abort_req.assert_called_once()
     else:
         assert scheduler.outbox.empty()
-        assert scheduler.waiting_queue == [request]
+        assert list(scheduler.waiting_queue) == [request]
         assert request.sampling_params.max_new_tokens == expected_new_tokens
         assert req_data.max_new_tokens == expected_new_tokens
         assert unit.is_enqueued is True
+
+
+@pytest.mark.parametrize(
+    ("enable_plain_fallback", "input_length", "expected_new_tokens"),
+    [(False, 7700, 476), (True, 7700, 492), (False, 8174, None)],
+)
+def test_speculative_request_outside_a_session_leaves_the_draft_reserve(
+    monkeypatch: pytest.MonkeyPatch,
+    enable_plain_fallback: bool,
+    input_length: int,
+    expected_new_tokens: int | None,
+) -> None:
+    """A request outside a session gets a budget that leaves the draft reserve, unless plain fallback takes it."""
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    scheduler = speculative_admission_scheduler(enable_plain_fallback)
+    request = Req(
+        rid="spec-request",
+        origin_input_text="",
+        origin_input_ids=[1] * input_length,
+        sampling_params=SamplingParams(
+            temperature=0.0, max_new_tokens=1_000_000, min_new_tokens=0
+        ),
+        vocab_size=128,
+    )
+    request.tokenizer = None
+    req_data = SGLangARRequestData(
+        req=request, enforce_request_limits=True, max_new_tokens=1_000_000
+    )
+
+    with get_context().override_server_args():
+        OmniScheduler.enqueue_built_request(
+            scheduler,
+            StagePayload("spec-request", OmniRequest(None), {}),
+            False,
+            req_data,
+        )
+
+    if expected_new_tokens is None:
+        assert not scheduler.waiting_queue
+        output = scheduler.outbox.get_nowait()
+        assert output.type == "error"
+        assert "exceeds the maximum allowed length (8173 tokens)" in str(output.data)
+    else:
+        assert scheduler.outbox.empty()
+        assert list(scheduler.waiting_queue) == [request]
+        assert request.sampling_params.max_new_tokens == expected_new_tokens
 
 
 def test_an_ar_stage_holds_the_read_takes_a_control_and_answers_the_read_at_close():
@@ -922,7 +991,7 @@ def test_ar_bridge_binds_the_native_request_and_hands_an_aborted_unit_to_the_ada
     scheduler.model_config.vocab_size = 100
     native = scheduler.session_controller.get.return_value
     native.session_id = identity.id
-    native.req_nodes = {}
+    native.turns = {}
     native.abort_req.side_effect = lambda: order.append("native")
     native_request = Mock(origin_input_ids=[10, 20, 30], to_finish=None)
     native.create_req.return_value = native_request
@@ -946,6 +1015,122 @@ def test_ar_bridge_binds_the_native_request_and_hands_an_aborted_unit_to_the_ada
     adapter.on_abort.assert_called_once_with(identity, unit)
     assert order == ["model", "native"]
     assert bridge.sessions[identity.id].unit is None
+
+
+def test_a_session_history_at_its_capacity_fills_the_request_row_exactly() -> None:
+    """A session cuts its history two tokens before the request size check requires."""
+    identity = SessionIdentity("native")
+    adapter = ARSessionAdapter()
+    adapter.bind_request = Mock()
+    adapter.plan_history_cut = Mock(return_value=None)
+    scheduler = Mock(max_req_len=100)
+    scheduler.model_config.vocab_size = 100
+    native = scheduler.session_controller.get.return_value
+    native.session_id = identity.id
+    native.turns = {}
+    native.create_req.return_value = Mock(origin_input_ids=[10, 20, 30], to_finish=None)
+    bridge = ARSessionBridge(scheduler, adapter)
+    bridge.sessions[identity.id] = BridgeSession(session_identity=identity)
+    payload = StagePayload("unit", OmniRequest(None), {})
+    bridge.accept(
+        payload,
+        SessionOperation(
+            "append", identity, ("thinker",), TimedChunk("text", 0, 0, 0, {})
+        ),
+    )
+    request = Req("unit", "", [30], SamplingParams(max_new_tokens=4), vocab_size=100)
+    request.tokenizer = Mock()
+    bridge.create_session_request(payload, SGLangARRequestData(req=request))
+    history_capacity = adapter.plan_history_cut.call_args.args[3]
+
+    size_check = SimpleNamespace(
+        draft_worker=None,
+        max_req_len=100,
+        max_total_num_tokens=1024,
+        page_size=1,
+        token_to_kv_pool_allocator=None,
+        model_config=SimpleNamespace(context_len=128),
+    )
+    with get_context().override_server_args():
+        errors = [
+            OmniScheduler.request_kv_capacity_error(
+                size_check,
+                Req(
+                    "joined",
+                    "",
+                    [0] * (history_length + 1),
+                    SamplingParams(max_new_tokens=4),
+                    vocab_size=100,
+                ),
+            )
+            for history_length in (history_capacity, history_capacity + 1)
+        ]
+    assert errors[0] is None
+    assert errors[1] is not None
+
+
+def test_session_kv_snapshot_reports_the_window_cursor_of_a_sliding_window_session(
+    tmp_path: Path,
+) -> None:
+    """A completed unit's KV snapshot on a sliding-window session reports the window eviction cursor the session record holds, not 0."""
+    identity = SessionIdentity("sliding-window")
+    kv_pool = SWAKVPool(
+        size=64,
+        size_swa=32,
+        page_size=1,
+        dtype=torch.float32,
+        head_num=1,
+        head_dim=4,
+        swa_attention_layer_ids=[0],
+        full_attention_layer_ids=[1],
+        device="cpu",
+    )
+    allocator = SWATokenToKVPoolAllocator(
+        size=64,
+        size_swa=32,
+        page_size=1,
+        dtype=torch.float32,
+        device="cpu",
+        kvcache=kv_pool,
+        need_sort=False,
+    )
+    record = ReqKvInfo(req_pool_idx=0, kv_committed_len=20, kv_allocated_len=20)
+    record.set_evicted_seqlen("swa", 12)
+    scheduler = Mock()
+    scheduler.token_to_kv_pool_allocator = allocator
+    scheduler.tree_cache = SimpleNamespace(
+        session_records=lambda: {identity.id: record},
+        evictable_size=lambda: 0,
+    )
+    bridge = ARSessionBridge(scheduler, ARSessionAdapter())
+    unit = SessionUnit(
+        request_id="unit",
+        session_identity=identity,
+        stages=("thinker",),
+        chunk=TimedChunk("audio", 0, 1000, 0, b""),
+    )
+    bridge.sessions[identity.id] = BridgeSession(session_identity=identity, unit=unit)
+    bridge.units_by_request_id["unit"] = unit
+    event_dir = tmp_path / "events"
+    recorder = get_recorder()
+    recorder.stop(wait=True)
+    recorder.start("session-kv-snapshot", str(event_dir), "thinker")
+    try:
+        bridge.complete("unit")
+    finally:
+        recorder.stop(wait=True)
+
+    [snapshot] = [
+        event["metadata"]
+        for path in sorted(event_dir.glob("events_*.jsonl"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line
+        for event in [json.loads(line)]
+        if event["event_name"] == "session_kv_snapshot"
+    ]
+    assert snapshot["session_logical_length"] == 20
+    assert snapshot["session_swa_evicted_length"] == 12
+    assert snapshot["session_window_kv_positions"] == 8
 
 
 NATIVE_SESSION_ID = "native"
@@ -1172,8 +1357,46 @@ def test_ar_bridge_refuses_a_rewind_that_does_not_land_between_units(
     with pytest.raises(ValueError):
         bridge.prepare_unit(unit, payload)
 
-    [last_request_node] = session.req_nodes.values()
-    assert list(last_request_node.req.output_ids) == SECOND_UNIT_OUTPUT_IDS
+    [last_request] = session.turns.values()
+    assert list(last_request.output_ids) == SECOND_UNIT_OUTPUT_IDS
     assert session.committed_origin_len == prompt_length
     assert record.kv_committed_len == prompt_length + COMMITTED_PAST_PROMPT
     assert bridge.sessions[NATIVE_SESSION_ID].embedding_spans == embedding_spans
+
+
+@pytest.mark.accelerator
+def test_cancelling_a_queued_turn_leaves_the_session_row_with_its_slot(
+    tmp_path: Path,
+) -> None:
+    """A turn cancelled while queued after a refused admission leaves the slot's row held and the free rows unchanged, and the close returns every row and slot."""
+    observations = run_tiny_engine(tmp_path, "run_tiny_session_cancel", "queued")
+    assert observations == {
+        "was_queued": True,
+        "slot_keeps_its_row": True,
+        "free_rows_unchanged": True,
+        "pools_restored": True,
+    }
+
+
+@pytest.mark.accelerator
+def test_cancelling_a_running_turn_takes_it_out_of_every_list(tmp_path: Path) -> None:
+    """A running turn cancelled leaves every request list, and its row and slots are freed once."""
+    observations = run_tiny_engine(tmp_path, "run_tiny_session_cancel", "running")
+    assert observations == {
+        "was_running": True,
+        "in_no_list": True,
+        "pools_restored": True,
+    }
+
+
+@pytest.mark.accelerator
+def test_closing_a_session_after_cancelling_its_retracted_turn_is_not_deferred(
+    tmp_path: Path,
+) -> None:
+    """A turn retracted under KV pressure and then cancelled is finished, so its session closes at once."""
+    observations = run_tiny_engine(tmp_path, "run_tiny_session_cancel", "retracted")
+    assert observations == {
+        "was_retracted": True,
+        "close_not_deferred": True,
+        "pools_restored": True,
+    }

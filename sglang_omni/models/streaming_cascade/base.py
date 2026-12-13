@@ -6,6 +6,7 @@ import math
 import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
+from dataclasses import asdict, dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -22,6 +23,7 @@ from sglang_omni.proto.streams import (
     PCM16,
     PCM_F32,
     SESSION_CONTROL,
+    TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TEXT,
     TEXT_DELTA,
     TRANSCRIPT,
@@ -94,10 +96,11 @@ class AssistantToolCall(BaseModel):
 
 
 class ChatMessage(BaseModel):
-    """One history entry; uncertain marks an assistant reply cut where the listener may have heard part of the next sentence, is_cut an assistant reply the listener cut before its end, and style_starts the offsets in an assistant reply where a style the model named begins. None of these fields goes into the request; is_cut and style_starts change how the prompt shows the reply. An assistant entry that called tools carries them in tool_calls, and a tool entry answers the call named by tool_call_id."""
+    """One history entry; uncertain marks an assistant reply cut where the listener may have heard part of the next sentence, is_cut an assistant reply the listener cut before its end, and style_starts the offsets in an assistant reply where a style the model named begins. None of these fields goes into the request; is_cut and style_starts change how the prompt shows the reply. An assistant entry that called tools carries them in tool_calls, and a tool entry answers the call named by tool_call_id. A user entry may carry the camera frame of its utterance as a data URL in image_url."""
 
     role: Literal["system", "user", "assistant", "tool"]
     content: str = ""
+    image_url: str | None = None
     tool_calls: list[AssistantToolCall] | None = None
     tool_call_id: str | None = None
     uncertain: bool = False
@@ -129,15 +132,33 @@ def with_language(
         return {**payload, "language": language}
 
 
+@dataclass(frozen=True, kw_only=True)
+class SpeakerSegment:
+    """Words of one speaker in an utterance, from start_ms to end_ms."""
+
+    speaker: str
+    start_ms: float
+    end_ms: float
+    text: str
+
+
 def transcript_chunk(
-    text: str, is_final: bool, language: str | None = None
+    text: str,
+    is_final: bool,
+    language: str | None = None,
+    segments: list[SpeakerSegment] | None = None,
 ) -> TimedChunk:
+    payload = with_language({"text": text, "is_final": is_final}, language)
     return TimedChunk(
         TRANSCRIPT,
         0,
         0,
         0,
-        with_language({"text": text, "is_final": is_final}, language),
+        (
+            payload
+            if segments is None
+            else {**payload, "segments": [asdict(segment) for segment in segments]}
+        ),
         format=TRANSCRIPT_FORMAT,
     )
 
@@ -162,12 +183,17 @@ def messages_chunk(
     turn: int,
     language: str | None = None,
     tool_choice: str | None = None,
+    origin_group_id: int | None = None,
 ) -> TimedChunk:
     payload = with_language(
         {"messages": [message_dict(message) for message in messages]}, language
     )
     if tool_choice is not None:
         payload["tool_choice"] = tool_choice
+    else:
+        pass
+    if origin_group_id is not None:
+        payload[TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID] = origin_group_id
     else:
         pass
     return TimedChunk(

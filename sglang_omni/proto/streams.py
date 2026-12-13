@@ -17,7 +17,8 @@ TOOL = "tool"
 
 PCM16 = "pcm16"  # bytes, signed 16-bit little-endian mono at the port's rate
 PCM_F32 = "pcm_f32le"  # bytes, float32 little-endian mono at the port's rate
-AUDIO_FORMATS = frozenset({PCM16, PCM_F32})
+PCM16_STEREO = "pcm16_stereo"  # bytes, interleaved left/right signed 16-bit little-endian at the port's rate
+AUDIO_FORMATS = frozenset({PCM16, PCM_F32, PCM16_STEREO})
 IMAGE_FRAME = "image_frame"  # bytes, one JPEG or PNG camera frame at its unit's time
 PCM16_BYTES_PER_SAMPLE = 2
 SESSION_INPUT_SAMPLE_RATE_HZ = 16000
@@ -29,7 +30,7 @@ TEXT_DELTA = "text_delta"
 MESSAGES = "messages"
 # {"text": str, "full_text": str, "is_first_output": bool}; an ASR stage's one running text
 RUNNING_TEXT = "text"
-# {"text": str, "is_final": bool, "language"?: str}
+# {"text": str, "is_final": bool, "language"?: str, "image"?: bytes, "segments"?: [{"speaker": str, "start_ms": float, "end_ms": float, "text": str}, ...]}; a final one may carry its utterance's camera frame; segments are on the session clock
 TRANSCRIPT_FORMAT = "transcript"
 # {"calls": [{"id": str, "name": str, "arguments": object}, ...], "language"?: str}
 TOOL_CALL = "tool_call"
@@ -47,10 +48,29 @@ SEMANTIC_VAD = "semantic_vad"
 COMMIT = "commit"  # the utterance ends here
 CONFIGURE = "configure"  # settings change; answered with CONFIGURED
 INTERRUPT = "interrupt"  # stop the reply of the chunk's turn, or the open reply
+YIELD_OUTPUT = "yield_output"
+RESUME_OUTPUT = "resume_output"
+REPLY_RETIRED = "reply.retired"
 # {"t_ms": float}; the listener heard the interrupted reply up to here
 TRUNCATE = "truncate"
 SPEECH_STARTED = "speech.started"  # {"t_ms": float}
 SPEECH_STOPPED = "speech.stopped"  # {"t_ms": float}
+SPEECH_ID = "speech_id"
+TENTATIVE_BARGE_IN_SPEECH_IDS = "_omni_tentative_barge_in_speech_ids"
+TENTATIVE_BARGE_IN_GROUP_ID = "_omni_tentative_barge_in_group_id"
+TENTATIVE_BARGE_IN_GROUP_COMPLETE = "_omni_tentative_barge_in_group_complete"
+TENTATIVE_BARGE_IN_REPLY_TURN = "_omni_tentative_barge_in_reply_turn"
+TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID = "_omni_tentative_barge_in_origin_group_id"
+TENTATIVE_BARGE_IN_INTERNAL_FIELDS = frozenset(
+    {
+        SPEECH_ID,
+        TENTATIVE_BARGE_IN_SPEECH_IDS,
+        TENTATIVE_BARGE_IN_GROUP_ID,
+        TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+        TENTATIVE_BARGE_IN_REPLY_TURN,
+        TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
+    }
+)
 TURN_QUEUED = "turn.queued"  # an utterance waits for its reply
 TURN_STARTED = "turn.started"  # a reply begins
 TURN_DONE = "turn.done"  # the reply and its audio are complete
@@ -100,6 +120,13 @@ def control_type(chunk: TimedChunk | OutputChunk) -> str | None:
         raise ValueError(
             f"a session control chunk carries a string type: {chunk!r:.300}"
         )
+
+
+def is_presentation_chunk(output: OutputChunk) -> bool:
+    """Whether a published output carries reply audio or its terminal marker."""
+    return (output.kind == "data" and output.format in AUDIO_FORMATS) or (
+        control_type(output) == TURN_DONE
+    )
 
 
 def edge_event(chunk: TimedChunk) -> str | None:

@@ -378,6 +378,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             "voice": self.config.voice,
             "input": sentence,
             "response_format": "pcm",
+            "sample_rate": self.sample_rate_hz,
             "stream": True,
         }
         if language is not None:

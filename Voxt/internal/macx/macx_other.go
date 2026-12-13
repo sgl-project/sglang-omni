@@ -14,6 +14,8 @@ func systemProxies() Proxies { return Proxies{} }
 
 func windowNumber(uintptr) int { return 0 }
 
+func windowAt(int, int) int { return 0 }
+
 func windowServerFrame(uintptr) (WindowFrame, bool) { return WindowFrame{}, false }
 
 func accessibilityFocusedWindowFrame(int) (WindowFrame, bool) { return WindowFrame{}, false }

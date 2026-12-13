@@ -42,11 +42,41 @@ class LoadedSamples(Generic[SampleT]):
     # note (wilsonzheng0327): None sends no language, which only the transcribe-diarize benchmarks allow.
     language: str | None
     # note (wilsonzheng0327): one input outside the measured set, for warming a cold server up.
-    extra_sample: SampleT | None
+    extra_sample: SampleT | None = None
+
+
+# note (wilsonzheng0327): the options only some families take. A task names the ones it honors, and run() refuses the rest before anything loads.
+FAMILY_SCOPED_OPTIONS = (
+    "inputs",
+    "request_rate",
+    "max_tokens",
+    "temperature",
+    "seed",
+    "asr",
+    "omni",
+)
+
+
+def refuse_unaccepted_options(benchmark: Benchmark, options: RunOptions) -> None:
+    """Fail when a run sets a family-scoped option its benchmark's task does not accept."""
+    defaults = RunOptions()
+    refused = [
+        f"{name} options" if name in ("asr", "omni") else f"--{name.replace('_', '-')}"
+        for name in FAMILY_SCOPED_OPTIONS
+        if name not in benchmark.task.accepts
+        and getattr(options, name) != getattr(defaults, name)
+    ]
+    if refused:
+        raise ValueError(f"{benchmark.id} takes no {', '.join(refused)}")
+    else:
+        pass
 
 
 class Task(Protocol[SampleT]):
     """The family-specific half of a run. One instance serves every benchmark of its family."""
+
+    # note (wilsonzheng0327): the FAMILY_SCOPED_OPTIONS this task honors.
+    accepts: frozenset[str]
 
     def check(self, benchmark: Benchmark, options: RunOptions) -> None:
         """Refuse options this benchmark cannot honor, before anything loads."""
@@ -88,14 +118,19 @@ class Task(Protocol[SampleT]):
 @dataclass(frozen=True, kw_only=True)
 class Benchmark:
     id: str
-    family: Literal["asr"]
+    family: Literal["asr", "omni"]
     dataset: DatasetSpec
     task: Task
     concurrency: tuple[int, ...] = (1, 2, 4, 8, 16, 32, 64)
     repeats: int = 3
-    warmup: int = 0
+    # note (wilsonzheng0327): None warms up with as many requests as the load's concurrency.
+    warmup: int | None = 0
     # note (wilsonzheng0327): the token budget and timeout a benchmark sends when the run names none; None leaves them to the server and the task.
     max_tokens: int | None = None
     timeout_s: int | None = None
     # note (wilsonzheng0327): a server this run starts gets max_running_requests and cuda_graph_max_bs equal to the load's concurrency, as the transcribe-diarize script set them; otherwise its config's.
     sizes_server_to_load: bool = False
+    temperature: float | None = None
+    prompt: str | None = None
+    # note (wilsonzheng0327): whether a run samples GPU memory unless told otherwise; each family keeps what its scripts did.
+    monitor: bool = True

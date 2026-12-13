@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """The dialog kind: the conversation history and the turns."""
 
+import base64
 import json
 import logging
 import math
 import re
 from collections import deque
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
@@ -29,11 +30,18 @@ from sglang_omni.proto.streams import (
     REPLY_DELIVERED,
     REPLY_HEARD,
     REPLY_PROGRESS,
+    REPLY_RETIRED,
     REPLY_TRUNCATED,
     SPEECH_ERROR,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     SPOKEN_TEXT_END,
+    TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+    TENTATIVE_BARGE_IN_GROUP_ID,
+    TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
+    TENTATIVE_BARGE_IN_REPLY_TURN,
+    TENTATIVE_BARGE_IN_SPEECH_IDS,
     TEXT_DELTA,
     TOOL_CALL,
     TRANSCRIPT_FORMAT,
@@ -265,6 +273,14 @@ class DialogConfig(ComponentConfig):
     max_inferences_per_utterance: int = Field(default=4, gt=0)
 
 
+@dataclass
+class PendingAutomaticInput:
+    group_id: int
+    parts: list[str] = field(default_factory=list)
+    language: str | None = None
+    image_url: str | None = None
+
+
 class Dialog(StreamComponent):
     """Turns final transcripts into prompts and records the replies.
 
@@ -330,8 +346,15 @@ class Dialog(StreamComponent):
         self.config = config
         self.emit: ChunkEmitter | None = None
         self.messages = [ChatMessage(role="system", content=config.system_prompt)]
-        # Waiting utterances as (turn, transcript, language the recognizer heard).
-        self.waiting: deque[tuple[int, str, str | None]] = deque()
+        # Waiting utterances as (turn, transcript, language, image URL, automatic group).
+        self.waiting: deque[tuple[int, str, str | None, str | None, int | None]] = (
+            deque()
+        )
+        self.tentative_barge_in = False
+        self.reply_origin_group_id: int | None = None
+        self.pending_automatic_input: PendingAutomaticInput | None = None
+        self.unresolved_automatic_groups: set[int] = set()
+        self.last_consumed_automatic_final_id = 0
         self.reply: list[str] | None = None
         # note (Haoling Pu): the open reply's style changes, each as (characters of the reply before it, style).
         self.reply_style_starts: list[tuple[int, str]] = []
@@ -377,6 +400,13 @@ class Dialog(StreamComponent):
             self.reply = previous.reply
             self.reply_style_starts = previous.reply_style_starts
             self.reply_turn = previous.reply_turn
+            self.reply_origin_group_id = previous.reply_origin_group_id
+            self.tentative_barge_in = previous.tentative_barge_in
+            self.pending_automatic_input = previous.pending_automatic_input
+            self.unresolved_automatic_groups = previous.unresolved_automatic_groups
+            self.last_consumed_automatic_final_id = (
+                previous.last_consumed_automatic_final_id
+            )
             self.turns = previous.turns
             self.speech = previous.speech
             self.announced_turn = previous.announced_turn
@@ -401,8 +431,20 @@ class Dialog(StreamComponent):
             pass
 
     def state_bytes(self) -> int:
-        chars = sum(message_chars(message) for message in self.messages)
-        chars += sum(len(text) for _, text, _ in self.waiting)
+        chars = sum(
+            message_chars(message) + len(message.image_url or "")
+            for message in self.messages
+        )
+        chars += sum(
+            len(text) + len(image_url or "")
+            for _, text, _, image_url, _ in self.waiting
+        )
+        pending = self.pending_automatic_input
+        if pending is not None:
+            chars += sum(len(text) for text in pending.parts)
+            chars += len(pending.image_url or "")
+        else:
+            pass
         chars += sum(len(part) for part in self.reply or ())
         return chars * 4
 
@@ -418,7 +460,11 @@ class Dialog(StreamComponent):
             self.respond_to_waiting()
 
     async def control(self, event: TimedChunk) -> None:
-        if control_type(event) == INTERRUPT and self.reply is not None:
+        if (
+            control_type(event) == INTERRUPT
+            and self.reply is not None
+            and (event.turn is None or event.turn == self.reply_turn)
+        ):
             self.interrupt_reply()
             self.respond_to_waiting()
         elif control_type(event) == REPLY_PROGRESS:
@@ -439,15 +485,26 @@ class Dialog(StreamComponent):
     def handle(self, chunk: TimedChunk) -> None:
         assert self.emit is not None
         if chunk.format == TRANSCRIPT_FORMAT and chunk.payload["is_final"]:
-            self.turns += 1
-            self.waiting.append(
-                (
-                    self.turns,
+            image = chunk.payload.get("image")
+            if image is not None:
+                # note (wenyao): The realtime protocol admits a camera frame only as JPEG or PNG.
+                media_type = (
+                    "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
+                )
+                image_url = f"data:{media_type};base64,{base64.b64encode(image).decode('ascii')}"
+            else:
+                image_url = None
+            if (
+                self.tentative_barge_in
+                and TENTATIVE_BARGE_IN_SPEECH_IDS in chunk.payload
+            ):
+                self.handle_automatic_final(chunk, image_url)
+            else:
+                self.queue_input(
                     str(chunk.payload["text"]).strip(),
                     chunk_language(chunk),
+                    image_url,
                 )
-            )
-            self.emit(control_chunk(TURN_QUEUED, turn=self.turns))
         elif chunk.format == TEXT_DELTA and self.is_reply(chunk):
             style = chunk_style(chunk)
             if style is not None and (
@@ -486,11 +543,19 @@ class Dialog(StreamComponent):
                 )
                 self.end_reply(len(self.messages) - 1, reply, self.reply_style_starts)
         elif control_type(chunk) == SPEECH_STARTED:
-            self.is_user_speaking = True
-            if self.reply is not None:
-                self.interrupt_reply()
+            if self.tentative_barge_in and SPEECH_ID in chunk.payload:
+                if chunk.payload[SPEECH_ID] > self.last_consumed_automatic_final_id:
+                    self.unresolved_automatic_groups.add(
+                        chunk.payload[TENTATIVE_BARGE_IN_GROUP_ID]
+                    )
+                else:
+                    pass
             else:
-                pass
+                self.is_user_speaking = True
+                if self.reply is not None:
+                    self.interrupt_reply()
+                else:
+                    pass
         elif control_type(chunk) in (SPEECH_STOPPED, COMMIT):
             self.is_user_speaking = False
         elif (
@@ -514,6 +579,87 @@ class Dialog(StreamComponent):
                 )
         else:
             pass
+
+    def handle_automatic_final(
+        self,
+        chunk: TimedChunk,
+        image_url: str | None,
+    ) -> None:
+        assert self.emit is not None
+        payload = chunk.payload
+        speech_ids = payload[TENTATIVE_BARGE_IN_SPEECH_IDS]
+        group_id = payload[TENTATIVE_BARGE_IN_GROUP_ID]
+        self.last_consumed_automatic_final_id = speech_ids[-1]
+        pending = self.pending_automatic_input
+        if pending is None:
+            pending = PendingAutomaticInput(group_id=group_id)
+            self.pending_automatic_input = pending
+        else:
+            assert pending.group_id == group_id
+        text = payload["text"].strip()
+        language = chunk_language(chunk)
+        if text:
+            pending.parts.append(text)
+            if language is not None:
+                pending.language = language
+            else:
+                pass
+            if image_url is not None:
+                pending.image_url = image_url
+            else:
+                pass
+        else:
+            pass
+        combined = " ".join(pending.parts)
+        if len(combined) > self.config.max_text_chars:
+            raise ValueError("transcript exceeds max_text_chars")
+        else:
+            pass
+        target_reply_turn = payload.get(TENTATIVE_BARGE_IN_REPLY_TURN)
+        is_later_input = (
+            self.reply_origin_group_id is None or group_id > self.reply_origin_group_id
+        )
+        if combined and self.reply is not None and is_later_input:
+            if target_reply_turn is None or self.reply_turn >= target_reply_turn:
+                self.interrupt_reply()
+            else:
+                pass
+        else:
+            pass
+        if not payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE]:
+            self.unresolved_automatic_groups.add(group_id)
+            return
+        else:
+            pass
+        self.pending_automatic_input = None
+        self.unresolved_automatic_groups.discard(group_id)
+        if combined:
+            self.queue_input(
+                combined,
+                pending.language,
+                pending.image_url,
+                origin_group_id=group_id,
+            )
+        else:
+            pass
+
+    def queue_input(
+        self,
+        text: str,
+        language: str | None,
+        image_url: str | None,
+        *,
+        origin_group_id: int | None = None,
+    ) -> None:
+        assert self.emit is not None
+        self.turns += 1
+        self.waiting.append((self.turns, text, language, image_url, origin_group_id))
+        fields = (
+            {}
+            if origin_group_id is None
+            else {TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: origin_group_id}
+        )
+        self.emit(control_chunk(TURN_QUEUED, turn=self.turns, **fields))
 
     def end_reply(
         self, entry_index: int, text: str, style_starts: list[tuple[int, str]]
@@ -586,8 +732,13 @@ class Dialog(StreamComponent):
         assert self.emit is not None
         if self.announced_turn != self.reply_turn:
             self.announced_turn = self.reply_turn
-            self.emit(control_chunk(TURN_QUEUED, turn=self.reply_turn))
-            self.emit(control_chunk(TURN_STARTED, turn=self.reply_turn))
+            fields = (
+                {}
+                if self.reply_origin_group_id is None
+                else {TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: self.reply_origin_group_id}
+            )
+            self.emit(control_chunk(TURN_QUEUED, turn=self.reply_turn, **fields))
+            self.emit(control_chunk(TURN_STARTED, turn=self.reply_turn, **fields))
         else:
             pass
 
@@ -762,7 +913,7 @@ class Dialog(StreamComponent):
         if self.announced_turn == self.reply_turn:
             self.emit(control_chunk(TURN_EMPTY, turn=self.reply_turn))
         else:
-            pass
+            self.emit(control_chunk(REPLY_RETIRED, turn=self.reply_turn))
 
     def follow_up(self) -> None:
         """Prompt the model again after a call was refused or its speech failed, with no turn announced, since the utterance has no spoken answer yet."""
@@ -785,6 +936,7 @@ class Dialog(StreamComponent):
                     self.reply_turn,
                     self.language,
                     SPEECH_TOOL_CHOICE,
+                    self.reply_origin_group_id,
                 )
             )
 
@@ -839,9 +991,20 @@ class Dialog(StreamComponent):
                 or self.heard_ms is not None
             )
         ):
-            for output in self.respond(*self.waiting.popleft()):
+            turn, text, language, image_url, origin_group_id = self.waiting.popleft()
+            for output in self.respond(
+                turn,
+                text,
+                language,
+                image_url,
+                origin_group_id=origin_group_id,
+            ):
                 self.emit(output)
-            if self.reply is not None and self.is_user_speaking:
+            if self.reply is not None and self.has_confirmed_automatic_input_after(
+                origin_group_id
+            ):
+                self.interrupt_reply()
+            elif self.reply is not None and self.is_user_speaking:
                 self.interrupt_reply()
             else:
                 pass
@@ -850,10 +1013,25 @@ class Dialog(StreamComponent):
             and self.reply is None
             and not self.waiting
             and not self.is_user_speaking
+            and not self.unresolved_automatic_groups
         ):
             self.follow_up()
         else:
             pass
+
+    def has_confirmed_automatic_input_after(self, origin_group_id: int | None) -> bool:
+        has_queued_input = any(
+            queued_group_id is not None
+            and (origin_group_id is None or queued_group_id > origin_group_id)
+            for _, _, _, _, queued_group_id in self.waiting
+        )
+        pending = self.pending_automatic_input
+        has_confirmed_incomplete_group = (
+            pending is not None
+            and bool(pending.parts)
+            and (origin_group_id is None or pending.group_id > origin_group_id)
+        )
+        return has_queued_input or has_confirmed_incomplete_group
 
     def truncate(self) -> None:
         """Cut the ended reply in the history after the last sentence whose audio ended by the heard position: the client's truncate, never past the audio the graph delivered, and nothing when neither is known. Once the client's truncate arrived, every cut is reported as reply.heard so the client's caption matches the history."""
@@ -914,6 +1092,8 @@ class Dialog(StreamComponent):
         self.messages[index - 1] = ChatMessage(
             role="user",
             content=f"{self.messages[index - 1].content} {self.messages[index + 1].content}",
+            image_url=self.messages[index + 1].image_url
+            or self.messages[index - 1].image_url,
         )
         del self.messages[index : index + 2]
         if self.truncatable is not None and self.truncatable[1] == index:
@@ -921,7 +1101,15 @@ class Dialog(StreamComponent):
         else:
             pass
 
-    def respond(self, turn: int, text: str, language: str | None) -> list[TimedChunk]:
+    def respond(
+        self,
+        turn: int,
+        text: str,
+        language: str | None,
+        image_url: str | None,
+        *,
+        origin_group_id: int | None = None,
+    ) -> list[TimedChunk]:
         history_chars = sum(message_chars(message) for message in self.messages)
         if not text:
             return [control_chunk(TURN_EMPTY, turn=turn)]
@@ -935,11 +1123,21 @@ class Dialog(StreamComponent):
                 "conversation exceeds max_history_chars; open a new session"
             )
         else:
-            self.messages.append(ChatMessage(role="user", content=text))
+            self.messages.append(
+                ChatMessage(role="user", content=text, image_url=image_url)
+            )
             if self.messages[-2].role == "assistant" and not self.messages[-2].content:
                 self.join_around(len(self.messages) - 2)
             else:
                 pass
+            # note (wenyao): Only the newest user message keeps its frame: an older view of the camera answers nothing now, and every frame kept would go into each later prompt.
+            for index, message in enumerate(self.messages[:-1]):
+                if message.image_url is not None:
+                    self.messages[index] = message.model_copy(
+                        update={"image_url": None}
+                    )
+                else:
+                    pass
             is_clear = (
                 len(CJK_CHAR.findall(text)) >= MIN_LANGUAGE_CJK_CHARS
                 or len(text.split()) >= MIN_LANGUAGE_WORDS
@@ -958,16 +1156,17 @@ class Dialog(StreamComponent):
             prompt = prompt_messages(self.messages)
             if is_short_switch:
                 note = SHORT_UTTERANCE_NOTE.format(language=short_utterance_language)
-                prompt[-1] = ChatMessage(
-                    role="user", content=f"{prompt[-1].content}\n\n[{note}]"
+                prompt[-1] = prompt[-1].model_copy(
+                    update={"content": f"{prompt[-1].content}\n\n[{note}]"}
                 )
             else:
                 pass
             reply_language = self.language if is_clear else short_utterance_language
             if self.has_new_instructions and self.config.speech_tool is not None:
-                prompt[-1] = ChatMessage(
-                    role="user",
-                    content=f"{prompt[-1].content}\n\n[{self.config.system_prompt}]",
+                prompt[-1] = prompt[-1].model_copy(
+                    update={
+                        "content": f"{prompt[-1].content}\n\n[{self.config.system_prompt}]"
+                    }
                 )
             else:
                 pass
@@ -975,17 +1174,24 @@ class Dialog(StreamComponent):
             self.reply = []
             self.reply_style_starts = []
             self.reply_turn = turn
+            self.reply_origin_group_id = origin_group_id
             self.announced_turn = turn
             self.progress = []
             self.should_follow_up = False
             self.inference_count = 1
             self.text_reader = None
+            fields = (
+                {}
+                if origin_group_id is None
+                else {TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID: origin_group_id}
+            )
             return [
-                control_chunk(TURN_STARTED, turn=turn),
+                control_chunk(TURN_STARTED, turn=turn, **fields),
                 messages_chunk(
                     prompt,
                     turn,
                     reply_language,
                     (None if self.config.speech_tool is None else SPEECH_TOOL_CHOICE),
+                    origin_group_id,
                 ),
             ]
