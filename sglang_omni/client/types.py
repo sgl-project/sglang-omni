@@ -179,6 +179,9 @@ class GenerateRequest:
 
     metadata: dict[str, object] = field(default_factory=dict)
 
+    # Replicas from Client.assign_replica_bindings, for requests that must share them.
+    replica_bindings: dict[str, int] | None = None
+
     def to_dict(self) -> dict[str, object]:
         return {
             "model": self.model,
@@ -198,6 +201,7 @@ class GenerateRequest:
             "output_modalities": self.output_modalities,
             "multimodal_train_inputs": self.multimodal_train_inputs,
             "metadata": dict(self.metadata),
+            "replica_bindings": self.replica_bindings,
         }
 
 
