@@ -5004,6 +5004,31 @@ def test_backlog_keeps_its_admission_slot_at_the_queue_limit() -> None:
     assert not rejected
 
 
+def test_early_build_counts_once_before_and_after_handoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An early build could consume the last slot without closing admission."""
+    scheduler = scheduler_with_early_builds(
+        monkeypatch, lambda payload: built_request(payload.request_id)
+    )
+    scheduler.max_queued_requests = 1
+    try:
+        enqueue_new_request(scheduler, "first")
+        scheduler.early_request_build_futures["first"].result(timeout=5)
+        assert scheduler.waiting_queue_is_full()
+        enqueue_new_request(scheduler, "second")
+        assert list(scheduler.early_request_build_futures) == ["first"]
+        first, second = drain_inbox_payloads(scheduler)
+        selected, rejected = scheduler.stage_request_build_payloads([first, second])
+        assert stage_ids(selected) == ["first"]
+        assert stage_ids(rejected) == ["second"]
+        scheduler.process_input_requests([first])
+        assert [request.rid for request in scheduler.waiting_queue] == ["first"]
+        assert scheduler.queued_admission_count() == 1
+    finally:
+        scheduler.request_build_executor.shutdown()
+
+
 def test_an_early_request_build_starts_on_arrival_and_the_loop_takes_it(
     monkeypatch,
 ) -> None:

@@ -1586,9 +1586,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 or self.reserved_request_build_ids
                 or self.pause_state.paused
                 or request_id in self.pending_stream_ingress
-                or len(self.pending_request_builds)
-                + len(self.early_request_build_futures)
-                >= self.request_build_max_pending
+                or self.pending_build_count() >= self.request_build_max_pending
                 or self.waiting_queue_is_full()
             ):
                 self.early_request_build_declined_ids.add(request_id)
@@ -1610,6 +1608,9 @@ class OmniScheduler(Generic[RequestDataT]):
                 # note (wilsonzheng0327): the build pool shut down after the check above; the stopping loop drops the request.
                 return
             self.early_request_build_futures[request_id] = early_future
+            self.request_build_max_pending_observed = max(
+                self.request_build_max_pending_observed, self.pending_build_count()
+            )
 
     def recv_requests(self) -> list[StagePayload]:
         """Drain inbox on rank 0 and broadcast scheduler inputs to TP followers."""
@@ -1824,7 +1825,9 @@ class OmniScheduler(Generic[RequestDataT]):
                     continue
                 else:
                     pass
-            if self.waiting_queue_is_full():
+            if self.waiting_queue_is_full() and not (
+                self.early_request_builds and req_id in self.early_request_build_futures
+            ):
                 self.reject_queue_full(payload)
                 continue
             else:
@@ -1904,7 +1907,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     )
                     self.request_build_max_pending_observed = max(
                         self.request_build_max_pending_observed,
-                        len(self.pending_request_builds),
+                        self.pending_build_count(),
                     )
                 continue
             else:
@@ -1968,7 +1971,7 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         with self.request_admission_lock:
-            queued = len(self.pending_request_builds) + len(
+            queued = self.pending_build_count() + len(
                 self.backlogged_request_build_payloads
             )
         return queued <= self.request_build_max_workers
@@ -2080,10 +2083,15 @@ class OmniScheduler(Generic[RequestDataT]):
             else:
                 pass
 
+    def pending_build_count(self) -> int:
+        return len(self.pending_request_builds) + (
+            len(self.early_request_build_futures) if self.early_request_builds else 0
+        )
+
     def queued_admission_count(self) -> int:
         return (
             len(self.waiting_queue)
-            + len(self.pending_request_builds)
+            + self.pending_build_count()
             + len(self.pending_request_admissions)
             + len(self.backlogged_request_build_payloads)
             + len(self.deferred_request_payloads)
@@ -2184,15 +2192,12 @@ class OmniScheduler(Generic[RequestDataT]):
                     continue
                 else:
                     pass
-                if queued_limit is not None and used >= int(queued_limit):
-                    rejected.append(payload)
-                    continue
-                else:
-                    pass
                 if req_id in early_build_ids:
                     selected.append(payload)
                     selected_ids.add(req_id)
-                    used += 1
+                    continue
+                elif queued_limit is not None and used >= int(queued_limit):
+                    rejected.append(payload)
                     continue
                 elif capacity > 0:
                     selected.append(payload)
@@ -4756,7 +4761,7 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         with self.request_admission_lock:
-            request_build_pending = len(self.pending_request_builds)
+            request_build_pending = self.pending_build_count()
             request_admission_pending = len(self.pending_request_admissions)
             request_build_backlog = len(self.backlogged_request_build_payloads)
             waiting_queue_size = len(self.waiting_queue)
