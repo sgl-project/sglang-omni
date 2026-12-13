@@ -29,6 +29,7 @@ from sglang_omni.scheduling.message import (
     OutgoingMessage,
     put_messages,
 )
+from sglang_omni.scheduling.stream_backlog import StreamBacklogLimit
 from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleScheduler
 
 PRODUCER_STAGE = "producer"
@@ -235,7 +236,12 @@ class ReportingStreamConsumer(StreamingSimpleScheduler):
 
 
 class PacedStreamProducer:
-    """Emits one stream chunk per running request each step, as a batched decode loop does."""
+    """Emits one stream chunk per running request each step, as a batched decode loop does.
+
+    It starts no step while its stage's stream target holds its limit of unconsumed chunks.
+    """
+
+    stream_backlog_limit: StreamBacklogLimit | None = None
 
     def __init__(
         self,
@@ -267,7 +273,13 @@ class PacedStreamProducer:
         self.is_running = True
         while self.is_running:
             self.admit_requests()
+            backlog_limit = self.stream_backlog_limit
             if not self.is_emitting:
+                continue
+            elif backlog_limit is not None and backlog_limit.is_reached(
+                self.outbox.qsize()
+            ):
+                backlog_limit.wait_for_consumption(IDLE_POLL_S)
                 continue
             else:
                 pass
@@ -372,6 +384,7 @@ def stream_backlog_pipeline(
     chunk_service_s: float,
     should_consumer_await_stream_end: bool,
     is_step_storage_shared: bool = False,
+    max_unconsumed_chunks: int = 0,
 ) -> PipelineConfig:
     """A producer stage streaming to a consumer stage, in one process or two."""
     return PipelineConfig(
@@ -391,6 +404,7 @@ def stream_backlog_pipeline(
                 ),
                 next=CONSUMER_STAGE,
                 stream_to=[CONSUMER_STAGE],
+                max_unconsumed_stream_chunks={CONSUMER_STAGE: max_unconsumed_chunks},
             ),
             StageConfig(
                 name=CONSUMER_STAGE,

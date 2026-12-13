@@ -39,6 +39,7 @@ from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
 from sglang_omni.models.fishaudio_s2_pro.engine_builder import FishS2ProEngineBuilder
 from sglang_omni.scheduling import omni_scheduler
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler, PendingDecode
+from sglang_omni.scheduling.stream_backlog import StreamBacklogLimit
 from sglang_omni.scheduling.types import (
     ModelRunnerOutput,
     RequestOutput,
@@ -818,18 +819,22 @@ def new_scheduler_for_async_loop():
     return s
 
 
-def drive_loop(seq, min_bs=2):
+def drive_loop(
+    seq, min_bs=2, *, recv_requests=None, stream_backlog_limit=None, run_async=True
+):
     """Run the real event loop over `seq` (each item = bs int, or None for idle)
     and return the ordered list of path events taken."""
     events = []
     s = new_scheduler_for_async_loop()
+    s.outbox = queue.Queue()
+    s.stream_backlog_limit = stream_backlog_limit
     s.running = True
     s.pause_state = PauseState()
     s.async_pending = None
     s.async_decode_min_batch_size = min_bs
     s.cur_batch = None
     s.last_batch = None
-    s.recv_requests = lambda: []
+    s.recv_requests = recv_requests or (lambda: [])
     s.take_deferred_request_payloads = lambda: []
     s.process_input_requests = lambda r: None
     s.batch_is_decode = lambda b: True
@@ -863,8 +868,51 @@ def drive_loop(seq, min_bs=2):
         return batches[i] if i < len(batches) else None
 
     s.get_next_batch_to_run = gnb
-    s.event_loop_async_decode()
+    if run_async:
+        s.event_loop_async_decode()
+    else:
+        s.event_loop_normal()
     return events, s
+
+
+class CountingBacklogLimit(StreamBacklogLimit):
+    """Counts the waits instead of sleeping through them."""
+
+    waits = 0
+
+    def wait_for_consumption(self, timeout_s: float) -> None:
+        self.waits += 1
+
+
+@pytest.mark.parametrize(
+    ("run_async", "expected_events"),
+    [(True, ["launch", "resolve", "launch"]), (False, ["sync", "sync"])],
+    ids=["async_decode_loop", "normal_loop"],
+)
+def test_loop_launches_nothing_while_a_stream_target_holds_its_limit(
+    run_async: bool, expected_events: list[str]
+) -> None:
+    """While a stream target holds its limit of unconsumed chunks, the loop collects the step in flight and selects no batch; it selects the next one once a chunk is taken."""
+    backlog_limit = CountingBacklogLimit({"consumer": 1})
+    loop_passes = iter(range(10))
+
+    def recv_requests() -> list:
+        loop_pass = next(loop_passes)
+        if loop_pass == 1:
+            backlog_limit.chunk_sent("consumer", "request")
+        elif loop_pass == 3:
+            backlog_limit.chunks_consumed("consumer", "request", 1)
+        return []
+
+    events, _ = drive_loop(
+        [2, 2],
+        recv_requests=recv_requests,
+        stream_backlog_limit=backlog_limit,
+        run_async=run_async,
+    )
+
+    assert events == expected_events
+    assert backlog_limit.waits == 2
 
 
 def test_fast_path_bs1_bypasses_lookahead_and_drains_on_transition():

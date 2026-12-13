@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import re
 import threading
@@ -50,6 +51,9 @@ WINDOW_STARTED = re.compile(
     LOG_STAMP + r" .*MiniMax Music 3 acoustic chunk request=\S+ idx=\d+ frames=(\d+)"
 )
 COMM_TRACE = re.compile(r"COMM_TRACE (\{.*\})")
+SCHEDULER_WAIT = re.compile(
+    r"resumed after waiting [\d.]+s for its stream consumers: total_wait=([\d.]+)s"
+)
 ACOUSTIC_STAGE = "dit_dav"
 BYTES_PER_GIB = 2**30
 
@@ -70,6 +74,7 @@ class RequestRecord:
     seconds: float
     status: int
     response_bytes: int
+    response_sha256: str
     error: str
 
 
@@ -97,6 +102,7 @@ class BacklogSummary:
     gpu_used_mib_before_load: int
     gpu_used_mib_max: int
     out_of_memory_lines: int
+    scheduler_wait_seconds: float
 
 
 def send_request(index: int, options: LoadOptions) -> RequestRecord:
@@ -127,6 +133,7 @@ def send_request(index: int, options: LoadOptions) -> RequestRecord:
         seconds=round(time.time() - started_s, 3),
         status=status,
         response_bytes=len(payload),
+        response_sha256=hashlib.sha256(payload).hexdigest(),
         error="" if status == 200 else payload[:400].decode(errors="replace"),
     )
 
@@ -176,6 +183,7 @@ def summarize(
     window_bytes = 0
     sent_transports: set[str] = set()
     out_of_memory_lines = 0
+    scheduler_wait_seconds = 0.0
     with server_log.open(errors="replace") as lines:
         for line in lines:
             if "CUDA out of memory" in line:
@@ -185,7 +193,11 @@ def summarize(
             emitted = WINDOW_EMITTED.search(line)
             started = WINDOW_STARTED.search(line)
             trace = COMM_TRACE.search(line)
-            if emitted is not None:
+            waited = SCHEDULER_WAIT.search(line)
+            if waited is not None:
+                # Each line carries the running total since the server started.
+                scheduler_wait_seconds = float(waited.group(1))
+            elif emitted is not None:
                 events.append(
                     WindowEvent(
                         time_s=log_seconds(emitted.group(1)),
@@ -280,6 +292,7 @@ def summarize(
         gpu_used_mib_before_load=gpu_samples[0][1],
         gpu_used_mib_max=max(used_mib for _, used_mib in gpu_samples),
         out_of_memory_lines=out_of_memory_lines,
+        scheduler_wait_seconds=scheduler_wait_seconds,
     )
 
 

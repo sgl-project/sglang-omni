@@ -42,6 +42,7 @@ class StreamingSimpleScheduler:
     """
 
     can_batch_stream_chunks: bool = False
+    stream_consumption_sources: frozenset[str] = frozenset()
     stream_chunk_batch_max: int | None = None
     stream_chunk_batch_distinct_requests: bool = False
 
@@ -624,8 +625,23 @@ class StreamingSimpleScheduler:
             else:
                 pass
 
+    def report_stream_chunk_taken(self, request_id: str, item: StreamItem) -> None:
+        """Tell a source stage that limits its unconsumed chunks that this one left the inbox."""
+        if item.from_stage in self.stream_consumption_sources:
+            self.outbox.put(
+                OutgoingMessage(
+                    request_id=request_id,
+                    type="stream_consumed",
+                    data=1,
+                    target=item.from_stage,
+                )
+            )
+        else:
+            pass
+
     def handle_stream_chunk(self, request_id: str, item: object) -> None:
         item = self.validate_stream_chunk_item(request_id, item)
+        self.report_stream_chunk_taken(request_id, item)
         with self.state_lock:
             for out in self.on_stream_chunk(request_id, item):
                 if not self.is_aborted(request_id):
@@ -646,6 +662,7 @@ class StreamingSimpleScheduler:
                 self.emit_error(msg.request_id, exc)
                 self.abort(msg.request_id)
                 continue
+            self.report_stream_chunk_taken(msg.request_id, item)
             items.append((msg.request_id, item))
         items = [
             (request_id, item)

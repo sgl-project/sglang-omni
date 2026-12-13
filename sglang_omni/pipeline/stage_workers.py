@@ -133,6 +133,8 @@ class StageLaunchConfig:
 
     # Stream wiring
     stream_targets: list[str] = field(default_factory=list)
+    max_unconsumed_stream_chunks: dict[str, int] = field(default_factory=dict)
+    stream_consumption_sources: set[str] = field(default_factory=set)
     stream_done_to_fn: str | None = None
     # GPU-resident stage names (for the transport router to pick GPU vs host transport).
     gpu_stage_names: set[str] = field(default_factory=set)
@@ -1234,6 +1236,8 @@ def construct_stage(
         scheduler=scheduler,
         project_payload=project_payload or None,
         stream_targets=spec.stream_targets or None,
+        max_unconsumed_stream_chunks=spec.max_unconsumed_stream_chunks or None,
+        stream_consumption_sources=spec.stream_consumption_sources or None,
         get_stream_done_targets=get_stream_done_targets,
         gpu_stage_names=spec.gpu_stage_names or None,
         stage_gpu_ids=spec.stage_gpu_ids or None,

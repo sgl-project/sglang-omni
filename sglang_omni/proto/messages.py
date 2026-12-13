@@ -298,6 +298,34 @@ class DataAckMessage(msgspec.Struct):
 
 
 @dataclass
+class StreamConsumedMessage:
+    """Tells a producing stage that the sender's scheduler took stream chunks of a request."""
+
+    request_id: str
+    from_stage: str
+    to_stage: str
+    chunk_count: int
+
+    def to_dict(self) -> dict[str, str | int]:
+        return {
+            "type": "stream_consumed",
+            "request_id": require_str(self.request_id, "request_id"),
+            "from_stage": require_str(self.from_stage, "from_stage"),
+            "to_stage": require_str(self.to_stage, "to_stage"),
+            "chunk_count": require_non_negative_int(self.chunk_count, "chunk_count"),
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, object]) -> "StreamConsumedMessage":
+        return cls(
+            request_id=require_str(d.get("request_id"), "request_id"),
+            from_stage=require_str(d.get("from_stage"), "from_stage"),
+            to_stage=require_str(d.get("to_stage"), "to_stage"),
+            chunk_count=require_non_negative_int(d.get("chunk_count"), "chunk_count"),
+        )
+
+
+@dataclass
 class AbortMessage:
     """Broadcast abort signal to all stages."""
 
@@ -536,6 +564,7 @@ def parse_message(
     | StreamChunkBatchMessage
     | KVTransferPrepareMessage
     | KVTransferReadyMessage
+    | StreamConsumedMessage
     | AbortMessage
     | CompleteMessage
     | StreamMessage
@@ -557,6 +586,8 @@ def parse_message(
         return KVTransferPrepareMessage.from_dict(d)
     elif msg_type == "kv_transfer_ready":
         return KVTransferReadyMessage.from_dict(d)
+    elif msg_type == "stream_consumed":
+        return StreamConsumedMessage.from_dict(d)
     elif msg_type == "abort":
         return AbortMessage.from_dict(d)
     elif msg_type == "complete":

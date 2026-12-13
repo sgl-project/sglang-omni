@@ -77,6 +77,17 @@ class LocalStageDispatcher:
         target = self.get_stage(from_stage, to_stage)
         await target.receive_local_stream_chunks(from_stage, chunks)
 
+    def send_stream_consumed(
+        self,
+        *,
+        from_stage: str,
+        to_stage: str,
+        request_id: str,
+        chunk_count: int,
+    ) -> None:
+        target = self.get_stage(from_stage, to_stage)
+        target.on_stream_consumed(request_id, from_stage, chunk_count)
+
     async def send_stream_signal(
         self,
         *,

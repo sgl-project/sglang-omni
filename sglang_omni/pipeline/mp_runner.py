@@ -97,6 +97,8 @@ class StageLaunchKwargs(TypedDict):
     stage_endpoints: dict[str, str]
     rank_endpoints: dict[str, tuple[str, ...]]
     stream_targets: list[str]
+    max_unconsumed_stream_chunks: dict[str, int]
+    stream_consumption_sources: set[str]
     stream_done_to_fn: str | None
     gpu_stage_names: set[str]
     stage_gpu_ids: dict[str, tuple[int, ...]]
@@ -144,9 +146,23 @@ def build_stage_groups(
         for stage in stages_cfg
     }
     stream_receivers: set[str] = set()
+    # Logical stage name -> the logical source stages that limit the chunks they send it.
+    stream_consumption_sources: dict[str, set[str]] = {}
     for scfg in stages_cfg:
         for target in scfg.stream_to:
             stream_receivers.update(replica_topology.instances(target))
+        source_name, _ = parse_replica_instance_name(scfg.name)
+        for target, max_chunks in scfg.max_unconsumed_stream_chunks.items():
+            if max_chunks == 0:
+                pass
+            elif replica_topology.is_replicated(source_name) or (
+                replica_topology.is_replicated(target)
+            ):
+                raise ValueError(
+                    f"Stage {source_name!r} cannot set max_unconsumed_stream_chunks for {target!r}: a replicated stage on either end is not supported"
+                )
+            else:
+                stream_consumption_sources.setdefault(target, set()).add(source_name)
     stage_cfg_by_name = {stage.name: stage for stage in stages_cfg}
 
     nccl_port_counter = NcclPortAllocator()
@@ -207,6 +223,16 @@ def build_stage_groups(
             stage_endpoints=stage_endpoints,
             rank_endpoints=rank_endpoints,
             stream_targets=list(stage_cfg.stream_to),
+            max_unconsumed_stream_chunks={
+                target: max_chunks
+                for target, max_chunks in (
+                    stage_cfg.max_unconsumed_stream_chunks.items()
+                )
+                if max_chunks > 0
+            },
+            stream_consumption_sources=set(
+                stream_consumption_sources.get(logical_stage_name, set())
+            ),
             stream_done_to_fn=stage_cfg.stream_done_to_fn,
             gpu_stage_names=gpu_stage_names,
             stage_gpu_ids=stage_gpu_ids,

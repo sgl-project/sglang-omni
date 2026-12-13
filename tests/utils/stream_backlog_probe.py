@@ -20,7 +20,7 @@ from tests.unit_test.fixtures.stream_backlog import (
     stream_backlog_pipeline,
 )
 
-SWEEP_NAMES = ("chunks", "concurrency", "rate", "chunk_size")
+SWEEP_NAMES = ("chunks", "concurrency", "rate", "chunk_size", "limit")
 RUN_TIMEOUT_S = 300.0
 
 
@@ -36,6 +36,7 @@ class ProbeCase:
     step_interval_ms: float
     chunk_service_ms: float
     is_consumer_stalled: bool
+    max_unconsumed_chunks: int = 0
 
 
 def stalled_case(
@@ -89,6 +90,23 @@ def sweep_cases(sweep: str) -> list[ProbeCase]:
                 )
                 for chunk_bytes in (64, 1024, 16 * 1024, 64 * 1024, 1024 * 1024)
             )
+        elif sweep == "limit":
+            # The producer emits as fast as it can and the consumer serves about 500 chunks/s; 0 is no limit.
+            cases.extend(
+                ProbeCase(
+                    sweep=sweep,
+                    is_same_process=is_same_process,
+                    concurrent_requests=4,
+                    chunks_per_request=500,
+                    chunk_bytes=chunk_bytes,
+                    step_interval_ms=0.0,
+                    chunk_service_ms=2.0,
+                    is_consumer_stalled=False,
+                    max_unconsumed_chunks=max_unconsumed_chunks,
+                )
+                for chunk_bytes in (1024, 64 * 1024)
+                for max_unconsumed_chunks in (0, 16, 64, 256)
+            )
         else:
             # Four requests on a 4 ms step emit about 1000 chunks/s; the service interval sets the consumer's rate.
             cases.extend(
@@ -119,6 +137,7 @@ async def run_case(case: ProbeCase, runtime_dir: str) -> StreamBacklogReport:
                 step_interval_s=case.step_interval_ms / 1000.0,
                 chunk_service_s=case.chunk_service_ms / 1000.0,
                 should_consumer_await_stream_end=case.is_consumer_stalled,
+                max_unconsumed_chunks=case.max_unconsumed_chunks,
             ),
             concurrent_requests=case.concurrent_requests,
             timeout_s=RUN_TIMEOUT_S,
@@ -138,13 +157,19 @@ def table_row(case: ProbeCase, report: StreamBacklogReport) -> str:
         predicted_peak = round(
             total_chunks * max(0.0, 1.0 - served_per_s / produced_per_s)
         )
+    if case.max_unconsumed_chunks:
+        # A step that starts one chunk under the limit adds one chunk per request.
+        predicted_peak = case.max_unconsumed_chunks - 1 + case.concurrent_requests
+    else:
+        pass
     if case.is_same_process:
         transport = "local_object"
     else:
         transport = report["traced_read_transports"]
     return (
         f"| {transport} | {case.concurrent_requests} | {case.chunks_per_request} "
-        f"| {case.chunk_bytes} | {produced_per_s:.0f} | {consumer_rate} "
+        f"| {case.chunk_bytes} | {case.max_unconsumed_chunks or 'none'} "
+        f"| {produced_per_s:.0f} | {consumer_rate} "
         f"| {report['peak_queued_chunks']} | {predicted_peak} "
         f"| {report['peak_queued_bytes'] / 2**20:.2f} "
         f"| {report['resident_growth_bytes'] / 2**20:.2f} "
@@ -169,11 +194,11 @@ def main() -> None:
     for sweep in sweeps:
         print(f"\n### {sweep}\n")
         print(
-            "| transport | requests | chunks/request | chunk bytes | produced chunks/s "
+            "| transport | requests | chunks/request | chunk bytes | limit | produced chunks/s "
             "| consumer chunks/s | peak queued chunks | predicted peak "
             "| peak queued MiB | consumer RSS growth MiB | producer peak outbox |"
         )
-        print("|---|---|---|---|---|---|---|---|---|---|---|")
+        print("|---|---|---|---|---|---|---|---|---|---|---|---|")
         for case in sweep_cases(sweep):
             report = asyncio.run(run_case(case, arguments.runtime_dir))
             print(table_row(case, report), flush=True)

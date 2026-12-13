@@ -69,7 +69,7 @@ from sglang_omni.proto import (
     StreamMessage,
     SubmitMessage,
 )
-from sglang_omni.proto.messages import StreamChunkBatchMessage
+from sglang_omni.proto.messages import StreamChunkBatchMessage, StreamConsumedMessage
 from sglang_omni.proto.request import RoutedPayloads
 from sglang_omni.proto.session import SessionOperation, find_session_operation
 from sglang_omni.relay.base import Relay
@@ -78,7 +78,10 @@ from sglang_omni.scheduling.message import (
     OutgoingMessage,
     ResultOwningScheduler,
     StageScheduler,
+    StreamBacklogLimitedScheduler,
+    StreamConsumptionReportingScheduler,
 )
+from sglang_omni.scheduling.stream_backlog import StreamBacklogLimit
 from sglang_omni.serve.stage_routes import StageHttpServer, StageRoutesError
 from sglang_omni.utils.process import name_native_thread
 
@@ -175,6 +178,8 @@ class Stage:
             dict[str, Callable[[StagePayload], StagePayload]] | None
         ) = None,
         stream_targets: list[str] | None = None,
+        max_unconsumed_stream_chunks: dict[str, int] | None = None,
+        stream_consumption_sources: set[str] | None = None,
         get_stream_done_targets: GetStreamDoneTargetsFn | None = None,
         gpu_stage_names: set[str] | None = None,
         stage_gpu_ids: dict[str, tuple[int, ...]] | None = None,
@@ -212,6 +217,24 @@ class Stage:
         )
         self.project_payload = project_payload or {}
         self.stream_targets = stream_targets or []
+        self.stream_backlog_limit: StreamBacklogLimit | None
+        if not max_unconsumed_stream_chunks:
+            self.stream_backlog_limit = None
+        elif isinstance(scheduler, StreamBacklogLimitedScheduler):
+            self.stream_backlog_limit = StreamBacklogLimit(max_unconsumed_stream_chunks)
+            scheduler.stream_backlog_limit = self.stream_backlog_limit
+        else:
+            raise TypeError(
+                f"Stage {name!r} limits its unconsumed stream chunks, but its scheduler cannot wait for its stream consumers"
+            )
+        if not stream_consumption_sources:
+            pass
+        elif isinstance(scheduler, StreamConsumptionReportingScheduler):
+            scheduler.stream_consumption_sources = frozenset(stream_consumption_sources)
+        else:
+            raise TypeError(
+                f"Stage {name!r} must report the stream chunks it takes from {sorted(stream_consumption_sources)}, but its scheduler does not report them"
+            )
         self.get_stream_done_targets = get_stream_done_targets
         self.same_process_targets = same_process_targets or set()
         self.local_dispatcher = local_dispatcher
@@ -599,6 +622,7 @@ class Stage:
             | DataAckMessage
             | DataReadyMessage
             | StreamChunkBatchMessage
+            | StreamConsumedMessage
             | FreezeGCMessage
             | ProfilerStartMessage
             | ProfilerStopMessage
@@ -613,6 +637,8 @@ class Stage:
             self.schedule_receive_task(msg)
         elif isinstance(msg, StreamChunkBatchMessage):
             self.schedule_stream_chunk_batch(msg)
+        elif isinstance(msg, StreamConsumedMessage):
+            self.on_stream_consumed(msg.request_id, msg.from_stage, msg.chunk_count)
         elif isinstance(msg, FreezeGCMessage):
             gc.freeze()
         elif isinstance(msg, ProfilerStartMessage):
@@ -1600,6 +1626,10 @@ class Stage:
                             self.launch_kv_transfer(out.data)
                         else:
                             self.discard_kv_transfer(out.data)
+                    elif out.type == "stream_consumed":
+                        await self.send_stream_consumed(
+                            out.request_id, out.target, out.data
+                        )
                     elif out.request_id in self.active_requests:
                         if out.type == "result":
                             await self.route_result(out.request_id, out.data)
@@ -2282,6 +2312,12 @@ class Stage:
         key = (request_id, target)
         chunk_id = self.stream_chunk_counters.get(key, 0)
         self.stream_chunk_counters[key] = chunk_id + 1
+        if self.stream_backlog_limit is not None:
+            self.stream_backlog_limit.chunk_sent(
+                self.replica_topology.logical_name(target), request_id
+            )
+        else:
+            pass
         if request_id not in self.first_stream_chunk_seen:
             self.first_stream_chunk_seen.add(request_id)
             _emit_event(
@@ -2519,6 +2555,45 @@ class Stage:
             replica_bindings=self.replica_bindings.get(request_id),
         )
 
+    async def send_stream_consumed(
+        self, request_id: str, source_stage: str, chunk_count: int
+    ) -> None:
+        """Tell the source stage that this stage's scheduler took chunks of the request."""
+        if not self.owns_external_io:
+            return
+        elif (
+            self.local_dispatcher is not None
+            and source_stage in self.local_dispatcher.stages
+        ):
+            self.local_dispatcher.send_stream_consumed(
+                from_stage=self.name,
+                to_stage=source_stage,
+                request_id=request_id,
+                chunk_count=chunk_count,
+            )
+        else:
+            await self.control_plane.send_to_stage(
+                source_stage,
+                self.endpoints[source_stage],
+                StreamConsumedMessage(
+                    request_id=request_id,
+                    from_stage=self.name,
+                    to_stage=source_stage,
+                    chunk_count=chunk_count,
+                ),
+            )
+
+    def on_stream_consumed(
+        self, request_id: str, from_stage: str, chunk_count: int
+    ) -> None:
+        """Uncount chunks a stream target took. The request may have finished here already."""
+        if self.stream_backlog_limit is not None:
+            self.stream_backlog_limit.chunks_consumed(
+                self.logical_source(from_stage), request_id, chunk_count
+            )
+        else:
+            pass
+
     async def send_stream_signal_to_target(
         self,
         request_id: str,
@@ -2639,6 +2714,7 @@ class Stage:
 
     async def send_failure(self, request_id: str, error: str) -> None:
         self.record_aborted_request_id(request_id)
+        self.forget_unconsumed_stream_chunks(request_id)
         if not self.owns_external_io:
             self.clear_request_state(request_id)
             raise RuntimeError(f"Follower stage {self.name} failed: {error}")
@@ -2732,8 +2808,16 @@ class Stage:
         else:
             pass
 
+    def forget_unconsumed_stream_chunks(self, request_id: str) -> None:
+        """No target takes the chunks of a request that ended early, so they stop counting."""
+        if self.stream_backlog_limit is not None:
+            self.stream_backlog_limit.forget_request(request_id)
+        else:
+            pass
+
     def on_abort(self, request_id: str) -> None:
         self.record_aborted_request_id(request_id)
+        self.forget_unconsumed_stream_chunks(request_id)
         self.comm.cleanup(request_id)
         self.clear_request_state(request_id)
         # note (Richard Wang): TP ranks run fanned-out work to completion, since a skip on one rank pairs different requests in one collective.

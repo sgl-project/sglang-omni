@@ -177,6 +177,21 @@ receiver would never start the read that releases the sender's credit.
 Stream completion and stream errors are control-only messages sent with
 `send_stream_signal()`.
 
+### Limiting unconsumed chunks
+
+No transport makes a stream producer wait for its consumer. A relay acknowledges a chunk when the receiving stage reads it, before that stage's scheduler takes it, so a producer that outruns its consumer leaves chunks waiting in the consumer's `scheduler.inbox` without bound. With LOCAL_OBJECT and direct PyTorch CUDA IPC those chunks are the producer's own allocations.
+
+`StageConfig.max_unconsumed_stream_chunks` bounds this for one edge. It maps a stream target to the most chunks the stage may have sent that the target's scheduler has not taken. It is empty by default, and an edge without an entry behaves as before.
+
+- The producing stage counts a chunk when it routes it, on every transport.
+- The consuming scheduler puts a `stream_consumed` message on its outbox for each chunk it takes from a limited source, and its stage forwards a `StreamConsumedMessage` to the producing stage, which uncounts the chunk.
+- At the limit, the producing scheduler launches no work and keeps reading its inbox. Messages still in its outbox count as unconsumed.
+- An aborted or failed request stops counting at once. A request the producer has finished keeps counting until its chunks are taken.
+
+The count can pass the limit by what one scheduler step emits plus one outbox drain batch. Chunks are counted, not bytes, so the right limit depends on the edge's chunk size and is set per model.
+
+A limit needs a producing scheduler that can wait (`OmniScheduler` in its normal and async decode loops) and a consuming scheduler that reports (`StreamingSimpleScheduler` and its subclasses, which report when a chunk leaves the inbox). A stage whose scheduler can do neither fails at startup. Tensor parallelism on the producer, replicated stages on either end, and overlap scheduling are not supported.
+
 ## Relay Interface
 
 All backends implement `Relay`:

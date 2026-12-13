@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What an inter-stage stream edge holds while its consumer is behind, and what records it."""
+"""What an inter-stage stream edge holds while its consumer is behind, what records it, and what limits it."""
 
 from __future__ import annotations
 
@@ -13,13 +13,18 @@ import torch
 
 import sglang_omni.platforms as platforms
 from sglang_omni.pipeline.local_dispatch import LocalStageDispatcher
-from sglang_omni.pipeline.stage.runtime import BATCHED_STREAM_CHUNK_BYTES_LIMIT, Stage
+from sglang_omni.pipeline.stage.runtime import (
+    _OUTBOX_DRAIN_BATCH_SIZE,
+    BATCHED_STREAM_CHUNK_BYTES_LIMIT,
+    Stage,
+)
 from sglang_omni.pipeline.stage.stream_queue import StreamQueue
 from sglang_omni.proto import CompleteMessage
 from sglang_omni.proto.messages import (
     DataAckMessage,
     DataReadyMessage,
     StreamChunkBatchMessage,
+    StreamConsumedMessage,
 )
 from sglang_omni.relay.shm import ShmRelay
 from sglang_omni.scheduling.message import (
@@ -28,6 +33,9 @@ from sglang_omni.scheduling.message import (
     put_messages,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.stream_backlog import StreamBacklogLimit
+from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleScheduler
+from tests.unit_test.fixtures.pipeline_fakes import FakeScheduler
 from tests.unit_test.fixtures.stream_backlog import (
     CONSUMER_STAGE,
     PRODUCER_STAGE,
@@ -62,7 +70,12 @@ class LoopbackControlPlane:
         self,
         target: str,
         endpoint: str,
-        message: DataReadyMessage | DataAckMessage | StreamChunkBatchMessage,
+        message: (
+            DataReadyMessage
+            | DataAckMessage
+            | StreamChunkBatchMessage
+            | StreamConsumedMessage
+        ),
     ) -> None:
         await self.peers[target].handle_message(message)
 
@@ -70,17 +83,33 @@ class LoopbackControlPlane:
         self.completions.append(message)
 
 
-def make_stream_pair(*, is_same_process: bool) -> tuple[Stage, Stage]:
-    """A producer stage streaming to a consumer stage whose scheduler never runs."""
+class WaitingProducerScheduler(FakeScheduler):
+    """A producer scheduler that accepts its stage's stream backlog limit."""
+
+    stream_backlog_limit: StreamBacklogLimit | None = None
+
+
+def make_stream_pair(
+    *, is_same_process: bool, max_unconsumed_chunks: int = 0
+) -> tuple[Stage, Stage]:
+    """A producer stage streaming to a consumer stage whose scheduler never runs.
+
+    With a limit, the consumer's scheduler is the real streaming base, which the test steps by hand.
+    """
     producer_plane = LoopbackControlPlane()
     consumer_plane = LoopbackControlPlane()
     dispatcher = LocalStageDispatcher()
+    is_limited = max_unconsumed_chunks > 0
     producer = make_stage(
         name=PRODUCER_STAGE,
         endpoints={CONSUMER_STAGE: f"inproc://{CONSUMER_STAGE}"},
         control_plane=producer_plane,
         relay=ShmRelay(engine_id=PRODUCER_STAGE, credits=RELAY_CREDITS),
+        scheduler=WaitingProducerScheduler(),
         stream_targets=[CONSUMER_STAGE],
+        max_unconsumed_stream_chunks=(
+            {CONSUMER_STAGE: max_unconsumed_chunks} if is_limited else None
+        ),
         same_process_targets={CONSUMER_STAGE} if is_same_process else set(),
         local_dispatcher=dispatcher,
     )
@@ -89,6 +118,9 @@ def make_stream_pair(*, is_same_process: bool) -> tuple[Stage, Stage]:
         endpoints={PRODUCER_STAGE: f"inproc://{PRODUCER_STAGE}"},
         control_plane=consumer_plane,
         relay=ShmRelay(engine_id=CONSUMER_STAGE),
+        scheduler=StreamingSimpleScheduler(None) if is_limited else FakeScheduler(),
+        stream_consumption_sources={PRODUCER_STAGE} if is_limited else None,
+        local_dispatcher=dispatcher if is_same_process else None,
         can_accept_stream_before_payload=True,
     )
     consumer.stream_queue = StreamQueue()
@@ -130,6 +162,17 @@ async def deliver_stream(
         await asyncio.gather(
             *(pending.task for pending in producer.comm.pending.values())
         )
+
+
+async def take_stream_chunks(consumer: Stage, chunk_count: int) -> None:
+    """Step the consumer's scheduler through its next chunks, then route what it reported."""
+    for _ in range(chunk_count):
+        consumer.scheduler.handle_message(
+            consumer.scheduler.inbox.get_nowait(), asyncio.get_running_loop()
+        )
+    consumer.end_outbox_drain()
+    async with asyncio.timeout(DELIVERY_TIMEOUT_S):
+        await consumer.drain_outbox_external()
 
 
 def queued_chunk_bytes(inbox: queue.Queue[IncomingMessage]) -> int:
@@ -318,4 +361,117 @@ async def test_stalled_consumer_stage_is_sent_the_whole_stream(
     assert report["peak_queued_chunks"] == concurrent_requests * chunks_per_request
     assert report["peak_queued_bytes"] == (
         concurrent_requests * chunks_per_request * CHUNK_BYTES
+    )
+
+
+@pytest.mark.parametrize(
+    ("is_same_process", "chunk_bytes"),
+    [(True, CHUNK_BYTES), (False, CHUNK_BYTES), (False, RELAY_CHUNK_BYTES)],
+    ids=["local_object", "inline", "shm"],
+)
+def test_producer_stage_counts_chunks_until_the_consumer_scheduler_takes_them(
+    monkeypatch: pytest.MonkeyPatch, is_same_process: bool, chunk_bytes: int
+) -> None:
+    """A chunk counts against the producer's limit from the moment it is routed until the consumer's scheduler takes it, on every transport."""
+    monkeypatch.setattr(
+        platforms.current_platform, "device_type", "cuda", raising=False
+    )
+
+    async def run() -> None:
+        producer, consumer = make_stream_pair(
+            is_same_process=is_same_process, max_unconsumed_chunks=4
+        )
+        backlog_limit = producer.stream_backlog_limit
+        await deliver_stream(
+            producer,
+            consumer,
+            stream_messages(["request-0", "request-1"], 3, chunk_bytes),
+        )
+        assert backlog_limit.unconsumed_chunks == {CONSUMER_STAGE: 6}
+        assert backlog_limit.is_reached(0)
+
+        await take_stream_chunks(consumer, 3)
+
+        assert backlog_limit.unconsumed_chunks == {CONSUMER_STAGE: 3}
+        assert not backlog_limit.is_reached(0)
+        # The scheduler's own unrouted output counts too.
+        assert backlog_limit.is_reached(1)
+
+    asyncio.run(run())
+
+
+def test_producer_stage_uncounts_an_ended_request() -> None:
+    """An aborted request stops counting at once, a request the producer finished keeps counting until its chunks are taken, and a late report for either changes nothing else."""
+
+    async def run() -> None:
+        producer, consumer = make_stream_pair(
+            is_same_process=True, max_unconsumed_chunks=4
+        )
+        backlog_limit = producer.stream_backlog_limit
+        await deliver_stream(
+            producer,
+            consumer,
+            stream_messages(["request-aborted", "request-finished"], 3, CHUNK_BYTES),
+        )
+
+        producer.on_abort("request-aborted")
+        producer.clear_request_state("request-finished")
+
+        assert backlog_limit.unconsumed_chunks == {CONSUMER_STAGE: 3}
+
+        await take_stream_chunks(consumer, 6)
+
+        assert backlog_limit.unconsumed_chunks == {CONSUMER_STAGE: 0}
+        assert backlog_limit.unconsumed_chunks_by_request == {CONSUMER_STAGE: {}}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "stage_arguments",
+    [
+        {"max_unconsumed_stream_chunks": {CONSUMER_STAGE: 4}},
+        {"stream_consumption_sources": {PRODUCER_STAGE}},
+    ],
+    ids=["producer_cannot_wait", "consumer_cannot_report"],
+)
+def test_stage_refuses_a_stream_limit_its_scheduler_cannot_honour(
+    stage_arguments: dict[str, dict[str, int] | set[str]],
+) -> None:
+    """A limit whose producer cannot wait, or whose consumer cannot report, fails at startup; started, it would stall the producer or bound nothing."""
+    with pytest.raises(TypeError, match="scheduler"):
+        make_stage(scheduler=FakeScheduler(), **stage_arguments)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "is_same_process", [True, False], ids=["one_process", "two_processes"]
+)
+async def test_limited_producer_stage_waits_for_a_slow_consumer(
+    tmp_path: Path, is_same_process: bool
+) -> None:
+    """With a limit, a consumer far slower than its producer still takes every chunk, and never has more waiting than the limit plus one step and one outbox drain batch."""
+    concurrent_requests = 4
+    chunks_per_request = 128
+    max_unconsumed_chunks = 32
+
+    report = await measure_stream_backlog(
+        stream_backlog_pipeline(
+            base_path=str(tmp_path),
+            is_same_process=is_same_process,
+            concurrent_requests=concurrent_requests,
+            chunk_bytes=CHUNK_BYTES,
+            chunks_per_request=chunks_per_request,
+            step_interval_s=0.0,
+            chunk_service_s=0.001,
+            should_consumer_await_stream_end=False,
+            max_unconsumed_chunks=max_unconsumed_chunks,
+        ),
+        concurrent_requests=concurrent_requests,
+        timeout_s=60.0,
+    )
+
+    assert report["consumed_chunks"] == concurrent_requests * chunks_per_request
+    assert report["peak_queued_chunks"] <= (
+        max_unconsumed_chunks + concurrent_requests + _OUTBOX_DRAIN_BATCH_SIZE
     )

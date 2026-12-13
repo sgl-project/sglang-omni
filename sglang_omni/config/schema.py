@@ -8,7 +8,14 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    field_validator,
+    model_validator,
+)
 from pydantic.main import IncEx
 from typing_extensions import Unpack
 
@@ -469,6 +476,10 @@ class StageConfig(BaseModel):
     wait_for_fn: str | None = None
     merge_fn: str | None = None
     stream_to: list[str] = Field(default_factory=list)
+    max_unconsumed_stream_chunks: dict[str, NonNegativeInt] = Field(
+        default_factory=dict,
+        description="Per stream target, the most stream chunks this stage may have sent that the target's scheduler has not taken. At the limit the stage's scheduler launches no work until the target takes a chunk, so a producer that outruns its consumer holds a bounded number of chunks. A target without an entry, or with 0, is not limited. Chunks are counted, not bytes, so size the limit by the edge's chunk size.",
+    )
     stream_done_to_fn: str | None = None
     can_accept_stream_before_payload: bool = False
     disable_direct_cuda_ipc_payload: bool = False
@@ -1237,6 +1248,17 @@ class PipelineConfig(BaseModel):
             if s.stream_done_to_fn is not None and (not s.stream_to):
                 raise ValueError(
                     f"Stage {s.name!r} cannot set stream_done_to_fn without stream_to"
+                )
+            else:
+                pass
+            unknown_limits = set(s.max_unconsumed_stream_chunks) - set(s.stream_to)
+            if unknown_limits:
+                raise ValueError(
+                    f"Stage {s.name!r} max_unconsumed_stream_chunks names stages it does not stream to: {sorted(unknown_limits)}"
+                )
+            elif any(s.max_unconsumed_stream_chunks.values()) and s.tp_size > 1:
+                raise ValueError(
+                    f"Stage {s.name!r} cannot set max_unconsumed_stream_chunks with tp_size > 1"
                 )
             else:
                 pass

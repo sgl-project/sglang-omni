@@ -211,6 +211,29 @@ def test_pipeline_schema_keeps_topology_and_validation_contracts() -> None:
                 )
             ],
         )
+    with pytest.raises(ValueError, match="stages it does not stream to"):
+        PipelineConfig(
+            model_path="model",
+            stages=[
+                stage("a", next="b", max_unconsumed_stream_chunks={"b": 4}),
+                stage("b", terminal=True),
+            ],
+        )
+    with pytest.raises(ValueError, match="max_unconsumed_stream_chunks with tp_size"):
+        PipelineConfig(
+            model_path="model",
+            stages=[
+                stage(
+                    "a",
+                    gpu=[0, 1],
+                    tp_size=2,
+                    next="b",
+                    stream_to=["b"],
+                    max_unconsumed_stream_chunks={"b": 4},
+                ),
+                stage("b", terminal=True),
+            ],
+        )
     with pytest.raises(ValueError, match="stream_done_to_fn without stream_to"):
         PipelineConfig(
             model_path="model",
@@ -422,6 +445,38 @@ def test_runner_specs_wire_same_process_targets_only_for_local_edges() -> None:
 
     assert specs["a"].same_process_targets == {"b"}
     assert specs["b"].same_process_targets == set()
+
+
+def test_runner_specs_wire_a_stream_limit_to_both_ends_of_its_edge() -> None:
+    """The producer's spec carries only the limits that are set, and each limited target's spec names the producer it must report to."""
+    config = PipelineConfig(
+        model_path="model",
+        stages=[
+            stage(
+                "a",
+                next="b",
+                stream_to=["b", "c"],
+                max_unconsumed_stream_chunks={"b": 8, "c": 0},
+                process="p0",
+            ),
+            stage("b", next="c", process="p1"),
+            stage("c", terminal=True, process="p1"),
+        ],
+    )
+    prep = prepare_pipeline_runtime(config)
+    groups = build_stage_groups(
+        config,
+        ctx=FakeMpContext(),
+        stages_cfg=prep.stages_cfg,
+        endpoints=prep.endpoints,
+        placement_plan=prep.placement_plan,
+        process_plan=prep.process_plan,
+    )
+    specs = {spec.stage_name: spec for group in groups for spec in group.specs}
+
+    assert specs["a"].max_unconsumed_stream_chunks == {"b": 8}
+    assert specs["b"].stream_consumption_sources == {"a"}
+    assert specs["c"].stream_consumption_sources == set()
 
 
 @pytest.mark.parametrize(

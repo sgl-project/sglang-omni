@@ -163,6 +163,7 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
 )
 from sglang_omni.scheduling.sglang_backend.history_cut import DraftSessionKV
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.stream_backlog import StreamBacklogLimit
 from sglang_omni.scheduling.types import (
     ARRequestData,
     DeferredAdmission,
@@ -209,6 +210,9 @@ ADMIN_TORCH_PROFILER_STOP = "torch_profiler_stop"
 # note (Estella Liu): the admin queue drains every loop step, so far below the 300s generic admin timeout that would pin the stage control thread.
 PROFILER_ADMIN_TIMEOUT_S = 30.0
 SCHEDULER_THREAD_READY_POLL_S = 0.01
+# note (Minyi Tang): a scheduler waiting for its stream consumers still reads its inbox this often, so an abort is not held up behind the wait.
+STREAM_CONSUMER_WAIT_POLL_S = 0.005
+STREAM_CONSUMER_WAIT_WARNING_S = 60.0
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -468,6 +472,10 @@ class OmniScheduler(Generic[RequestDataT]):
     beam_coordinator: OmniBeamCoordinator | None = None
     async_prefill: bool = False
     mixed_prefill_decode: bool = False
+    stream_backlog_limit: StreamBacklogLimit | None = None
+    stream_consumer_wait_started_s: float | None = None
+    stream_consumer_wait_seconds: float = 0.0
+    stream_consumer_wait_warning_s: float = STREAM_CONSUMER_WAIT_WARNING_S
     mixed_prefill_decode_logged: bool = False
     request_build_admission_wait_s: float = _REQUEST_BUILD_ADMISSION_WAIT_S
     enable_plain_fallback: bool = False
@@ -5344,6 +5352,8 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.process_admin_requests()
                 time.sleep(0.001)
                 continue
+            elif self.wait_for_stream_consumers():
+                continue
             else:
                 pass
 
@@ -5380,6 +5390,12 @@ class OmniScheduler(Generic[RequestDataT]):
         A decode batch under async_decode_min_batch_size is consumed right after its launch. A prefill is consumed before the next batch is chosen while fewer than prefill_drain_below_batch_size requests are decoding.
         """
         self.enable_skip_finishing_decode = True
+        if self.stream_backlog_limit is not None:
+            raise NotImplementedError(
+                "max_unconsumed_stream_chunks is not supported with overlap scheduling"
+            )
+        else:
+            pass
         while self.running:
             self.increment_scheduler_iterations()
             self.process_admin_requests()
@@ -5779,6 +5795,8 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.resolve_pending_async()
                 time.sleep(0.001)
                 continue
+            elif self.wait_for_stream_consumers():
+                continue
             else:
                 pass
 
@@ -5892,6 +5910,43 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.self_check_during_busy()
             else:
                 pass
+
+    def wait_for_stream_consumers(self) -> bool:
+        """Launch no step while a stream target holds its limit of unconsumed chunks; whether this pass waited.
+
+        The step already submitted is collected first, so the chunks it emits are counted and its finished rows are released.
+        """
+        backlog_limit = self.stream_backlog_limit
+        if backlog_limit is None:
+            return False
+        elif backlog_limit.is_reached(self.outbox.qsize()):
+            now_s = time.perf_counter()
+            if self.stream_consumer_wait_started_s is None:
+                self.stream_consumer_wait_started_s = now_s
+                self.stream_consumer_wait_warning_s = STREAM_CONSUMER_WAIT_WARNING_S
+            elif (
+                now_s - self.stream_consumer_wait_started_s
+                >= self.stream_consumer_wait_warning_s
+            ):
+                self.stream_consumer_wait_warning_s += STREAM_CONSUMER_WAIT_WARNING_S
+                logger.warning(
+                    f"OmniScheduler has waited {now_s - self.stream_consumer_wait_started_s:.0f}s for its stream consumers: unconsumed_chunks={backlog_limit.unconsumed_chunks} max_unconsumed_chunks={backlog_limit.max_unconsumed_chunks}"
+                )
+            else:
+                pass
+            self.resolve_pending_async()
+            backlog_limit.wait_for_consumption(STREAM_CONSUMER_WAIT_POLL_S)
+            return True
+        elif self.stream_consumer_wait_started_s is not None:
+            waited_s = time.perf_counter() - self.stream_consumer_wait_started_s
+            self.stream_consumer_wait_seconds += waited_s
+            self.stream_consumer_wait_started_s = None
+            logger.info(
+                f"OmniScheduler resumed after waiting {waited_s:.2f}s for its stream consumers: total_wait={self.stream_consumer_wait_seconds:.1f}s peak_unconsumed_chunks={backlog_limit.peak_unconsumed_chunks}"
+            )
+            return False
+        else:
+            return False
 
     def drain_inbox_for_request(self, request_id: str) -> None:
         retained: list[IncomingMessage] = []
