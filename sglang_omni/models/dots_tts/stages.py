@@ -507,7 +507,7 @@ def create_sglang_latent_engine_executor(
     precision: str = "bfloat16",
     optimize: bool = True,
     max_generate_length: int = 500,
-    num_steps: int = 4,
+    num_steps: int | None = None,
     device: str | None = None,
     gpu_id: int | None = None,
     server_args_overrides: Mapping[str, object] | None = None,

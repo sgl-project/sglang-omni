@@ -8,7 +8,38 @@ struct HistoryView: View {
 
     var body: some View {
         List {
-            if model.history.isEmpty {
+            if !model.unsent.isEmpty {
+                Section(L("Not sent")) {
+                    ForEach(model.unsent) { take in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Label(take.feature.label, systemImage: take.feature.symbol)
+                                Spacer()
+                                Text(take.date, style: .relative)
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            Text(reason(take)).lineLimit(3)
+                            HStack {
+                                Text(L("%.1f s", take.seconds)).font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                if model.retryingID == take.id {
+                                    ProgressView()
+                                } else {
+                                    Button(L("Retry"), systemImage: "arrow.clockwise") { Task { await model.retry(take) } }
+                                        .buttonStyle(.borderless)
+                                        .disabled(model.retryingID != nil)
+                                }
+                            }
+                        }
+                        .deleteDisabled(model.retryingID == take.id)
+                    }
+                    .onDelete { offsets in
+                        model.deleteUnsent(Set(offsets.map { model.unsent[$0].id }))
+                    }
+                }
+            }
+            if model.history.isEmpty && model.unsent.isEmpty {
                 Text(L("Your transcripts appear here."))
                     .foregroundStyle(.secondary)
             }
@@ -44,10 +75,20 @@ struct HistoryView: View {
         }
         .onAppear { model.reloadHistory() }
     }
+
+    private func reason(_ take: Take) -> String {
+        switch take.status {
+        case .cancelled: return L("Cancelled")
+        case .interrupted: return L("Interrupted")
+        case .failed: return take.problem?.message ?? ""
+        case .recording: return ""
+        }
+    }
 }
 
 struct HistoryDetail: View {
     var entry: HistoryEntry
+    @Environment(\.locale) private var locale
 
     var body: some View {
         List {
@@ -77,7 +118,7 @@ struct HistoryDetail: View {
             }
             Section {
                 LabeledContent(L("Feature"), value: entry.feature.label)
-                LabeledContent(L("Date"), value: entry.date.formatted(date: .abbreviated, time: .shortened))
+                LabeledContent(L("Date"), value: entry.date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)))
                 LabeledContent(L("Duration"), value: L("%.1f s", entry.seconds))
             }
         }

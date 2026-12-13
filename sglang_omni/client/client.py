@@ -136,10 +136,14 @@ class Client:
         *,
         limits: SessionLimits | None = None,
         session_id: str | None = None,
+        tentative_barge_in: bool = False,
     ) -> SessionIdentity:
         """Open the Session the pipeline declares."""
         return await self.coordinator.open_session(
-            request, limits=limits, session_id=session_id
+            request,
+            limits=limits,
+            session_id=session_id,
+            tentative_barge_in=tentative_barge_in,
         )
 
     async def append_session(
@@ -552,6 +556,7 @@ class Client:
             mime_type=encoded_audio.mime_type,
             format=actual_format,
             sample_rate=encoded_audio.sample_rate,
+            duration_seconds=encoded_audio.duration_seconds,
             usage=last_chunk.usage if last_chunk else None,
             spec_tokens_details=last_chunk.spec_tokens_details if last_chunk else None,
             finish_reason=(

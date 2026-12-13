@@ -100,5 +100,6 @@ class ExactDraftGraphSampler(DsparkDraftSampler):
             self.greedy[:bs],
         )
         self.out[: draft_tokens.numel()].copy_(draft_tokens.reshape(-1))
-        self.step_logits[:bs].copy_(shaped_logits)
+        # note (ratish): a copy from logits that require grad would mark the staged buffer, and the compiled verify, warmed on a buffer that does not, would recompile at the first served batch.
+        self.step_logits[:bs].copy_(shaped_logits.detach())
         return draft_tokens, None

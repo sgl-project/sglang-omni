@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxtBridge
 import VoxtKit
 
 /// Settings: the models first (what the features need), then the
@@ -24,12 +25,23 @@ struct SettingsView: View {
                 }
             }
             Section(L("Languages")) {
+                Picker(L("App language"), selection: $model.settings.general.language) {
+                    Text(L("Same as this iPhone")).tag("")
+                    ForEach(AppLocalization.supported, id: \.self) { tag in
+                        Text(AppLocalization.displayName(tag)).tag(tag)
+                    }
+                }
+                .accessibilityIdentifier("settings.appLanguage")
                 LanguagePicker(model: model, title: L("Main language"), code: $model.settings.general.mainLanguage, automatic: true)
                 NavigationLink(L("Other languages I speak")) { OtherLanguages(model: model) }
             }
             Section(L("Dictionary")) {
                 NavigationLink(L("Dictionary")) { DictionarySettings(model: model) }
                 NavigationLink(L("Snippets")) { SnippetSettings(model: model) }
+            }
+            Section(L("Keyboard")) {
+                NavigationLink(L("Voxt keyboard")) { KeyboardSettings(model: model) }
+                    .accessibilityIdentifier("settings.keyboard")
             }
             Section {
                 Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
@@ -169,9 +181,13 @@ struct KeyField: View {
 
 struct SpeechSettings: View {
     @ObservedObject var model: AppModel
+    @State private var testing = false
+    @State private var testResult: String?
+    @State private var testTask: Task<Void, Never>?
 
     var body: some View {
         let speech = $model.settings.speech
+        let preset = model.speechPreset
         Form {
             Section {
                 Picker(L("Speech model"), selection: speech.engine) {
@@ -192,18 +208,91 @@ struct SpeechSettings: View {
                 }
             case .remote:
                 Section {
-                    TextField(L("Address, default https://api.openai.com/v1"), text: speech.endpoint)
+                    if !model.speechPresets.isEmpty {
+                        Picker(L("Service"), selection: speech.preset) {
+                            ForEach(model.speechPresets) { Text($0.name).tag($0.id) }
+                        }
+                        .accessibilityIdentifier("speech.service")
+                    }
+                    TextField(preset?.endpoint ?? L("Address, default https://api.openai.com/v1"), text: speech.endpoint)
                         .plainInput()
                         .accessibilityIdentifier("speech.endpoint")
-                    TextField(L("Model, default gpt-4o-mini-transcribe"), text: speech.model)
+                    TextField(preset?.defaultModel ?? L("Model, default gpt-4o-mini-transcribe"), text: speech.model)
                         .plainInput()
-                    KeyField(model: model, title: L("API key"), account: KeyAccount.speech, identifier: "speech.key")
+                        .accessibilityIdentifier("speech.model")
+                    if let models = preset?.models, !models.isEmpty {
+                        Picker(L("Suggested models"), selection: speech.model) {
+                            Text(L("Default")).tag("")
+                            ForEach(models, id: \.self) { Text($0).tag($0) }
+                        }
+                    }
+                    if preset?.appID == true {
+                        TextField(L("App ID (optional)"), text: speech.appID)
+                            .plainInput()
+                    }
                 } footer: {
-                    Text(L("Any OpenAI-compatible transcription API. The recording goes only to this service."))
+                    Text(L("Leave the address and the model empty to use the service's defaults."))
+                }
+                Section {
+                    KeyField(model: model, title: L("API key"),
+                             account: KeyAccount.speech(model.settings.speech.preset), identifier: "speech.key")
+                    if let url = preset?.keyURL.flatMap(URL.init(string:)) {
+                        Link(L("Get an API key"), destination: url)
+                    }
+                }
+                Section {
+                    Button(testing ? L("Testing…") : L("Test connection")) {
+                        testTask?.cancel()
+                        testTask = Task { await test() }
+                    }
+                    .disabled(testing)
+                    .accessibilityIdentifier("speech.test")
+                    if let testResult {
+                        Text(testResult).font(.callout).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("speech.result")
+                    }
                 }
             }
         }
         .navigationTitle(L("Speech models"))
+        .onChange(of: model.settings.speech.preset) { _, _ in
+            resetTest()
+            model.settings.speech.endpoint = ""
+            model.settings.speech.model = ""
+            model.settings.speech.appID = ""
+        }
+        .onChange(of: model.settings.speech.engine) { _, _ in
+            resetTest()
+        }
+        .onDisappear {
+            resetTest(clearResult: false)
+        }
+    }
+
+    private func resetTest(clearResult: Bool = true) {
+        testTask?.cancel()
+        testTask = nil
+        testing = false
+        if clearResult {
+            testResult = nil
+        }
+    }
+
+    private func test() async {
+        testing = true
+        defer {
+            if !Task.isCancelled {
+                testing = false
+            }
+        }
+        do {
+            let result = try await model.core.testSpeech(model.settings.speech.provider(keys: model.keys))
+            guard !Task.isCancelled else { return }
+            testResult = L("Connected in %d ms.", result.latencyMillis)
+        } catch {
+            guard !Task.isCancelled else { return }
+            testResult = L("Not connected: %@", error.localizedDescription)
+        }
     }
 }
 
