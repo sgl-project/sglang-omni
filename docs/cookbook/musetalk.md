@@ -74,11 +74,13 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --speech_video.factory.avatar_dir /path/to/prepared/avatar --enable-realtime --port 8765
 ```
 
-The server starts the `asr`, `tts` and `chat` services in that order, reusing a service already answering on its port, then the cascade. Each `--mem-fraction-static` is a share of the GPU memory still free when its service starts, so the memory above holds only for this order, after the alignment worker. If you start the services yourself, start them in the same order.
+The one-GPU profile keeps the default sequential policy and starts `asr` → `tts` → `chat`, reusing a service already answering on its port, then the cascade. The two-GPU profile opts into `gpu_aware`, with `chat` on GPU 0 and `asr`/`tts` on GPU 1. Chat and ASR may start concurrently; TTS waits for ASR's HTTP 200 response from `/v1/models`. The native MuseTalk `speech_video` stage initializes after every external service reaches that readiness boundary. Each `--mem-fraction-static` is a share of the GPU memory still free when its service starts, so the memory above holds only for this order, after the alignment worker. If you start the services yourself, start `asr` before `tts` when they share GPU 1.
 
-In two starts, the three services were started in this order before the server, which reused them. They were ready 441 s and 446 s after they started, against 431 s and 441 s for the two-GPU profile. The `speech_video` stage compiles the MuseTalk UNet and VAE decoder with `torch.compile` and renders four warm-up chunks. With a warm compile cache, in either profile, the stage was ready 19 to 22 s after it took its GPU and the cascade 67 to 71 s after the services. A cache filled on GPU 1 does not serve GPU 0, so the first start of this profile after the two-GPU profile took 81 s for the stage and 130 s for the cascade. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
+On a shared machine, start both commands with `CUDA_VISIBLE_DEVICES` set to your GPU. The worker's `cuda:0`, the stage's `gpu: 0` and each service's `CUDA_VISIBLE_DEVICES: "0"` count into that list, so the worker, the stage and the services the server starts all run on that GPU. A service already answering on its port is reused on the GPU it was started with.
 
-On 2× H100, start the alignment worker with `--device cuda:1`, then serve `examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk/launch.yaml` with the same arguments. That profile starts `chat` before `asr` and `tts`.
+During initialization the `speech_video` stage compiles the MuseTalk UNet and VAE decoder with `torch.compile` and renders four warm-up chunks. A compile cache filled on GPU 1 does not serve GPU 0. To run without the alignment worker, append `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""`.
+
+On 2× H100, start the alignment worker with `--device cuda:1`, then serve `examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk/launch.yaml` with the same arguments. That GPU-aware profile starts `chat` and `asr` concurrently; `tts` waits for ASR's `/v1/models` readiness while `chat` may still be starting.
 
 Check readiness in another terminal:
 
@@ -115,9 +117,15 @@ Set these under `stages.speech_video` in `launch.yaml`, or on the command line a
 | `max_open_sessions` | `1` | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
 | `gpu` | `0` | `0`, or `1` in the two-GPU profile | GPU of the stage process. |
 
-The `jpeg_frame` port advertises `reply_media_wait_ms = chunk_ms + 80 + render_lead_ms` (360 ms in both bundled profiles), the latest time a reply's first frame is due; the playground holds a reply's audio at most that long.
+The `jpeg_frame` port advertises `reply_media_wait_ms = chunk_ms + 80 + render_lead_ms` (360 ms in both bundled profiles), how long after a reply's first audio its first frame is due when that audio arrives in real time; the playground holds a reply's audio at most that long.
 
 ## Performance
+
+### Historical H100 startup
+
+These are pre-GPU-aware H100 measurements, not current startup expectations. In two one-GPU starts, the three services started sequentially before the server reused them; they were ready 441 s and 446 s after service launch, against 431 s and 441 s for the two-GPU profile. With a warm compile cache, in either profile, the native stage was ready 19 to 22 s after it took its GPU and the cascade 67 to 71 s after the services. Because a cache filled on GPU 1 does not serve GPU 0, the first one-GPU start after the two-GPU profile took 81 s for the stage and 130 s for the cascade.
+
+### Serving performance on H100
 
 Measured on 2× H100 in one job that started each profile twice on fresh services, in the order two-GPU, one-GPU, one-GPU, two-GPU, with one Session of eight turns at a time. The one-GPU profile left GPU 1 idle. Reply times count from the end of the user's speech, over 32 turns per profile, and include the 800 ms of silence the benchmark client set for the server's voice activity detection. Frame times leave out the replies that the stage queued behind the previous reply's frames. The benchmark client causes that queueing, because it sends no audio while it waits for a reply. Render times cover every chunk the stage rendered:
 

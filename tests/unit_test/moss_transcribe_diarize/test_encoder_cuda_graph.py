@@ -246,7 +246,7 @@ def test_graph_bit_identical_to_eager(encoder_bundle, n):
         dtype=torch.bfloat16,
     )
     feat_padded[:n] = feat
-    with current_platform.graph_capture_attention(), torch.no_grad():
+    with torch.no_grad():
         eager = encoder(feat_padded, pos, None)[:n]
         graphed = runner.run(feat, pos, None)
     assert torch.equal(eager, graphed), (
@@ -269,7 +269,7 @@ def test_over_largest_bucket_falls_back_to_eager(encoder_bundle):
     runner.capture([1, 2])
     feat = make_feat(num_mel_bins, 5)
     pos = make_pos()
-    with current_platform.graph_capture_attention(), torch.no_grad():
+    with torch.no_grad():
         eager = encoder(feat, pos, None)
         out = runner.run(feat, pos, None)
     assert torch.equal(eager, out)
@@ -310,7 +310,7 @@ def test_capture_failure_falls_back_to_eager(encoder_bundle):
 
     feat = make_feat(num_mel_bins, 2)
     pos = make_pos()
-    with current_platform.graph_capture_attention(), torch.no_grad():
+    with torch.no_grad():
         eager = encoder(feat, pos, None)
         out = runner.run(feat, pos, None)
     assert torch.equal(eager, out)
@@ -364,7 +364,7 @@ def test_packed_encoder_graph_matches_loaded_bf16_encoder(
     torch.manual_seed(415)
     for chunk_count in [1, 2, 9]:
         features = make_feat(num_mel_bins, chunk_count)
-        with current_platform.graph_capture_attention(), torch.no_grad():
+        with torch.no_grad():
             expected = encoder(features, make_pos(), None)
             actual = runner.run(features, make_pos(), None)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -387,7 +387,7 @@ def test_production_audio_embeddings_survive_next_encoder_replay(
     runner.capture([2])
     torch.manual_seed(417)
     features = make_feat(num_mel_bins, 2).cpu()
-    with current_platform.graph_capture_attention(), torch.no_grad():
+    with torch.no_grad():
         encoded = encoder(features.to(DEVICE), make_pos(), None)
     model = MossTranscribeDiarizeForConditionalGeneration.__new__(
         MossTranscribeDiarizeForConditionalGeneration
@@ -410,7 +410,7 @@ def test_production_audio_embeddings_survive_next_encoder_replay(
             "audio_chunk_mapping": torch.tensor([0, 1]),
         },
     )
-    with current_platform.graph_capture_attention(), torch.no_grad():
+    with torch.no_grad():
         expected = model.get_audio_feature_uncached([audio_item], None)
         model.encoder_graph_runner = runner
         actual = model.get_audio_feature_uncached([audio_item], None)

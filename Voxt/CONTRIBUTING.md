@@ -22,10 +22,10 @@ Voxt is a Go app on [MyGo](https://github.com/egoist/mygo) (native UI, no cgo) w
 
 ```sh
 CGO_ENABLED=0 go test ./...                                  # all tests (Linux and Mac)
-go tool mygo vet .                                           # go vet and MyGo's UI checks
+go tool mygo vet ./app                                           # go vet and MyGo's UI checks
 git ls-files '*.go' ':!:third_party/**' | xargs gofmt -l    # must print nothing
 go test -run TestKeyParity ./internal/i18n                   # strings and zh-Hans
-VOXTNEW_SNAPSHOTS=/tmp/shots go test -run TestSnapshots .   # every page as PNG
+VOXTNEW_SNAPSHOTS=/tmp/shots go test -run TestSnapshots ./app   # every page as PNG
 cd helper && swift test                                      # the Swift helper (on a Mac)
 scripts/build-helper.sh && go tool mygo build   # build the app (on a Mac)
 scripts/release.sh                                           # the release build, the Omni runtime inside (docs/release.md)

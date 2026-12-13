@@ -301,7 +301,18 @@ class OpenAIChatGenerator(Replier):
     def request_body(
         self, messages: list[ChatMessage], tool_choice: str | None = None
     ) -> dict[str, object]:
-        message_dicts = [message_dict(message) for message in messages]
+        message_dicts = []
+        for message in messages:
+            fields = message_dict(message)
+            if message.image_url is not None:
+                fields.pop("image_url")
+                fields["content"] = [
+                    {"type": "image_url", "image_url": {"url": message.image_url}},
+                    {"type": "text", "text": message.content},
+                ]
+            else:
+                pass
+            message_dicts.append(fields)
         body: dict[str, object] = {
             "model": self.config.model,
             "messages": message_dicts,

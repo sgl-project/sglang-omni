@@ -333,7 +333,7 @@ class MotionHooks(SessionHooks):
             low - first : high - first
         ].astype(np.float32)
 
-    @torch.no_grad()
+    @torch.inference_mode()
     def generate(
         self,
         session: MotionSession,

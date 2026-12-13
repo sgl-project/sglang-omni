@@ -22,6 +22,8 @@ sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --port 8000
 
 This serves chat with speech output. Add `--text-only` to serve text output only.
 
+Code2Wav runs in its own process, and CUDA MPS (`mps: auto`) lets the stage processes on one GPU run their kernels at the same time. For one request at a time, `--mps off` is faster.
+
 In another terminal, check readiness:
 
 ```bash
@@ -151,8 +153,8 @@ On non-streaming speech requests, `seed` controls the Talker's codec proposal, a
 ## Known limitations
 
 - `/v1/audio/speech` output is non-streaming.
-- With a draft, requests with `frequency_penalty` or `presence_penalty` are rejected, and so are logprobs except under DFlash. With speculative decoding enabled, sampled requests can use `seed` and `min_p` only with DSpark at TP=1 with static verification; other drafts reject a sampled `min_p`. On CUDA, DSpark and DFlash support `repetition_penalty`. Single-token requests (`max_tokens=1`) are exempt.
-- DSpark uses static verification by default; `SGLANG_RAGGED_VERIFY_MODE=compact` (with `--thinker.engine.speculative_dspark_sps_table_path`) also rejects `length_penalty` and `repetition_penalty`.
+- With a draft, requests with `frequency_penalty` are rejected, and so are logprobs except under DFlash. On CUDA, DSpark and DFlash apply `presence_penalty` exactly to every verified position, over the output so far and the drafted tokens before it, and over the retained output when a prefill follows a retraction; EAGLE3 and a draft off CUDA reject a non-zero value. With speculative decoding enabled, sampled requests can use `seed` and `min_p` only with DSpark at TP=1 with static verification; other drafts reject a sampled `min_p`. On CUDA, DSpark and DFlash support `repetition_penalty`. Single-token requests (`max_tokens=1`) are exempt.
+- DSpark uses static verification by default; `SGLANG_RAGGED_VERIFY_MODE=compact` (with `--thinker.engine.speculative_dspark_sps_table_path`) also rejects `length_penalty`, `presence_penalty` and `repetition_penalty`.
 - The limits shared by all omni models are in [Known Limitations](../basic_usage/omni.md#known-limitations).
 
 ## Next steps

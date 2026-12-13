@@ -20,6 +20,9 @@ run measures a running server, or with --serve-config one it starts itself, and 
     # Another model, and a dataset that needs a language:
     python -m benchmarks run asr/fleurs --subset ja_jp --language ja \\
         --model openai/whisper-large-v3
+
+    # Multiple-choice accuracy and speed on an omni model, one task of the set:
+    python -m benchmarks run omni/mmsu --concurrency 16 --subset task=casual_reasoning
 """
 
 from __future__ import annotations
@@ -73,8 +76,8 @@ def main() -> None:
             if arguments.verbose:
                 print(
                     f"    revision {dataset.revision or 'unpinned'}\n"
-                    f"    split {dataset.split or '-'}  language {dataset.language or 'set with --language'}\n"
-                    f"    repeats {benchmark.repeats}  warmup {benchmark.warmup}"
+                    f"    split {dataset.split or '-'}  language {dataset.language or ('-' if benchmark.family == 'omni' else 'set with --language')}\n"
+                    f"    repeats {benchmark.repeats}  warmup {'one request per concurrent slot' if benchmark.warmup is None else benchmark.warmup}"
                 )
             else:
                 pass

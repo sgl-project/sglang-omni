@@ -6,19 +6,22 @@ import math
 from collections import deque
 from dataclasses import dataclass, replace
 
-from sglang_omni.serve.realtime.control import Closed, Failure
+from sglang_omni.serve.realtime.control import Closed, ControlEvent, Failure
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
     FunctionCallFinished,
     InputTranscription,
     OutputEvent,
+    PlaybackControl,
     PluginChunk,
     ResponseEvent,
     ResponseFinished,
     ResponseProgress,
     ResponseStarted,
     ResponseStatus,
+    SpeechStarted,
+    SpeechStopped,
     TextDelta,
     TextFinished,
 )
@@ -33,6 +36,7 @@ from sglang_omni.serve.realtime.types import (
 
 # Note (Junnan Li): The JSON of one server event around its audio or text: type, event and item ids, indexes.
 ENVELOPE_BYTES = 256
+MAX_PRIORITY_CONTROLS = 16
 
 
 def envelope_size_bytes(envelope: Envelope) -> int:
@@ -66,6 +70,7 @@ class ResponseState:
     is_text_done_sent: bool = False
     is_audio_done_sent: bool = False
     is_audio_visible: bool = False
+    is_presentation_interrupted: bool = False
 
 
 class OutputBuffer:
@@ -73,6 +78,8 @@ class OutputBuffer:
         self.limits = limits
         self.queued_envelopes: deque[tuple[Envelope, int]] = deque()
         self.queued_bytes = 0
+        self.priority_envelopes: deque[Envelope] = deque()
+        self.held_response_id: str | None = None
         self.output_ready = asyncio.Event()
         self.next_chunk_index = 0
         self.responses: dict[str, ResponseState] = {}
@@ -81,6 +88,87 @@ class OutputBuffer:
         self.queued_envelopes.append((envelope, size_bytes))
         self.queued_bytes += size_bytes
         self.output_ready.set()
+
+    def enqueue_playback_control(self, event: PlaybackControl) -> bool:
+        response_state = self.responses.get(event.response_id)
+        if event.command == "yield_output":
+            if (
+                response_state is None
+                or response_state.is_terminal
+                or "audio" not in response_state.output_modalities
+                or response_state.is_presentation_interrupted
+                or self.held_response_id == event.response_id
+            ):
+                return False
+            else:
+                self.ensure_priority_capacity()
+                self.append_priority(event, response_state.output_modalities)
+                self.held_response_id = event.response_id
+                return True
+        elif event.command == "resume_output":
+            if self.held_response_id != event.response_id:
+                return False
+            else:
+                self.ensure_priority_capacity()
+                self.append_priority(
+                    event,
+                    () if response_state is None else response_state.output_modalities,
+                )
+                self.held_response_id = None
+                return True
+        elif event.command == "interrupt":
+            if (
+                response_state is not None
+                and response_state.is_presentation_interrupted
+            ):
+                return False
+            else:
+                self.ensure_priority_capacity()
+            if response_state is None:
+                output_modalities = ()
+            else:
+                self.purge_response_audio(event.response_id)
+                response_state.is_presentation_interrupted = True
+                output_modalities = response_state.output_modalities
+            if self.held_response_id == event.response_id:
+                self.held_response_id = None
+            else:
+                pass
+            self.append_priority(
+                event,
+                output_modalities,
+            )
+            return True
+        else:
+            raise ValueError(f"unsupported playback command {event.command!r}")
+
+    def ensure_priority_capacity(self) -> None:
+        if len(self.priority_envelopes) >= MAX_PRIORITY_CONTROLS:
+            raise OutputBudgetError("priority playback control budget exhausted")
+        else:
+            pass
+
+    def append_priority(
+        self, event: PlaybackControl, output_modalities: tuple[str, ...]
+    ) -> None:
+        envelope = Envelope(
+            event=event,
+            is_control=True,
+            output_modalities=output_modalities,
+        )
+        self.priority_envelopes.append(envelope)
+        self.output_ready.set()
+
+    def purge_response_audio(self, response_id: str) -> None:
+        self.queued_envelopes = deque(
+            (envelope, size_bytes)
+            for envelope, size_bytes in self.queued_envelopes
+            if not (
+                isinstance(envelope.event, (AudioDelta, PluginChunk))
+                and envelope.event.response_id == response_id
+            )
+        )
+        self.queued_bytes = sum(size_bytes for _, size_bytes in self.queued_envelopes)
 
     def enqueue(self, envelope: Envelope) -> None:
         size_bytes = envelope_size_bytes(envelope)
@@ -91,16 +179,57 @@ class OutputBuffer:
         self.append_unbounded(envelope, size_bytes)
 
     def dequeue(self) -> Envelope | None:
+        if self.priority_envelopes:
+            envelope = self.priority_envelopes[0]
+            event = envelope.event
+            assert isinstance(event, PlaybackControl)
+            response_state = self.responses.get(event.response_id)
+            if response_state is None or response_state.is_visible:
+                return self.priority_envelopes.popleft()
+            else:
+                pass
+        else:
+            pass
         if not self.queued_envelopes:
+            return None
+        elif self.held_response_id is not None and self.blocks_held_response(
+            self.queued_envelopes[0][0].event
+        ):
+            for index, (envelope, size_bytes) in enumerate(self.queued_envelopes):
+                if isinstance(
+                    envelope.event, (SpeechStarted, SpeechStopped, InputTranscription)
+                ):
+                    del self.queued_envelopes[index]
+                    self.queued_bytes -= size_bytes
+                    return envelope
+                else:
+                    pass
             return None
         else:
             envelope, size_bytes = self.queued_envelopes.popleft()
             self.queued_bytes -= size_bytes
             return envelope
 
+    def blocks_held_response(self, event: OutputEvent | ControlEvent) -> bool:
+        return isinstance(
+            event,
+            (
+                AudioDelta,
+                ResponseProgress,
+                TextFinished,
+                AudioFinished,
+                ResponseFinished,
+            ),
+        ) and (event.response_id == self.held_response_id)
+
+    def clear_priority_controls(self) -> None:
+        self.priority_envelopes.clear()
+        self.held_response_id = None
+
     def clear(self) -> None:
         self.queued_envelopes.clear()
         self.queued_bytes = 0
+        self.clear_priority_controls()
 
     def emit(
         self,
@@ -113,6 +242,14 @@ class OutputBuffer:
         response_state = (
             self.responses.get(response_id) if response_id is not None else None
         )
+        if (
+            response_state is not None
+            and response_state.is_presentation_interrupted
+            and (isinstance(event, (AudioDelta, ResponseProgress)))
+        ):
+            return
+        else:
+            pass
         modalities = (
             response_state.output_modalities if response_state is not None else None
         ) or output_modalities
@@ -169,18 +306,11 @@ class OutputBuffer:
             elif isinstance(event, ResponseFinished):
                 response_state.is_terminal = True
                 if event.status == "cancelled":
-                    # Note (ruoyu): The listener stopped this reply, so its audio still waiting for a slow socket must not leave; the socket can hold seconds of it.
-                    self.queued_envelopes = deque(
-                        (envelope, size_bytes)
-                        for envelope, size_bytes in self.queued_envelopes
-                        if not (
-                            isinstance(envelope.event, (AudioDelta, PluginChunk))
-                            and envelope.event.response_id == event.response_id
-                        )
-                    )
-                    self.queued_bytes = sum(
-                        size_bytes for _, size_bytes in self.queued_envelopes
-                    )
+                    self.purge_response_audio(event.response_id)
+                    if self.held_response_id == event.response_id:
+                        self.held_response_id = None
+                    else:
+                        pass
                 else:
                     pass
             else:
@@ -205,6 +335,7 @@ class OutputBuffer:
 
     def finish_responses(self, status: ResponseStatus, reason: str) -> None:
         """Queue at most three closing events per visible response."""
+        self.held_response_id = None
         for response_id, response_state in list(self.responses.items()):
             if (
                 response_state.is_terminal_sent
@@ -281,6 +412,7 @@ class OutputBuffer:
 
     def enqueue_terminal(self, event: Failure | Closed) -> None:
         # Note (Junnan Li): Terminal notifications must remain deliverable after media overflow.
+        self.clear_priority_controls()
         self.queued_envelopes = deque(
             (envelope, size_bytes)
             for envelope, size_bytes in self.queued_envelopes

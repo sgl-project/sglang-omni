@@ -228,21 +228,20 @@ def fake_runner(torch_module, runner_cls, **token_ids):
     return runner
 
 
-def fake_batch(torch_module, input_ids, req):
+def fake_batch(torch_module, input_ids, req, *, chunked_req=None):
     forward_batch = SimpleNamespace(
         input_ids=torch_module.tensor(input_ids, dtype=torch_module.long),
         extend_seq_lens_cpu=[len(input_ids)],
     )
-    schedule_batch = SimpleNamespace(reqs=[req])
+    schedule_batch = SimpleNamespace(reqs=[req], chunked_req=chunked_req)
     return forward_batch, schedule_batch
 
 
-def fake_req(model_inputs, *, inflight_middle_chunks=0, rid="req-1"):
+def fake_req(model_inputs, *, rid="req-1"):
     return SimpleNamespace(
         rid=rid,
         omni_model_inputs=model_inputs,
         _omni_consumed=None,
-        inflight_middle_chunks=inflight_middle_chunks,
     )
 
 
@@ -301,8 +300,8 @@ def test_ming_runner_keeps_chunk_state_until_final_chunk(monkeypatch) -> None:
     runner = fake_runner(torch, runner_cls, image=3)
     image_embeds = torch.tensor([[20.0, 21.0], [22.0, 23.0]])
     model_inputs = {"image_embeds": image_embeds}
-    req = fake_req(model_inputs, inflight_middle_chunks=1, rid="chunked-image")
-    forward_batch, schedule_batch = fake_batch(torch, [3, 1], req)
+    req = fake_req(model_inputs, rid="chunked-image")
+    forward_batch, schedule_batch = fake_batch(torch, [3, 1], req, chunked_req=req)
 
     input_embeds = runner.inject_multimodal_embeds(forward_batch, schedule_batch)
 
@@ -312,7 +311,6 @@ def test_ming_runner_keeps_chunk_state_until_final_chunk(monkeypatch) -> None:
         "image": 1
     }  # noqa: leading-underscore  # production name
 
-    req.inflight_middle_chunks = 0
     forward_batch, schedule_batch = fake_batch(torch, [3, 2], req)
 
     input_embeds = runner.inject_multimodal_embeds(forward_batch, schedule_batch)

@@ -23,7 +23,7 @@ from sglang.srt.mem_cache.memory_pool import KVWriteLoc
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.forward_context import get_attn_backend
 from sglang.srt.model_loader.weight_utils import default_weight_loader
-from sglang.srt.utils.common import async_h2d
+from sglang.srt.utils import async_h2d
 from torch import nn
 from transformers import WhisperConfig
 from transformers.activations import ACT2FN
@@ -32,15 +32,17 @@ from sglang_omni.models.whisper_asr.encoder_cuda_graph import (
     WhisperEncoderCudaGraphRunner,
 )
 from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTranscript
+from sglang_omni.platforms import current_platform
 
 if TYPE_CHECKING:
     from sglang.srt.managers.schedule_batch import MultimodalDataItem
 else:
     pass
 
-try:
-    from flash_attn.cute.interface import flash_attn_func
-except ImportError:
+# note (ratish): the FA4 kernels load cutlass at import, which only the CUDA build installs.
+if current_platform.is_cuda():
+    from sglang.kernels.ops.attention.flash_attn.cute.interface import flash_attn_func
+else:
     flash_attn_func = None
 
 try:
@@ -57,7 +59,8 @@ _KV_SHARDS = {"k_proj": 0, "v_proj": 1}
 class WhisperDecoderLayerNorm(nn.LayerNorm):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         if (
-            flashinfer_layer_norm is not None
+            not torch.compiler.is_compiling()
+            and flashinfer_layer_norm is not None
             and os.environ.get("FLASHINFER_USE_CUDA_NORM") != "1"
             and hidden_states.is_cuda
             and hidden_states.dtype == torch.float16
@@ -70,8 +73,7 @@ class WhisperDecoderLayerNorm(nn.LayerNorm):
                 hidden_states, self.weight, self.bias, self.eps
             )
         else:
-            pass
-        return super().forward(hidden_states)
+            return super().forward(hidden_states)
 
 
 def admits_audio(forward_batch: ForwardBatch) -> bool:

@@ -71,6 +71,9 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 			m.mu.Lock()
 			if m.tracks[src] == tr && m.archive != nil {
 				_ = m.archive.WriteAt(src, chunk.data, chunk.hostMS)
+				if tx != nil {
+					tx.noteArchive(len(chunk.data), m.archive.End(src))
+				}
 			}
 			m.mu.Unlock()
 			if tx != nil {

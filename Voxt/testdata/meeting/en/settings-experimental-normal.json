@@ -340,7 +340,7 @@
             {
               "key": "clean.partWords",
               "title": "Part size for a long text",
-              "help": "A long text is cleaned up in parts of at most this size.",
+              "help": "A long text, and a meeting's transcript for its correction, is cleaned up in parts of at most this size.",
               "kind": "number",
               "value": 300,
               "lo": 50,
@@ -408,7 +408,7 @@
             {
               "key": "clean.separate",
               "title": "Clean up each piece on its own",
-              "help": "How the pieces cleaned up while you speak go to the language model.",
+              "help": "How the pieces cleaned up while you speak go to the language model. A meeting's pieces always go each on its own.",
               "kind": "switch",
               "default": "Default: off",
               "effects": [
@@ -418,7 +418,7 @@
                 },
                 {
                   "label": "Turned off",
-                  "text": "The pieces go as turns of one conversation, so the model reads every earlier piece: about 12 times the input."
+                  "text": "The pieces go as turns of one conversation, so each request also reads up to 24 earlier pieces: about 12 times the input for a 5-minute recording."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
@@ -659,54 +659,8 @@
         },
         {
           "title": "Meetings",
-          "note": "How a meeting's transcript is corrected and summarised. Parts sent at once (Dictation clean-up) applies here too.",
+          "note": "How a meeting is recognised, corrected and summarised. A meeting runs as a long dictation: while it records, its pieces are recognised, corrected and summarised. Its correction is cut into parts and asked as a dictation's clean-up is, by the Dictation clean-up rows.",
           "rows": [
-            {
-              "key": "meeting.lines",
-              "title": "Lines per correction request",
-              "help": "A correction request carries at most this many lines.",
-              "kind": "number",
-              "value": 250,
-              "lo": 10,
-              "hi": 2000,
-              "step": 10,
-              "unit": "lines",
-              "default": "Default: 250 lines",
-              "effects": [
-                {
-                  "label": "Higher",
-                  "text": "Fewer requests; each line sees more of the meeting, and each answer takes longer."
-                },
-                {
-                  "label": "Lower",
-                  "text": "More requests, each answered sooner; each line sees less of the meeting."
-                }
-              ],
-              "stage": "Affects reading and writing (prefill and decode)"
-            },
-            {
-              "key": "meeting.chars",
-              "title": "Characters per correction request",
-              "help": "A request ends at whichever comes first: the lines or the characters.",
-              "kind": "number",
-              "value": 20000,
-              "lo": 1000,
-              "hi": 200000,
-              "step": 1000,
-              "unit": "characters",
-              "default": "Default: 20000 characters",
-              "effects": [
-                {
-                  "label": "Higher",
-                  "text": "Fewer, longer requests; the model needs a larger context."
-                },
-                {
-                  "label": "Lower",
-                  "text": "More, shorter requests, which fit a model with a smaller context."
-                }
-              ],
-              "stage": "Affects reading and writing (prefill and decode)"
-            },
             {
               "key": "meeting.thinking",
               "title": "Thinking for the correction",
@@ -733,45 +687,132 @@
               "stage": "Affects writing the answer (decode)"
             },
             {
-              "key": "meeting.turns",
-              "title": "Include the previous two corrections",
-              "help": "Each request also carries the two requests before it and their answers.",
-              "kind": "switch",
-              "default": "Default: off",
+              "key": "meeting.window",
+              "title": "Summary chunk size",
+              "help": "The summary reads the whole meeting in one request. Only when the model cannot take it all, the transcript is summarised in chunks of this size, each on its own, then joined.",
+              "kind": "number",
+              "value": 3000,
+              "lo": 500,
+              "hi": 50000,
+              "step": 250,
+              "unit": "words",
+              "default": "Default: 3000 words",
               "effects": [
                 {
-                  "label": "Turned on",
-                  "text": "Names stay the same from request to request; each request reads more."
+                  "label": "Higher",
+                  "text": "Fewer chunks when the meeting does not fit: the summary sees more at once."
                 },
                 {
-                  "label": "Turned off",
-                  "text": "Each request stands alone: less to read, but a name may be spelled differently in different parts."
+                  "label": "Lower",
+                  "text": "More chunks and requests when the meeting does not fit; points far apart meet only in the joining step."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
             },
             {
-              "key": "meeting.window",
-              "title": "Summary chunk size",
-              "help": "A longer transcript is summarised in chunks of this size, then the summaries are joined.",
+              "key": "meeting.summaryChars",
+              "title": "Summary length",
+              "help": "The most characters the summary's text may have. 0: 1,200 for every 20 minutes of the meeting, from 1,200 to 3,600. The model often writes about half the limit.",
               "kind": "number",
-              "value": 12000,
-              "lo": 2000,
-              "hi": 200000,
-              "step": 1000,
+              "hi": 20000,
+              "step": 100,
               "unit": "characters",
-              "default": "Default: 12000 characters",
+              "default": "Default: 0 characters",
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Fewer chunks: the summary sees more at once, which needs a model with a larger context."
+                  "text": "A longer summary with more details; it takes longer to write after the meeting ends."
                 },
                 {
                   "label": "Lower",
-                  "text": "More chunks and requests; points far apart meet only in the last step."
+                  "text": "A shorter summary, written sooner; details are left out."
                 }
               ],
-              "stage": "Affects reading the input (prefill)"
+              "stage": "Affects writing the answer (decode)"
+            },
+            {
+              "key": "meeting.summaryWindows",
+              "title": "Summarise in chunks",
+              "help": "Summarise the meeting chunk by chunk (Summary chunk size), then join the chunks' summaries, even when the model can take the whole meeting.",
+              "kind": "switch",
+              "default": "Default: off",
+              "effects": [
+                {
+                  "label": "Turned on",
+                  "text": "The chunks are summarised at the same time; joining them takes another request, and points far apart meet only there."
+                },
+                {
+                  "label": "Turned off",
+                  "text": "The whole meeting is summarised in one request."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            },
+            {
+              "key": "meeting.summaryLive",
+              "title": "Summary while recording",
+              "help": "While the meeting records, each part (Minutes per part while recording) goes to the language model once it is corrected. Warm up: the meeting so far, for one token, so that the service has it read when the meeting ends. Notes: each part is summarised as a turn of one conversation, and after the end one more turn writes the whole summary. Summarise each part: the same turns, and after the end only the last part is summarised; the summary is the parts in order.",
+              "kind": "select",
+              "choice": "Off",
+              "options": [
+                "Off",
+                "Warm up the cache",
+                "Notes, then the whole summary",
+                "Summarise each part"
+              ],
+              "default": "Default: Off",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Less to read, and with Summarise each part less to write, after the meeting ends; requests run while you record."
+                },
+                {
+                  "label": "Lower",
+                  "text": "The summary reads the whole meeting after it ends."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            },
+            {
+              "key": "meeting.summaryLiveMin",
+              "title": "Minutes per part while recording",
+              "help": "How much of the meeting each request carries with Summary while recording.",
+              "kind": "number",
+              "value": 10,
+              "lo": 2,
+              "hi": 60,
+              "step": 1,
+              "unit": "min",
+              "default": "Default: 10 min",
+              "effects": [
+                {
+                  "label": "Higher",
+                  "text": "Fewer requests while you record; more is left for after the meeting ends."
+                },
+                {
+                  "label": "Lower",
+                  "text": "Less is left for after the meeting ends; more requests, and the summary comes in smaller pieces."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
+            },
+            {
+              "key": "meeting.afterStop",
+              "title": "Work only after the meeting ends",
+              "help": "Off: a meeting is recognised, corrected and summarised in pieces while it records, as a long dictation is. On: all of it waits until the meeting ends.",
+              "kind": "switch",
+              "default": "Default: off",
+              "effects": [
+                {
+                  "label": "Turned on",
+                  "text": "Nothing is sent while you record; the meeting takes longer to finish after it ends."
+                },
+                {
+                  "label": "Turned off",
+                  "text": "Less is left when the meeting ends; requests run while you record."
+                }
+              ],
+              "stage": "Affects reading and writing (prefill and decode)"
             },
             {
               "key": "meeting.local",
@@ -794,61 +835,15 @@
           ],
           "picture": [
             {
-              "label": "Correction",
-              "blocks": [
-                {
-                  "from": 0,
-                  "size": 0.25,
-                  "height": 0.3333333333333333
-                },
-                {
-                  "from": 0.25,
-                  "size": 0.25,
-                  "height": 0.3333333333333333
-                },
-                {
-                  "from": 0.5,
-                  "size": 0.25,
-                  "height": 0.3333333333333333
-                },
-                {
-                  "from": 0.75,
-                  "size": 0.25,
-                  "height": 0.3333333333333333
-                }
-              ],
-              "note": "A one-hour meeting of 1000 lines: 4 correction requests."
-            },
-            {
               "label": "Summary",
               "blocks": [
                 {
                   "from": 0,
-                  "size": 0.16
-                },
-                {
-                  "from": 0.16,
-                  "size": 0.16
-                },
-                {
-                  "from": 0.32,
-                  "size": 0.16
-                },
-                {
-                  "from": 0.48,
-                  "size": 0.16
-                },
-                {
-                  "from": 0.64,
-                  "size": 0.16
-                },
-                {
-                  "from": 0.8,
-                  "size": 0.2,
+                  "size": 1,
                   "dark": true
                 }
               ],
-              "note": "The summary is written in 5 windows, then joined."
+              "note": "The summary is written in one request; a model that cannot take the whole meeting gets it in 4 windows, then joined."
             }
           ]
         }
