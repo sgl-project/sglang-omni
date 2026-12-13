@@ -387,6 +387,7 @@ async def test_a_truncate_after_speech_over_a_reply_keeps_the_heard_sentences_an
             *progress,
             control_chunk(SPEECH_STARTED),
             control_chunk(TRUNCATE, t_ms=2300),
+            control_chunk(REPLY_DELIVERED, turn=1, audio_ms=60000),
             transcript_chunk("what did you say", True),
         ],
     )
@@ -415,6 +416,7 @@ async def test_progress_of_the_interrupted_reply_still_counts_after_the_interrup
                 control_chunk(REPLY_PROGRESS, turn=1, text_end=8, audio_ms=1000)
             ),
             control_chunk(TRUNCATE, t_ms=1000),
+            control_chunk(REPLY_DELIVERED, turn=1, audio_ms=60000),
         ],
     )
     assert dialog.messages[2].content == "One two."
@@ -431,6 +433,7 @@ async def test_progress_that_arrives_after_the_truncate_re_cuts_the_interrupted_
             text_chunk(REPLY, 1),
             control_chunk(SPEECH_STARTED, t_ms=900),
             control_chunk(TRUNCATE, t_ms=1000),
+            control_chunk(REPLY_DELIVERED, turn=1, audio_ms=60000),
             lambda: dialog.control(
                 control_chunk(REPLY_PROGRESS, turn=1, text_end=8, audio_ms=1000)
             ),
@@ -656,6 +659,49 @@ async def test_an_utterance_waiting_when_its_reply_is_interrupted_hears_what_was
 
 
 @pytest.mark.asyncio
+async def test_a_truncate_before_reply_delivered_never_cuts_past_the_delivered_audio():
+    """A client truncate that arrived before reply.delivered cut the interrupted reply at the client's position alone and let a waiting utterance's prompt read that cut, though the graph had delivered less audio."""
+    dialog = build({"kind": "dialog"})
+    progress = [
+        lambda text_end=text_end, audio_ms=audio_ms: dialog.control(
+            control_chunk(REPLY_PROGRESS, turn=1, text_end=text_end, audio_ms=audio_ms)
+        )
+        for text_end, audio_ms in REPLY_PROGRESS_POINTS[:2]
+    ]
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("question", True),
+            text_chunk(REPLY, 1),
+            *progress,
+            transcript_chunk("next", True),
+            lambda: dialog.control(control_chunk(INTERRUPT)),
+            control_chunk(TRUNCATE, turn=1, t_ms=2900),
+        ],
+    )
+    assert len(prompts(outputs)) == 1
+    assert (dialog.messages[2].role, dialog.messages[2].content) == ("assistant", "")
+    assert not [o for o in outputs if control_type(o) == REPLY_HEARD]
+    outputs = await drain(
+        dialog, [control_chunk(REPLY_DELIVERED, turn=1, audio_ms=1200)]
+    )
+    cut_system = ("system", f"{dialog.config.system_prompt} {CUT_REPLY_NOTE}")
+    assert prompts(outputs) == [
+        [
+            cut_system,
+            ("user", "question"),
+            ("assistant", "One two.…"),
+            ("user", "next"),
+        ]
+    ]
+    assert [
+        (o.turn, o.payload["text_end"])
+        for o in outputs
+        if control_type(o) == REPLY_HEARD
+    ] == [(1, 8)]
+
+
+@pytest.mark.asyncio
 async def test_a_late_truncate_of_a_reply_that_left_no_entry_changes_nothing():
     dialog, inputs = interrupted_dialog(
         control_chunk(REPLY_DELIVERED, turn=1, audio_ms=600),
@@ -825,6 +871,7 @@ async def test_utterances_over_unheard_replies_in_a_row_join_one_user_message():
 async def test_the_next_request_to_the_language_model_has_no_empty_answer():
     dialog, inputs = interrupted_dialog(
         control_chunk(TRUNCATE, t_ms=0),
+        control_chunk(REPLY_DELIVERED, turn=1, audio_ms=60000),
         control_chunk(SPEECH_STOPPED),
         transcript_chunk("wait, what?", True),
     )
@@ -900,6 +947,7 @@ async def test_a_reply_interrupted_after_all_its_text_was_heard_is_still_marked_
             ),
             control_chunk(SPEECH_STARTED),
             control_chunk(TRUNCATE, t_ms=1500),
+            control_chunk(REPLY_DELIVERED, turn=1, audio_ms=60000),
             control_chunk(SPEECH_STOPPED),
             transcript_chunk("wait, what?", True),
         ],
@@ -965,6 +1013,7 @@ async def test_the_prompt_puts_back_the_style_tags_of_the_reply_the_history_keep
             ),
             control_chunk(SPEECH_STARTED),
             control_chunk(TRUNCATE, t_ms=heard_ms),
+            control_chunk(REPLY_DELIVERED, turn=2, audio_ms=60000),
             transcript_chunk("Thanks.", True),
         ],
     )
