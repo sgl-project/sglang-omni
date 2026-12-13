@@ -16,7 +16,7 @@ Existing per-commit `ci/run-ci-approved` statuses do not grant PR approval. Afte
 
 ## Automatic CI labels
 
-The PR labeler automatically applies classification labels such as `bug`, `enhancement`, `model support` and `documentation` for all authors. Maintainers choose every `run-*` label manually, including `run-lint-only`. If a documentation change grows to include code, the labeler clears a stale `run-lint-only`. Both paths of a rename count.
+The PR labeler automatically applies classification labels such as `bug`, `enhancement`, `model support` and `documentation` for all authors. Maintainers choose every `run-*` label manually, including `run-lint-only`. The labeler clears `run-lint-only` only on a push to a PR already labeled `documentation` when the complete file list includes a path outside `docs/`, the root `README.md` and `CONTRIBUTING.md`. Both paths of a rename count.
 
 On an open, non-draft PR, the suggestion bot maintains one comment with exact label names and reasons. Review the changed files and select the relevant labels from the PR sidebar. A recommendation never grants `ci-approved`. When CI approval is already in place, adding a label can start the corresponding jobs.
 
@@ -294,6 +294,8 @@ It then re-runs all jobs of the newest completed run of each selected workflow o
 `/tag-run-ci-label` accepts the same short targets but only updates labels; it also requires at least one target. Labels added by the bot do not start workflows; push a commit or use a tag-and-rerun command to start them. `/rerun-failed-ci` retries failed jobs without changing labels or stopping active runs. PR authors can use it on their own PRs.
 
 The suggestion bot uses the model mappings above and flags alternatives that need separate runs. Shared runtime changes prompt a choice of ASR, TTS or Omni. Platform-specific paths can also suggest Intel CPU, Intel XPU, Mac CI or optional real-model Mac Metal tests. When no model matches, the baseline unit suite includes H100 tests and does not establish model coverage. The comment updates as commits and labels change.
+
+For a change to both Voxt and Python tests, select `run-mac-ci` for Voxt and `run-unit-test-ci-only` for Python unless another selected stage already runs PR Test. Changing only `.github/workflows/voxtnew-ci.yaml` needs `run-mac-ci` for the Go tests on GitHub-hosted Ubuntu. Those tests require no hardware approval.
 
 ## Gate messages
 

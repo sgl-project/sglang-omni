@@ -77,6 +77,7 @@ def run_labeler(
     title: str,
     branch: str,
     files: list[dict[str, str]],
+    changed_file_count: int | None = None,
     existing_labels: list[str] | None = None,
     action: str = "opened",
     association: str | None = "MEMBER",
@@ -84,6 +85,9 @@ def run_labeler(
 ) -> LabelerResult:
     pull_request = {
         "number": 42,
+        "changed_files": (
+            len(files) if changed_file_count is None else changed_file_count
+        ),
         "author_association": association,
         "draft": draft,
         "title": title,
@@ -342,15 +346,50 @@ def test_draft_receives_triage_only() -> None:
     assert result["added"] == ["bug", "documentation"]
 
 
-def test_subdirectory_readme_is_outside_documentation_paths() -> None:
+@pytest.mark.parametrize(
+    ("action", "path", "labels"),
+    [
+        ("opened", "playground/README.md", ["run-lint-only"]),
+        ("edited", "src/code.py", ["documentation", "run-lint-only"]),
+        ("synchronize", "sglang_omni_mlx/native/README.md", ["run-lint-only"]),
+    ],
+)
+def test_labeler_preserves_manual_lint_selection(
+    action: str, path: str, labels: list[str]
+) -> None:
     result = run_labeler(
         title="Update example",
         branch="feature",
-        files=[{"filename": "playground/README.md"}],
-        existing_labels=["run-lint-only"],
+        files=[{"filename": path}],
+        action=action,
+        existing_labels=labels,
     )
     assert result["added"] == []
-    assert result["removed"] == ["run-lint-only"]
+    assert result["removed"] == []
+    assert result["outputs"]["ci_label_changed"] == "false"
+
+
+@pytest.mark.parametrize(
+    ("files", "file_count", "labels"),
+    [
+        ([{"filename": "docs/example.md"}], 2, []),
+        ([{"filename": "src/code.py"}], 2, ["documentation", "run-lint-only"]),
+        ([], 0, ["documentation", "run-lint-only"]),
+    ],
+)
+def test_incomplete_or_empty_diff_does_not_change_documentation_or_lint_labels(
+    files: list[dict[str, str]], file_count: int, labels: list[str]
+) -> None:
+    result = run_labeler(
+        title="Sync changes",
+        branch="feature",
+        files=files,
+        changed_file_count=file_count,
+        action="synchronize",
+        existing_labels=labels,
+    )
+    assert result["added"] == []
+    assert result["removed"] == []
 
 
 def test_rename_from_code_removes_stale_lint_label() -> None:
@@ -364,7 +403,7 @@ def test_rename_from_code_removes_stale_lint_label() -> None:
                 "status": "renamed",
             }
         ],
-        existing_labels=["run-lint-only"],
+        existing_labels=["documentation", "run-lint-only"],
         action="synchronize",
         association="NONE",
     )

@@ -44,7 +44,7 @@ jobs:
             const title = pullRequest.title;
             const { owner, repo } = context.repo;
             // Skip pushes so they do not re-add a title label that a maintainer removed.
-            const skipTitleLabels = context.payload.action === 'synchronize';
+            const isPush = context.payload.action === 'synchronize';
 
             const leadingTags = (text) =>
               [...text.matchAll(/\[([^\]]+)\]/gy)].map(([, tag]) =>
@@ -67,8 +67,10 @@ jobs:
               changedFiles.push(...files);
             }
 
+            const hasCompleteDiff =
+              changedFiles.length > 0 && changedFiles.length === pullRequest.changed_files;
             const hasOnlyDocumentationChanges =
-              changedFiles.length > 0 &&
+              hasCompleteDiff &&
               changedFiles.every(({ filename, previous_filename }) =>
                 isDocumentationPath(filename) &&
                 (!previous_filename || isDocumentationPath(previous_filename))
@@ -105,7 +107,7 @@ jobs:
               }
             };
 
-            if (!skipTitleLabels) {
+            if (!isPush) {
               for (const tag of leadingTags(title)) {
                 if (Object.hasOwn(titleLabelByTag, tag)) {
                   classify(titleLabelByTag[tag], true);
@@ -125,7 +127,10 @@ jobs:
               });
             }
             let ciLabelChanged = false;
-            if (!hasOnlyDocumentationChanges && existingLabels.has('run-lint-only')) {
+            if (
+              isPush && hasCompleteDiff && !hasOnlyDocumentationChanges &&
+              existingLabels.has('documentation') && existingLabels.has('run-lint-only')
+            ) {
               await github.rest.issues.removeLabel({
                 owner,
                 repo,

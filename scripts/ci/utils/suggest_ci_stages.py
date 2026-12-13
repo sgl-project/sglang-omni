@@ -16,6 +16,7 @@ from pr_ci_approval import (
 )
 from resolve_ci_labels import (
     MODEL_DIRECTORY_ROOT,
+    OMNI_CI_WORKFLOW,
     RUN_LINT_ONLY_LABEL,
     build_labels_by_target,
     labels_after_tagging,
@@ -34,6 +35,7 @@ VOXT_PATH_PREFIX = "Voxt/"
 MAC_CI_WORKFLOW_PATH = ".github/workflows/mac-ci.yaml"
 MAC_METAL_CI_WORKFLOW_PATH = ".github/workflows/mac-metal-ci.yaml"
 VOXT_WORKFLOW_PREFIX = ".github/workflows/voxt"
+VOXT_GO_WORKFLOW_PATH = ".github/workflows/voxtnew-ci.yaml"
 INTEL_PLATFORMS = ("cpu", "xpu")
 INTEL_PLATFORM_PATHS = {
     f"sglang_omni/platforms/{platform}.py" for platform in INTEL_PLATFORMS
@@ -55,6 +57,10 @@ def is_mlx_only_path(path: str) -> bool:
     )
 
 
+def is_documentation_path(path: str) -> bool:
+    return path.startswith("docs/") or path in {"README.md", "CONTRIBUTING.md"}
+
+
 def format_labels(labels: frozenset[str]) -> str:
     return ", ".join(f"`{label}`" for label in sorted(labels))
 
@@ -63,7 +69,7 @@ def recommend_labels(
     changed_paths: list[str],
     labels: frozenset[str],
     mac_targets: list[str],
-    needs_target: bool,
+    needs_omni_baseline: bool,
 ) -> list[str]:
     """Describe manual choices using the same model selection rules as the CI handler."""
     labels_by_target = build_labels_by_target()
@@ -123,6 +129,11 @@ def recommend_labels(
             pass
         if any(
             path.startswith((f"tests/unit_test/{platform}/", f"scripts/{platform}/"))
+            or (
+                platform == "xpu"
+                and path.startswith("tests/unit_test/")
+                and path.endswith("_xpu.py")
+            )
             or path
             in {
                 f"sglang_omni/platforms/{platform}.py",
@@ -142,7 +153,7 @@ def recommend_labels(
         recommendations.extend(
             ["", "Model and Intel CI labels also select PR Test on H100."]
         )
-    elif not recommendations and needs_target:
+    elif needs_omni_baseline:
         recommendations.append(
             f"- {format_labels(labels_by_target['unit-test'])} — baseline unit tests, including H100. No dedicated model target matched. Check whether manual model validation is needed."
         )
@@ -171,7 +182,16 @@ def build_comment_body(
     else:
         pass
 
-    runs_omni_ci = any(not is_mlx_only_path(path) for path in changed_paths)
+    omni_paths = [path for path in changed_paths if not is_mlx_only_path(path)]
+    has_omni_code = any(
+        path != MAC_METAL_CI_WORKFLOW_PATH and not is_documentation_path(path)
+        for path in omni_paths
+    )
+    needs_omni_baseline = (
+        has_omni_code
+        and RUN_LINT_ONLY_LABEL not in labels
+        and OMNI_CI_WORKFLOW not in selected_workflows
+    )
     changes_mlx = any(
         path.startswith(MLX_PATH_PREFIX) and not path.endswith(".md")
         for path in changed_paths
@@ -183,6 +203,7 @@ def build_comment_body(
     runs_mac_ci_jobs = (
         changes_mlx or changes_voxt or MAC_CI_WORKFLOW_PATH in changed_paths
     )
+    changes_voxt_workflow = VOXT_GO_WORKFLOW_PATH in changed_paths
     voxt_docs_only = all(
         path.startswith(VOXT_PATH_PREFIX) and path.endswith(".md")
         for path in changed_paths
@@ -192,8 +213,10 @@ def build_comment_body(
     metal_selected = touches_mac_metal_paths and "Mac Metal CI" in selected_workflows
     has_selected_approval_workflow = (
         (
-            runs_omni_ci
-            and not selected_workflows.isdisjoint({"Omni CI", "CPU CI", "XPU CI"})
+            bool(omni_paths)
+            and not selected_workflows.isdisjoint(
+                {OMNI_CI_WORKFLOW, "CPU CI", "XPU CI"}
+            )
         )
         or mac_selected
         or metal_selected
@@ -203,7 +226,10 @@ def build_comment_body(
         runs_mac_ci_jobs
         and not mac_selected
         and (
-            not metal_selected or changes_voxt or MAC_CI_WORKFLOW_PATH in changed_paths
+            not metal_selected
+            or changes_voxt
+            or changes_voxt_workflow
+            or MAC_CI_WORKFLOW_PATH in changed_paths
         )
     ):
         mac_targets.append("mac")
@@ -217,13 +243,14 @@ def build_comment_body(
         mac_targets.append("mac-metal")
     else:
         pass
-    needs_target = not voxt_docs_only and not has_any_ci_label
-    docs_only = all(
-        path.startswith("docs/") or path in {"README.md", "CONTRIBUTING.md"}
-        for path in changed_paths
+    lint_only = not (
+        has_omni_code
+        or runs_mac_ci_jobs
+        or touches_mac_metal_paths
+        or changes_voxt_workflow
     )
-    lint_only = docs_only or (not runs_omni_ci and not runs_mac_ci_jobs)
-    if lint_only and needs_target:
+    if lint_only and not voxt_docs_only and not has_any_ci_label:
+        docs_only = all(is_documentation_path(path) for path in changed_paths)
         reason = "Documentation only" if docs_only else "No Mac job matches these files"
         recommendations = [
             f"- `{RUN_LINT_ONLY_LABEL}` — {reason}. No hardware tests or CI approval needed."
@@ -233,9 +260,26 @@ def build_comment_body(
             changed_paths,
             labels,
             mac_targets,
-            needs_target,
+            needs_omni_baseline,
         )
-    if not recommendations and (is_ci_approved or not has_selected_approval_workflow):
+    has_hardware_recommendations = bool(recommendations) and not lint_only
+    if (
+        changes_voxt_workflow
+        and not runs_mac_ci_jobs
+        and "Mac CI" not in selected_workflows
+    ):
+        mac_label = format_labels(build_labels_by_target()["mac"])
+        recommendations.append(
+            f"- {mac_label} — Voxt Go tests on GitHub-hosted Ubuntu."
+        )
+    else:
+        pass
+    invalid_approval = APPROVAL_LABEL in labels and not is_ci_approved
+    if (
+        not recommendations
+        and not invalid_approval
+        and (is_ci_approved or not has_selected_approval_workflow)
+    ):
         return None
     else:
         lines = [COMMENT_HEADER]
@@ -250,23 +294,23 @@ def build_comment_body(
         lines.extend(recommendations)
     else:
         pass
+    if invalid_approval:
+        lines.extend(
+            [
+                "",
+                f"The current `{APPROVAL_LABEL}` label is not from an authorized approver.",
+            ]
+        )
+    else:
+        pass
     if has_selected_approval_workflow and not is_ci_approved:
-        if APPROVAL_LABEL in labels:
-            lines.extend(
-                [
-                    "",
-                    f"The current `{APPROVAL_LABEL}` label is not from an authorized approver.",
-                ]
-            )
-        else:
-            pass
         lines.extend(
             [
                 "",
                 f"**Approval pending.** After reviewing the PR, a maintainer can use `/approve-ci` for the currently selected CI labels. This grants `{APPROVAL_LABEL}` for this PR and future commits.",
             ]
         )
-    elif recommendations and not lint_only:
+    elif has_hardware_recommendations:
         if is_ci_approved:
             lines.extend(["", "CI approval is in place. Adding a target may start CI."])
         else:

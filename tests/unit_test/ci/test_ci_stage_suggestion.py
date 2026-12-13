@@ -466,11 +466,9 @@ def test_fork_pull_request_with_authorized_ci_approved_and_stage_label_reports_a
     ("labels", "changed_paths"),
     [
         (["run-lint-only"], [DOCS_ONLY_PATH]),
-        (["run-mac-ci"], [TEST_ONLY_PATH]),
         (["run-mac-ci"], [VOXT_DOCS_PATH]),
         (["run-mac-ci"], [MLX_DOCS_PATH]),
         (["run-mac-ci"], [".github/workflows/voxtnew-ci.yaml"]),
-        (["run-mac-metal-ci"], [TEST_ONLY_PATH]),
         (["run-mac-metal-ci"], [MLX_DOCS_PATH]),
     ],
 )
@@ -492,6 +490,62 @@ def test_non_approval_gated_labels_do_not_prompt_for_ci_approved(
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
     assert recording_github.writes == [], (labels, changed_paths)
+
+
+@pytest.mark.parametrize(
+    ("mac_path", "mac_label"),
+    [("Voxt/app/main.go", "run-mac-ci"), (MLX_PATH, "run-mac-metal-ci")],
+)
+def test_mac_selection_does_not_cover_omni_unit_tests(
+    suggester: ModuleType, mac_path: str, mac_label: str
+) -> None:
+    labels = frozenset({mac_label})
+    paths = [mac_path, TEST_ONLY_PATH]
+    body = suggester.build_comment_body(
+        [TEST_ONLY_PATH], labels, PULL_REQUEST_NUMBER, False
+    )
+    assert body and "run-unit-test-ci-only" in body and "/approve-ci" not in body
+
+    body = suggester.build_comment_body(paths, labels, PULL_REQUEST_NUMBER, False)
+    assert body and "run-unit-test-ci-only" in body and "/approve-ci" in body
+    body = suggester.build_comment_body(paths, labels, PULL_REQUEST_NUMBER, True)
+    assert body and "run-unit-test-ci-only" in body
+    assert (
+        suggester.build_comment_body(
+            paths, labels | {"run-unit-test-ci-only"}, PULL_REQUEST_NUMBER, True
+        )
+        is None
+    )
+
+
+def test_voxt_go_workflow_needs_mac_label_without_hardware_approval(
+    suggester: ModuleType,
+) -> None:
+    body = suggester.build_comment_body(
+        [".github/workflows/voxtnew-ci.yaml"], frozenset(), PULL_REQUEST_NUMBER, False
+    )
+    assert body and "`run-mac-ci`" in body and "Ubuntu" in body
+    assert "run-lint-only" not in body and "ci-approved" not in body
+    assert "/approve-ci" not in body
+
+
+def test_invalid_fork_approval_is_visible_before_target_selection(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    github = RecordingGithub(
+        [],
+        labels=["ci-approved"],
+        changed_paths=[WHISPER_PATH],
+        approval_actor=TRIAGE_LOGIN,
+    )
+    patch_github(monkeypatch, suggester, approval_module, github)
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+    [(_, _, body)] = github.writes
+    assert "not from an authorized approver" in body
+    assert "run-whisper-large-v3" in body
+    assert "/approve-ci" not in body
 
 
 @pytest.mark.parametrize(
@@ -717,6 +771,7 @@ def test_conflicting_model_labels_on_fork_report_conflict_instead_of_all_set(
     ("paths", "expected_labels"),
     [
         ([DOCS_ONLY_PATH], {"run-lint-only"}),
+        ([DOCS_ONLY_PATH, MLX_DOCS_PATH], {"run-lint-only"}),
         (["playground/README.md"], {"run-unit-test-ci-only"}),
         (
             ["tests/unit_test/qwen3_asr/test_encoder_cuda_graph.py"],
@@ -729,7 +784,16 @@ def test_conflicting_model_labels_on_fork_report_conflict_instead_of_all_set(
         ([MLX_PATH], {"run-mac-ci", "run-mac-metal-ci"}),
         ([".github/workflows/mac-metal-ci.yaml"], {"run-mac-metal-ci"}),
         (["Voxt/main.go"], {"run-mac-ci"}),
+        (["Voxt/app/main.go", TEST_ONLY_PATH], {"run-mac-ci", "run-unit-test-ci-only"}),
+        (
+            [MLX_PATH, TEST_ONLY_PATH],
+            {"run-mac-ci", "run-mac-metal-ci", "run-unit-test-ci-only"},
+        ),
+        ([MLX_PATH, DOCS_ONLY_PATH], {"run-mac-ci", "run-mac-metal-ci"}),
+        (["Voxt/main.go", WHISPER_PATH], {"run-mac-ci", "run-whisper-large-v3"}),
         (["tests/unit_test/xpu/test_device.py"], {"run-intel-xpu-ci"}),
+        (["tests/unit_test/models/test_ellsa2_xpu.py"], {"run-intel-xpu-ci"}),
+        (["tests/unit_test/miburi/test_miburi_gesture_xpu.py"], {"run-intel-xpu-ci"}),
         (
             [WHISPER_PATH, INTEL_CPU_TEST_PATH],
             {"run-whisper-large-v3", "run-intel-cpu-ci"},
