@@ -105,6 +105,31 @@ func TestStartPauseResumeFinish(t *testing.T) {
 	}
 }
 
+// A meeting asks the helper for no input hold (proto.CaptureParams.HoldSeconds):
+// only a dictation does. A meeting that starts while a dictation's hold runs
+// still reads that held input directly, and leaves no hold when it stops.
+func TestMeetingAsksNoInputHold(t *testing.T) {
+	mic := newFakeAudio([]byte{1, 2})
+	m, ctx, _, _ := testManagerMic(t, mic, []byte{3, 4}, false)
+	id, err := m.Start(ctx, meeting.StartRequest{Mode: meeting.ModeMeeting})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Finish(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	mic.mu.Lock()
+	defer mic.mu.Unlock()
+	if len(mic.params) == 0 {
+		t.Fatal("the microphone was never recorded")
+	}
+	for _, p := range mic.params {
+		if p.HoldSeconds != 0 {
+			t.Errorf("holdSeconds %v, want 0", p.HoldSeconds)
+		}
+	}
+}
+
 func TestSecondStartBusy(t *testing.T) {
 	m, ctx, _, _ := testManager(t, nil, nil, false)
 	if _, err := m.Start(ctx, meeting.StartRequest{Mode: meeting.ModeRecording}); err != nil {

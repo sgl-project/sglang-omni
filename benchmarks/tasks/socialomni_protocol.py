@@ -4,7 +4,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import io
 import json
+import math
 import os
 import re
 import time
@@ -15,12 +19,15 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
+import soundfile
+from pydantic import JsonValue
 
 from benchmarks.benchmarker.data import FinishReason, RequestResult
 from benchmarks.dataset.socialomni import SocialOmniLevel1Sample, SocialOmniLevel2Sample
 from benchmarks.metrics.socialomni import SOCIALOMNI_JUDGE_NAMES
 
 RETRYABLE_STATUS = frozenset({408, 429})
+RETRY_BACKOFF_BASE_SECONDS: float = 2.0
 # note (Teery): reasoning judges may use hidden tokens before emitting a score.
 JUDGE_MAX_TOKENS = 8192
 JUDGE_PARSE_ATTEMPTS = 3
@@ -36,23 +43,48 @@ class JudgeSpec:
     base_url: str
     api_key_env: str | None
     max_concurrency: int
+    model_revision: str | None = None
+    enable_thinking: bool | None = None
+    temperature: float | None = 0.0
+    max_tokens: int = JUDGE_MAX_TOKENS
 
 
-def public_judge_record(judge: JudgeSpec) -> dict[str, Any]:
+def public_judge_record(judge: JudgeSpec) -> dict[str, JsonValue]:
     """Serialize judge metadata without persisting endpoint paths or credentials."""
     parts = urlsplit(judge.base_url)
     host = parts.hostname or ""
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
+    else:
+        pass
     if parts.port is not None:
         host = f"{host}:{parts.port}"
-    return {
+    else:
+        pass
+    record: dict[str, JsonValue] = {
         "name": judge.name,
         "model": judge.model,
         "base_url": urlunsplit((parts.scheme, host, "", "", "")),
         "api_key_env": judge.api_key_env,
         "max_concurrency": judge.max_concurrency,
     }
+    if judge.model_revision is not None:
+        record["model_revision"] = judge.model_revision
+    else:
+        pass
+    if judge.enable_thinking is not None:
+        record["enable_thinking"] = judge.enable_thinking
+    else:
+        pass
+    if judge.temperature != 0.0:
+        record["temperature"] = judge.temperature
+    else:
+        pass
+    if judge.max_tokens != JUDGE_MAX_TOKENS:
+        record["max_tokens"] = judge.max_tokens
+    else:
+        pass
+    return record
 
 
 def validate_endpoint_url(base_url: str) -> None:
@@ -87,23 +119,65 @@ def chat_completions_url(base_url: str) -> str:
     )
 
 
-def load_judge_config(path: str | Path) -> list[JudgeSpec]:
+def load_judge_config(
+    path: str | Path,
+    *,
+    expected_names: tuple[str, ...] | None = SOCIALOMNI_JUDGE_NAMES,
+    default_max_tokens: int = JUDGE_MAX_TOKENS,
+    allow_extended_fields: bool = False,
+) -> list[JudgeSpec]:
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    rows = payload.get("judges") if isinstance(payload, dict) else None
-    if not isinstance(rows, list) or len(rows) != 3:
-        raise ValueError("judge config must contain exactly three judges")
-    allowed = {"name", "model", "base_url", "api_key_env", "max_concurrency"}
+    if not isinstance(payload, dict) or set(payload) != {"judges"}:
+        raise ValueError("judge config must be a JSON object with only 'judges'")
+    else:
+        rows = payload.get("judges")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("judge config must contain at least one judge")
+    elif expected_names is not None and len(rows) != len(expected_names):
+        raise ValueError(
+            f"judge config must contain exactly {len(expected_names)} judges"
+        )
+    else:
+        pass
+    allowed = {
+        "name",
+        "model",
+        "base_url",
+        "api_key_env",
+        "max_concurrency",
+    }
+    if allow_extended_fields:
+        allowed |= {
+            "model_revision",
+            "enable_thinking",
+            "temperature",
+            "max_tokens",
+        }
+    else:
+        pass
     judges: list[JudgeSpec] = []
+    seen_names: set[str] = set()
     for index, row in enumerate(rows):
         if not isinstance(row, dict) or set(row) - allowed:
             raise ValueError(f"judges[{index}] has invalid fields")
-        for field in ("name", "model", "base_url"):
-            if not isinstance(row.get(field), str) or not row[field].strip():
-                raise ValueError(f"judges[{index}].{field} must be non-empty")
+        else:
+            pass
+        for field_name in ("name", "model", "base_url"):
+            if not isinstance(row.get(field_name), str) or not row[field_name].strip():
+                raise ValueError(f"judges[{index}].{field_name} must be non-empty")
+            else:
+                pass
+        judge_name = row["name"].strip()
+        if judge_name in seen_names:
+            raise ValueError(f"Duplicate judge name: {judge_name!r}")
+        else:
+            seen_names.add(judge_name)
         concurrency = row.get("max_concurrency", 1)
         validate_endpoint_url(row["base_url"].strip())
         if type(concurrency) is not int or concurrency < 1:
             raise ValueError(f"judges[{index}].max_concurrency must be >= 1")
+        else:
+            pass
         api_key_env = row.get("api_key_env")
         if api_key_env is not None and (
             not isinstance(api_key_env, str)
@@ -114,18 +188,61 @@ def load_judge_config(path: str | Path) -> list[JudgeSpec]:
                 f"judges[{index}].api_key_env must be a non-empty string "
                 "without surrounding whitespace, or null"
             )
+        else:
+            pass
+        model_revision = row.get("model_revision")
+        if model_revision is not None and (
+            not isinstance(model_revision, str) or not model_revision.strip()
+        ):
+            raise ValueError(
+                f"judges[{index}].model_revision must be a non-empty string or null"
+            )
+        else:
+            pass
+        enable_thinking = row.get("enable_thinking")
+        if enable_thinking is not None and type(enable_thinking) is not bool:
+            raise ValueError(
+                f"judges[{index}].enable_thinking must be a boolean or null"
+            )
+        else:
+            pass
+        temperature = row.get("temperature", 0.0)
+        if temperature is not None and (
+            type(temperature) not in (int, float)
+            or not math.isfinite(float(temperature))
+            or not (0.0 <= float(temperature) <= 2.0)
+        ):
+            raise ValueError(
+                f"judges[{index}].temperature must be between 0.0 and 2.0, or null"
+            )
+        else:
+            pass
+        max_tokens = row.get("max_tokens", default_max_tokens)
+        if type(max_tokens) is not int or max_tokens < 16:
+            raise ValueError(f"judges[{index}].max_tokens must be an int >= 16")
+        else:
+            pass
         judges.append(
             JudgeSpec(
-                name=row["name"].strip(),
+                name=judge_name,
                 model=row["model"].strip(),
                 base_url=row["base_url"].strip(),
                 api_key_env=api_key_env,
                 max_concurrency=concurrency,
+                model_revision=(
+                    model_revision.strip() if isinstance(model_revision, str) else None
+                ),
+                enable_thinking=enable_thinking,
+                temperature=float(temperature) if temperature is not None else None,
+                max_tokens=max_tokens,
             )
         )
-    if {judge.name for judge in judges} != set(SOCIALOMNI_JUDGE_NAMES):
-        raise ValueError(f"judge names must be exactly {SOCIALOMNI_JUDGE_NAMES}")
-    return judges
+    if expected_names is not None and {judge.name for judge in judges} != set(
+        expected_names
+    ):
+        raise ValueError(f"judge names must be exactly {expected_names}")
+    else:
+        return judges
 
 
 def _headers(api_key_env: str | None) -> dict[str, str]:
@@ -146,21 +263,62 @@ def validate_judge_credentials(judges: Sequence[JudgeSpec]) -> None:
         _headers(judge.api_key_env)
 
 
-def _response_text(body: dict[str, Any]) -> str:
+def extract_response_text_and_audio(
+    body: dict[str, Any], *, allow_audio_output: bool = False
+) -> tuple[str, bytes | None]:
     if "error" in body:
         raise ValueError("response contains an error")
+    else:
+        pass
     choices = body.get("choices")
     if not isinstance(choices, list) or not choices:
         raise ValueError("choices must be a non-empty list")
-    if not isinstance(choices[0], dict):
+    elif not isinstance(choices[0], dict):
         raise ValueError("choices[0] must be an object")
-    message = choices[0].get("message")
+    else:
+        message = choices[0].get("message")
     if not isinstance(message, dict):
         raise ValueError("choices[0].message must be an object")
+    else:
+        pass
+
+    audio_bytes: bytes | None = None
+    audio_transcript = ""
+    if allow_audio_output:
+        audio_block = message.get("audio")
+        if isinstance(audio_block, dict):
+            transcript_raw = audio_block.get("transcript")
+            if isinstance(transcript_raw, str):
+                audio_transcript = transcript_raw.strip()
+            else:
+                pass
+            audio_data = audio_block.get("data")
+            if audio_data is not None:
+                if not isinstance(audio_data, str) or not audio_data.strip():
+                    raise ValueError(
+                        "message.audio.data must be a non-empty base64 string"
+                    )
+                else:
+                    try:
+                        audio_bytes = base64.b64decode(audio_data, validate=True)
+                    except (binascii.Error, ValueError):
+                        raise ValueError(
+                            "message.audio.data failed base64 decoding"
+                        ) from None
+            else:
+                pass
+        else:
+            pass
+    else:
+        pass
+
     content = message.get("content")
     if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
+        text_value = content.strip()
+        return (
+            text_value if text_value or not allow_audio_output else audio_transcript
+        ), audio_bytes
+    elif isinstance(content, list):
         if any(
             not isinstance(part, dict)
             or part.get("type") != "text"
@@ -168,8 +326,32 @@ def _response_text(body: dict[str, Any]) -> str:
             for part in content
         ):
             raise ValueError("message content parts must contain text strings")
-        return "\n".join(part["text"].strip() for part in content).strip()
-    raise ValueError("message content must be a string or a list of text parts")
+        else:
+            joined = "\n".join(part["text"].strip() for part in content).strip()
+            return (
+                joined if joined or not allow_audio_output else audio_transcript
+            ), audio_bytes
+    elif (
+        allow_audio_output
+        and content is None
+        and (audio_transcript or audio_bytes is not None)
+    ):
+        return audio_transcript, audio_bytes
+    else:
+        raise ValueError("message content must be a string or a list of text parts")
+
+
+def validate_wav_container_bytes(audio_bytes: bytes) -> float:
+    try:
+        info = soundfile.info(io.BytesIO(audio_bytes))
+    except Exception as exc:
+        raise ValueError(
+            f"Generated audio is not a valid WAV container: {exc}"
+        ) from None
+    if info.format != "WAV" or info.frames <= 0 or info.samplerate <= 0:
+        raise ValueError("Generated audio must be a non-empty WAV container")
+    else:
+        return float(info.frames) / float(info.samplerate)
 
 
 async def request_chat_completion(
@@ -180,11 +362,16 @@ async def request_chat_completion(
     request_id: str,
     api_key_env: str | None = None,
     max_attempts: int = 3,
+    allow_length_finish: bool = False,
+    allow_eos_finish: bool = False,
+    allow_audio_output: bool = False,
+    save_audio_path: Path | None = None,
     attempt_records: list[dict[str, Any]] | None = None,
 ) -> RequestResult:
     """Send a chat completion, retrying transient errors up to max_attempts."""
     request_started = time.perf_counter()
     last = RequestResult(request_id=request_id, error="not attempted")
+    enable_audio_parsing = allow_audio_output or save_audio_path is not None
 
     def finish(result: RequestResult) -> RequestResult:
         if attempt_records is not None:
@@ -236,7 +423,9 @@ async def request_chat_completion(
                             retry = True
                         else:
                             try:
-                                text = _response_text(body)
+                                text, audio_bytes = extract_response_text_and_audio(
+                                    body, allow_audio_output=enable_audio_parsing
+                                )
                             except ValueError as exc:
                                 return finish(
                                     RequestResult(
@@ -246,16 +435,23 @@ async def request_chat_completion(
                                     )
                                 )
                             raw_finish_reason = body["choices"][0].get("finish_reason")
-                            try:
-                                finish_reason = FinishReason(raw_finish_reason)
-                            except ValueError:
-                                finish_reason = FinishReason.UNKNOWN
+                            if raw_finish_reason == "eos" and allow_eos_finish:
+                                finish_reason = FinishReason.STOP
+                            else:
+                                try:
+                                    finish_reason = FinishReason(raw_finish_reason)
+                                except ValueError:
+                                    finish_reason = FinishReason.UNKNOWN
                             usage = body.get("usage")
                             if usage is None:
                                 usage = {}
+                            else:
+                                pass
                             try:
                                 if not isinstance(usage, dict):
                                     raise ValueError("usage must be an object")
+                                else:
+                                    pass
                                 prompt_tokens = usage.get("prompt_tokens", 0)
                                 completion_tokens = usage.get("completion_tokens", 0)
                                 for count in (prompt_tokens, completion_tokens):
@@ -263,6 +459,8 @@ async def request_chat_completion(
                                         raise ValueError(
                                             "token counts must be non-negative integers"
                                         )
+                                    else:
+                                        pass
                             except (TypeError, ValueError, OverflowError) as exc:
                                 return finish(
                                     RequestResult(
@@ -273,16 +471,53 @@ async def request_chat_completion(
                                         error=f"invalid token usage: {exc}",
                                     )
                                 )
+                            audio_duration_s = 0.0
+                            saved_wav_path = ""
+                            if audio_bytes is not None:
+                                try:
+                                    audio_duration_s = validate_wav_container_bytes(
+                                        audio_bytes
+                                    )
+                                except ValueError as exc:
+                                    if save_audio_path is not None:
+                                        return finish(
+                                            RequestResult(
+                                                request_id=request_id,
+                                                text=text,
+                                                finish_reason=finish_reason,
+                                                latency_s=time.perf_counter()
+                                                - request_started,
+                                                error=str(exc),
+                                            )
+                                        )
+                                    else:
+                                        audio_duration_s = 0.0
+                                if save_audio_path is not None:
+                                    save_audio_path.parent.mkdir(
+                                        parents=True, exist_ok=True
+                                    )
+                                    save_audio_path.write_bytes(audio_bytes)
+                                    saved_wav_path = str(save_audio_path)
+                                else:
+                                    pass
+                            else:
+                                pass
                             elapsed = time.perf_counter() - request_started
+                            truncated_error = (
+                                finish_reason == FinishReason.LENGTH
+                                and not allow_length_finish
+                            )
                             return finish(
                                 RequestResult(
                                     request_id=request_id,
                                     text=text,
-                                    is_success=finish_reason != FinishReason.LENGTH,
+                                    is_success=not truncated_error,
                                     finish_reason=finish_reason,
+                                    audio_duration_s=audio_duration_s,
+                                    wav_path=saved_wav_path,
                                     error=(
                                         "Completion truncated at the output token limit"
-                                        if finish_reason == FinishReason.LENGTH
+                                        if truncated_error
                                         else ""
                                     ),
                                     latency_s=elapsed,
@@ -312,7 +547,13 @@ async def request_chat_completion(
         finish(last)
         if not retry or attempt + 1 == max_attempts:
             return last
-        await asyncio.sleep(2**attempt)
+        else:
+            sleep_seconds = (
+                RETRY_BACKOFF_BASE_SECONDS**attempt
+                if RETRY_BACKOFF_BASE_SECONDS > 0.0
+                else 0.0
+            )
+            await asyncio.sleep(sleep_seconds)
     return last
 
 
@@ -414,14 +655,30 @@ def model_payload(
     }
 
 
-def judge_payload(judge: JudgeSpec, prompt: str) -> dict[str, Any]:
-    return {
+def judge_payload(
+    judge: JudgeSpec, prompt: str, *, system_prompt: str | None = None
+) -> dict[str, JsonValue]:
+    messages: list[dict[str, JsonValue]] = []
+    if system_prompt is not None:
+        messages.append({"role": "system", "content": system_prompt})
+    else:
+        pass
+    messages.append({"role": "user", "content": prompt})
+    payload: dict[str, JsonValue] = {
         "model": judge.model,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": JUDGE_MAX_TOKENS,
-        "temperature": 0.0,
+        "messages": messages,
+        "max_tokens": judge.max_tokens,
         "stream": False,
     }
+    if judge.temperature is not None:
+        payload["temperature"] = judge.temperature
+    else:
+        pass
+    if judge.enable_thinking is not None:
+        payload["chat_template_kwargs"] = {"enable_thinking": judge.enable_thinking}
+    else:
+        pass
+    return payload
 
 
 def make_level1_send_fn(model: str, base_url: str):

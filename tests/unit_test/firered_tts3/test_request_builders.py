@@ -23,6 +23,7 @@ from sglang_omni.models.firered_tts3.request_builders import (
     build_stream_output,
     flush_stream_output,
 )
+from sglang_omni.models.firered_tts3.vocoder_batch import FireRedStreamState
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 
@@ -367,3 +368,22 @@ def test_dual_stream_stream_output_emits_every_patch() -> None:
     assert sizes == [1, 1, 1]
     assert build_stream_output("rid", request_data, None) == []
     assert request_data.streamed_patches == 3
+
+
+@pytest.mark.accelerator
+def test_stream_chunk_carries_a_readiness_event_on_an_accelerator(
+    device: torch.device,
+) -> None:
+    request_data = streaming_data(1)
+    request_data.latent_patches = [
+        patch.to(device=device) for patch in request_data.latent_patches
+    ]
+
+    messages = build_stream_output("rid", request_data, None)
+
+    assert len(messages) == 1
+    ready_event = messages[0].metadata["codes_ready_event"]
+    assert isinstance(ready_event, torch.Event)
+    state = FireRedStreamState()
+    state.latch_contract("rid", messages[0].metadata, origin="stream")
+    assert state.pending_codes_ready_event is ready_event

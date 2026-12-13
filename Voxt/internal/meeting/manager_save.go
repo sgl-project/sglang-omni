@@ -34,6 +34,7 @@ func (m *Manager) fileLocked(ctx context.Context, mt store.Meeting, elapsed time
 				_ = m.GenerateMeetingSummary(context.Background(), meetingID)
 			}()
 		}
+		m.compressLater(mt)
 		return nil
 	}
 	m.state = StateFinishing
@@ -96,5 +97,6 @@ func (m *Manager) Save(ctx context.Context, id string) error {
 			_ = m.GenerateMeetingSummary(context.Background(), meetingID)
 		}()
 	}
+	m.compressLater(mt)
 	return nil
 }

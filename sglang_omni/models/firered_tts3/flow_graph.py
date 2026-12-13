@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 # note (kermit): Batch rows are independent, so unused bucket rows can be zero-padded.
 DEFAULT_CAPTURE_SIZES = (1, 2, 4, 8, 16)
 
+# note (siju-samuel): MUSA and NPU also present graph backends, so a denylist would
+# enable buckets nobody measured there.
+FLOW_GRAPH_DEVICE_TYPES = frozenset({"cuda", "xpu"})
+
 
 class FlowGraphStats(FlowGraphCounters):
     cache_size: int
@@ -65,12 +69,15 @@ class FlowGraphRunner:
             dit_fallback if dit_fallback is not None else dit
         )
         time_cache_enabled, optimize_convolution = flow_optimizations(mode)
-        self.optimize_convolution: bool = optimize_convolution
+        # note (siju-samuel): the time table rejects every non-CUDA input and a
+        # convolution capture replays through CUDA-only streams.
+        is_cuda_flow = t_span.device.type == "cuda"
+        self.optimize_convolution: bool = optimize_convolution and is_cuda_flow
         self.precompute_time_conditions: bool = (
             time_cache_enabled
             if precompute_time_conditions is None
             else precompute_time_conditions
-        )
+        ) and is_cuda_flow
         self.optimize_ffn: bool = (
             flow_ffn_optimization(mode)
             and t_span.device.type == "cuda"
@@ -157,8 +164,10 @@ class FlowGraphRunner:
         if (
             not self.enabled
             or int(n_timesteps) != self.n_timesteps
-            or history_latents.device.type != "cuda"
-            or torch.cuda.is_current_stream_capturing()
+            or history_latents.device.type not in FLOW_GRAPH_DEVICE_TYPES
+            or torch.get_device_module(
+                history_latents.device
+            ).is_current_stream_capturing()
         ):
             self.counters["eager"] += 1
             return None
@@ -246,6 +255,7 @@ class FlowGraphRunner:
 
 __all__ = [
     "DEFAULT_CAPTURE_SIZES",
+    "FLOW_GRAPH_DEVICE_TYPES",
     "FLOW_MODES",
     "FlowGraphEntry",
     "FlowGraphRunner",

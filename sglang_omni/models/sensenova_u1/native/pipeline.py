@@ -10,6 +10,7 @@ from sglang.multimodal_gen import envs
 from sglang.multimodal_gen.runtime.pipelines_core.composed_pipeline_base import (
     ComposedPipelineBase,
 )
+from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
 from sglang.srt.utils import is_xpu
 from transformers import PreTrainedTokenizerBase
@@ -37,6 +38,7 @@ class SenseNovaU1Pipeline(ComposedPipelineBase):
         if (
             not {"PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF"} & os.environ.keys()
             and not is_xpu()
+            and not current_platform.is_npu()
         ):
             # note (Richard Wang): Edit prefix attention buffers change size per query and fragment fixed segments.
             torch._C._accelerator_setAllocatorSettings(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken

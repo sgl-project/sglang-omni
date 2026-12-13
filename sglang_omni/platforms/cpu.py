@@ -4,11 +4,13 @@ from sglang.srt.arg_groups.model_override_base import (
     attention_backends_of,
     resolved_view,
 )
-from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.platforms.cpu import CpuDeviceMixin
-from sglang.srt.server_args import ServerArgs
 
-from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.interface import (
+    BackendPolicyModelConfig,
+    BackendPolicyServerArgs,
+    OmniPlatform,
+)
 
 
 class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
@@ -17,8 +19,8 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
 
     def apply_model_worker_backend_policy(
         self,
-        server_args: ServerArgs,
-        model_config: ModelConfig,
+        server_args: BackendPolicyServerArgs,
+        model_config: BackendPolicyModelConfig,
         model_arch_override: str | None,
     ) -> str | None:
         effective_quantization = super().apply_model_worker_backend_policy(

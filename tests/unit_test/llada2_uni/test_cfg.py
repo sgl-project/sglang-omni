@@ -21,7 +21,9 @@ from sglang.srt.layers.attention.flashinfer_backend import (
 )
 from sglang.srt.layers.radix_attention import AttentionType, RadixAttention
 from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
-from sglang.srt.mem_cache.kv_index_translator import KVIndexTranslator
+from sglang.srt.mem_cache.kv.alloc.id_space import IdSpaceKind
+from sglang.srt.mem_cache.kv.alloc.runner_ids import RunnerIds
+from sglang.srt.mem_cache.kv.router import PlainPoolRouter
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
@@ -301,7 +303,7 @@ def test_attention_masks_local_and_cached_padding() -> None:
         head_dim=2,
         q_data_type=torch.float32,
         data_type=torch.float32,
-        prefill_wrapper_ragged=RaggedWrapperStub(),
+        prefill_wrappers_ragged=[RaggedWrapperStub()],
     )
     batch = NS(
         dllm_left_pad_lens_cpu=[0, 6],
@@ -311,7 +313,7 @@ def test_attention_masks_local_and_cached_padding() -> None:
         seq_lens=torch.tensor([8, 8]),
         extend_prefix_lens=torch.tensor([4, 4]),
         req_pool_indices=torch.tensor([0, 1]),
-        kv_loc_plan=None,
+        iteration_ids=None,
     )
 
     backend.init_forward_metadata(batch)
@@ -341,7 +343,7 @@ def test_attention_masks_local_and_cached_padding() -> None:
     backend.init_forward_metadata_out_graph(batch)
     begin_forward.assert_called_once()
     assert begin_forward.call_args.args[3].tolist() == [8, 2]
-    assert begin_forward.call_args.kwargs["plan"] is batch.kv_loc_plan
+    assert begin_forward.call_args.kwargs["plan"] is batch.iteration_ids
 
 
 def make_attention_backend(
@@ -360,6 +362,7 @@ def make_attention_backend(
     backend = object.__new__(cfg_attention_backend.LLaDA2CFGFlashInferAttnBackend)
     backend.token_to_kv_pool = pool
     backend.num_wrappers = 1
+    backend.dispatch_reason = None
     backend.is_dllm_model = True
     backend.prefill_uses_dequant_workspace = False
     backend.kv_cache_quant_method = NS(needs_global_scale=lambda: False)
@@ -367,13 +370,13 @@ def make_attention_backend(
     backend.cfg_prefill_wrapper_ragged = BatchPrefillWithRaggedKVCacheWrapper(
         workspace, "NHD", backend="fa2"
     )
-    backend.prefill_wrapper_ragged = BatchPrefillWithRaggedKVCacheWrapper(
-        workspace, "NHD", backend="fa2"
-    )
+    backend.prefill_wrappers_ragged = [
+        BatchPrefillWithRaggedKVCacheWrapper(workspace, "NHD", backend="fa2")
+    ]
     backend.prefill_wrappers_paged = [
         BatchPrefillWithPagedKVCacheWrapper(workspace, "NHD", backend="fa2")
     ]
-    backend.kv_index_translator = KVIndexTranslator(
+    backend.runner_ids = RunnerIds(
         req_to_token=req_pool.req_to_token,
         token_to_kv_pool_allocator=allocator,
         token_to_kv_pool=pool,
@@ -388,7 +391,7 @@ def make_attention_backend(
     updater.kv_indptr = [torch.zeros(batch_size + 1, dtype=torch.int32, device=device)]
     updater.qo_indptr = [torch.zeros(batch_size + 1, dtype=torch.int32, device=device)]
     updater.kv_last_page_len = torch.ones(batch_size, dtype=torch.int32, device=device)
-    updater.prefill_wrapper_ragged = backend.prefill_wrapper_ragged
+    updater.prefill_wrappers_ragged = backend.prefill_wrappers_ragged
     backend.indices_updater_prefill = updater
     return backend, req_pool
 
@@ -429,8 +432,8 @@ def test_attention_matches_dense_across_padding_boundary(initial_prefix: int) ->
             req_pool_indices=torch.arange(2, dtype=torch.int32, device=device),
             out_cache_loc=slots[:, prefix : prefix + block_size].flatten(),
         )
-        translator = backend.kv_index_translator
-        translator.own_plan(batch).bind(batch, translator)
+        runner_ids = backend.runner_ids
+        runner_ids.own_plan(batch).bind(batch, runner_ids)
         queries = torch.randn(
             2,
             block_size,
@@ -562,8 +565,8 @@ def test_cfg_graph_replay_matches_eager_across_requests() -> None:
                 extend_seq_lens_cpu=[block_size] * 3,
                 dllm_left_pad_lens_cpu=padding,
             )
-            translator = eager_backend.kv_index_translator
-            translator.own_plan(eager_batch).bind(eager_batch, translator)
+            runner_ids = eager_backend.runner_ids
+            runner_ids.own_plan(eager_batch).bind(eager_batch, runner_ids)
             eager_backend.init_forward_metadata(eager_batch)
             expected = eager_backend.forward_extend(
                 queries[:12], current_keys[:12], current_values[:12], layer, eager_batch
@@ -572,8 +575,8 @@ def test_cfg_graph_replay_matches_eager_across_requests() -> None:
             graph_batch.out_cache_loc.copy_(
                 request_pool.req_to_token[:4, prefix : prefix + block_size].flatten()
             )
-            translator = backend.kv_index_translator
-            translator.own_plan(graph_batch).bind(graph_batch, translator)
+            runner_ids = backend.runner_ids
+            runner_ids.own_plan(graph_batch).bind(graph_batch, runner_ids)
             backend.cfg_replay_batch = eager_batch
             backend.init_forward_metadata_out_graph(graph_batch)
             backend.cfg_replay_batch = None
@@ -624,8 +627,13 @@ def test_attention_writes_kv_for_masked_extend(
     )
     writes = []
     backend.token_to_kv_pool = NS(
+        start_layer=0,
+        layer_transfer_counter=None,
         get_kv_buffer=lambda _layer_id: object(),
         set_kv_buffer=lambda *args: writes.append(args),
+    )
+    backend.token_to_kv_pool.layer_router = PlainPoolRouter(
+        backend.token_to_kv_pool, IdSpaceKind.FULL
     )
     backend._kv_write_scales = lambda _layer: (
         None,
@@ -643,7 +651,7 @@ def test_attention_writes_kv_for_masked_extend(
         v_scale_float=None,
         is_cross_attention=False,
     )
-    batch = NS(out_cache_loc=torch.arange(4))
+    batch = NS(out_cache_loc=torch.arange(4), out_cache_loc_is_physical=False)
 
     result = backend.forward_extend(current, current, current, layer, batch)
 

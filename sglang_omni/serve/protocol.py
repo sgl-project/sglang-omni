@@ -66,12 +66,14 @@ class SpecTokensDetails(BaseModel):
 
 
 class TranscriptionHypothesis(BaseModel):
-    """One beam search hypothesis; cum_logprob is raw and score is length-normalized."""
+    """One beam search hypothesis, with its token IDs, per-token and cumulative log-probs, and length-normalized score."""
 
     text: str
     cum_logprob: float
     score: float
     finish_reason: str
+    token_ids: list[int] = Field(default_factory=list)
+    token_logprobs: list[float] = Field(default_factory=list)
 
 
 class SglExt(BaseModel):
@@ -79,13 +81,20 @@ class SglExt(BaseModel):
 
     spec_tokens_details: SpecTokensDetails | None = None
     n_best: list[TranscriptionHypothesis] | None = None
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
 
     @model_serializer(mode="wrap")
     def drop_unset_fields(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, object]:
         data = handler(self)
-        for field_name in ("spec_tokens_details", "n_best"):
+        for field_name in (
+            "spec_tokens_details",
+            "n_best",
+            "no_speech_prob",
+            "language_probability",
+        ):
             if data.get(field_name) is None:
                 data.pop(field_name, None)
             else:
@@ -97,16 +106,28 @@ def build_sglext(
     return_spec_tokens_details: bool,
     spec_tokens_details: SpecTokensDetailsDict | None,
     n_best: list[TranscriptionHypothesis] | None = None,
+    no_speech_prob: float | None = None,
+    language_probability: float | None = None,
 ) -> SglExt | None:
     details = (
         SpecTokensDetails(**spec_tokens_details)
         if return_spec_tokens_details and spec_tokens_details is not None
         else None
     )
-    if details is None and n_best is None:
+    if (
+        details is None
+        and n_best is None
+        and no_speech_prob is None
+        and language_probability is None
+    ):
         return None
     else:
-        return SglExt(spec_tokens_details=details, n_best=n_best)
+        return SglExt(
+            spec_tokens_details=details,
+            n_best=n_best,
+            no_speech_prob=no_speech_prob,
+            language_probability=language_probability,
+        )
 
 
 class ChatMessage(BaseModel):
@@ -174,6 +195,7 @@ class ChatCompletionRequest(BaseModel):
     top_k: int | None = None
     min_p: float | None = None
     repetition_penalty: float | None = None
+    presence_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
     max_completion_tokens: int | None = Field(default=None, ge=1)
     stop: str | list[str] | None = None

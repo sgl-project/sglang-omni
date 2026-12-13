@@ -15,21 +15,34 @@ pytest.importorskip("sglang")
 
 import torch
 from accelerate import dispatch_model
+from PIL import Image
 from safetensors.torch import save_file
 from sglang.multimodal_gen.registry import get_model_info
+from sglang.multimodal_gen.runtime.managers.memory_managers.component_manager import (
+    ComponentUse,
+    ResidencyState,
+)
+from sglang.multimodal_gen.runtime.managers.memory_managers.component_residency_strategies import (
+    LayerwiseOffloadStrategy,
+)
+from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload import (
+    configure_layerwise_offload_modules,
+)
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages import base as stage_base
 from sglang.multimodal_gen.runtime.platforms import current_platform
+from sglang.multimodal_gen.runtime.server_args import ServerArgs
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import WhitespaceSplit
 from transformers import PreTrainedTokenizerFast
 
+from sglang_omni.models.sensenova_u1 import config as sensenova_config
 from sglang_omni.models.sensenova_u1.config import SenseNovaU1PipelineConfig
 from sglang_omni.models.sensenova_u1.native import cache_dit as sensenova_cache_dit
-from sglang_omni.models.sensenova_u1.native import loader
+from sglang_omni.models.sensenova_u1.native import generation, loader
 from sglang_omni.models.sensenova_u1.native import options as loader_options
-from sglang_omni.models.sensenova_u1.native import pipeline
+from sglang_omni.models.sensenova_u1.native import pipeline, pipeline_config
 from sglang_omni.models.sensenova_u1.native import sampling as sampling_module
 from sglang_omni.models.sensenova_u1.native.generation import SenseNovaU1GenerationStage
 from sglang_omni.models.sensenova_u1.native.pipeline import SenseNovaU1Pipeline
@@ -40,6 +53,16 @@ from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import (
     NEOMoELLMConfig,
 )
 from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
+from tests.unit_test.fixtures.sensenova import (
+    tiny_sensenova_model,
+    tiny_sensenova_tokenizer,
+)
+
+ALLOCATOR_CONF_ENV_KEYS = (
+    "PYTORCH_CUDA_ALLOC_CONF",
+    "PYTORCH_NPU_ALLOC_CONF",
+    "PYTORCH_ALLOC_CONF",
+)
 
 
 def test_external_package_in_fresh_process(tmp_path: Path) -> None:
@@ -115,7 +138,7 @@ def test_native_generation_preserves_request_and_output(
         t_eps=0.05,
     )
     pixels = torch.tensor([[[[-1.0, 0.0, 1.0]]]])
-    model = Mock()
+    model = Mock(device=torch.device("xpu:0"))
     model.t2i_generate.return_value = (pixels, "reasoning")
     tokenizer = Mock()
     stage = SenseNovaU1GenerationStage(model, tokenizer)
@@ -194,13 +217,75 @@ def test_think_mode_attention_keeps_the_reasoning(
     assert prepared.value.args == ([cache_length],)
 
 
-def test_npu_startup_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    config = get_model_info(
+def test_npu_startup_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(current_platform, "is_npu", lambda: True)
+    monkeypatch.setattr(
+        sensenova_config,
+        "current_platform",
+        SimpleNamespace(is_npu=lambda: True),
+    )
+    native_config = get_model_info(
         "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
     ).pipeline_config_cls()
-    monkeypatch.setattr(current_platform, "is_npu", lambda: True)
-    with pytest.raises(ValueError, match="does not support NPU devices"):
-        config.validate_server_args(SimpleNamespace(num_gpus=1))
+    server_args = SimpleNamespace(
+        num_gpus=1,
+        enable_torch_compile=False,
+        lora_path=None,
+        is_arg_explicitly_set=lambda option: False,
+    )
+    native_config.validate_server_args(server_args)
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in ALLOCATOR_CONF_ENV_KEYS
+    }
+    monkeypatch.setattr(os, "environ", environment)
+    omni_config = SenseNovaU1PipelineConfig(model_path="/models/sensenova")
+    stage_env = omni_config.resolved_stage_env_defaults("generation")
+    assert (
+        stage_env["SGLANG_EXTERNAL_MODEL_PACKAGE"]
+        == "sglang_omni.models.sensenova_u1.native"
+    )
+    assert stage_env["PYTORCH_NPU_ALLOC_CONF"] == "expandable_segments:True"
+
+    overridden_config = SenseNovaU1PipelineConfig(
+        model_path="/models/sensenova",
+        env_defaults={"PYTORCH_NPU_ALLOC_CONF": "expandable_segments:False"},
+    )
+    assert (
+        overridden_config.resolved_stage_env_defaults("generation")[
+            "PYTORCH_NPU_ALLOC_CONF"
+        ]
+        == "expandable_segments:False"
+    )
+
+    stage_overridden_config = SenseNovaU1PipelineConfig(model_path="/models/sensenova")
+    stage_overridden_config.stage_named("generation").env[
+        "PYTORCH_ALLOC_CONF"
+    ] = "expandable_segments:False"
+    stage_overridden_env = stage_overridden_config.resolved_stage_env_defaults(
+        "generation"
+    )
+    assert "PYTORCH_NPU_ALLOC_CONF" not in stage_overridden_env
+    assert stage_overridden_env["PYTORCH_ALLOC_CONF"] == "expandable_segments:False"
+
+    monkeypatch.setattr(
+        os,
+        "environ",
+        environment | {"PYTORCH_ALLOC_CONF": "expandable_segments:False"},
+    )
+    assert "PYTORCH_NPU_ALLOC_CONF" not in omni_config.resolved_stage_env_defaults(
+        "generation"
+    )
+
+    monkeypatch.setattr(
+        os,
+        "environ",
+        environment | {"PYTORCH_NPU_ALLOC_CONF": "expandable_segments:False"},
+    )
+    assert "PYTORCH_NPU_ALLOC_CONF" not in omni_config.resolved_stage_env_defaults(
+        "generation"
+    )
 
 
 def test_parallel_request_fails_before_loading_weights() -> None:
@@ -235,27 +320,203 @@ def test_offload_default_is_reset_but_explicit_request_is_rejected(
 
 
 @pytest.mark.parametrize(
-    ("configured", "is_xpu_device", "expected"),
+    ("residency_mode", "expected_device_type", "expected_component_uses"),
     [
-        ({}, False, ["expandable_segments:True"]),
-        ({}, True, []),
-        ({"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:False"}, False, []),
-        ({"PYTORCH_ALLOC_CONF": "expandable_segments:False"}, False, []),
+        ("resident", "meta", []),
+        ("layerwise-offload", "cpu", [ComponentUse("generation", "model")]),
+    ],
+)
+def test_decoder_residency_controls_model_loading_and_stage_use(
+    residency_mode: str,
+    expected_device_type: str,
+    expected_component_uses: list[ComponentUse],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Offloaded decoder weights load on the host before stage setup."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    tiny_sensenova_model(num_hidden_layers=2).save_pretrained(tmp_path)
+    tiny_sensenova_tokenizer().save_pretrained(tmp_path)
+    server_args = ServerArgs(
+        model_path=str(tmp_path),
+        pipeline_config=pipeline_config.SenseNovaU1PipelineConfig(
+            model_precision="fp32"
+        ),
+        component_residency=[f"model={residency_mode}"],
+    )
+    # note (wes): a CPU host resolves every component to resident, so stand in for an accelerator
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
+    monkeypatch.setattr(loader, "get_local_torch_device", lambda: torch.device("meta"))
+    monkeypatch.setattr(current_platform, "set_device", lambda device: None)
+    monkeypatch.setattr(stage_base, "get_global_server_args", lambda: server_args)
+    stage = SenseNovaU1GenerationStage(
+        **loader.load_model_and_tokenizer(str(tmp_path), server_args)
+    )
+    assert {parameter.device.type for parameter in stage.model.parameters()} == {
+        expected_device_type
+    }
+    assert stage.component_uses(server_args, "generation") == expected_component_uses
+    (layer_path,) = stage.model.layer_names
+    assert (
+        stage.model.get_submodule(layer_path) is stage.model.language_model.model.layers
+    )
+
+
+@pytest.mark.parametrize(
+    ("component_name", "residency_mode", "device_type"),
+    [
+        ("tokenizer", "layerwise-offload", "cuda"),
+        ("model", "component-offload", "cuda"),
+        ("model", "layerwise-offload", "npu"),
+        ("model", "layerwise-offload", "xpu"),
+    ],
+)
+def test_unsupported_residency_rejected(
+    component_name: str,
+    residency_mode: str,
+    device_type: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: device_type == "cuda")
+    monkeypatch.setattr(current_platform, "is_npu", lambda: device_type == "npu")
+    server_args = SimpleNamespace(
+        num_gpus=1,
+        enable_torch_compile=False,
+        lora_path=None,
+        component_residency={component_name: residency_mode},
+        is_arg_explicitly_set=lambda option_name: option_name == "component_residency",
+    )
+    with pytest.raises(
+        ValueError, match=f"component residency {component_name}={residency_mode}"
+    ):
+        pipeline_config.SenseNovaU1PipelineConfig().validate_server_args(server_args)
+
+
+@pytest.mark.accelerator
+def test_layerwise_offload_preserves_generation(tmp_path: Path) -> None:
+    if not current_platform.is_cuda():
+        pytest.skip("SenseNova layerwise offload requires CUDA")
+    else:
+        pass
+    model = tiny_sensenova_model(num_hidden_layers=3).half()
+    tokenizer = tiny_sensenova_tokenizer()
+    model.save_pretrained(tmp_path)
+    server_args = ServerArgs(
+        model_path=str(tmp_path),
+        pipeline_config=pipeline_config.SenseNovaU1PipelineConfig(),
+        component_residency=["model=layerwise-offload"],
+    )
+    generation_options = dict(image_size=(64, 64), num_steps=2, cfg_scale=4, seed=42)
+    resident_image = model.to(current_platform.device_type).t2i_generate(
+        tokenizer, "a red apple", **generation_options
+    )
+    model.cpu()
+    assert configure_layerwise_offload_modules({"model": model}, server_args) == [
+        "model"
+    ]
+    component_use = ComponentUse("generation", "model")
+    residency_state = ResidencyState()
+    offload_strategy = LayerwiseOffloadStrategy()
+    offload_strategy.prepare_for_use(model, component_use, residency_state)
+    offloaded_image = model.t2i_generate(tokenizer, "a red apple", **generation_options)
+    offload_strategy.finish_use(model, component_use, residency_state)
+    torch.testing.assert_close(offloaded_image, resident_image, rtol=0, atol=0)
+
+
+@pytest.mark.accelerator
+def test_layerwise_offload_preserves_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Editing reserves memory for layers the offload manager streams in later.
+
+    The reservation parses layer indices from the manager's weight names, so a
+    name format the parser misreads would fail every offloaded edit request.
+    """
+    if not current_platform.is_cuda():
+        pytest.skip("SenseNova layerwise offload requires CUDA")
+    else:
+        pass
+    monkeypatch.setattr(
+        stage_base,
+        "get_global_server_args",
+        lambda: SimpleNamespace(comfyui_mode=False),
+    )
+    estimate_additional_layer_weight_bytes = Mock(
+        wraps=generation.estimate_additional_layer_weight_bytes
+    )
+    monkeypatch.setattr(
+        generation,
+        "estimate_additional_layer_weight_bytes",
+        estimate_additional_layer_weight_bytes,
+    )
+    model = tiny_sensenova_model(num_hidden_layers=3).half()
+    tokenizer = tiny_sensenova_tokenizer()
+    model.save_pretrained(tmp_path)
+    server_args = ServerArgs(
+        model_path=str(tmp_path),
+        pipeline_config=pipeline_config.SenseNovaU1PipelineConfig(),
+        component_residency=["model=layerwise-offload"],
+    )
+
+    def edit_image() -> torch.Tensor:
+        sampling = SenseNovaU1SamplingParams(
+            prompt="make it blue",
+            image_path="reference.png",
+            width=64,
+            height=64,
+            num_inference_steps=2,
+            seed=42,
+            enable_cache_dit=False,
+        )
+        request = Req(sampling_params=sampling)
+        sampling.apply_request_extra(request)
+        request.condition_image = [Image.new("RGB", (32, 32), "red")]
+        output = SenseNovaU1GenerationStage(model, tokenizer).forward(
+            request, server_args
+        )
+        return output.output[0]
+
+    model.to(current_platform.device_type)
+    resident_image = edit_image()
+    model.cpu()
+    estimate_additional_layer_weight_bytes.assert_not_called()
+    assert configure_layerwise_offload_modules({"model": model}, server_args) == [
+        "model"
+    ]
+    component_use = ComponentUse("generation", "model")
+    residency_state = ResidencyState()
+    offload_strategy = LayerwiseOffloadStrategy()
+    offload_strategy.prepare_for_use(model, component_use, residency_state)
+    offloaded_image = edit_image()
+    offload_strategy.finish_use(model, component_use, residency_state)
+    estimate_additional_layer_weight_bytes.assert_called_once()
+    torch.testing.assert_close(offloaded_image, resident_image, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("device_type", "configured", "expected"),
+    [
+        ("cuda", {}, ["expandable_segments:True"]),
+        ("cuda", {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:False"}, []),
+        ("cuda", {"PYTORCH_ALLOC_CONF": "expandable_segments:False"}, []),
+        ("xpu", {}, []),
+        ("npu", {}, []),
     ],
 )
 def test_worker_enables_expandable_segments_unless_configured(
     monkeypatch: pytest.MonkeyPatch,
+    device_type: str,
     configured: dict[str, str],
-    is_xpu_device: bool,
     expected: list[str],
 ) -> None:
     environment = {
         name: value
         for name, value in os.environ.items()
-        if name not in ("PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF")
+        if name not in ALLOCATOR_CONF_ENV_KEYS
     } | configured
     monkeypatch.setattr(os, "environ", environment)
-    monkeypatch.setattr(pipeline, "is_xpu", lambda: is_xpu_device)
+    monkeypatch.setattr(pipeline, "is_xpu", lambda: device_type == "xpu")
+    monkeypatch.setattr(current_platform, "is_npu", lambda: device_type == "npu")
     set_allocator_settings = Mock()
     monkeypatch.setattr(
         torch._C,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -563,6 +824,7 @@ def build_small_dense_model() -> tuple[NEOChatModel, PreTrainedTokenizerFast]:
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 def test_dispatched_denoising_spans_two_devices(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

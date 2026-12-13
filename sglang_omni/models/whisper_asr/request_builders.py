@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+import math
 import numbers
 import time
 from dataclasses import dataclass
 from threading import Lock
-from typing import Callable
+from typing import Callable, Literal
 
 import torch
 from sglang.srt.managers.schedule_batch import (
@@ -22,6 +23,10 @@ from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
 from sglang_omni.models.whisper_asr.beam_rules import WhisperBeamLogitRules
 from sglang_omni.models.whisper_asr.config import WHISPER_MAX_INPUT_SECONDS
 from sglang_omni.models.whisper_asr.encoder_service import WhisperPreLMEncoderService
+from sglang_omni.models.whisper_asr.start_of_transcript import (
+    StartOfTranscriptPrompt,
+    WhisperStartOfTranscript,
+)
 from sglang_omni.models.whisper_asr.timestamp_logit_processor import (
     WhisperTimestampLogitProcessor,
     WhisperTimestampParams,
@@ -30,7 +35,7 @@ from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.exact_text_streaming import ExactTextStreamState
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
-from sglang_omni.scheduling.types import BeamSearchSettings
+from sglang_omni.scheduling.types import BeamSearchSettings, DiversityMode
 
 _WHISPER_SAMPLE_RATE = 16000
 
@@ -61,6 +66,7 @@ class WhisperASRRequestData(SGLangARRequestData):
     segment_timestamps: bool = False
     engine_start_s: float = 0.0
     exact_text_stream_state: ExactTextStreamState | None = None
+    start_of_transcript_prompt: StartOfTranscriptPrompt | None = None
 
 
 # Note (Akazaakane): Whisper timestamp token IDs advance in 20 ms steps from
@@ -170,6 +176,42 @@ def build_prev_context_tokens(
     return [sot_prev_id] + text_ids[-(max_prev_tokens - 1) :]
 
 
+DIVERSITY_MODES: tuple[DiversityMode, ...] = ("parent", "rank")
+
+
+def parse_beam_diversity_mode(raw: object) -> DiversityMode:
+    """beam_search_diversity_mode: "parent" (the default, TensorRT-LLM's beam kernel) or "rank" (the rule #4331 gave)."""
+    if raw is None:
+        return "parent"
+    elif isinstance(raw, str) and raw.strip().lower() in DIVERSITY_MODES:
+        return raw.strip().lower()  # type: ignore[return-value]
+    else:
+        raise ValueError(
+            f'beam_search_diversity_mode must be "parent" or "rank", got {raw!r}'
+        )
+
+
+EARLY_STOPPING_VALUES: dict[str, bool | Literal["never"]] = {
+    "true": True,
+    "false": False,
+    "never": "never",
+}
+
+
+def parse_beam_early_stopping(raw: object) -> bool | Literal["never"]:
+    """Hugging Face's early_stopping values, True, False or "never"; form fields send them as the strings "true", "false" and "never"."""
+    if raw is None:
+        return False
+    elif isinstance(raw, bool):
+        return raw
+    elif isinstance(raw, str) and raw.strip().lower() in EARLY_STOPPING_VALUES:
+        return EARLY_STOPPING_VALUES[raw.strip().lower()]
+    else:
+        raise ValueError(
+            'beam_search_early_stopping must be true, false or "never", ' f"got {raw!r}"
+        )
+
+
 def make_whisper_scheduler_adapters(
     *,
     processor: WhisperProcessor,
@@ -180,6 +222,7 @@ def make_whisper_scheduler_adapters(
     decoder_context_len: int | None = None,
     audio_encoder_service: WhisperPreLMEncoderService | None = None,
     speculative_num_steps: int = 0,
+    start_of_transcript: WhisperStartOfTranscript | None = None,
 ) -> tuple[
     Callable[[StagePayload], WhisperASRRequestData],
     Callable[[WhisperASRRequestData], StagePayload],
@@ -231,6 +274,22 @@ def make_whisper_scheduler_adapters(
     def request_builder(payload: StagePayload) -> WhisperASRRequestData:
         params = payload.request.params or {}
         temperature = float(params.get("temperature") or 0.0)
+        raw_repetition_penalty = params.get("repetition_penalty")
+        if raw_repetition_penalty is not None and (
+            isinstance(raw_repetition_penalty, bool)
+            or not isinstance(raw_repetition_penalty, numbers.Real)
+            or not 0.0 < raw_repetition_penalty <= 2.0
+        ):
+            # note (zhumengzhiren): SGLang's sampler takes (0, 2], as does the transcription form.
+            raise ValueError(
+                "repetition_penalty must be in (0, 2], "
+                f"got {raw_repetition_penalty!r}"
+            )
+        else:
+            pass
+        repetition_penalty = (
+            1.0 if raw_repetition_penalty is None else float(raw_repetition_penalty)
+        )
         segment_timestamps = bool(params.get("segment_timestamps"))
         prepared = prepare_audio(
             payload,
@@ -248,6 +307,7 @@ def make_whisper_scheduler_adapters(
         detect_language = bool(params.get("detect_language"))
         raw_beam_width = params.get("beam_width")
         raw_diversity_rate = params.get("beam_search_diversity_rate")
+        raw_length_penalty = params.get("beam_search_length_penalty")
         # note (zhumengzhiren): stage params are untyped, and int() would quietly turn a beam_width of 1.5 into a greedy request.
         if raw_beam_width is not None and (
             isinstance(raw_beam_width, bool)
@@ -262,11 +322,28 @@ def make_whisper_scheduler_adapters(
                 "beam_search_diversity_rate must be a number, "
                 f"got {raw_diversity_rate!r}"
             )
+        elif raw_length_penalty is not None and (
+            isinstance(raw_length_penalty, bool)
+            or not isinstance(raw_length_penalty, numbers.Real)
+        ):
+            raise ValueError(
+                "beam_search_length_penalty must be a number, "
+                f"got {raw_length_penalty!r}"
+            )
         else:
             pass
         beam_width = 1 if raw_beam_width is None else int(raw_beam_width)
         beam_search_diversity_rate = (
             0.0 if raw_diversity_rate is None else float(raw_diversity_rate)
+        )
+        beam_search_diversity_mode = parse_beam_diversity_mode(
+            params.get("beam_search_diversity_mode")
+        )
+        beam_search_length_penalty = (
+            1.0 if raw_length_penalty is None else float(raw_length_penalty)
+        )
+        beam_search_early_stopping = parse_beam_early_stopping(
+            params.get("beam_search_early_stopping")
         )
         if beam_width < 1:
             raise ValueError(f"beam_width must be at least 1, got {beam_width}")
@@ -284,6 +361,7 @@ def make_whisper_scheduler_adapters(
             pass
         if detect_language:
             prompt_token_ids = [sot_token_id]
+            start_of_transcript_position = 0
             request_max_new_tokens = 1
         else:
             with tokenizer_lock:
@@ -304,6 +382,8 @@ def make_whisper_scheduler_adapters(
                     tokenizer, params.get("prompt"), max_prev_tokens=max_prev_tokens
                 )
             prompt_token_ids = prev_context_ids + prefix_token_ids
+            # The task prefix opens with <|startoftranscript|>.
+            start_of_transcript_position = len(prev_context_ids)
         # note (jiannan-17): Keep the invariant at the assembly boundary so future
         # changes fail before an out-of-range decoder position reaches the GPU.
         if len(prompt_token_ids) + request_max_new_tokens > decoder_context_len:
@@ -358,6 +438,7 @@ def make_whisper_scheduler_adapters(
             max_new_tokens=request_max_new_tokens,
             temperature=temperature,
             top_p=1.0,
+            repetition_penalty=repetition_penalty,
             stop_token_ids=[eos_token_id],
             logit_bias=language_token_bias if detect_language else logit_bias,
             custom_params=(
@@ -392,7 +473,12 @@ def make_whisper_scheduler_adapters(
             if beam_width == 1
             else BeamSearchSettings(
                 beam_width=beam_width,
+                repetition_penalty=repetition_penalty,
+                prompt_token_ids=tuple(prompt_token_ids),
                 diversity_rate=beam_search_diversity_rate,
+                diversity_mode=beam_search_diversity_mode,
+                length_penalty=beam_search_length_penalty,
+                early_stopping=beam_search_early_stopping,
                 logit_rules=WhisperBeamLogitRules(
                     suppress_token_ids=suppress_token_ids,
                     begin_suppress_token_ids=begin_suppress_token_ids,
@@ -412,6 +498,18 @@ def make_whisper_scheduler_adapters(
             )
         )
 
+        start_of_transcript_prompt = StartOfTranscriptPrompt(
+            prompt_key=(
+                fingerprint,
+                tuple(prompt_token_ids[: start_of_transcript_position + 1]),
+            ),
+            decoder_position=start_of_transcript_position,
+        )
+        if start_of_transcript is not None:
+            start_of_transcript.expect(payload.request_id, start_of_transcript_prompt)
+        else:
+            pass
+
         return WhisperASRRequestData(
             input_ids=torch.tensor(input_ids, dtype=torch.long),
             req=req,
@@ -425,6 +523,7 @@ def make_whisper_scheduler_adapters(
             engine_start_s=time.perf_counter(),
             stage_payload=payload,
             beam_search=beam_search,
+            start_of_transcript_prompt=start_of_transcript_prompt,
         )
 
     def render_transcript(output_ids: list[int], segment_timestamps: bool) -> str:
@@ -453,10 +552,37 @@ def make_whisper_scheduler_adapters(
                     "cum_logprob": hypothesis.cumulative_logprob,
                     "score": hypothesis.score,
                     "finish_reason": hypothesis.finish_reason,
+                    "token_ids": list(hypothesis.token_ids),
+                    "token_logprobs": list(hypothesis.token_logprobs),
                 }
                 for hypothesis in data.beam_hypotheses
             ]
         )
+        scores = (
+            None
+            if start_of_transcript is None or data.start_of_transcript_prompt is None
+            else start_of_transcript.read(data.start_of_transcript_prompt.prompt_key)
+        )
+        if scores is None:
+            no_speech_prob = None
+            language_probability = None
+        else:
+            # A detection request reports the language it detected, a transcription the language its prompt names.
+            if data.detect_language:
+                language_token_id = output_ids[0] if output_ids else None
+            else:
+                language_token_id = data.prompt_token_ids[
+                    data.start_of_transcript_prompt.decoder_position + 1
+                ]
+            language_column = start_of_transcript.language_columns.get(
+                language_token_id
+            )
+            no_speech_prob = math.exp(scores[0])
+            language_probability = (
+                None
+                if language_column is None
+                else math.exp(scores[1 + language_column])
+            )
         engine_time_s = (
             time.perf_counter() - data.engine_start_s if data.engine_start_s else 0.0
         )
@@ -472,6 +598,8 @@ def make_whisper_scheduler_adapters(
                 "usage": {"engine_time_s": engine_time_s},
                 "spec_tokens_details": data.spec_tokens_details,
                 "n_best": n_best,
+                "no_speech_prob": no_speech_prob,
+                "language_probability": language_probability,
                 "modality": "text",
             },
         )

@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from contextlib import AbstractContextManager, nullcontext
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, TypedDict
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
@@ -15,14 +14,18 @@ from sglang_omni.utils.gpu_memory import narrow_visible_devices
 from sglang_omni.utils.misc import normalize_quantization
 
 if TYPE_CHECKING:
-    from torch.nn.attention import SDPBackend
-
     from sglang_omni.comm.data_ref import TransportKind
     from sglang_omni.pipeline.stage_workers import StageLaunchConfig
     from sglang_omni.platforms.device_graph import DeviceGraphBackend
     from sglang_omni.profiler.torch_profiler import TorchProfiler
 else:
     pass
+
+
+class AttentionDefaults(TypedDict, total=False):
+    attention_backend: str
+    mm_attention_backend: str
+    enable_lean_attention: bool
 
 
 # Note(yzxiao): Joint RoPE rotates all supplied Q/K heads in place. Same-dtype
@@ -59,6 +62,17 @@ class RMSNormKernel(Protocol):
         weight: torch.Tensor,
         variance_epsilon: float,
     ) -> torch.Tensor: ...
+
+
+class BackendPolicyModelConfig(Protocol):
+    quantization: str | None
+
+
+class BackendPolicyServerArgs(Protocol):
+    quantization: str | None
+    attention_backend: str | None
+    prefill_attention_backend: str | None
+    decode_attention_backend: str | None
 
 
 class RMSNormCall(Protocol):
@@ -214,8 +228,8 @@ class OmniPlatform(DeviceMixin):
 
     def apply_model_worker_backend_policy(
         self,
-        server_args: ServerArgs,
-        model_config: ModelConfig,
+        server_args: BackendPolicyServerArgs,
+        model_config: BackendPolicyModelConfig,
         model_arch_override: str | None,
     ) -> str | None:
         """Apply Omni backend policy after checkpoint quantization is known."""
@@ -273,7 +287,15 @@ class OmniPlatform(DeviceMixin):
     def enable_thinker_decode_graph(self) -> bool:
         return True
 
+    def decodes_draft_synchronously(self) -> bool:
+        """Whether a draft stage that asks for async decode decodes its draft synchronously, because speculative overlap is unsupported here."""
+        return False
+
     def enable_zonos2_torch_compile(self) -> bool:
+        return True
+
+    def enable_compiled_dit_flow_graph(self) -> bool:
+        """Whether Fun-CosyVoice3 captures Flow graphs over a compiled DiT."""
         return True
 
     def zonos2_bf16_mem_fraction_static(self, device: torch.device) -> float | None:
@@ -281,6 +303,10 @@ class OmniPlatform(DeviceMixin):
 
     def get_decode_cuda_graph_backend(self) -> str | None:
         return None
+
+    def get_attention_defaults(self, gpu_id: int) -> AttentionDefaults:
+        """Default attention settings for a GPU stage, if needed."""
+        return {}
 
     def get_encoder_decoder_attention_backend(self) -> str | None:
         """Default backend for all attention in encoder-decoder models, if needed."""
@@ -296,6 +322,13 @@ class OmniPlatform(DeviceMixin):
     def supports_graph_captured_fft(self) -> bool:
         return True
 
+    def supports_paged_fa3(self, device: torch.device) -> bool:
+        return False
+
+    def supports_graph_captured_gdn_extend(self) -> bool:
+        """Whether the breakable prefill graphs capture the GDN extend."""
+        return True
+
     def get_overlap_add_impl(self) -> "OverlapAddImpl | None":
         """Optional platform overlap-add; None keeps the built-in fold path."""
         return None
@@ -303,21 +336,6 @@ class OmniPlatform(DeviceMixin):
     def supports_graph_captured_host_read(self) -> bool:
         """Whether a capture tolerates a body that reads a tensor on the host."""
         return True
-
-    def get_graph_capture_sdpa_backends(self) -> tuple["SDPBackend", ...]:
-        """Empty leaves dispatch alone."""
-        return ()
-
-    def graph_capture_attention(self) -> AbstractContextManager[object]:
-        backends = self.get_graph_capture_sdpa_backends()
-        if not backends:
-            return nullcontext()
-        else:
-            pass
-
-        from torch.nn.attention import sdpa_kernel
-
-        return sdpa_kernel(list(backends))
 
     def get_torch_profiler(self) -> TorchProfiler:
         from sglang_omni.profiler.torch_profiler import TorchProfiler

@@ -70,6 +70,32 @@ engine and vocoder share `pipeline` on the same GPU. Custom layouts that
 combine the CUDA encoder with another CUDA stage are rejected at configuration
 validation; CPU encoding does not have this restriction.
 
+## Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). Run the server from the repository root on one Ascend 910B so it can read the [voice cloning](#voice-cloning) clips in `docs/_static/audio`.
+
+```bash
+sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+```
+
+## Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md) and run the server from the repository root so it can read the [voice cloning](#voice-cloning) clips in `docs/_static/audio`. Every stage runs on CPU; the codec decode graphs and the AR engine's graph capture stay off, and the AR engine decodes synchronously because async decode only pays for a device-to-host copy the CPU engine does not have.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+```
+
+The CPU engine sizes its KV pool in bytes rather than as a fraction of host RAM, defaulting to 8 GiB — about 58,000 tokens, or 14 sequences at the engine's context length. Resize it with `--tts_engine.engine.kv_cache_bytes`, which accepts a byte count or a binary size such as `4GiB`. The byte budget is mutually exclusive with the other ways of sizing the pool, so `--mem-fraction-static` or `--tts_engine.engine.max_total_tokens` needs `--tts_engine.engine.kv_cache_bytes null` beside it.
+
+Every request below works unchanged against the CPU server, streaming included. Generation runs slower than real time, so send one request at a time when latency matters.
+
 ## Synthesizing Speech
 
 ### Zero-shot
