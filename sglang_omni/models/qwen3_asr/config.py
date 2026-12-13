@@ -113,6 +113,11 @@ class Qwen3ASRPipelineConfig(PipelineConfig):
         env_defaults.setdefault("SGLANG_ENABLE_METADATA_GLUE_GRAPH", "1")
         # note (ratish): max-autotune races each kernel's configs at boot; the post-attention norm times 5 to 15 us per boot whatever the config, so a slower config can win and serve until restart.
         env_defaults.setdefault("SGLANG_TORCH_COMPILE_MODE", "default")
+        if current_platform.is_cuda():
+            # note (ratish): a graph load whose batch and token count are not padded skips the reset pass over its input slots, and its dense integer inputs copy in one launch.
+            env_defaults.setdefault("SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH", "1")
+        else:
+            pass
         return env_defaults
 
     @property

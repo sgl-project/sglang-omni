@@ -32,7 +32,6 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from benchmarks.benchmarker.utils import managed_omni_server
-from benchmarks.eval.speculative_omni import measure_omni
 from benchmarks.eval.speculative_tts import generate_tts, measure_tts
 from benchmarks.eval.speculative_workloads import (
     HOST,
@@ -42,7 +41,7 @@ from benchmarks.eval.speculative_workloads import (
     OmniWorkload,
     TtsWorkload,
     measure_asr,
-    measure_transcribe_diarize,
+    measure_each_concurrency,
 )
 from benchmarks.metrics.speculative import (
     K_GAIN,
@@ -79,7 +78,7 @@ DRIVER_CLIENT_FLAGS = (
     "--output-dir",
     "--concurrencies",
     "--concurrency",
-    # note (wilsonzheng0327): the omni clients' name for --concurrency.
+    # note (wilsonzheng0327): the TTS client's name for --concurrency.
     "--max-concurrency",
     "--repeats",
     "--warmup",
@@ -92,9 +91,9 @@ DRIVER_CLIENT_FLAGS = (
 )
 OMNI_DRIVER_CLIENT_FLAGS = (
     "--model",
-    "--modalities",
-    "--enable-audio",
-    "--save-audio",
+    "--stream",
+    "--monitor",
+    "--no-monitor",
     "--request-rate",
 )
 TTS_DRIVER_CLIENT_FLAGS = (
@@ -223,17 +222,13 @@ def run_leg(
             loads = measure_asr(
                 workload, settings, port=port, model_path=model_path, leg_dir=leg_dir
             )
-        elif isinstance(workload, OmniWorkload):
-            loads = measure_omni(
-                workload, settings, port=port, model_path=model_path, leg_dir=leg_dir
-            )
         elif isinstance(workload, TtsWorkload):
             generate_tts(
                 workload, settings, port=port, model_path=model_path, leg_dir=leg_dir
             )
             loads = []
         else:
-            loads = measure_transcribe_diarize(
+            loads = measure_each_concurrency(
                 workload, settings, port=port, model_path=model_path, leg_dir=leg_dir
             )
     server_text = server_log.read_text(errors="replace")
@@ -373,6 +368,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         for argument in args.client_args
         if argument.startswith("--")
         for flag in DRIVER_CLIENT_FLAGS
+        # note (wilsonzheng0327): an omni comparison may name its own dataset for both sides, such as one with repeated prompts for the prefix cache.
+        if not (
+            flag == "--dataset-source"
+            and isinstance(WORKLOADS[args.workload], OmniWorkload)
+        )
     ):
         parser.error(
             f"the client may not get {', '.join(DRIVER_CLIENT_FLAGS)} or an abbreviation of one: the sweep sets them itself, or they would change what it measures"

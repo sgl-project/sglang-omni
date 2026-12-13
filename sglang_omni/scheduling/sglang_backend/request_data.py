@@ -92,6 +92,8 @@ class SGLangARRequestData(ARRequestData):
     unit_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     session_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     session_history_length: int = 0
+    # Note (Junnan Li): Set by SessionPrefillAdder on each admission attempt of a session unit.
+    kv_admission_refused: bool = False
     synced: bool = False
     generation_steps: int = 0
     # Output tokens already handed to the runner and stream builder under

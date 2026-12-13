@@ -34,6 +34,7 @@ from sglang_omni.scheduling.token_text_streaming import (
 )
 from sglang_omni.scheduling.types import RequestOutput
 from sglang_omni.serve.transcription_chunking import is_spaced_script
+from sglang_omni.utils.audio import audio_item_identity
 
 from .tool_funcs.audio_lengths import fun_asr_low_frame_rate_length
 
@@ -364,7 +365,6 @@ def make_fun_asr_scheduler_adapters(
 
         audio_item = MultimodalDataItem(
             modality=Modality.AUDIO,
-            hash=prepared.fingerprint_int,
             feature=features,
             model_specific_data={
                 "feature_attention_mask": feature_attention_mask,
@@ -373,7 +373,7 @@ def make_fun_asr_scheduler_adapters(
             },
         )
 
-        audio_item.set_pad_value()
+        audio_item.set_identity(audio_item_identity(fingerprint))
         if audio_pad_token_id not in input_ids:
             raise RuntimeError(
                 f"Fun-ASR prompt missing audio placeholder {_AUDIO_PAD!r} "

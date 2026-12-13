@@ -10,9 +10,9 @@ from dataclasses import asdict
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.runtime_context import get_model, get_schedule
-from sglang.srt.utils import add_prefix
 from torch import nn
 from transformers import PretrainedConfig
 

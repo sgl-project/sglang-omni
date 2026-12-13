@@ -9,6 +9,7 @@ permissions:
   pull-requests: write # Required to add labels and reactions
   actions: write       # Required to rerun workflows
   issues: write        # Required for comment reactions in some contexts
+  statuses: write      # Required for 4-tuple ci/run-ci-approved status overrides via --force
 
 jobs:
   slash_command:
@@ -41,21 +42,23 @@ jobs:
           pip install PyGithub
 
       - name: Handle Slash Command
+        id: handle
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_FULL_NAME: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.issue.number }}
           COMMENT_ID: ${{ github.event.comment.id }}
-          COMMENT_BODY: ${{ github.event.comment.body }}
           COMMENT_ACTION: ${{ github.event.action }}
           USER_LOGIN: ${{ github.event.comment.user.login }}
           ACTOR_LOGIN: ${{ github.actor }}
+          CI_APPROVAL_MODE: ${{ vars.CI_APPROVAL_MODE }}
           PYTHONPATH: ${{ github.workspace }}/.github/scripts
         run: |
           python scripts/ci/utils/slash_command_handler.py
 
       # Labels the bot adds raise no event, so the suggestion workflow is started by hand.
       - name: Refresh the stage suggestion comment
+        if: steps.handle.outputs.refresh_suggestion == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

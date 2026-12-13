@@ -17,7 +17,6 @@ from sglang.kernels.ops.attention.flash_attention import (
     flash_attn_varlen_func,
     flash_attn_with_kvcache,
 )
-from sglang.kernels.ops.attention.flash_attention_v3 import _is_fa3_supported
 from sglang.kernels.ops.attention.flash_attention_v4 import (
     is_flash_attention_v4_available,
 )
@@ -27,10 +26,11 @@ from sglang.kernels.ops.attention.flash_attention_v4_sm120 import (
 from sglang.kernels.ops.attention.flash_attention_v4_sm120 import (
     flash_attn_with_kvcache as fa4_flash_attn_with_kvcache,
 )
-from sglang.srt.utils.common import is_pin_memory_available
+from sglang.srt.utils import is_pin_memory_available
 from sglang.srt.utils.custom_op import register_custom_op
 
 from sglang_omni.models.fun_cosyvoice3.causal_conv import FusedConvPositionEmbedding
+from sglang_omni.platforms import current_platform
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +60,9 @@ def uses_fa4(device: torch.device) -> bool:
 
 
 def supports_ragged_attention(device: torch.device) -> bool:
-    return device.type == "cuda" and (_is_fa3_supported() or uses_fa4(device))
+    return device.type == "cuda" and (
+        current_platform.supports_paged_fa3(device) or uses_fa4(device)
+    )
 
 
 def ragged_fa3(

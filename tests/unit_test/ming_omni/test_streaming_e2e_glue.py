@@ -32,7 +32,6 @@ class FakeTokenizer:
 
 def make_req():
     return SimpleNamespace(
-        inflight_middle_chunks=0,
         _ming_stream_token_ids=None,
         _ming_stream_emitted_text="",
     )
@@ -101,19 +100,6 @@ def test_streaming_tts_combined_builder_keeps_audio_only_off_decode():
 
     assert [msg.target for msg in msgs] == ["segmenter"]
     assert bytes(msgs[0].data.tolist()).decode("utf-8") == "Hello"
-
-
-def test_thinker_stream_builder_suppresses_during_chunked_prefill():
-    builder = make_thinker_stream_output_builder(
-        tokenizer=FakeTokenizer(),
-        eos_token_id=None,
-    )
-    req = make_req()
-    req.inflight_middle_chunks = 1  # still consuming prompt chunks
-    req_data = make_req_data(req)
-
-    msgs = builder("req-2", req_data, make_req_output(5))
-    assert msgs == []
 
 
 def test_thinker_stream_builder_buffers_incomplete_utf8():

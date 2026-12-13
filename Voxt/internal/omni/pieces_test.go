@@ -278,9 +278,15 @@ func TestLivePiecesEvents(t *testing.T) {
 		t.Fatalf("last %+v", final)
 	}
 	var pieces []string
+	var covered time.Duration
 	for _, ev := range evs[:len(evs)-1] {
 		if ev.Kind == asr.EventPiece {
 			pieces = append(pieces, ev.Text)
+			// Each covers more of the audio, never past what was sent.
+			if d := ev.Result.Duration; d <= covered || d > asr.Duration(pcm, sampleRate) {
+				t.Fatalf("piece %d covers %v after %v, of %v sent", len(pieces), d, covered, asr.Duration(pcm, sampleRate))
+			}
+			covered = ev.Result.Duration
 		}
 	}
 	if want := []string{"p1", "p1 p2", "p1 p2 p3", "p1 p2 p3 p4"}; !slices.Equal(pieces, want) {
@@ -723,7 +729,7 @@ func TestLongestPause(t *testing.T) {
 		{[]vad.Segment{{Start: 0, End: 40}, {Start: 45, End: 60}}, 100, 3, true, 42, true},                                               // at the end: the closing pause is not a cut
 		{nil, 100, 10, true, 0, false}, // no speech yet at the end: wait
 	} {
-		at, ok := longestPause(c.segs, c.n, c.min, c.atEnd)
+		at, ok := vad.LongestPause(c.segs, c.n, c.min, c.atEnd)
 		if at != c.at || ok != c.ok {
 			t.Errorf("%+v: %d %v", c, at, ok)
 		}

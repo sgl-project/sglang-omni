@@ -40,10 +40,26 @@ def gpu_architecture_for_sm(sm_version: int | None) -> str:
     return _GPU_ARCHITECTURES.get(sm_version, f"sm{sm_version}")
 
 
+def is_hip_torch_build() -> bool:
+    """Return whether the imported PyTorch runtime targets ROCm HIP."""
+    try:
+        torch = importlib.import_module("torch")
+    except ModuleNotFoundError as exc:
+        if exc.name == "torch":
+            return False
+        else:
+            raise
+    return torch.version.hip is not None
+
+
 def get_compute_capability(
     logical_gpu_id: int,
     env: Mapping[str, str] | None = None,
 ) -> tuple[int, int] | None:
+    if is_hip_torch_build():
+        return None
+    else:
+        pass
     source_env = os.environ if env is None else env
     visible_devices = parse_cuda_visible_devices(
         source_env.get("CUDA_VISIBLE_DEVICES") or ""
@@ -96,6 +112,10 @@ def get_compute_capability(
 
 
 def get_cuda_device_count() -> int | None:
+    if is_hip_torch_build():
+        return None
+    else:
+        pass
     pynvml = try_import_pynvml()
     if pynvml is not None:
         try:

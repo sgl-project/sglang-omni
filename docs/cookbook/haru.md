@@ -21,6 +21,8 @@ pip install "sglang-omni[haru]"
 
 For a source install from the repository root, run `uv pip install --prerelease=allow -e '.[haru]'`. Run the commands below from the repository root when referencing `examples/haru/session_122b_h100.yaml` or `playground/realtime/app.py`.
 
+On Intel XPU the commands above would pull CUDA torch; follow [Haru on Intel XPU](../other_platforms/installation_xpu.md#haru-full-duplex-speech-to-speech-single-xpu) instead.
+
 ### Start the server and check readiness
 
 Haru-4B on one CUDA GPU:
@@ -107,14 +109,14 @@ Server-side pipeline settings are passed as CLI flags to `sgl-omni serve` or set
 | `--max_sessions` | `1` | Maximum concurrent conversations. Extra connections receive HTTP 503. Warmup exercises every batch size up to this value. |
 | `--codec_backend` | `auto` | VibeVoice codec backend: `auto`, `triton`, or `torch`. |
 | `--instructions` | `""` | Default character card when a session omits `instructions`. |
-| `--haru.engine.mem_fraction_static` | auto (`0.85` in `session_122b_h100.yaml`) | Static GPU memory fraction for the `haru` stage (`--mem-fraction-static` also sets it). |
+| `--haru.engine.mem_fraction_static` | auto on CUDA (`0.85` in `session_122b_h100.yaml`); `0.85` on XPU | Static GPU memory fraction for the `haru` stage (`--mem-fraction-static` also sets it). |
 | `--skip-server-warmup` | `false` | Report ready without running startup warmup sessions. |
 
 ## Known limitations
 
 - **Research preview behavior.** Haru-122B-A10B-Preview is a research preview and Haru-4B is a pretrained base model. Output depends strongly on the character card (`instructions`) and voice reference (`reference_audio`), and the model can stay silent in some conversations.
 - **Realtime-only endpoint.** Haru serves `/v1/realtime` only; `/v1/chat/completions` and `/v1/audio/speech` are not supported.
-- **CUDA only.** Requires NVIDIA CUDA without pipeline or expert parallelism (`pp_size == 1`, `ep_size == 1`).
+- **CUDA or Intel XPU.** Requires NVIDIA CUDA or Intel XPU without pipeline or expert parallelism (`pp_size == 1`, `ep_size == 1`). Only Haru-4B is validated on XPU; see [Haru on Intel XPU](../other_platforms/installation_xpu.md#haru-full-duplex-speech-to-speech-single-xpu).
 - **Reference audio limits.** `session.sglang.reference_audio` (or its alias `session.sglang.tts_reference_audio`; passing both is rejected) must be a nonempty PCM16 WAV, 8–48 kHz, mono or stereo, at most **30 seconds** and **1 MiB**. Haru ships without voice clips; only use voices you have the right to use.
 - **Session state and context.** Each session holds at most **32,768** positions (about 70 minutes minus prompt at 7.5 Hz) and closes with `context_exhausted` when full. `instructions`, `reference_audio`, and `sampling` are fixed after the first `session.update`, and `conversation.item.truncate` is not supported.
 

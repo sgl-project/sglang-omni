@@ -43,7 +43,12 @@ from benchmarks.benchmarker.results import (
     append_request_records,
     write_results,
 )
-from benchmarks.benchmarker.task import Benchmark, LoadedSamples
+from benchmarks.benchmarker.runner import resolve_warmup
+from benchmarks.benchmarker.task import (
+    Benchmark,
+    LoadedSamples,
+    refuse_unaccepted_options,
+)
 from benchmarks.benchmarker.utils import managed_omni_server
 from benchmarks.runtime_metrics import ResourceMonitor, collect_benchmark_provenance
 from benchmarks.tasks.asr import QWEN3_ASR_REQUEST_TIMEOUT_S
@@ -169,10 +174,10 @@ def managed_server(
 
 
 def warmup_count(benchmark: Benchmark, options: RunOptions, concurrency: int) -> int:
-    """Untimed copies of one request before each repeat: --warmup, else one per concurrent request under cold, else the benchmark's."""
+    """Untimed copies of one request before each repeat: --warmup, else one per concurrent request under cold or where the benchmark sets none, else the benchmark's."""
     if options.warmup is not None:
         return options.warmup
-    elif options.cache == "cold":
+    elif options.cache == "cold" or benchmark.warmup is None:
         return concurrency
     else:
         return benchmark.warmup
@@ -202,7 +207,7 @@ async def measure_repeat(
             interval_s=options.monitor_interval_s,
             gpu_process_pids=options.monitor_pids or None,
         ).start()
-        if options.monitor
+        if (benchmark.monitor if options.monitor is None else options.monitor)
         else None
     )
     sampler = None
@@ -471,8 +476,10 @@ def print_table(loads: list[LoadResult]) -> None:
             )
         else:
             pass
+        # note (wilsonzheng0327): the worst repeat of an error rate, and the mean of an accuracy.
+        primary = mean if error_rate == "accuracy" else peak
         row += (
-            f"| {metric(peak(load, f'accuracy.{error_rate}'), 4)} "
+            f"| {metric(primary(load, f'accuracy.{error_rate}'), 4)} "
             f"| {metric(peak(load, 'accuracy.per_sample_max'), 4)} |"
         )
         print(row)
@@ -517,7 +524,17 @@ def summarize(
         language=loaded.language,
         concurrency=concurrencies,
         repeats=repeat_count,
-        warmup=warmup,
+        # note (wilsonzheng0327): None is one warmup request per concurrent slot, which differs by load.
+        warmup=(
+            resolve_warmup(warmup, concurrencies[0])
+            if len(concurrencies) == 1
+            else warmup
+        ),
+        temperature=(
+            benchmark.temperature
+            if options.temperature is None
+            else options.temperature
+        ),
         # note (wilsonzheng0327): what a request carried, the benchmark's own default included.
         max_tokens=options.max_tokens or benchmark.max_tokens,
         timeout_s=options.timeout_s or benchmark.timeout_s,
@@ -546,7 +563,10 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
     elif options.cache == "cold" and options.serve_config is None:
         raise ValueError("--cache cold restarts the server, so it needs --serve-config")
     else:
+        refuse_unaccepted_options(benchmark, options)
         benchmark.task.check(benchmark, options)
+    # note (wilsonzheng0327): the server is asked for its model before a dataset of several gigabytes loads.
+    model = served_model(options)
     loaded = benchmark.task.load(benchmark, options)
     # note (wilsonzheng0327): None under cold without --warmup, which warms up with one copy per concurrent request.
     warmup = (
@@ -562,7 +582,6 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         )
     else:
         pass
-    model = served_model(options)
     concurrencies = options.concurrency or list(benchmark.concurrency)
     repeat_count = options.repeats or benchmark.repeats
     output_dir = options.output_dir or Path("results") / benchmark_id / time.strftime(
@@ -577,7 +596,12 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
     )
     if counts.unique < counts.sent:
         logger.warning(
-            f"{counts.sent - counts.unique} requests repeat an input already sent; --inputs unique sends each once"
+            f"{counts.sent - counts.unique} requests repeat an input already sent"
+            + (
+                "; --inputs unique sends each once"
+                if "inputs" in benchmark.task.accepts
+                else ""
+            )
         )
     else:
         pass

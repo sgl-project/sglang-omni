@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-from sglang.kernels.ops.attention.flash_attention_v3 import _is_fa3_supported
 from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import (
     Qwen3OmniMoeCode2WavConfig,
 )
@@ -1158,8 +1157,9 @@ def decode_in_parts(
         pytest.param(
             True,
             marks=pytest.mark.skipif(
-                not torch.cuda.is_available() or not _is_fa3_supported(),
-                reason="FlashAttention 3 runs on SM 8.x and 9.x with CUDA 12.3 or newer",
+                not torch.cuda.is_available()
+                or not current_platform.supports_paged_fa3(torch.device("cuda")),
+                reason="paged FlashAttention 3 cannot run on this host",
             ),
         ),
         False,
