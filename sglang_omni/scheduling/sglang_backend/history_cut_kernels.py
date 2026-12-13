@@ -42,22 +42,22 @@ if triton is not None:
     # note (wangzihao): Cut lengths and chunk bounds change with every cut. Left to Triton's default integer specialization they would JIT new variants mid-serving, so only the model's shape is compiled in.
     @triton.jit(
         do_not_specialize=[
-            "k_row_stride",
-            "v_row_stride",
+            "key_row_stride",
+            "value_row_stride",
             "cos_sin_stride",
             "token_offset",
             "num_tokens",
         ]
     )
     def move_and_shift_neox_kv_kernel(
-        k_ptrs_ptr,
-        v_ptrs_ptr,
-        src_slots_ptr,
-        dst_slots_ptr,
-        dist_ptr,
+        key_ptrs_ptr,
+        value_ptrs_ptr,
+        source_slots_ptr,
+        target_slots_ptr,
+        distances_ptr,
         cos_sin_ptr,
-        k_row_stride,
-        v_row_stride,
+        key_row_stride,
+        value_row_stride,
         cos_sin_stride,
         token_offset,
         num_tokens,
@@ -65,88 +65,117 @@ if triton is not None:
         head_dim: tl.constexpr,
         rotary_dim: tl.constexpr,
         block_heads: tl.constexpr,
-        block_half_rot: tl.constexpr,
+        block_half_rotary_dim: tl.constexpr,
         block_tail_dim: tl.constexpr,
         block_head_dim: tl.constexpr,
         block_tokens: tl.constexpr,
         dtype_code: tl.constexpr,
     ):
-        layer_idx = tl.program_id(0)
-        tok_start = token_offset + tl.program_id(1) * block_tokens
+        layer_index = tl.program_id(0)
+        token_start = token_offset + tl.program_id(1) * block_tokens
         if dtype_code == 0:
-            k_base = tl.load(k_ptrs_ptr + layer_idx).to(tl.pointer_type(tl.bfloat16))
-            v_base = tl.load(v_ptrs_ptr + layer_idx).to(tl.pointer_type(tl.bfloat16))
+            key_base = tl.load(key_ptrs_ptr + layer_index).to(
+                tl.pointer_type(tl.bfloat16)
+            )
+            value_base = tl.load(value_ptrs_ptr + layer_index).to(
+                tl.pointer_type(tl.bfloat16)
+            )
         elif dtype_code == 1:
-            k_base = tl.load(k_ptrs_ptr + layer_idx).to(tl.pointer_type(tl.float16))
-            v_base = tl.load(v_ptrs_ptr + layer_idx).to(tl.pointer_type(tl.float16))
+            key_base = tl.load(key_ptrs_ptr + layer_index).to(
+                tl.pointer_type(tl.float16)
+            )
+            value_base = tl.load(value_ptrs_ptr + layer_index).to(
+                tl.pointer_type(tl.float16)
+            )
         elif dtype_code == 2:
-            k_base = tl.load(k_ptrs_ptr + layer_idx).to(tl.pointer_type(tl.float8e5))
-            v_base = tl.load(v_ptrs_ptr + layer_idx).to(tl.pointer_type(tl.float8e5))
+            key_base = tl.load(key_ptrs_ptr + layer_index).to(
+                tl.pointer_type(tl.float8e5)
+            )
+            value_base = tl.load(value_ptrs_ptr + layer_index).to(
+                tl.pointer_type(tl.float8e5)
+            )
         else:
-            k_base = tl.load(k_ptrs_ptr + layer_idx).to(tl.pointer_type(tl.float8e4nv))
-            v_base = tl.load(v_ptrs_ptr + layer_idx).to(tl.pointer_type(tl.float8e4nv))
-        half_rot = rotary_dim // 2
-        head_offs = tl.arange(0, block_heads)
-        rot_offs = tl.arange(0, block_half_rot)
-        dim_offs = tl.arange(0, block_head_dim)
-        head_mask = head_offs < num_heads
-        cos_sin_mask = rot_offs < half_rot
-        rot_mask = head_mask[:, None] & cos_sin_mask[None, :]
-        rot_tile = head_offs[:, None] * head_dim + rot_offs[None, :]
-        row_mask = head_mask[:, None] & (dim_offs < head_dim)[None, :]
-        row_tile = head_offs[:, None] * head_dim + dim_offs[None, :]
-        for i in range(block_tokens):
-            tok_idx = tok_start + i
-            if tok_idx < num_tokens:
-                src_slot = tl.load(src_slots_ptr + tok_idx).to(tl.int64)
-                dst_slot = tl.load(dst_slots_ptr + tok_idx).to(tl.int64)
-                dist = tl.load(dist_ptr + tok_idx).to(tl.int64)
-                cos_sin_row = cos_sin_ptr + dist * cos_sin_stride
-                cos = tl.load(cos_sin_row + rot_offs, mask=cos_sin_mask, other=0.0).to(
-                    tl.float32
-                )
-                sin = tl.load(
-                    cos_sin_row + half_rot + rot_offs, mask=cos_sin_mask, other=0.0
+            key_base = tl.load(key_ptrs_ptr + layer_index).to(
+                tl.pointer_type(tl.float8e4nv)
+            )
+            value_base = tl.load(value_ptrs_ptr + layer_index).to(
+                tl.pointer_type(tl.float8e4nv)
+            )
+        half_rotary_dim = rotary_dim // 2
+        head_offsets = tl.arange(0, block_heads)
+        rotary_offsets = tl.arange(0, block_half_rotary_dim)
+        head_dim_offsets = tl.arange(0, block_head_dim)
+        head_mask = head_offsets < num_heads
+        cos_sin_mask = rotary_offsets < half_rotary_dim
+        rotary_mask = head_mask[:, None] & cos_sin_mask[None, :]
+        rotary_tile = head_offsets[:, None] * head_dim + rotary_offsets[None, :]
+        row_mask = head_mask[:, None] & (head_dim_offsets < head_dim)[None, :]
+        row_tile = head_offsets[:, None] * head_dim + head_dim_offsets[None, :]
+        for token_step in range(block_tokens):
+            token_index = token_start + token_step
+            if token_index < num_tokens:
+                source_slot = tl.load(source_slots_ptr + token_index).to(tl.int64)
+                target_slot = tl.load(target_slots_ptr + token_index).to(tl.int64)
+                distance = tl.load(distances_ptr + token_index).to(tl.int64)
+                cos_sin_row = cos_sin_ptr + distance * cos_sin_stride
+                cosine = tl.load(
+                    cos_sin_row + rotary_offsets, mask=cos_sin_mask, other=0.0
                 ).to(tl.float32)
-                k_src_row = k_base + src_slot * k_row_stride
-                k_dst_row = k_base + dst_slot * k_row_stride
-                k1 = tl.load(k_src_row + rot_tile, mask=rot_mask, other=0.0).to(
-                    tl.float32
-                )
-                k2 = tl.load(
-                    k_src_row + half_rot + rot_tile, mask=rot_mask, other=0.0
+                sine = tl.load(
+                    cos_sin_row + half_rotary_dim + rotary_offsets,
+                    mask=cos_sin_mask,
+                    other=0.0,
                 ).to(tl.float32)
-                r1 = k1 * cos[None, :] + k2 * sin[None, :]
-                r2 = k2 * cos[None, :] - k1 * sin[None, :]
-                tl.store(
-                    k_dst_row + rot_tile,
-                    r1.to(k_base.dtype.element_ty),
-                    mask=rot_mask,
+                key_source_row = key_base + source_slot * key_row_stride
+                key_target_row = key_base + target_slot * key_row_stride
+                key_first_half = tl.load(
+                    key_source_row + rotary_tile, mask=rotary_mask, other=0.0
+                ).to(tl.float32)
+                key_second_half = tl.load(
+                    key_source_row + half_rotary_dim + rotary_tile,
+                    mask=rotary_mask,
+                    other=0.0,
+                ).to(tl.float32)
+                rotated_first_half = (
+                    key_first_half * cosine[None, :] + key_second_half * sine[None, :]
+                )
+                rotated_second_half = (
+                    key_second_half * cosine[None, :] - key_first_half * sine[None, :]
                 )
                 tl.store(
-                    k_dst_row + half_rot + rot_tile,
-                    r2.to(k_base.dtype.element_ty),
-                    mask=rot_mask,
+                    key_target_row + rotary_tile,
+                    rotated_first_half.to(key_base.dtype.element_ty),
+                    mask=rotary_mask,
+                )
+                tl.store(
+                    key_target_row + half_rotary_dim + rotary_tile,
+                    rotated_second_half.to(key_base.dtype.element_ty),
+                    mask=rotary_mask,
                 )
                 if block_tail_dim > 0:
-                    tail_offs = tl.arange(0, block_tail_dim)
+                    tail_offsets = tl.arange(0, block_tail_dim)
                     tail_mask = (
                         head_mask[:, None]
-                        & (tail_offs < head_dim - rotary_dim)[None, :]
+                        & (tail_offsets < head_dim - rotary_dim)[None, :]
                     )
                     tail_tile = (
-                        head_offs[:, None] * head_dim + rotary_dim + tail_offs[None, :]
+                        head_offsets[:, None] * head_dim
+                        + rotary_dim
+                        + tail_offsets[None, :]
                     )
                     tl.store(
-                        k_dst_row + tail_tile,
-                        tl.load(k_src_row + tail_tile, mask=tail_mask),
+                        key_target_row + tail_tile,
+                        tl.load(key_source_row + tail_tile, mask=tail_mask),
                         mask=tail_mask,
                     )
                 else:
                     pass
                 tl.store(
-                    v_base + dst_slot * v_row_stride + row_tile,
-                    tl.load(v_base + src_slot * v_row_stride + row_tile, mask=row_mask),
+                    value_base + target_slot * value_row_stride + row_tile,
+                    tl.load(
+                        value_base + source_slot * value_row_stride + row_tile,
+                        mask=row_mask,
+                    ),
                     mask=row_mask,
                 )
             else:
@@ -315,7 +344,7 @@ def launch_neox_kv_cut_kernel(
             head_dim=plan.head_dim,
             rotary_dim=plan.rotary_dim,
             block_heads=triton.next_power_of_2(plan.num_heads),
-            block_half_rot=triton.next_power_of_2(plan.rotary_dim // 2),
+            block_half_rotary_dim=triton.next_power_of_2(plan.rotary_dim // 2),
             block_tail_dim=triton.next_power_of_2(tail_dim) if tail_dim > 0 else 0,
             block_head_dim=triton.next_power_of_2(plan.head_dim),
             block_tokens=TRITON_CUT_BLOCK_TOKENS,

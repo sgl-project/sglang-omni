@@ -4,6 +4,7 @@
 import random
 from array import array
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import Mock
 
 import pytest
@@ -21,7 +22,10 @@ from sglang.srt.session.session_controller import Session
 
 from sglang_omni.audio.vad import StatelessVAD
 from sglang_omni.config.manager import ConfigManager
-from sglang_omni.models.minicpm_o.engine_builder import check_window_kv_cache
+from sglang_omni.models.minicpm_o.engine_builder import (
+    MiniCPMOThinkerEngineBuilder,
+    check_window_kv_cache,
+)
 from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexPipelineConfig,
     MiniCPMODuplexSampling,
@@ -31,6 +35,8 @@ from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
 from sglang_omni.models.minicpm_o.special_tokens import REQUIRED_SPECIAL_TOKENS
 from sglang_omni.models.minicpm_o.thinker_state import MiniCPMOThinkerSessionState
 from sglang_omni.proto.session import SessionIdentity
+from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
+from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionBridge
 from sglang_omni.scheduling.sglang_backend.history_cut import (
     HistoryCut,
     cut_retained_kv,
@@ -341,6 +347,48 @@ def test_window_refuses_a_kv_cache_whose_rows_it_cannot_move(
             check_window_kv_cache(MiniCPMODuplexWindow(), kv_cache)
     else:
         check_window_kv_cache(MiniCPMODuplexWindow(), kv_cache)
+
+
+@pytest.mark.parametrize("sliding_window_mode", ["basic", "off"])
+def test_thinker_runtime_warms_the_history_cut_only_with_the_window_on(
+    sliding_window_mode: Literal["basic", "off"], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thinker compiles the fused cut at startup when its window can cut, and a CPU pool makes that warmup a no-op instead of an error."""
+    window = MiniCPMODuplexWindow(sliding_window_mode=sliding_window_mode)
+    bridge_scheduler = Mock()
+    allocator = bridge_scheduler.token_to_kv_pool_allocator
+    allocator.get_kvcache.return_value = make_kv_cache(torch.bfloat16, "cpu")
+    bridge = ARSessionBridge(bridge_scheduler, make_adapter(window))
+    warmup_results: list[bool] = []
+    warmup_history_cut = bridge.warmup_history_cut
+
+    def recording_warmup() -> bool:
+        warmup_results.append(warmup_history_cut())
+        return warmup_results[-1]
+
+    bridge.warmup_history_cut = recording_warmup
+    scheduler = SimpleNamespace(session_bridge=bridge)
+    runner = Mock()
+    monkeypatch.setattr(
+        SGLangGenerationEngineBuilder,
+        "build_runtime",
+        Mock(return_value=(scheduler, runner)),
+    )
+    builder = MiniCPMOThinkerEngineBuilder(window=window)
+
+    built = builder.build_runtime(
+        model_worker=Mock(),
+        model=Mock(),
+        output_proc=Mock(),
+        tree_cache=Mock(),
+        req_to_token_pool=Mock(),
+        token_to_kv_pool_allocator=allocator,
+        server_args=Mock(),
+        model_config=Mock(),
+    )
+
+    assert built == (scheduler, runner)
+    assert warmup_results == ([False] if sliding_window_mode == "basic" else [])
 
 
 def test_window_settings_reach_the_thinker_stage() -> None:

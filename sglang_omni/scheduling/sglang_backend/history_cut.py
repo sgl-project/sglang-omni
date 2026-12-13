@@ -212,7 +212,7 @@ def check_retained_kv_cut(
     *,
     draft_kv: DraftSessionKV | None = None,
 ) -> None:
-    """Refuse, before any edit, a cut that reaches the tree-owned prefix, passes the committed KV, or shifts a key past a pool's RoPE cache."""
+    """Check cut bounds and each pool's RoPE cache and rotary dimensions before any edit."""
     first_start = cut.ranges[0][0]
     assert (
         first_start >= kv.cache_protected_len
@@ -230,25 +230,37 @@ def check_retained_kv_cut(
             key_buffer.shape[0] == pool.size + pool.page_size
             for key_buffer in key_buffers
         ), "history cut needs one KV row per token slot"
-        if isinstance(shifter, NeoxKeyPositionShifter) and (
+        if not isinstance(shifter, NeoxKeyPositionShifter):
+            continue
+        elif (
             shifter.cos_sin_cache.dim() != 2
             or shifter.cos_sin_cache.shape[0] <= max_shift_distance
-            or any(
-                shifter.cos_sin_cache.shape[1]
-                != (
-                    key_buffer.shape[-1]
-                    if shifter.rotary_dim is None
-                    else shifter.rotary_dim
-                )
-                for key_buffer in key_buffers
-            )
         ):
             raise ValueError(
-                f"history cut {cut.ranges} shifts keys by up to {max_shift_distance} positions, "
-                f"which a RoPE cache of shape {tuple(shifter.cos_sin_cache.shape)} with rotary_dim {shifter.rotary_dim} cannot re-encode"
+                f"history cut {cut.ranges} needs a 2-D RoPE cache with a row for shift "
+                f"{max_shift_distance}, got shape {tuple(shifter.cos_sin_cache.shape)}"
             )
         else:
-            pass
+            for key_buffer in key_buffers:
+                head_dim = key_buffer.shape[-1]
+                effective_rotary_dim = (
+                    head_dim if shifter.rotary_dim is None else shifter.rotary_dim
+                )
+                if (
+                    not 0 < effective_rotary_dim <= head_dim
+                    or effective_rotary_dim % 2 != 0
+                ):
+                    raise ValueError(
+                        f"history cut rotary_dim {effective_rotary_dim} must be positive, "
+                        f"even and at most the head dimension {head_dim}"
+                    )
+                elif shifter.cos_sin_cache.shape[1] != effective_rotary_dim:
+                    raise ValueError(
+                        f"history cut RoPE cache width {shifter.cos_sin_cache.shape[1]} "
+                        f"must match rotary_dim {effective_rotary_dim}"
+                    )
+                else:
+                    pass
 
 
 def cut_retained_kv(
@@ -259,12 +271,16 @@ def cut_retained_kv(
     shift_key_positions: KeyPositionShifter,
     *,
     draft_kv: DraftSessionKV | None = None,
+    validated: bool = False,
 ) -> None:
     """Move the KV kept after the cut down the session row, with each key re-encoded at its new position, and free the row tail.
 
     The row keeps its slots, so pages stay whole and captured graphs keep reading the same buffers.
     """
-    check_retained_kv_cut(kv, cut, kv_cache, shift_key_positions, draft_kv=draft_kv)
+    if not validated:
+        check_retained_kv_cut(kv, cut, kv_cache, shift_key_positions, draft_kv=draft_kv)
+    else:
+        pass
     first_start = cut.ranges[0][0]
     kept_length = kv.kv_committed_len - cut.length
     row = rows.req_to_token_pool.req_to_token[kv.req_pool_idx]

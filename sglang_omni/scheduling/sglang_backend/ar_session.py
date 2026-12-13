@@ -47,6 +47,7 @@ from sglang_omni.scheduling.sglang_backend.history_cut import (
     cut_retained_kv,
     cut_token_ids,
     retained_history_length,
+    session_kv_pools,
 )
 from sglang_omni.scheduling.sglang_backend.history_cut_kernels import (
     LayerKVCache,
@@ -617,25 +618,21 @@ class ARSessionBridge:
 
     def warmup_history_cut(self) -> bool:
         """Compile the fused history cut kernel for each pool a cut moves, so the first live cut does not JIT."""
-        shifter = self.adapter.key_position_shifter()
-        if isinstance(shifter, NeoxKeyPositionShifter):
-            is_warmed = warmup_neox_kv_cut_kernel(
-                self.bridge_scheduler.token_to_kv_pool_allocator.get_kvcache(),
-                shifter.cos_sin_cache,
-                rotary_dim=shifter.rotary_dim,
-            )
-            if self.draft_kv is not None:
-                draft_shifter = self.draft_kv.key_position_shifter()
-                is_draft_warmed = warmup_neox_kv_cut_kernel(
-                    self.draft_kv.cache,
-                    draft_shifter.cos_sin_cache,
-                    rotary_dim=draft_shifter.rotary_dim,
+        warmed_results: list[bool] = []
+        for pool, shifter in session_kv_pools(
+            self.bridge_scheduler.token_to_kv_pool_allocator.get_kvcache(),
+            self.adapter.key_position_shifter(),
+            self.draft_kv,
+        ):
+            if isinstance(shifter, NeoxKeyPositionShifter):
+                warmed_results.append(
+                    warmup_neox_kv_cut_kernel(
+                        pool, shifter.cos_sin_cache, rotary_dim=shifter.rotary_dim
+                    )
                 )
-                return is_warmed and is_draft_warmed
             else:
-                return is_warmed
-        else:
-            return False
+                pass
+        return bool(warmed_results) and all(warmed_results)
 
     def drop_history(
         self, session: BridgeSession, native_session: Session, cut: HistoryCut
@@ -677,6 +674,7 @@ class ARSessionBridge:
                 cut,
                 shift_key_positions,
                 draft_kv=self.draft_kv,
+                validated=True,
             )
         else:
             pass

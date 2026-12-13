@@ -22,11 +22,8 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import Session
 from sglang.srt.utils.common import ceil_align
 
-from sglang_omni.models.minicpm_o.engine_builder import MiniCPMOThinkerEngineBuilder
-from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexWindow
 from sglang_omni.proto.session import SessionIdentity
-from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
-from sglang_omni.scheduling.sglang_backend import history_cut_kernels
+from sglang_omni.scheduling.sglang_backend import ar_session, history_cut_kernels
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionBridge,
@@ -38,6 +35,7 @@ from sglang_omni.scheduling.sglang_backend.history_cut import (
     KeyPositionShifter,
     NeoxKeyPositionShifter,
     cut_retained_kv,
+    move_retained_kv,
 )
 from sglang_omni.scheduling.sglang_backend.history_cut_kernels import (
     MAX_TRITON_CUT_CHUNKS,
@@ -119,11 +117,12 @@ def snapshot(kv_cache: LayerKVCache) -> list[tuple[torch.Tensor, torch.Tensor]]:
 def assert_same_kv(
     kv_cache: LayerKVCache, expected: list[tuple[torch.Tensor, torch.Tensor]]
 ) -> None:
-    for (keys, values), (expected_keys, expected_values) in zip(
-        snapshot(kv_cache), expected, strict=True
-    ):
-        assert torch.equal(keys, expected_keys)
-        assert torch.equal(values, expected_values)
+    for layer, expected_layer in zip(snapshot(kv_cache), expected, strict=True):
+        for buffer, expected_buffer in zip(layer, expected_layer, strict=True):
+            assert torch.equal(
+                buffer.contiguous().view(torch.uint8),
+                expected_buffer.contiguous().view(torch.uint8),
+            )
 
 
 def fp8_code_ordinal(codes: torch.Tensor) -> torch.Tensor:
@@ -446,6 +445,49 @@ def test_fused_cut_matches_the_eager_cut(
                 assert float((code_distances != 0).to(torch.float32).mean()) < 0.01
             else:
                 pass
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_consecutive_fused_cuts_match_eager_moves(fused_launches: list[int]) -> None:
+    """The second cut must shift the already rotated suffix and free only the remaining row tail."""
+
+    def make_pool() -> MHATokenToKVPool:
+        return make_kv_cache(
+            torch.bfloat16,
+            "cuda",
+            num_layers=2,
+            num_heads=2,
+            head_dim=128,
+            size=256,
+            seed=0,
+        )
+
+    fused_cache, eager_cache = make_pool(), make_pool()
+    shifter = NeoxKeyPositionShifter(neox_cos_sin_cache(64, "cuda"), rotary_dim=64)
+    committed_length = 200
+    slots = shuffled_slots(fused_cache, committed_length + ROW_SLACK_TOKENS).to("cuda")
+    rows, record, freed_ranges = session_rows(committed_length, slots, "cuda")
+
+    for start, end in ((8, 40), (8, 24)):
+        cut = HistoryCut(((start, end),))
+        cut_retained_kv(rows, fused_cache, record, cut, shifter)
+
+        kept_length = committed_length - (end - start)
+        move_retained_kv(
+            eager_cache,
+            slots[end:committed_length],
+            slots[start:kept_length],
+            torch.full((committed_length - end,), end - start, device="cuda"),
+            shifter,
+        )
+        assert fused_launches == [2] * expected_launch_count(cut, committed_length)
+        fused_launches.clear()
+        assert record.kv_committed_len == kept_length
+        assert_same_kv(fused_cache, snapshot(eager_cache))
+        committed_length = kept_length
+
+    assert freed_ranges == [(168, 204), (152, 168)]
 
 
 @pytest.mark.accelerator
@@ -917,12 +959,12 @@ def test_target_and_draft_both_take_the_fused_cut_and_match_the_eager_cut(
     assert_same_kv(fused_draft, snapshot(eager_draft))
 
 
-class NeoxSessionAdapter(ARSessionAdapter):
-    def __init__(self, cos_sin_cache: torch.Tensor) -> None:
-        self.cos_sin_cache = cos_sin_cache
+@dataclass
+class HistoryCutAdapter(ARSessionAdapter):
+    shifter: KeyPositionShifter
 
     def key_position_shifter(self) -> KeyPositionShifter:
-        return NeoxKeyPositionShifter(self.cos_sin_cache)
+        return self.shifter
 
 
 def tokenized(request_id: str, input_ids: list[int]) -> TokenizedGenerateReqInput:
@@ -960,22 +1002,38 @@ def native_session_state(
 
 
 @pytest.mark.parametrize(
-    ("cache_protected_len", "kv_committed_len", "short_rope_pool", "error"),
+    (
+        "cache_protected_len",
+        "kv_committed_len",
+        "short_rope_pool",
+        "rotary_dim",
+        "error",
+    ),
     [
-        (8, 36, None, AssertionError),
-        (0, 12, None, AssertionError),
-        (0, 36, "target", ValueError),
-        (0, 36, "draft", ValueError),
+        (8, 36, None, None, AssertionError),
+        (0, 12, None, None, AssertionError),
+        (0, 36, "target", None, ValueError),
+        (0, 36, "draft", None, ValueError),
+        (0, 36, None, 15, ValueError),
+        (0, 36, None, 48, ValueError),
     ],
-    ids=["protected-prefix", "past-committed-kv", "target-rope", "draft-rope"],
+    ids=[
+        "protected-prefix",
+        "past-committed-kv",
+        "target-rope",
+        "draft-rope",
+        "odd-rotary-dim",
+        "oversized-rotary-dim",
+    ],
 )
 def test_bridge_refuses_a_cut_before_editing_the_ids_kv_or_spans(
     cache_protected_len: int,
     kv_committed_len: int,
     short_rope_pool: Literal["target", "draft"] | None,
+    rotary_dim: int | None,
     error: type[Exception],
 ) -> None:
-    """A cut that reaches the tree-owned prefix, passes the committed KV, or shifts past a RoPE cache is refused with the native ids, both pools, the row and the spans as they were."""
+    """Invalid cut bounds or RoPE dimensions must leave the native ids, both pools, the row and the spans untouched."""
     native_session = Session(0, SESSION_ID, streaming=True)
     first = native_session.create_req(
         tokenized("unit-0", list(range(100, 140))), None, 1000
@@ -998,6 +1056,12 @@ def test_bridge_refuses_a_cut_before_editing_the_ids_kv_or_spans(
     )
     full_cos_sin_cache = neox_cos_sin_cache(32, "cpu")
     short_cos_sin_cache = full_cos_sin_cache[: cut.length]
+    if rotary_dim is not None:
+        target_cos_sin_cache = torch.zeros(cut.length + 1, rotary_dim)
+    elif short_rope_pool == "target":
+        target_cos_sin_cache = short_cos_sin_cache
+    else:
+        target_cos_sin_cache = full_cos_sin_cache
     slots = shuffled_slots(target_cache, kv_committed_len + ROW_SLACK_TOKENS)
     rows, record, freed_ranges = session_rows(
         kv_committed_len, slots, "cpu", cache_protected_len=cache_protected_len
@@ -1012,8 +1076,8 @@ def test_bridge_refuses_a_cut_before_editing_the_ids_kv_or_spans(
     scheduler.token_to_kv_pool_allocator.get_kvcache.return_value = target_cache
     bridge = ARSessionBridge(
         scheduler,
-        NeoxSessionAdapter(
-            short_cos_sin_cache if short_rope_pool == "target" else full_cos_sin_cache
+        HistoryCutAdapter(
+            NeoxKeyPositionShifter(target_cos_sin_cache, rotary_dim=rotary_dim)
         ),
         draft_kv=DraftSessionKV(
             cache=draft_cache,
@@ -1053,21 +1117,14 @@ def test_bridge_refuses_a_cut_before_editing_the_ids_kv_or_spans(
     assert bridge_session.embedding_spans == embedding_spans
 
 
-def pool_without_tensors(layer_num: int) -> SimpleNamespace:
-    return SimpleNamespace(
-        size=16,
-        page_size=1,
-        start_layer=0,
-        layer_num=layer_num,
-        get_key_buffer=lambda layer_id: None,
-        get_value_buffer=lambda layer_id: None,
-    )
-
-
-@pytest.mark.parametrize(
-    "kv_cache",
-    [
-        make_kv_cache(
+@pytest.mark.parametrize("pool_kind", ["cpu", "no-op", "zero-layers", "no-tensors"])
+@pytest.mark.parametrize("use_draft", [False, True], ids=["target", "draft"])
+def test_history_cut_warmup_declines_a_pool_the_kernel_cannot_serve(
+    pool_kind: Literal["cpu", "no-op", "zero-layers", "no-tensors"], use_draft: bool
+) -> None:
+    """Startup warmup on a pool with no CUDA KV tensors leaves the cut eager instead of failing the stage."""
+    if pool_kind == "cpu":
+        kv_cache = make_kv_cache(
             torch.bfloat16,
             "cpu",
             num_layers=2,
@@ -1075,8 +1132,9 @@ def pool_without_tensors(layer_num: int) -> SimpleNamespace:
             head_dim=32,
             size=64,
             seed=0,
-        ),
-        NoOpMHATokenToKVPool(
+        )
+    elif pool_kind == "no-op":
+        kv_cache = NoOpMHATokenToKVPool(
             size=16,
             page_size=1,
             dtype=torch.bfloat16,
@@ -1085,23 +1143,22 @@ def pool_without_tensors(layer_num: int) -> SimpleNamespace:
             layer_num=1,
             device="cpu",
             enable_memory_saver=False,
-        ),
-        pool_without_tensors(0),
-        pool_without_tensors(2),
-    ],
-    ids=["cpu", "no-op", "zero-layers", "no-tensors"],
-)
-@pytest.mark.parametrize("use_draft", [False, True], ids=["target", "draft"])
-def test_history_cut_warmup_declines_a_pool_the_kernel_cannot_serve(
-    kv_cache: LayerKVCache, use_draft: bool
-) -> None:
-    """Startup warmup on a pool with no CUDA KV tensors leaves the cut eager instead of failing the stage."""
+        )
+    else:
+        kv_cache = SimpleNamespace(
+            size=16,
+            page_size=1,
+            start_layer=0,
+            layer_num=0 if pool_kind == "zero-layers" else 2,
+            get_key_buffer=lambda layer_id: None,
+            get_value_buffer=lambda layer_id: None,
+        )
     scheduler = Mock()
     scheduler.token_to_kv_pool_allocator.get_kvcache.return_value = kv_cache
     cos_sin_cache = neox_cos_sin_cache(32, "cpu")
     bridge = ARSessionBridge(
         scheduler,
-        NeoxSessionAdapter(cos_sin_cache),
+        HistoryCutAdapter(NeoxKeyPositionShifter(cos_sin_cache)),
         draft_kv=(
             DraftSessionKV(cache=kv_cache, cos_sin_cache=cos_sin_cache)
             if use_draft
@@ -1112,50 +1169,77 @@ def test_history_cut_warmup_declines_a_pool_the_kernel_cannot_serve(
     assert bridge.warmup_history_cut() is False
 
 
-@pytest.mark.parametrize("sliding_window_mode", ["basic", "off"])
-def test_thinker_runtime_warms_the_history_cut_only_with_the_window_on(
-    sliding_window_mode: Literal["basic", "off"], monkeypatch: pytest.MonkeyPatch
+def make_warmup_bridge(
+    device: str, *, neox_target: bool, use_draft: bool
+) -> ARSessionBridge:
+    def make_pool(num_layers: int) -> MHATokenToKVPool:
+        return make_kv_cache(
+            torch.bfloat16,
+            device,
+            num_layers=num_layers,
+            num_heads=2,
+            head_dim=32,
+            size=64,
+            seed=0,
+        )
+
+    scheduler = Mock()
+    scheduler.token_to_kv_pool_allocator.get_kvcache.return_value = make_pool(2)
+    shifter = NeoxKeyPositionShifter(neox_cos_sin_cache(16, device), rotary_dim=16)
+    return ARSessionBridge(
+        scheduler,
+        HistoryCutAdapter(shifter if neox_target else plain_shift(shifter)),
+        draft_kv=(
+            DraftSessionKV(
+                cache=make_pool(1), cos_sin_cache=neox_cos_sin_cache(32, device)
+            )
+            if use_draft
+            else None
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("neox_target", "use_draft", "expected_layer_counts", "expected_result"),
+    [
+        (False, False, [], False),
+        (False, True, [1], True),
+        (True, True, [2, 1], False),
+    ],
+    ids=["no-neox", "draft-only", "target-declined"],
+)
+def test_bridge_warms_every_neox_pool_even_if_the_target_stays_eager(
+    neox_target: bool,
+    use_draft: bool,
+    expected_layer_counts: list[int],
+    expected_result: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The thinker compiles the fused cut at startup when its window can cut, and a CPU pool makes that warmup a no-op instead of an error."""
-    kv_cache = make_kv_cache(
-        torch.bfloat16, "cpu", num_layers=2, num_heads=2, head_dim=32, size=64, seed=0
-    )
-    allocator = Mock()
-    allocator.get_kvcache.return_value = kv_cache
-    bridge_scheduler = Mock()
-    bridge_scheduler.token_to_kv_pool_allocator = allocator
-    bridge = ARSessionBridge(
-        bridge_scheduler, NeoxSessionAdapter(neox_cos_sin_cache(32, "cpu"))
-    )
-    warmup_results: list[bool] = []
-    warmup_history_cut = bridge.warmup_history_cut
+    """A custom target shifter or a declined target warmup must not skip the draft."""
+    bridge = make_warmup_bridge("cpu", neox_target=neox_target, use_draft=use_draft)
+    warmup = Mock(side_effect=[False, True] if neox_target else [True])
+    monkeypatch.setattr(ar_session, "warmup_neox_kv_cut_kernel", warmup)
 
-    def recording_warmup() -> bool:
-        warmup_results.append(warmup_history_cut())
-        return warmup_results[-1]
+    assert bridge.warmup_history_cut() is expected_result
+    assert [
+        call.args[0].layer_num for call in warmup.call_args_list
+    ] == expected_layer_counts
 
-    bridge.warmup_history_cut = recording_warmup
-    scheduler = SimpleNamespace(session_bridge=bridge)
-    runner = Mock()
-    monkeypatch.setattr(
-        SGLangGenerationEngineBuilder,
-        "build_runtime",
-        lambda self, **runtime_inputs: (scheduler, runner),
-    )
-    builder = MiniCPMOThinkerEngineBuilder(
-        window=MiniCPMODuplexWindow(sliding_window_mode=sliding_window_mode)
-    )
 
-    built = builder.build_runtime(
-        model_worker=Mock(),
-        model=Mock(),
-        output_proc=Mock(),
-        tree_cache=Mock(),
-        req_to_token_pool=Mock(),
-        token_to_kv_pool_allocator=allocator,
-        server_args=Mock(),
-        model_config=Mock(),
-    )
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize(
+    ("neox_target", "use_draft", "expected_layer_counts"),
+    [(True, False, [2]), (True, True, [2, 1]), (False, True, [1])],
+    ids=["target", "target-and-draft", "draft-only"],
+)
+def test_bridge_warms_the_cuda_history_cut_kernels(
+    neox_target: bool,
+    use_draft: bool,
+    expected_layer_counts: list[int],
+    fused_launches: list[int],
+) -> None:
+    bridge = make_warmup_bridge("cuda", neox_target=neox_target, use_draft=use_draft)
 
-    assert built == (scheduler, runner)
-    assert warmup_results == ([False] if sliding_window_mode == "basic" else [])
+    assert bridge.warmup_history_cut() is True
+    assert fused_launches == expected_layer_counts
