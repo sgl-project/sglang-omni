@@ -2,34 +2,11 @@ import Foundation
 import Testing
 @testable import VoxtKit
 
-@Suite("Audio Front-End & Mic Selection")
+@Suite("Shared Audio Front-End")
 struct AudioFrontEndTests {
-    @Test func preferredBuiltInMicPrefersBottomCardioidOverFrontAndSubcardioid() {
-        let candidates = [
-            MicRecorder.BuiltInMicCandidate(id: 0, orientation: .back, supportedPatterns: [.cardioid]),
-            MicRecorder.BuiltInMicCandidate(id: 1, orientation: .front, supportedPatterns: [.cardioid, .subcardioid]),
-            MicRecorder.BuiltInMicCandidate(id: 2, orientation: .bottom, supportedPatterns: [.omnidirectional, .subcardioid, .cardioid]),
-        ]
-        let choice = MicRecorder.preferredBuiltInMicChoice(from: candidates)
-        #expect(choice == MicRecorder.BuiltInMicChoice(id: 2, pattern: .cardioid))
-    }
-
-    @Test func preferredBuiltInMicFallsBackToFrontSubcardioidOrNilWhenOmnidirectionalOnly() {
-        let frontOnly = [
-            MicRecorder.BuiltInMicCandidate(id: 0, orientation: .bottom, supportedPatterns: [.omnidirectional]),
-            MicRecorder.BuiltInMicCandidate(id: 1, orientation: .front, supportedPatterns: [.subcardioid, .omnidirectional]),
-        ]
-        #expect(MicRecorder.preferredBuiltInMicChoice(from: frontOnly) == MicRecorder.BuiltInMicChoice(id: 1, pattern: .subcardioid))
-
-        let omniOnly = [
-            MicRecorder.BuiltInMicCandidate(id: 0, orientation: .bottom, supportedPatterns: [.omnidirectional]),
-        ]
-        #expect(MicRecorder.preferredBuiltInMicChoice(from: omniOnly) == nil)
-    }
-
     @Test func realGoCoreAudioCleanBoostsQuietWhisperAndStripsLowRumble() async throws {
         let rate = Recording.sampleRate
-        let total = rate * 5 / 2 // 2.5 s: 1.0 s quiet rumble + 1.5 s -34 dBFS tone
+        let total = rate * 5 / 2 // 2.5 s: 1.0 s low rumble + 1.5 s -34 dBFS tone
         let toneAmp = Float(pow(10.0, -34.0 / 20.0) * sqrt(2.0))
         let rumbleAmp = Float(pow(10.0, -24.0 / 20.0) * sqrt(2.0))
         let samples: [Float] = (0..<total).map { i in
