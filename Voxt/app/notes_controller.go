@@ -43,6 +43,7 @@ type notesViewCacheKey struct {
 	editing       notesShortcutStateInput
 	usedBy        string
 	edit          notesEditViewState
+	readingFont   string
 }
 
 func (a *app) loadNotes() {
@@ -94,16 +95,17 @@ func (a *app) notesPageModel(now time.Time) notesViewState {
 		Edited: local.keys.edited, Text: local.keys.text, RecordDenied: local.keys.recordDenied, Unknown: local.keys.unknown,
 	}
 	problems := uitext.HotkeyProblemsFor(i18n.CurrentTranslator(), a.prefs.Features, hotkey.Note)[0]
+	font := settings.ResolveFont(a.prefs.Appearance.Font)
 	key := notesViewCacheKey{
 		seq: a.nv.seq, locale: i18n.Locale(), loading: a.nv.loading, problems: strings.Join(problems, "\x00"),
 		minute: now.Unix() / 60, location: now.Location().String(), zoneOffset: zoneOffset,
 		keys: current, helperRecords: a.helperRecordsKeys(), editing: editing, usedBy: strings.Join(usedBy, "\x00"),
-		edit: notesEditViewState{ID: local.editID, Draft: local.draft, Saving: local.saving},
+		edit: notesEditViewState{ID: local.editID, Draft: local.draft, Saving: local.saving}, readingFont: font,
 	}
 	if key != a.nv.viewKey {
 		a.nv.view = buildNotesViewState(i18n.CurrentTranslator(), notesViewStateInput{
 			Notes: a.nv.list, Read: a.nv.read, Loading: a.nv.loading, Error: a.nv.err,
-			Features: a.prefs.Features, Now: now, HelperRecords: key.helperRecords, UsedBy: usedBy, Editing: editing, Edit: key.edit,
+			Features: a.prefs.Features, ReadingFont: font, Now: now, HelperRecords: key.helperRecords, UsedBy: usedBy, Editing: editing, Edit: key.edit,
 		})
 		a.nv.viewKey = key
 	}
