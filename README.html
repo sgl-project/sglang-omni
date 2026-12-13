@@ -62,7 +62,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.2.0" />
-    <meta name="docbuild:last-update" content="Dec 12, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 13, 2026"/>
   
     
     <script src="_static/searchtools.js"></script>
@@ -673,6 +673,9 @@ pip<span class="w"> </span>install<span class="w"> </span>-r<span class="w"> </s
 <span class="nv">PORT</span><span class="o">=</span><span class="m">8080</span><span class="w"> </span>make<span class="w"> </span>serve
 </pre></div>
 </div>
+<ul class="simple">
+<li><p>Preview on GitHub: the Docs Preview workflow deploys each Docs Check build of a qualifying PR to <code class="docutils literal notranslate"><span class="pre">https://sgl-project.github.io/sglang-omni/pr-preview/pr-&lt;number&gt;/</span></code> and posts a comment on the PR with the link and, for every page whose rendered text changed, a side-by-side diff against the base under <code class="docutils literal notranslate"><span class="pre">_diff/</span></code>. A PR qualifies when it carries <code class="docutils literal notranslate"><span class="pre">documentation</span></code> (the labeler adds it to docs-only PRs) and its author is a repository owner, member or collaborator, when it carries an authorized <code class="docutils literal notranslate"><span class="pre">ci-approved</span></code> label, or when a maintainer runs <code class="docutils literal notranslate"><span class="pre">/preview-docs</span></code>. A PR that leaves <code class="docutils literal notranslate"><span class="pre">docs/</span></code> unchanged builds no preview. The preview is refreshed on every push and removed when the PR closes or stops qualifying.</p></li>
+</ul>
 </section>
 </section>
 <section id="style">
@@ -769,7 +772,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 12, 2026.
+  Last updated on Dec 13, 2026.
   <br/>
 </p>
   </div>
