@@ -11,6 +11,7 @@ import pytest
 import torch
 from torch import nn
 
+from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.models.dots_tts.flow_head import DotsFlowStep
 from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
 
@@ -142,15 +143,32 @@ def test_dots_prefill_batches_request_embeddings_in_scheduler_order() -> None:
     requests = [request("a", 11.0), request("b", 22.0)]
     runner.request_data = {"a": requests[0].data}
     forward_batch = SimpleNamespace(
-        input_ids=torch.tensor([1, 2, 3, 1, 2, 3]), input_embeds=None
+        input_ids=torch.tensor([1, 2, 3, 3, 1, 2, 3]),
+        input_embeds=None,
+        replace_embeds=None,
+        mm_inputs=None,
     )
 
-    runner.before_prefill(forward_batch, object(), requests)
+    runner.retain_prefill_input_embeds = True
 
-    assert forward_batch.input_embeds.shape == (7, 4)
-    torch.testing.assert_close(forward_batch.input_embeds[1], torch.full((4,), 11.0))
-    torch.testing.assert_close(forward_batch.input_embeds[3], torch.full((4,), 33.0))
-    torch.testing.assert_close(forward_batch.input_embeds[5], torch.full((4,), 22.0))
+    def forward(batch: SimpleNamespace) -> SimpleNamespace:
+        assert batch.input_embeds is None
+        assert batch.mm_inputs is None
+        assert get_omni_prefill_inputs(batch) is not None
+        return SimpleNamespace()
+
+    runner.tp_worker = SimpleNamespace(forward_batch_generation=forward)
+    runner.prepare_and_forward(
+        forward_batch, SimpleNamespace(is_prefill_only=True), requests, is_prefill=True
+    )
+
+    assert get_omni_prefill_inputs(forward_batch) is None
+    embeddings = runner.retained_prefill_input_embeds
+    assert embeddings is not None
+    assert embeddings.shape == (7, 4)
+    torch.testing.assert_close(embeddings[1], torch.full((4,), 11.0))
+    torch.testing.assert_close(embeddings[3], torch.full((4,), 33.0))
+    torch.testing.assert_close(embeddings[5], torch.full((4,), 22.0))
     assert suspended == [old_flow_state]
     torch.testing.assert_close(restored_rng[0], torch.tensor([7], dtype=torch.uint8))
     assert restored_rng[1] == 42
