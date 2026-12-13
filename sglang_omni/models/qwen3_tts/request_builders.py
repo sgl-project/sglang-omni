@@ -2120,9 +2120,8 @@ class Qwen3TTSStreamCodeBatching:
     """How the engine sends a request's code rows to a vocoder in another process.
 
     Rows go one by one until the vocoder's first chunk and its ramp are covered,
-    then in batches of ``every_frames`` (the vocoder's steady stride), plus the rest
-    when the request finishes. Each send crosses processes, so a row per frame per
-    request kept a relay thread on each side busy and the vocoder's ingest starved.
+    then in batches of ``every_frames`` (the vocoder's steady stride), and the rest
+    when the request finishes. Every send crosses processes through the relay.
     """
 
     every_frames: int
@@ -2136,8 +2135,10 @@ class Qwen3TTSStreamCodeBatching:
             steady_chunk_frames=self.max_first_chunk_frames,
             default_frames=self.first_chunk_frames,
         )
-        # note: 0 asks for the steady stride from the start, and a suppressed bootstrap frame widens the first chunk by one.
-        return (first or self.max_first_chunk_frames) + int(bootstrap) + self.ramp_frames
+        # note (Eric Li): 0 asks for the steady stride from the start, and the vocoder widens a first chunk by the bootstrap frame it suppresses.
+        return (
+            (first or self.max_first_chunk_frames) + int(bootstrap) + self.ramp_frames
+        )
 
 
 def make_qwen3_tts_scheduler_adapters(
@@ -2219,7 +2220,7 @@ def make_qwen3_tts_scheduler_adapters(
         else:
             pass
         codes = torch.cat(held, dim=0)
-        # note: the step's event was recorded before this cat, so the batch needs its own.
+        # note (Eric Li): the step's event was recorded before this cat, so the batch needs its own.
         if has_device_streams(codes.device):
             data.codes_ready_event = torch.get_device_module(codes.device).Event()
             data.codes_ready_event.record()

@@ -128,7 +128,7 @@ sgl-omni serve \
   --vocoder.gpu_memory_fraction 0.12
 ```
 
-`--vocoder.process vocoder` composes with it (lower `tts_engine` to 0.72 and give the vocoder 0.15). Six SeedTTS samples at a fixed seed produced identical PCM in both layouts; the extra process costs its CUDA context plus the frontend weights.
+`--vocoder.process vocoder` composes with it (lower `tts_engine` to 0.72 and give the vocoder 0.15). Six SeedTTS samples at a fixed seed produced identical PCM in both layouts; the extra process costs its CUDA context plus the frontend weights. With the vocoder in its own process, as in the MPS data-parallel profiles, the engine sends a stream's code rows one by one through the vocoder's first chunk and ramp, then in batches of the vocoder's `stream_followup_stride`, because every send crosses processes.
 
 ## Codec decoding defaults
 
