@@ -88,12 +88,16 @@ def load_module(module: torch.nn.Module, path: Path) -> None:
 
 def load_latent_statistics(path: Path) -> tuple[torch.Tensor, torch.Tensor]:
     """Load latent mean and variance tensors while keeping torch.load weights_only."""
-    numpy_core = getattr(np, "_core", None)  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    numpy_core = getattr(
+        np, "_core", None
+    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
     if numpy_core is None:
         numpy_core = np.core
     else:
         pass
-    reconstruct = numpy_core.multiarray._reconstruct  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+    reconstruct = (
+        numpy_core.multiarray._reconstruct
+    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
     with torch.serialization.safe_globals(
         [
             np.ndarray,
