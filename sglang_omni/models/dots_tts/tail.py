@@ -794,7 +794,9 @@ class DotsTtsAcousticTail:
         self, slot: int, prompt_latents: torch.Tensor
     ) -> torch.Tensor:
         encoder = self.encoder
-        value = encoder.in_proj(encoder._downsample(prompt_latents))  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        value = encoder.in_proj(
+            encoder._downsample(prompt_latents)
+        )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         tokens = int(value.size(1))
         if tokens > int(self.encoder_k.size(3)):
             raise ValueError(
@@ -832,7 +834,9 @@ class DotsTtsAcousticTail:
             prompt_latents.transpose(1, 2)[0, :, -left_padding:]
         )
         self.encoder_seq_len[slot] = tokens
-        return encoder._project_embeddings(value)[0]  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        return encoder._project_embeddings(value)[
+            0
+        ]  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
     @torch.no_grad()
     def seed_fm_history(
