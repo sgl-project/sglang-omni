@@ -130,6 +130,9 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 		for {
 			chunk, closed, err := r.pcm.next(r.ctx, off)
 			if err != nil {
+				if r.ctx.Err() == nil {
+					sendErr <- err
+				}
 				return
 			}
 			if len(chunk) > 0 {
@@ -374,6 +377,17 @@ func (r *run) stopStreamReader(stream asr.Stream) bool {
 		r.streamReaderDone, r.streamReaderStop, r.stream = nil, nil, nil
 		return false
 	}
+}
+
+// salvage is the text a stream whose Final failed had (asr.Salvager:
+// its pieces or its preview), else the preview the snapshot shows.
+func (r *run) salvage(st asr.Stream) string {
+	if sv, ok := st.(asr.Salvager); ok {
+		if text := strings.TrimSpace(sv.Salvage()); text != "" {
+			return text
+		}
+	}
+	return strings.TrimSpace(r.m.snapshot(r).Partial)
 }
 
 // vadParams are the local voice activity detection's parameters, and
