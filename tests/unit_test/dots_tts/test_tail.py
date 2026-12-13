@@ -363,7 +363,7 @@ def test_cpu_tail_skips_graph_padding_slot() -> None:
     acoustic_tail = build_tail(
         TailModel().eval(), slots=6, patch_capacity=35, optimize=True
     )
-    assert acoustic_tail.scratch_slot_id is None
+    assert acoustic_tail.padding_slot_id is None
     assert acoustic_tail.dit_k.size(2) == acoustic_tail.encoder_k.size(1) == 6
 
 
@@ -384,7 +384,7 @@ def test_cuda_tail_reserves_padding_only_for_batch_gaps(
         patch_capacity=17,
         optimize=True,
     )
-    assert acoustic_tail.scratch_slot_id == (slots if state_slots > slots else None)
+    assert acoustic_tail.padding_slot_id == (slots if state_slots > slots else None)
     assert acoustic_tail.dit_k.size(2) == acoustic_tail.encoder_k.size(1) == state_slots
     for rows in (slots - 1, slots):
         latent = torch.randn(rows, PATCH_SIZE, LATENT_DIM, device=device)
@@ -605,7 +605,7 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
         optimize=True,
     )
 
-    assert eager.scratch_slot_id is None
+    assert eager.padding_slot_id is None
     assert eager.dit_k.size(2) == 8 * eager.spec.branch_count
     assert eager.encoder_k.size(1) == 8
     assert graph.has_captured_graphs
@@ -945,7 +945,7 @@ def reference_cached_attention(
     value_pool: torch.Tensor,
     cache_rows: CacheRows,
 ) -> torch.Tensor:
-    previous = cache_rows.previous_rows
+    previous = cache_rows.commit_tokens
     result = torch.zeros_like(query)
     for i, (slot, start, live) in enumerate(
         zip(
@@ -1113,7 +1113,7 @@ def test_triton_skips_allocated_scratch_and_masked_slots(
         ),
         torch.tensor([True, True, True, False, False, True, True, True], device=device),
         real_slots=5,
-        previous_rows=previous,
+        commit_tokens=previous,
     )
     expected = reference_cached_attention(q, k, v, expected_keys, expected_values, rows)
     actual = cached_block_attention(q, k, v, keys, values, rows)
@@ -1144,7 +1144,7 @@ def test_cached_cfg_replay_keeps_padding_state_untouched_past_128_patches(
         patch_capacity=135,
         optimize=True,
     )
-    assert acoustic.use_cached_attention and acoustic.scratch_slot_id == capacity
+    assert acoustic.use_cached_attention and acoustic.padding_slot_id == capacity
     buckets = tuple(1 << i for i in range(capacity.bit_length()))
     assert acoustic.spec.capture_batch_buckets == buckets
     assert set(acoustic.dit_graphs) == set(acoustic.encoder_graphs) == set(buckets)

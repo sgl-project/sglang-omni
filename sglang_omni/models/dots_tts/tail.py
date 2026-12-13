@@ -26,6 +26,7 @@ from sglang_omni.models.dots_tts.tail_attention import (
     store_live_state,
     supports_cached_attention,
 )
+from sglang_omni.platforms import current_platform
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +45,6 @@ def contiguous_slot_start(slots: list[int]) -> int | None:
 
 def attention_context(device: torch.device) -> AbstractContextManager[None]:
     """Use the NPU default without changing other backend policies."""
-    from sglang_omni.platforms import current_platform
-
     if current_platform.is_npu() and device.type == current_platform.device_type:
         return nullcontext()
     else:
@@ -56,6 +55,11 @@ def rotary_forward(module: nn.Module, positions: torch.Tensor) -> torch.Tensor:
     """Preserve float32 rotary positions under accelerator autocast."""
     with torch.autocast(device_type=positions.device.type, enabled=False):
         return type(module).forward(module, positions)
+
+
+def rotate_half(tensor: torch.Tensor) -> torch.Tensor:
+    first_half, second_half = tensor.chunk(2, dim=-1)
+    return torch.cat((-second_half, first_half), dim=-1)
 
 
 def project_attention(
@@ -80,8 +84,6 @@ def project_attention(
     query = attn.q_norm(query)
     key = attn.k_norm(key)
     if rotary_cos is not None:
-        from dots_tts.modules.backbone.layers import rotate_half
-
         cos, sin = rotary_cos, rotary_sin
         if cos.ndim == 2:
             cos, sin = cos[None, None], sin[None, None]
@@ -505,6 +507,20 @@ def rotary_cos_sin(
 class DotsTtsAcousticTail:
     """Slot-pooled DiT and patch encoder for one running batch."""
 
+    encoder_conv_tail: torch.Tensor
+    window: torch.Tensor
+    all_mods: torch.Tensor
+    dit_mask: torch.Tensor
+    encoder_mask: torch.Tensor
+    dit_k: torch.Tensor
+    dit_v: torch.Tensor
+    encoder_k: torch.Tensor
+    encoder_v: torch.Tensor
+    dit_scratch_k: torch.Tensor
+    dit_scratch_v: torch.Tensor
+    encoder_scratch_k: torch.Tensor
+    encoder_scratch_v: torch.Tensor
+
     def __init__(
         self,
         *,
@@ -533,7 +549,7 @@ class DotsTtsAcousticTail:
         )
         capture_graphs = optimize and device.type == "cuda" and bool(context_buckets)
         batch_buckets = spec.capture_batch_buckets
-        self.scratch_slot_id = (
+        self.padding_slot_id = (
             spec.num_slots
             if capture_graphs and len(batch_buckets) < spec.num_slots
             else None
@@ -622,7 +638,7 @@ class DotsTtsAcousticTail:
             encoder_conv_padding=int(self.encoder.ds_proj.left_padding),
             mods_width=int(mods_width),
             dtype=self.dtype,
-            has_padding_slot=self.scratch_slot_id is not None,
+            has_padding_slot=self.padding_slot_id is not None,
             use_cached_attention=self.use_cached_attention,
         )
 
@@ -778,9 +794,7 @@ class DotsTtsAcousticTail:
         self, slot: int, prompt_latents: torch.Tensor
     ) -> torch.Tensor:
         encoder = self.encoder
-        value = encoder.in_proj(
-            encoder._downsample(prompt_latents)
-        )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        value = encoder.in_proj(encoder._downsample(prompt_latents))  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         tokens = int(value.size(1))
         if tokens > int(self.encoder_k.size(3)):
             raise ValueError(
@@ -818,9 +832,7 @@ class DotsTtsAcousticTail:
             prompt_latents.transpose(1, 2)[0, :, -left_padding:]
         )
         self.encoder_seq_len[slot] = tokens
-        return encoder._project_embeddings(value)[
-            0
-        ]  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        return encoder._project_embeddings(value)[0]  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
     @torch.no_grad()
     def seed_fm_history(
@@ -1092,7 +1104,7 @@ class DotsTtsAcousticTail:
                     pass
         projected = self.expand_solver_branches(self.latent_proj(latent).to(self.dtype))
         window = torch.cat((hidden, projected), dim=1)
-        if cache_rows is not None and self.scratch_slot_id is not None:
+        if cache_rows is not None and self.padding_slot_id is not None:
             store_live_state(self.window, window, cache_rows)
         else:
             self.window[active] = window
@@ -1264,7 +1276,7 @@ class DotsTtsAcousticTail:
             ].permute(0, 1, 3, 2, 4)
         else:
             pass
-        if cache_rows is not None and self.scratch_slot_id is not None:
+        if cache_rows is not None and self.padding_slot_id is not None:
             store_live_state(self.encoder_conv_tail, conv_tail, cache_rows)
         elif start_slot is None:
             self.encoder_conv_tail[slot_index] = conv_tail
@@ -1278,9 +1290,9 @@ class DotsTtsAcousticTail:
         if graph is None or graph.output.size(0) == len(slots):
             return slots, starts
         else:
-            assert self.scratch_slot_id is not None
+            assert self.padding_slot_id is not None
             padding = graph.output.size(0) - len(slots)
-            return slots + [self.scratch_slot_id] * padding, starts + [0] * padding
+            return slots + [self.padding_slot_id] * padding, starts + [0] * padding
 
     def select_graph(
         self,
@@ -1291,7 +1303,7 @@ class DotsTtsAcousticTail:
         start_slot: int | None,
     ) -> CapturedTailGraph | None:
         if self.use_cached_attention:
-            limit = self.spec.num_slots if self.scratch_slot_id is not None else rows
+            limit = self.spec.num_slots if self.padding_slot_id is not None else rows
             for batch in self.spec.capture_batch_buckets:
                 if rows <= batch <= limit and batch in graphs:
                     return graphs[batch]
@@ -1303,7 +1315,7 @@ class DotsTtsAcousticTail:
         else:
             pass
         direct = rows == self.spec.num_slots and start_slot == 0
-        max_rows = self.spec.num_slots if self.scratch_slot_id is not None else rows
+        max_rows = self.spec.num_slots if self.padding_slot_id is not None else rows
         bucket = min(
             (
                 key
