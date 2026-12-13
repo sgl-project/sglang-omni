@@ -1,14 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import base64
+import binascii
+import io
 import logging
 import math
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 
 import numpy as np
+from PIL import Image
 
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.speech_video_common.timeline import (
@@ -72,6 +77,80 @@ class RendererState:
     """What a model's renderer carries from one chunk of a Session to its next; only that renderer reads it."""
 
 
+# Note (Junnan Li): A Session's state until its preparation is done; a chunk taken from it renders from the prepared state.
+PREPARING = RendererState()
+AVATAR_IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG"}
+# Note (Junnan Li): A node scales the picture down to its frame, so the limits only have to hold a phone camera's photo.
+MAX_AVATAR_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_AVATAR_IMAGE_PIXELS = 50_000_000
+
+
+@dataclass(frozen=True, kw_only=True)
+class SessionSettings:
+    """What a Session's request sets for its renderer; a setting it leaves out is None, and the renderer uses its own default."""
+
+    image: bytes | None = None
+    prompt: str | None = None
+    seed: int | None = None
+
+    @classmethod
+    def from_request(cls, request: OmniRequest) -> SessionSettings:
+        """The settings in the request's avatar, whose image is {"media_type", "data"} with data as bytes or base64 text and must decode as the PNG or JPEG it names, within the limits."""
+        avatar = request.params.get("avatar", {})
+        if not isinstance(avatar, dict):
+            raise ValueError("avatar must be an object")
+        else:
+            image = avatar.get("image")
+            prompt = avatar.get("prompt")
+            seed = avatar.get("seed")
+        if image is None:
+            pass
+        elif not isinstance(image, dict) or set(image) != {"media_type", "data"}:
+            raise ValueError("avatar.image must be an object of media_type and data")
+        else:
+            media_type, data = image["media_type"], image["data"]
+            if isinstance(data, str):
+                if len(data) > (MAX_AVATAR_IMAGE_BYTES + 2) // 3 * 4:
+                    raise ValueError("avatar image exceeds byte limit")
+                else:
+                    pass
+                try:
+                    data = base64.b64decode(data, validate=True)
+                except (ValueError, binascii.Error) as exc:
+                    raise ValueError("invalid base64 avatar image") from exc
+            elif isinstance(data, bytes):
+                pass
+            else:
+                raise ValueError("avatar.image.data must be bytes or base64 text")
+            if media_type not in AVATAR_IMAGE_FORMATS:
+                raise ValueError(
+                    "avatar image media_type must be image/png or image/jpeg"
+                )
+            elif len(data) > MAX_AVATAR_IMAGE_BYTES:
+                raise ValueError("avatar image exceeds byte limit")
+            else:
+                pass
+            try:
+                with Image.open(
+                    io.BytesIO(data), formats=(AVATAR_IMAGE_FORMATS[media_type],)
+                ) as picture:
+                    if picture.width * picture.height > MAX_AVATAR_IMAGE_PIXELS:
+                        raise ValueError("avatar image exceeds pixel limit")
+                    else:
+                        picture.load()
+            except (OSError, Image.DecompressionBombError) as exc:
+                raise ValueError(
+                    f"avatar image is not the {media_type} it names"
+                ) from exc
+            image = data
+        if prompt is not None and not isinstance(prompt, str):
+            raise ValueError("avatar.prompt must be text")
+        elif seed is not None and (type(seed) is not int or seed < 0):
+            raise ValueError("avatar.seed must be an integer of at least 0")
+        else:
+            return cls(image=image, prompt=prompt, seed=seed)
+
+
 class ChunkRenderer:
     """One model's renderer behind the speech video session."""
 
@@ -81,6 +160,12 @@ class ChunkRenderer:
     def create_state(self) -> RendererState:
         """The state a Session's first chunk renders from."""
         raise NotImplementedError
+
+    def prepare_state(self, settings: SessionSettings) -> Future[RendererState]:
+        """The state a Session's first chunk renders from, for its settings; a renderer that prepares it on its device completes the Future there, and the Session's chunks wait for it, its open does not."""
+        prepared: Future[RendererState] = Future()
+        prepared.set_result(self.create_state())
+        return prepared
 
     def render(
         self, state: RendererState, speech: np.ndarray
@@ -94,6 +179,7 @@ class SpeechSession:
     replies: ReplyTrack
     # note (ratish): The renderer's state after the Session's last chunk; the session stores it and only the renderer reads it.
     state: RendererState
+    prepared: Future[RendererState]
     emit: ChunkEmitter | None = None
     fail: Callable[[BaseException], None] | None = None
     # Note (Junnan Li): Nothing else of the Session is published while a chunk renders, so its output stays in timeline order.
@@ -153,10 +239,14 @@ class SpeechVideoHooks(SessionHooks):
         self.thread: threading.Thread | None = None
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
+        settings = SessionSettings.from_request(request)
         with self.lock:
+            prepared = self.renderer.prepare_state(settings)
+            state = prepared.result() if prepared.done() else PREPARING
             self.sessions[session_identity] = SpeechSession(
                 replies=ReplyTrack.at_rate(self.speech_sample_rate_hz),
-                state=self.renderer.create_state(),
+                state=state,
+                prepared=prepared,
             )
             if self.thread is None:
                 self.thread = threading.Thread(
@@ -165,6 +255,15 @@ class SpeechVideoHooks(SessionHooks):
                 self.thread.start()
             else:
                 pass
+        # Note (Junnan Li): A Future already done runs a callback as it is added, so the callback, which takes the lock, is added after it.
+        if state is PREPARING:
+            prepared.add_done_callback(lambda _: self.notify())
+        else:
+            pass
+
+    def notify(self) -> None:
+        with self.lock:
+            self.wake.notify_all()
 
     def attach_output_stream(
         self, session_identity: SessionIdentity, emit: ChunkEmitter
@@ -456,6 +555,7 @@ class SpeechVideoHooks(SessionHooks):
                 session.cursor is None
                 or session.error is not None
                 or session.is_rendering
+                or not session.prepared.done()
             ):
                 continue
             else:
@@ -497,10 +597,15 @@ class SpeechVideoHooks(SessionHooks):
         assert work.session.fail is not None
         work.session.fail(error)
 
+    def renders_from(self, work: ChunkWork) -> RendererState:
+        return work.session.prepared.result() if work.state is PREPARING else work.state
+
     def render_sessions(self) -> None:
         while (work := self.take_work()) is not None:
             try:
-                state, jpegs = self.renderer.render(work.state, work.speech)
+                state, jpegs = self.renderer.render(
+                    self.renders_from(work), work.speech
+                )
                 with self.lock:
                     if self.is_open(work):
                         for index, turn in enumerate(work.turns):
@@ -530,5 +635,6 @@ __all__ = [
     "ChunkGeometry",
     "ChunkRenderer",
     "RendererState",
+    "SessionSettings",
     "SpeechVideoHooks",
 ]

@@ -1,17 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
+import io
 import threading
+from concurrent.futures import Future
 from dataclasses import dataclass
 
 import numpy as np
 import pytest
+from PIL import Image
 from scipy.signal import resample_poly
 
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.speech_video_common.session import (
+    MAX_AVATAR_IMAGE_BYTES,
     ChunkGeometry,
     ChunkRenderer,
     RendererState,
+    SessionSettings,
     SpeechVideoHooks,
 )
 from sglang_omni.models.speech_video_common.timeline import ReplyTrack
@@ -566,5 +572,158 @@ def test_a_reply_within_the_tail_of_the_one_before_goes_on_in_its_chunk():
             (560 + 40 * k, 2) for k in range(3)
         ]
         assert renderer.first_frames[:2] == [0, 5]
+    finally:
+        stop(session.hooks, renderer)
+
+
+class PreparingRenderer(ScriptedRenderer):
+    """A renderer whose Sessions' first state is the Future the test completes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prepared: Future[RendererState] = Future()
+        self.settings: list[SessionSettings] = []
+
+    def prepare_state(self, settings: SessionSettings) -> Future[RendererState]:
+        self.settings.append(settings)
+        return self.prepared
+
+
+def test_a_session_opens_before_its_first_state_is_prepared_and_its_first_chunk_waits_for_it():
+    renderer = PreparingRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(500, turn=1)
+        assert renderer.windows == []
+        renderer.prepared.set_result(ScriptedState(first_frame=7))
+        session.wait_outputs(10)
+        assert [chunk.payload for chunk in session.outputs[5:10]] == [
+            f"w1:{k}".encode() for k in range(5)
+        ]
+        assert renderer.first_frames[0] == 7
+    finally:
+        stop(session.hooks, renderer)
+
+
+def picture_bytes(image_format: str) -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(output, format=image_format)
+    return output.getvalue()
+
+
+def test_a_sessions_avatar_reaches_its_renderer_from_the_request():
+    """The request's avatar is a setting of the Session, its image's data as bytes or base64 text; a request without one leaves the renderer's defaults."""
+    renderer = PreparingRenderer()
+    hooks = video_hooks(renderer)
+    png, jpeg = picture_bytes("PNG"), picture_bytes("JPEG")
+    try:
+        hooks.open(
+            SessionIdentity("bytes"),
+            OmniRequest(
+                None,
+                params={
+                    "avatar": {
+                        "image": {"media_type": "image/png", "data": png},
+                        "seed": 7,
+                    }
+                },
+            ),
+        )
+        hooks.open(
+            SessionIdentity("text"),
+            OmniRequest(
+                None,
+                params={
+                    "avatar": {
+                        "image": {
+                            "media_type": "image/jpeg",
+                            "data": base64.b64encode(jpeg).decode("ascii"),
+                        },
+                        "prompt": "a person talking",
+                    }
+                },
+            ),
+        )
+        hooks.open(SessionIdentity("default"), OmniRequest(None))
+        assert renderer.settings == [
+            SessionSettings(image=png, seed=7),
+            SessionSettings(image=jpeg, prompt="a person talking"),
+            SessionSettings(),
+        ]
+    finally:
+        stop(hooks, renderer)
+
+
+@pytest.mark.parametrize(
+    "avatar",
+    [
+        pytest.param({"image": picture_bytes("PNG")}, id="image_not_an_object"),
+        pytest.param(
+            {"image": {"media_type": "image/png", "data": "%%%%"}}, id="not_base64"
+        ),
+        pytest.param(
+            {"image": {"media_type": "image/png", "data": b"not a picture"}},
+            id="not_an_image",
+        ),
+        pytest.param(
+            {"image": {"media_type": "image/gif", "data": picture_bytes("GIF")}},
+            id="gif",
+        ),
+        pytest.param(
+            {"image": {"media_type": "image/jpeg", "data": picture_bytes("PNG")}},
+            id="png_named_jpeg",
+        ),
+        pytest.param(
+            {
+                "image": {
+                    "media_type": "image/png",
+                    "data": bytes(MAX_AVATAR_IMAGE_BYTES + 1),
+                }
+            },
+            id="over_limit",
+        ),
+        pytest.param({"prompt": 3}, id="prompt_not_text"),
+        pytest.param({"seed": -1}, id="negative_seed"),
+        pytest.param({"seed": True}, id="seed_not_integer"),
+        pytest.param("portrait.png", id="not_an_object"),
+    ],
+)
+def test_a_session_whose_avatar_is_malformed_is_refused_at_its_open(avatar):
+    with pytest.raises(ValueError, match="avatar"):
+        SessionSettings.from_request(OmniRequest(None, params={"avatar": avatar}))
+
+
+def test_a_failed_preparation_fails_its_session_at_its_first_chunk():
+    renderer = PreparingRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        renderer.prepared.set_exception(RuntimeError("no portrait"))
+        session.user(0)
+        session.speech(500, turn=1)
+        session.wait_for(lambda: session.errors)
+        assert str(session.errors[0]) == "no portrait"
+        assert renderer.windows == []
+    finally:
+        stop(session.hooks, renderer)
+
+
+def test_a_first_chunk_rendered_again_after_an_interrupt_renders_from_the_prepared_state():
+    renderer = PreparingRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        renderer.gate.clear()
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(2000, turn=1)
+        renderer.prepared.set_result(ScriptedState(first_frame=7))
+        assert renderer.rendering.wait(WAIT_S)
+        session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        session.user(200)
+        renderer.gate.set()
+        session.wait_outputs(15)
+        assert renderer.first_frames[:2] == [7, 7]
+        assert not renderer.windows[1].any()
     finally:
         stop(session.hooks, renderer)
