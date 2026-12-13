@@ -1259,7 +1259,7 @@ def test_cached_rotary_matches_separate_fp32_products_exactly(
     cos, sin = angles.cos(), angles.sin()
     starts = torch.tensor([130, 0, 23], device=device)
     slots = torch.tensor([1, 2, 0], device=device)
-    rows = CacheRows(slots, starts, slots != 2, real_slots=2, previous_rows=3)
+    rows = CacheRows(slots, starts, slots != 2, real_slots=2, commit_tokens=3)
     keys = torch.zeros(2, heads, 136, width, device=device, dtype=dtype)
     qkv = attn.qkv_proj(hidden).view(batch, tokens, 3, heads, width)
     query, key, _ = qkv.permute(2, 0, 3, 1, 4)

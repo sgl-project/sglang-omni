@@ -14,6 +14,7 @@ from sglang_omni.models.dots_tts.request_builders import (
     build_sglang_dots_tts_request,
     build_stream_output,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.streaming_vocoder import vocoder_decode_stream_priority
 from tests.unit_test.fixtures.accelerator import require_cuda
@@ -145,6 +146,10 @@ def test_batched_result_copies_committed_patches_off_the_decode_stream(
     monkeypatch: pytest.MonkeyPatch, patch_count: int
 ) -> None:
     require_cuda()
+    if not current_platform.is_cuda():
+        pytest.skip("Requires NVIDIA CUDA")
+    else:
+        pass
     device = torch.device("cuda", torch.cuda.current_device())
     builder = DotsTTSEngineBuilder()
     builder.acoustic_tail = SimpleNamespace(device=device)

@@ -43,7 +43,7 @@ STAGING_SLOTS = 2
 def is_cuda_platform() -> bool:
     from sglang_omni.platforms import current_platform
 
-    return bool(current_platform.is_cuda())
+    return current_platform.is_cuda()
 
 
 class PinnedHostRing:

@@ -894,6 +894,34 @@ def test_shutdown_drains_outstanding_reads_after_suspend_or_abort(
     logged.assert_called_once_with()
 
 
+@pytest.mark.parametrize(
+    "bad_positions",
+    [torch.tensor([0, 2]), torch.tensor([-1, 2]), torch.tensor([1])],
+)
+def test_initialize_history_rejects_invalid_prompt_spans_on_host(
+    tmp_path: Path, bad_positions: torch.Tensor
+) -> None:
+    batch = AcousticBatch(tmp_path, 1)
+    state, _ = batch.flow.new_request(
+        max_audio_patch_count=6,
+        prompt_latents=batch.prompt,
+        speaker_embedding=None,
+        speaker_scale=1.0,
+        rng=42,
+    )
+
+    with pytest.raises(RuntimeError, match="prompt spans do not match prompt latents"):
+        batch.flow.initialize_history(
+            state,
+            hidden_states=batch.hidden[:, :3],
+            prompt_span_positions=bad_positions,
+            audio_span_token_ids={1},
+            generation_schedule=torch.tensor([[0, 1, 1, 1, 1]]),
+            prefill_end=3,
+            decoded_latent_patches=[],
+        )
+
+
 def test_batched_eos_suppresses_first_check_until_resolve(tmp_path: Path) -> None:
     torch.manual_seed(9)
     flow = flow_head(tmp_path)

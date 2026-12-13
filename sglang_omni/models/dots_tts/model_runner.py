@@ -248,12 +248,19 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                 raise RuntimeError("dots.tts prefill hidden rows are incomplete")
             else:
                 pass
+            schedule = (
+                data.generation_schedule
+                if data.flow_state is not None
+                and not isinstance(data.flow_state, DotsFlowResume)
+                and data.flow_state.slot is not None
+                else data.generation_schedule.to(hidden.device)
+            )
             self.model.flow.initialize_history(
                 data.flow_state,
                 hidden_states=request_hidden,
                 prompt_span_positions=data.prompt_span_positions,
                 audio_span_token_ids=set(data.state.audio_span_token_ids),
-                generation_schedule=data.generation_schedule.to(hidden.device),
+                generation_schedule=schedule,
                 prefill_end=data.prefill_end,
                 decoded_latent_patches=data.decoded_latent_patches,
             )

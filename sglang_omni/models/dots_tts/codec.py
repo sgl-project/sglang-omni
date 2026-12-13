@@ -230,16 +230,34 @@ class DotsAudioCodec:
         else:
             pass
         length = lengths.pop()
-        stacked = torch.stack([w.reshape(-1) for w in waveforms]).unsqueeze(1)
         stream_context = (
             nullcontext()
             if self.encode_stream is None
             else torch.cuda.stream(self.encode_stream)
         )
+        caller_stream = (
+            torch.cuda.current_stream(self.device)
+            if self.encode_stream is not None
+            and any(w.device.type == "cuda" for w in waveforms)
+            else None
+        )
 
         # note (0xtoward): Folded weights let encodes bypass the vocoder lock and default CUDA stream.
         with self.encode_lock, stream_context:
-            batch = stacked.to(self.device)
+            if caller_stream is not None and self.encode_stream is not None:
+                self.encode_stream.wait_stream(caller_stream)
+                for waveform in waveforms:
+                    if waveform.device.type == "cuda":
+                        waveform.record_stream(self.encode_stream)
+                    else:
+                        pass
+            else:
+                pass
+            batch = (
+                torch.stack([w.reshape(-1) for w in waveforms])
+                .unsqueeze(1)
+                .to(self.device)
+            )
             audio_lengths = torch.full(
                 (len(waveforms),), length, dtype=torch.long, device=self.device
             )

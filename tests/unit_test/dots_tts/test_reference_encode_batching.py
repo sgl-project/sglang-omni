@@ -595,6 +595,7 @@ def test_reference_encode_runs_on_its_dedicated_cuda_stream() -> None:
 
     assert expected_stream != default_stream
     assert observed_streams == [expected_stream, expected_stream]
+    assert torch.cuda.current_stream(codec.device).cuda_stream == default_stream
     assert len(results) == 2
     for item in results:
         assert item["speaker_embedding"].device.type == "cpu"
@@ -602,3 +603,14 @@ def test_reference_encode_runs_on_its_dedicated_cuda_stream() -> None:
         assert item["speaker_embedding"].untyped_storage().nbytes() == (
             item["speaker_embedding"].numel() * item["speaker_embedding"].element_size()
         )
+    conv = (
+        torch.nn.utils.weight_norm(torch.nn.Conv1d(1, 4, kernel_size=3, padding=1))
+        .to(codec.device)
+        .eval()
+    )
+    sample = torch.randn(1, 1, 32, device=codec.device)
+    with torch.no_grad():
+        before = conv(sample)
+        fold_weight_norm(conv)
+        after = conv(sample)
+    torch.testing.assert_close(after, before, rtol=0, atol=0)

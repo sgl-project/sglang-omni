@@ -442,15 +442,15 @@ class DotsTTSFlowHead(nn.Module):
                 raise RuntimeError("dots.tts batched prompt state is incomplete")
             else:
                 pass
-            positions = prompt_span_positions.to(
-                device=hidden_states.device, dtype=torch.long
-            )
-            if positions.numel() != prompt_patches.size(1) or bool(
-                torch.any(positions <= 0)
+            if prompt_span_positions.numel() != prompt_patches.size(1) or bool(
+                torch.any(prompt_span_positions <= 0)
             ):
                 raise RuntimeError("dots.tts prompt spans do not match prompt latents")
             else:
                 pass
+            positions = prompt_span_positions.to(
+                device=hidden_states.device, dtype=torch.long
+            )
             hidden_rows = self.hidden_proj(hidden_states[0, positions - 1])
             latent_rows = self.latent_proj(prompt_patches[0])
             prompt_fm_rows = torch.cat(
