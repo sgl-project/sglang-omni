@@ -50,6 +50,22 @@ final class VoxtUITests: XCTestCase {
         XCTAssertTrue(service.waitForExistence(timeout: 5))
         service.tap()
         let custom = app.buttons["Custom (OpenAI-compatible)"]
+        // The menu is taller than an iPhone SE screen.
+        if !custom.waitForExistence(timeout: 2) {
+            let ollama = app.buttons["Ollama"].firstMatch
+            let menuItem = ollama.exists ? ollama : app.buttons["OpenAI"].firstMatch
+            let f = menuItem.frame
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: f.midX, dy: f.midY + 120))
+            let end = origin.withOffset(CGVector(dx: f.midX, dy: max(40, f.midY - 120)))
+            for _ in 0..<6 {
+                if custom.exists { break }
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+            if !custom.exists {
+                print(app.debugDescription)
+            }
+        }
         XCTAssertTrue(custom.waitForExistence(timeout: 5), "the presets come from the Go core")
         custom.tap()
         replace(app.textFields["lm.baseURL"], with: server)
@@ -172,6 +188,89 @@ final class VoxtUITests: XCTestCase {
         snap("keyboard-undo-withdrawn")
     }
 
+    func test8CancelledRecordingIsKeptAndRetried() {
+        // The keyboard's banner sits above every tab; Cancel must stay reachable under it.
+        turnOnReadyKeyboard()
+        XCTAssertTrue(app.buttons["keyboard.turnOff"].waitForExistence(timeout: 5), "the keyboard banner shows")
+        let record = transcribeButton()
+        startRecording(record)
+        sleep(2)
+        snap("before-cancel")
+        app.navigationBars.buttons[t("Cancel", "取消")].tap()
+
+        tab(1)
+        let cancelled = app.staticTexts.matching(identifier: t("Cancelled", "已取消")).firstMatch
+        XCTAssertTrue(cancelled.waitForExistence(timeout: 10), "History shows the cancelled take")
+        XCTAssertTrue(retryButtons.firstMatch.waitForExistence(timeout: 10), "the cancelled take offers Retry")
+        snap("cancelled-take")
+        retryFirstTake()
+        snap("cancelled-take-delivered")
+    }
+
+    func test9FailedTakeIsKeptAndRetried() {
+        addTeardownBlock {
+            self.app.launch()
+            self.setSpeechKey("test")
+        }
+        setSpeechKey("wrong")
+        let record = transcribeButton()
+        startRecording(record)
+        sleep(2)
+        record.tap()
+
+        let status = app.staticTexts["voice.status"]
+        let failed = NSPredicate { _, _ in record.isEnabled && status.exists }
+        let failure = XCTNSPredicateExpectation(predicate: failed, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [failure], timeout: 30), .completed, "recognition ended with a problem")
+        XCTAssertFalse(app.staticTexts["voice.result"].exists, "a rejected key cannot deliver text")
+        snap("failed-take-status")
+
+        tab(1)
+        XCTAssertTrue(retryButtons.firstMatch.waitForExistence(timeout: 10), "the failed take offers Retry")
+        snap("failed-take")
+        setSpeechKey("test")
+        tab(1)
+        retryFirstTake()
+        snap("failed-take-delivered")
+    }
+
+    private func t(_ en: String, _ zh: String) -> String { language == "en" ? en : zh }
+
+    private func transcribeButton() -> XCUIElement {
+        tab(0)
+        app.segmentedControls["voice.feature"].buttons.element(boundBy: 0).tap()
+        return app.buttons["voice.record"]
+    }
+
+    private var retryButtons: XCUIElementQuery { app.buttons.matching(identifier: t("Retry", "重试")) }
+
+    private func retryFirstTake() {
+        let buttons = retryButtons
+        XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 10), "History has a take to retry")
+        let before = buttons.allElementsBoundByIndex.count
+        let answer = app.staticTexts.matching(identifier: Self.answer).firstMatch
+        buttons.firstMatch.tap()
+        let delivered = NSPredicate { _, _ in
+            buttons.count == before - 1 && !self.app.activityIndicators.firstMatch.exists && answer.exists
+        }
+        let delivery = XCTNSPredicateExpectation(predicate: delivered, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [delivery], timeout: 60), .completed, "retry delivers the answer and removes one take")
+    }
+
+    private func setSpeechKey(_ key: String) {
+        tab(2)
+        let models = app.buttons["settings.speechModels"]
+        if models.exists { models.tap() }
+        let remote = app.buttons["speech.remote"]
+        // A second visit finds the page scrolled down to the key; on a small screen the option is gone.
+        for _ in 0..<4 where !remote.waitForExistence(timeout: 1) {
+            app.swipeDown()
+        }
+        XCTAssertTrue(remote.waitForExistence(timeout: 5), "Settings shows the remote speech option")
+        remote.tap()
+        replace(app.secureTextFields["speech.key"], with: key)
+    }
+
     private func focusTranslateSource() -> XCUIElement {
         tab(0)
         app.segmentedControls["voice.feature"].buttons.element(boundBy: 1).tap()
@@ -267,6 +366,8 @@ final class VoxtUITests: XCTestCase {
         swipeTo(row, in: app, named: "settings.keyboard")
         row.tap()
         let ready = app.switches["keyboard.ready"]
+        // Below the steps: off a small screen while the banner shows.
+        swipeTo(ready, in: app, named: "keyboard.ready")
         XCTAssertTrue(ready.waitForExistence(timeout: 5), "keyboard settings should show Ready when Voxt opens")
         if ready.value as? String == "0" {
             // As in Settings, the toggle itself is a switch inside the labelled one.

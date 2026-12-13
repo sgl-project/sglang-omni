@@ -16,7 +16,7 @@ dependencies = [
     "msgpack>=1.0.0",
     "msgspec",
     "numpy>=1.24.0,<2.3",
-    "pydantic>=2.0.0",
+    "pydantic>=2.7.0",
     "PyYAML>=6.0",
     "pybase64>=1.4.0",
     # Torch, torchvision, torchaudio, SGLang, AITER, Triton, FlashInfer,

@@ -19,4 +19,8 @@
 "space" = "space";
 "Delete" = "Delete";
 "Return" = "Return";
+"Retry" = "Retry";
+"History" = "History";
+"Your recording is saved." = "Your recording is saved.";
+"Saved in History" = "Saved in History";
 "Undo" = "Undo";
