@@ -26,6 +26,7 @@ func cardMarkdown(context *ui.Context, local *sessionOverlayLocalUI, text ovSize
 		options = &local.mdBubble
 	}
 	options.Theme = &markdown.Theme{
+		Font:                text.font,
 		FontSize:            text.size,
 		Text:                color,
 		Muted:               ovInk(context, 0.6),

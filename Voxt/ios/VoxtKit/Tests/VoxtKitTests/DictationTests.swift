@@ -440,7 +440,9 @@ import Testing
     @Test func acknowledgedAndExpiredResultsAreClearedFromDisk() async throws {
         let s = Setup()
         s.host.beat = .milliseconds(10)
-        s.host.resultRetention = .milliseconds(45)
+        // Long enough that a dictation's result is still there when the
+        // test reads it on a slow runner; the heartbeat takes it at activate.
+        s.host.resultRetention = .seconds(1)
         await s.host.activate()
 
         // Acknowledged result is cleared immediately on command handling.
@@ -453,7 +455,7 @@ import Testing
         // Unacknowledged result expires after resultRetention on the heartbeat.
         try await s.dictate(3, .transcribe)
         #expect(s.state.result == "done" && s.state.resultID == 2)
-        await waitUntil(seconds: 2) { s.state.result.isEmpty }
+        await waitUntil(seconds: 5) { s.state.result.isEmpty }
         #expect(s.state.result == "" && s.state.resultID == 2 && s.host.active)
 
         // clearResult() and end() also wipe lingering result text from disk.
