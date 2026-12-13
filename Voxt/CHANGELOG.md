@@ -8,7 +8,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
 
 ### Fixed
-- **A pause in a long dictation no longer writes your Speech context into the text** (#5224): with a Speech context or a dictionary set, a long recording on a local Qwen3-ASR model could get that context written into the transcript wherever you paused, mid-way or before stopping; without one it could get words like "Okay." there. Voxt now leaves the stretches without speech out of recognition, as it already did for a whole recording without speech. Silero VAD decides what has no speech; with **Skip silence** off (Settings → Audio), nothing changes.
+- **A pause in a long dictation no longer writes your Speech context into the text** (#5224): with a Speech context or a dictionary set, a long recording on a local Qwen3-ASR model could get that context written into the transcript wherever you paused, mid-way or before stopping; without one it could get words like "Okay." there. Voxt now leaves the stretches without speech out of recognition. Silero VAD decides what has no speech; with **Skip silence** off (Settings → Audio), nothing changes.
 
 ### 中文
 
@@ -16,7 +16,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
 
 #### 修复
-- **长口述里的停顿不再把识别上下文写进文字**（#5224）：填了识别上下文或词典时，用本地的 Qwen3-ASR 识别长录音，会在你停顿的地方（中途或停止之前）把这段上下文写进转录稿；没填时可能多出“Okay.”之类的词。现在没有语音的那几段不再送去识别，和整段录音没有语音时一样。有没有语音由 Silero VAD 判断；关掉“跳过静音”（设置 → 音频）时不变。
+- **长口述里的停顿不再把识别上下文写进文字**（#5224）：填了识别上下文或词典时，用本地的 Qwen3-ASR 识别长录音，会在你停顿的地方（中途或停止之前）把这段上下文写进转录稿；没填时可能多出“Okay.”之类的词。现在没有语音的那几段不再送去识别。有没有语音由 Silero VAD 判断；关掉“跳过静音”（设置 → 音频）时不变。
 
 ## [2.2.0] - 2026-12-09
 

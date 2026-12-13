@@ -176,7 +176,7 @@ func TestSpeechFreeParts(t *testing.T) {
 		if last := final(t, st); last.Text != "p1" {
 			t.Errorf("final %q", last.Text)
 		}
-		// The preview's words show the speech: Stop does not wait for Silero.
+		// The preview's words are taken for speech: Stop does not wait for Silero.
 		if asked := f.records("vad-timestamps"); len(asked) != 0 {
 			t.Errorf("Silero was asked %d times about a recording the preview wrote words for", len(asked))
 		}

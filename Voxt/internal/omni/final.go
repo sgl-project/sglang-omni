@@ -36,8 +36,11 @@ var loopback = &http.Client{Transport: &http.Transport{
 // note (chenye): guessAutoLanguage opts into server-side language-header
 // and transcript guesses for a whole, auto-language Final.
 //
-// heard: the live preview wrote words for this audio, so it has speech and
-// Silero is not asked (speechFree).
+// heard: the live preview wrote words for this audio, so Silero is not
+// asked about it (speechFree) and a dictation does not wait for it at
+// Stop. The preview invents words for noise too, so a whole recording of
+// noise is still recognised: whether to send that one is the session's
+// to say (its gate, #4695).
 type prior struct {
 	text, session     string
 	guessAutoLanguage bool
