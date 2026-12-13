@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import copy
+import subprocess
+import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Literal
@@ -13,6 +15,11 @@ import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from sglang_omni.models.dots_tts.compat import import_dots_tts
+from sglang_omni.models.dots_tts.tail_attention import (
+    CacheRows,
+    cached_block_attention,
+    supports_cached_attention,
+)
 from sglang_omni.platforms import current_platform
 
 import_dots_tts()
@@ -20,6 +27,7 @@ import_dots_tts()
 from dots_tts.models.dots_tts.config import _DiTConfig, _EncoderConfig
 from dots_tts.modules.backbone.dit import DiT
 from dots_tts.modules.backbone.encoder import VAESemanticEncoder
+from dots_tts.modules.backbone.layers import RotaryEmbedding
 
 from sglang_omni.models.dots_tts import tail
 from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
@@ -49,8 +57,7 @@ def test_attention_context_preserves_policy_outside_npu(
     monkeypatch: pytest.MonkeyPatch, platform_type: str, device_type: str
 ) -> None:
     monkeypatch.setattr(
-        tail,
-        "current_platform",
+        "sglang_omni.platforms.current_platform",
         SimpleNamespace(
             is_npu=lambda: platform_type == "npu", device_type=platform_type
         ),
@@ -107,7 +114,7 @@ def test_batched_tail_mask_hides_padding_and_preserves_causality() -> None:
 def test_tail_rotary_preserves_float32_without_changing_other_instances(
     monkeypatch: pytest.MonkeyPatch, device_type: str
 ) -> None:
-    unrelated_rotary = tail.RotaryEmbedding(8)
+    unrelated_rotary = RotaryEmbedding(8)
     original_forward = type(unrelated_rotary).forward
     device = torch.device(device_type)
     acoustic_tail = build_tail(TailModel().to(device), slots=1, device=device)
@@ -602,7 +609,8 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
     assert eager.dit_k.size(2) == 8 * eager.spec.branch_count
     assert eager.encoder_k.size(1) == 8
     assert graph.has_captured_graphs
-    assert len(graph.dit_graphs) == len(graph.encoder_graphs) == 10
+    expected_graphs = 4 if graph.use_cached_attention else 10
+    assert len(graph.dit_graphs) == len(graph.encoder_graphs) == expected_graphs
 
     for slot in range(8):
         patches = 17 - slot
@@ -663,8 +671,12 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
 
     check_step(list(range(8)), [1.0, 2.5, 1.5, 0.5, 2.0, 0.0, 1.5, 3.0])
     assert graph.graph_replays == {mode: 10, "semantic_encoder": 10}
-    assert graph.dit_contiguous_view_steps == NFE
-    assert graph.direct_by_shape.total() == 2
+    if graph.use_cached_attention:
+        assert graph.dit_contiguous_view_steps == 0
+        assert not graph.direct_by_shape
+    else:
+        assert graph.dit_contiguous_view_steps == NFE
+        assert graph.direct_by_shape.total() == 2
 
     # A 34-patch prompt exceeds both 32-patch graph buckets but fits the pool.
     history = torch.randn(
@@ -687,7 +699,23 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
             [0], fm_hidden_rows=hidden, guidance_scales=guidance
         )
         outputs.append((latent, acoustic_tail.encode_feedback([0], latent)))
-    torch.testing.assert_close(outputs[0], outputs[1])
+    if graph.use_cached_attention:
+        torch.testing.assert_close(
+            outputs[0][0], outputs[1][0], atol=patch_tolerance, rtol=patch_tolerance
+        )
+        torch.testing.assert_close(
+            outputs[0][1],
+            outputs[1][1],
+            atol=feedback_tolerance,
+            rtol=feedback_tolerance,
+        )
+        check_step([0, 1], [1.5, 0.5])
+        check_step([1], [2.0])
+        assert graph.graph_replays == {mode: 13, "semantic_encoder": 13}
+        assert not graph.graph_misses
+        return
+    else:
+        torch.testing.assert_close(outputs[0], outputs[1])
     assert graph.graph_replays == {mode: 10, "semantic_encoder": 10}
     assert graph.graph_misses == {mode: 1, "semantic_encoder": 1}
     assert graph.misses_by_shape == {
@@ -893,3 +921,269 @@ def test_direct_view_matches_indexed_decode(
         pass
     expected = decode(indexed_slots)
     torch.testing.assert_close(actual, expected)
+
+
+def test_tail_import_does_not_require_triton_or_dots_package() -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "sys.modules['triton'] = sys.modules['dots_tts'] = None\n"
+            "from sglang_omni.models.dots_tts import tail\n"
+            "assert sys.modules['triton'] is None and sys.modules['dots_tts'] is None",
+        ],
+        check=True,
+    )
+
+
+def reference_cached_attention(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    key_pool: torch.Tensor,
+    value_pool: torch.Tensor,
+    cache_rows: CacheRows,
+) -> torch.Tensor:
+    previous = cache_rows.previous_rows
+    result = torch.zeros_like(query)
+    for i, (slot, start, live) in enumerate(
+        zip(
+            cache_rows.slots.tolist(),
+            cache_rows.starts.tolist(),
+            cache_rows.live_mask.tolist(),
+            strict=True,
+        )
+    ):
+        if not live or not 0 <= slot < cache_rows.real_slots:
+            continue
+        elif start < 0 or start + previous > key_pool.size(2):
+            continue
+        else:
+            pass
+        keys = torch.cat((key_pool[slot, :, :start], key[i]), dim=1)
+        values = torch.cat((value_pool[slot, :, :start], value[i]), dim=1)
+        for row in range(query.size(2)):
+            end = start + row + 1 if row < previous else keys.size(1)
+            result[i, :, row : row + 1] = (
+                torch.nn.functional.scaled_dot_product_attention(
+                    query[i, :, row : row + 1], keys[:, :end], values[:, :end]
+                )
+            )
+        key_pool[slot, :, start : start + previous] = key[i, :, :previous]
+        value_pool[slot, :, start : start + previous] = value[i, :, :previous]
+    return result.transpose(1, 2)
+
+
+@pytest.mark.parametrize("mode", ["meanflow", "flow_matching"])
+@torch.no_grad()
+def test_cached_tail_matches_masked_decode_across_slot_orders(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: Literal["meanflow", "flow_matching"],
+) -> None:
+    torch.manual_seed(71)
+    baseline = build_tail(TailModel(mode).eval(), mode=mode, slots=3)
+    monkeypatch.setattr(tail, "supports_cached_attention", lambda *args: True)
+    monkeypatch.setattr(tail, "cached_block_attention", reference_cached_attention)
+    torch.manual_seed(71)
+    cached = build_tail(TailModel(mode).eval(), mode=mode, slots=3, optimize=True)
+    assert cached.use_cached_attention
+    estimate = cached.pool_memory_estimate(cached.mods_width)
+    assert estimate.scratch_bytes == 0
+    assert estimate.total_bytes == cached.allocated_pool_bytes()
+    assert estimate.total_bytes == sum(
+        tensor.nbytes
+        for tensor in (
+            cached.dit_k,
+            cached.dit_v,
+            cached.encoder_k,
+            cached.encoder_v,
+            cached.encoder_conv_tail,
+            cached.window,
+            cached.all_mods,
+        )
+    )
+    for name in ("dit", "encoder"):
+        for suffix in ("scratch_k", "scratch_v", "mask"):
+            assert getattr(cached, f"{name}_{suffix}", None) is None
+
+    for slot in range(3):
+        prompt = torch.randn((slot + 1) * cached.spec.unit_len, FM_HIDDEN)
+        mods = cached.build_slot_modulations(torch.randn(1, FM_HIDDEN))
+        for acoustic in (cached, baseline):
+            assert acoustic.acquire_slot() == slot
+            acoustic.seed_fm_history(slot, fm_rows=prompt, all_mods=mods)
+            acoustic.initialize_slot_rng(slot, 10 + slot)
+    for slots in ([2, 0], [1, 2, 0], [0, 1]):
+        hidden = torch.randn(len(slots), FM_HIDDEN)
+        scales = torch.arange(len(slots)).float() if mode == "flow_matching" else None
+        expected = baseline.sample_patches(
+            slots, fm_hidden_rows=hidden, guidance_scales=scales
+        )
+        actual = cached.sample_patches(
+            slots, fm_hidden_rows=hidden, guidance_scales=scales
+        )
+        torch.testing.assert_close(actual, expected, rtol=2e-4, atol=2e-4)
+        torch.testing.assert_close(
+            cached.encode_feedback(slots, expected),
+            baseline.encode_feedback(slots, expected),
+        )
+        for slot in slots:
+            end = cached.fm_sequence_lengths[slot] - cached.spec.unit_len
+            branches = cached.branch_indices([slot])
+            for pool in ("dit_k", "dit_v"):
+                torch.testing.assert_close(
+                    getattr(cached, pool)[:, :, branches, :, :end],
+                    getattr(baseline, pool)[:, :, branches, :, :end],
+                    rtol=2e-4,
+                    atol=2e-4,
+                )
+        # Masked SDPA also writes a temporary block at the longest prefix.
+        assert cached.encoder_seq_len == baseline.encoder_seq_len
+        for slot, length in enumerate(cached.encoder_seq_len):
+            for pool in ("encoder_k", "encoder_v"):
+                live = getattr(cached, pool)[:, slot]
+                reference = getattr(baseline, pool)[:, slot]
+                torch.testing.assert_close(
+                    live[:, :, :length], reference[:, :, :length]
+                )
+                assert not live[:, :, length:].count_nonzero()
+
+
+@pytest.mark.parametrize("slots", [[], [-1], [2], [0, 0]])
+def test_invalid_live_slots_fail_before_cache_mutation(slots: list[int]) -> None:
+    acoustic = build_tail(TailModel().eval(), slots=2)
+    with pytest.raises(ValueError, match="slot"):
+        acoustic.sample_patches(
+            slots, fm_hidden_rows=torch.randn(len(slots), FM_HIDDEN)
+        )
+    with pytest.raises(ValueError, match="slot"):
+        acoustic.encode_feedback(slots, torch.randn(len(slots), PATCH_SIZE, LATENT_DIM))
+    assert [acoustic.fm_sequence_lengths[i] for i in range(2)] == [0, 0]
+    assert acoustic.encoder_seq_len == [0, 0]
+
+
+def test_cached_attention_rejects_incompatible_layouts_before_launch() -> None:
+    q = torch.empty(2, 3, 4, 16, dtype=torch.bfloat16)
+    pool = torch.zeros(3, 3, 7, 16, dtype=q.dtype)
+    slots = torch.arange(2)
+    live = torch.ones(2, dtype=torch.bool)
+    rows = CacheRows(slots, slots, live, 2, 2)
+    with pytest.raises(ValueError, match="CUDA"):
+        cached_block_attention(q, q, q, pool, pool.clone(), rows)
+    for invalid in (
+        CacheRows(slots.int(), slots, live, 2, 2),
+        CacheRows(slots, slots[:1], live, 2, 2),
+        CacheRows(slots, slots, live.long(), 2, 2),
+        CacheRows(slots, slots, live, 4, 2),
+        CacheRows(slots, slots, live, 2, 5),
+    ):
+        with pytest.raises(AssertionError):
+            cached_block_attention(q, q, q, pool, pool.clone(), invalid)
+    for invalid_pool in (pool, pool.float(), pool[:, :2], pool.transpose(0, 1)):
+        with pytest.raises(AssertionError):
+            cached_block_attention(q, q, q, pool, invalid_pool, rows)
+    with pytest.raises(AssertionError):
+        cached_block_attention(q, q, q[..., ::2], pool, pool.clone(), rows)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("previous", [3, 6])
+@pytest.mark.parametrize("capacity", [63, 66, 137])
+def test_triton_skips_allocated_scratch_and_masked_slots(
+    previous: int, capacity: int
+) -> None:
+    device = torch.device("cuda")
+    if not supports_cached_attention(device, torch.bfloat16, (64, 64), 6):
+        pytest.skip("Requires Ampere or newer and Triton")
+    else:
+        pass
+    torch.manual_seed(91)
+    q, k, v = torch.randn(8, 6, 3, 2, 64, device=device, dtype=torch.bfloat16).permute(
+        2, 0, 3, 1, 4
+    )
+    keys = torch.randn(6, 2, capacity, 64, device=device, dtype=q.dtype)
+    values = torch.randn_like(keys)
+    expected_keys, expected_values = keys.clone(), values.clone()
+    rows = CacheRows(
+        torch.tensor([2, 0, 5, 5, 1, 3, 4, -1], device=device),
+        torch.tensor(
+            [capacity - previous, 0, 3, 3, 0, -1, capacity + 1, 0], device=device
+        ),
+        torch.tensor([True, True, True, False, False, True, True, True], device=device),
+        real_slots=5,
+        previous_rows=previous,
+    )
+    expected = reference_cached_attention(q, k, v, expected_keys, expected_values, rows)
+    actual = cached_block_attention(q, k, v, keys, values, rows)
+    torch.testing.assert_close(actual, expected, atol=2e-2, rtol=2e-2)
+    torch.testing.assert_close(keys, expected_keys, atol=0, rtol=0)
+    torch.testing.assert_close(values, expected_values, atol=0, rtol=0)
+
+
+@pytest.mark.accelerator
+@torch.no_grad()
+@pytest.mark.parametrize("capacity, live_rows", [(8, 5), (16, 9)])
+def test_cached_cfg_replay_keeps_padding_state_untouched_past_128_patches(
+    capacity: int, live_rows: int
+) -> None:
+    device = torch.device("cuda")
+    dtype = torch.bfloat16
+    if not supports_cached_attention(device, dtype, (16, 16), 6):
+        pytest.skip("Requires Ampere or newer and Triton")
+    else:
+        pass
+    torch.manual_seed(42)
+    acoustic = build_tail(
+        TailModel("flow_matching").eval().to(device=device, dtype=dtype),
+        mode="flow_matching",
+        slots=capacity,
+        device=device,
+        dtype=dtype,
+        patch_capacity=135,
+        optimize=True,
+    )
+    assert acoustic.use_cached_attention and acoustic.scratch_slot_id == capacity
+    buckets = tuple(1 << i for i in range(capacity.bit_length()))
+    assert acoustic.spec.capture_batch_buckets == buckets
+    assert set(acoustic.dit_graphs) == set(acoustic.encoder_graphs) == set(buckets)
+    assert acoustic.dit_k.size(2) == acoustic.dit_v.size(2) == 2 * capacity
+    assert acoustic.encoder_k.size(1) == acoustic.encoder_v.size(1) == capacity
+    estimate = acoustic.pool_memory_estimate(acoustic.mods_width)
+    assert estimate.scratch_bytes == 0
+    assert estimate.total_bytes == acoustic.allocated_pool_bytes()
+    assert estimate.dit_kv_bytes == acoustic.dit_k.nbytes + acoustic.dit_v.nbytes
+    assert (
+        estimate.encoder_kv_bytes
+        == acoustic.encoder_k.nbytes + acoustic.encoder_v.nbytes
+    )
+    slots = list(reversed(range(live_rows)))
+    for slot in range(len(slots)):
+        assert acoustic.acquire_slot() == slot
+        acoustic.fm_sequence_lengths[slot] = (130 + slot % 4) * acoustic.spec.unit_len
+        acoustic.encoder_seq_len[slot] = (129 + slot % 4) * acoustic.encoder_block
+        acoustic.initialize_slot_rng(slot, slot)
+    padding = [
+        acoustic.window[2 * capacity :],
+        acoustic.all_mods[:, 2 * capacity :],
+        acoustic.encoder_conv_tail[capacity:],
+    ]
+    for tensor in padding:
+        tensor.fill_(17)
+    hidden = torch.randn(len(slots), FM_HIDDEN, device=device, dtype=dtype)
+
+    latent = acoustic.sample_patches(
+        slots, fm_hidden_rows=hidden, guidance_scales=hidden.new_ones(len(slots))
+    )
+    feedback = acoustic.encode_feedback(slots, latent)
+
+    assert torch.isfinite(feedback).all()
+    assert acoustic.graph_replays == {"flow_matching": 1, "semantic_encoder": 1}
+    assert not acoustic.graph_misses
+    for tensor in padding:
+        assert torch.all(tensor == 17)
+    torch.testing.assert_close(acoustic.window[2 * slots[0], 0], hidden[0])
+    torch.testing.assert_close(
+        acoustic.window[2 * slots[0] + 1, 0], acoustic.null_hidden_row[0]
+    )
