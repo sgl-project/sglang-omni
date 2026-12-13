@@ -11,6 +11,8 @@ from sglang_omni.models.dots_tts.incremental_codec_cuda_graph import (
     IncrementalCodecRunner,
 )
 from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
+from sglang_omni.scheduling.streaming_vocoder import vocoder_decode_stream_priority
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 import_dots_tts()
 
@@ -194,6 +196,25 @@ def test_warm_graphs_are_limited_to_reachable_batches(
         torch.testing.assert_close(
             pool.flush(0), reference.flush(0), atol=1e-4, rtol=1e-4
         )
+
+
+@pytest.mark.accelerator
+def test_incremental_graph_replays_on_decode_stream(
+    inference: VocoderInference,
+) -> None:
+    require_cuda()
+    inference.vocoder.cuda()
+    pool = make_pool(inference)
+    pool.enable_incremental(step_batch_max=2, patch_size=2)
+    assert pool.incremental is not None and pool.incremental.graph_count > 0
+    stream = torch.cuda.Stream(priority=vocoder_decode_stream_priority(torch.cuda))
+    stream.wait_stream(torch.cuda.current_stream())
+
+    with (
+        torch.cuda.stream(stream),
+        torch.backends.cudnn.flags(enabled=True, allow_tf32=False),
+    ):
+        pool.incremental.validate(2)
 
 
 @pytest.mark.parametrize(("slots", "limit"), [(1, 1), (3, 2)])

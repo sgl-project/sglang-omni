@@ -29,6 +29,7 @@ from sglang_omni.models.dots_tts.vocoder import (
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 import_dots_tts()
 
@@ -259,6 +260,50 @@ def test_single_input_preserves_batch_and_waveform_shapes() -> None:
 def test_invalid_latents_are_rejected(latents: torch.Tensor, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         decode(DotsTTSBatchVocoder(make_codec()), [latents])
+
+
+@pytest.mark.parametrize("device", ["cpu", "xpu", "npu"])
+def test_non_cuda_vocoder_uses_no_decode_stream(device: str) -> None:
+    codec = make_codec()
+    codec.device = SimpleNamespace(type=device)
+
+    assert DotsTTSStreamingVocoder(codec, optimize=True).decode_stream is None
+
+
+@pytest.mark.accelerator
+def test_non_streaming_batch_uses_vocoder_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_cuda()
+    codec = make_codec()
+    codec.device = torch.device("cuda")
+    vocoder = DotsTTSStreamingVocoder(codec, optimize=True)
+    streams = []
+    decode_latents = codec.inference.decode_latents
+
+    def decode_on_stream(latents: torch.Tensor) -> torch.Tensor:
+        streams.append(torch.cuda.current_stream(latents.device))
+        return decode_latents(latents)
+
+    monkeypatch.setattr(codec.inference, "decode_latents", decode_on_stream)
+    for name, value in (("a", 1.0), ("b", 2.0)):
+        vocoder.inbox.put(IncomingMessage(name, "new_request", payload(name, 8, value)))
+    worker = threading.Thread(target=vocoder.start)
+    worker.start()
+    try:
+        outputs = [vocoder.outbox.get(timeout=10) for _ in range(2)]
+    finally:
+        vocoder.stop()
+        worker.join(timeout=10)
+
+    assert not worker.is_alive()
+    assert streams == [vocoder.decode_stream]
+    for output, value in zip(outputs, (1.0, 2.0), strict=True):
+        assert output.type == "result"
+        assert (
+            output.data.data["audio_waveform"]
+            == torch.full((16,), value).numpy().tobytes()
+        )
 
 
 def test_streaming_vocoder_enables_payload_and_chunk_batching() -> None:
