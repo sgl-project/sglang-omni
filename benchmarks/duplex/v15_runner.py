@@ -8,6 +8,7 @@ import contextlib
 import gc
 import hashlib
 import logging
+import math
 import multiprocessing
 import os
 import pickle
@@ -284,8 +285,12 @@ async def run_samples(
         raise ValueError("concurrency must be at least 1")
     else:
         pass
-    if tail_silence_s < 0 or (end_wait_s is not None and end_wait_s <= 0):
-        raise ValueError("tail_silence_s must be nonnegative and end_wait_s positive")
+    if not (math.isfinite(tail_silence_s) and tail_silence_s >= 0) or (
+        end_wait_s is not None and not (math.isfinite(end_wait_s) and end_wait_s > 0)
+    ):
+        raise ValueError(
+            "tail_silence_s must be finite and nonnegative, end_wait_s finite and positive"
+        )
     else:
         pass
     protocol = profile_protocol(profile, turn_detection)
@@ -452,8 +457,11 @@ async def run_samples(
                     "sha256": hashlib.sha256(pcm).hexdigest(),
                     "duration_s": duration_s,
                 }
+                # Note (wenyao): An end wait the timeout cuts short fails the session instead of closing it.
                 if (
-                    duration_s + tail_silence_s + (legacy_tail_s if legacy else 0.0)
+                    duration_s
+                    + tail_silence_s
+                    + (legacy_tail_s if legacy else end_wait_s or 0.0)
                     >= timeout_s
                 ):
                     variant_state["status"] = "invalid"
@@ -465,6 +473,11 @@ async def run_samples(
                             else ""
                         )
                         + (f" plus legacy tail {legacy_tail_s}s" if legacy else "")
+                        + (
+                            f" plus end wait {end_wait_s}s"
+                            if end_wait_s and not legacy
+                            else ""
+                        )
                         + f" is not below timeout {timeout_s}s"
                     )
                     continue

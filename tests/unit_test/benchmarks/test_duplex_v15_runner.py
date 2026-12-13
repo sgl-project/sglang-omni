@@ -7,6 +7,7 @@ import asyncio
 import base64
 import itertools
 import json
+import math
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -590,6 +591,23 @@ def test_run_samples_accounts_inputs_the_deadline_cannot_meet(tmp_path: Path) ->
     assert result["summary"]["variants"]["invalid"] == 8
     assert "not below timeout" in result["samples"][0]["variants"]["clean"]["errors"][0]
     assert (output / "manifest.json").is_file()
+    # An end wait the timeout would cut short fails the session instead of closing it.
+    result = asyncio.run(
+        run_samples(
+            dataset,
+            url="ws://127.0.0.1:1/v1/realtime",
+            output=tmp_path / "end-wait",
+            server=SERVER,
+            dataset_revision="fixture",
+            timeout_s=5.0,
+            end_wait_s=5.0,
+            max_per_subset=1,
+        )
+    )
+    assert result["summary"]["variants"]["invalid"] == 8
+    assert (
+        "plus end wait 5.0s" in result["samples"][0]["variants"]["clean"]["errors"][0]
+    )
     with pytest.raises(ValueError, match="unknown"):
         asyncio.run(
             run_samples(
@@ -605,10 +623,18 @@ def test_run_samples_accounts_inputs_the_deadline_cannot_meet(tmp_path: Path) ->
     assert not (tmp_path / "never").exists()
 
 
-def test_run_samples_rejects_timeouts_past_the_session_deadline(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"timeout_s": 230.5}, "at most 230.0"),
+        ({"tail_silence_s": math.nan}, "finite"),
+        ({"end_wait_s": math.inf}, "finite"),
+    ],
+)
+def test_run_samples_rejects_out_of_range_deadlines(
+    tmp_path: Path, options: dict[str, float], message: str
 ) -> None:
-    with pytest.raises(ValueError, match="at most 230.0"):
+    with pytest.raises(ValueError, match=message):
         asyncio.run(
             run_samples(
                 tmp_path,
@@ -616,7 +642,7 @@ def test_run_samples_rejects_timeouts_past_the_session_deadline(
                 output=tmp_path / "never",
                 server=SERVER,
                 dataset_revision="fixture",
-                timeout_s=230.5,
+                **{"timeout_s": 5.0, **options},
             )
         )
     assert not (tmp_path / "never").exists()

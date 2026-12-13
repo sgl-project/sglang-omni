@@ -1112,8 +1112,11 @@ python -m benchmarks.eval.benchmark_duplex_reference export \
 
 Two `record` options set the end of input, and the manifest records them under `config.end_of_input`:
 
-- `--tail-silence S` streams S seconds of zero PCM16 after each input and before `sglang.input_audio.end`, so a reply still open at the input end can finish under continuing input. The export and the serving report score only the input, not the tail.
-- `--end-wait S` waits at most S seconds after `sglang.input_audio.end` for `sglang.input_audio.drained`. On expiry the client records an `end_wait` row naming the replies still open and sends `session.close`; those replies end `cancelled/client_closed` and count as unfinished, and the session still passes. The serving report counts them in `sessions_closed_at_end_wait` and `replies_open_at_end_wait`. Without the option only `--timeout` bounds the wait.
+- `--tail-silence S` streams S seconds of zero PCM16 after each input and before `sglang.input_audio.end`, so a reply still open at the input end can finish under continuing input. The export and the serving report's unit counts cover only the input; a reply that starts in the tail is still scored.
+- `--end-wait S` waits at most S seconds after `sglang.input_audio.end` for `sglang.input_audio.drained`; without it only `--timeout` bounds that wait.
+  - On expiry the client records an `end_wait` row naming the open replies and sends `session.close`. Those replies end `cancelled/client_closed` and count as unfinished; the session still passes.
+  - The serving report counts them in `sessions_closed_at_end_wait` and `replies_open_at_end_wait`.
+  - A variant whose input, tail and end wait reach `--timeout` is not recorded and counts as invalid.
 
 (turn-based-recordings)=
 
