@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 
@@ -17,6 +19,7 @@ from torchvision.io import encode_jpeg
 from sglang_omni.models.liveact.model import (
     DEFAULT_PROMPT,
     SAMPLE_RATE_HZ,
+    SEED,
     WINDOW_FRAMES,
     LiveActModel,
     LiveActState,
@@ -34,6 +37,7 @@ from sglang_omni.models.speech_video_common.session import (
     ChunkGeometry,
     ChunkRenderer,
     RendererState,
+    SessionSettings,
     SpeechVideoHooks,
 )
 from sglang_omni.scheduling.session import DEFAULT_MAX_CONCURRENCY, SessionScheduler
@@ -50,7 +54,7 @@ GEOMETRY = ChunkGeometry(
     lookahead_samples=LOOKAHEAD_FRAMES * FRAME_SAMPLES,
 )
 JPEG_QUALITY = 80
-# Note (Junnan Li): The first chunk compiles block 0 and a block that keeps the memory, the second a block that updates it.
+# Note (Junnan Li): The first chunk compiles a block that keeps the memory, and block 0 unless priming did; the second a block that updates it.
 WARMUP_CHUNKS = 2
 # Note (Junnan Li): The authors' two-GPU code splits a block over at most two GPUs.
 MAX_GPUS = 2
@@ -65,6 +69,7 @@ def load_model(
     height: int,
     prompt: str,
     fp8: bool,
+    prime: bool,
 ) -> LiveActModel:
     with device_guard(device):
         model = LiveActModel(
@@ -75,6 +80,7 @@ def load_model(
             prompt=prompt,
             group=group,
             fp8=fp8,
+            prime=prime,
         )
         model.compile()
     return model
@@ -101,13 +107,17 @@ def follow(
     height: int,
     prompt: str,
     fp8: bool,
+    prime: bool,
     conn: Connection,
 ) -> None:
     device = torch.device("cuda", gpu)
     init_group(rank, world, port, device)
-    model = load_model(device, dist.group.WORLD, image, width, height, prompt, fp8)
+    model = load_model(
+        device, dist.group.WORLD, image, width, height, prompt, fp8, prime
+    )
     while (message := conn.recv()) is not None:
-        model.render(*message)
+        method, *args = message
+        getattr(model, method)(*args)
     dist.destroy_process_group()
 
 
@@ -121,7 +131,15 @@ class LiveActRenderer(ChunkRenderer):
         self.geometry = GEOMETRY
         # Note (Junnan Li): A thread's first chunk on the GPU pays its setup, so every chunk runs on the thread the warm-up ran on.
         self.device_thread = ThreadPoolExecutor(max_workers=1)
+        # Note (Junnan Li): The other GPUs run steps in the order sent, which must be this GPU's order.
+        self.order = threading.Lock()
         self.idle_picture = b""
+
+    def on_gpus(self, method: str, run: Callable, *args) -> Future:
+        with self.order:
+            for _, conn in self.followers:
+                conn.send((method, *args))
+            return self.device_thread.submit(run, *args)
 
     def render_jpegs(
         self, state: LiveActState, speech: np.ndarray
@@ -137,17 +155,19 @@ class LiveActRenderer(ChunkRenderer):
             data[start:end].tobytes() for start, end in zip(offsets[:-1], offsets[1:])
         ]
 
-    def create_state(self) -> LiveActState:
-        return self.model.first_state
+    def first_state(self, seed: int) -> LiveActState:
+        with device_guard(self.model.device):
+            return self.model.first_state(seed)
+
+    def prepare_state(self, settings: SessionSettings) -> Future[LiveActState]:
+        return self.on_gpus("first_state", self.first_state, SEED)
 
     def render(
         self, state: RendererState, speech: np.ndarray
     ) -> tuple[LiveActState, list[bytes]]:
         assert isinstance(state, LiveActState)
-        for _, conn in self.followers:
-            conn.send((state, speech))
-        next_state, jpegs = self.device_thread.submit(
-            self.render_jpegs, state, speech
+        next_state, jpegs = self.on_gpus(
+            "render", self.render_jpegs, state, speech
         ).result()
         return next_state, jpegs
 
@@ -176,6 +196,7 @@ def create_scheduler(
     tail_ms: float = 0.0,
     runtime_gpu_ids: list[int] | None = None,
     fp8: bool = True,
+    prime: bool = True,
 ) -> SessionScheduler:
     device = torch.device(resolve_device_spec(None, gpu_id))
     gpus = runtime_gpu_ids or [device.index]
@@ -203,6 +224,7 @@ def create_scheduler(
                     height,
                     prompt,
                     fp8,
+                    prime,
                     child,
                 ),
                 daemon=True,
@@ -210,12 +232,14 @@ def create_scheduler(
             process.start()
             followers.append((process, parent))
         init_group(0, len(gpus), port, device)
-        model = load_model(device, dist.group.WORLD, image, width, height, prompt, fp8)
+        model = load_model(
+            device, dist.group.WORLD, image, width, height, prompt, fp8, prime
+        )
     else:
-        model = load_model(device, None, image, width, height, prompt, fp8)
+        model = load_model(device, None, image, width, height, prompt, fp8, prime)
     renderer = LiveActRenderer(model, followers)
     silence = np.zeros(GEOMETRY.window_samples, dtype=np.float32)
-    state = renderer.create_state()
+    state = renderer.prepare_state(SessionSettings()).result()
     for index in range(WARMUP_CHUNKS):
         start = time.perf_counter()
         state, pictures = renderer.render(state, silence)

@@ -53,6 +53,7 @@ AUDIO_GAIN = 3.0
 VAE_STRIDE = (4, 8, 8)
 BLOCK_LATENTS = CHUNK_FRAMES // VAE_STRIDE[0]
 WINDOW_FRAMES = (MEMORY_LATENTS + BLOCK_LATENTS - 1) * VAE_STRIDE[0] + 1
+WINDOW_SAMPLES = (WINDOW_FRAMES + LOOKAHEAD_FRAMES) * (SAMPLE_RATE_HZ // FPS)
 TIMESTEPS = (1000.0, 937.5, 833.33333333, 0.0)
 AUDIO_STEPS = (1, 2)
 # Note (Junnan Li): The default --seed of the authors' generate.py and demo.py.
@@ -95,8 +96,10 @@ class LiveActModel:
         prompt: str,
         group: dist.ProcessGroup | None = None,
         fp8: bool = True,
+        prime: bool = True,
     ) -> None:
         self.device = device
+        self.prime = prime
         self.width = width
         self.height = height
         snapshot = Path(
@@ -241,10 +244,6 @@ class LiveActModel:
             )
             mask[:, :, 0] = 1
             self.condition = torch.concat([mask, latents], dim=1)[0]
-        self.first_state = LiveActState(
-            generator_state=torch.Generator(device).manual_seed(SEED).get_state(),
-            first=True,
-        )
 
     def compile(self) -> None:
         self.forward = torch.compile(self.transformer)
@@ -323,6 +322,22 @@ class LiveActModel:
         return video if self.transformer.rank == 0 else None
 
     @torch.no_grad()
+    def first_state(self, seed: int) -> LiveActState:
+        """The state a Session's first chunk renders from, its noise drawn from seed."""
+        self.generator.manual_seed(seed)
+        # Note (Junnan Li): Primed, block 0 runs here on silence, so the Session's first chunk runs one block; the authors run it on a task's first speech.
+        if self.prime:
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                self.run_block(
+                    0,
+                    self.audio_features(np.zeros(WINDOW_SAMPLES, dtype=np.float32)),
+                    update_cache=False,
+                )
+        else:
+            pass
+        return LiveActState(generator_state=self.generator.get_state(), first=True)
+
+    @torch.no_grad()
     def render(
         self, state: LiveActState, speech: np.ndarray
     ) -> tuple[LiveActState, torch.Tensor | None]:
@@ -330,7 +345,7 @@ class LiveActModel:
         audio = self.audio_features(speech)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             # Note (Junnan Li): Block 0 reads the portrait, and none of its frames are shown.
-            if state.first:
+            if state.first and not self.prime:
                 self.run_block(0, audio, update_cache=False)
             else:
                 pass
