@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import ClassVar
 
@@ -102,10 +103,11 @@ class Qwen3ASRPipelineConfig(PipelineConfig):
         )
     ]
 
-    def stage_factory_kwargs(self, stage_name: str) -> dict[str, object]:
+    def stage_factory_kwargs(self, stage_name: str) -> Mapping[str, object]:
         if stage_name == "asr" and current_platform.is_cpu():
             return {"enable_encoder_cuda_graph": False}
-        return super().stage_factory_kwargs(stage_name)
+        else:
+            return super().stage_factory_kwargs(stage_name)
 
     def resolved_env_defaults(self) -> dict[str, str]:
         # Set before worker startup: torch_npu caches its Host queue settings.
