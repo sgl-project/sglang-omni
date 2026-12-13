@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections import deque
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
@@ -17,7 +17,11 @@ from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
 
 def make_runner() -> DotsTTSModelRunner:
     worker = SimpleNamespace(gpu_id=0, model_runner=SimpleNamespace(model=None))
-    return DotsTTSModelRunner(worker, Mock())
+    with patch(
+        "sglang_omni.model_runner.base.current_platform.get_device",
+        return_value=torch.device("cpu"),
+    ):
+        return DotsTTSModelRunner(worker, Mock())
 
 
 def test_dots_abort_callback_clears_flow_state() -> None:
