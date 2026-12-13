@@ -18,7 +18,7 @@ from sglang_omni.pipeline.stage.runtime import (
     BATCHED_STREAM_CHUNK_BYTES_LIMIT,
     Stage,
 )
-from sglang_omni.pipeline.stage.stream_queue import StreamQueue
+from sglang_omni.pipeline.stage.stream_queue import StreamItem, StreamQueue
 from sglang_omni.proto import CompleteMessage
 from sglang_omni.proto.messages import (
     DataAckMessage,
@@ -425,6 +425,49 @@ def test_producer_stage_uncounts_an_ended_request() -> None:
         assert backlog_limit.unconsumed_chunks_by_request == {CONSUMER_STAGE: {}}
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "can_batch_stream_chunks", [False, True], ids=["one_at_a_time", "coalesced"]
+)
+def test_consumer_scheduler_reports_each_chunk_it_takes_once(
+    can_batch_stream_chunks: bool,
+) -> None:
+    """Each chunk the consumer's scheduler takes is reported to its source once, also when coalesced chunks fall back to the one-chunk handler; a second report would release the producer early."""
+    scheduler = StreamingSimpleScheduler(None)
+    scheduler.can_batch_stream_chunks = can_batch_stream_chunks
+    scheduler.stream_chunk_batch_max = 4
+    scheduler.stream_consumption_sources = frozenset({PRODUCER_STAGE})
+    chunk_count = 6
+    for chunk_id in range(chunk_count):
+        scheduler.inbox.put(
+            IncomingMessage(
+                request_id=f"request-{chunk_id % 2}",
+                type="stream_chunk",
+                data=StreamItem(
+                    chunk_id=chunk_id, data=None, from_stage=PRODUCER_STAGE
+                ),
+            )
+        )
+    scheduler.inbox.put(
+        IncomingMessage(
+            request_id="request-0",
+            type="stream_chunk",
+            data=StreamItem(chunk_id=0, data=None, from_stage="unlimited_stage"),
+        )
+    )
+
+    loop = asyncio.new_event_loop()
+    try:
+        while not scheduler.inbox.empty():
+            scheduler.handle_message(scheduler.get_batch_message(), loop)
+    finally:
+        loop.close()
+
+    reports = list(scheduler.outbox.queue)
+    assert [report.type for report in reports] == ["stream_consumed"] * chunk_count
+    assert {report.target for report in reports} == {PRODUCER_STAGE}
+    assert sum(report.data for report in reports) == chunk_count
 
 
 @pytest.mark.parametrize(

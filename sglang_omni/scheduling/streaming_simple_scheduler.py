@@ -227,6 +227,7 @@ class StreamingSimpleScheduler:
             if self.can_batch_stream_chunks:
                 self.handle_stream_chunk_batch(self.collect_stream_chunk_batch(msg))
             else:
+                self.report_stream_chunk_taken(msg)
                 self.handle_stream_chunk(msg.request_id, msg.data)
             return
         else:
@@ -625,12 +626,19 @@ class StreamingSimpleScheduler:
             else:
                 pass
 
-    def report_stream_chunk_taken(self, request_id: str, item: StreamItem) -> None:
-        """Tell a source stage that limits its unconsumed chunks that this one left the inbox."""
-        if item.from_stage in self.stream_consumption_sources:
+    def report_stream_chunk_taken(self, msg: IncomingMessage) -> None:
+        """Tell a source stage that limits its unconsumed chunks that this one left the inbox.
+
+        Called where a chunk is dispatched and not in handle_stream_chunk, which a batch handler may call again for the same chunk.
+        """
+        item = msg.data
+        if (
+            isinstance(item, StreamItem)
+            and item.from_stage in self.stream_consumption_sources
+        ):
             self.outbox.put(
                 OutgoingMessage(
-                    request_id=request_id,
+                    request_id=msg.request_id,
                     type="stream_consumed",
                     data=1,
                     target=item.from_stage,
@@ -641,7 +649,6 @@ class StreamingSimpleScheduler:
 
     def handle_stream_chunk(self, request_id: str, item: object) -> None:
         item = self.validate_stream_chunk_item(request_id, item)
-        self.report_stream_chunk_taken(request_id, item)
         with self.state_lock:
             for out in self.on_stream_chunk(request_id, item):
                 if not self.is_aborted(request_id):
@@ -652,6 +659,7 @@ class StreamingSimpleScheduler:
     def handle_stream_chunk_batch(self, batch: list[IncomingMessage]) -> None:
         items: list[tuple[str, StreamItem]] = []
         for msg in batch:
+            self.report_stream_chunk_taken(msg)
             if self.is_aborted(msg.request_id):
                 continue
             else:
@@ -662,7 +670,6 @@ class StreamingSimpleScheduler:
                 self.emit_error(msg.request_id, exc)
                 self.abort(msg.request_id)
                 continue
-            self.report_stream_chunk_taken(msg.request_id, item)
             items.append((msg.request_id, item))
         items = [
             (request_id, item)
