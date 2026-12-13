@@ -24,8 +24,12 @@ from sglang_omni.utils import (
 from sglang_omni.utils.hf import load_raw_config
 
 
-def resolve_config_cls_for_model_path(model_path: str):
-    """Resolve a PipelineConfig class from HF config metadata."""
+def resolve_config_cls_for_model_path(model_path: str, variant: str | None = None):
+    """Resolve a PipelineConfig class from HF config metadata.
+
+    An explicit variant that owns the Thinker checkpoint (``thinker``) reaches the
+    variant lookup instead of the Drama 3 TTS guard below.
+    """
     # note (db-ol): a pinned <repo-id>@<revision> spec resolves metadata at
     # the pinned revision without materializing the snapshot. The weights
     # download happens later, when resolve_checkpoint loads a stage.
@@ -102,9 +106,17 @@ def resolve_config_cls_for_model_path(model_path: str):
             and encoder.get("model_type") == "fish_qwen3_audio_encoder"
             and raw_config.get("audio_decoder_config") is None
         ):
+            # A Fish Realtime1 Thinker, not a Drama 3 TTS checkpoint. An explicit thinker
+            # variant owns it, so hand back the Fish Realtime config whose Variants map
+            # "thinker" to FishThinkerPipelineConfig; otherwise refuse the Drama 3 route.
+            if variant == "thinker":
+                return PIPELINE_CONFIG_REGISTRY.get_config("FishRealtime1TurnBased")
+            else:
+                pass
             raise ValueError(
                 "Fish Realtime1 Thinker is not a Drama 3 TTS checkpoint. "
-                "Use the Fish Realtime turn-based session config instead."
+                "Use the Fish Realtime turn-based session config instead, "
+                "or pass --variant thinker to serve it as the Thinker."
             )
         else:
             pass
@@ -196,7 +208,7 @@ class ConfigManager:
         """Load config from model path, optionally selecting a variant."""
         import importlib
 
-        config_cls = resolve_config_cls_for_model_path(model_path)
+        config_cls = resolve_config_cls_for_model_path(model_path, variant=variant)
 
         if variant:
             module = importlib.import_module(config_cls.__module__)

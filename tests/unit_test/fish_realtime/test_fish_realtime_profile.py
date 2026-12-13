@@ -63,6 +63,11 @@ def test_fish_audio_thinker_is_not_routed_to_drama_tts(tmp_path):
     checkpoint.write_text(json.dumps(metadata))
     with pytest.raises(ValueError, match="turn-based session config"):
         resolve_config_cls_for_model_path(str(tmp_path))
+    # An explicit thinker variant reaches the variant lookup instead of the Drama 3 guard.
+    assert (
+        resolve_config_cls_for_model_path(str(tmp_path), variant="thinker").__name__
+        == "FishRealtimePipelineConfig"
+    )
     metadata.update(audio_encoder_config=None, audio_decoder_config={})
     checkpoint.write_text(json.dumps(metadata))
     assert (

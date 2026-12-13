@@ -240,7 +240,8 @@ class FishAtdHooks(SessionHooks):
                 self.pending, dtype="<i2", offset=new_offset
             ).astype(np.float32)
             samples *= 1.0 / 32768
-            decision = self.engine.step(samples, playing=self.playing)
+            playing = self.playing
+            decision = self.engine.step(samples, playing=playing)
             context.emit(
                 replace(
                     chunk,
@@ -261,6 +262,9 @@ class FishAtdHooks(SessionHooks):
                         "type": "fish.atd",
                         "token": decision.decoded_token,
                         "t_ms": self.start_ms,
+                        # The playback state the engine sampled for this token, so the dialog
+                        # judges a backchannel against what ATD saw rather than its own race.
+                        "playing": playing,
                     },
                     format=SESSION_CONTROL_INTERNAL,
                 )

@@ -164,7 +164,7 @@ async def test_resumed_speech_retracts_draft_and_barge_in_retires_one_reply():
                 await asyncio.Future()
             finally:
                 cancelled.set()
-        return "Second answer."
+        return "Second answer.", False
 
     dialog.complete = chat
 
@@ -228,7 +228,7 @@ async def test_client_cancel_reaches_atd_when_playback_stop_is_fenced():
                 delivered.append(chunk)
 
     async def chat(messages):
-        return "Answer."
+        return "Answer.", False
 
     dialog.emit = route
     dialog.complete = chat
