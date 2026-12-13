@@ -887,6 +887,47 @@ length shows a draft that has stopped paying off on the traffic it serves.</p>
 </div>
 <p>Scrape the same <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> endpoint for the worker’s <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_*</span></code> series. For example, <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_requests_total{status=&quot;success&quot;,is_warmup=&quot;false&quot;}</span></code> counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_stage_host_latency_seconds</span></code> histogram measures elapsed wall time on the host around each Diffusion pipeline stage, with the Diffusion stage name in its <code class="docutils literal notranslate"><span class="pre">stage</span></code> label.</p>
 <p>Without <code class="docutils literal notranslate"><span class="pre">enable_metrics</span></code> on any stage, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> is not served.</p>
+<p>The same stage switch also enables Omni HTTP-process speech playback metrics on that <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> scrape for <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/audio/speech</span></code>.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Metric</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_ttfp_seconds</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Request arrival to the first successful streamed audio payload send, in seconds.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_rtf</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Request arrival to final successful response send, divided by output audio duration after speed conversion and resampling.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_e2e_latency_seconds</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Request arrival to the final successful audio response send, excluding subsequent cleanup, in seconds.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_duration_seconds</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Generated audio duration after speed conversion and resampling, for responses the server finishes sending.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_chunk_interval_seconds</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Wall-clock interval between successful streamed audio payload sends, in seconds.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_playback_underrun_seconds</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Largest estimated playback-buffer underrun per completed stream with at least two non-empty audio chunks, in seconds.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_continuity_ok_total{threshold_ms}</span></code></p></td>
+<td><p>Counter</p></td>
+<td><p>Completed streams with at least two non-empty audio chunks and a maximum underrun no larger than 50, 100, or 200 milliseconds.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The RTF and E2E latency histograms carry a <code class="docutils literal notranslate"><span class="pre">stream=&quot;true|false&quot;</span></code> label to separate streaming and non-streaming requests. RTF buckets include 0.02 and 0.05. Continuity counters export zero for all thresholds before any stream passes.</p>
 </section>
 <section id="stageconfig-reference">
 <h2><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference<a class="headerlink" href="#stageconfig-reference" title="Link to this heading">#</a></h2>
