@@ -50,6 +50,9 @@ MANAGED_WORKFLOW_NAMES_BY_PATH = {
 MANAGED_RUN_TITLE_PATTERN = re.compile(
     r"\(PR #(?P<pull_number>\d+) @ (?P<head_sha>[0-9a-f]{40})\)$", re.IGNORECASE
 )
+DOCS_CHECK_WORKFLOW_FILE = "docs-check.yaml"
+DOCS_PREVIEW_WORKFLOW_FILE = "docs-preview.yaml"
+DOCS_HTML_ARTIFACT_NAME = "docs-html"
 
 
 def normalize_workflow_path(raw_path: object) -> str | None:
@@ -840,6 +843,103 @@ def handle_approve_ci(
     return True
 
 
+def find_docs_build_run(
+    repository: github.Repository.Repository,
+    pull_request: github.PullRequest.PullRequest,
+) -> github.WorkflowRun.WorkflowRun | None:
+    """Return the newest successful Docs Check run of the PR head that uploaded a preview build."""
+    workflow = repository.get_workflow(DOCS_CHECK_WORKFLOW_FILE)
+    for run in workflow.get_runs(
+        head_sha=pull_request.head.sha, event="pull_request", status="success"
+    ):
+        # Docs Check uploads docs-html only when the pull request changes docs/.
+        if any(
+            artifact.name == DOCS_HTML_ARTIFACT_NAME and not artifact.expired
+            for artifact in run.get_artifacts()
+        ):
+            return run
+        else:
+            pass
+    return None
+
+
+def handle_preview_docs(
+    repository: github.Repository.Repository,
+    pull_request: github.PullRequest.PullRequest,
+    comment: github.IssueComment.IssueComment,
+    user_login: str,
+    actor_login: str,
+    comment_action: str,
+) -> bool:
+    """Deploy the Docs Preview of this PR's current head after checking the commenter's permission."""
+    token = get_env_var("GITHUB_TOKEN")
+    if comment_action != "created":
+        print("Refusing /preview-docs on an edited comment.")
+        pull_request.create_issue_comment(
+            "/preview-docs requires a new comment, not an edited comment."
+        )
+        comment.create_reaction("confused")
+        return False
+    elif actor_login != user_login:
+        print(
+            f"Refusing /preview-docs: actor '{actor_login}' does not match "
+            f"comment author '{user_login}'."
+        )
+        comment.create_reaction("confused")
+        return False
+    elif not check_login_can_approve(token, repository.full_name, user_login):
+        print(f"Permission denied: {user_login} cannot deploy a docs preview.")
+        pull_request.create_issue_comment(
+            f"Docs preview was not deployed: {user_login} lacks write access "
+            f"and can_approve_ci in {PERMISSIONS_FILE_PATH}."
+        )
+        comment.create_reaction("confused")
+        return False
+    elif pull_request.state != "open":
+        pull_request.create_issue_comment(
+            "Docs preview was not deployed: the pull request is not open."
+        )
+        comment.create_reaction("confused")
+        return False
+    else:
+        pass
+
+    head_sha = pull_request.head.sha
+    run = find_docs_build_run(repository, pull_request)
+    if run is None:
+        pull_request.create_issue_comment(
+            f"Docs preview was not deployed: no successful Docs Check build with a "
+            f"documentation change exists for the current head {head_sha[:12]}. "
+            "Approve the fork workflow run if GitHub asks for it, wait for Docs Check "
+            "to finish, and run /preview-docs again. A pull request that leaves "
+            "docs/ unchanged has no preview."
+        )
+        comment.create_reaction("confused")
+        return False
+    else:
+        pass
+
+    dispatched = repository.get_workflow(DOCS_PREVIEW_WORKFLOW_FILE).create_dispatch(
+        repository.default_branch, {"pr_number": str(pull_request.number)}
+    )
+    if not dispatched:
+        print(
+            f"GitHub did not accept the Docs Preview dispatch for #{pull_request.number}."
+        )
+        pull_request.create_issue_comment(
+            "Docs preview was not deployed: GitHub did not accept the workflow dispatch."
+        )
+        comment.create_reaction("confused")
+        return False
+    else:
+        print(
+            f"Dispatched Docs Preview for PR #{pull_request.number} at {head_sha[:12]} "
+            f"(Docs Check run {run.id}) by {user_login}."
+        )
+        comment.create_reaction("+1")
+        return True
+
+
 def main() -> None:
     token = get_env_var("GITHUB_TOKEN")
     repo_name = get_env_var("REPO_FULL_NAME")
@@ -860,6 +960,19 @@ def main() -> None:
     comment = repo.get_issue(pr_number).get_comment(comment_id)
 
     command, *label_arguments = comment_body.split("\n")[0].split()
+
+    if command == "/preview-docs":
+        handle_preview_docs(
+            repository=repo,
+            pull_request=pr,
+            comment=comment,
+            user_login=user_login,
+            actor_login=actor_login,
+            comment_action=comment_action,
+        )
+        return
+    else:
+        pass
 
     if command == "/approve-ci":
         if comment_action != "created":

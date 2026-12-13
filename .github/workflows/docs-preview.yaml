@@ -1,0 +1,437 @@
+name: Docs Preview
+
+# Publishes the Sphinx build of a pull request to
+# https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/ and
+# comments on the pull request with the link and a side-by-side rendered diff, so
+# reviewers read what changed without a local build.
+#
+# Which pull requests get a preview:
+#   - one whose author is an owner, member or collaborator of the repository
+#     and that carries `documentation`, which the labeler adds to docs-only
+#     pull requests;
+#   - one that carries an authorized `ci-approved` label, the same label that
+#     authorizes self-hosted CI (see .github/scripts/pr_ci_approval.py); or
+#   - one a maintainer names with the `/preview-docs` slash command, which the
+#     handler turns into a workflow_dispatch after checking the commenter's
+#     permission.
+# Anything else, including every pull request from an unknown account, is
+# never deployed. A pull request that leaves docs/ unchanged has no build to
+# deploy. Closing the pull request, or removing the label that qualified it,
+# removes the preview.
+#
+# Trust boundary: Docs Check runs the pull request's own workflow copy with a
+# read-only token and uploads docs/_build/html as the docs-html artifact. That
+# artifact, including _diff/pages.json, is attacker-controlled. This workflow
+# runs the default-branch copy with a write token, never checks out or runs
+# pull request code, treats the artifact as hostile (see
+# .github/scripts/docs_preview.sh) and takes every number, sha and label from
+# the GitHub API, not from the artifact.
+
+on:
+  workflow_run:
+    workflows: [Docs Check]
+    types: [completed]
+  pull_request_target:
+    types: [labeled, unlabeled, closed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request to deploy a preview for (sent by /preview-docs)
+        required: true
+        type: number
+
+permissions: {}
+
+env:
+  DOCS_LABEL: documentation
+  APPROVAL_LABEL: ci-approved
+
+jobs:
+  decide:
+    name: decide - which preview action to take
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      action: ${{ steps.decide.outputs.action }}
+      number: ${{ steps.resolve.outputs.number }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      run_id: ${{ steps.resolve.outputs.run_id }}
+    steps:
+      - name: Resolve the pull request and the candidate action
+        id: resolve
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const docsLabel = process.env.DOCS_LABEL;
+            const approvalLabel = process.env.APPROVAL_LABEL;
+            const trusted = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+            // `deploy-if-approved` and `remove-unless-approved` wait for the
+            // ci-approved check in the next steps; the other values are final.
+            const candidateFor = (pull) => {
+              const labels = pull.labels.map((l) => l.name);
+              if (labels.includes(docsLabel) && trusted.has(pull.author_association)) {
+                return 'deploy';
+              }
+              return labels.includes(approvalLabel) ? 'deploy-if-approved' : 'none';
+            };
+            const hasDocsArtifact = async (runId) => {
+              const { data } = await github.rest.actions.listWorkflowRunArtifacts({
+                owner,
+                repo,
+                run_id: runId,
+                per_page: 100,
+              });
+              return data.artifacts.some((a) => a.name === 'docs-html' && !a.expired);
+            };
+            // The newest successful Docs Check run of this head that built a
+            // preview. A pull request that leaves docs/ unchanged uploads none.
+            const docsBuildRun = async (headSha) => {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                owner,
+                repo,
+                workflow_id: 'docs-check.yaml',
+                head_sha: headSha,
+                event: 'pull_request',
+                status: 'success',
+                per_page: 5,
+              });
+              for (const run of data.workflow_runs) {
+                if (await hasDocsArtifact(run.id)) return run.id;
+              }
+              return undefined;
+            };
+            const decide = (candidate, pull, runId) => {
+              core.info(`${candidate}: pull request #${pull?.number ?? '-'}`);
+              core.setOutput('candidate', candidate);
+              if (pull) {
+                core.setOutput('number', String(pull.number));
+                core.setOutput('head_sha', pull.head.sha);
+              }
+              if (runId) core.setOutput('run_id', String(runId));
+            };
+
+            if (context.eventName === 'workflow_run') {
+              const run = context.payload.workflow_run;
+              if (run.event !== 'pull_request' || run.conclusion !== 'success') {
+                return decide('none');
+              }
+              // The payload lists no pull request when the head is in a fork,
+              // and the commit lookup returns nothing for a fork commit, so
+              // list the open pull requests whose head is the run's branch.
+              const headOwner = run.head_repository?.owner?.login;
+              const { data: pulls } =
+                headOwner && run.head_branch
+                  ? await github.rest.pulls.list({
+                      owner,
+                      repo,
+                      state: 'open',
+                      head: `${headOwner}:${run.head_branch}`,
+                      per_page: 100,
+                    })
+                  : { data: [] };
+              const pull = pulls.find(
+                (p) =>
+                  p.state === 'open' &&
+                  p.head.sha === run.head_sha &&
+                  p.head.repo?.full_name === run.head_repository?.full_name &&
+                  p.base.repo.full_name === `${owner}/${repo}`
+              );
+              if (!pull) {
+                core.info(`No open pull request has head ${run.head_sha}.`);
+                return decide('none');
+              }
+              if (!(await hasDocsArtifact(run.id))) {
+                core.info('The run uploaded no docs-html artifact; docs/ is unchanged.');
+                return decide('none', pull);
+              }
+              return decide(candidateFor(pull), pull, run.id);
+            }
+
+            if (context.eventName === 'workflow_dispatch') {
+              // Only the slash command handler, after checking the commenter's
+              // permission, and people with write access can dispatch this.
+              const number = Number(context.payload.inputs.pr_number);
+              const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+              if (pull.state !== 'open' || pull.base.repo.full_name !== `${owner}/${repo}`) {
+                core.info(`Pull request #${number} is not open here.`);
+                return decide('none', pull);
+              }
+              const runId = await docsBuildRun(pull.head.sha);
+              if (!runId) {
+                core.info('No successful Docs Check build with a docs-html artifact for this head.');
+                return decide('none', pull);
+              }
+              return decide('deploy', pull, runId);
+            }
+
+            const pull = context.payload.pull_request;
+            const label = context.payload.label?.name;
+            if (context.payload.action === 'closed') {
+              return decide('remove', pull);
+            }
+            if (label !== docsLabel && label !== approvalLabel) {
+              return decide('none', pull);
+            }
+            if (context.payload.action === 'unlabeled') {
+              const candidate = candidateFor(pull);
+              if (candidate === 'deploy') return decide('none', pull);
+              return decide(candidate === 'deploy-if-approved' ? 'remove-unless-approved' : 'remove', pull);
+            }
+            // labeled by a person; labels the bot adds raise no event, so an
+            // approval granted by /approve-ci deploys with the next Docs Check
+            // run or with /preview-docs.
+            if (pull.state !== 'open') {
+              return decide('none', pull);
+            }
+            const candidate = candidateFor(pull);
+            if (candidate === 'none') {
+              return decide('none', pull);
+            }
+            const runId = await docsBuildRun(pull.head.sha);
+            if (!runId) {
+              core.info('No successful Docs Check build for this head yet; the next run deploys.');
+              return decide('none', pull);
+            }
+            return decide(candidate, pull, runId);
+
+      # The ci-approved label counts only when an authorized approver applied
+      # it. The check lives in pr_ci_approval.py, read from the default branch.
+      - name: Checkout the default branch
+        if: endsWith(steps.resolve.outputs.candidate, '-approved')
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: repo
+          persist-credentials: false
+
+      - name: Verify the ci-approved label
+        id: approval
+        if: endsWith(steps.resolve.outputs.candidate, '-approved')
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.resolve.outputs.number }}
+          HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
+        run: |
+          python3 repo/.github/scripts/pr_ci_approval.py check-label \
+            --pull-number "$PR_NUMBER" --head-sha "$HEAD_SHA" --github-output "$GITHUB_OUTPUT"
+
+      - name: Decide
+        id: decide
+        env:
+          CANDIDATE: ${{ steps.resolve.outputs.candidate }}
+          APPROVED: ${{ steps.approval.outputs.approved }}
+        run: |
+          case "$CANDIDATE" in
+            deploy-if-approved)
+              if [ "$APPROVED" = "true" ]; then action=deploy; else action=none; fi ;;
+            remove-unless-approved)
+              if [ "$APPROVED" = "true" ]; then action=none; else action=remove; fi ;;
+            *)
+              action="$CANDIDATE" ;;
+          esac
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+          echo "candidate=$CANDIDATE approved=${APPROVED:-n/a} -> $action"
+
+  deploy:
+    name: deploy - pull request preview
+    needs: decide
+    if: needs.decide.outputs.action == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      # Default-branch copy of the deploy script; no pull request code.
+      - name: Checkout the default branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: repo
+          persist-credentials: false
+
+      - name: Checkout gh-pages
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: gh-pages
+          path: gh-pages
+
+      - name: Download the built documentation
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: docs-html
+          run-id: ${{ needs.decide.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: site
+
+      - name: Deploy the preview
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.decide.outputs.number }}
+          HEAD_SHA: ${{ needs.decide.outputs.head_sha }}
+        run: bash repo/.github/scripts/docs_preview.sh deploy "$PR_NUMBER" "$HEAD_SHA" site gh-pages
+
+      - name: Link the preview from the pull request and the run summary
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          PR_NUMBER: ${{ needs.decide.outputs.number }}
+          HEAD_SHA: ${{ needs.decide.outputs.head_sha }}
+        with:
+          script: |
+            const fs = require('fs');
+            const number = Number(process.env.PR_NUMBER);
+            const sha = process.env.HEAD_SHA;
+            const url = `https://${context.repo.owner}.github.io/${context.repo.repo}/pr-preview/pr-${number}/`;
+
+            // pages.json comes from the pull request's build. Only page paths
+            // of a strict shape are used, and page titles are never shown.
+            const pagePattern = /^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.html$/;
+            let changed = [];
+            let added = [];
+            let removed = [];
+            let hasDiff = false;
+            try {
+              const pages = JSON.parse(fs.readFileSync('site/_diff/pages.json', 'utf8'));
+              hasDiff = true;
+              changed = (pages.changed ?? []).filter((p) => pagePattern.test(p?.page)).slice(0, 30);
+              added = (pages.added ?? []).filter((p) => pagePattern.test(p)).slice(0, 30);
+              removed = (pages.removed ?? []).filter((p) => pagePattern.test(p)).slice(0, 30);
+            } catch (error) {
+              core.warning(`No rendered diff in the build: ${error.message}`);
+            }
+
+            const pageLines = [];
+            const total = changed.length + added.length + removed.length;
+            if (total > 0) {
+              pageLines.push(`**${total} rendered page${total === 1 ? '' : 's'} changed** ([all side-by-side diffs](${url}_diff/)):`, '');
+              for (const p of changed) {
+                pageLines.push(`- \`${p.page}\` · [rendered page](${url}${p.page}) · [side-by-side diff](${url}_diff/pages/${p.page}) · +${Number(p.added) | 0} −${Number(p.removed) | 0} lines`);
+              }
+              for (const p of added) {
+                pageLines.push(`- \`${p}\` · [rendered page](${url}${p}) · new page`);
+              }
+              for (const p of removed) {
+                pageLines.push(`- \`${p}\` · removed`);
+              }
+              pageLines.push('');
+            } else if (hasDiff) {
+              pageLines.push('No rendered page differs from the base.', '');
+            }
+
+            const lines = [
+              '<!-- docs-preview -->',
+              '## Docs preview',
+              '',
+              'Automated preview of unreviewed pull request content. Nothing here is an approval.',
+              '',
+              `The documentation built from ${sha} is deployed at ${url}`,
+              '',
+              ...pageLines,
+              'GitHub Pages takes about a minute to publish each push. The preview is refreshed on every push and removed when the pull request closes or stops qualifying.',
+            ];
+            const body = lines.join('\n');
+
+            // The same links in the run summary, for a long pull request thread.
+            await core.summary
+              .addHeading(`Docs preview for #${number}`, 2)
+              .addRaw(`[Preview site](${url}) built from ${sha}.`, true)
+              .addRaw(pageLines.join('\n'), true)
+              .write();
+
+            const { owner, repo } = context.repo;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: number,
+              per_page: 100,
+            });
+            // Only this bot's own comment is ever edited.
+            const ours = (c) =>
+              c.user?.login === 'github-actions[bot]' &&
+              c.user?.type === 'Bot' &&
+              c.body?.startsWith('<!-- docs-preview -->');
+            const existing = comments.find(ours);
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+            }
+
+  remove:
+    name: remove - pull request preview
+    needs: decide
+    if: needs.decide.outputs.action == 'remove'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # Default-branch copy of the script and the gh-pages branch; no pull
+      # request code runs here.
+      - name: Checkout the default branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: repo
+          persist-credentials: false
+
+      - name: Checkout gh-pages
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: gh-pages
+          path: gh-pages
+
+      - name: Remove the preview
+        id: remove
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.decide.outputs.number }}
+        run: |
+          if [ -d "gh-pages/pr-preview/pr-${PR_NUMBER}" ]; then
+            echo "had_preview=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "had_preview=false" >> "$GITHUB_OUTPUT"
+          fi
+          bash repo/.github/scripts/docs_preview.sh remove "$PR_NUMBER" gh-pages
+
+      - name: Update the pull request comment
+        if: steps.remove.outputs.had_preview == 'true'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          PR_NUMBER: ${{ needs.decide.outputs.number }}
+        with:
+          script: |
+            const number = Number(process.env.PR_NUMBER);
+            const { owner, repo } = context.repo;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: number,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              (c) =>
+                c.user?.login === 'github-actions[bot]' &&
+                c.user?.type === 'Bot' &&
+                c.body?.startsWith('<!-- docs-preview -->')
+            );
+            if (!existing) return;
+            const reason =
+              context.payload.action === 'closed'
+                ? 'The pull request is closed and its preview has been removed.'
+                : 'The pull request no longer qualifies for a preview, so the preview has been removed. A maintainer can run `/preview-docs` to deploy it again.';
+            await github.rest.issues.updateComment({
+              owner,
+              repo,
+              comment_id: existing.id,
+              body: `<!-- docs-preview -->\n## Docs preview\n\n${reason}`,
+            });
