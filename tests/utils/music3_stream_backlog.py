@@ -52,7 +52,7 @@ WINDOW_STARTED = re.compile(
 )
 COMM_TRACE = re.compile(r"COMM_TRACE (\{.*\})")
 SCHEDULER_WAIT = re.compile(
-    r"resumed after waiting ([\d.]+)s for its stream consumers: total_wait=[\d.]+s peak_unconsumed_chunks=(\d+)"
+    r"resumed after waiting ([\d.]+)s for its stream consumers: total_wait=[\d.]+s peak_unconsumed_chunks=\{.*'dit_dav': (\d+)"
 )
 ACOUSTIC_STAGE = "dit_dav"
 BYTES_PER_GIB = 2**30
