@@ -13,7 +13,7 @@ import (
 // live text.
 func TestFloatingWindowOptions(t *testing.T) {
 	o := floatingWindowOptions("pill", 220, 48, nil)
-	if !o.NonActivating || !o.AlwaysOnTop || !o.Hidden || !o.SkipTaskbar || !o.Frameless || o.Width != 220 || o.Height != 48 {
+	if !o.NonActivating || !o.AlwaysOnTop || !o.Hidden || !o.SkipTaskbar || !o.SkipApplicationMenu || !o.Frameless || o.Width != 220 || o.Height != 48 {
 		t.Errorf("options %+v", o)
 	}
 	if card := cardWindowOptions("pill", 220, 48, nil); card.NonActivating || !card.HoverWhileInactive || !card.AlwaysOnTop || !card.Hidden {

@@ -36,8 +36,9 @@ func floatingWindowOptions(title string, width, height int, content mygo.Content
 		Title: title, Width: width, Height: height, UseContentSize: true,
 		Frameless: true, Transparent: true, DisableShadow: true, AlwaysOnTop: true, Hidden: true, SkipTaskbar: true,
 		DisableResize: true, DisableMinimize: true, DisableMaximize: true, DisableFullScreen: true,
-		NonActivating: true,
-		Content:       content,
+		NonActivating:       true,
+		SkipApplicationMenu: true,
+		Content:             content,
 	}
 }
 

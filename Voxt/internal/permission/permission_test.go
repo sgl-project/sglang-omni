@@ -27,6 +27,12 @@ func TestFake(t *testing.T) {
 // logs them (they depend on the machine); elsewhere they are unknown.
 func TestNative(t *testing.T) {
 	n := Native()
+	if runtime.GOOS == "linux" {
+		if n.SpeechRecognition() != Denied {
+			t.Errorf("linux speech recognition = %d, want Denied", n.SpeechRecognition())
+		}
+		return
+	}
 	if runtime.GOOS != "darwin" {
 		if n.Microphone() != Unknown || n.AccessibilityTrusted() || n.SpeechRecognition() != Unknown {
 			t.Error("a permission off macOS")

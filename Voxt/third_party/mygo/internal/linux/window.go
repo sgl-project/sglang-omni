@@ -620,6 +620,10 @@ func (w *window) Show() {
 	}
 	if w.layer {
 		w.layerKeyboard(true)
+	} else {
+		loadFlyouts()
+		gtkWindowSetAcceptFocus(w.win, true)
+		gtkWindowSetFocusOnMap(w.win, true)
 	}
 	w.willShow()
 	gtkWidgetShow(w.win)
@@ -633,9 +637,16 @@ func (w *window) ShowInactive() {
 	}
 	if w.layer {
 		w.layerKeyboard(false)
+	} else {
+		loadFlyouts()
+		gtkWindowSetAcceptFocus(w.win, false)
+		gtkWindowSetFocusOnMap(w.win, false)
 	}
 	w.willShow()
 	gtkWidgetShow(w.win)
+	if w.keepAbove {
+		gtkWindowSetKeepAbove(w.win, true)
+	}
 }
 
 // willShow makes Bounds report where GTK asks for a window about to show
@@ -687,6 +698,10 @@ func (w *window) Focus() {
 	w.b.dismissFlyouts(w)
 	if w.layer {
 		w.layerKeyboard(true)
+	} else {
+		loadFlyouts()
+		gtkWindowSetAcceptFocus(w.win, true)
+		gtkWindowSetFocusOnMap(w.win, true)
 	}
 	w.willShow() // presenting shows a hidden window
 	gtkWindowPresent(w.win)

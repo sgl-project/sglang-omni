@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 	"testing"
 
@@ -67,7 +68,7 @@ func TestCloseWindowMenu(t *testing.T) {
 	a := newMenuApp(t)
 	a.buildMenu()
 	for label, acc := range map[string]string{"Close Window": "CmdOrCtrl+W", "Quit Voxt": "CmdOrCtrl+Q"} {
-		it := findMenuItem(mygo.App.Menu().Items(), label)
+		it := findMenuItem(a.mainMenu.Items(), label)
 		if it == nil {
 			t.Errorf("no %q in the menu", label)
 		} else if it.Accelerator != acc {
@@ -84,7 +85,7 @@ func TestHiddenMeetingsLeaveStartMenus(t *testing.T) {
 	trayHas := func(label string) bool {
 		return slices.ContainsFunc(a.trayItems(), func(item *mygo.MenuItem) bool { return item.Label == label })
 	}
-	appHasStart := func() bool { return findMenuItem(mygo.App.Menu().Items(), "Start meeting") != nil }
+	appHasStart := func() bool { return findMenuItem(a.mainMenu.Items(), "Start meeting") != nil }
 
 	a.buildMenu()
 	if !appHasStart() || !trayHas("Start meeting") {
@@ -113,7 +114,10 @@ func TestGoMenuLeavesOutHiddenPages(t *testing.T) {
 	a := newMenuApp(t)
 	a.hotkeys.Installed = true // keep this test off MyGo's Carbon main loop
 	goMenu := func() []*mygo.MenuItem {
-		return findMenuItem(mygo.App.Menu().Items(), "Go").Submenu
+		if runtime.GOOS == "linux" && mygo.App.Menu() != nil {
+			t.Fatal("the recording overlay can inherit the Go menu")
+		}
+		return findMenuItem(a.mainMenu.Items(), "Go").Submenu
 	}
 	a.buildMenu()
 	if findMenuItem(goMenu(), "Translate") == nil {
@@ -148,7 +152,7 @@ func TestCloseWindowKeepsRunning(t *testing.T) {
 	a.tray = &mygo.Tray{} // the menu bar icon: only that it exists counts
 	a.connectWindowLife()
 	a.buildMenu()
-	it := findMenuItem(mygo.App.Menu().Items(), "Close Window")
+	it := findMenuItem(a.mainMenu.Items(), "Close Window")
 	if it == nil {
 		t.Fatal("no Close Window item: ⌘W does nothing")
 	}

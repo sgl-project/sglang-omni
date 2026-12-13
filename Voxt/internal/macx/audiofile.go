@@ -32,6 +32,8 @@ type AudioFile struct {
 	rate    int
 	length  int64
 	scratch []int16
+	pcm     []int16
+	pos     int
 }
 
 // OpenAudioFile opens the audio file at path for decoding.

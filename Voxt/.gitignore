@@ -24,6 +24,10 @@ mygo_windows_*.syso
 /Voxt
 /VoxtNew
 
+# Linux CUDA runtime virtualenv
+/cuda-runtime/.venv/
+/cuda-runtime/__pycache__/
+
 # The repository's root .gitignore drops *.txt, *.wav and *.log for the
 # Python tree; here they are sources (templates, fixtures, allowlists).
 !*.txt

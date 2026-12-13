@@ -11,7 +11,7 @@ import (
 // resident pages (it allocated 64 MB, touched); off macOS it is
 // ErrUnsupported.
 func TestMemory(t *testing.T) {
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		if _, err := Memory(os.Getpid()); !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("err %v", err)
 		}

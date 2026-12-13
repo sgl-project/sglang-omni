@@ -22,6 +22,9 @@ import (
 // defers to it with the overlay window's mode.
 func (a *app) pillOverlaySync(main overlayMode) {
 	mode := a.pillModeNow(main)
+	if a.win != nil && suppressNonInteractiveOverlay() {
+		mode = ovHidden
+	}
 	a.refreshPillOverlay(time.Now(), mode)
 	was := a.pill.shown
 	if mode == ovHidden {

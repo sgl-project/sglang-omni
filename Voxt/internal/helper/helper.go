@@ -41,10 +41,19 @@ func Find(resources string) string {
 		}
 		return p
 	}
-	for _, p := range []string{
+	candidates := []string{
 		filepath.Join(resources, "helper", BinName),
 		filepath.Join(resources, runtime.GOOS+"-"+runtime.GOARCH, "helper", BinName),
-	} {
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		dir := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(dir, BinName),
+			filepath.Join(dir, "helper", BinName),
+			filepath.Join(dir, "linux-helper", BinName),
+		)
+	}
+	for _, p := range candidates {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			if abs, err := filepath.Abs(p); err == nil {
 				return abs

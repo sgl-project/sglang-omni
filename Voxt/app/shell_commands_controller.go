@@ -6,6 +6,7 @@ package main
 
 import (
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -255,7 +256,7 @@ func (a *app) buildMenu() {
 			}
 		})})
 	}
-	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+	a.mainMenu = mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "Voxt", Submenu: append(appItems,
 			mygo.Separator(),
 			&mygo.MenuItem{Label: i18n.T("Settings…"), Accelerator: "CmdOrCtrl+,", Click: act(func() { a.navigate("/settings") })},
@@ -299,7 +300,15 @@ func (a *app) buildMenu() {
 			{Label: i18n.T("Keyboard shortcuts"), Click: act(func() { a.sheetOpen = true })},
 			{Label: i18n.T("Logs"), Click: act(func() { a.navigate("/logs") })},
 		}},
-	}))
+	})
+	// GTK puts application menus inside each window, including the recording HUD.
+	if runtime.GOOS == "linux" {
+		if a.win != nil {
+			a.win.SetMenu(a.mainMenu)
+		}
+		return
+	}
+	mygo.App.SetMenu(a.mainMenu)
 }
 
 // openURL follows an voxtnew:// deep link: voxtnew://history,

@@ -330,6 +330,8 @@ type WindowOptions struct {
 	HasShadow      bool
 	Frameless      bool
 	Transparent    bool
+	// SkipApplicationMenu excludes this window from Linux application menu updates.
+	SkipApplicationMenu bool
 	// BackgroundColor is painted before the page renders; nil keeps the
 	// platform default.
 	BackgroundColor *Color
