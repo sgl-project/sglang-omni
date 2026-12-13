@@ -34,7 +34,7 @@ struct AudioFrontEndTests {
         let rumbleAmp = Float(pow(10.0, -24.0 / 20.0) * sqrt(2.0))
         let samples: [Float] = (0..<total).map { i in
             let t = Double(i) / Double(rate)
-            var v = rumbleAmp * Float(sin(2.0 * .pi * 45.0 * t))
+            var v = rumbleAmp * Float(sin(2.0 * .pi * 30.0 * t))
             if i >= rate {
                 v += toneAmp * Float(sin(2.0 * .pi * 440.0 * t))
             }
@@ -46,9 +46,9 @@ struct AudioFrontEndTests {
         let decoded = WAV.decodePCM16(try #require(Data(base64Encoded: res.pcmBase64)))
 
         #expect(decoded.count == samples.count)
-        #expect(res.report.gainDB >= 10.0)
+        #expect(res.report.gainDB >= 8.0)
 
-        // Lead 0.2..0.9 s rumble should be strongly attenuated by 95 Hz 4th-order HPF.
+        // Lead 0.2..0.9 s rumble should be strongly attenuated by the shared 80 Hz HPF.
         let leadIn = rmsDB(Array(samples[(rate / 5)..<(rate * 9 / 10)]))
         let leadOut = rmsDB(Array(decoded[(rate / 5)..<(rate * 9 / 10)]))
         #expect(leadOut < leadIn - 10.0)

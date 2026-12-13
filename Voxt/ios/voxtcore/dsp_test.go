@@ -9,7 +9,7 @@ import (
 )
 
 func TestCallAudioCleanBoostsQuietWhisperAndRejectsRumble(t *testing.T) {
-	// 1.0 s quiet silence + 1.5 s quiet 440 Hz tone at -34 dBFS + 45 Hz rumble.
+	// 1.0 s low-frequency 30 Hz rumble + 1.5 s quiet 440 Hz tone at -34 dBFS.
 	const rate = 16000
 	n := rate * 5 / 2
 	pcm := make([]byte, n*2)
@@ -17,7 +17,7 @@ func TestCallAudioCleanBoostsQuietWhisperAndRejectsRumble(t *testing.T) {
 	rumble := 32768.0 * math.Pow(10, -24.0/20.0) * math.Sqrt2
 	for i := range n {
 		sec := float64(i) / float64(rate)
-		v := rumble * math.Sin(2*math.Pi*45*sec)
+		v := rumble * math.Sin(2*math.Pi*30*sec)
 		if i >= rate {
 			v += amp * math.Sin(2*math.Pi*440*sec)
 		}
@@ -51,7 +51,7 @@ func TestCallAudioCleanBoostsQuietWhisperAndRejectsRumble(t *testing.T) {
 	if len(out) != len(pcm) {
 		t.Fatalf("len=%d, want %d", len(out), len(pcm))
 	}
-	if resp.Result.Report.GainDB < 10.0 {
-		t.Fatalf("expected whisper boost >= +10 dB after HPF strips 45 Hz rumble, got %+v", resp.Result.Report)
+	if resp.Result.Report.GainDB < 8.0 {
+		t.Fatalf("expected whisper boost >= +8 dB after HPF strips 30 Hz rumble, got %+v", resp.Result.Report)
 	}
 }

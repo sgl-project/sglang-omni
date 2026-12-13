@@ -428,8 +428,8 @@ public final class VoiceSession: ObservableObject {
         await compose(speech: text, settings: settings)
     }
 
-    /// Applies the shared Go adaptive audio front-end (95 Hz high-pass + quiet/whisper
-    /// soft gain + limiter) before ASR without altering the raw archived take on disk.
+    /// Applies the shared Go `dsp.ProcessFile` front-end (high-pass + speech leveling + limiter)
+    /// before ASR without altering the raw archived take on disk.
     private func cleanForSpeech(_ recording: Recording) async -> Recording {
         guard !recording.samples.isEmpty else { return recording }
         let pcm = WAV.encodePCM16(recording.samples[...])

@@ -443,10 +443,7 @@ func (r *run) prepare(pcm []byte) ([]byte, bool) {
 	if !vadOn {
 		return upload, true
 	}
-	// Run neural VAD on the processed audio (high-pass filtered + leveled when
-	// DSP is on) so 50–100 Hz rumble does not fool Silero and quiet voices are
-	// lifted before speech-probability scoring.
-	if m, ok := r.modelAnalysis(upload, an); ok {
+	if m, ok := r.modelAnalysis(pcm, an); ok {
 		an = m
 	}
 	if !an.Speech {

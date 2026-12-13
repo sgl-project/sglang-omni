@@ -221,7 +221,7 @@ public struct TestResult: Codable, Equatable, Sendable {
     public var latencyMillis: Int
 }
 
-/// Request to run the shared Go noise-floor-adaptive audio front-end over 16 kHz mono PCM16.
+/// Request to run the shared Go audio front-end (`dsp.ProcessFile`) over 16 kHz mono PCM16.
 public struct AudioCleanRequest: Codable, Equatable, Sendable {
     public var pcmBase64: String
     public var sampleRate: Int?
@@ -232,33 +232,33 @@ public struct AudioCleanRequest: Codable, Equatable, Sendable {
     }
 }
 
-/// Acoustic metrics reported by the shared Go audio front-end.
+/// Acoustic metrics reported by the shared Go `dsp.ProcessFile` front-end.
 public struct AudioCleanReport: Codable, Equatable, Sendable {
-    public var highPassHz: Double
+    public var highPass: Bool
+    public var level: Bool
     public var floorDB: Double
     public var speechDB: Double
     public var peakDB: Double
     public var gainDB: Double
-    public var maxUpGainDB: Double
     public var limited: Int
     public var clipped: Int
 
     public init(
-        highPassHz: Double = 95,
+        highPass: Bool = true,
+        level: Bool = true,
         floorDB: Double = -120,
         speechDB: Double = -120,
         peakDB: Double = -120,
         gainDB: Double = 0,
-        maxUpGainDB: Double = 0,
         limited: Int = 0,
         clipped: Int = 0
     ) {
-        self.highPassHz = highPassHz
+        self.highPass = highPass
+        self.level = level
         self.floorDB = floorDB
         self.speechDB = speechDB
         self.peakDB = peakDB
         self.gainDB = gainDB
-        self.maxUpGainDB = maxUpGainDB
         self.limited = limited
         self.clipped = clipped
     }
