@@ -79,6 +79,9 @@ def score_session(
         None,
     )
 
+    input_ms = (variant_dir / "input.pcm").stat().st_size / INPUT_BYTES_PER_MS
+    input_packets = math.ceil(input_ms / PACKET_MS)
+
     def unit_media_time(event: WireEvent) -> MediaTime:
         if event.sglang.media_time is None:
             raise ValueError(f"{variant_dir}: {event.type} has no media time")
@@ -90,7 +93,13 @@ def score_session(
     # short last unit that the server fills with silence, when it sent the input end.
     def ready_s(media_time: MediaTime) -> float:
         end_ms = media_time.t_start_ms + media_time.duration_ms
-        packet_ready_s = packet_completed_s[math.ceil(end_ms / PACKET_MS) - 1]
+        # Note (wenyao): Tail-silence packets start at the input end, off the PACKET_MS grid.
+        packet = (
+            math.ceil(end_ms / PACKET_MS) - 1
+            if end_ms <= input_ms
+            else input_packets + math.ceil((end_ms - input_ms) / PACKET_MS) - 1
+        )
+        packet_ready_s = packet_completed_s[packet]
         if media_time.duration_ms >= unit_ms:
             return packet_ready_s
         elif input_end_s is None:
@@ -103,12 +112,11 @@ def score_session(
     reply_opening_unit: dict[str, MediaTime] = {}
     reply_first_audio_unit: dict[str, MediaTime] = {}
     reply_chunks: dict[str, list[tuple[float, float, float]]] = {}
-    # Note (wenyao): Tail-silence units are padding, not the input under test, so they are neither expected nor timed.
-    input_ms = (variant_dir / "input.pcm").stat().st_size / INPUT_BYTES_PER_MS
     for record in (record for record in records if record.direction == "receive"):
         event = WireEvent.model_validate(record.event)
         if event.type == "sglang.unit.done" and is_native:
             media_time = unit_media_time(event)
+            # Note (wenyao): Tail-silence units are padding, not the input under test, so they are neither expected nor timed.
             if media_time.duration_ms > 0 and media_time.t_start_ms < input_ms:
                 unit_lags_s.append(record.time_s - ready_s(media_time))
             else:

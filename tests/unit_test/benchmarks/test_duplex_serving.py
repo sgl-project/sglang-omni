@@ -263,15 +263,17 @@ def test_unit_without_receipt_is_missed(tmp_path: Path) -> None:
 
 
 def test_units_of_tail_silence_after_the_input_are_not_scored(tmp_path: Path) -> None:
+    """Tail packets start at the input end, off the 80 ms grid, so a unit ending in the tail was timed from the packet before the one holding its last audio."""
     variant_dir = record_session(
-        tmp_path / "session", [START_S + 1.1, START_S + 2.1, START_S + 3.1], input_s=3.0
+        tmp_path / "session", [START_S + 1.1, START_S + 2.1, START_S + 2.6], input_s=2.5
     )
-    (variant_dir / "input.pcm").write_bytes(b"\x00\x00" * 32000)
+    # 1035 ms of input: tail packet 13 starts at 1035 ms, so unit 1 ends in packet 25.
+    (variant_dir / "input.pcm").write_bytes(b"\x00\x00" * 16560)
 
     session = score_session(variant_dir, PROFILE, PLAYBACK_RESERVE_S)
 
     assert session["units_expected"] == 2
-    assert len(session["unit_lag_s"]) == 2
+    assert session["unit_lag_s"] == pytest.approx([1.1 - 0.96, 2.1 - 2.0])
     assert session["units_missed"] == 0
 
 
