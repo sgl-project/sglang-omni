@@ -35,9 +35,13 @@ var loopback = &http.Client{Transport: &http.Transport{
 //
 // note (chenye): guessAutoLanguage opts into server-side language-header
 // and transcript guesses for a whole, auto-language Final.
+//
+// heard: the live preview wrote words for this audio, so it has speech and
+// Silero is not asked (speechFree).
 type prior struct {
 	text, session     string
 	guessAutoLanguage bool
+	heard             bool
 }
 
 // finalRequest is one request of a Final.

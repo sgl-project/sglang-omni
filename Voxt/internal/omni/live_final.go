@@ -54,10 +54,12 @@ func (s *live) finalPass() {
 			// on, and its dictionary (recognisePieces).
 			known.session = s.session
 			if done == 0 {
+				s.mu.Lock()
+				preview := s.asm.text()
+				s.mu.Unlock()
+				known.heard = preview != ""
 				if hint != "" {
-					s.mu.Lock()
-					known.text = s.asm.text()
-					s.mu.Unlock()
+					known.text = preview
 				} else if !s.req.LiveResult {
 					// note (chenye): an auto-language Final generates a language
 					// header. Let the server propose it with the preview text.

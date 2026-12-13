@@ -150,7 +150,8 @@ func runSmoke(dir string) int {
 			done <- result{err: err}
 			return
 		}
-		if _, err := ft.Transcribe(ctx, asr.FileRequest{Audio: make([]byte, 2*asr.SampleRate), Format: "pcm"}); err != nil {
+		// KeepSilence: the model itself is to answer, though the audio has no speech.
+		if _, err := ft.Transcribe(ctx, asr.FileRequest{Audio: make([]byte, 2*asr.SampleRate), Format: "pcm", KeepSilence: true}); err != nil {
 			done <- result{err: fmt.Errorf("speech model %s: %w", asrs[0].ID, err)}
 			return
 		}

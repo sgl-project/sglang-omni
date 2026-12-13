@@ -59,10 +59,14 @@
 // chunks sharing the budget and the first chunk's detected language
 // forced on the rest. MOSS instead gets the bounded terms in its Hotwords
 // format on post-stop Finals only, never on live or intermediate previews.
-// On audio without speech the model writes its
-// context out: a request's text that ends in a sentence of the context's
-// terms is checked against the same audio recognised without it, and
-// the terms it did not hear go (echo.go).
+// Told the language, Qwen3-ASR writes words for audio without speech:
+// its context, or words of its own. So a request whose audio Silero
+// finds no speech in is not made (speech.go): a chunk, the tail the
+// pieces leave, a whole recording; a live session's piece goes for one
+// token whose text is not kept, since the session moves its Final's
+// start with it. And a request's text that ends in a sentence of the
+// context's terms is checked against the same audio recognised without
+// it, and the terms it did not hear go (echo.go).
 //
 // Live (WS /v1/realtime): a manual-turn session with the language hint;
 // Qwen3-ASR's server decodes 100 ms after the first audible audio, then
