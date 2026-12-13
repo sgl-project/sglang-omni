@@ -12,7 +12,6 @@ from concurrent.futures import Future
 from http.client import HTTPException
 from threading import Thread
 from typing import Literal
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -95,9 +94,11 @@ class OpenAICompatibleReviewer:
         *,
         toolbox: ReadOnlyToolExecutor | None = None,
     ) -> None:
-        endpoint = urlsplit(settings.endpoint_url)
-        if endpoint.scheme not in ("http", "https") or not endpoint.hostname:
-            raise ReviewerConfigurationError("Model endpoint must be an HTTP(S) URL")
+        endpoint = settings.parsed_endpoint()
+        if endpoint is None or endpoint.username is not None:
+            raise ReviewerConfigurationError(
+                "Model endpoint must be a valid HTTP(S) URL without credentials"
+            )
         else:
             self.authorization = authorization_header(settings)
         self.settings = settings

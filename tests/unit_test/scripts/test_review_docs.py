@@ -48,7 +48,7 @@ from scripts.docs_review.policy import (
     read_prompt,
 )
 from scripts.docs_review.reporting import render_bundle, render_markdown
-from scripts.docs_review.review import ReviewRun, run_review
+from scripts.docs_review.review import ReviewRun, citation_matches, run_review
 from scripts.docs_review.transport import (
     ReviewerError,
     build_chat_request,
@@ -1241,6 +1241,66 @@ def test_performance_claim_overrides_na_only_for_comparisons(
     )
 
 
+def test_invalid_endpoint_does_not_charge_or_prevent_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository = tmp_path / "repo"
+    base = start_repository(repository)
+    write_file(repository, "docs/guide.md", "# Guide\n")
+    settings = ModelSettings(
+        model_name="reviewer",
+        endpoint_url="https://example.invalid/chat",
+        max_output_tokens=64,
+        api_key_environment_variable="TEST_REVIEW_KEY",
+    )
+    request = ReviewRequest(
+        repository=repository,
+        base_commit_sha=base,
+        head_commit_sha=commit_all(repository, "docs"),
+        pull_request_number=7,
+        pull_request_text=None,
+        model_settings=settings,
+        budget=sample_budget(),
+        ledger_path=tmp_path / "ledger.sqlite",
+        retry_count=1,
+    )
+    dispatched: list[str] = []
+
+    def respond(request: Request, timeout: int) -> BytesIO:
+        dispatched.append(request.full_url)
+        return BytesIO(b'{"choices":[{"message":{"content":"[]"}}]}')
+
+    monkeypatch.setenv("TEST_REVIEW_KEY", "fake")
+    monkeypatch.setattr("scripts.docs_review.transport.urllib.request.urlopen", respond)
+    ledger = ReviewLedger(request.ledger_path)
+    for endpoint in (
+        "https://example.invalid:bad/chat",
+        "https://example.invalid:65536/chat",
+        "https://example.invalid:0/chat",
+        "https://[broken/chat",
+        "https://example.invalid/bad path",
+        "https://example.invalid/chat\ninvalid",
+        "https:///chat",
+        "file:///chat",
+    ):
+        settings.endpoint_url = endpoint
+        report = run_review(request, None, FixedClock()).report
+        assert report.execution == "incomplete"
+        assert "endpoint" in report.incomplete_reason
+        assert report.usage_cost_cents == 0
+        assert ledger.fetch(report.review_input_sha256) is None
+    assert dispatched == []
+    assert ledger.round_count(7) == ledger.pull_request_spend_cents(7) == 0
+
+    settings.endpoint_url = "https://example.invalid:8443/chat"
+    result = run_review(request, None, FixedClock())
+    assert result.report.execution == "complete"
+    assert dispatched == [settings.endpoint_url]
+    assert ledger.round_count(7) == 1
+    assert ledger.pull_request_spend_cents(7) == result.report.usage_cost_cents == 10
+    ledger.close()
+
+
 def test_interrupted_dispatch_retains_estimated_cost(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1293,6 +1353,8 @@ def test_docs_only_pr_discovers_referenced_config_and_code_files(
         "sglang_omni/models/qwen3_tts/config.py",
         "class Qwen3TTSPipelineConfig:\n    sample_rate = 24000\n",
     )
+    write_file(repository, "unrelated/qwen3_tts.py", "sample_rate = 0\n")
+    write_file(repository, "engines/qwen3_tts/args.py", "sample_rate = 0\n")
     write_file(repository, "tests/qwen3_tts.py", "sample_rate = 0\n")
     write_file(repository, "benchmarks/qwen3_tts.py", "sample_rate = 0\n")
     base_commit_sha = commit_all(repository, "add code and config")
@@ -1329,6 +1391,9 @@ def test_docs_only_pr_discovers_referenced_config_and_code_files(
     )
     collected_paths = {collected.file_path for collected in result.bundle.files}
     assert {"tests/qwen3_tts.py", "benchmarks/qwen3_tts.py"}.isdisjoint(collected_paths)
+    assert {"unrelated/qwen3_tts.py", "engines/qwen3_tts/args.py"}.isdisjoint(
+        collected_paths
+    )
     assert "examples/configs/qwen3_tts.yaml" in collected_paths
     assert "sglang_omni/models/qwen3_tts/config.py" in collected_paths
     assert result.report.execution == "complete"
@@ -1435,6 +1500,8 @@ def test_many_hunks_and_document_diff_share_the_rendered_byte_limit(
         )
         bundle = collect_review_bundle(request)
         assert len(render_bundle(bundle).encode()) <= limit
+        assert any(file.file_path == "documentation.diff" for file in bundle.files)
+        assert "-old instructions" in render_bundle(bundle)
         assert "更新しました" in render_bundle(bundle)
 
 
@@ -1500,3 +1567,49 @@ def test_deleted_doc_and_tight_budget_keep_changed_code_clean(tmp_path: Path) ->
     assert len(engine_files) == 1
     assert "AUDIO_MODE = 'pcm'" in engine_files[0].content
     assert len(render_bundle(bundle).encode()) <= 2500
+
+
+def test_unfit_metadata_stops_before_model_dispatch(tmp_path: Path) -> None:
+    repository = tmp_path / "repo"
+    base = start_repository(repository)
+    write_file(repository, "docs/guide.md", "A short guide.\n")
+    request = ReviewRequest(
+        repository=repository,
+        base_commit_sha=base,
+        head_commit_sha=commit_all(repository, "guide"),
+        ledger_path=tmp_path / "ledger.sqlite",
+        pull_request_number=1,
+        pull_request_text="Large input" * 100,
+        max_bundle_bytes=100,
+        budget=sample_budget(),
+    )
+    reviewer = ScriptedReviewer(["[]"])
+    with pytest.raises(ValueError, match="input byte limit"):
+        run_review(request, reviewer, FixedClock())
+    assert reviewer.call_count == 0
+    assert not request.ledger_path.exists()
+
+
+def test_changed_source_windows_keep_original_line_numbers(tmp_path: Path) -> None:
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    lines = [f"setting_{index} = 0\n" for index in range(2000)]
+    write_file(repository, "engine.py", "".join(lines))
+    base = commit_all(repository, "settings")
+    lines[999] = "sample_rate = 24000\n"
+    write_file(repository, "engine.py", "".join(lines))
+    write_file(repository, "docs/guide.md", "Audio settings.\n")
+    bundle = collect_review_bundle(
+        ReviewRequest(
+            repository=repository,
+            base_commit_sha=base,
+            head_commit_sha=commit_all(repository, "sample rate"),
+            ledger_path=tmp_path / "ledger.sqlite",
+            pull_request_number=1,
+            pull_request_text=None,
+            max_bundle_bytes=4000,
+        )
+    )
+    assert "1000: sample_rate = 24000" in render_bundle(bundle)
+    assert citation_matches(bundle, "engine.py", 1000, 1000, "sample_rate = 24000")
+    assert not citation_matches(bundle, "engine.py", 17, 17, "sample_rate = 24000")
