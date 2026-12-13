@@ -1298,6 +1298,38 @@ def test_cached_rotary_matches_separate_fp32_products_exactly(
 
 @pytest.mark.accelerator
 @torch.no_grad()
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_fused_modulation_matches_eager_blocks_exactly(dtype: torch.dtype) -> None:
+    require_cuda()
+    device = torch.device("cuda")
+    if not supports_cached_attention(device, dtype, (16, 16), 6):
+        pytest.skip("Requires Ampere or newer and Triton")
+    else:
+        pass
+    with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+        torch.manual_seed(317)
+        model = TailModel("flow_matching").eval().to(device=device, dtype=dtype)
+        dit = tail.fuse_dit_for_inference(model)
+        hidden = torch.randn(3, 6, FM_HIDDEN, device=device, dtype=dtype)
+        mods = torch.randn(
+            5, dit.fused_adaln[-1].out_features, device=device, dtype=dtype
+        )[[3, 0, 2]]
+
+    def attention(
+        layer: int, block: torch.nn.Module, value: torch.Tensor
+    ) -> torch.Tensor:
+        return block.attn.o_proj(value)
+
+    expected = dit.run_modulated_blocks(x=hidden, all_mods=mods, attention=attention)
+    actual = tail.run_modulated_blocks(
+        dit, x=hidden, all_mods=mods, attention=attention
+    )
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.accelerator
+@torch.no_grad()
 @pytest.mark.parametrize("capacity, live_rows", [(8, 5), (16, 9)])
 def test_cached_cfg_replay_keeps_padding_state_untouched_past_128_patches(
     capacity: int, live_rows: int

@@ -27,6 +27,7 @@ from sglang_omni.models.dots_tts.tail_attention import (
     store_live_state,
     supports_cached_attention,
 )
+from sglang_omni.models.dots_tts.tail_modulation import run_modulated_blocks
 
 logger = logging.getLogger(__name__)
 
@@ -1119,6 +1120,11 @@ class DotsTtsAcousticTail:
                 token_index[0] if start_slot is not None and not aligned else None
             )
             promote = slice(capacity, capacity + unit)
+        run_blocks = (
+            partial(run_modulated_blocks, self.dit)
+            if cache_rows is not None and self.device.type == "cuda"
+            else self.dit.run_modulated_blocks
+        )
         with attention_context(self.device):
             for ode_index in range(spec.nfe):
                 if cache_rows is not None:
@@ -1162,7 +1168,7 @@ class DotsTtsAcousticTail:
 
                 projected = self.expand_solver_branches(self.coordinate_proj(latent))
                 value = torch.cat((previous, hidden, projected), dim=1)
-                value, final_mods = self.dit.run_modulated_blocks(
+                value, final_mods = run_blocks(
                     x=value,
                     all_mods=mods[ode_index],
                     attention=cached_attention,
