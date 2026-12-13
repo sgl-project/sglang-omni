@@ -227,7 +227,7 @@ var catalogAliases = map[string]string{
 }
 
 // catalogFileOf names the zh-Hans catalog file (without .json) a key
-// belongs in: the area of the files whose i18n calls use it, where a root
+// belongs in: the area of the files whose i18n calls use it, where an app/
 // file's area is its name up to the first "_" or "."; common when more
 // than one area uses it or only shared code does (internal/, wiring, the
 // UI kit).
@@ -235,7 +235,7 @@ func catalogFileOf(files []string) string {
 	area := ""
 	for _, f := range files {
 		a := "common"
-		if !strings.Contains(f, "/") {
+		if f, ok := strings.CutPrefix(f, "app/"); ok && !strings.Contains(f, "/") {
 			tok := f
 			if i := strings.IndexAny(tok, "_."); i >= 0 {
 				tok = tok[:i]

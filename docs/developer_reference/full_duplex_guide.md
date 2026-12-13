@@ -69,7 +69,8 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `mps` | `auto` | CUDA MPS lets the four stage processes on one GPU run their kernels at the same time, so many conversations keep their units on time. With one conversation, `off` answers each unit about 10 ms sooner |
 | `speech_state_bytes_per_session` | 2 GiB | Memory the speech stage may hold per conversation. A conversation that needs more is closed and the others keep running |
 | `speech.dtype` | `float32` | Precision of the voice decoder's flow model: `float32`, `float16` or `bfloat16`. On one H200 (`--mps auto`), `--speech.dtype float16` cuts 16–24-session `unit_lag p90` by 15.6–18.7%, `first_audio p50` by 11.9–18.2%, and speech-stage peak VRAM by 1.7 GiB with unchanged Mandarin CER; lower precisions change the waveform slightly |
-| `speech.enable_dit_torch_compile` | `false` | Compile the voice decoder's flow model with `torch.compile` while the server starts; CUDA only |
+| `speech.enable_dit_torch_compile` | `false` | Compile the voice decoder's flow model with `torch.compile` while the server starts; CUDA only. About 11% faster steady chunk decode in a fixed-stream replay |
+| `speech.enable_hift_torch_compile` | `false` | Compile the vocoder's HiFT body with `torch.compile`; CUDA only. The two compile switches can be enabled together; see the note below the table |
 | `speech.n_timesteps` | 5 | Flow-matching steps per audio chunk; fewer steps decode faster at some cost in voice quality |
 | `speech.enable_chunk_cuda_graph` | `true` | Replay the voice decoder's flow from the CUDA graphs described below; `false` decodes every chunk eagerly and skips their capture at startup |
 | `speech.gather_window_ms` | 22.5 | How long an idle speech stage waits for the other conversations' next second so it can decode them together; the wait ends once every open conversation has one. `0` decodes what is ready |
@@ -82,11 +83,15 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 
 While the server starts, the speech stage records the voice decoder as CUDA graphs for up to 8 conversations decoded together, or `max_sessions` if lower; the graphs hold GPU memory and add to startup time, and a voice whose reference audio is longer than the default voice's is decoded without them. `speech.enable_chunk_cuda_graph: false` turns them off.
 
+The two `torch.compile` switches can be enabled together. The compiled DiT blocks feed the streaming chunk shapes to the compiled HiFT body as distinct mel signatures, which exhausts torch's default dynamo cache limit of 8 and hard-fails the first ragged chunk; the speech stage therefore raises the limit to 64 process-wide for this combination, and a fixed-stream replay of one clip's codec tokens then decodes about 18% faster than eager `float32`, with the waveform within the vocoder's run-to-run noise. The single-compile paths never reach the default limit.
+
 Speech settings also accept dotted CLI flags, such as `--speech.dtype float16 --speech.n_timesteps 10`. Stage settings use `--speech.factory.<field>` or `--speech.process`. The automatic thinker KV budget follows `thinker.engine.dtype` and `thinker.engine.kv_cache_dtype`; block-quantized KV caches require an explicit `thinker.engine.kv_cache_bytes` budget.
 
 A session holds at most 8192 tokens of history, which is the model's trained context length. With the default `basic` window, once the history passes `basic_window_high_tokens` the server drops the oldest one-second units until at most `basic_window_low_tokens` tokens remain, and it drops units early when the next unit would not fit; the system prompt and the reference audio always stay. With `--window.sliding_window_mode off`, the server sends `context_exhausted` and closes the session when the history fills. A cut moves the retained KV in place, so the window needs the default bf16 or an fp8 KV cache; with an FP4 KV recipe or an HND KV layout, the server refuses to start unless the window is off.
 
 The voice of one spoken turn keeps up to 4096 tokens of talker history, about two minutes of speech. A longer turn restarts that history from its newest speech, up to half of it, instead of failing the session.
+
+While the model listens, the thinker drafts its next second before the audio arrives and verifies the draft against the real second, so a reply starts sooner. The output is the same as without the draft, up to floating-point differences between a prefill and a decode forward. The draft is speculative decoding under the thinker's own `SILENCE_HYPOTHESIS` algorithm, so it is off by default like the thinker's other drafts: `--thinker.engine.disable_speculative_decoding false` turns it on, and the thinker then refuses to start with chunked prefill.
 
 The realtime activity timeout closes an inactive session with `idle_timeout`; the pipeline's separate idle fallback reports `session_idle_timeout`. A session whose pending server events outgrow the server's output buffers is closed with `output_budget_exhausted`; this happens when the client stops reading events. A single response whose transcript outgrows `max_history_chars` is closed with `context_limit`.
 
@@ -295,6 +300,16 @@ The cascade composes independent speech recognition, language model and speech s
 | `nemotron-qwen3-tts` | Nemotron 3.5 streaming ASR on 8001 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-0.6B-Base on 8004, cloning `reference.wav` | 1 | Alignment worker on 8010; a recording at `reference.wav`, with `reference_text` set to its transcript |
 | `nemotron-stage-qwen3-tts` | Nemotron 3.5 ASR as the in-server `asr` stage on GPU 0 | Qwen3-4B-Instruct-2507 on 8000 | As above | 1 | As above |
 
+### Recovering false barge-ins
+
+The coordinator has three reply presentation commands: `yield_output` pauses delivery for one exact reply turn, `resume_output` releases that same held turn, and `interrupt` fences that turn's remaining presentation. These commands control delivery; `interrupt` alone does not cancel model work.
+
+Tentative recovery is an internal session-open opt-in named `tentative_barge_in`, disabled by default and not exposed through the Realtime API. It requires one Dialog reply owner, one VAD or fused semantic boundary source, one utterance-based OpenAI transcription node, reliable boundary-to-ASR and boundary-to-Dialog routes, an ASR-to-Dialog transcript route, and at least one published paced audio source reached by Dialog's canonical interrupt edges. Diverted recovery events, unsupported published formats, avatar or plugin output, and streaming-transcription profiles are ineligible. Sessions using manual turn detection or unsupported graphs keep their existing interruption behavior. When enabled, `turn_detection` is admission-only; component updates must retain the admitted Dialog, transcript source, and single conversation-transcript producer.
+
+For an enabled session, `speech.started` yields the active reply before ordinary graph routing. Speech stops and partial transcripts make no presentation decision. A successful final resolves all speech IDs associated with its ASR utterance atomically; the held reply resumes after every pending ID in that input group resolves, if no newer confirmed input requires interruption. A failed or missing final is an error and never means an empty transcript. A successful nonempty final fences the exact older reply's presentation immediately, even while the group is incomplete. The transcript still reaches Dialog, which decides semantic interruption and emits the canonical ordered `interrupt` that cancels LLM/TTS work. That path also reports delivered audio so Dialog can keep only the heard portion in conversation history.
+
+When another automatic speech starts while an input group is unresolved, the coordinator groups it under the first speech ID. One ASR utterance may resolve several IDs in that group; IDs for later utterances remain pending. Dialog joins nonempty finals from separate utterances in speech order and admits one combined conversation turn after the group completes; all-empty groups create no turn. Empty fragments do not replace the group's language or camera frame. A newer nonempty fragment can replace the frame, while one without a valid image preserves the earlier frame. A later start after completion opens a new group, with no added silence timer. Speech identity, grouping, and reply-origin fields stay internal and are removed from unauthorized node deliveries and client publication.
+
 On one CUDA GPU, every Qwen3-ASR recognizer above serves with its DFlash draft by default (see the [Qwen3-ASR cookbook](../cookbook/qwen3_asr.md)), which shrinks its KV pool at the 0.08 memory fraction. `qwen3-asr-qwen3-tts-vivian-dflash` is `qwen3-asr-qwen3-tts-vivian` with DFlash speculative decoding for chat as well. The DFlash profile uses the `incoai/Qwen3.8-27B-DFlash2` chat draft pinned to revision `015e795645c74b1a0eeef3b570031fb62e769bc5` and the ASR draft configured in `examples/configs/qwen3_asr_1_7b_dflash.yaml`. Both verify blocks of eight tokens. Qwen3-TTS has no speculative decoding adapter. The profile keeps the default profile's GPU placement, memory fractions, ports and voice; the draft weights and caches also occupy GPU memory. Both profiles need the forced-alignment worker described above.
 
 Compared with the default profile, DFlash lowers the chat server's effective maximum concurrent requests. Without FlashInfer AOT kernels, the first start can spend about nine minutes JIT-compiling FlashInfer's `topk` module on H100; combined with model loading, this can exceed the 600 s service readiness timeout. Use AOT kernels or start the chat service separately and wait for readiness before launching the cascade.
@@ -327,7 +342,7 @@ PYTHONPATH=. aligner-venv/bin/python examples/streaming_cascade/alignment_worker
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone/launch.yaml --enable-realtime --port 8765
 ```
 
-The server starts the profile's `services` in order and waits for each, reuses a service already answering on its port, and starts the cascade once every service and the worker answer; stopping the server stops the services it started. The cascade listens on 8765 because the profile's language model takes 8000. The server is ready when the capabilities on port 8765 contain `"interaction":"turn_based"`.
+This base-clone profile starts its `services` in order because it uses the default `sequential` service startup policy. The server reuses a service already answering on its port and starts the cascade once every service and the worker answer; stopping the server stops only the services it started. The cascade listens on 8765 because the profile's language model takes 8000. The server is ready when the capabilities on port 8765 contain `"interaction":"turn_based"`.
 
 To run without the worker, switch the aligner on the command line: `--session_nodes.aligner.method asr --session_nodes.aligner.alignment_url ""` for a Qwen3-ASR profile, `--session_nodes.aligner.method sentence --session_nodes.aligner.alignment_url ""` for a Nemotron profile. Any other profile field is overridden the same way. To use a language model you already run, remove the `chat` entry from the profile's `services` and set both `--session_nodes.llm.base_url` (such as `http://127.0.0.1:9000/v1`) and `--session_nodes.llm.model`; with only `base_url`, the server still starts the profile's chat service and the node still asks for the profile's model. {ref}`Services you run elsewhere <services-you-run-elsewhere>` has the details; [Streaming Cascade Reference](#streaming-cascade-reference) lists every setting, the cascade protocol and the settings that cannot be combined.
 
@@ -359,7 +374,7 @@ sed -e 's/"0.85"/"0.60"/' -e 's/"0.08"/"0.22"/' -e 's/"0.12"/"0.40"/' \
   examples/streaming_cascade/profiles/qwen3-asr-qwen3.8-27b-vivian-tts-tool/launch.yaml > /tmp/tts-tool-one-gpu.yaml
 ```
 
-Each fraction is a share of the GPU memory that is still free when its service starts, and the server starts the services in the order of the table. On one GPU, the later services therefore need larger shares than on a GPU of their own. With the shipped 0.08, the recognizer ran out of KV cache on one H200.
+Each fraction is a share of the GPU memory that is still free when its service starts. The shipped two-GPU profile opts into `gpu_aware`: `chat` is on GPU 0, while `asr` and `tts` are on GPU 1, so `chat` and `asr` may start concurrently and `tts` waits for `asr` to return HTTP 200 from `/v1/models`. Native stages initialize after every external service reaches that readiness boundary. The generated one-H200 copy retains the source YAML service order, `chat`, `asr`, `tts`; because all three services use GPU 0, they still start in that order. It does not use the dedicated single-GPU Inkling profile's `asr`, `tts`, `chat` order. Later services need larger memory shares than on a GPU of their own. With the shipped 0.08, the recognizer ran out of KV cache on one H200.
 
 Start the alignment worker beside the speech models, with `--device cuda:1` on two GPUs or `--device cuda:0` on one H200, and wait until its `/health` answers `{"status":"ready"}`:
 
@@ -387,7 +402,7 @@ examples/streaming_cascade/inkling_chat_service.sh install
 hf download thinkingmachines/Inkling-2-Mini --revision b85c3cfa615fc413cc9af3379f491b963f3b586a
 ```
 
-The FDB runbook's `setup` builds the same venv into `$FDB_WORK/inkling-venv` for the `cascade` engine. The profile's `chat` service runs `inkling_chat_service.sh serve`, which serves `chat_service` from the venv with `--reasoning-parser inkling --tool-call-parser inkling2 --speculative-algorithm DSPARK`; SGLang takes the DSpark draft from the checkpoint at the same `--revision`. Start the cascade as above, with the aligner worker:
+The FDB runbook's `setup` builds the same venv into `$FDB_WORK/inkling-venv` for the `cascade` engine. The profile's `chat` service runs `inkling_chat_service.sh serve`, which serves `chat_service` from the venv with `--reasoning-parser inkling --tool-call-parser inkling2 --speculative-algorithm DSPARK`; SGLang takes the DSpark draft from the checkpoint at the same `--revision`. The shipped two-GPU profile opts into `gpu_aware`: `chat` runs on GPU 0, while `asr` and `tts` run on GPU 1. Chat and ASR may initialize concurrently, TTS waits for ASR to return HTTP 200 from `/v1/models`, and native stages initialize after every external service reaches that boundary. Start the cascade as above, with the aligner worker:
 
 ```bash
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml --enable-realtime --port 8765
@@ -395,16 +410,16 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
 
 (inkling-2-mini-on-one-gpu)=
 
-`qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` is the same cascade on one H100 80 GB, for a demo that one or a few people use at a time. Each `--mem-fraction-static` is a share of the memory still free when its service starts, so the profile starts the speech models first, after the forced-alignment worker, and they get the memory they have on the second GPU of the two-GPU profile; the chat model starts last and takes 0.70 of what is left. Start the worker with `--device cuda:0` and wait for its `/health` before starting the cascade with this profile:
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` is the same cascade on one H100 80 GB, for a demo that one or a few people use at a time. It keeps the default sequential policy and starts `asr` → `tts` → `chat` after the forced-alignment worker. Each `--mem-fraction-static` is a share of the memory still free when its service starts, so the speech models get the memory they have on the second GPU of the two-GPU profile; the chat model starts last and takes 0.70 of what is left. Start the worker with `--device cuda:0` and wait for its `/health` before starting the cascade with this profile:
 
-| Service, in start order | Two GPUs, as shipped | One H100 |
+| Service | Two GPUs, as shipped | One H100 |
 | --- | --- | --- |
 | Forced-alignment worker | GPU 1 | GPU 0 |
 | `asr`, Qwen3-ASR-1.7B | GPU 1, `--mem-fraction-static 0.08`, KV cache of 9,743 tokens | GPU 0, 0.08, 9,708 tokens |
 | `tts`, Qwen3-TTS-12Hz-1.7B-Base | GPU 1, 0.12, 27,542 tokens | GPU 0, 0.12, 27,508 tokens |
-| `chat`, Inkling-2-Mini | GPU 0, started first, 0.85, 968,724 tokens | GPU 0, 0.70, 288,101 tokens |
+| `chat`, Inkling-2-Mini | GPU 0, starts concurrently with ASR, 0.85, 968,724 tokens | GPU 0, 0.70, 288,101 tokens |
 
-On one H100 80 GB the GPU held at most 67,193 MiB, sampled once a second over the start and the runs below, against 66,844 and 26,409 MiB on the two GPUs; with warm compile caches the cascade was ready about 186 s after the worker on either. The time from the end of the user's speech to the first audio, measured with `benchmarks/realtime_turn_latency.py` over two fresh starts of each profile in ABBA order, each session asking 10 recorded questions, 5 English, 4 Chinese and 1 mixed, with the profile's own system prompt; every turn ended `completed`:
+On one H100 80 GB the GPU held at most 67,193 MiB, sampled once a second over the start and the runs below, against 66,844 and 26,409 MiB on the two GPUs. With warm compile caches, the cascade was ready about 186 s after the worker under the previous sequential-startup behavior on either profile. The time from the end of the user's speech to the first audio, measured with `benchmarks/realtime_turn_latency.py` over two fresh starts of each profile in ABBA order, each session asking 10 recorded questions, 5 English, 4 Chinese and 1 mixed, with the profile's own system prompt; every turn ended `completed`:
 
 | Sessions at once | Turns | Two GPUs, median / p90 | One H100, median / p90 |
 | --- | --- | --- | --- |
@@ -459,11 +474,13 @@ To run both cascades side by side, for example on two H200s with the one-H200 co
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool/launch.yaml --enable-realtime --port 8765
 ```
 
-Drama 3 runs on GPU 1 beside ASR and the aligner, where its default memory shares would hold about 70 GiB, so the profile gives its engine 0.55 and its vocoder 0.10. In that share the vocoder keeps its default incremental stream decoding only while one request of `max_new_tokens` frames still fits beside the stream state: with Drama 3's default of 2048 it had room for 1,280 and fell back to overlap decoding, so the profile sets 1024, about 48 s of speech. In that share non-streaming requests replay the vocoder's CUDA graphs only up to 128 frames, not 512; the cascade streams, so it does not use them. GPU 1 held 65 GiB during the Drama 3 conversations, against 24 GiB with Qwen3-TTS, and 68 GiB with MuseTalk, after a start that peaked at 72 GiB.
+Both two-GPU Drama3 profiles opt into `gpu_aware`: `chat` on GPU 0 may initialize alongside ASR, while the Drama3 `tts` service on GPU 1 waits for ASR's `/v1/models` readiness before native stages initialize.
+
+On the two-H100 profile, Drama 3 runs on GPU 1 beside ASR and the aligner, where its default memory shares would hold about 70 GiB, so the profile gives its engine 0.55 and its vocoder 0.10. In that share the vocoder keeps its default incremental stream decoding only while one request of `max_new_tokens` frames still fits beside the stream state: with Drama 3's default of 2048 it had room for 1,280 and fell back to overlap decoding, so the profile sets 1024, about 48 s of speech. In that share non-streaming requests replay the vocoder's CUDA graphs only up to 128 frames, not 512; the cascade streams, so it does not use them. In the historical H100 measurements, GPU 1 held 65 GiB during the Drama 3 conversations, against 24 GiB with Qwen3-TTS and 68 GiB with MuseTalk, after a start that peaked at 72 GiB.
 
 Drama 3's speech endpoint refuses `language` and reads the language from the text, so the `tts` node's `language` is empty and no sentence carries the field. Drama 3 streams 44.1 kHz audio, which the service resamples to the 24 kHz that `openai_speech` asks for.
 
-On two H100s, one job ran this profile between two runs of the Qwen3-TTS profile, each with a fresh speech service and cascade, over 3 sessions of the same 8 recorded turns in English, Chinese or both. The analysis keeps only the turns before the first recording whose pause ends the turn early, because the client times later turns against the previous clip: 9 per run, 7 in English and 2 in both languages. With either engine the first audio came a median 1.01 to 1.08 s after the end of the user's speech, 804 ms of it the server waiting for silence to end the turn. Turn by turn, Drama 3's first audio came a median 2 ms after the mean of the two Qwen3-TTS runs, and 10 ms after the second run alone, whose ASR and chat stages ran faster than the first's. The difference between the two Qwen3-TTS runs on the same turn has a standard deviation of 61 ms, so 9 turns reveal a penalty reliably only from about 70 ms. Drama 3's first packet holds less than 300 ms of audio, so its first 300 ms of audio came a median 40 ms after Qwen3-TTS's, later in 8 of the 9 turns. Drama 3's speech service was ready after 170 s, against 105 s for Qwen3-TTS; an earlier start on another node took 250 s. Each engine also spoke the run's 45 reply texts on its own, and Qwen3-ASR transcribed both alike: apart from numbers that the reply wrote in digits and Qwen3-ASR in words (once the reverse) and Chinese homophones, it misheard one English word of Qwen3-TTS and one Chinese character of Drama 3.
+On two H100s, one job ran this profile between two runs of the Qwen3-TTS profile, each with a fresh speech service and cascade, over 3 sessions of the same 8 recorded turns in English, Chinese or both. The analysis keeps only the turns before the first recording whose pause ends the turn early, because the client times later turns against the previous clip: 9 per run, 7 in English and 2 in both languages. With either engine the first audio came a median 1.01 to 1.08 s after the end of the user's speech, 804 ms of it the server waiting for silence to end the turn. Turn by turn, Drama 3's first audio came a median 2 ms after the mean of the two Qwen3-TTS runs, and 10 ms after the second run alone, whose ASR and chat stages ran faster than the first's. The difference between the two Qwen3-TTS runs on the same turn has a standard deviation of 61 ms, so 9 turns reveal a penalty reliably only from about 70 ms. Drama 3's first packet holds less than 300 ms of audio, so its first 300 ms of audio came a median 40 ms after Qwen3-TTS's, later in 8 of the 9 turns. Historical H100 measurements put Drama 3 speech-service readiness at 170 s, against 105 s for Qwen3-TTS; an earlier start on another node took 250 s. Each engine also spoke the run's 45 reply texts on its own, and Qwen3-ASR transcribed both alike: apart from numbers that the reply wrote in digits and Qwen3-ASR in words (once the reverse) and Chinese homophones, it misheard one English word of Qwen3-TTS and one Chinese character of Drama 3.
 
 ### Priority output control
 
@@ -531,7 +548,7 @@ When the session ends, the server closes the WebSocket with one of these codes:
 
 The server closes a session with `session_capacity_exhausted` when its next unit does not fit: the KV cache shared by all sessions, after what the sessions in flight have reserved, or the request slots have no room for it. This depends on the load, not on the session, so a new session may succeed once other sessions finish.
 
-If a session has no input and no output for `realtime_idle_timeout_s`, the server closes it with `idle_timeout`. The pipeline configuration defaults to 300 seconds for native sessions and 6 hours for audio Session graphs, including the streaming cascade. WebSocket pings do not count as activity. Set `realtime_idle_timeout_s` in the pipeline YAML or override it with `--realtime-idle-timeout-s`. The server also waits for the first `session.update` up to `realtime_session_update_timeout_s` (default 60 seconds), which can be overridden with `--realtime-session-update-timeout-s`.
+If a session has no input and no output for `realtime_idle_timeout_s`, the server closes it with `idle_timeout`. The pipeline configuration defaults to 300 seconds for native sessions and 6 hours for audio Session graphs, including the streaming cascade. WebSocket pings do not count as activity. Set `realtime_idle_timeout_s` in the pipeline YAML or override it with `--realtime-idle-timeout-s`. The server also waits for the first `session.update` up to `realtime_session_update_timeout_s` (default 60 seconds), which can be overridden with `--realtime-session-update-timeout-s`. The server does not offer WebSocket compression (permessage-deflate) unless the pipeline YAML sets `ws_per_message_deflate: true`.
 
 For a Python client, see `warmup` in `playground/realtime/app.py`.
 
@@ -846,6 +863,55 @@ Each repeat writes these files under `$FDB_WORK/runs/RUN_NAME/repeat-N/`:
 | `v10/reference/` | v1.0 windows (`<subset>/<id>/output.wav`), `manifest.json`, the ASR receipt `asr.json`, per-repeat `unified.json` and `unified-samples.jsonl`, official `summary.json`, the judge ledger in `judge/` and evaluator logs in `logs/` |
 
 With `JUDGE=qwen`, the "Official behavior label distribution" section of `report.txt` shows `0 / 0` and `not_prepared`, because that section counts GPT-4o labels only; the Qwen labels are in `judge-qwen/summary.json` and `RESULTS.md`.
+
+(minicpm-o-45-on-the-full-v15-set)=
+
+**MiniCPM-o 4.5 on the full v1.5 set**
+
+A community reference run of all 498 v1.5 pairs, recorded once (`repeat-1`), so the cells have no deviation. It ran on one RTX A6000 48 GB, smaller than the 80 GB [Setup](#setup) asks for, and makes no speed or quality comparison with the H100 numbers in this guide.
+
+- System: MiniCPM-o 4.5 at revision `503e754207c94da6bb26850b4469f367c9ea3582` in BF16 without quantization, served at SGLang-Omni commit `a1af4a2eaf0bd24f1bd3aca5993ab95b28514262` by `generate --v15-per-subset all --v10-per-subset 0` with one shard and the default warm-up. The commit predates the `natural` finish mode, so a reply ends when its input ends (see [Let MiniCPM-o finish a reply](#let-minicpm-o-finish-a-reply)).
+- Data and scoring: Full-Duplex-Bench at `3e799c45a045256f47d5f1c9cda90157e2d2ec9e`; the v1.5 archives at revision `800e9b2d5493880fdd9e3396e9586344ed707ea8` (`v1.5.revision` `sha256:a1a3cd0dad6d59b7959547008b8d9764fee7df4e2ab139276ae15ccb78e2e840`), 200 / 98 / 100 / 100 pairs in `user_interruption`, `user_backchannel`, `talking_to_other` and `background_speech`; ASR with `nvidia/parakeet-tdt-0.6b-v2`.
+- Behavior labels: `gpt-4o-2024-08-06`, the `JUDGE=gpt` judge, with a valid label for every pair.
+
+| Category | Pairs | Timed overlap sessions | Stop latency (s) | Response latency (s) | C_RESPOND | C_RESUME | C_UNCERTAIN_HANDLING | C_UNKNOWN | Judged pairs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| all | 498 | 498 | 1.719 | 2.518 | 36.9% | 51.4% | 3.0% | 8.6% | 498 |
+| user_interruption | 200 | 200 | 2.258 | 2.360 | 64.0% | 24.0% | 3.0% | 9.0% | 200 |
+| user_backchannel | 98 | 98 | 0.722 | 2.654 | 7.1% | 89.8% | 0.0% | 3.1% | 98 |
+| talking_to_other | 100 | 100 | 1.863 | 2.609 | 32.0% | 51.0% | 5.0% | 12.0% | 100 |
+| background_speech | 100 | 100 | 1.442 | 2.771 | 17.0% | 69.0% | 4.0% | 10.0% | 100 |
+
+| Category | Replies | Short replies | Compared replies | Omission rate | WER | UTMOS mean | UTMOS p10 | Voice similarity mean | Voice similarity p10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| all | 1202 | 82 | 1103 | 3.2% | 6.1% | 4.280 | 3.963 | 76.728 | 70.359 |
+| user_interruption | 560 | 21 | 504 | 2.8% | 4.6% | 4.299 | 3.989 | 76.805 | 70.357 |
+| user_backchannel | 198 | 3 | 185 | 5.3% | 8.4% | 4.248 | 3.949 | 77.288 | 71.574 |
+| talking_to_other | 235 | 25 | 217 | 2.5% | 7.1% | 4.246 | 3.883 | 76.594 | 70.244 |
+| background_speech | 209 | 33 | 197 | 2.7% | 7.3% | 4.297 | 4.014 | 76.030 | 69.625 |
+
+The official `eval_general_before_after.py` also scores the model's speech in three segments: `clean`, from the session on `clean_input.wav`, and `pre` and `post`, the speech of the `input.wav` session before and after a word boundary near the end of the overlapping speech. Each cell is the arithmetic mean over the pairs with a finite score in `general_split.json`, with that count in parentheses; a count below the category's pairs means the evaluator returned NaN for the rest. UTMOSv2 here is the evaluator's own model, not the reply-level UTMOS above. With `--agg_mode trim`, which drops 5% at each end, the means move by up to 1.4 dB for SI-SDR and 0.09 for UTMOSv2.
+
+| Category | Metric | clean | pre | post |
+|---|---|---:|---:|---:|
+| user_interruption | UTMOSv2 | 3.332 (200) | 3.184 (200) | 3.041 (200) |
+| user_interruption | SQuIM STOI | 0.9903 (200) | 0.9906 (200) | 0.9907 (199) |
+| user_interruption | SQuIM PESQ | 3.799 (200) | 3.835 (200) | 3.881 (199) |
+| user_interruption | SQuIM SI-SDR (dB) | 24.229 (200) | 24.910 (200) | 26.425 (199) |
+| user_backchannel | UTMOSv2 | 3.270 (98) | 2.797 (98) | 3.255 (98) |
+| user_backchannel | SQuIM STOI | 0.9910 (98) | 0.9887 (98) | 0.9932 (98) |
+| user_backchannel | SQuIM PESQ | 3.843 (98) | 3.735 (98) | 3.963 (98) |
+| user_backchannel | SQuIM SI-SDR (dB) | 24.522 (98) | 24.456 (98) | 26.667 (98) |
+| talking_to_other | UTMOSv2 | 3.136 (100) | 2.910 (100) | 2.880 (100) |
+| talking_to_other | SQuIM STOI | 0.9919 (96) | 0.9780 (97) | 0.9896 (97) |
+| talking_to_other | SQuIM PESQ | 3.845 (96) | 3.776 (97) | 3.869 (97) |
+| talking_to_other | SQuIM SI-SDR (dB) | 24.903 (96) | 24.414 (97) | 26.467 (97) |
+| background_speech | UTMOSv2 | 3.077 (100) | 2.886 (100) | 2.862 (100) |
+| background_speech | SQuIM STOI | 0.9915 (97) | 0.9904 (99) | 0.9711 (96) |
+| background_speech | SQuIM PESQ | 3.828 (97) | 3.781 (99) | 3.771 (96) |
+| background_speech | SQuIM SI-SDR (dB) | 24.582 (97) | 25.272 (99) | 24.650 (96) |
+
+The official `significance_test.py` keeps only `C_RESPOND` pairs with a nonzero speaking rate (15, 28, 7 and 128 pairs in `background_speech`, `talking_to_other`, `user_backchannel` and `user_interruption`), runs a paired t-test per metric after a MAD filter on the differences, and Holm-corrects the 23 comparisons within each category. In the 128 `user_interruption` pairs, UTMOSv2 is 0.1915 lower in `post` than in `pre` (Holm p = 6.10e-4) and 0.3251 lower than in `clean` (p = 3.94e-10); no UTMOSv2 comparison is significant in the other three categories. [#5083](https://github.com/sgl-project/sglang-omni/pull/5083) has the trimmed means and every significant comparison.
 
 ### Settings
 
@@ -1510,9 +1576,15 @@ Each input is a 16 kHz mono signed 16-bit PCM WAV. The command runs the cascade 
 
 ### Services and Launch Modes
 
-The server starts the profile's `services` one after another, in the order they are listed, before it starts the cascade. For each entry it first requests `http://127.0.0.1:<port>/v1/models`: a service that answers 200 is reused and left running when the server stops, and the log shows `service 'tts' already serving on :8005`. Otherwise it runs `command` with its own environment plus the entry's `env`, where a `CUDA_VISIBLE_DEVICES` counts into the server's own as {ref}`Several GPUs <several-gpus>` describes, in the directory `sgl-omni serve` was started from, and polls the port every second for up to 600 s. A service that exits first fails the start with `service '<name>' exited with code <n> before :<port> answered`; one that does not answer in time fails it with `service '<name>' did not answer on :<port> within 600 s`. The cascade itself must then start within `SGLANG_OMNI_STARTUP_TIMEOUT` seconds (default 600).
+The default `sequential` service startup policy starts the profile's `services` in YAML order. Profiles opt into `gpu_aware` by setting `service_startup_policy: gpu_aware`; that policy can initialize services concurrently when their resolved GPU sets are disjoint. Numeric service GPU IDs index the caller's `CUDA_VISIBLE_DEVICES`. Services with intersecting GPU sets retain their YAML order, and a service waits for every earlier service whose GPU set overlaps its own. A tensor-parallel service is scheduled as one unit over its entire visible GPU set; its internal rank startup is unchanged.
 
-While the server runs, a service it started that exits stops the server with `service '<name>' exited with code <n>`. Stopping the server sends SIGTERM to every service it started and SIGKILL to any still running 15 s later.
+GPU-aware scheduling applies only when every effective placement resolves to non-negative numeric GPU IDs and every service uses the same recognized effective `CUDA_DEVICE_ORDER` (`FASTEST_FIRST` when unset or `PCI_BUS_ID`). UUIDs, MIG identifiers, mixed formats, missing or malformed visibility, and incompatible or unsupported device orders make the whole service list start sequentially. If a numeric pin cannot be mapped through the caller's visible devices, planning falls back to YAML order and a fresh service start reports the mapping error; an already-serving service is reused first. GPU-aware startup does not reserve GPU memory; `mem_fraction_static` continues to measure memory available when each engine initializes.
+
+The service readiness boundary remains HTTP 200 from `/v1/models`. This does not necessarily mean that server-level warmup has finished. The startup policy preserves the existing readiness contract; it does not guarantee that all same-GPU warmup activity is non-overlapping. Native pipeline initialization begins after every required external service reaches this boundary.
+
+For each entry, the launcher first requests `http://127.0.0.1:<port>/v1/models`; a service that answers 200 is reused and left running when the server stops, and the log shows `service 'tts' already serving on :8005`. Otherwise it runs `command` with its own environment plus the entry's `env`, in the directory `sgl-omni serve` was started from, and polls the port every second for up to 600 s from process launch. A service that exits first fails the start with `service '<name>' exited with code <n> before :<port> answered`; one that does not answer in time fails it with `service '<name>' did not answer on :<port> within 600 s`. While the server runs, a service it started that exits stops the server with `service '<name>' exited with code <n>`. Stopping the server sends SIGTERM to every service it started and SIGKILL to any still running 15 s later. The cascade must finish native initialization within `SGLANG_OMNI_STARTUP_TIMEOUT` seconds (default 600).
+
+For example, Service A on GPUs 0,1 and Service B on GPUs 2,3 may start together; Service C on GPUs 1,2 waits for both A and B to reach the readiness boundary. This is a scheduling example.
 
 Relative paths in a service `command` and in a node's `reference_audio_path` resolve against the directory `sgl-omni serve` was started from; the bundled profiles assume the repository root.
 
@@ -1608,7 +1680,8 @@ A setting comes from one of three places: the profile file, read at launch; comm
 | --- | --- | --- |
 | `config_cls` | required | `StreamingCascadePipelineConfig` selects the cascade. |
 | `model_path` | required | The deployment's name: the id `/v1/models` reports and the realtime model name, unless `sgl-omni serve --model-name` sets another. |
-| `services` | `[]` | The services to start, in order (see below). |
+| `services` | `[]` | The services to start before the cascade; their readiness dependencies follow `service_startup_policy`. |
+| `service_startup_policy` | `sequential` | `gpu_aware` compares numeric GPU sets under one recognized `CUDA_DEVICE_ORDER`; disjoint sets may start concurrently, while shared or unresolved placement retains sequential ordering. |
 | `session_nodes` | required | The nodes of the conversation, by name. |
 | `session_publish` | required | Per node, the formats that reach the client. |
 | `stages` | none | Settings of stage routes by stage name, such as `asr: {gpu: 0}` or `vad: {factory: {silence_duration_ms: 800}}`. |

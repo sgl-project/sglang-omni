@@ -22,12 +22,17 @@ from sglang_omni.models.vad.session import (
     create_scheduler,
 )
 from sglang_omni.proto import OmniRequest, StagePayload
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_METADATA_KEY,
+    SessionIdentity,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
     CONFIGURE,
     PCM16,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
 )
@@ -81,7 +86,14 @@ class ScriptedDetector:
 class Node:
     """One session of the VAD hooks, appended the way the Session scheduler appends."""
 
-    def __init__(self, hooks: VADHooks, name: str, params: dict | None = None) -> None:
+    def __init__(
+        self,
+        hooks: VADHooks,
+        name: str,
+        params: dict | None = None,
+        *,
+        tentative_barge_in: bool = False,
+    ) -> None:
         self.hooks = hooks
         self.outputs: list[TimedChunk] = []
         self.identity = SessionIdentity(name)
@@ -90,7 +102,23 @@ class Node:
             cancelled=threading.Event(),
             emit=self.outputs.append,
         )
-        self.hooks.open(self.identity, OmniRequest(None, params=params or {}))
+        self.hooks.open(
+            self.identity,
+            OmniRequest(
+                None,
+                params=params or {},
+                metadata=(
+                    {
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {
+                            "reply_owner": "dialog",
+                            "transcript_source": "asr",
+                        }
+                    }
+                    if tentative_barge_in
+                    else {}
+                ),
+            ),
+        )
 
     @property
     def detector(self):
@@ -128,7 +156,7 @@ def test_boundaries_follow_the_input_timeline_and_commit_resets_the_detector():
     hooks, detectors = scripted(
         [[(True, 1600)], [], [(False, 4800), (True, 6400)], [(True, 0)], []]
     )
-    node = Node(hooks, "a")
+    node = Node(hooks, "a", tentative_barge_in=True)
     node.append(TimedChunk(AUDIO, 1000, 0, 0, b"", format=PCM16))
     for t_ms in (1000, 1100, 1200):
         node.audio(t_ms)
@@ -143,11 +171,27 @@ def test_boundaries_follow_the_input_timeline_and_commit_resets_the_detector():
         (SPEECH_STARTED, 5000, 5000),
         (SPEECH_STOPPED, 5000, 5000),
     ]
+    assert [
+        output.payload[SPEECH_ID]
+        for output in node.outputs
+        if output.payload["type"] == SPEECH_STARTED
+    ] == [1, 2, 3]
     assert detectors[0].resets == 1 and detectors[0].script == []
     with pytest.raises(ValueError, match="pcm16"):
         node.append(TimedChunk(AUDIO, 0, 100, 2, QUIET, format="pcm_f32le"))
     hooks.close(node.identity)
     assert not hooks.sessions
+
+    disabled_hooks, _ = scripted([[(True, 0)]])
+    disabled = Node(disabled_hooks, "disabled")
+    disabled.audio(0)
+    start = next(
+        output
+        for output in disabled.outputs
+        if output.payload["type"] == SPEECH_STARTED
+    )
+    assert SPEECH_ID not in start.payload
+    disabled_hooks.close(disabled.identity)
 
 
 def test_configure_changes_the_turn_detection_of_one_session_only():
