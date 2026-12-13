@@ -168,17 +168,33 @@ public extension AppSettings.Speech {
 public final class SettingsStore: @unchecked Sendable {
     private let url: URL
     private let lock = NSLock()
+    /// True if `load()` hit a non-ENOENT read error (e.g. Data Protection locked
+    /// on a background wake). While set, `save(_:)` re-checks readability before
+    /// writing and throws if the existing file is still unreadable.
+    private var readFailed = false
 
     public init(directory: URL) {
         url = directory.appendingPathComponent("settings.json")
     }
 
     /// The saved settings; the defaults when there are none or they cannot
-    /// be read (a broken file is kept aside, not overwritten).
+    /// be read (a broken file is kept aside, not overwritten; a transient I/O
+    /// error leaves the file on disk untouched).
     public func load() -> AppSettings {
         lock.lock()
         defer { lock.unlock() }
-        guard let data = try? Data(contentsOf: url) else {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+            readFailed = false
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            readFailed = false
+            return AppSettings()
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+            readFailed = false
+            return AppSettings()
+        } catch {
+            readFailed = true
             return AppSettings()
         }
         do {
@@ -214,6 +230,20 @@ public final class SettingsStore: @unchecked Sendable {
     public func save(_ settings: AppSettings) throws {
         lock.lock()
         defer { lock.unlock() }
+        if readFailed {
+            // Re-verify readability before writing so we neither clobber an unreadable
+            // settings.json with defaults nor silently drop user edits.
+            do {
+                _ = try Data(contentsOf: url)
+                readFailed = false
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                readFailed = false
+            } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+                readFailed = false
+            } catch {
+                throw error
+            }
+        }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
