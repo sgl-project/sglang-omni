@@ -7,7 +7,6 @@ import os
 import urllib.error
 import urllib.request
 from typing import Literal
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -47,9 +46,11 @@ class OpenAICompatibleReviewer:
     """Read-only model call. No shell, web search, or GitHub writes."""
 
     def __init__(self, settings: ModelSettings, prompt_text: str) -> None:
-        endpoint = urlsplit(settings.endpoint_url)
-        if endpoint.scheme not in ("http", "https") or not endpoint.hostname:
-            raise ReviewerConfigurationError("Model endpoint must be an HTTP(S) URL")
+        endpoint = settings.parsed_endpoint()
+        if endpoint is None or endpoint.username is not None:
+            raise ReviewerConfigurationError(
+                "Model endpoint must be a valid HTTP(S) URL without credentials"
+            )
         else:
             self.authorization = authorization_header(settings)
         self.settings = settings
