@@ -31,17 +31,25 @@ int HandleCapabilities(mg_connection *connection, void *data) {
   return 200;
 }
 
+// The page header reads the served checkpoint from the capabilities document.
+std::string CapabilitiesJson(const std::filesystem::path &model_directory,
+                             int input_sample_rate, int model_sample_rate) {
+  nlohmann::json capabilities =
+      haru::Capabilities(input_sample_rate, model_sample_rate);
+  capabilities["model"] = model_directory.filename().string();
+  return capabilities.dump();
+}
+
 class HaruServedModel : public asr_service::ServedModel {
 public:
   HaruServedModel(const std::filesystem::path &model_directory,
                   std::string instructions, const std::string &reference_wav,
-                  int warmup_frames, int input_sample_rate)
+                  int warmup_frames, int input_sample_rate, int seed)
       : model_(model_directory), tokenizer_(model_directory),
         instructions_(std::move(instructions)),
-        input_sample_rate_(input_sample_rate),
-        capabilities_(
-            haru::Capabilities(input_sample_rate, model_.config().sample_rate)
-                .dump()) {
+        input_sample_rate_(input_sample_rate), seed_(seed),
+        capabilities_(CapabilitiesJson(model_directory, input_sample_rate,
+                                       model_.config().sample_rate)) {
     mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
     if (!reference_wav.empty()) {
       reference_ =
@@ -60,9 +68,11 @@ public:
                    omni_server::TranscriptionWorker &worker) override {
     realtime_ = [this,
                  &worker](omni_server::RealtimeConnection::Sender sender) {
+      haru::DuplexConfig session_config;
+      session_config.seed = seed_;
       return std::make_shared<haru::HaruRealtimeSession>(
-          model_, tokenizer_, haru::DuplexConfig{}, worker, instructions_,
-          reference_, input_sample_rate_, std::move(sender));
+          model_, tokenizer_, session_config, worker, instructions_, reference_,
+          input_sample_rate_, std::move(sender));
     };
     asr_service::AddRealtimeHandler(context, realtime_);
     mg_set_request_handler(context, "/v1/realtime/capabilities$",
@@ -99,6 +109,7 @@ private:
   std::string instructions_;
   std::vector<float> reference_;
   int input_sample_rate_;
+  int seed_;
   std::string capabilities_;
   asr_service::RealtimeFactory realtime_;
 };
@@ -119,6 +130,7 @@ std::string ReadFile(const std::filesystem::path &path,
 int main(int argc, char **argv) {
   int warmup_frames = 16;
   int input_sample_rate = 24000;
+  int seed = -1;
   std::filesystem::path reference_audio;
   std::filesystem::path instructions_file;
 
@@ -133,14 +145,21 @@ int main(int argc, char **argv) {
        [&](const std::string &value) { warmup_frames = std::stoi(value); }},
       {"--input-sample-rate",
        [&](const std::string &value) { input_sample_rate = std::stoi(value); }},
+      {"--seed", [&](const std::string &value) { seed = std::stoi(value); }},
   };
   haru.check_flags = [&]() {
     if (warmup_frames < 0) {
       throw std::invalid_argument("--warmup-frames must be >= 0");
     } else {
     }
-    if (input_sample_rate != 16000 && input_sample_rate != 24000) {
-      throw std::invalid_argument("--input-sample-rate must be 16000 or 24000");
+    if (seed < -1) {
+      throw std::invalid_argument("--seed must be >= -1");
+    } else {
+    }
+    if (input_sample_rate != 16000 && input_sample_rate != 24000 &&
+        input_sample_rate != 48000) {
+      throw std::invalid_argument(
+          "--input-sample-rate must be 16000, 24000 or 48000");
     } else {
     }
   };
@@ -163,7 +182,7 @@ int main(int argc, char **argv) {
         reference_audio.empty()
             ? std::string{}
             : ReadFile(reference_audio, "--reference-audio"),
-        warmup_frames, input_sample_rate);
+        warmup_frames, input_sample_rate, seed);
   };
   return asr_service::Serve(argc, argv, haru);
 }

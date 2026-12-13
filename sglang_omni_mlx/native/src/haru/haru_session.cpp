@@ -14,8 +14,6 @@ namespace mx = mlx::core;
 
 namespace {
 
-constexpr int kReferencePartFrames = 64;
-
 struct DryConfig {
   float multiplier = 0.8f;
   float base = 1.75f;
@@ -108,21 +106,12 @@ Frame DuplexSession::Start(const std::string &system_prompt,
       mx::zeros(mx::Shape{1, 1, dim}, mx::float32); // [1, n_ref, dim]
   int n_ref = 0;
   if (!reference.empty()) {
-    // Encoded in parts with the codec's state carried over, so a long
-    // reference does not hold every layer's output at once.
+    // Encode in one call, so the stateful layers see no seams.
     VibeVoiceCodec::State state = codec_.InitEncoderState();
-    const size_t part_samples =
-        static_cast<size_t>(kReferencePartFrames) * config.frame_samples;
-    std::vector<mx::array> parts;
-    for (size_t begin = 0; begin < reference.size(); begin += part_samples) {
-      const size_t count = std::min(part_samples, reference.size() - begin);
-      parts.push_back(
-          codec_.Encode(mx::array(reference.data() + begin,
-                                  {static_cast<int>(count)}, mx::float32),
-                        state));
-      mx::eval(parts.back());
-    }
-    const mx::array means = mx::concatenate(parts, 0);
+    const mx::array means = codec_.Encode(
+        mx::array(reference.data(), {static_cast<int>(reference.size())},
+                  mx::float32),
+        state);
     ref_latents =
         codec_.Sample(mx::reshape(means, {1, means.shape(0), dim}), NextKey());
     mx::eval(ref_latents);
@@ -276,6 +265,8 @@ mx::array DuplexSession::PreparedLogits(const mx::array &last_hidden) {
 }
 
 mx::array DuplexSession::SampleToken(const mx::array &logits) {
+  // Draw the key before the greedy branch, so every later split stays in step.
+  const mx::array key = NextKey();
   if (config_.temperature <= 0.0f) {
     return mx::argmax(logits, -1);
   } else {
@@ -309,8 +300,7 @@ mx::array DuplexSession::SampleToken(const mx::array &logits) {
                                        mx::float32));
   } else {
   }
-  const mx::array choice =
-      mx::random::categorical(scaled_logits, -1, NextKey());
+  const mx::array choice = mx::random::categorical(scaled_logits, -1, key);
   if (indices.has_value()) {
     return mx::squeeze(
         mx::take_along_axis(*indices, mx::expand_dims(choice, -1), -1), -1);
@@ -358,12 +348,22 @@ Frame DuplexSession::Emit(const mx::array &hidden) {
   token_ = token;
   latent_ = latent;
   const int token_id = token.item<int>();
+  const bool silent_token =
+      token_id == pad_id_ || token_id == eop_id_ || token_id == eos_id_;
   if (force_text_ > 0) {
     --force_text_;
   } else {
   }
-  if (token_id != pad_id_ && token_id != eop_id_ && token_id != eos_id_) {
+  if (!silent_token) {
     history_.push_back(token_id);
+    const size_t keep = static_cast<size_t>(DryConfig{}.lookback +
+                                            DryConfig{}.max_match_length + 1);
+    if (history_.size() > keep) {
+      history_.erase(history_.begin(),
+                     history_.begin() +
+                         static_cast<long>(history_.size() - keep));
+    } else {
+    }
   } else {
   }
   Frame frame;
