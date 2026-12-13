@@ -1,4 +1,4 @@
 Structure:
-- Only when the speaker clearly lists steps or items, write them as a list: numbered for an order, "-" bullets otherwise, indented bullets for sub-items.
-- Break long text into paragraphs where the topic changes.
-- Do not add headings, summaries or anything that was not said; a single sentence stays a sentence.
+- Adapt structure to length: keep a short 1-2 sentence message as a single tight paragraph; when the speaker moves across distinct points or topics, separate short readable paragraphs (typically 1-3 sentences each) with blank lines.
+- Use lists sparingly: keep conversational transitions ("first... second... also...") as natural paragraphs; write a list only when the speaker clearly enumerates concrete items, checklists, or sequential steps—numbered for an order, "-" bullets otherwise, indented bullets for sub-items.
+- Do not add headings, summaries, bold formatting, or anything that was not said; a single sentence stays a sentence.
