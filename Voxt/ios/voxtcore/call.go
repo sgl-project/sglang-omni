@@ -76,6 +76,8 @@ type Calls struct {
 	mu        sync.Mutex
 	running   map[string]context.CancelFunc
 	cancelled map[string]struct{}
+	streams   map[string]*activeStream
+	newASR    func(StreamStartRequest, *http.Client) (asr.Provider, error)
 }
 
 // Call runs method with its JSON params and returns the JSON reply. id
@@ -179,19 +181,19 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		if err := decode(params, &req); err != nil {
 			return nil, err
 		}
-		return Process(ctx, req, c.HTTP)
+		return Process(ctx, req, c.httpClient())
 	case MethodTestProvider:
 		var p Provider
 		if err := decode(params, &p); err != nil {
 			return nil, err
 		}
-		return TestProvider(ctx, p, c.HTTP)
+		return TestProvider(ctx, p, c.httpClient())
 	case MethodTestSpeech:
 		var p SpeechProvider
 		if err := decode(params, &p); err != nil {
 			return nil, err
 		}
-		res, err := TestSpeech(ctx, p, c.HTTP)
+		res, err := TestSpeech(ctx, p, c.httpClient())
 		if err != nil {
 			err = speechError{err}
 		}
@@ -201,7 +203,7 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		if err := decode(params, &req); err != nil {
 			return nil, err
 		}
-		res, err := Transcribe(ctx, req, c.HTTP)
+		res, err := Transcribe(ctx, req, c.httpClient())
 		if err != nil {
 			err = speechError{err}
 		}
@@ -212,6 +214,36 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			return nil, err
 		}
 		return CleanAudio(req)
+	case MethodWarmup:
+		var req WarmupRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return Warmup(ctx, req, c.httpClient()), nil
+	case MethodStreamStart:
+		var req StreamStartRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.streamStart(ctx, req)
+	case MethodStreamPush:
+		var req StreamPushRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.streamPush(req)
+	case MethodStreamFinish:
+		var req StreamFinishRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.streamFinish(ctx, req)
+	case MethodStreamCancel:
+		var req StreamCancelRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.streamCancel(req), nil
 	default:
 		return nil, &Error{Code: CodeMethod, Message: fmt.Sprintf("unknown method %q", method)}
 	}

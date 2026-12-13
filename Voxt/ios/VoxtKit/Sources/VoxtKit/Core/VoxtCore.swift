@@ -39,11 +39,36 @@ public protocol CoreService: Sendable {
     func speechPresets() async throws -> [SpeechPreset]
     func languages() async throws -> [Language]
     func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult
+    func warmup(_ request: WarmupRequest) async throws -> WarmupResult
+    func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult
+    func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult
+    func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult
+    func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult
 }
 
 public extension CoreService {
     func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult {
         AudioCleanResult(pcmBase64: request.pcmBase64)
+    }
+
+    func warmup(_ request: WarmupRequest) async throws -> WarmupResult {
+        WarmupResult(warmed: false, latencyMillis: 0)
+    }
+
+    func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult {
+        StreamStartResult(streaming: false, streamID: nil)
+    }
+
+    func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult {
+        StreamPushResult(bytesSent: 0, partial: nil)
+    }
+
+    func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult {
+        throw CoreError(code: CoreError.speech, message: "streaming not supported")
+    }
+
+    func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult {
+        StreamCancelResult(closed: false)
     }
 }
 
@@ -84,6 +109,26 @@ public struct VoxtCore: CoreService {
 
     public func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult {
         try await call("audio.clean", request)
+    }
+
+    public func warmup(_ request: WarmupRequest) async throws -> WarmupResult {
+        try await call("warmup", request)
+    }
+
+    public func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult {
+        try await call("speech.stream.start", request)
+    }
+
+    public func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult {
+        try await call("speech.stream.push", request)
+    }
+
+    public func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult {
+        try await call("speech.stream.finish", request)
+    }
+
+    public func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult {
+        try await call("speech.stream.cancel", request)
     }
 
     struct Empty: Encodable {}
@@ -133,7 +178,7 @@ public struct VoxtCore: CoreService {
             return Data(#"{"error":{"code":"reply","message":"no reply"}}"#.utf8)
         }
         defer { VoxtCoreFree(reply) }
-        return Data(String(cString: reply).utf8)
+        return Data(bytes: reply, count: strlen(reply))
     }
 }
 
