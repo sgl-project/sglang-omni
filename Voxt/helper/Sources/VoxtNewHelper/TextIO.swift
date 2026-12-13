@@ -321,8 +321,8 @@ final class TextIO: @unchecked Sendable {
         var check: String?
         var checkMs: Double?
         var field: PasteField?
+        var last: FieldReading?
         if verifyMs > 0 {
-            var last: FieldReading?
             var saw = false
             var moved = false
             if let e = watched, before.readable {
@@ -363,17 +363,15 @@ final class TextIO: @unchecked Sendable {
             }
         }
 
-        // The old clipboard back: soon once the text showed (the app read
-        // the clipboard), after restoreDelayMs when nobody can tell, never
-        // when the text did not show (the user can paste it).
+        // Leave an unchanged field's result on the clipboard for a manual paste.
         var restored = false
         var taken = false
         var kept = false
         if restore && unchanged {
             kept = await onMain { NSPasteboard.general.changeCount == ours }
         } else if restore {
-            let delay = check == PasteCheck.inserted ? 150 : Double(max(0, p.restoreDelayMs ?? 500))
-            let wait = check == PasteCheck.inserted ? delay - (monotonicMs() - posted) : delay
+            let wait = PasteChecker.restoreWaitMs(before: before, after: last, elapsedMs: monotonicMs() - posted,
+                                                  verifyMs: verifyMs, restoreDelayMs: Double(max(0, p.restoreDelayMs ?? 500)))
             let putBack = { @MainActor () -> (Bool, Bool) in
                 let pb = NSPasteboard.general
                 guard pb.changeCount == ours else { return (false, true) }

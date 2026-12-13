@@ -43,7 +43,7 @@ public enum PasteChecker {
     /// value's length or digest, the selection, or the text marker (a caret
     /// moves after a paste even where the value is not readable, as in
     /// some web editors and on a web area).
-    public static func compare(_ before: FieldReading, _ after: FieldReading?) -> FieldChange {
+    public static func compare(_ before: FieldReading, _ after: FieldReading?, includeCaret: Bool = true) -> FieldChange {
         guard before.readable, let after, after.readable else { return .unreadable }
         var compared = false
         if let a = before.length, let b = after.length {
@@ -54,11 +54,11 @@ public enum PasteChecker {
             compared = true
             if a != b { return .changed }
         }
-        if let a = before.selection, let b = after.selection {
+        if includeCaret, let a = before.selection, let b = after.selection {
             compared = true
             if a != b { return .changed }
         }
-        if let a = before.marker, let b = after.marker {
+        if includeCaret, let a = before.marker, let b = after.marker {
             compared = true
             if a != b { return .changed }
         }
@@ -72,6 +72,13 @@ public enum PasteChecker {
         if sawChange { return PasteCheck.inserted }
         if focusMoved || compare(before, last) == .unreadable { return PasteCheck.unknown }
         return PasteCheck.unchanged
+    }
+
+    /// A caret can move before the editor reads ⌘V. Only a value change allows early restoration.
+    public static func restoreWaitMs(before: FieldReading, after: FieldReading?, elapsedMs: Double,
+                                     verifyMs: Double, restoreDelayMs: Double) -> Double {
+        if compare(before, after, includeCaret: false) == .changed { return max(0, 150 - elapsedMs) }
+        return max(restoreDelayMs, verifyMs - elapsedMs)
     }
 
     /// The digest of a value (stable within the process).
