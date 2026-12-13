@@ -2117,7 +2117,12 @@ class OmniScheduler(Generic[RequestDataT]):
             pending_builds = self.pending_request_builds
             pending_admissions = self.pending_request_admissions
             rejected: list[StagePayload] = []
-            if self.waiting_queue_is_full():
+            # At the limit the backlog already owns its slots. Only new arrivals
+            # need a free slot, and the admission check below enforces that.
+            if (
+                self.max_queued_requests is not None
+                and self.queued_admission_count() > self.max_queued_requests
+            ):
                 while backlog:
                     payload = backlog.popleft()
                     if payload.request_id not in self.aborted_request_ids:

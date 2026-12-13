@@ -4987,6 +4987,23 @@ def drain_inbox_payloads(scheduler: OmniScheduler) -> list[StagePayload]:
     return payloads
 
 
+def test_backlog_keeps_its_admission_slot_at_the_queue_limit() -> None:
+    """Polling a full queue used to reject a request admitted on the previous pass."""
+    scheduler = staging_scheduler(
+        max_queued_requests=3, pending=("a", "b"), request_build_max_pending=2
+    )
+    _, rejected = scheduler.stage_request_build_payloads([new_stage_payload("c")])
+    assert not rejected
+    _, rejected = scheduler.stage_request_build_payloads([])
+    assert not rejected
+    _, rejected = scheduler.stage_request_build_payloads([new_stage_payload("d")])
+    assert stage_ids(rejected) == ["d"]
+    scheduler.pending_request_builds.pop("a")
+    selected, rejected = scheduler.stage_request_build_payloads([])
+    assert stage_ids(selected) == ["c"]
+    assert not rejected
+
+
 def test_an_early_request_build_starts_on_arrival_and_the_loop_takes_it(
     monkeypatch,
 ) -> None:
