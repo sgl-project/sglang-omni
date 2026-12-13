@@ -179,7 +179,6 @@ markers = [
 ]
 
 [tool.ruff.lint]
-external = ["LOU"]
 exclude = ["tests/**"]
 select = [
     "ANN401",

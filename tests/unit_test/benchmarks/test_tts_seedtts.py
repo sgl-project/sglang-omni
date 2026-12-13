@@ -85,8 +85,8 @@ def test_cli_defaults_follow_checkpoint_name(monkeypatch, model, is_auk):
     monkeypatch.setattr(sys, "argv", ["benchmark", "--model", model])
     args, profile = tts._parse_args(
         tts._build_arg_parser()
-    )  # noqa: LOU001  # production name
-    config = tts._config_from_args(args)  # noqa: LOU001  # production name
+    )  # noqa: leading-underscore  # production name
+    config = tts._config_from_args(args)  # noqa: leading-underscore  # production name
     assert profile.forward_sglang_engine is not is_auk
     if is_auk:
         assert config.concurrency == config.warmup == 1
@@ -190,8 +190,8 @@ def test_explicit_cli_overrides_model_profile_defaults(monkeypatch):
 
     args, _ = tts._parse_args(
         tts._build_arg_parser()
-    )  # noqa: LOU001  # production name
-    config = tts._config_from_args(args)  # noqa: LOU001  # production name
+    )  # noqa: leading-underscore  # production name
+    config = tts._config_from_args(args)  # noqa: leading-underscore  # production name
     assert config.concurrency == 3
     assert config.warmup == 0
     assert config.seed == 7
@@ -215,7 +215,7 @@ def test_max_new_tokens_default_applies_without_cli(model, max_new_tokens):
     payload = _build_tts_payload(
         SEEDTTS_SAMPLE,
         model,
-        **tts._build_generation_kwargs(config),  # noqa: LOU001  # production name
+        **tts._build_generation_kwargs(config),  # noqa: leading-underscore  # production name
     )
     assert payload.get("max_new_tokens") == max_new_tokens
 
@@ -362,7 +362,7 @@ def test_wer_fanout_preserves_all_twenty_samples_at_long_audio_admission_cap(
             response = requests.Response()
             response.url = url
             response.status_code = 200 if admitted else 503
-            response._content = json.dumps(  # noqa: LOU001  # upstream name
+            response._content = json.dumps(  # noqa: leading-underscore  # upstream name
                 {"text": "hello world"}
                 if admitted
                 else {
