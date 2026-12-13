@@ -8,6 +8,7 @@ import logging
 import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from types import MethodType
 
@@ -86,6 +87,15 @@ def load_module(module: torch.nn.Module, path: Path) -> None:
         pass
 
 
+def fold_weight_norm(module: nn.Module) -> None:
+    """Fold weight-norm reparametrizations so forwards stop mutating weights."""
+    for submodule in module.modules():
+        if hasattr(submodule, "weight_g"):
+            torch.nn.utils.remove_weight_norm(submodule)
+        else:
+            pass
+
+
 def load_latent_statistics(path: Path) -> tuple[torch.Tensor, torch.Tensor]:
     """Load latent mean and variance tensors while keeping torch.load weights_only."""
     numpy_core = getattr(
@@ -159,6 +169,9 @@ class DotsAudioCodec:
         ).eval()
         load_module(vocoder, root / "vocoder.safetensors")
         load_module(speaker, root / "speaker_encoder.safetensors")
+        # note (0xtoward): vocoder.remove_weight_norm() only folds the decoder.
+        fold_weight_norm(vocoder.audio_encoder)
+        fold_weight_norm(speaker)
         self.vocoder = vocoder.to(device=torch.device(device)).eval()
         adapt_audio_vae_upsampling(self.vocoder.decoder)
         self.speaker = speaker.to(device=torch.device(device)).eval()
@@ -169,6 +182,14 @@ class DotsAudioCodec:
         self.hop_size = int(vocoder.hop_size)
         self.device = torch.device(device)
         self.lock = threading.RLock()
+        self.encode_lock = threading.Lock()
+        if self.device.type == "cuda" and current_platform.is_cuda():
+            self.encode_stream: torch.cuda.Stream | None = torch.cuda.Stream(
+                device=self.device
+            )
+            self.encode_stream.wait_stream(torch.cuda.current_stream(self.device))
+        else:
+            self.encode_stream = None
 
     @staticmethod
     def reference_load_workers(count: int) -> int:
@@ -209,34 +230,39 @@ class DotsAudioCodec:
         else:
             pass
         length = lengths.pop()
-        batch = torch.stack([w.reshape(-1) for w in waveforms]).unsqueeze(1)
-        batch = batch.to(self.device)
-        audio_lengths = torch.full(
-            (len(waveforms),), length, dtype=torch.long, device=self.device
+        stacked = torch.stack([w.reshape(-1) for w in waveforms]).unsqueeze(1)
+        stream_context = (
+            nullcontext()
+            if self.encode_stream is None
+            else torch.cuda.stream(self.encode_stream)
         )
-        speaker_batch, speaker_lengths = self.speaker_input(batch, audio_lengths)
 
-        with self.lock:
+        # note (0xtoward): Folded weights let encodes bypass the vocoder lock and default CUDA stream.
+        with self.encode_lock, stream_context:
+            batch = stacked.to(self.device)
+            audio_lengths = torch.full(
+                (len(waveforms),), length, dtype=torch.long, device=self.device
+            )
+            speaker_batch, speaker_lengths = self.speaker_input(batch, audio_lengths)
             speaker = self.speaker(speaker_batch, audio_lengths=speaker_lengths)
             latent_distribution = self.inference.extract_latents(batch)
+            frames = int(latent_distribution.shape[-1])
+            expected_frames = length // self.hop_size
+            if frames != expected_frames:
+                raise RuntimeError(
+                    "dots.tts reference encode produced "
+                    f"{frames} latent frames for {length} samples, expected "
+                    f"{expected_frames}; latent frame rate is not hop-aligned"
+                )
+            else:
+                pass
+            speaker_cpu = speaker.detach().float().cpu()
+            latent_cpu = latent_distribution.detach().float().cpu()
 
-        frames = int(latent_distribution.shape[-1])
-        expected_frames = length // self.hop_size
-        if frames != expected_frames:
-            raise RuntimeError(
-                "dots.tts reference encode produced "
-                f"{frames} latent frames for {length} samples, expected "
-                f"{expected_frames}; latent frame rate is not hop-aligned"
-            )
-        else:
-            pass
         return [
             {
-                "speaker_embedding": speaker[index : index + 1].detach().cpu().float(),
-                "latent_distribution": latent_distribution[index : index + 1]
-                .detach()
-                .cpu()
-                .float(),
+                "speaker_embedding": speaker_cpu[index : index + 1].clone(),
+                "latent_distribution": latent_cpu[index : index + 1].clone(),
             }
             for index in range(len(waveforms))
         ]
@@ -443,5 +469,6 @@ class DotsReferenceEncoder:
 __all__ = [
     "DotsAudioCodec",
     "DotsReferenceEncoder",
+    "fold_weight_norm",
     "load_dots_audio_codec",
 ]

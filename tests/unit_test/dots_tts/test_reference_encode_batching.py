@@ -16,8 +16,9 @@ import pytest
 import torch
 
 from sglang_omni.models.dots_tts import stages
-from sglang_omni.models.dots_tts.codec import DotsAudioCodec
+from sglang_omni.models.dots_tts.codec import DotsAudioCodec, fold_weight_norm
 from sglang_omni.platforms import current_platform
+from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fixtures.torch_backend_flags import (  # noqa: F401  # fixture
     CublasFlagSetter,
     cublas_flags,
@@ -85,6 +86,8 @@ def make_codec() -> DotsAudioCodec:
     codec.hop_size = HOP_SIZE
     codec.device = torch.device("cpu")
     codec.lock = threading.RLock()
+    codec.encode_lock = threading.Lock()
+    codec.encode_stream = None
     return codec
 
 
@@ -513,3 +516,89 @@ def test_cropping_limit_uses_the_encoders_own_sample_rate() -> None:
     codec.speaker.max_audio_seconds = 10.0
     assert codec.speaker_sample_limit() == 160000
     assert codec.sample_rate == 48000
+
+
+def test_fold_weight_norm_preserves_conv_outputs() -> None:
+    torch.manual_seed(0)
+    module = torch.nn.Sequential(
+        torch.nn.utils.weight_norm(torch.nn.Conv1d(1, 4, kernel_size=3, padding=1)),
+        torch.nn.utils.weight_norm(torch.nn.Conv1d(4, 2, kernel_size=3, padding=1)),
+    ).eval()
+    audio = torch.randn(1, 1, 32)
+    with torch.no_grad():
+        expected = module(audio)
+
+    fold_weight_norm(module)
+    with torch.no_grad():
+        actual = module(audio)
+
+    assert not any(hasattr(sub, "weight_g") for sub in module.modules())
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+
+
+def test_reference_encode_does_not_wait_for_the_vocoder_lock() -> None:
+    codec = make_codec()
+    finished = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_encode() -> None:
+        try:
+            codec.encode_waveforms([make_waveform(3, seed=31)])
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            finished.set()
+
+    with codec.lock:
+        worker = threading.Thread(target=run_encode)
+        worker.start()
+        completed = finished.wait(timeout=10.0)
+    worker.join(timeout=10.0)
+
+    assert completed, "reference encode stalled on vocoder codec.lock"
+    assert not errors
+
+
+@pytest.mark.accelerator
+def test_reference_encode_runs_on_its_dedicated_cuda_stream() -> None:
+    require_cuda()
+    codec = make_codec()
+    codec.device = torch.device("cuda")
+    codec.encode_stream = torch.cuda.Stream(device=codec.device)
+    observed_streams: list[int] = []
+
+    class RecordingSpeaker(PaddingSensitiveSpeaker):
+        def __call__(
+            self, audio: torch.Tensor, audio_lengths: torch.Tensor | None = None
+        ) -> torch.Tensor:
+            observed_streams.append(torch.cuda.current_stream(codec.device).cuda_stream)
+            return super().__call__(audio, audio_lengths)
+
+    class RecordingLatents(PaddingSensitiveLatents):
+        def extract_latents(self, audio: torch.Tensor) -> torch.Tensor:
+            observed_streams.append(torch.cuda.current_stream(codec.device).cuda_stream)
+            batch_size, _, samples = audio.shape
+            frames = audio.reshape(batch_size, samples // HOP_SIZE, HOP_SIZE).mean(-1)
+            scales = torch.arange(
+                1, 2 * LATENT_DIM + 1, dtype=torch.float32, device=audio.device
+            )
+            return frames.unsqueeze(1) * scales.reshape(1, -1, 1)
+
+    codec.speaker = RecordingSpeaker()
+    codec.inference = RecordingLatents()
+    expected_stream = codec.encode_stream.cuda_stream
+    default_stream = torch.cuda.current_stream(codec.device).cuda_stream
+
+    results = codec.encode_waveforms(
+        [make_waveform(3, seed=41), make_waveform(3, seed=42)]
+    )
+
+    assert expected_stream != default_stream
+    assert observed_streams == [expected_stream, expected_stream]
+    assert len(results) == 2
+    for item in results:
+        assert item["speaker_embedding"].device.type == "cpu"
+        assert item["latent_distribution"].device.type == "cpu"
+        assert item["speaker_embedding"].untyped_storage().nbytes() == (
+            item["speaker_embedding"].numel() * item["speaker_embedding"].element_size()
+        )
