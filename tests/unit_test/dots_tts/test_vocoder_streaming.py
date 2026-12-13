@@ -188,17 +188,19 @@ def test_streaming_coalesces_equal_t_requests_into_one_pool_step() -> None:
     assert set(decoded) == {"a", "b"}
 
 
-def test_select_step_participants_respects_max_batch_size() -> None:
+@pytest.mark.parametrize("intake", [None, 8])
+def test_select_step_participants_respects_max_batch_size(intake: int | None) -> None:
     pool = RecordingSlotPool(num_slots=8)
     vocoder = DotsTTSStreamingVocoder(
         make_codec(),
         optimize=True,
         merge_steps=2,
         max_batch_size=2,
+        stream_intake_max=intake,
         stream_slots=8,
         slot_pool=pool,
     )
-    assert vocoder.stream_chunk_batch_max == 2
+    assert vocoder.stream_chunk_batch_max == (intake or 2)
 
     for request_id in ("a", "b", "c", "d"):
         state = vocoder.create_stream_state(request_id)
