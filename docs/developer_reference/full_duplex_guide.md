@@ -1110,6 +1110,11 @@ python -m benchmarks.eval.benchmark_duplex_reference export \
 
 `record` takes the full dataset unless `--max-per-subset N` or repeated `--sample-id category/id` narrows it, and exits 0 only when every selected session passes. `export` cuts the observation windows into a new directory without touching the recording. With `--dataset-root`, every dataset pair that was not recorded counts as missing, so a partial run also passes `--only category/id` for each recorded pair. Repeated `--run` takes disjoint shards; `--engine` is a free label for the scored cohort.
 
+Two `record` options set the end of input, and the manifest records them under `config.end_of_input`:
+
+- `--tail-silence S` streams S seconds of zero PCM16 after each input and before `sglang.input_audio.end`, so a reply still open at the input end can finish under continuing input. The export and the serving report score only the input, not the tail.
+- `--end-wait S` waits at most S seconds after `sglang.input_audio.end` for `sglang.input_audio.drained`. On expiry the client records an `end_wait` row naming the replies still open and sends `session.close`; those replies end `cancelled/client_closed` and count as unfinished, and the session still passes. The serving report counts them in `sessions_closed_at_end_wait` and `replies_open_at_end_wait`. Without the option only `--timeout` bounds the wait.
+
 (turn-based-recordings)=
 
 **Turn-based recordings**

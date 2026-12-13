@@ -66,14 +66,12 @@ LEGACY_TRANSPORT: dict[str, JsonValue] = {
 TURN_BASED_TRANSPORT: dict[str, JsonValue] = {
     "session_end": "sglang.input_audio.end at the input end, then session.close "
     "after sglang.input_audio.drained, which follows the server's answer to the "
-    "last utterance; no deadline other than the session timeout bounds that wait",
+    "last utterance; config.end_of_input sets the tail and bounds that wait",
 }
 END_OF_INPUT_RULE = (
-    "tail_silence_s of zero PCM16 appended after the input, paced by media time; the "
-    "input end (EOS) after the tail; then at most end_wait_s for the server to finish "
-    "(sglang.input_audio.drained) before session.close; when end_wait_s expires first "
-    "the session closes all the same, with an end_wait record naming the replies still "
-    "open; a reply is finished only if its response.done arrived before the input end"
+    "tail_silence_s of zero PCM16 after the input, then EOS, then at most end_wait_s "
+    "for sglang.input_audio.drained before session.close; replies open at expiry end "
+    "unfinished"
 )
 
 
