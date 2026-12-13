@@ -7266,9 +7266,7 @@ def test_qwen3_tts_stream_output_batches_rows_without_delaying_a_vocoder_decode(
     ]
     # Past the ramp the rows go in batches, at most two sends per steady stride.
     stride = vocoder_kwargs.get("stream_followup_stride", 8)
-    ramp_end = decodes[0] + sum(
-        vocoder_kwargs.get("stream_chunk_ramp", [1, 2, 4])[1:]
-    )
+    ramp_end = decodes[0] + sum(vocoder_kwargs.get("stream_chunk_ramp", [1, 2, 4])[1:])
     assert len(sent) <= ramp_end + 1 + 2 * (frames // stride) + 1
     assert data.held_stream_codes == []
 
