@@ -27,6 +27,7 @@ from sglang_omni.models.qwen3_tts.reference_encoder_cuda_graph import (
 from sglang_omni.models.qwen3_tts.request_builders import (
     Qwen3TTSReferenceEncoderStats,
     Qwen3TTSSGLangRequestData,
+    Qwen3TTSStreamCodeBatching,
     bind_preprocessing_thread_device,
     cleanup_prepared_qwen3_tts_request,
     preprocess_qwen3_tts_payload,
@@ -39,6 +40,7 @@ from sglang_omni.models.qwen3_tts.streaming_vocoder import (
     Qwen3TTSStreamingVocoderScheduler,
     UnsupportedAdminData,
     is_async_decode,
+    resolve_stream_chunk_schedule,
 )
 from sglang_omni.models.weight_loader import load_weights_by_prefix
 from sglang_omni.platforms import current_platform
@@ -416,6 +418,7 @@ def create_sglang_tts_engine_executor(
         DEFAULT_QWEN3_TTS_REFERENCE_ENCODER_BUCKET_FRAMES
     ),
     leading_silence_mask_frames: int = DEFAULT_LEADING_SILENCE_MASK_FRAMES,
+    vocoder_stream_chunks: Mapping[str, object] | None = None,
 ) -> OmniScheduler[Qwen3TTSSGLangRequestData]:
     from sglang_omni.models.qwen3_tts.engine_builder import Qwen3TtsEngineBuilder
 
@@ -427,12 +430,48 @@ def create_sglang_tts_engine_executor(
             reference_encoder_cuda_graph_bucket_frames
         ),
         leading_silence_mask_frames=leading_silence_mask_frames,
+        stream_code_batching=(
+            None
+            if vocoder_stream_chunks is None
+            else stream_code_batching_for(vocoder_stream_chunks)
+        ),
     ).build(
         model_path,
         device=device,
         gpu_id=gpu_id,
         dtype=dtype,
         server_args_overrides=server_args_overrides,
+    )
+
+
+def stream_code_batching_for(
+    vocoder_stream_chunks: Mapping[str, object],
+) -> Qwen3TTSStreamCodeBatching:
+    """The engine's batching of code rows for a vocoder in another process, from the
+    chunk settings that vocoder was given (``create_vocoder_executor`` defaults for
+    the rest)."""
+    stream_stride = int(
+        vocoder_stream_chunks.get("stream_stride", DEFAULT_QWEN3_TTS_STREAM_STRIDE)
+    )
+    stream_followup_stride = int(
+        vocoder_stream_chunks.get(
+            "stream_followup_stride", DEFAULT_QWEN3_TTS_STREAM_FOLLOWUP_STRIDE
+        )
+    )
+    schedule = resolve_stream_chunk_schedule(
+        stream_stride=stream_stride,
+        stream_followup_stride=stream_followup_stride,
+        stream_initial_followup_stride=vocoder_stream_chunks.get(
+            "stream_initial_followup_stride"
+        ),
+        initial_chunk_frames=vocoder_stream_chunks.get("initial_chunk_frames"),
+        stream_chunk_ramp=vocoder_stream_chunks.get("stream_chunk_ramp"),
+    )
+    return Qwen3TTSStreamCodeBatching(
+        every_frames=stream_followup_stride,
+        first_chunk_frames=schedule.initial_chunk_frames,
+        ramp_frames=sum(schedule.followup_stride_ramp),
+        max_first_chunk_frames=stream_stride,
     )
 
 

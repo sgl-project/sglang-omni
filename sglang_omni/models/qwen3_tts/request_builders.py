@@ -50,7 +50,10 @@ from sglang_omni.scheduling.speaker_cache import (
     SpeakerCacheKey,
     get_speaker_artifact_cache,
 )
-from sglang_omni.scheduling.streaming_vocoder import INITIAL_CODEC_CHUNK_FRAMES_PARAM
+from sglang_omni.scheduling.streaming_vocoder import (
+    INITIAL_CODEC_CHUNK_FRAMES_PARAM,
+    resolve_initial_codec_chunk_frames,
+)
 from sglang_omni.scheduling.types import RequestOutput
 from sglang_omni.utils.audio_payload import audio_data_uri_from_reference
 from sglang_omni.utils.device import has_device_streams, supports_device_streams
@@ -176,6 +179,8 @@ class Qwen3TTSSGLangRequestData(SGLangARRequestData):
     subtalker_sampling_seed: int = field(default_factory=new_qwen3_tts_sampling_seed)
     engine_start_s: float = 0.0
     decode_prep_epoch: int | None = None
+    held_stream_codes: list[torch.Tensor] = field(default_factory=list)
+    stream_generated_frames: int = 0
 
 
 @dataclass
@@ -2110,8 +2115,36 @@ def apply_sglang_qwen3_tts_result(
     )
 
 
+@dataclass(frozen=True)
+class Qwen3TTSStreamCodeBatching:
+    """How the engine sends a request's code rows to a vocoder in another process.
+
+    Rows go one by one until the vocoder's first chunk and its ramp are covered,
+    then in batches of ``every_frames`` (the vocoder's steady stride), plus the rest
+    when the request finishes. Each send crosses processes, so a row per frame per
+    request kept a relay thread on each side busy and the vocoder's ingest starved.
+    """
+
+    every_frames: int
+    first_chunk_frames: int
+    ramp_frames: int
+    max_first_chunk_frames: int
+
+    def one_by_one_frames(self, params: Mapping[str, object], bootstrap: bool) -> int:
+        first = resolve_initial_codec_chunk_frames(
+            params,
+            steady_chunk_frames=self.max_first_chunk_frames,
+            default_frames=self.first_chunk_frames,
+        )
+        # note: 0 asks for the steady stride from the start, and a suppressed bootstrap frame widens the first chunk by one.
+        return (first or self.max_first_chunk_frames) + int(bootstrap) + self.ramp_frames
+
+
 def make_qwen3_tts_scheduler_adapters(
-    *, model: PromptModel | None, wrapper: object
+    *,
+    model: PromptModel | None,
+    wrapper: object,
+    stream_code_batching: Qwen3TTSStreamCodeBatching | None = None,
 ) -> tuple[
     Callable[[StagePayload], Qwen3TTSSGLangRequestData],
     Callable[[Qwen3TTSSGLangRequestData], StagePayload],
@@ -2136,7 +2169,6 @@ def make_qwen3_tts_scheduler_adapters(
         data: Qwen3TTSSGLangRequestData,
         req_output: RequestOutput,
     ) -> list[OutgoingMessage]:
-        nonlocal handed_off_event
         del req_output
         params = data.stage_payload.request.params
         if (
@@ -2162,6 +2194,60 @@ def make_qwen3_tts_scheduler_adapters(
             )
         else:
             pass
+        if stream_code_batching is not None:
+            data.held_stream_codes.append(codes)
+            data.stream_generated_frames += int(codes.shape[0])
+            past_ramp = data.stream_generated_frames - (
+                stream_code_batching.one_by_one_frames(
+                    params, data.suppress_bootstrap_silence
+                )
+            )
+            if past_ramp > 0 and past_ramp % stream_code_batching.every_frames != 0:
+                return []
+            else:
+                pass
+            codes = take_held_stream_codes(data)
+        else:
+            pass
+        return stream_code_messages(request_id, data, codes, params)
+
+    def take_held_stream_codes(data: Qwen3TTSSGLangRequestData) -> torch.Tensor:
+        held = data.held_stream_codes
+        data.held_stream_codes = []
+        if len(held) == 1:
+            return held[0]
+        else:
+            pass
+        codes = torch.cat(held, dim=0)
+        # note: the step's event was recorded before this cat, so the batch needs its own.
+        if has_device_streams(codes.device):
+            data.codes_ready_event = torch.get_device_module(codes.device).Event()
+            data.codes_ready_event.record()
+        else:
+            pass
+        return codes
+
+    def flush_held_stream_codes(
+        request_id: str, data: Qwen3TTSSGLangRequestData
+    ) -> list[OutgoingMessage]:
+        if not data.held_stream_codes:
+            return []
+        else:
+            pass
+        codes = take_held_stream_codes(data)
+        return stream_code_messages(
+            request_id, data, codes, data.stage_payload.request.params
+        )
+
+    stream_output_builder.flush = flush_held_stream_codes
+
+    def stream_code_messages(
+        request_id: str,
+        data: Qwen3TTSSGLangRequestData,
+        codes: torch.Tensor,
+        params: dict[str, object],
+    ) -> list[OutgoingMessage]:
+        nonlocal handed_off_event
 
         metadata: dict[str, object] = {
             "modality": "audio_codes",

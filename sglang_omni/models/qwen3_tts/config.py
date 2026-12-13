@@ -33,6 +33,14 @@ from sglang_omni.serve.server_warmup import warmup_tone_wav_bytes
 from sglang_omni.utils.json import JsonValue
 
 _PKG = "sglang_omni.models.qwen3_tts"
+# The vocoder settings that shape its streaming decode schedule.
+_VOCODER_STREAM_CHUNK_SETTINGS = (
+    "stream_stride",
+    "stream_followup_stride",
+    "stream_initial_followup_stride",
+    "initial_chunk_frames",
+    "stream_chunk_ramp",
+)
 # CPU has no accelerator placement id.
 _DEFAULT_STAGE_GPU: int | None = None if current_platform.is_cpu() else 0
 _QWEN3_TTS_CUSTOM_VARIANT_MARKERS = (
@@ -58,6 +66,7 @@ class Qwen3TTSStageFactoryKwargs(TypedDict, total=False):
     max_in_flight: int | None
     codec_state_slots: int | None
     shares_engine_speech_tokenizer: bool
+    vocoder_stream_chunks: dict[str, JsonValue]
 
 
 class Qwen3TTSPipelineConfig(PipelineConfig):
@@ -169,6 +178,22 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             )
             kwargs["max_in_flight"] = max_in_flight
             kwargs["codec_state_slots"] = max_in_flight
+        else:
+            pass
+        if (
+            stage_name == "tts_engine"
+            and not self.enable_deterministic_inference
+            and stage_process_name(self.stage_named("vocoder"))
+            != stage_process_name(self.stage_named("tts_engine"))
+        ):
+            # note (Eric Li): each code row a stream sends crosses processes when the vocoder runs in its own, so the
+            # engine sends rows in the vocoder's steady stride once its first chunk and ramp have gone out.
+            vocoder_settings = resolve_stage_typed_kwargs(self.stage_named("vocoder"))
+            kwargs["vocoder_stream_chunks"] = {
+                name: vocoder_settings[name]
+                for name in _VOCODER_STREAM_CHUNK_SETTINGS
+                if name in vocoder_settings
+            }
         else:
             pass
         # The vocoder captures its decode graphs during the asynchronous decode

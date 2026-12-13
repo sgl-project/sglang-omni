@@ -7168,6 +7168,109 @@ def test_qwen3_tts_stream_output_marks_bootstrap_silence_suppression() -> None:
     assert "bootstrap_silence_suppression" not in second[0].metadata
 
 
+def stream_rows_sent(
+    stream_output_builder, data: Qwen3TTSSGLangRequestData, frames: int
+) -> list[list[list[int]]]:
+    sent = []
+    for frame in range(frames):
+        data.latest_stream_code_chunk = torch.tensor([frame, frame + 100])
+        sent.extend(
+            message.data.tolist()
+            for message in stream_output_builder("req-qwen3-tts", data, None)
+        )
+    sent.extend(
+        message.data.tolist()
+        for message in stream_output_builder.flush("req-qwen3-tts", data)
+    )
+    return sent
+
+
+@pytest.mark.parametrize(
+    ("params", "bootstrap", "one_by_one"),
+    [
+        ({"stream": True}, False, 7),
+        ({"stream": True}, True, 8),
+        ({"stream": True, "initial_codec_chunk_frames": 4}, True, 11),
+        ({"stream": True, "initial_codec_chunk_frames": 0}, False, 22),
+    ],
+)
+def test_qwen3_tts_stream_output_batches_rows_after_the_vocoder_ramp(
+    params: dict, bootstrap: bool, one_by_one: int
+) -> None:
+    from sglang_omni.models.qwen3_tts.request_builders import (
+        Qwen3TTSStreamCodeBatching,
+        make_qwen3_tts_scheduler_adapters,
+    )
+
+    payload = make_payload(inputs="target", params=params)
+    _, _, stream_output_builder = make_qwen3_tts_scheduler_adapters(
+        model=None,
+        wrapper=None,
+        stream_code_batching=Qwen3TTSStreamCodeBatching(
+            every_frames=8,
+            first_chunk_frames=1,
+            ramp_frames=6,
+            max_first_chunk_frames=16,
+        ),
+    )
+    data = Qwen3TTSSGLangRequestData(
+        stream_codec_output=True,
+        suppress_bootstrap_silence=bootstrap,
+        stage_payload=payload,
+    )
+
+    sent = stream_rows_sent(stream_output_builder, data, 45)
+
+    rest = 45 - one_by_one
+    tail = [rest % 8] if rest % 8 else []
+    assert [len(rows) for rows in sent] == [1] * one_by_one + [8] * (rest // 8) + tail
+    assert [row for rows in sent for row in rows] == [
+        [frame, frame + 100] for frame in range(45)
+    ]
+    assert data.held_stream_codes == []
+
+
+def test_qwen3_tts_stream_output_sends_every_row_without_batching() -> None:
+    from sglang_omni.models.qwen3_tts.request_builders import (
+        make_qwen3_tts_scheduler_adapters,
+    )
+
+    payload = make_payload(inputs="target", params={"stream": True})
+    _, _, stream_output_builder = make_qwen3_tts_scheduler_adapters(
+        model=None,
+        wrapper=None,
+    )
+    data = Qwen3TTSSGLangRequestData(stream_codec_output=True, stage_payload=payload)
+
+    sent = stream_rows_sent(stream_output_builder, data, 20)
+
+    assert [len(rows) for rows in sent] == [1] * 20
+
+
+@pytest.mark.parametrize(
+    ("vocoder_factory", "expected"),
+    [
+        ({}, (8, 1, 6, 16)),
+        ({"stream_chunk_ramp": [2, 4, 8]}, (8, 2, 12, 16)),
+        ({"stream_followup_stride": 12}, (12, 1, 6, 16)),
+        ({"initial_chunk_frames": 4}, (8, 4, 8, 16)),
+    ],
+)
+def test_qwen3_tts_stream_code_batching_follows_the_vocoder_schedule(
+    vocoder_factory: dict, expected: tuple[int, int, int, int]
+) -> None:
+    from sglang_omni.models.qwen3_tts.stages import stream_code_batching_for
+
+    batching = stream_code_batching_for(vocoder_factory)
+
+    assert (
+        batching.every_frames,
+        batching.first_chunk_frames,
+        batching.ramp_frames,
+        batching.max_first_chunk_frames,
+    ) == expected
+
+
 def test_qwen3_tts_vocoder_latches_bootstrap_suppression_contract() -> None:
     scheduler = Qwen3TTSStreamingVocoderScheduler(
         FakeQwen3TTSSpeechTokenizer(),

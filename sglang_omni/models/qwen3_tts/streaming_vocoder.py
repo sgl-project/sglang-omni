@@ -96,6 +96,111 @@ _BOOTSTRAP_SILENCE_MAX_RMS = 0.001
 _BOOTSTRAP_SILENCE_MAX_PEAK = 0.0032
 
 
+@dataclass(frozen=True)
+class StreamChunkSchedule:
+    initial_chunk_frames: int
+    followup_stride_ramp: tuple[int, ...]
+    ramp_configured: bool
+
+
+def resolve_stream_chunk_schedule(
+    *,
+    stream_stride: int,
+    stream_followup_stride: int,
+    stream_initial_followup_stride: int | None,
+    initial_chunk_frames: int | None,
+    stream_chunk_ramp: Sequence[int] | None,
+) -> StreamChunkSchedule:
+    """The streaming decode schedule from the vocoder's chunk settings: the first
+    chunk, the follow-up strides before the steady one, and whether they form a
+    ramp. The engine reads it too, to batch the code rows it sends a vocoder in
+    another process without holding a row the ramp is waiting for."""
+    if stream_stride <= 0 or stream_followup_stride <= 0:
+        raise ValueError("stream strides must be > 0")
+    else:
+        pass
+    if (
+        stream_initial_followup_stride is not None
+        and stream_initial_followup_stride <= 0
+    ):
+        raise ValueError("stream_initial_followup_stride must be > 0")
+    else:
+        pass
+    if initial_chunk_frames is not None and initial_chunk_frames < 0:
+        raise ValueError("initial_chunk_frames must be >= 0")
+    else:
+        pass
+    ramp_in_effect = False
+    if stream_chunk_ramp is not None:
+        if (
+            stream_initial_followup_stride is not None
+            or initial_chunk_frames is not None
+        ):
+            raise ValueError(
+                "stream_chunk_ramp replaces initial_chunk_frames and stream_initial_followup_stride; set only one form"
+            )
+        else:
+            pass
+        if not isinstance(stream_chunk_ramp, (tuple, list)):
+            raise TypeError("stream_chunk_ramp must be a tuple or list of ints")
+        else:
+            pass
+        if not stream_chunk_ramp:
+            raise ValueError("stream_chunk_ramp must contain at least one entry")
+        else:
+            pass
+        if any(
+            (
+                isinstance(frames, bool) or not isinstance(frames, int)
+                for frames in stream_chunk_ramp
+            )
+        ):
+            raise TypeError("stream_chunk_ramp entries must be ints")
+        else:
+            pass
+        chunk_ramp = tuple((int(frames) for frames in stream_chunk_ramp))
+        if any((frames <= 0 for frames in chunk_ramp)):
+            raise ValueError("stream_chunk_ramp entries must be > 0")
+        else:
+            pass
+        if chunk_ramp[0] > stream_stride:
+            raise ValueError("stream_chunk_ramp[0] must be <= stream_stride")
+        else:
+            pass
+        initial_chunk_frames = chunk_ramp[0]
+        followup_stride_ramp = chunk_ramp[1:]
+        ramp_in_effect = True
+    elif initial_chunk_frames is None and stream_initial_followup_stride is None:
+        initial_chunk_frames = DEFAULT_QWEN3_TTS_STREAM_CHUNK_RAMP[0]
+        followup_stride_ramp = tuple(
+            (
+                min(stride, stream_followup_stride)
+                for stride in DEFAULT_QWEN3_TTS_STREAM_CHUNK_RAMP[1:]
+            )
+        )
+        ramp_in_effect = True
+    else:
+        if initial_chunk_frames is None:
+            initial_chunk_frames = DEFAULT_QWEN3_TTS_INITIAL_CHUNK_FRAMES
+        else:
+            pass
+        followup_stride_ramp = (
+            (
+                min(
+                    DEFAULT_QWEN3_TTS_STREAM_INITIAL_FOLLOWUP_STRIDE,
+                    stream_followup_stride,
+                )
+                if stream_initial_followup_stride is None
+                else stream_initial_followup_stride
+            ),
+        )
+    return StreamChunkSchedule(
+        initial_chunk_frames=int(initial_chunk_frames),
+        followup_stride_ramp=tuple(int(stride) for stride in followup_stride_ramp),
+        ramp_configured=ramp_in_effect,
+    )
+
+
 def decode_graph_frame_counts(
     *,
     left_context: int,
@@ -708,85 +813,16 @@ class Qwen3TTSStreamingVocoderScheduler(
         suppress_bootstrap_max_streams: int = 24,
         has_reference_prefixed_first_chunks: bool = False,
     ) -> None:
-        if stream_stride <= 0 or stream_followup_stride <= 0:
-            raise ValueError("stream strides must be > 0")
-        else:
-            pass
-        if (
-            stream_initial_followup_stride is not None
-            and stream_initial_followup_stride <= 0
-        ):
-            raise ValueError("stream_initial_followup_stride must be > 0")
-        else:
-            pass
-        if initial_chunk_frames is not None and initial_chunk_frames < 0:
-            raise ValueError("initial_chunk_frames must be >= 0")
-        else:
-            pass
-        ramp_in_effect = False
-        if stream_chunk_ramp is not None:
-            if (
-                stream_initial_followup_stride is not None
-                or initial_chunk_frames is not None
-            ):
-                raise ValueError(
-                    "stream_chunk_ramp replaces initial_chunk_frames and stream_initial_followup_stride; set only one form"
-                )
-            else:
-                pass
-            if not isinstance(stream_chunk_ramp, (tuple, list)):
-                raise TypeError("stream_chunk_ramp must be a tuple or list of ints")
-            else:
-                pass
-            if not stream_chunk_ramp:
-                raise ValueError("stream_chunk_ramp must contain at least one entry")
-            else:
-                pass
-            if any(
-                (
-                    isinstance(frames, bool) or not isinstance(frames, int)
-                    for frames in stream_chunk_ramp
-                )
-            ):
-                raise TypeError("stream_chunk_ramp entries must be ints")
-            else:
-                pass
-            chunk_ramp = tuple((int(frames) for frames in stream_chunk_ramp))
-            if any((frames <= 0 for frames in chunk_ramp)):
-                raise ValueError("stream_chunk_ramp entries must be > 0")
-            else:
-                pass
-            if chunk_ramp[0] > stream_stride:
-                raise ValueError("stream_chunk_ramp[0] must be <= stream_stride")
-            else:
-                pass
-            initial_chunk_frames = chunk_ramp[0]
-            followup_stride_ramp = chunk_ramp[1:]
-            ramp_in_effect = True
-        elif initial_chunk_frames is None and stream_initial_followup_stride is None:
-            initial_chunk_frames = DEFAULT_QWEN3_TTS_STREAM_CHUNK_RAMP[0]
-            followup_stride_ramp = tuple(
-                (
-                    min(stride, stream_followup_stride)
-                    for stride in DEFAULT_QWEN3_TTS_STREAM_CHUNK_RAMP[1:]
-                )
-            )
-            ramp_in_effect = True
-        else:
-            if initial_chunk_frames is None:
-                initial_chunk_frames = DEFAULT_QWEN3_TTS_INITIAL_CHUNK_FRAMES
-            else:
-                pass
-            followup_stride_ramp = (
-                (
-                    min(
-                        DEFAULT_QWEN3_TTS_STREAM_INITIAL_FOLLOWUP_STRIDE,
-                        stream_followup_stride,
-                    )
-                    if stream_initial_followup_stride is None
-                    else stream_initial_followup_stride
-                ),
-            )
+        schedule = resolve_stream_chunk_schedule(
+            stream_stride=stream_stride,
+            stream_followup_stride=stream_followup_stride,
+            stream_initial_followup_stride=stream_initial_followup_stride,
+            initial_chunk_frames=initial_chunk_frames,
+            stream_chunk_ramp=stream_chunk_ramp,
+        )
+        initial_chunk_frames = schedule.initial_chunk_frames
+        followup_stride_ramp = schedule.followup_stride_ramp
+        ramp_in_effect = schedule.ramp_configured
         if stream_left_context_frames < 0:
             raise ValueError("stream_left_context_frames must be >= 0")
         else:
