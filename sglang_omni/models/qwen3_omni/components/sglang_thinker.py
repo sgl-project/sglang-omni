@@ -261,10 +261,6 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             positions = forward_batch.mrope_positions
         else:
             pass
-        if self.fused_rope_gate is not None:
-            self.fused_rope_gate.evaluate(positions, forward_batch)
-        else:
-            pass
         # note (ratish): padded decode-graph rows write KV slot 0, which the allocator
         # never hands out; one row pads nothing, and other paths run self.model unmasked.
         marked_live_rows = self.decode_live_rows
