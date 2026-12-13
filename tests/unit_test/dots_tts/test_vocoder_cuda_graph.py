@@ -18,6 +18,9 @@ import torch
 from sglang_omni.models.dots_tts.vocoder import DotsTTSStreamingVocoder
 from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
 from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
+from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.scheduling.message import IncomingMessage
+from sglang_omni.scheduling.streaming_vocoder import vocoder_decode_stream_priority
 
 LATENT_DIM = 5
 HIDDEN = 8
@@ -251,6 +254,59 @@ def test_default_vocoder_captures_serving_shapes(cuda_device: torch.device) -> N
     pool = vocoder.ensure_slot_pool()
     assert pool.graph_runner.captured_keys == ALL_KEYS
     assert vocoder.ensure_slot_pool() is pool
+
+
+@pytest.mark.accelerator
+def test_decode_stream_replays_graph_and_resets_aborted_slot(
+    cuda_device: torch.device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vocoder = make_streaming_vocoder(
+        cuda_device, stream_slots=1, enable_incremental_audio_vae=False
+    )
+    pool = vocoder.ensure_slot_pool()
+    stream = vocoder.decode_stream
+    assert stream is not None and stream != torch.cuda.current_stream()
+    assert stream.priority == vocoder_decode_stream_priority(torch.cuda)
+    patch = scenario_inputs(cuda_device)[0][0]
+    reference = make_pool(cuda_device)
+    slot = reference.acquire()
+    expected = reference.step({slot: patch})[slot].cpu().numpy().tobytes()
+    item = StreamItem(0, patch, "latent_engine", {"stream": True})
+    resets = []
+    reset = pool.reset_slot
+    readers = []
+    record = torch.Tensor.record_stream
+
+    def reset_slot(slot: int) -> None:
+        resets.append(torch.cuda.current_stream())
+        reset(slot)
+
+    def record_stream(tensor: torch.Tensor, reader: torch.cuda.Stream) -> None:
+        if tensor is patch:
+            readers.append(reader)
+        else:
+            pass
+        record(tensor, reader)
+
+    monkeypatch.setattr(pool, "reset_slot", reset_slot)
+    monkeypatch.setattr(torch.Tensor, "record_stream", record_stream)
+    worker = threading.Thread(target=vocoder.start)
+    worker.start()
+    try:
+        for request_id in ("first", "reuse"):
+            vocoder.inbox.put(IncomingMessage(request_id, "stream_chunk", item))
+            output = vocoder.outbox.get(timeout=10)
+            assert output.type == "stream"
+            assert output.data["audio_waveform"] == expected
+            vocoder.abort(request_id)
+    finally:
+        vocoder.stop()
+        worker.join(timeout=10)
+
+    assert not worker.is_alive()
+    assert pool.graph_runner.replays == 2
+    assert readers == [stream, stream]
+    assert resets == [stream] * 4
 
 
 @pytest.mark.accelerator
