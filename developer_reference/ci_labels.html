@@ -785,8 +785,8 @@
 </tr>
 <tr class="row-even"><td><p>Omni CI: ASR</p></td>
 <td><p>H100</p></td>
-<td><p>Multi-speaker transcription and diarization with MOSS-Transcribe-Diarize, and SeedTTS English and Chinese word error rate and speed on ARK-ASR-3B, Fun-ASR-Nano-2512, Qwen3-ASR-1.7B or Whisper-large-v3</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">run-asr-ci</span></code> for both jobs, or an ASR model label for the job that tests that model</p></td>
+<td><p>Multi-speaker transcription and diarization with MOSS-Transcribe-Diarize, SeedTTS English and Chinese word error rate and speed on ARK-ASR-3B, Fun-ASR-Nano-2512, Qwen3-ASR-1.7B or Whisper-large-v3, and realtime WebSocket transcription of SeedTTS English on Fun-ASR-Nano-2512 or Qwen3-ASR-1.7B</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">run-asr-ci</span></code> for all three jobs, or an ASR model label for the jobs that test that model</p></td>
 </tr>
 <tr class="row-odd"><td><p>Omni CI: TTS</p></td>
 <td><p>H100</p></td>
@@ -917,10 +917,13 @@
 <tr class="row-odd"><td><p>SeedTTS ASR</p></td>
 <td><p>The selected model on the SeedTTS English and Chinese splits. It gates word error rate on both splits, and throughput, latency and real-time factor on the English split.</p></td>
 </tr>
+<tr class="row-even"><td><p>Realtime ASR</p></td>
+<td><p>The selected model streams 200 SeedTTS English clips at wall-clock pace, eight sessions at a time, through <code class="docutils literal notranslate"><span class="pre">/v1/realtime?intent=transcription</span></code> with server VAD, then transcribes the same clips over <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> on the same server. It gates the realtime event protocol, a final segment in every session, a scored transcript on both paths for every clip, and how far realtime word error rate falls behind HTTP on the same clips. First-partial and final latency are reported without a gate.</p></td>
+</tr>
 </tbody>
 </table>
 </div>
-<p>The two jobs share no data and run side by side. <code class="docutils literal notranslate"><span class="pre">run-asr-ci</span></code> runs both, and SeedTTS ASR draws its model at random unless a model label pins it. An ASR model label alone runs only the job that tests its model:</p>
+<p>The three jobs share no data and run side by side. <code class="docutils literal notranslate"><span class="pre">run-asr-ci</span></code> runs all three, and SeedTTS ASR and Realtime ASR each draw their model at random unless a model label pins it. An ASR model label alone runs only the jobs that test its model:</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Model label</p></th>
@@ -941,12 +944,12 @@
 <td><p>Yes</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run-fun-asr-nano-2512</span></code></p></td>
-<td><p>SeedTTS ASR</p></td>
+<td><p>SeedTTS ASR, Realtime ASR</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">FunAudioLLM/Fun-ASR-Nano-2512-hf</span></code></p></td>
 <td><p>Yes</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run-qwen3-asr-1.7b</span></code></p></td>
-<td><p>SeedTTS ASR</p></td>
+<td><p>SeedTTS ASR, Realtime ASR</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-ASR-1.7B</span></code></p></td>
 <td><p>Yes</p></td>
 </tr>
@@ -1193,16 +1196,16 @@
 <td><p>Hosted CPU unit tests and H100 accelerator unit tests only.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run-asr-ci</span></code></p></td>
-<td><p>PR Test, then both ASR jobs, SeedTTS ASR on a random model from its pool.</p></td>
+<td><p>PR Test, then every ASR job, SeedTTS ASR and Realtime ASR each on a random model from its pool.</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run-asr-ci</span></code>, <code class="docutils literal notranslate"><span class="pre">run-qwen3-asr-1.7b</span></code></p></td>
-<td><p>PR Test, then both ASR jobs, SeedTTS ASR on Qwen3-ASR.</p></td>
+<td><p>PR Test, then every ASR job, SeedTTS ASR and Realtime ASR on Qwen3-ASR.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run-qwen3-asr-1.7b</span></code></p></td>
-<td><p>PR Test, then SeedTTS ASR on Qwen3-ASR. MOSS-TD multi-speaker does not run.</p></td>
+<td><p>PR Test, then SeedTTS ASR and Realtime ASR on Qwen3-ASR. MOSS-TD multi-speaker does not run.</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run-moss-transcribe-diarize</span></code></p></td>
-<td><p>PR Test, then MOSS-TD multi-speaker. SeedTTS ASR does not run.</p></td>
+<td><p>PR Test, then MOSS-TD multi-speaker. SeedTTS ASR and Realtime ASR do not run.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run-tts-ci</span></code></p></td>
 <td><p>PR Test, then every TTS job, the model jobs on a random model from their pool.</p></td>
