@@ -264,6 +264,7 @@ async def test_a_service_already_serving_is_reused_not_started() -> None:
         (0, False, "is already served by a process this launcher cannot see"),
         (0, True, None),
     ],
+    ids=["another user", "another container", "this user"],
 )
 @pytest.mark.asyncio
 async def test_a_service_another_user_runs_is_not_reused(
@@ -290,7 +291,7 @@ async def test_a_service_another_user_runs_is_not_reused(
         pass
     async with asyncio.timeout(15):
         async with ServiceProcesses([fake_service("a", port)]):
-            monkeypatch.setattr(services_module, "PROC_ROOT", tmp_path, raising=False)
+            monkeypatch.setattr(services_module, "PROC_ROOT", tmp_path)
             second_launch = ServiceProcesses([fake_service("a", port)])
             if refusal is None:
                 async with second_launch as services:
