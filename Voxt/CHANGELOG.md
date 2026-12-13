@@ -2,6 +2,16 @@
 
 All notable changes to Voxt. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Each version's section is its release notes: English first, then the same in Chinese under `### 中文`, with `####` headings below it (docs/release.md §2.1).
 
+## [Unreleased]
+
+### Fixed
+- **Voxt keeps all parts of a streamed answer** (#4795): with the Responses API, a later part sent all at once could disappear after the first part.
+
+### 中文
+
+#### 修复
+- **流式回答不再漏掉后面的段落**（#4795）：使用 Responses API 时，首段之后一次发来的整段文字也会显示。
+
 ## [2.2.0] - 2026-12-09
 
 ### Added
