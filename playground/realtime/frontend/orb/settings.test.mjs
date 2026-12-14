@@ -16,7 +16,7 @@ const PRESETS = {
   omni: [],
 };
 const PRESET_AUDIO = { ref_audio: { name: "ref_minicpm_signature.wav", data: Buffer.from(new Float32Array(PRESET_SAMPLES).buffer).toString("base64"), duration: PRESET_SAMPLES.length / 16000 } };
-const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
+const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
 
 class FakeElement {
   constructor(id) {
@@ -116,6 +116,19 @@ function pcm16Of(wavBase64) {
   assert.equal(bytes.toString("latin1", 0, 4), "RIFF");
   return [...new Int16Array(bytes.buffer, bytes.byteOffset + 44, (bytes.length - 44) / 2)];
 }
+
+test("Fish sends only the selected turn type even with saved VAD overrides", async () => {
+  const { settings, ui } = await createSettings(CAPABILITIES.fish_realtime);
+  assert.deepEqual(optionValues(ui.setTurnType), ["", "semantic_vad"]);
+  typeThreshold(ui, "0.7");
+  await choose(ui, "setEagerness", "high");
+  assert.deepEqual(sessionUpdate(settings), { output_modalities: ["audio"] });
+
+  await choose(ui, "setTurnType", "semantic_vad");
+  assert.equal(ui.eagernessRow.hidden, true);
+  assert.equal(ui.setThreshold.closest("label").hidden, true);
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad" } } });
+});
 
 test("MiniCPM-o renders every declared knob with a neutral placeholder and sends the first preset's prompt and voice", async () => {
   const { settings, ui, requests } = await createSettings(CAPABILITIES.minicpm_o);
